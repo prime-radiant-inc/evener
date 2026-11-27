@@ -373,9 +373,11 @@ const gatedWriteFloor = 16 << 10
 // gatedConnGate holds each frame-payload write of a connection until the test
 // admits it, and reports the payload size as it enters.
 type gatedConnGate struct {
-	entered chan int
-	release chan struct{}
-	once    sync.Once
+	entered  chan int
+	release  chan struct{}
+	once     sync.Once
+	mu       sync.Mutex
+	failNext error
 }
 
 func newGatedConnGate() *gatedConnGate {
@@ -387,6 +389,22 @@ func (g *gatedConnGate) admit() { g.release <- struct{}{} }
 
 // admitAll releases every held and future payload write.
 func (g *gatedConnGate) admitAll() { g.once.Do(func() { close(g.release) }) }
+
+// failWith makes the next admitted payload write report err instead of
+// reaching the socket.
+func (g *gatedConnGate) failWith(err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.failNext = err
+}
+
+func (g *gatedConnGate) takeFailure() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	err := g.failNext
+	g.failNext = nil
+	return err
+}
 
 type gatedConnListener struct {
 	net.Listener
@@ -413,6 +431,9 @@ func (c *gatedWriteConn) Write(p []byte) (int, error) {
 		default:
 		}
 		<-c.gate.release
+		if err := c.gate.takeFailure(); err != nil {
+			return 0, err
+		}
 	}
 	return c.Conn.Write(p)
 }
@@ -547,5 +568,91 @@ func TestWSTransportSendFragmentsLargePayloadAndAllowsPing(t *testing.T) {
 		t.Fatalf("client read: %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("the client never read the message")
+	}
+}
+
+// TestWSTransportSendClosesConnectionAfterAFailedChunkedWrite pins the
+// recovery from a fragment write that fails partway through a chunked message.
+// coder/websocket holds the connection's message-writer lock for the whole
+// message and only a successful Close releases it, so a transport that keeps
+// the connection after a failed fragment looks healthy while every later Send
+// blocks on that lock. The failed send must close the connection instead.
+func TestWSTransportSendClosesConnectionAfterAFailedChunkedWrite(t *testing.T) {
+	// Two fragments, the second large enough that the write buffer passes it
+	// straight through to the gated connection.
+	const payloadBytes = 300 << 10
+	gate := newGatedConnGate()
+	sendResult := make(chan error, 1)
+	transportReady := make(chan *WSTransport, 1)
+	want := ResponseMessage(NewIntID(9), json.RawMessage(`{"pad":"`+strings.Repeat("x", payloadBytes)+`"}`))
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			sendResult <- err
+			return
+		}
+		transport := NewWSTransport(conn)
+		transportReady <- transport
+		sendResult <- transport.Send(context.Background(), want)
+	}))
+	server.Listener = &gatedConnListener{Listener: server.Listener, gate: gate}
+	server.Start()
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	clientConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	clientConn.SetReadLimit(appWireWebSocketReadLimit)
+	defer func() {
+		gate.admitAll()
+		_ = clientConn.Close(websocket.StatusNormalClosure, "")
+	}()
+	// Drain the socket so the admitted first fragment cannot stall on a full
+	// receive buffer. The read never completes: the message is left unterminated.
+	go func() { _, _, _ = clientConn.Read(ctx) }()
+
+	transport := <-transportReady
+
+	// Admit the first fragment so the send reaches the second one.
+	select {
+	case <-gate.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the transport never started writing the message")
+	}
+	gate.admit()
+
+	select {
+	case <-gate.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the transport never wrote the second fragment")
+	}
+	injected := errors.New("injected fragment write failure")
+	gate.failWith(injected)
+	gate.admit()
+
+	select {
+	case err := <-sendResult:
+		if !errors.Is(err, injected) {
+			t.Fatalf("chunked send err = %v, want the injected write failure", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the chunked send did not return after a fragment write failed")
+	}
+
+	later := make(chan error, 1)
+	go func() {
+		later <- transport.Send(context.Background(), ResponseMessage(NewIntID(10), json.RawMessage(`{"ok":true}`)))
+	}()
+	select {
+	case err := <-later:
+		if err == nil {
+			t.Fatal("a send after a failed chunked write succeeded on the dead connection")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a send after a failed chunked write blocked instead of failing")
 	}
 }

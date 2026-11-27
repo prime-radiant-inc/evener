@@ -133,13 +133,20 @@ func (t *WSTransport) writeChunked(ctx context.Context, data []byte) error {
 	for len(data) > 0 {
 		n := min(len(data), wsSendChunkBytes)
 		if _, err := w.Write(data[:n]); err != nil {
-			// A failed fragment leaves the message broken; closing the writer
-			// would report its own error and mask this one.
+			// A failed fragment leaves the message unterminated and the
+			// library's message-writer lock held; only a successful Close
+			// releases it. Closing the connection is what lets a later write
+			// fail promptly instead of blocking on that lock.
+			_ = t.conn.CloseNow()
 			return err
 		}
 		data = data[n:]
 	}
-	return w.Close()
+	if err := w.Close(); err != nil {
+		_ = t.conn.CloseNow()
+		return err
+	}
+	return nil
 }
 
 func (t *WSTransport) Recv(ctx context.Context) (Message, error) {
