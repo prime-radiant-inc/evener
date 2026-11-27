@@ -1094,3 +1094,176 @@ func TestStreamTransportConcurrentSendsDoNotInterleave(t *testing.T) {
 		t.Fatalf("saw %d distinct frame ids, want %d", len(seen), senders)
 	}
 }
+
+// sharedWriteStream blocks inside Write until released, and its Close
+// interrupts the blocked Write the way an os.Pipe does, so an internal write
+// timeout can unwind the write it timed out.
+type sharedWriteStream struct {
+	entered   chan struct{}
+	release   chan struct{}
+	closed    chan struct{}
+	closeOnce sync.Once
+	writes    atomic.Int32
+}
+
+func newSharedWriteStream() *sharedWriteStream {
+	return &sharedWriteStream{
+		entered: make(chan struct{}, 4),
+		release: make(chan struct{}, 4),
+		closed:  make(chan struct{}),
+	}
+}
+
+func (s *sharedWriteStream) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (s *sharedWriteStream) Write(p []byte) (int, error) {
+	s.writes.Add(1)
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-s.release:
+		return len(p), nil
+	case <-s.closed:
+		return 0, io.ErrClosedPipe
+	}
+}
+
+func (s *sharedWriteStream) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+func (s *sharedWriteStream) awaitWrite(t *testing.T) {
+	t.Helper()
+	select {
+	case <-s.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the write never started")
+	}
+}
+
+// A caller's cancellation must not end a stream every caller shares: one
+// browser tab closing mid-upload would otherwise poison the host-wide SSH
+// channel for every other request. Only the channel ending, or the internal
+// write timeout, may end it.
+func TestSharedStreamTransportCallerCancelDoesNotPoisonChannel(t *testing.T) {
+	stream := newSharedWriteStream()
+	channelCtx, cancelChannel := context.WithCancel(context.Background())
+	t.Cleanup(cancelChannel)
+	tr := NewSharedStreamTransport(stream, channelCtx, time.Minute)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	// A caller canceled before its write was admitted is refused without
+	// writing anything.
+	canceledCtx, cancelCaller := context.WithCancel(context.Background())
+	cancelCaller()
+	if err := tr.Send(canceledCtx, ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`))); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Send with an already-canceled caller = %v, want context.Canceled", err)
+	}
+	if got := stream.writes.Load(); got != 0 {
+		t.Fatalf("a Send refused before its write wrote %d frames", got)
+	}
+
+	first := make(chan error, 1)
+	firstCtx, cancelFirst := context.WithCancel(context.Background())
+	go func() {
+		first <- tr.Send(firstCtx, ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`)))
+	}()
+	stream.awaitWrite(t)
+
+	cancelFirst()
+	// The frame is already on its way to the shared stream: the cancellation
+	// must neither return early nor tear the stream down.
+	select {
+	case err := <-first:
+		t.Fatalf("Send returned after its caller canceled while the write was still blocked: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := tr.poisonErr(); err != nil {
+		t.Fatalf("a caller's cancellation poisoned the shared transport: %v", err)
+	}
+	stream.release <- struct{}{}
+	if err := <-first; err != nil {
+		t.Fatalf("Send after its caller canceled = %v, want the admitted frame written", err)
+	}
+
+	second := make(chan error, 1)
+	go func() {
+		second <- tr.Send(context.Background(), ResponseMessage(NewIntID(3), json.RawMessage(`{"ok":true}`)))
+	}()
+	stream.awaitWrite(t)
+	stream.release <- struct{}{}
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatalf("second Send after the first caller canceled: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second Send did not complete")
+	}
+}
+
+// requireNotContextErr asserts a transport failure is reported as its own
+// cause, not as the caller's context expiring: remote error mapping reads the
+// difference as host unavailability versus caller cancellation.
+func requireNotContextErr(t *testing.T, err error) {
+	t.Helper()
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		t.Fatalf("Send err = %v, want a non-context transport cause", err)
+	}
+}
+
+// An internal write timeout, or the channel ending, while the caller is still
+// waiting is transport loss: it must latch a non-context error so
+// RemoteHubSource maps it to host unavailability rather than caller
+// cancellation.
+func TestSharedStreamTransportInternalTimeoutLatchesNonContextError(t *testing.T) {
+	msg := ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`))
+
+	t.Run("write timeout", func(t *testing.T) {
+		stream := newSharedWriteStream()
+		tr := NewSharedStreamTransport(stream, context.Background(), 30*time.Millisecond)
+		t.Cleanup(func() { _ = tr.Close() })
+
+		done := make(chan error, 1)
+		go func() { done <- tr.Send(context.Background(), msg) }()
+		stream.awaitWrite(t)
+
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrStreamWriteTimeout) {
+				t.Fatalf("Send err = %v, want ErrStreamWriteTimeout", err)
+			}
+			requireNotContextErr(t, err)
+			if err := tr.Send(context.Background(), msg); !errors.Is(err, ErrStreamWriteTimeout) {
+				t.Fatalf("Send after the write timed out = %v, want the latched ErrStreamWriteTimeout", err)
+			}
+		case <-time.After(streamCloseTestBound):
+			t.Fatal("Send did not return after the internal write timeout")
+		}
+	})
+
+	t.Run("channel ended", func(t *testing.T) {
+		stream := newSharedWriteStream()
+		channelCtx, cancelChannel := context.WithCancel(context.Background())
+		tr := NewSharedStreamTransport(stream, channelCtx, time.Minute)
+		t.Cleanup(func() { _ = tr.Close() })
+
+		done := make(chan error, 1)
+		go func() { done <- tr.Send(context.Background(), msg) }()
+		stream.awaitWrite(t)
+
+		cancelChannel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrStreamClosed) {
+				t.Fatalf("Send err = %v, want ErrStreamClosed", err)
+			}
+			requireNotContextErr(t, err)
+		case <-time.After(streamCloseTestBound):
+			t.Fatal("Send did not return after the shared channel ended")
+		}
+	})
+}

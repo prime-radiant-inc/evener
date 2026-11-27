@@ -21,6 +21,13 @@ var ErrStreamFrameTooLarge = errors.New("appwire stream: frame exceeds read limi
 // messages from a transport the caller has finished with.
 var ErrStreamClosed = errors.New("appwire stream: closed")
 
+// ErrStreamWriteTimeout is the terminal cause latched when a shared transport's
+// internal write deadline expires. It is its own error rather than
+// context.DeadlineExceeded so error mapping classifies the stalled write as
+// transport loss, not as the caller's deadline: the caller's context did not
+// expire. NewSharedStreamTransport documents the shared-write contract.
+var ErrStreamWriteTimeout = errors.New("appwire stream: write timed out")
+
 // defaultStreamFrameLimit caps a single framed message: the same backstop the
 // WebSocket transport uses. Tests that need a smaller cap build a transport with
 // NewStreamTransportWithLimit rather than mutating a package-level value.
@@ -53,6 +60,13 @@ const streamCloseDrainTimeout = 5 * time.Second
 // then returns ctx.Err(). The transport is unusable afterwards, which is the
 // deliberate contract: cancellation means teardown, not a retry.
 //
+// A transport built by NewSharedStreamTransport divides that differently for
+// Send: its stream is shared by every caller, so one caller's cancellation
+// must not end it. The write watches the channel's lifetime bounded by an
+// internal write timeout instead, and either ending latches ErrStreamClosed or
+// ErrStreamWriteTimeout — never a context error — because it is transport
+// loss, not caller cancellation.
+//
 // Failure is terminal once the framing itself breaks. A write that lands only
 // part of a frame, or a frame too large to read, leaves bytes on the wire whose
 // alignment cannot be recovered — draining an oversize frame would itself be
@@ -66,6 +80,11 @@ type StreamTransport struct {
 	rw    io.ReadWriteCloser
 	br    *bufio.Reader
 	limit int
+	// sharedChannelCtx and sharedWriteTimeout switch Send to shared-write mode:
+	// the write watches the channel's lifetime bounded by the timeout instead
+	// of the caller's context. Both stay nil/zero on an ordinary transport.
+	sharedChannelCtx   context.Context
+	sharedWriteTimeout time.Duration
 	// closeTimeout bounds every wait in Close. It defaults to
 	// streamCloseDrainTimeout; a test shrinks it on the transport it builds.
 	closeTimeout time.Duration
@@ -130,6 +149,27 @@ func NewStreamTransportWithLimit(rw io.ReadWriteCloser, limit int) *StreamTransp
 		closeDone:    make(chan struct{}),
 		drainDone:    make(chan struct{}),
 	}
+}
+
+// NewSharedStreamTransport returns a transport whose stream many callers
+// share — one remote hub's SSH bridge — so a Send must not end it on the
+// caller's cancellation. A browser tab closing mid-upload would otherwise
+// close a channel every other request over the host uses.
+//
+// Each Send writes under a deadline of writeTimeout derived from channelCtx.
+// Either ending interrupts the write and is latched as transport loss:
+// ErrStreamClosed when channelCtx ended, ErrStreamWriteTimeout when the
+// internal deadline fired. Neither wraps context.Canceled or
+// context.DeadlineExceeded, so remote error mapping reports host
+// unavailability instead of caller cancellation. The transport is terminal
+// afterwards.
+//
+// channelCtx must not be nil and writeTimeout must be positive.
+func NewSharedStreamTransport(rw io.ReadWriteCloser, channelCtx context.Context, writeTimeout time.Duration) *StreamTransport {
+	tr := NewStreamTransport(rw)
+	tr.sharedChannelCtx = channelCtx
+	tr.sharedWriteTimeout = writeTimeout
+	return tr
 }
 
 func (t *StreamTransport) Send(ctx context.Context, msg Message) error {
@@ -212,7 +252,16 @@ func (t *StreamTransport) Send(ctx context.Context, msg Message) error {
 	// the caller had asked for. poison latches under the lock and only then
 	// closes, which is the order this needs; and because poison keeps the first
 	// cause, a frame that was already broken stays the reported one.
-	stop := context.AfterFunc(ctx, func() { t.poison(ctx.Err()) })
+	watch, stopWatch, writeCause := t.writeWatch(ctx)
+	defer stopWatch()
+	// A write context that has already ended — a shared channel that is gone, an
+	// internal deadline that expired while this call waited — must not put a
+	// frame on a stream the transport already treats as lost.
+	if watchErr := watch.Err(); watchErr != nil {
+		t.poison(writeCause())
+		return t.writeWatchErr(watchErr)
+	}
+	stop := context.AfterFunc(watch, func() { t.poison(writeCause()) })
 	defer stop()
 
 	// Admission, taken atomically with the latch check: a write that starts after
@@ -237,17 +286,17 @@ func (t *StreamTransport) Send(ctx context.Context, msg Message) error {
 		// discard the real cause and claim part of a frame reached the peer.
 		if n > 0 && n != len(buf) {
 			t.poison(io.ErrShortWrite)
-		} else if ctxErr := ctx.Err(); ctxErr != nil {
-			// A zero-byte failure that coincides with cancellation IS the
-			// cancellation: the AfterFunc closed the stream under this write.
-			// Latching the close error instead would make callers matching
-			// context.Canceled miss the teardown they asked for.
-			t.poison(ctxErr)
+		} else if watch.Err() != nil {
+			// A zero-byte failure that coincides with the watch ending IS that
+			// ending: the AfterFunc closed the stream under this write. Latching
+			// anything else would report a bare close error instead of the cause
+			// this call and every later call have to agree on.
+			t.poison(writeCause())
 		} else {
 			t.poison(err)
 		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+		if watchErr := watch.Err(); watchErr != nil {
+			return t.writeWatchErr(watchErr)
 		}
 		if pErr := t.poisonErr(); pErr != nil {
 			return pErr
@@ -263,19 +312,19 @@ func (t *StreamTransport) Send(ctx context.Context, msg Message) error {
 		t.poison(io.ErrShortWrite)
 		return t.poisonErr()
 	}
-	// The frame is on the wire, but a cancellation that landed while it was being
-	// written has already closed the stream underneath: latch that, so later
-	// calls report the cancellation instead of a bare close error.
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		t.poison(ctxErr)
-		return ctxErr
+	// The frame is on the wire, but the write's watch ended while it was being
+	// written and has already closed the stream underneath: latch that, so later
+	// calls report the same cause instead of a bare close error.
+	if watchErr := watch.Err(); watchErr != nil {
+		t.poison(writeCause())
+		return t.writeWatchErr(watchErr)
 	}
 	// stop() reports whether it prevented the callback. If it returns false the
-	// cancellation landed in the window since the check above, so the AfterFunc
-	// already closed the stream and the cancellation has to be latched even
-	// though this frame went out. The deferred stop is an idempotent safety net.
-	if err := t.latchLateCancel(ctx, stop); err != nil {
-		return err
+	// watch ended in the window since the check above, so the AfterFunc already
+	// closed the stream and the cause has to be latched even though this frame
+	// went out. The deferred stop is an idempotent safety net.
+	if err := t.latchLateWatch(watch, stop, writeCause); err != nil {
+		return t.writeWatchErr(err)
 	}
 	// Close may have latched while this frame was being written. Reporting
 	// success would tell the caller a closed transport still works.
@@ -283,6 +332,44 @@ func (t *StreamTransport) Send(ctx context.Context, msg Message) error {
 		return pErr
 	}
 	return nil
+}
+
+// writeWatch selects what one Send's write must watch, the cancel that releases
+// any timer it started, and the error to latch if it ends.
+//
+// An ordinary transport watches the caller's context: a caller's cancellation
+// stops and tears down this transport. A shared transport watches the channel's
+// lifetime bounded by the internal write timeout, because one caller's
+// cancellation must not close a stream every caller shares.
+func (t *StreamTransport) writeWatch(ctx context.Context) (context.Context, context.CancelFunc, func() error) {
+	if t.sharedChannelCtx == nil {
+		return ctx, func() {}, func() error { return ctx.Err() }
+	}
+	writeCtx, cancel := context.WithTimeout(t.sharedChannelCtx, t.sharedWriteTimeout)
+	return writeCtx, cancel, t.sharedWriteCause
+}
+
+// sharedWriteCause names why a shared write was interrupted. The channel ending
+// is the stronger cause: the transport is gone for good. Anything else that
+// ended the write context is the internal write deadline. Neither is the
+// caller's context ending, so neither may be a context error.
+func (t *StreamTransport) sharedWriteCause() error {
+	if t.sharedChannelCtx.Err() != nil {
+		return ErrStreamClosed
+	}
+	return ErrStreamWriteTimeout
+}
+
+// writeWatchErr maps the end of the context a write watched to what its caller
+// sees. An ordinary transport reports the caller's own context error. A shared
+// transport reports the latched transport cause instead: its write never
+// watched the caller, so a context error here would blame the caller for
+// transport loss.
+func (t *StreamTransport) writeWatchErr(watchErr error) error {
+	if t.sharedChannelCtx != nil {
+		return t.poisonErr()
+	}
+	return watchErr
 }
 
 func (t *StreamTransport) Recv(ctx context.Context) (Message, error) {
@@ -512,23 +599,31 @@ func (t *StreamTransport) poisonErr() error {
 	return t.poisoned
 }
 
-// latchLateCancel closes the window between a caller's last context check and
-// its deferred stop. Every path that can return has to apply the same rule, and
-// four copies of it drifted apart once already.
+// latchLateWatch closes the window between an operation's last check of the
+// context it watches and its deferred stop. Every path that can return has to
+// apply the same rule, and four copies of it drifted apart once already.
 //
-// The context is the authority, not stop(): stop reports whether it suppressed
-// the callback, and a cancellation can land in the same instant and be
-// suppressed with it, in which case nobody has latched anything. So the context
-// is checked unconditionally, and a live context is the only case that returns
-// nil.
-func (t *StreamTransport) latchLateCancel(ctx context.Context, stop func() bool) error {
+// watch is the context the operation watches and cause is the error to latch if
+// it has ended: the caller's own error on an ordinary transport, the
+// transport's own cause on a shared one. The context is the authority, not
+// stop(): stop reports whether it suppressed the callback, and an ending can
+// land in the same instant and be suppressed with it, in which case nobody has
+// latched anything. So watch is checked unconditionally, and a live context is
+// the only case that returns nil.
+func (t *StreamTransport) latchLateWatch(watch context.Context, stop func() bool, cause func() error) error {
 	stop()
-	ctxErr := ctx.Err()
-	if ctxErr == nil {
+	if watch.Err() == nil {
 		return nil
 	}
-	t.poison(ctxErr)
-	return ctxErr
+	causeErr := cause()
+	t.poison(causeErr)
+	return causeErr
+}
+
+// latchLateCancel is latchLateWatch for an operation that watches the caller's
+// context, which is every operation on an ordinary transport.
+func (t *StreamTransport) latchLateCancel(ctx context.Context, stop func() bool) error {
+	return t.latchLateWatch(ctx, stop, func() error { return ctx.Err() })
 }
 
 // Close ends the transport. The closed state is latched, so Send and Recv keep

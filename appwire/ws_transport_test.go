@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -360,4 +361,191 @@ func installWriteWebSocket(t *testing.T, fn func(*websocket.Conn, context.Contex
 	writeWebSocket = fn
 	var once sync.Once
 	return func() { once.Do(func() { writeWebSocket = previous }) }
+}
+
+// gatedWriteFloor separates a frame's payload write from a frame header, a
+// write-buffer flush, or a control frame. coder/websocket writes an unmasked
+// payload as one large Write once its 4 KiB write buffer flushes, so a write
+// above this floor is a frame payload; holding it holds the connection's write
+// lock.
+const gatedWriteFloor = 16 << 10
+
+// gatedConnGate holds each frame-payload write of a connection until the test
+// admits it, and reports the payload size as it enters.
+type gatedConnGate struct {
+	entered chan int
+	release chan struct{}
+	once    sync.Once
+}
+
+func newGatedConnGate() *gatedConnGate {
+	return &gatedConnGate{entered: make(chan int, 16), release: make(chan struct{})}
+}
+
+// admit releases one held payload write.
+func (g *gatedConnGate) admit() { g.release <- struct{}{} }
+
+// admitAll releases every held and future payload write.
+func (g *gatedConnGate) admitAll() { g.once.Do(func() { close(g.release) }) }
+
+type gatedConnListener struct {
+	net.Listener
+	gate *gatedConnGate
+}
+
+func (l *gatedConnListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &gatedWriteConn{Conn: conn, gate: l.gate}, nil
+}
+
+type gatedWriteConn struct {
+	net.Conn
+	gate *gatedConnGate
+}
+
+func (c *gatedWriteConn) Write(p []byte) (int, error) {
+	if len(p) > gatedWriteFloor {
+		select {
+		case c.gate.entered <- len(p):
+		default:
+		}
+		<-c.gate.release
+	}
+	return c.Conn.Write(p)
+}
+
+// TestWSTransportSendFragmentsLargePayloadAndAllowsPing pins both halves of the
+// large-write behavior. coder/websocket holds the connection's write lock for a
+// whole frame, so one unfragmented multi-megabyte message would block a peer
+// ping's pong past its 5s bound. Writing in wsSendChunkBytes frames releases
+// the lock between frames while still sending one WebSocket message.
+func TestWSTransportSendFragmentsLargePayloadAndAllowsPing(t *testing.T) {
+	const payloadBytes = 3 << 20
+	gate := newGatedConnGate()
+	sendResult := make(chan error, 1)
+	want := ResponseMessage(NewIntID(7), json.RawMessage(`{"pad":"`+strings.Repeat("x", payloadBytes)+`"}`))
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			sendResult <- err
+			return
+		}
+		transport := NewWSTransport(conn)
+		// The client's ping is answered by this read loop's pong, which needs
+		// the connection's write lock.
+		go func() {
+			for {
+				if _, err := transport.Recv(context.Background()); err != nil {
+					return
+				}
+			}
+		}()
+		sendResult <- transport.Send(context.Background(), want)
+	}))
+	server.Listener = &gatedConnListener{Listener: server.Listener, gate: gate}
+	server.Start()
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	clientConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	clientConn.SetReadLimit(appWireWebSocketReadLimit)
+	defer func() {
+		gate.admitAll()
+		_ = clientConn.Close(websocket.StatusNormalClosure, "")
+	}()
+
+	// The first frame's payload is inside the connection's write lock here.
+	var firstFrame int
+	select {
+	case firstFrame = <-gate.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the transport never started writing the message")
+	}
+	if firstFrame >= wsSendChunkBytes {
+		t.Fatalf("one frame carried %d payload bytes, want at most one %d-byte chunk: the message was not fragmented", firstFrame, wsSendChunkBytes)
+	}
+
+	readDone := make(chan []byte, 1)
+	readErr := make(chan error, 1)
+	go func() {
+		// Read also processes the pong for the concurrent Ping.
+		_, data, err := clientConn.Read(ctx)
+		if err != nil {
+			readErr <- err
+			return
+		}
+		readDone <- data
+	}()
+
+	pingCtx, cancelPing := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelPing()
+	pingDone := make(chan error, 1)
+	go func() { pingDone <- clientConn.Ping(pingCtx) }()
+
+	// Let the ping reach the peer and its pong queue on the write lock the
+	// in-flight frame holds.
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case err := <-pingDone:
+		t.Fatalf("the peer ping completed while one frame still held the write lock: %v", err)
+	default:
+	}
+
+	// Admit exactly one frame. The queued pong takes the write lock ahead of
+	// the next frame, so the ping completes while the message is still being
+	// written.
+	gate.admit()
+	select {
+	case err := <-pingDone:
+		if err != nil {
+			t.Fatalf("peer ping during a fragmented write: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the peer ping did not complete between frame writes: the write lock was held for the whole message")
+	}
+	select {
+	case err := <-sendResult:
+		t.Fatalf("the send completed before the ping: %v", err)
+	default:
+	}
+
+	gate.admitAll()
+	select {
+	case err := <-sendResult:
+		if err != nil {
+			t.Fatalf("send: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("send did not complete")
+	}
+	select {
+	case data := <-readDone:
+		var got struct {
+			ID     int64 `json:"id"`
+			Result struct {
+				Pad string `json:"pad"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if got.ID != 7 {
+			t.Fatalf("client got a %d-byte frame with id %d, want the one sent response", len(data), got.ID)
+		}
+		if len(got.Result.Pad) != payloadBytes {
+			t.Fatalf("client read %d payload bytes, want the whole %d", len(got.Result.Pad), payloadBytes)
+		}
+	case err := <-readErr:
+		t.Fatalf("client read: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the client never read the message")
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
@@ -1116,7 +1117,11 @@ func (m *Manager) attach(ctx context.Context, host hostreg.Host, facts Preflight
 
 	stream := &stdioReadWriter{in: stdio.Stdin(), out: stdio.Stdout()}
 	monitor := newLinkMonitor(stream)
-	transport := appwire.NewStreamTransport(monitor)
+	// Every caller of this host shares one transport, so a caller's
+	// cancellation must not close it: a browser tab closing mid-upload would
+	// otherwise tear down the host-wide bridge. The internal write deadline and
+	// the manager's lifetime end it instead, as transport loss.
+	transport := appwire.NewSharedStreamTransport(monitor, m.baseCtx, 60*time.Second)
 	ch := &Channel{
 		host:      host,
 		facts:     facts,
