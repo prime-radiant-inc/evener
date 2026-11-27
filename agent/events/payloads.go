@@ -89,6 +89,7 @@ type SessionEndData struct {
 type UserInputData struct {
 	Text             string           `json:"text"`
 	Images           []UserInputImage `json:"images,omitempty"`
+	Files            []UserInputFile  `json:"files,omitempty"`
 	ClientMutationID string           `json:"client_mutation_id,omitempty"`
 	StableTurnID     string           `json:"stable_turn_id,omitempty"`
 	// Turn is the 1-based transcript entry index for this USER_INPUT turn.
@@ -103,6 +104,18 @@ type UserInputImage struct {
 	MediaType string `json:"media_type"`
 	Data      []byte `json:"data,omitempty"`
 	Name      string `json:"name,omitempty"`
+}
+
+// UserInputFile carries one materialized attachment's metadata beside the
+// prose on a user-input event, so hook and diagnostic consumers can name the
+// files without reading their bytes.
+type UserInputFile struct {
+	Name      string `json:"name"`
+	MediaType string `json:"media_type,omitempty"`
+	Size      int64  `json:"size"`
+	SHA       string `json:"sha,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Marker    int    `json:"marker,omitempty"`
 }
 
 // AssistantTextStartData is the payload for an EventAssistantTextStart event.

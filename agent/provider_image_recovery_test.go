@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -141,6 +142,10 @@ func TestProviderImageRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			meta, path := sess.Meta(), sess.TranscriptPath()
+			// The attachment lands under the session scratch, which a disposable
+			// scratch removes at Close; read it while the session is still open.
+			storedPath := filepath.Join(sessionScratchDir(t, sess), uploadsSubdir, sanitizeAttachmentFilename(input.Name, input.MediaType))
+			stored, readErr := os.ReadFile(storedPath)
 			sess.Close()
 			evs := collect()
 			if len(toolInputs) != 1 || !reflect.DeepEqual(toolInputs[0], map[string]any{"value": "input-sentinel"}) {
@@ -170,9 +175,8 @@ func TestProviderImageRecovery(t *testing.T) {
 				t.Errorf("durable completions/communications = %d/%d, want 1/1", completions, communications)
 			}
 			providerRecoveryHistory(t, ResumeHistory(entries), original)
-			stored, err := os.ReadFile(expectedAttachmentPath(t, dir, meta.ID, input))
-			if err != nil {
-				t.Fatal(err)
+			if readErr != nil {
+				t.Fatal(readErr)
 			}
 			if !bytes.Equal(stored, original) || sha256.Sum256(stored) != originalHash || sha256.Sum256(input.Data) != originalHash {
 				t.Fatal("original attachment bytes/hash changed")

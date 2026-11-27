@@ -1,0 +1,499 @@
+package agent
+
+// Durable materialization of user-input attachments into the session scratch.
+// Pasted images reach the model as inline ContentImage parts, but a file that
+// will not fit in context — a PDF, a CSV, a log, an oversized image — is only
+// useful if its bytes exist somewhere the model can read again. Every accepted
+// attachment is written under <scratchDir>/uploads/ so the model's file tools
+// and shell commands reach it in every sandbox mode, and the recorded user
+// message names a stable, re-readable path.
+//
+// The write is two-phase. Bytes stage into a unique 0600 ".staging-*" file
+// inside uploads/, are flushed, and are then promoted by hard link to a
+// sanitized name. os.Link never overwrites or follows an existing entry, so a
+// planted symlink or a same-named file is refused rather than replaced; an
+// existing regular file holding the same SHA-256 is reused, so retries and
+// repeated pastes of identical bytes are idempotent.
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/execsupport/fsatomic"
+)
+
+// uploadsSubdir is the per-session directory, under the session's scratch
+// directory, where materialized attachments live. It is the directory the
+// session prompt names as $EVENER_SCRATCH_DIR/uploads/.
+const uploadsSubdir = "uploads"
+
+// stagedAttachmentPrefix names an attachment's staging file. Session IDs and
+// filenames never start with a dot, so the prefix cannot collide with a
+// promoted attachment, and a restore sweep recognizes exactly these entries.
+const stagedAttachmentPrefix = ".staging-"
+
+const (
+	// attachmentStemMaxBytes caps the sanitized stem. The extension is kept
+	// whole, so a long page title cannot push the name past the filesystem's
+	// per-component limit.
+	attachmentStemMaxBytes = 120
+	// attachmentCollisionSHALen is how many hex digest characters the
+	// collision fallback carries: enough to separate distinct content, short
+	// enough to stay readable.
+	attachmentCollisionSHALen = 8
+	// attachmentFallbackName is the stem an empty or unusable original name
+	// degrades to, with a media-typed extension when one is known.
+	attachmentFallbackName = "attachment"
+)
+
+// stagedAttachmentFile is one staged attachment awaiting promotion. TempPath
+// names the unique staging file; the rest is the metadata promotion records.
+type stagedAttachmentFile struct {
+	TempPath  string
+	OrigName  string
+	MediaType string
+	SHA       string
+	Size      int64
+	Marker    int
+}
+
+// persistInputImages materializes each image's bytes under the session
+// scratch's uploads directory and returns copies of the attachments carrying
+// their on-disk Path. Sessions without a state directory (library/test shape)
+// get their input back untouched, and a write failure degrades the same way:
+// the image still rides the turn inline and its Path stays empty, so nothing
+// is announced that a reader could not fetch. Each failure is reported as a
+// warning on the general channel — firing the Notification hook like every
+// other session file I/O failure — instead of failing the turn. A stored path
+// the session's own file tools cannot read also stays unannounced: the file is
+// still written for unrestricted readers, but the note promising a read_file
+// must only name a path the model can actually fetch.
+func (s *Session) persistInputImages(images []ImageAttachment) []ImageAttachment {
+	if s == nil || len(images) == 0 || s.stateDir == "" {
+		return images
+	}
+	out := slices.Clone(images)
+	// The note promises read_file; a session whose registry does not carry the
+	// tool (role toolsets are plugin-configurable) must not hear that promise.
+	// The stored bytes are for later readers regardless.
+	announceStoredPath := s.reg.Get("read_file") != nil
+	uploadsDir, _, err := s.ensureUploadsDir()
+	if err != nil {
+		s.emit(events.WarningData{Message: fmt.Sprintf("persist input attachments: %v", err)})
+		return out
+	}
+	for i := range out {
+		if out[i].Path != "" {
+			continue // already persisted by an earlier build of the same input
+		}
+		name := sanitizeAttachmentFilename(out[i].Name, out[i].MediaType)
+		staged, err := stageAttachmentBytes(uploadsDir, out[i].Data, out[i].Name, out[i].MediaType, 0)
+		if err != nil {
+			s.emit(events.WarningData{Message: fmt.Sprintf("persist input attachment %q: %v", name, err)})
+			continue
+		}
+		file, err := promoteStagedAttachment(uploadsDir, staged)
+		if err != nil {
+			s.emit(events.WarningData{Message: fmt.Sprintf("persist input attachment %q: %v", name, err)})
+			continue
+		}
+		if !announceStoredPath || !s.fileToolsCanRead(file.Path) {
+			continue
+		}
+		out[i].Path = file.Path
+	}
+	return out
+}
+
+// ensureUploadsDir returns the session's uploads directory, provisioning the
+// session scratch first when needed, and reports whether this call provisioned
+// the scratch. It creates uploads/ 0700 and verifies the leaf is a real
+// directory: MkdirAll's Stat follows a symlink planted there, so without the
+// check a link would succeed and be written through.
+//
+// A scratch this call provisioned is swept for leftover staging files: the
+// directory can have been reopened after a crash, and no other operation in
+// this process can be staging into it yet (the lease was just taken).
+func (s *Session) ensureUploadsDir() (uploadsDir string, createdScratch bool, err error) {
+	le, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	if !ok {
+		return "", false, errors.New("attachment materialization requires a local execution environment")
+	}
+	scratch, created, err := le.EnsureSessionScratch()
+	if err != nil {
+		return "", false, err
+	}
+	if scratch == "" {
+		return "", false, errors.New("attachment materialization requires a session scratch directory")
+	}
+	uploads := filepath.Join(scratch, uploadsSubdir)
+	if err := ensurePrivateDir(uploads); err != nil {
+		return "", created, err
+	}
+	if created {
+		sweepStagedAttachmentTemps(uploads)
+	}
+	return uploads, created, nil
+}
+
+// ensurePrivateDir creates dir 0700, or accepts an existing real directory and
+// tightens its mode. MkdirAll's mode applies only at creation, so a directory
+// left wider by a predecessor or a restore is corrected on the next write: the
+// uploads are private to the session's user.
+func ensurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%q is not a directory", dir)
+	}
+	return os.Chmod(dir, 0o700)
+}
+
+// stageAttachmentBytes writes data into a unique 0600 ".staging-*" file in
+// uploadsDir, flushes it, and returns the staged descriptor. os.CreateTemp
+// supplies a name with no client-controlled characters, so identical names and
+// bytes from concurrent callers can never collide, and the file is durable
+// before promotion can publish it. The caller owns the temp file: promotion
+// removes it, and a failed staging attempt removes its own.
+func stageAttachmentBytes(uploadsDir string, data []byte, origName, mediaType string, marker int) (stagedAttachmentFile, error) {
+	f, err := os.CreateTemp(uploadsDir, stagedAttachmentPrefix+"*")
+	if err != nil {
+		return stagedAttachmentFile{}, err
+	}
+	tempPath := f.Name()
+	remove := true
+	defer func() {
+		if remove {
+			_ = f.Close()
+			_ = os.Remove(tempPath)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		return stagedAttachmentFile{}, err
+	}
+	if _, err := f.Write(data); err != nil {
+		return stagedAttachmentFile{}, err
+	}
+	// The bytes must be on disk before the note naming them can be recorded:
+	// a crash right after the turn is persisted would otherwise leave the
+	// model holding a promised path whose bytes never landed.
+	if err := f.Sync(); err != nil {
+		return stagedAttachmentFile{}, err
+	}
+	if err := f.Close(); err != nil {
+		return stagedAttachmentFile{}, err
+	}
+	remove = false
+	sum := sha256.Sum256(data)
+	return stagedAttachmentFile{
+		TempPath:  tempPath,
+		OrigName:  origName,
+		MediaType: detectAttachmentMediaType(origName, mediaType, data),
+		SHA:       hex.EncodeToString(sum[:]),
+		Size:      int64(len(data)),
+		Marker:    marker,
+	}, nil
+}
+
+// promoteStagedAttachment links a staged file into uploadsDir under its
+// sanitized name, reusing an identical existing file, and returns the recorded
+// descriptor. The staging temp is always removed, whether promotion succeeded
+// or not.
+//
+// When the sanitized name already holds anything that is not an identical
+// regular file, promotion falls back to "<stem>-<sha8><ext>"; when that is
+// taken too, it refuses rather than overwrite. The directory entry is then
+// flushed so a crash cannot leave the transcript naming a path whose name
+// never landed.
+func promoteStagedAttachment(uploadsDir string, staged stagedAttachmentFile) (schema.AttachedFile, error) {
+	defer func() { _ = os.Remove(staged.TempPath) }()
+	name := sanitizeAttachmentFilename(staged.OrigName, staged.MediaType)
+	finalName, err := linkAttachment(uploadsDir, name, staged)
+	if err != nil {
+		return schema.AttachedFile{}, err
+	}
+	if err := fsatomic.SyncDir(uploadsDir); err != nil {
+		return schema.AttachedFile{}, err
+	}
+	return schema.AttachedFile{
+		Name:      name,
+		MediaType: staged.MediaType,
+		Size:      staged.Size,
+		SHA:       staged.SHA,
+		Path:      filepath.Join(uploadsDir, finalName),
+		Marker:    staged.Marker,
+	}, nil
+}
+
+// linkAttachment publishes the staged bytes under name, or under the SHA
+// fallback when name is taken by something else. It returns the filename used.
+func linkAttachment(uploadsDir, name string, staged stagedAttachmentFile) (string, error) {
+	outcome, err := linkAttachmentAt(filepath.Join(uploadsDir, name), staged)
+	if err != nil {
+		return "", err
+	}
+	if outcome != attachmentNameTaken {
+		return name, nil
+	}
+	fallback := attachmentCollisionName(name, staged.SHA)
+	outcome, err = linkAttachmentAt(filepath.Join(uploadsDir, fallback), staged)
+	if err != nil {
+		return "", err
+	}
+	if outcome == attachmentNameTaken {
+		return "", fmt.Errorf("attachment %q: both %q and %q are taken by other entries", staged.OrigName, name, fallback)
+	}
+	return fallback, nil
+}
+
+// attachmentLinkOutcome is what a hard-link attempt found at its target.
+type attachmentLinkOutcome int
+
+const (
+	// attachmentLinked means the staging file was linked into place.
+	attachmentLinked attachmentLinkOutcome = iota
+	// attachmentDeduped means the target already held an identical regular
+	// file, so the existing entry is reused and the staging file is dropped.
+	attachmentDeduped
+	// attachmentNameTaken means the target holds something else: a different
+	// regular file, a symlink, or another non-regular entry.
+	attachmentNameTaken
+)
+
+// linkAttachmentAt makes one hard-link attempt. os.Link is atomic against the
+// directory entry and never overwrites or follows an existing one, so a
+// planted symlink is refused with EEXIST and left untouched. An EEXIST target
+// is validated through the no-follow open: only a regular file whose digest
+// and size match is a dedupe hit.
+func linkAttachmentAt(path string, staged stagedAttachmentFile) (attachmentLinkOutcome, error) {
+	err := os.Link(staged.TempPath, path)
+	if err == nil {
+		return attachmentLinked, nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return attachmentNameTaken, err
+	}
+	if match, verifyErr := attachmentFileMatches(path, staged.SHA, staged.Size); verifyErr == nil && match {
+		return attachmentDeduped, nil
+	}
+	return attachmentNameTaken, nil
+}
+
+// attachmentFileMatches reports whether path is a regular file (never a
+// symlink or other non-regular entry) whose size and SHA-256 equal want. The
+// entry is opened once through the no-follow guard, so nothing can be swapped
+// between the check and the read.
+func attachmentFileMatches(path, wantSHA string, wantSize int64) (bool, error) {
+	f, err := execenv.OpenRegularNoFollow(path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }() // read-only handle; close error is immaterial
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if info.Size() != wantSize {
+		return false, nil
+	}
+	digest := sha256.New()
+	if _, err := io.Copy(digest, f); err != nil {
+		return false, err
+	}
+	return hex.EncodeToString(digest.Sum(nil)) == wantSHA, nil
+}
+
+// attachmentCollisionName returns "<stem>-<sha8><ext>", preserving the
+// attachment's extension (including a compound archive suffix).
+func attachmentCollisionName(name, sha string) string {
+	short := sha
+	if len(short) > attachmentCollisionSHALen {
+		short = short[:attachmentCollisionSHALen]
+	}
+	stem, ext := splitAttachmentExtension(name)
+	return stem + "-" + short + ext
+}
+
+// sweepStagedAttachmentTemps removes leftover staging files from uploadsDir.
+// A crash between staging and promotion leaves them behind; a promoted
+// attachment never carries the staging prefix. A symlink planted under the
+// prefix is removed itself, never followed.
+func sweepStagedAttachmentTemps(uploadsDir string) {
+	entries, err := os.ReadDir(uploadsDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), stagedAttachmentPrefix) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(uploadsDir, entry.Name()))
+	}
+}
+
+// sanitizeAttachmentFilename derives the stored filename for an attachment:
+// the original basename — both separators stripped — restricted to
+// filesystem-safe ASCII, capped in length, plus the extension the original
+// name carried. A name with nothing usable falls back to "attachment" with a
+// media-typed extension when one is known. The result never names a parent
+// directory, never begins with a dot (so a planted ".staging-*" cannot be
+// impersonated), and never ends in a bare dot or underscore.
+func sanitizeAttachmentFilename(origName, mediaType string) string {
+	base := strings.ReplaceAll(origName, `\`, "/")
+	base = filepath.Base(base)
+	stem, ext := splitAttachmentExtension(base)
+	stem = sanitizeAttachmentComponent(stem)
+	ext = sanitizeAttachmentExtension(ext)
+	if stem == "" {
+		stem = attachmentFallbackName
+		if ext == "" {
+			ext = attachmentExtensionForMediaType(mediaType)
+		}
+	}
+	return truncateAttachmentStem(stem) + ext
+}
+
+// splitAttachmentExtension separates a filename's stem from its extension,
+// keeping the compound archive suffixes a single filepath.Ext would split.
+func splitAttachmentExtension(base string) (stem, ext string) {
+	lower := strings.ToLower(base)
+	for _, compound := range []string{".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"} {
+		if strings.HasSuffix(lower, compound) {
+			cut := len(base) - len(compound)
+			return base[:cut], base[cut:]
+		}
+	}
+	ext = filepath.Ext(base)
+	stem = strings.TrimSuffix(base, ext)
+	if stem == "" {
+		// A name that is all extension (".bashrc") keeps the whole name as its
+		// stem so the result is a usable name rather than a bare dot.
+		stem, ext = base, ""
+	}
+	return stem, ext
+}
+
+// sanitizeAttachmentComponent restricts s to filesystem-safe ASCII, replacing
+// every other rune with "_", and trims the leading/trailing dots and
+// underscores that would produce a hidden or empty name. Every emitted rune is
+// one ASCII byte, so the cap is byte-accurate.
+func sanitizeAttachmentComponent(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('_')
+		}
+	}
+	return strings.Trim(b.String(), "._")
+}
+
+// sanitizeAttachmentExtension keeps an extension's leading dot and restricts
+// its body the same way as a stem, dropping the dot when nothing is left.
+func sanitizeAttachmentExtension(ext string) string {
+	if !strings.HasPrefix(ext, ".") {
+		return ""
+	}
+	body := sanitizeAttachmentComponent(strings.TrimPrefix(ext, "."))
+	if body == "" {
+		return ""
+	}
+	return "." + body
+}
+
+// truncateAttachmentStem caps a sanitized stem at attachmentStemMaxBytes,
+// trimming a trailing partial rune and the punctuation that would otherwise
+// dangle before the extension.
+func truncateAttachmentStem(stem string) string {
+	if len(stem) <= attachmentStemMaxBytes {
+		return stem
+	}
+	stem = stem[:attachmentStemMaxBytes]
+	for !utf8.ValidString(stem) {
+		stem = stem[:len(stem)-1]
+	}
+	return strings.TrimRight(stem, "._")
+}
+
+// attachmentExtensionForMediaType maps a MIME type to a canonical extension for
+// a fallback filename, or "" when the platform's MIME table knows none.
+func attachmentExtensionForMediaType(mediaType string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(mediaType))
+	if trimmed == "" {
+		return ""
+	}
+	exts, err := mime.ExtensionsByType(trimmed)
+	if err != nil {
+		return ""
+	}
+	for _, ext := range exts {
+		if sanitized := sanitizeAttachmentExtension(ext); sanitized != "" {
+			return sanitized
+		}
+	}
+	return ""
+}
+
+// detectAttachmentMediaType fills in a best-effort MIME type when the caller
+// supplied none: the original name's extension first, then the bytes' own
+// sniffed type (http.DetectContentType reads at most the first 512 bytes), and
+// application/octet-stream for opaque binaries.
+func detectAttachmentMediaType(origName, mediaType string, data []byte) string {
+	trimmed := strings.ToLower(strings.TrimSpace(mediaType))
+	if trimmed != "" && trimmed != "application/octet-stream" {
+		return trimmed
+	}
+	base := strings.ReplaceAll(origName, `\`, "/")
+	if ext := filepath.Ext(filepath.Base(base)); ext != "" {
+		if byExt := mime.TypeByExtension(ext); byExt != "" {
+			return byExt
+		}
+	}
+	if len(data) > 0 {
+		return http.DetectContentType(data)
+	}
+	return "application/octet-stream"
+}
+
+// fileToolsCanRead reports whether the session's in-process file tools — the
+// layer read_file runs under — may read path, so the attachment note only
+// promises what a tool call can fetch. An unconfined session (no sandbox
+// policy, or an environment other than the local one) reads with plain os.
+//
+// The resolved policy alone does not know the session scratch, which is
+// provisioned after resolution; folding it in with WithSessionScratch is what
+// makes a path under $EVENER_SCRATCH_DIR/uploads/ readable in restricted and
+// read-only sandboxes, exactly as LocalExecutionEnvironment.sandbox() does for
+// the live file-tool layer. persistInputImages always runs without s.mu held,
+// so taking the lock here via currentEnv is safe.
+func (s *Session) fileToolsCanRead(path string) bool {
+	le, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	if !ok || le.Sandbox == nil {
+		return true
+	}
+	policy := *le.Sandbox
+	if scratch := le.SessionScratchDir(); scratch != "" {
+		policy = policy.WithSessionScratch(scratch)
+	}
+	return policy.FileToolCanRead(path)
+}
