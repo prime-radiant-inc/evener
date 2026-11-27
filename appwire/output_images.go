@@ -48,3 +48,14 @@ func MergeInputImages(existing, incoming []InputItem) []InputItem {
 	}
 	return incoming
 }
+
+// MergeInputFiles folds a later item's attached-file list onto an earlier
+// one. Files is omitempty and nothing removes a recorded attachment, so an
+// empty incoming list says nothing about them and the earlier list stands; a
+// non-empty list wins.
+func MergeInputFiles(existing, incoming []AttachedFile) []AttachedFile {
+	if len(incoming) == 0 {
+		return existing
+	}
+	return incoming
+}

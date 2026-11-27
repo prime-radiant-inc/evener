@@ -2,10 +2,126 @@ package appwire
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
 )
+
+func TestNormalizeMutationInputFileItem(t *testing.T) {
+	data := []byte("a,b\n")
+	metadata := map[string]string{"marker": "2"}
+	normalized, err := NormalizeMutationInput([]InputItem{
+		{Type: "file", Name: "  report.csv  ", MediaType: "text/csv", Data: data, Metadata: metadata},
+		{Type: "file", Name: "empty.txt", Data: []byte{}},
+	})
+	if err != nil {
+		t.Fatalf("NormalizeMutationInput: %v", err)
+	}
+	if len(normalized.Items) != 2 {
+		t.Fatalf("normalized items = %#v", normalized.Items)
+	}
+	file := normalized.Items[0]
+	if file.Type != "file" || file.Name != "report.csv" || file.MediaType != "text/csv" ||
+		!slices.Equal(file.Data, []byte("a,b\n")) || file.Metadata["marker"] != "2" {
+		t.Fatalf("normalized file item = %#v", file)
+	}
+	if empty := normalized.Items[1]; empty.Name != "empty.txt" || len(empty.Data) != 0 {
+		t.Fatalf("normalized empty file item = %#v", empty)
+	}
+	data[0] = 'X'
+	metadata["marker"] = "9"
+	if normalized.Items[0].Data[0] != 'a' || normalized.Items[0].Metadata["marker"] != "2" {
+		t.Fatalf("normalized file item aliases caller: %#v", normalized.Items[0])
+	}
+}
+
+func TestNormalizeMutationInputFileItemRejections(t *testing.T) {
+	for name, item := range map[string]InputItem{
+		"blank name":            {Type: "file", Name: "  "},
+		"text":                  {Type: "file", Name: "a.txt", Text: "body"},
+		"url":                   {Type: "file", Name: "a.txt", URL: "https://example.test/a.txt"},
+		"path":                  {Type: "file", Name: "a.txt", Path: "/etc/passwd"},
+		"mentions":              {Type: "file", Name: "a.txt", Mentions: []InputMention{{Kind: "skill", Name: "pkg:probe"}}},
+		"voice presentation":    {Type: "file", Name: "a.txt", VoicePresentation: &VoicePresentationContext{}},
+		"extra metadata key":    {Type: "file", Name: "a.txt", Metadata: map[string]string{"source": "picker"}},
+		"zero marker":           {Type: "file", Name: "a.txt", Metadata: map[string]string{"marker": "0"}},
+		"negative marker":       {Type: "file", Name: "a.txt", Metadata: map[string]string{"marker": "-1"}},
+		"non-numeric marker":    {Type: "file", Name: "a.txt", Metadata: map[string]string{"marker": "two"}},
+		"fractional marker":     {Type: "file", Name: "a.txt", Metadata: map[string]string{"marker": "1.5"}},
+		"oversize file payload": {Type: "file", Name: "big.bin", Data: make([]byte, MaxFileInputBytes+1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := NormalizeMutationInput([]InputItem{item}); err == nil {
+				t.Fatalf("NormalizeMutationInput accepted file item with %s", name)
+			}
+		})
+	}
+}
+
+func TestNormalizeMutationInputImageMarker(t *testing.T) {
+	normalized, err := NormalizeMutationInput([]InputItem{{
+		Type: "image", MediaType: "image/png", Data: []byte{1},
+		Metadata: map[string]string{"marker": "3"},
+	}})
+	if err != nil {
+		t.Fatalf("NormalizeMutationInput: %v", err)
+	}
+	if normalized.Items[0].Metadata["marker"] != "3" {
+		t.Fatalf("normalized image marker = %#v", normalized.Items[0].Metadata)
+	}
+	for name, marker := range map[string]string{"zero": "0", "negative": "-2", "non-numeric": "one"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := NormalizeMutationInput([]InputItem{{
+				Type: "image", Data: []byte{1},
+				Metadata: map[string]string{"marker": marker},
+			}})
+			if err == nil {
+				t.Fatalf("NormalizeMutationInput accepted image marker %q", marker)
+			}
+		})
+	}
+}
+
+func TestValidateFileInputSupport(t *testing.T) {
+	file := []InputItem{{Type: "file", Name: "report.csv", Data: []byte("a")}}
+	text := []InputItem{{Type: "text", Text: "REQUEST_55a"}}
+	mixed := []InputItem{{Type: "text", Text: "REQUEST_55a"}, {Type: "file", Name: "report.csv"}}
+	if err := ValidateFileInputSupport(file, true); err != nil {
+		t.Fatalf("supported file input rejected: %v", err)
+	}
+	if err := ValidateFileInputSupport(text, false); err != nil {
+		t.Fatalf("text input rejected without file support: %v", err)
+	}
+	if err := ValidateFileInputSupport(nil, false); err != nil {
+		t.Fatalf("empty input rejected without file support: %v", err)
+	}
+	if err := ValidateFileInputSupport(file, false); err == nil {
+		t.Fatal("file input accepted without file support")
+	}
+	if err := ValidateFileInputSupport(mixed, false); err == nil {
+		t.Fatal("mixed input with file item accepted without file support")
+	}
+}
+
+func TestValidateMutationStatusParamsCapsClientMutationIDs(t *testing.T) {
+	ids := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("mut-%d", i)
+		}
+		return out
+	}
+	if err := ValidateMutationStatusParams(MutationStatusParams{Ref: "local:th", ClientMutationIDs: ids(64)}); err != nil {
+		t.Fatalf("64 ids rejected: %v", err)
+	}
+	err := ValidateMutationStatusParams(MutationStatusParams{Ref: "local:th", ClientMutationIDs: ids(65)})
+	var wire WireError
+	if !errors.As(err, &wire) || wire.Code != CodeInvalidParams {
+		t.Fatalf("65 ids error = %T (%v), want an InvalidParams WireError", err, err)
+	}
+}
 
 func TestNormalizeMutationInputRejectsNonCanonicalTypes(t *testing.T) {
 	for _, itemType := range []string{"", "input_text", "input_image", "audio"} {

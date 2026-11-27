@@ -282,6 +282,10 @@ type ThreadItem struct {
 	// moves when it completes; a client drops the overlay's execution state
 	// for the item's key once it holds a non-zero value.
 	CompletedAtEntry uint64 `json:"completedAtEntry,omitempty"`
+	// Files are the non-inline attachments carried by a user message. They
+	// never carry raw bytes; Path names the materialized upload on the host
+	// that serves the thread.
+	Files []AttachedFile `json:"files,omitempty"`
 }
 
 type OutputImage struct {
@@ -292,6 +296,18 @@ type OutputImage struct {
 	URL       string `json:"url,omitempty"`
 	SHA       string `json:"sha,omitempty"`
 	Path      string `json:"path,omitempty"`
+}
+
+// AttachedFile describes one recorded file attachment: its display name,
+// media type, size, content hash, the materialized path on the serving host,
+// and the inline marker number that pairs user prose with the attachment.
+type AttachedFile struct {
+	Name      string `json:"name"`
+	MediaType string `json:"mediaType,omitempty"`
+	Size      int64  `json:"size"`
+	SHA       string `json:"sha,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Marker    int    `json:"marker,omitempty"`
 }
 
 // InputMention records one visible selection's UTF-16 offset in a text item.
@@ -1046,6 +1062,32 @@ type MutationReceipt struct {
 	// push to settle those records. Absent on every receipt
 	// that is not a drain's.
 	ConsumedClientMutationIDs []string `json:"consumedClientMutationIds,omitempty"`
+}
+
+// MaxMutationStatusClientIDs bounds one evener/mutation/status query.
+const MaxMutationStatusClientIDs = 64
+
+// MutationStatusParams asks which of the named client mutations the target
+// already settled, so a reconnecting client can settle them without
+// resending attachment payloads.
+type MutationStatusParams struct {
+	Ref               string   `json:"ref,omitempty"`
+	ThreadID          string   `json:"threadId,omitempty"`
+	ClientMutationIDs []string `json:"clientMutationIds"`
+}
+
+// MutationStatusResponse carries one receipt per client mutation the target
+// knows. Unknown IDs are omitted.
+type MutationStatusResponse struct {
+	Receipts []MutationReceipt `json:"receipts"`
+}
+
+// ValidateMutationStatusParams caps one reconnect-settlement query.
+func ValidateMutationStatusParams(p MutationStatusParams) error {
+	if len(p.ClientMutationIDs) > MaxMutationStatusClientIDs {
+		return InvalidParams("clientMutationIds is limited to 64 ids")
+	}
+	return nil
 }
 
 type PendingMutation struct {

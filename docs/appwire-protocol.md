@@ -235,6 +235,7 @@ no router (reserved).
 | `notes/human/set` | both | [NotesHumanSetParams](#noteshumansetparams) | [NotesHumanSetResponse](#noteshumansetresponse) | Atomically accepts the human whiteboard and a notification; returns the canonical note and mutation receipt. |
 | `urls/remove` | both | [UrlsRemoveParams](#urlsremoveparams) | [UrlsRemoveResponse](#urlsremoveresponse) | Removes one session URL list entry by id. |
 | `evener/tasks/list` | both | [TaskListParams](#tasklistparams) | [TaskListResponse](#tasklistresponse) | Lists the session's tasks. |
+| `evener/mutation/status` | both | [MutationStatusParams](#mutationstatusparams) | [MutationStatusResponse](#mutationstatusresponse) | Reports the receipts of the named client mutations the target already knows, so a reconnecting client settles them without resending their payloads. |
 | `evener/jobs/list` | both | [JobsListParams](#jobslistparams) | [JobsListResponse](#jobslistresponse) | Returns the current-session activity tree. Hub-served for exited sessions via the persisted jobs.jsonl fallback; older daemons may still return a flat array in JobsListResponse.Data. |
 | `evener/jobs/output` | both | [JobsOutputParams](#jobsoutputparams) | [JobsOutputResponse](#jobsoutputresponse) | Reads a byte tail of one job's output. Hub-served for exited sessions via the persisted jobs.jsonl fallback. |
 | `evener/jobs/get` | both | [JobsGetParams](#jobsgetparams) | [JobsGetResponse](#jobsgetresponse) | Reads one job's metadata (the activity-tree job shape, including the untruncated command). Hub-served for exited sessions via the persisted jobs.jsonl fallback. |
@@ -535,6 +536,18 @@ Underlying Go kind: `string` (no struct fields).
 | `catalog` | string | yes |  |
 | `revision` | string | yes |  |
 | `unchanged` | bool | yes |  |
+
+
+### `AttachedFile`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `mediaType` | string | yes |  |
+| `size` | int64 |  |  |
+| `sha` | string | yes |  |
+| `path` | string | yes |  |
+| `marker` | int | yes |  |
 
 
 ### `AttentionChanged`
@@ -1455,6 +1468,8 @@ Underlying Go kind: `string` (no struct fields).
 | `transcriptDisplaySettings` | bool | yes |  |
 | `keybindingsSettings` | bool | yes |  |
 | `threadStartIdempotency` | bool | yes |  |
+| `fileInput` | bool | yes |  |
+| `mutationStatusV1` | bool | yes |  |
 
 
 ### `FencingEpoch`
@@ -1558,6 +1573,7 @@ Underlying Go kind: `string` (no struct fields).
 | `kind` | string | yes |  |
 | `emptyTaskUnsupportedReason` | string | yes |  |
 | `emptyTaskUnsupportedNextAction` | string | yes |  |
+| `fileInput` | bool | yes |  |
 
 
 ### `HarnessListParams`
@@ -1908,6 +1924,7 @@ Underlying Go kind: `string` (no struct fields).
 | `lastAttachError` | string | yes |  |
 | `midAttach` | bool |  |  |
 | `removed` | bool |  |  |
+| `fileInput` | \*bool | yes |  |
 | `retainedRows` | \*int | yes |  |
 | `rowsTruncated` | bool | yes |  |
 | `openRemnantId` | string | yes |  |
@@ -2966,6 +2983,22 @@ Underlying Go kind: `string` (no struct fields).
 | `consumedClientMutationIds` | []string | yes |  |
 
 
+### `MutationStatusParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string | yes |  |
+| `threadId` | string | yes |  |
+| `clientMutationIds` | []string |  |  |
+
+
+### `MutationStatusResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `receipts` | [][appwire.MutationReceipt](#mutationreceipt) |  |  |
+
+
 ### `NavigationCapability`
 
 | Field | Go type | Omitempty | Embedded |
@@ -3576,6 +3609,7 @@ Underlying Go kind: `string` (no struct fields).
 | `commandNames` | [][]string | yes |  |
 | `mentions` | [][][appwire.InputMention](#inputmention) | yes |  |
 | `imageCounts` | []int | yes |  |
+| `fileCounts` | []int | yes |  |
 
 
 ### `RemovedRow`
@@ -4738,6 +4772,7 @@ Underlying Go kind: `string` (no struct fields).
 | `rename` | bool |  |  |
 | `skillInput` | bool | yes |  |
 | `commandInput` | bool | yes |  |
+| `fileInput` | bool | yes |  |
 | `stopSubagent` | bool | yes |  |
 | `pageBefore` | bool | yes |  |
 | `voiceArm` | bool | yes |  |
@@ -4890,6 +4925,7 @@ Underlying Go kind: `string` (no struct fields).
 | `version` | uint64 | yes |  |
 | `roundId` | string | yes |  |
 | `completedAtEntry` | uint64 | yes |  |
+| `files` | [][appwire.AttachedFile](#attachedfile) | yes |  |
 
 
 ### `ThreadItemEventKind`

@@ -125,6 +125,9 @@ type HarnessDescriptor struct {
 	Kind                           string `json:"kind,omitempty"`
 	EmptyTaskUnsupportedReason     string `json:"emptyTaskUnsupportedReason,omitempty"`
 	EmptyTaskUnsupportedNextAction string `json:"emptyTaskUnsupportedNextAction,omitempty"`
+	// FileInput is true for harnesses whose start path accepts file
+	// attachments. Older servers omit it, which a client reads as false.
+	FileInput bool `json:"fileInput,omitempty"`
 }
 
 type HarnessListResponse struct {
