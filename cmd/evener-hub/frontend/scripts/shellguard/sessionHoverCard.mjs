@@ -324,6 +324,7 @@ async function shortViewportJourney(driver, viewport) {
     driver.send,
     `(() => {
     const card = window.__sessionHoverGuard.card();
+    const branch = card.querySelector('[data-testid="session-details-branch"]');
     const model = card.querySelector('[data-testid="session-details-model"]');
     const effort = card.querySelector('[data-testid="session-details-effort"]');
     const modelLabelEl = model?.firstElementChild;
@@ -336,7 +337,8 @@ async function shortViewportJourney(driver, viewport) {
       hasGoal: Boolean(card.querySelector('[data-testid="session-details-goal"]')),
       hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
       hasTasks: Boolean(card.querySelector('[data-testid="rail-context-tasks"]')),
-      hasBranch: Boolean(card.querySelector('[data-testid="session-details-branch"]')),
+      hasBranch: Boolean(branch),
+      branchClipped: Boolean(branch && branch.scrollHeight > branch.clientHeight + 1),
       hasModel: Boolean(model),
       hasEffort: Boolean(effort),
       hasUpdated: Boolean(lastSessionValue?.textContent?.trim()),
@@ -366,6 +368,9 @@ async function shortViewportJourney(driver, viewport) {
     throw new Error(`short-viewport hover card dropped primary facts: ${JSON.stringify(facts)}`);
   }
   if (viewport.ref === "local:p0-s2") {
+    if (facts.branchClipped) {
+      throw new Error(`desktop hover card clipped branch suffix: ${JSON.stringify(facts)}`);
+    }
     if (facts.modelClipped || !facts.hasEffort || !facts.effortVisible) {
       throw new Error(`short-viewport hover card clipped model version or effort: ${JSON.stringify(facts)}`);
     }

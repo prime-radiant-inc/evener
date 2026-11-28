@@ -278,6 +278,16 @@ test("sessionDetailRow gives its value the shared value recipe and the caller's 
   );
   const clamped = screen.getByTestId("sentinel-detail");
   expect(classesOf(clamped)).toEqual(expect.arrayContaining([rawStyles.value, rawStyles.clampTwoLines]));
+
+  rerender(
+    <PropertyList
+      layout="inline"
+      rows={[sessionDetailRow(ROW_LABEL, ROW_VALUE, { testId: "sentinel-detail", clampLines: 1 })]}
+    />,
+  );
+  expect(classesOf(screen.getByTestId("sentinel-detail"))).toEqual(
+    expect.arrayContaining([rawStyles.value, rawStyles.clampOneLine]),
+  );
 });
 
 test("sessionDetailRow places a copy action beside a wrapping value", () => {

@@ -53,6 +53,7 @@ const CLASS = {
   metricValue: requireClass(styles.metricValue, "sessionaboutparts.module.css", "metricValue"),
   value: requireClass(styles.value, "sessionaboutparts.module.css", "value"),
   wrapValue: requireClass(styles.wrapValue, "sessionaboutparts.module.css", "wrapValue"),
+  clampOneLine: requireClass(styles.clampOneLine, "sessionaboutparts.module.css", "clampOneLine"),
   clampTwoLines: requireClass(styles.clampTwoLines, "sessionaboutparts.module.css", "clampTwoLines"),
   copyableValue: requireClass(styles.copyableValue, "sessionaboutparts.module.css", "copyableValue"),
   modelLabelClamp: requireClass(styles.modelLabelClamp, "sessionaboutparts.module.css", "modelLabelClamp"),
@@ -356,13 +357,13 @@ export function sessionDetailRow(
     wrap?: boolean;
     copyAction?: ReactNode;
     title?: string;
-    /** Bound a long machine-shaped value to two lines in a surface that cannot
-     * scroll; ordinary values stay on their usual wrapping path. */
-    clampLines?: 2;
+    /** Bound a long machine-shaped value to one or two lines in a surface that
+     * cannot scroll; ordinary values stay on their usual wrapping path. */
+    clampLines?: 1 | 2;
   } = {},
 ): PropertyListRow {
   const { testId, mono = false, wrap = true, copyAction, title, clampLines } = options;
-  const clamp = clampLines === 2 ? CLASS.clampTwoLines : undefined;
+  const clamp = clampLines === 1 ? CLASS.clampOneLine : clampLines === 2 ? CLASS.clampTwoLines : undefined;
   return {
     label,
     mono,

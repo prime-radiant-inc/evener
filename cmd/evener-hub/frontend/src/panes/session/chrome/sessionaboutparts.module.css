@@ -212,6 +212,14 @@
   overflow-wrap: anywhere;
 }
 
+.clampOneLine {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
 .clampTwoLines {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -270,7 +278,7 @@
   gap: var(--space-1) var(--space-3);
 }
 
-.compact .clampTwoLines {
+.compact .headerDetail.clampTwoLines {
   -webkit-line-clamp: 1;
 }
 
@@ -294,6 +302,10 @@
 }
 
 @media (max-height: 560px) {
+  .compact .clampTwoLines {
+    -webkit-line-clamp: 1;
+  }
+
   .compact .stateText {
     -webkit-line-clamp: 2;
   }

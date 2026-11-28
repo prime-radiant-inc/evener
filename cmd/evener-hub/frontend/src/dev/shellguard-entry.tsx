@@ -455,7 +455,9 @@ function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: bo
     modelProvider: ref === "local:p0-s2" ? "anthropic/claude-sonnet-4-5" : `anthropic/${"modelidentifier".repeat(12)}`,
     cwd: `/work/${"directorysegment".repeat(12)}/session`,
     projectPath: "/work",
-    gitInfo: { branch: `feature/${"branchidentifier".repeat(12)}` },
+    gitInfo: {
+      branch: ref === "local:p0-s2" ? "feature/session-hover-card-about" : `feature/${"branchidentifier".repeat(12)}`,
+    },
     ...(turns ? { turns } : {}),
   });
   return {

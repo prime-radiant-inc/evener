@@ -629,8 +629,8 @@ const HOVER_STATE_TONE: Partial<Record<CadenceState, "attention" | "danger">> = 
   failed: "danger",
 };
 
-function machineDetailRow(label: string, value: ReactNode, testId: string) {
-  return sessionDetailRow(label, value, { testId, mono: true, clampLines: 2 });
+function machineDetailRow(label: string, value: ReactNode, testId: string, clampLines: 1 | 2 = 1) {
+  return sessionDetailRow(label, value, { testId, mono: true, clampLines });
 }
 
 function SessionContextCard({
@@ -755,7 +755,7 @@ function SessionContextCard({
         rows={[
           !shortViewport && hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
           !tightViewport && project ? sessionDetailRow("Project", project) : null,
-          branch ? machineDetailRow("Branch", branch, "session-details-branch") : null,
+          branch ? machineDetailRow("Branch", branch, "session-details-branch", 2) : null,
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
       />
