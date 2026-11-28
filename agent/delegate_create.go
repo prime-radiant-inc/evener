@@ -700,7 +700,7 @@ func (runtime delegateRuntime) preseedInput(child *Session, input, transcriptPat
 	if err := child.maybeAppendEnvironmentContext(); err != nil {
 		return fmt.Errorf("append environment context: %w", err)
 	}
-	message := buildUserInputMessage(input, nil)
+	message := buildUserInputMessage(input, nil, nil)
 	if observer := child.cfg.testOnly.delegateInitialInputAppend; observer != nil {
 		observer(child)
 	}

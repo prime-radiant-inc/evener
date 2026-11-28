@@ -418,21 +418,52 @@ func AddressedImageProjector(image llm.ImageData) appwire.InputItem {
 // Exported because agent's fork/edit surface (ForkSessionAtUserTurn) hands a
 // stored turn's text back as editable input and must apply the same rule.
 func UserFacingText(msg llm.Message) string {
+	return UserFacingTextForTurn(msg, false)
+}
+
+// UserFacingTextForTurn is UserFacingText for a recorded turn that also
+// carries non-inline attachments (schema.Turn.Files). A file-only turn has no
+// user prose of its own — its bubble is the attachment list — so it projects
+// an empty text instead of falling back to the machinery manifest the model
+// reads. hasFiles false keeps UserFacingText's machinery-only fallback, which
+// is what a cancelled-watches notice needs.
+func UserFacingTextForTurn(msg llm.Message, hasFiles bool) string {
 	var b strings.Builder
-	hasImage := false
+	hasInline := false
 	for _, p := range msg.Content {
 		if p.Kind == llm.ContentImage {
-			hasImage = true
+			hasInline = true
 			continue
 		}
 		if p.Kind == llm.ContentText && p.Text != "" && !p.Machinery {
 			b.WriteString(p.Text)
 		}
 	}
-	if b.Len() == 0 && !hasImage {
+	if b.Len() == 0 && !hasInline && !hasFiles {
 		return msg.Text()
 	}
 	return b.String()
+}
+
+// FilesFromTurn projects a turn's recorded attachments onto the wire shape.
+// The path rides along because it names the upload on the host serving the
+// thread; no raw bytes ever do.
+func FilesFromTurn(files []schema.AttachedFile) []appwire.AttachedFile {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]appwire.AttachedFile, 0, len(files))
+	for _, file := range files {
+		out = append(out, appwire.AttachedFile{
+			Name:      file.Name,
+			MediaType: file.MediaType,
+			Size:      file.Size,
+			SHA:       file.SHA,
+			Path:      file.Path,
+			Marker:    file.Marker,
+		})
+	}
+	return out
 }
 
 // communicateRawFallbackMaxRunes bounds the raw-arguments fallback a healed
@@ -730,14 +761,16 @@ func projectTurn(turnID string, turnIndex int, turn schema.Turn, reg *ToolCallRe
 		return []appwire.ThreadItem{item}
 	case schema.TurnUserInput:
 		images := ImagesFromContent(turn.Message.Content, imageProjector)
+		files := FilesFromTurn(turn.Files)
 		return []appwire.ThreadItem{{
 			Actor:                projectedActor(turn.Actor),
 			Type:                 "userMessage",
 			ID:                   fmt.Sprintf("item_user_%d", turnIndex),
 			TurnID:               turnID,
 			TranscriptEntryIndex: turnIndex,
-			Text:                 UserFacingText(turn.Message),
+			Text:                 UserFacingTextForTurn(turn.Message, len(files) > 0),
 			Images:               images,
+			Files:                files,
 			Status:               appwire.TurnStatusCompleted,
 			ClientMutationID:     turn.ClientMutationID,
 			Observation:          answerObservation(turnID, turn),
@@ -755,7 +788,8 @@ func projectTurn(turnID string, turnIndex int, turn schema.Turn, reg *ToolCallRe
 			}}
 		}
 		images := ImagesFromContent(turn.Message.Content, imageProjector)
-		text := UserFacingText(turn.Message)
+		files := FilesFromTurn(turn.Files)
+		text := UserFacingTextForTurn(turn.Message, len(files) > 0)
 		if text == "" && len(images) > 0 {
 			text = ImagePlaceholder(len(images))
 		}
@@ -766,6 +800,7 @@ func projectTurn(turnID string, turnIndex int, turn schema.Turn, reg *ToolCallRe
 			TurnID: turnID,
 			Text:   text,
 			Images: images,
+			Files:  files,
 			Status: appwire.TurnStatusCompleted,
 			// SteeringSource persists who sent the steering (issue #24):
 			// "user" reaches the web UI so reload renders human-sent

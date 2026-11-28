@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
@@ -14,13 +15,17 @@ type ImageAttachment struct {
 	MediaType string `json:"media_type"`     // MIME type, e.g. "image/png"
 	Data      []byte `json:"data"`           // raw image bytes (base64 in JSON)
 	Name      string `json:"name,omitempty"` // original filename, when known
-	// Path is the on-disk location the session persisted these bytes to
-	// (agent/image_persist.go), set only when the session has a state
-	// directory. In-session-only metadata: clients never send it, the
-	// user-input event projection does not carry it, and json:"-" keeps it
-	// out of the durable queue snapshots, whose restored entries must stay
-	// wire-shaped so a later build re-derives the path for the machine it
-	// runs on.
+	// Marker is the inline attachment number the user's prose pairs this
+	// image with ("attached image 2"), 0 when the client sent none. It
+	// rides the queue snapshot so a restored entry keeps its pairing.
+	Marker int `json:"marker,omitempty"`
+	// Path is the on-disk location the session materialized these bytes to
+	// under its scratch uploads, set only when the session's own file tools
+	// can read it back. In-session-only metadata: clients never send it,
+	// the user-input event projection does not carry it, and json:"-"
+	// keeps it out of the durable queue snapshots, whose restored entries
+	// must stay wire-shaped so a later build re-derives the path for the
+	// machine it runs on.
 	Path string `json:"-"`
 }
 
@@ -59,17 +64,19 @@ func userInputImagesFromAttachments(images []ImageAttachment) []events.UserInput
 }
 
 // buildUserInputMessage constructs the multi-part user message that begins a
-// turn. Text becomes a ContentText part (omitted only if empty and at least
-// one image is supplied); each image becomes a ContentImage part. Images the
-// session persisted to disk add one trailing ContentText part — a
-// <system-notification> block naming their stored paths — so the model can
-// re-read them later (read_file routes image bytes back into context) even
-// after context folding drops the inline parts.
-func buildUserInputMessage(input string, images []ImageAttachment) llm.Message {
-	if len(images) == 0 {
+// turn. Text becomes a ContentText part (omitted only if empty); each image
+// becomes a ContentImage part. Materialized attachments add one trailing
+// ContentText part — a <system-notification> manifest pairing each with its
+// marker, name, media type, byte size, and stored path — so the model can
+// re-read them later (read_file routes the bytes back into context) even
+// after context folding drops the inline parts. A file-only turn is that
+// manifest alone, which is a valid non-empty user message.
+func buildUserInputMessage(input string, images []ImageAttachment, files []schema.AttachedFile) llm.Message {
+	note := persistedAttachmentNote(images, files)
+	if len(images) == 0 && note == "" {
 		return llm.User(input)
 	}
-	parts := make([]llm.ContentPart, 0, 1+len(images))
+	parts := make([]llm.ContentPart, 0, 2+len(images))
 	if input != "" {
 		parts = append(parts, llm.ContentPart{Kind: llm.ContentText, Text: input})
 	}
@@ -82,26 +89,83 @@ func buildUserInputMessage(input string, images []ImageAttachment) llm.Message {
 			},
 		})
 	}
-	if note := persistedAttachmentNote(images); note != "" {
+	if note != "" {
 		parts = append(parts, llm.MachineryText(note))
 	}
 	return llm.Message{Role: llm.RoleUser, Content: parts}
 }
 
-// persistedAttachmentNote renders the system-notification block naming the
-// on-disk paths of the input's persisted attachments. Empty when nothing
-// was persisted, so stateless sessions keep today's message shape exactly.
-func persistedAttachmentNote(images []ImageAttachment) string {
-	var paths []string
+// persistedAttachmentNote renders the system-notification manifest naming the
+// input's materialized attachments. Every file is listed; an image is listed
+// once it is materialized or carries a marker, so a stateless session's
+// unpersisted paste keeps today's message shape exactly.
+func persistedAttachmentNote(images []ImageAttachment, files []schema.AttachedFile) string {
+	lines := make([]string, 0, len(images)+len(files))
 	for _, img := range images {
-		if img.Path != "" {
-			paths = append(paths, img.Path)
+		if img.Path == "" && img.Marker == 0 {
+			continue
 		}
+		lines = append(lines, attachmentManifestLine("image", img.Marker, img.Name, img.MediaType, int64(len(img.Data)), img.Path))
 	}
-	if len(paths) == 0 {
+	for _, file := range files {
+		lines = append(lines, attachmentManifestLine("file", file.Marker, file.Name, file.MediaType, file.Size, file.Path))
+	}
+	if len(lines) == 0 {
 		return ""
 	}
-	return systemNotificationf("The images attached to this message were saved to disk and can be read again later with the read_file tool:\n%s", strings.Join(paths, "\n"))
+	return systemNotificationf("The attachments to this message were saved to disk and can be read again later with the read_file tool:\n%s", strings.Join(lines, "\n"))
+}
+
+// attachmentManifestLine renders one attachment for the model: its marker
+// label when the client paired it with the prose, its recorded name, media
+// type and exact byte size, and its path only when the session may promise
+// a read of that path.
+func attachmentManifestLine(kind string, marker int, name, mediaType string, size int64, path string) string {
+	var b strings.Builder
+	if marker > 0 {
+		fmt.Fprintf(&b, "attached %s %d: ", kind, marker)
+	}
+	b.WriteString(name)
+	if mediaType != "" {
+		fmt.Fprintf(&b, " (%s, %d bytes)", mediaType, size)
+	} else {
+		fmt.Fprintf(&b, " (%d bytes)", size)
+	}
+	if path != "" {
+		b.WriteString(" at ")
+		b.WriteString(path)
+	}
+	return b.String()
+}
+
+// modelFacingFiles returns the attachments as the model manifest should see
+// them: an entry whose path the session's own file tools cannot read loses
+// that path, so the note never promises a read the tools would refuse. The
+// recorded turn keeps the full attachment.
+func (s *Session) modelFacingFiles(files []schema.AttachedFile) []schema.AttachedFile {
+	if len(files) == 0 || s == nil {
+		return files
+	}
+	out := append([]schema.AttachedFile(nil), files...)
+	for i := range out {
+		if out[i].Path != "" && !s.fileToolsCanRead(out[i].Path) {
+			out[i].Path = ""
+		}
+	}
+	return out
+}
+
+// attachedFileSummary names a turn's attachments for a surface that needs a
+// one-line identity (a title, a search string, an activity label) when the
+// turn carries no prose of its own.
+func attachedFileSummary(files []schema.AttachedFile) string {
+	names := make([]string, 0, len(files))
+	for _, file := range files {
+		if name := strings.TrimSpace(file.Name); name != "" {
+			names = append(names, name)
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 // skillSelectionMarker is the text part a selection-only input carries on its
@@ -116,9 +180,9 @@ func skillSelectionMarker(skillNames []string) string {
 // carry a durable skill selection. Prose and attachments render as
 // themselves; a selection-only input renders the bracketed selection marker so
 // the recorded turn is never an empty user message.
-func buildSelectedUserInputMessage(input string, images []ImageAttachment, skillNames []string) llm.Message {
-	if strings.TrimSpace(input) != "" || len(images) > 0 || len(skillNames) == 0 {
-		return buildUserInputMessage(input, images)
+func buildSelectedUserInputMessage(input string, images []ImageAttachment, files []schema.AttachedFile, skillNames []string) llm.Message {
+	if strings.TrimSpace(input) != "" || len(images) > 0 || len(files) > 0 || len(skillNames) == 0 {
+		return buildUserInputMessage(input, images, files)
 	}
 	return llm.User(skillSelectionMarker(skillNames))
 }

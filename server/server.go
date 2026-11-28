@@ -346,6 +346,7 @@ type Server struct {
 	listModelsFunc           func(context.Context) ([]appwire.ModelDescriptor, error)
 	appSessionActivity       sessionActivityHooks
 	tasksFn                  func() []appwire.Task
+	clientMutationStatusFn   func([]string) []appwire.MutationReceipt
 	jobsFn                   func(context.Context, appwire.JobsListParams) (any, error)
 	jobOutputFn              func(jobID string, beforeBytes *int64, maxBytes int64) (data appwire.JobOutputPage, found bool, err error)
 	jobGetFn                 func(jobID string) (data appwire.JobActivityJob, found bool, err error)
@@ -431,6 +432,8 @@ func NewServer(cfg ServerConfig) *Server {
 			Features: appwire.FeatureSet{
 				VoicePresentationContextV1: true,
 				ConversationProvenance:     true,
+				FileInput:                  true,
+				MutationStatusV1:           true,
 				ThreadList:                 true,
 				ThreadTurnsList:            true,
 				TurnStart:                  true,
@@ -764,6 +767,15 @@ func (s *Server) SetListModelsFunc(fn func(context.Context) ([]appwire.ModelDesc
 func (s *Server) SetTasksFunc(fn func() []appwire.Task) {
 	s.mu.Lock()
 	s.tasksFn = fn
+	s.mu.Unlock()
+}
+
+// SetClientMutationStatusFunc sets the reader behind evener/mutation/status: a
+// reconnecting client settles the mutations it already sent by id instead of
+// resending their attachment payloads. A nil reader answers Unavailable.
+func (s *Server) SetClientMutationStatusFunc(fn func([]string) []appwire.MutationReceipt) {
+	s.mu.Lock()
+	s.clientMutationStatusFn = fn
 	s.mu.Unlock()
 }
 

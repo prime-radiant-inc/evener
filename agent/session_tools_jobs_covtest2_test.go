@@ -615,7 +615,7 @@ func TestCovQueuedEntryPreviewLine(t *testing.T) {
 func TestCovSteeringMessageToLLM(t *testing.T) {
 	t.Parallel()
 	// Text-only — llm.User(text).
-	msg := steeringMessageToLLM(steeringMessage{Text: "hello"})
+	msg := (&Session{}).steeringMessageToLLM(steeringMessage{Text: "hello"})
 	if msg.Role != llm.RoleUser {
 		t.Fatalf("role = %q, want %q", msg.Role, llm.RoleUser)
 	}
@@ -624,7 +624,7 @@ func TestCovSteeringMessageToLLM(t *testing.T) {
 	}
 
 	// With images — multi-part message.
-	msg = steeringMessageToLLM(steeringMessage{
+	msg = (&Session{}).steeringMessageToLLM(steeringMessage{
 		Text:   "see this",
 		Images: []ImageAttachment{{MediaType: "image/png", Data: []byte("data")}},
 	})

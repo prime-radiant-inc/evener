@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 
@@ -744,7 +745,8 @@ func queuedInputFromClientMutation(entry clientMutationQueueEntry) queuedInput {
 			}
 			queued.Text += item.Text
 		case "image":
-			queued.Images = append(queued.Images, ImageAttachment{MediaType: item.MediaType, Data: append([]byte(nil), item.Data...), Name: item.Name})
+			marker, _ := strconv.Atoi(item.Metadata["marker"])
+			queued.Images = append(queued.Images, ImageAttachment{MediaType: item.MediaType, Data: append([]byte(nil), item.Data...), Name: item.Name, Marker: marker})
 		case "skill":
 			// Canonical identities only: bodies load from the recorded sources
 			// at actual consumption, never from the input wire.
@@ -762,12 +764,16 @@ func clientMutationInputWithMentions(text string, images []ImageAttachment, skil
 		input = append(input, appwire.InputItem{Type: "text", Text: text, Mentions: slices.Clone(mentions)})
 	}
 	for _, image := range images {
-		input = append(input, appwire.InputItem{
+		item := appwire.InputItem{
 			Type:      "image",
 			MediaType: image.MediaType,
 			Data:      append([]byte(nil), image.Data...),
 			Name:      image.Name,
-		})
+		}
+		if image.Marker > 0 {
+			item.Metadata = map[string]string{"marker": strconv.Itoa(image.Marker)}
+		}
+		input = append(input, item)
 	}
 	for _, name := range skillNames {
 		input = append(input, appwire.InputItem{Type: "skill", Name: name})
@@ -1804,11 +1810,11 @@ func (s *Session) recordClientMutationFailure(
 			return fmt.Errorf("append environment context: %w", err)
 		}
 		// Persist the failed start's attachments before its turn is built so
-		// the message can name their durable paths (agent/image_persist.go);
+		// the message can name their durable paths (agent/attachment_persist.go);
 		// idempotent by content, so a first attempt that already wrote the
 		// bytes rewrites the same path.
 		queued.Images = s.persistInputImages(queued.Images)
-		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(queued.Text, queued.Images, queued.SkillNames))
+		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(queued.Text, queued.Images, s.modelFacingFiles(queued.Files), queued.SkillNames))
 		turn.Authorship = humanTranscriptAuthorship()
 		turn.CommandInput = commandInputRecordFromQueued(queued)
 		turn.ClientMutationID = clientMutationID

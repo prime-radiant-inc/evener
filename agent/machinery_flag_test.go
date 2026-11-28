@@ -27,7 +27,7 @@ func TestBuildUserInputMessageFlagsPersistedAttachmentNote(t *testing.T) {
 		Name:      "shot.png",
 		Path:      "/state/sessions/s1/attachments/abcdef0123456789-shot.png",
 	}}
-	msg := buildUserInputMessage("what is in this picture?", images)
+	msg := buildUserInputMessage("what is in this picture?", images, nil)
 	if len(msg.Content) != 3 {
 		t.Fatalf("parts=%+v, want prose, image, note", msg.Content)
 	}
@@ -51,7 +51,7 @@ func TestSteeringMessageToLLMFlagsNotificationText(t *testing.T) {
 		Text: callbackWatchesCancelledAtRestartMessage,
 		Kind: events.SteeringKindNotification,
 	}
-	msg := steeringMessageToLLM(notice)
+	msg := (&Session{}).steeringMessageToLLM(notice)
 	if len(msg.Content) != 1 || msg.Content[0].Kind != llm.ContentText {
 		t.Fatalf("notification steering parts=%+v, want one text part", msg.Content)
 	}
@@ -60,7 +60,7 @@ func TestSteeringMessageToLLMFlagsNotificationText(t *testing.T) {
 	}
 
 	human := steeringMessage{Text: "look at this", Source: "user"}
-	humanMsg := steeringMessageToLLM(human)
+	humanMsg := (&Session{}).steeringMessageToLLM(human)
 	if len(humanMsg.Content) != 1 {
 		t.Fatalf("human steering parts=%+v", humanMsg.Content)
 	}

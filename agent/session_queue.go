@@ -199,6 +199,7 @@ func steeringInjectedDataFromMessage(msg steeringMessage) events.SteeringInjecte
 	return events.SteeringInjectedData{
 		Text:             msg.Text,
 		Images:           userInputImagesFromAttachments(msg.Images),
+		Files:            userInputFilesFromAttachments(msg.Files),
 		ClientMutationID: msg.ClientMutationID,
 		StableTurnID:     msg.StableTurnID,
 		Source:           msg.Source,
@@ -549,6 +550,12 @@ func queuedEntryPreviewLine(entry queuedInput) string {
 	}
 	if len(entry.Images) > 1 {
 		return fmt.Sprintf("[%d images]", len(entry.Images))
+	}
+	if len(entry.Files) == 1 {
+		return "[file]"
+	}
+	if len(entry.Files) > 1 {
+		return fmt.Sprintf("[%d files]", len(entry.Files))
 	}
 	if len(entry.SkillNames) == 1 {
 		return "[skill]"
@@ -1081,9 +1088,9 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 		selectionBatch = batch
 	}
 	// Persist the steering's attachments before its turn is built so the
-	// message can name their durable paths (agent/image_persist.go).
+	// message can name their durable paths (agent/attachment_persist.go).
 	msg.Images = s.persistInputImages(msg.Images)
-	t := schema.NewTurn(schema.TurnSteering, steeringMessageToLLM(msg))
+	t := schema.NewTurn(schema.TurnSteering, s.steeringMessageToLLM(msg))
 	t.CommandInput = commandInput
 	t.Message = appendSelectedCommands(t.Message, commandInput, commandBodies)
 	t.SteeringSource = msg.Source
@@ -1467,8 +1474,8 @@ func (s *Session) prependSteering(entries []steeringMessage) {
 // multi-part message via buildUserInputMessage. A selection-only entry
 // renders the bracketed selection marker so the steering turn is never
 // an empty user message.
-func steeringMessageToLLM(entry steeringMessage) llm.Message {
-	msg := buildSelectedUserInputMessage(entry.Text, entry.Images, entry.SkillNames)
+func (s *Session) steeringMessageToLLM(entry steeringMessage) llm.Message {
+	msg := buildSelectedUserInputMessage(entry.Text, entry.Images, s.modelFacingFiles(entry.Files), entry.SkillNames)
 	if entry.Kind != events.SteeringKindNotification {
 		return msg
 	}

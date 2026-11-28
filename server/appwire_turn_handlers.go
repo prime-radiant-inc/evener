@@ -494,6 +494,9 @@ func gateTurnInputWithVoice(items []appwire.InputItem, wired, contentRequired bo
 	if err := appwire.ValidateCommandInputSupport(input.Items, wired); err != nil {
 		return nil, appwire.InvalidParams(err.Error())
 	}
+	if err := appwire.ValidateFileInputSupport(input.Items, wired); err != nil {
+		return nil, appwire.InvalidParams(err.Error())
+	}
 	if contentRequired && !input.HasContent() {
 		return nil, appwire.InvalidParams("input is required")
 	}

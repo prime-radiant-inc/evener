@@ -2395,12 +2395,12 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	s.mu.Unlock()
 
 	// Persist attachments before the turn is built so the message can name
-	// their durable paths (agent/image_persist.go).
+	// their durable paths (agent/attachment_persist.go).
 	images = s.persistInputImages(images)
 
 	if queuedIdentity.ClientMutationID == "" {
 		if !preseededInput {
-			turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, skillInputNames(skillInput)))
+			turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
 			turn.ConversationInputIDs = s.conversationInputIDs("")
 			if internal, _ := ctx.Value(internalTranscriptInputKey{}).(bool); !internal {
 				turn.Authorship = humanTranscriptAuthorship()
@@ -2420,7 +2420,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			}
 		}
 	} else {
-		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, skillInputNames(skillInput)))
+		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
 		turn.ConversationInputIDs = s.conversationInputIDs(queuedIdentity.ClientMutationID)
 		turn.Authorship = humanTranscriptAuthorship()
 		if selected := durableSkillSelectionFromContext(ctx); selected != nil {

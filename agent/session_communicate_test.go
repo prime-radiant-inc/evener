@@ -946,7 +946,7 @@ func TestCommunicate_DrainedImageSteeringRequeuesForPostToolInjection(t *testing
 	if len(drained) != 1 {
 		t.Fatalf("deferred steering entries=%d, want 1", len(drained))
 	}
-	msg := steeringMessageToLLM(drained[0])
+	msg := sess.steeringMessageToLLM(drained[0])
 	var foundImage bool
 	for _, part := range msg.Content {
 		if part.Kind == llm.ContentImage && part.Image != nil && string(part.Image.Data) == "png bytes" {

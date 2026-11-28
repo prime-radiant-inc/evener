@@ -158,7 +158,7 @@ func forkSessionAtUserTurnFS(fs afero.Fs, stateDir, parentID string, divergenceT
 		}
 	}
 
-	return childID, apptranscript.UserFacingText(divergenceEntry.Turn.Message), nil
+	return childID, apptranscript.UserFacingTextForTurn(divergenceEntry.Turn.Message, len(divergenceEntry.Turn.Files) > 0), nil
 }
 
 func forkSessionFS(fs afero.Fs, stateDir, parentID string, divergenceTurn int, editedMessage, parentForkLabel string, opts ...ForkOption) (string, error) {

@@ -547,7 +547,14 @@ func (s *Server) appCapabilitiesLocked(state string, processing bool) appwire.Th
 		// advertised true means every endpoint really consumes selections.
 		SkillInput:   s.skillInputSupportedLocked(),
 		CommandInput: s.skillInputSupportedLocked(),
-		WindowRead:   true,
+		// FileInput advertises that this thread's input-bearing turn mutations
+		// consume {type:"file"} items at the input's actual claim. It shares
+		// the four-seam conjunction with SkillInput for the same reason: an
+		// upload can enter through any of them, so a daemon that wired only
+		// part of them has no consumable file surface. Every handler's own
+		// ValidateFileInputSupport gate enforces its own seam's wiring.
+		FileInput:  s.skillInputSupportedLocked(),
+		WindowRead: true,
 	}
 }
 

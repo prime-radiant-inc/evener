@@ -1903,7 +1903,7 @@ func singleTaskCompletionLLMPayload(t *testing.T, sess *Session) taskCompletionL
 	if len(matches) != 1 {
 		t.Fatalf("tasks-done steering count = %d, want 1", len(matches))
 	}
-	return parseTaskCompletionLLMPayload(t, steeringMessageToLLM(matches[0]))
+	return parseTaskCompletionLLMPayload(t, sess.steeringMessageToLLM(matches[0]))
 }
 
 func parseTaskCompletionLLMPayload(t *testing.T, message llm.Message) taskCompletionLLMPayload {

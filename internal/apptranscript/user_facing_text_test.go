@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -189,5 +190,99 @@ func TestUserFacingTextStripsFlaggedPartRegardlessOfShape(t *testing.T) {
 	}
 	if got, want := UserFacingText(msg), "user prose"; got != want {
 		t.Fatalf("UserFacingText = %q, want %q (the flagged part must strip on the flag alone)", got, want)
+	}
+}
+
+// fileOnlyTurnContent mirrors a file-only composer turn: no prose and no
+// inline image, just the flagged manifest the model reads.
+func fileOnlyTurnContent() []llm.ContentPart {
+	return []llm.ContentPart{flaggedNotificationPart()}
+}
+
+func turnFiles() []schema.AttachedFile {
+	return []schema.AttachedFile{{
+		Name:      "report.csv",
+		MediaType: "text/csv",
+		Size:      12,
+		SHA:       "0123456789abcdef",
+		Path:      "/state/scratch/uploads/report.csv",
+		Marker:    1,
+	}}
+}
+
+// TestUserFacingTextForTurnFileOnlyIsEmpty: a file-only turn projects no user
+// text even though its only content part is machinery, because the files are
+// the bubble.
+func TestUserFacingTextForTurnFileOnlyIsEmpty(t *testing.T) {
+	msg := llm.Message{Role: llm.RoleUser, Content: fileOnlyTurnContent()}
+	if got := UserFacingTextForTurn(msg, true); got != "" {
+		t.Fatalf("file-only user text = %q, want empty", got)
+	}
+	// Without files the same machinery-only message keeps its text, which is
+	// what a cancelled-watches notice needs.
+	if got := UserFacingTextForTurn(msg, false); got == "" {
+		t.Fatal("machinery-only text without files must keep its text")
+	}
+	if got := UserFacingText(msg); got == "" {
+		t.Fatal("UserFacingText must keep machinery-only text")
+	}
+}
+
+// TestProjectTurnUserInputCarriesFiles: a recorded user turn's attachments
+// project onto ThreadItem.Files with their marker, and the item's text stays
+// empty for a file-only turn.
+func TestProjectTurnUserInputCarriesFiles(t *testing.T) {
+	turn := schema.Turn{
+		Kind:    schema.TurnUserInput,
+		Message: llm.Message{Role: llm.RoleUser, Content: fileOnlyTurnContent()},
+		Files:   turnFiles(),
+	}
+	items, _ := ProjectTurnParts("turn_1", 0, turn, NewToolCallRegistry(), nil, nil)
+	if len(items) != 1 {
+		t.Fatalf("items=%+v, want 1 userMessage item", items)
+	}
+	if items[0].Text != "" {
+		t.Errorf("user item text = %q, want empty for a file-only turn", items[0].Text)
+	}
+	if len(items[0].Files) != 1 || items[0].Files[0].Name != "report.csv" || items[0].Files[0].Marker != 1 {
+		t.Fatalf("user item files = %+v, want the recorded upload", items[0].Files)
+	}
+	if items[0].Files[0].Path != "/state/scratch/uploads/report.csv" {
+		t.Errorf("user item file path = %q, want the recorded path", items[0].Files[0].Path)
+	}
+}
+
+// TestProjectTurnSteeringCarriesFiles: a recorded steering turn's attachments
+// project onto ThreadItem.Files too.
+func TestProjectTurnSteeringCarriesFiles(t *testing.T) {
+	turn := schema.Turn{
+		Kind:    schema.TurnSteering,
+		Message: llm.Message{Role: llm.RoleUser, Content: fileOnlyTurnContent()},
+		Files:   turnFiles(),
+	}
+	items, _ := ProjectTurnParts("turn_1", 0, turn, NewToolCallRegistry(), nil, nil)
+	if len(items) != 1 || items[0].Type != "steering" {
+		t.Fatalf("items=%+v, want 1 steering item", items)
+	}
+	if items[0].Text != "" {
+		t.Errorf("steering item text = %q, want empty for a file-only turn", items[0].Text)
+	}
+	if len(items[0].Files) != 1 || items[0].Files[0].Marker != 1 {
+		t.Fatalf("steering item files = %+v, want the recorded upload", items[0].Files)
+	}
+}
+
+// TestMergeThreadItemsKeepsFilesWhenIncomingEmpty pins the merge rule: an
+// empty incoming file list says nothing about the earlier item's attachments.
+func TestMergeThreadItemsKeepsFilesWhenIncomingEmpty(t *testing.T) {
+	existing := appwire.ThreadItem{Files: FilesFromTurn(turnFiles())}
+	merged := MergeThreadItems(existing, appwire.ThreadItem{Text: "later"})
+	if len(merged.Files) != 1 || merged.Files[0].Name != "report.csv" {
+		t.Fatalf("merged files = %+v, want the earlier attachment kept", merged.Files)
+	}
+	incoming := appwire.ThreadItem{Files: []appwire.AttachedFile{{Name: "newer.csv"}}}
+	merged = MergeThreadItems(existing, incoming)
+	if len(merged.Files) != 1 || merged.Files[0].Name != "newer.csv" {
+		t.Fatalf("merged files = %+v, want the later attachment", merged.Files)
 	}
 }

@@ -3290,9 +3290,14 @@ func (s *Session) extractOriginalPrompt() string {
 	for _, t := range s.history {
 		if t.Kind == schema.TurnUserInput {
 			// The first user input may carry machinery note parts (the
-			// attachment persistence note); OriginalPrompt feeds titles and
-			// search, so project the user's own words only.
-			return apptranscript.UserFacingText(t.Message)
+			// attachment manifest); OriginalPrompt feeds titles and search,
+			// so project the user's own words only. A file-only input has
+			// none, and is identified by its attachment names instead.
+			text := apptranscript.UserFacingTextForTurn(t.Message, len(t.Files) > 0)
+			if text == "" && len(t.Files) > 0 {
+				return attachedFileSummary(t.Files)
+			}
+			return text
 		}
 	}
 	return s.cfg.spawn.subagentTask

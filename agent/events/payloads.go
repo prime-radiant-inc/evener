@@ -499,6 +499,7 @@ var AllSteeringKinds = []string{
 type SteeringInjectedData struct {
 	Text             string           `json:"text"`
 	Images           []UserInputImage `json:"images,omitempty"`
+	Files            []UserInputFile  `json:"files,omitempty"`
 	ClientMutationID string           `json:"client_mutation_id,omitempty"`
 	StableTurnID     string           `json:"stable_turn_id,omitempty"`
 	// Source carries the steering provenance: SteeringSourceUser for
