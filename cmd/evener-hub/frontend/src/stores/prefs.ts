@@ -311,12 +311,16 @@ export const SIDEBAR_WIDTH_DEFAULT = 280;
 // row's content overflows the rail and Hide sidebar paints outside the sidebar.
 export const SIDEBAR_WIDTH_MIN_TOUCH = 256;
 
+function pointerWidthFloor(fine: number, touch: number): number {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return fine;
+  return window.matchMedia("(any-pointer: coarse)").matches ? touch : fine;
+}
+
 /** The width floor for this input. A touch target is 44px, not 32px, so the
  * header's own content sets a higher floor there. Read at call time rather than
  * captured, because a 2-in-1 can gain or lose a touchscreen mid-session. */
 export function sidebarWidthMin(): number {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return SIDEBAR_WIDTH_MIN;
-  return window.matchMedia("(any-pointer: coarse)").matches ? SIDEBAR_WIDTH_MIN_TOUCH : SIDEBAR_WIDTH_MIN;
+  return pointerWidthFloor(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MIN_TOUCH);
 }
 
 export function clampSidebarWidth(value: number, min = sidebarWidthMin(), max = SIDEBAR_WIDTH_MAX): number {
@@ -336,17 +340,15 @@ const OVERVIEW_VIEWPORT_RESERVE = 560;
 
 export interface OverviewWidthBoundsOptions {
   min?: number;
-  railWidth?: number;
 }
 
 export function overviewWidthMin(): number {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return OVERVIEW_WIDTH_MIN;
-  return window.matchMedia("(any-pointer: coarse)").matches ? OVERVIEW_WIDTH_MIN_TOUCH : OVERVIEW_WIDTH_MIN;
+  return pointerWidthFloor(OVERVIEW_WIDTH_MIN, OVERVIEW_WIDTH_MIN_TOUCH);
 }
 
 export function overviewWidthMax(viewportWidth?: number, options?: OverviewWidthBoundsOptions): number {
-  const min = options?.min ?? overviewWidthMin();
   if (viewportWidth === undefined || !Number.isFinite(viewportWidth)) return OVERVIEW_WIDTH_MAX;
+  const min = options?.min ?? overviewWidthMin();
   return Math.min(OVERVIEW_WIDTH_MAX, Math.max(min, Math.round(viewportWidth - OVERVIEW_VIEWPORT_RESERVE)));
 }
 
@@ -356,7 +358,7 @@ export function clampOverviewWidth(
   options?: OverviewWidthBoundsOptions,
 ): number {
   const min = options?.min ?? overviewWidthMin();
-  const max = overviewWidthMax(viewportWidth, { ...options, min });
+  const max = overviewWidthMax(viewportWidth, { min });
   if (!Number.isFinite(value)) return Math.min(max, Math.max(min, OVERVIEW_WIDTH_DEFAULT));
   return Math.round(Math.min(max, Math.max(min, value)));
 }
@@ -565,9 +567,7 @@ function loadInitialState(): Omit<
     phoneDensity,
     sidebarHidden: readBool("sidebarHidden", false),
     sidebarWidth: readNumber("sidebarWidth", SIDEBAR_WIDTH_DEFAULT, clampSidebarWidth),
-    overviewWidth: readNumber("overviewWidth", clampOverviewWidth(OVERVIEW_WIDTH_DEFAULT), (value) =>
-      clampOverviewWidth(value),
-    ),
+    overviewWidth: readNumber("overviewWidth", clampOverviewWidth(OVERVIEW_WIDTH_DEFAULT), clampOverviewWidth),
     sidebarGrouping: readEnum("sidebarGrouping", SIDEBAR_GROUPING_VALUES, "project-host"),
     sessionListStyle: {
       phone: readSessionListStyle("phone"),

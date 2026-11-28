@@ -63,12 +63,11 @@
   flex: none;
 }
 
-/* Desktop Overview aligns its header height and bottom rule with PaneScaffold's
- * header while placing Hide Overview at the inner-left seam. */
+/* Desktop Overview matches PaneScaffold's vertical header padding so their
+ * bottom rules align while placing Hide Overview at the inner-left seam. */
 .sidebar:not(.sidebarMobile) .head {
   align-items: center;
   padding: var(--space-3);
-  min-height: calc(var(--space-3) * 2 + var(--line-height-title) * var(--font-size-pane-title) + 1px);
 }
 
 .body {

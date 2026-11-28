@@ -196,10 +196,15 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
   }, [mobile, open]);
-  const minWidth = overviewWidthMin();
-  const maxWidth = overviewWidthMax(viewportWidth, { min: minWidth });
-  const displayWidth = clampOverviewWidth(overviewWidth, viewportWidth, { min: minWidth });
-  const defaultWidth = clampOverviewWidth(OVERVIEW_WIDTH_DEFAULT, viewportWidth, { min: minWidth });
+  const desktopOpen = open && !mobile;
+  const minWidth = desktopOpen ? overviewWidthMin() : OVERVIEW_WIDTH_DEFAULT;
+  const maxWidth = desktopOpen ? overviewWidthMax(viewportWidth, { min: minWidth }) : OVERVIEW_WIDTH_DEFAULT;
+  const displayWidth = desktopOpen
+    ? clampOverviewWidth(overviewWidth, viewportWidth, { min: minWidth })
+    : OVERVIEW_WIDTH_DEFAULT;
+  const defaultWidth = desktopOpen
+    ? clampOverviewWidth(OVERVIEW_WIDTH_DEFAULT, viewportWidth, { min: minWidth })
+    : OVERVIEW_WIDTH_DEFAULT;
   useEffect(
     () => () => {
       if (returnFrame.current !== null) cancelAnimationFrame(returnFrame.current);
@@ -317,16 +322,17 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, close]);
-  const hideControl = (
-    <IconButton
-      ref={hideButton}
-      label="Hide Overview"
-      icon={<OverviewIcon />}
-      variant="quiet"
-      size={mobile ? "sm" : "md"}
-      onClick={close}
-    />
-  );
+  const hideControl =
+    open && scope !== null ? (
+      <IconButton
+        ref={hideButton}
+        label="Hide Overview"
+        icon={<OverviewIcon />}
+        variant="quiet"
+        size={mobile ? "sm" : "md"}
+        onClick={close}
+      />
+    ) : null;
   return (
     <>
       <AnimatePresence initial={false}>

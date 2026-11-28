@@ -1007,19 +1007,12 @@ test("coarse-pointer desktop Overview floors width and double-click reset at OVE
   const originalInnerWidth = window.innerWidth;
   try {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1180 });
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((query: string) => ({
-        matches: query === "(any-pointer: coarse)",
-        media: query,
-        onchange: null,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      })),
-    );
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(any-pointer: coarse)",
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
     connectionStore.getState().connect(activityClient());
     installFocusedScope(ref);
     activitySidebarStore.getState().openWith("about");
@@ -1027,16 +1020,15 @@ test("coarse-pointer desktop Overview floors width and double-click reset at OVE
 
     const sidebar = await screen.findByTestId("activity-sidebar");
     const separator = screen.getByTestId("overview-resize-handle");
-    expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("340px");
-    expect(separator.getAttribute("aria-valuemin")).toBe("340");
-    expect(separator.getAttribute("aria-valuenow")).toBe("340");
-    expect(OVERVIEW_WIDTH_MIN_TOUCH).toBe(340);
+    expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe(`${OVERVIEW_WIDTH_MIN_TOUCH}px`);
+    expect(separator.getAttribute("aria-valuemin")).toBe(String(OVERVIEW_WIDTH_MIN_TOUCH));
+    expect(separator.getAttribute("aria-valuenow")).toBe(String(OVERVIEW_WIDTH_MIN_TOUCH));
 
     fireEvent.keyDown(separator, { key: "ArrowLeft" });
-    expect(prefsStore.getState().overviewWidth).toBe(356);
+    expect(prefsStore.getState().overviewWidth).toBe(OVERVIEW_WIDTH_MIN_TOUCH + 16);
     fireEvent.doubleClick(separator);
-    expect(prefsStore.getState().overviewWidth).toBe(340);
-    expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("340px");
+    expect(prefsStore.getState().overviewWidth).toBe(OVERVIEW_WIDTH_MIN_TOUCH);
+    expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe(`${OVERVIEW_WIDTH_MIN_TOUCH}px`);
   } finally {
     vi.unstubAllGlobals();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
