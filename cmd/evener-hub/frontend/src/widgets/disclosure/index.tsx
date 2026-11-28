@@ -92,20 +92,17 @@ function DisclosureView({
           if (!disabled) requestToggle();
         }}
       >
-        {variant === "rule" ? (
+        {variant === "rule" || leading !== undefined ? (
           <>
             {leading?.(open)}
             {summary}
           </>
         ) : (
           <span className={CLASS.summaryContent}>
-            {leading?.(open)}
             {summary}
-            {!leading && (
-              <span className={CLASS.chevron} aria-hidden="true">
-                <Chevron open={open} />
-              </span>
-            )}
+            <span className={CLASS.chevron} aria-hidden="true">
+              <Chevron open={open} />
+            </span>
           </span>
         )}
       </summary>

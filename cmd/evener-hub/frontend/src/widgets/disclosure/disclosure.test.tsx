@@ -140,10 +140,8 @@ test("leading receives the widget's open state and summaryClassName lands on the
   const summary = details.querySelector("summary");
   if (summary === null) throw new Error("the disclosure rendered no summary");
   const leading = screen.getByTestId("leading-slot");
-  const content = summary.firstElementChild;
-  if (!(content instanceof HTMLElement)) throw new Error("the disclosure rendered no summary content");
-  expect(content.firstElementChild).toBe(leading);
-  expect(content.lastElementChild).toBe(screen.getByTestId("summary-slot"));
+  expect(summary.firstElementChild).toBe(leading);
+  expect(summary.lastElementChild).toBe(screen.getByTestId("summary-slot"));
   expect(summary.querySelectorAll("svg")).toHaveLength(1);
   expect(leading.getAttribute("data-open")).toBe("false");
   expect(summary.className.split(" ")).toContain("caller-summary");

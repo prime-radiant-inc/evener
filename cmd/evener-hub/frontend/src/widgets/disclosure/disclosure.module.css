@@ -85,8 +85,9 @@
 /* The summary's natural content, centered as a block inside the summary's
  * tap-floor min-height. Keeping the chevron's first-line pin inside this row
  * is what lets a taller-than-text row center its text without lifting the
- * chevron off that text. The rule variant renders no chevron and keeps its
- * direct children, so it does not use this wrapper. */
+ * chevron off that text. The rule variant and a caller that supplies its own
+ * leading slot keep their direct children, so the caller's alignment applies;
+ * neither uses this wrapper. */
 .summaryContent {
   display: flex;
   flex: 1;
