@@ -338,27 +338,17 @@ export const OVERVIEW_WIDTH_MAX = 640;
 export const OVERVIEW_WIDTH_DEFAULT = 320;
 const OVERVIEW_VIEWPORT_RESERVE = 560;
 
-export interface OverviewWidthBoundsOptions {
-  min?: number;
-}
-
 export function overviewWidthMin(): number {
   return pointerWidthFloor(OVERVIEW_WIDTH_MIN, OVERVIEW_WIDTH_MIN_TOUCH);
 }
 
-export function overviewWidthMax(viewportWidth?: number, options?: OverviewWidthBoundsOptions): number {
+export function overviewWidthMax(viewportWidth?: number, min = overviewWidthMin()): number {
   if (viewportWidth === undefined || !Number.isFinite(viewportWidth)) return OVERVIEW_WIDTH_MAX;
-  const min = options?.min ?? overviewWidthMin();
   return Math.min(OVERVIEW_WIDTH_MAX, Math.max(min, Math.round(viewportWidth - OVERVIEW_VIEWPORT_RESERVE)));
 }
 
-export function clampOverviewWidth(
-  value: number,
-  viewportWidth?: number,
-  options?: OverviewWidthBoundsOptions,
-): number {
-  const min = options?.min ?? overviewWidthMin();
-  const max = overviewWidthMax(viewportWidth, { min });
+export function clampOverviewWidth(value: number, viewportWidth?: number, min = overviewWidthMin()): number {
+  const max = overviewWidthMax(viewportWidth, min);
   if (!Number.isFinite(value)) return Math.min(max, Math.max(min, OVERVIEW_WIDTH_DEFAULT));
   return Math.round(Math.min(max, Math.max(min, value)));
 }

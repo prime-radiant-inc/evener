@@ -63,11 +63,18 @@
   flex: none;
 }
 
-/* Desktop Overview matches PaneScaffold's vertical header padding so their
- * bottom rules align while placing Hide Overview at the inner-left seam. */
+/* Desktop Overview keeps Hide Overview in a dedicated single chrome row whose
+ * padding matches PaneScaffold's header, so the top divider stays aligned even
+ * when the breadcrumb row below wraps to multiple lines. */
 .sidebar:not(.sidebarMobile) .head {
   align-items: center;
   padding: var(--space-3);
+}
+
+.scopeBar {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--edge);
 }
 
 .body {

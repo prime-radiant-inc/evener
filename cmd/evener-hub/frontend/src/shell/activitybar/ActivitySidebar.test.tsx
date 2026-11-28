@@ -420,7 +420,7 @@ test("the phone puts its Hide control inside the pane and offers no edge Show ch
   expect(within(aside).getByRole("button", { name: "Hide Overview" })).toBeTruthy();
 });
 
-test("desktop Overview places Hide Overview before ScopeCrumbs on the inner seam while mobile keeps it trailing", async () => {
+test("desktop Overview places Hide Overview in a dedicated top chrome row above ScopeCrumbs while mobile keeps it trailing in one header", async () => {
   connectionStore.getState().connect(activityClient());
   installFocusedScope(ref);
   activitySidebarStore.getState().openWith("about");
@@ -430,6 +430,10 @@ test("desktop Overview places Hide Overview before ScopeCrumbs on the inner seam
   const desktopHide = within(desktopAside).getByRole("button", { name: "Hide Overview" });
   const desktopCrumbs = within(desktopAside).getByRole("navigation", { name: "Scope" });
   expect(Boolean(desktopHide.compareDocumentPosition(desktopCrumbs) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  // Desktop Hide Overview owns a dedicated single-row header so a multi-line
+  // wrapping breadcrumb below it never shifts the top chrome rule below the
+  // workspace PaneScaffold header divider.
+  expect(desktopHide.parentElement?.contains(desktopCrumbs)).toBe(false);
   desktop.unmount();
 
   mount(true);
@@ -437,6 +441,7 @@ test("desktop Overview places Hide Overview before ScopeCrumbs on the inner seam
   const mobileHide = within(mobileAside).getByRole("button", { name: "Hide Overview" });
   const mobileCrumbs = within(mobileAside).getByRole("navigation", { name: "Scope" });
   expect(Boolean(mobileCrumbs.compareDocumentPosition(mobileHide) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  expect(mobileHide.parentElement?.contains(mobileCrumbs)).toBe(true);
 });
 
 test("Escape dismisses only an unclaimed sidebar gesture", async () => {

@@ -280,8 +280,9 @@ losing the conversation that made the evidence relevant.
   wide and is user-resizable (`280–640px` on fine pointers, `340–640px` on coarse pointers
   so all six 44px-tap-floor tabs fit without clipping, clamped against narrow desktop
   viewports) from its left edge using the same edge-resize separator contract as the
-  Sessions rail. Its desktop header places Hide Overview on the leading inner seam before
-  the scope breadcrumb and aligns its bottom rule with `PaneScaffold`'s header rule.
+  Sessions rail. Its desktop top chrome row places Hide Overview on the leading inner
+  seam with its bottom rule aligned with `PaneScaffold`'s header rule, and places the
+  wrapping scope breadcrumb directly below that row.
   Both desktop and mobile use one shared `Tabs` underline tablist with six
   two-level headings (About, Links, Agents, Jobs, Watches, Tasks: label on top,
   count underneath; About stays a single centered label) without wrapping onto
@@ -1259,8 +1260,8 @@ crossings, data or reconnect updates, and non-edge content swaps (tab switches, 
 changes, settings sections) change immediately without sliding.
 
 Each desktop docked rail carries its Hide toggle on the inner seam of its own header beside
-the workspace (trailing in the left Sessions rail header, leading before the scope breadcrumb
-in the right Overview header) and, once hidden, a Show chip at the outer shell edge: Show
+the workspace (trailing in the left Sessions rail header, leading in the right Overview's
+top chrome row above its scope breadcrumb) and, once hidden, a Show chip at the outer shell edge: Show
 sidebar for the left rail, Show Overview for the right Overview sidebar. The control uses
 that rail's symbol (`sidebar.leading` or
 `sidebar.trailing`), so the inside toggle and the edge chip read as the same control.

@@ -590,7 +590,6 @@ describe("overviewWidth", () => {
     expect(clampOverviewWidth(OVERVIEW_WIDTH_MIN, 1180)).toBe(OVERVIEW_WIDTH_MIN_TOUCH);
     expect(clampOverviewWidth(420, 1180)).toBe(420);
     expect(overviewWidthMax(600)).toBe(OVERVIEW_WIDTH_MIN_TOUCH);
-    expect(clampOverviewWidth(300, 1180, { min: OVERVIEW_WIDTH_MIN })).toBe(300);
 
     localStorage.setItem(KEY("overviewWidth"), String(OVERVIEW_WIDTH_MIN));
     resetPrefsStoreForTests();

@@ -63,6 +63,7 @@ const CLASS = {
   scope: requireClass(styles.scope, "activitybar.module.css", "scope"),
   pending: requireClass(styles.pending, "activitybar.module.css", "pending"),
   head: requireClass(styles.head, "activitybar.module.css", "head"),
+  scopeBar: requireClass(styles.scopeBar, "activitybar.module.css", "scopeBar"),
   chipBar: requireClass(styles.chipBar, "activitybar.module.css", "chipBar"),
   sidebarExiting: requireClass(styles.sidebarExiting, "activitybar.module.css", "sidebarExiting"),
   body: requireClass(styles.body, "activitybar.module.css", "body"),
@@ -198,12 +199,9 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
   }, [mobile, open]);
   const desktopOpen = open && !mobile;
   const minWidth = desktopOpen ? overviewWidthMin() : OVERVIEW_WIDTH_DEFAULT;
-  const maxWidth = desktopOpen ? overviewWidthMax(viewportWidth, { min: minWidth }) : OVERVIEW_WIDTH_DEFAULT;
+  const maxWidth = desktopOpen ? overviewWidthMax(viewportWidth, minWidth) : OVERVIEW_WIDTH_DEFAULT;
   const displayWidth = desktopOpen
-    ? clampOverviewWidth(overviewWidth, viewportWidth, { min: minWidth })
-    : OVERVIEW_WIDTH_DEFAULT;
-  const defaultWidth = desktopOpen
-    ? clampOverviewWidth(OVERVIEW_WIDTH_DEFAULT, viewportWidth, { min: minWidth })
+    ? clampOverviewWidth(overviewWidth, viewportWidth, minWidth)
     : OVERVIEW_WIDTH_DEFAULT;
   useEffect(
     () => () => {
@@ -333,6 +331,32 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
         onClick={close}
       />
     ) : null;
+  const scopeContent =
+    open && scope !== null ? (
+      <div className={CLASS.scope}>
+        <ScopeCrumbs
+          path={scope.path}
+          hierarchy
+          onNavigate={
+            focusedPane?.type === "sessionZoom"
+              ? (ancestor) => {
+                  // The origin conversation never renders inside a
+                  // separated inspector's cascade, and selecting it
+                  // there is refused: its crumb routes to the
+                  // retained origin pane instead of doing nothing.
+                  const origin = cascadeOriginRef(focusedPane) === ancestor ? cascadeOrigin(focusedPane) : null;
+                  if (origin) {
+                    workspaceStore.getState().focusPane(origin.id);
+                    return;
+                  }
+                  popAgentCascade(focusedPane.id, ancestor);
+                }
+              : undefined
+          }
+        />
+        {!scope.ancestryKnown ? <span className={CLASS.pending}>Finding session context…</span> : null}
+      </div>
+    ) : null;
   return (
     <>
       <AnimatePresence initial={false}>
@@ -345,34 +369,17 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
             exitTransition={exitTransition}
           >
             <FocusScope className={CLASS.focusBody} trap={mobile} autoFocus={false}>
-              <div className={CLASS.head}>
-                {!mobile ? hideControl : null}
-                <div className={CLASS.scope}>
-                  <ScopeCrumbs
-                    path={scope.path}
-                    hierarchy
-                    onNavigate={
-                      focusedPane?.type === "sessionZoom"
-                        ? (ancestor) => {
-                            // The origin conversation never renders inside a
-                            // separated inspector's cascade, and selecting it
-                            // there is refused: its crumb routes to the
-                            // retained origin pane instead of doing nothing.
-                            const origin =
-                              cascadeOriginRef(focusedPane) === ancestor ? cascadeOrigin(focusedPane) : null;
-                            if (origin) {
-                              workspaceStore.getState().focusPane(origin.id);
-                              return;
-                            }
-                            popAgentCascade(focusedPane.id, ancestor);
-                          }
-                        : undefined
-                    }
-                  />
-                  {!scope.ancestryKnown ? <span className={CLASS.pending}>Finding session context…</span> : null}
+              {!mobile ? (
+                <>
+                  <div className={CLASS.head}>{hideControl}</div>
+                  <div className={CLASS.scopeBar}>{scopeContent}</div>
+                </>
+              ) : (
+                <div className={CLASS.head}>
+                  {scopeContent}
+                  {hideControl}
                 </div>
-                {mobile ? hideControl : null}
-              </div>
+              )}
               <OverviewTabs
                 key={scope.leaf.ref}
                 value={tab}
@@ -405,7 +412,7 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
                 width={displayWidth}
                 minWidth={minWidth}
                 maxWidth={maxWidth}
-                defaultWidth={defaultWidth}
+                defaultWidth={OVERVIEW_WIDTH_DEFAULT}
                 cssProperty={OVERVIEW_WIDTH_PROPERTY}
                 label="Resize Overview"
                 testId="overview-resize-handle"
