@@ -35,9 +35,13 @@
 // with no hover to reveal them).
 
 import {
+  effortReadout,
   humanizeState,
   LOCAL_HOST,
   SHUT_DOWN_STATUSES,
+  sessionEffortLevels,
+  type ThreadModel,
+  taskSettledCount,
   watchCadenceLabel,
   watchDurationLabel,
   watchGloss,
@@ -48,6 +52,7 @@ import {
   boardState,
   passedQuotaResetText,
   quotaWaitState,
+  taskLine,
   waitingForQuotaText,
   whyLine,
 } from "@evener/appwire-client/state/navigation";
@@ -59,22 +64,30 @@ import {
   type Ref,
   useCallback,
   useContext,
+  useEffect,
   useRef,
 } from "react";
+import { formatTimestamp } from "../../panes/session/chrome/detailsAccounting";
 import {
+  SessionAboutCaption,
   SessionAboutGroup,
   SessionAboutHeader,
   SessionAboutPropertyGroup,
   SessionAboutStack,
+  SessionGoalReadOnlyGroup,
   SessionHostValue,
   SessionMetricGrid,
   SessionModelValue,
+  SessionUsageGroup,
   sessionDetailRow,
 } from "../../panes/session/chrome/SessionAboutParts";
+import { modelLabel } from "../../panes/session/chrome/statusFormat";
 import { useSessionHost } from "../../panes/session/chrome/useSessionHost";
 import { settingsURLWithQuery } from "../../panes/settings/settingsHost";
+import { useConnectionStore } from "../../stores/connection";
 import { relativeAge, selectPinSectionSummaries, selectSources } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
+import { threadsStore, useThreadsStore } from "../../stores/threads";
 import {
   Button,
   type CadenceState,
@@ -613,14 +626,37 @@ function subagentContext(session: RailSession): string | undefined {
   return parts.length > 0 ? parts.join(", ") : undefined;
 }
 
+// useHoverThreadModel keeps the hover card fed from the store's model for the
+// ref: a pane's own read when one is open, else the lean watched model this
+// card acquires while it is on screen. The lean read (no turns) still carries
+// every About fact the card shows; its rejection is silent because the rail
+// fields are the card's baseline and an offline, deleted, or unreachable ref
+// must leave them standing rather than surface a transport error.
+function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undefined {
+  const hydrated = useThreadsStore((state) => state.threads.get(ref) ?? state.watchedThreads.get(ref));
+  const connected = useConnectionStore((state) => state.state === "ready" && state.client !== null);
+  const hasForeground = useThreadsStore((state) => state.threads.has(ref));
+  useEffect(() => {
+    if (!enabled || !connected || hasForeground) return;
+    threadsStore
+      .getState()
+      .watchThread(ref)
+      .catch(() => {});
+    return () => threadsStore.getState().releaseWatchedThread(ref);
+  }, [ref, enabled, connected, hasForeground]);
+  return hydrated;
+}
+
 function SessionContextCard({
   session,
   effectiveState,
   notStarted,
+  focusTarget,
 }: {
   session: RailSession;
   effectiveState: string;
   notStarted: boolean;
+  focusTarget: () => HTMLElement | null;
 }) {
   // The hover card and the Overview About pane name the host the same way:
   // one manifest label, with the offline marker only when the host is down,
@@ -644,11 +680,46 @@ function SessionContextCard({
   // state word is already settled by the row's own fields.
   const read = useSessionActivityRead(session.ref, state === "working");
   const now = useRailNow();
+  // A dialog opened inside the row focuses its own first control, and that
+  // focus bubbles to the row's HoverCard. The card is covered by the dialog,
+  // so it must not spend the lean read until the dialog is gone; ordinary
+  // hover and keyboard focus still hydrate it.
+  const rowDialogOpen = Boolean(focusTarget()?.querySelector('[role="dialog"]'));
+  const hydrated = useHoverThreadModel(
+    session.ref,
+    !rowDialogOpen && session.offline !== true && host?.online !== false,
+  );
   const status = sessionStatusLabel(session, state, notStarted, read, now);
-  const modelName = session.model_name || session.model;
+  const effortLevels = hydrated ? sessionEffortLevels(hydrated.reasoningEffortLevels, hydrated.supportsReasoning) : [];
+  const effort =
+    hydrated && effortLevels.length > 0
+      ? effortReadout(hydrated.reasoningEffort ?? "", effortLevels, hydrated.defaultReasoningEffort)
+      : null;
+  const modelName = hydrated
+    ? modelLabel(hydrated.modelProvider, hydrated.model) || session.model_name || session.model
+    : session.model_name || session.model;
+  const threadId = hydrated?.threadId || session.session_id;
+  const startedAt = formatTimestamp(hydrated?.createdAt || session.created_at);
+  const projectPath = hydrated?.projectPath && hydrated.projectPath !== hydrated.cwd ? hydrated.projectPath : undefined;
+  const project = session.project || projectPath;
+  const branch = hydrated?.gitBranch || session.branch;
   const tier = session.tier !== undefined && session.tier !== "current" ? session.tier : undefined;
   const age = relativeAge(session.updated_at, now);
   const subagents = subagentContext(session);
+  const currentTask = taskLine(session);
+  const question = session.ask_pending === true ? session.question?.text.trim() : "";
+  const approval =
+    session.approval_pending === true && session.approval_tool
+      ? session.approval_target
+        ? `${session.approval_tool}: ${session.approval_target}`
+        : session.approval_tool
+      : "";
+  const failure = state === "failed" ? (session.failure?.title?.trim() ?? "") : "";
+  const lastMessage =
+    state !== "working" && state !== "needs-you" && state !== "failed" && !notStarted
+      ? session.last_message?.trim()
+      : "";
+  const detail = question || approval || failure || lastMessage || undefined;
   // About's metric grid owns the 2x2 activity layout; a quiet session drops
   // the whole group rather than leaving an empty section and its hairline.
   const activityItems = [
@@ -664,6 +735,14 @@ function SessionContextCard({
           testId: "rail-context-watches",
         }
       : null,
+    session.tasks
+      ? {
+          key: "tasks",
+          label: "Tasks",
+          value: `${taskSettledCount(session.tasks)} / ${session.tasks.total}`,
+          testId: "rail-context-tasks",
+        }
+      : null,
   ];
   return (
     <SessionAboutStack compact dataState={state}>
@@ -674,17 +753,41 @@ function SessionContextCard({
         statusKind={status.kind}
         statusTestId="rail-context-status"
         statusTone={state === "needs-you" ? "attention" : state === "failed" ? "danger" : undefined}
+        detail={detail}
+        detailTestId="rail-context-detail"
       />
-      {activityItems.some((item) => item !== null) ? (
+      {hydrated ? (
+        <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
+      ) : null}
+      {hydrated ? <SessionUsageGroup model={hydrated} now={now} /> : null}
+      {activityItems.some((item) => item !== null) || currentTask !== null ? (
         <SessionAboutGroup label="Activity">
           <SessionMetricGrid items={activityItems} />
+          {currentTask ? (
+            <SessionAboutCaption testId="rail-context-current-task" clamp>
+              {currentTask}
+            </SessionAboutCaption>
+          ) : null}
         </SessionAboutGroup>
       ) : null}
       <SessionAboutPropertyGroup
         label="Workspace"
         rows={[
-          session.project ? sessionDetailRow("Project", session.project) : null,
-          session.branch ? sessionDetailRow("Branch", session.branch, { mono: true }) : null,
+          hydrated?.cwd
+            ? sessionDetailRow("Directory", hydrated.cwd, {
+                testId: "session-details-cwd",
+                mono: true,
+                clampLines: 2,
+              })
+            : null,
+          project ? sessionDetailRow("Project", project) : null,
+          branch
+            ? sessionDetailRow("Branch", branch, {
+                testId: "session-details-branch",
+                mono: true,
+                clampLines: 2,
+              })
+            : null,
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
       />
@@ -692,13 +795,21 @@ function SessionContextCard({
         label="Session"
         rows={[
           modelName
-            ? sessionDetailRow("Model", <SessionModelValue label={modelName} />, {
+            ? sessionDetailRow("Model", <SessionModelValue label={modelName} effort={effort} />, {
                 testId: "session-details-model",
                 mono: true,
+                clampLines: 2,
               })
             : null,
+          sessionDetailRow("Session ID", threadId, {
+            testId: "session-details-id",
+            mono: true,
+            clampLines: 2,
+          }),
+          hydrated?.manager ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" }) : null,
           pinSection ? sessionDetailRow("Pinned", pinSection) : null,
           tier ? sessionDetailRow("Tier", tier) : null,
+          startedAt ? sessionDetailRow("Started", startedAt, { testId: "session-details-created" }) : null,
           age ? sessionDetailRow("Updated", age) : null,
         ]}
       />
@@ -731,7 +842,14 @@ function SessionTitle({
   }, [focusTarget]);
   return (
     <HoverCard
-      label={<SessionContextCard session={session} effectiveState={effectiveState} notStarted={notStarted} />}
+      label={
+        <SessionContextCard
+          session={session}
+          effectiveState={effectiveState}
+          notStarted={notStarted}
+          focusTarget={focusTarget}
+        />
+      }
       focusTarget={focusTarget}
       sideAnchor={sideAnchor}
       longPressEnabled

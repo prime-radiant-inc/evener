@@ -1,4 +1,5 @@
-import type { EvenerWatchInfo, NavigationManifest } from "@evener/appwire-client";
+import type { EvenerWatchInfo, NavigationManifest, ThreadReadResponse } from "@evener/appwire-client";
+import { hydrateThread } from "@evener/appwire-client";
 import {
   keyID,
   type NormalizedResource,
@@ -21,7 +22,8 @@ import { installMobileViewport } from "../../panes/session/testing/mobileViewpor
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { selectRailModel } from "../../stores/navigation/selectors";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { resetThreadsStoreForTests } from "../../stores/threads";
+import { activityDetailsThread } from "../../stores/sessionActivityTestUtils";
+import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { blockBody, mediaBlock, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { LONG_PRESS_MS } from "../../widgets/hovercard";
 import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
@@ -1102,6 +1104,163 @@ describe("compact session status", () => {
 
     const panel = hoverForTooltip(screen.getByText(title));
     expect(within(panel).getByText(title)).toBeTruthy();
+  });
+});
+
+function detailedThread(ref: string): ThreadReadResponse {
+  const read = activityDetailsThread(ref);
+  return {
+    thread: {
+      ...read.thread,
+      evener: {
+        ...read.thread.evener,
+        goal: { objective: "Ship the session hover card", status: "active", iterations: 1 },
+        manager: true,
+        reasoningEffort: "high",
+        reasoningEffortLevels: ["low", "high"],
+        supportsReasoning: true,
+      },
+    },
+  };
+}
+
+describe("session context card rail fields", () => {
+  test("the hover card lists task progress and the task in progress from rail data", () => {
+    renderRow({
+      tasks: { total: 7, done: 3, cancelled: 1, current_id: 5, current: "Fix the settle/drain race" },
+    });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    const activity = within(panel).getByRole("region", { name: "Activity" });
+    expect(within(activity).getByTestId("rail-context-tasks").textContent).toBe("4 / 7");
+    expect(within(activity).getByTestId("rail-context-current-task").textContent).toBe(
+      "Task 5 of 7 · Fix the settle/drain race",
+    );
+  });
+
+  test.each([
+    [
+      "a pending question",
+      { state: "awaiting", ask_pending: true, question: { text: "Which branch?", count: 1 } },
+      "Which branch?",
+    ],
+    [
+      "a pending approval with a target",
+      { state: "active", approval_pending: true, approval_tool: "write", approval_target: "/etc/hosts" },
+      "write: /etc/hosts",
+    ],
+    [
+      "a pending approval without a target",
+      { state: "active", approval_pending: true, approval_tool: "write" },
+      "write",
+    ],
+    ["a failure", { state: "errored", failure: { title: "Settle/drain race" } }, "Settle/drain race"],
+    [
+      "an idle session's last message",
+      { state: "idle", last_message: "Waiting on the drain fix" },
+      "Waiting on the drain fix",
+    ],
+  ] as const)("the header detail reports %s", (_name, overrides, expected) => {
+    renderRow(overrides);
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByTestId("rail-context-detail").textContent).toBe(expected);
+  });
+
+  test("a working session's last message stays out of the header detail", () => {
+    renderRow({ state: "active", last_message: "Waiting on the drain fix" });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).queryByTestId("rail-context-detail")).toBeNull();
+  });
+
+  test("the Session region names the session id and start time from rail data alone", () => {
+    const createdAt = "2026-09-12T19:00:00Z";
+    const session = renderRow({ created_at: createdAt });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    const sessionRegion = within(panel).getByRole("region", { name: "Session" });
+    expect(within(sessionRegion).getByTestId("session-details-id").textContent).toBe(session.session_id);
+    expect(within(sessionRegion).getByTestId("session-details-created").textContent).toBe(
+      new Date(createdAt).toLocaleString(),
+    );
+  });
+});
+
+describe("session context card lean hydration", () => {
+  test("hovering an unopened session reads lean, renders the About details, and releases on hover end", async () => {
+    const ref = "local:a";
+    const client = new FakeClient();
+    client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
+    connectionStore.setState({ state: "ready", client });
+    renderRow({ tasks: { total: 2, done: 1 } });
+
+    const button = screen.getByRole("button", { name: "Fix flaky test" });
+    const panel = hoverForTooltip(button);
+
+    await waitFor(() =>
+      expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
+    );
+    const usage = within(panel).getByRole("region", { name: "Usage" });
+    expect(within(usage).getByTestId("session-details-context")).toBeTruthy();
+    expect(within(usage).getByTestId("session-details-cost").textContent).toBe("~$1.00");
+    expect(within(usage).getByTestId("session-details-tokens")).toBeTruthy();
+    const workspace = within(panel).getByRole("region", { name: "Workspace" });
+    expect(within(workspace).getByTestId("session-details-cwd").textContent).toBe("/work/session");
+    const sessionRegion = within(panel).getByRole("region", { name: "Session" });
+    expect(within(sessionRegion).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
+    expect(within(sessionRegion).getByTestId("session-details-effort").textContent).toBe("high");
+    expect(within(sessionRegion).getByTestId("session-details-manager").textContent).toBe("Manager");
+
+    expect(client.calls.filter((call) => call.method === "thread/read").map((call) => call.params)).toEqual([
+      expect.objectContaining({ ref, includeTurns: false }),
+    ]);
+
+    fireEvent.mouseLeave(button);
+    await waitFor(() => expect(threadsStore.getState().watchedThreads.has(ref)).toBe(false));
+  });
+
+  test("a session already open in a pane renders its Goal and Usage without a read", () => {
+    const ref = "local:a";
+    const client = new FakeClient();
+    connectionStore.setState({ state: "ready", client });
+    threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
+    renderRow();
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
+    expect(within(panel).getByRole("region", { name: "Usage" })).toBeTruthy();
+    expect(client.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
+  });
+
+  test("an offline session skips the read and keeps its rail fields", () => {
+    const client = new FakeClient();
+    connectionStore.setState({ state: "ready", client });
+    renderRow({ offline: true, tasks: { total: 3, done: 1, current: "Drain the queue", current_id: 2 } });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    const activity = within(panel).getByRole("region", { name: "Activity" });
+    expect(within(activity).getByTestId("rail-context-tasks").textContent).toBe("1 / 3");
+    expect(within(activity).getByTestId("rail-context-current-task").textContent).toBe("Task 2 of 3 · Drain the queue");
+    expect(client.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
+  });
+
+  test("a rejected read degrades silently and keeps its rail fields", async () => {
+    const client = new FakeClient();
+    connectionStore.setState({ state: "ready", client });
+    renderRow({ tasks: { total: 3, done: 1 } });
+    const errors = vi.spyOn(console, "error");
+    const warnings = vi.spyOn(console, "warn");
+    try {
+      const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+      await waitFor(() => expect(client.calls.some((call) => call.method === "thread/read")).toBe(true));
+      expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("1 / 3");
+      expect(errors).not.toHaveBeenCalled();
+      expect(warnings).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+      warnings.mockRestore();
+    }
   });
 });
 

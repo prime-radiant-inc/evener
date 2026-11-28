@@ -3,10 +3,18 @@
 Session activity describes the delegates, shell jobs and watches owned by a
 conversation. The primary navigation rail reduces each navigation summary to a
 one-line status and title; its title HoverCard exposes the summary's project,
-host, branch, running-job, subagent, watch, pin-section, tier and age context.
+host, branch, running-job, subagent, watch, task progress (settled of total,
+plus the task in progress), session id, pin-section, tier and age context.
 Those context rows remain a navigation-domain read. The card's status line is
 the exception: on a working row it reads that session's pulse from the
 hub-level [`evener/activity/read`](pulse-meter.md) while the card is open.
+While the card is open it also hydrates the session from one lean
+`thread/read` (`includeTurns: false`), which supplies the goal, usage
+(context, cost and tokens), working directory, model with its reasoning
+effort, Manager role, live session id and start time. The lean model is
+released when the card closes; a session already open in a pane serves those
+facts from its own read without another request, and a session that is
+offline or whose read fails keeps its instant rows and shows no error.
 Hovering the title or focusing its tree row reveals that context; on a
 hoverless device, a long press on the title reveals it, and a tap activates the
 session. The card floats beside the sidebar, aligned with the row, with
