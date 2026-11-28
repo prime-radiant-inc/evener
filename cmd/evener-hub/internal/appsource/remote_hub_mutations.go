@@ -251,6 +251,22 @@ func (s *RemoteHubSource) StopDelegate(ctx context.Context, params appwire.Deleg
 	return out, err
 }
 
+// MutationStatus forwards a reconnect settlement query to the peer hub, which
+// answers from its own daemon or saved journal. The ref is translated into the
+// remote namespace like every other forwarded read.
+func (s *RemoteHubSource) MutationStatus(ctx context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+	ref, err := s.toRemoteRef(params.Ref, params.ThreadID)
+	if err != nil {
+		return appwire.MutationStatusResponse{}, err
+	}
+	remote := params
+	remote.Ref = ref.String()
+	remote.ThreadID = ref.ThreadID
+	var out appwire.MutationStatusResponse
+	err = s.call(ctx, appwire.MethodEvenerMutationStatus, remote, &out)
+	return out, err
+}
+
 func (s *RemoteHubSource) StopJob(ctx context.Context, request appwire.SessionStopRequest) (appwire.SessionStopResponse, error) {
 	ref := ""
 	if request.Job != nil {

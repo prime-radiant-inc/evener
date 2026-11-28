@@ -1,0 +1,268 @@
+package hub
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/rendezvous"
+)
+
+// 20 MiB per file and cumulatively, 8 attachment items, and 64 MiB of
+// attachments in total. The total cap is reachable only by mixing images and
+// files, since each individual cap sits below it.
+func TestValidateAppWireInputFileCaps(t *testing.T) {
+	t.Parallel()
+	file := func(size int) appwire.InputItem {
+		return appwire.InputItem{Type: "file", Name: "f.bin", Data: make([]byte, size)}
+	}
+	image := func(size int) appwire.InputItem {
+		return appwire.InputItem{Type: "input_image", Name: "i.png", Data: make([]byte, size)}
+	}
+	accepts := []struct {
+		name  string
+		items []appwire.InputItem
+	}{
+		{"single file at cap", []appwire.InputItem{file(hubcore.SendMaxFileBytes)}},
+		{"eight images at the image caps", func() []appwire.InputItem {
+			items := make([]appwire.InputItem, hubcore.SendMaxImageItems)
+			for i := range items {
+				items[i] = image(hubcore.SendMaxImageBytes)
+			}
+			return items
+		}()},
+	}
+	for _, tc := range accepts {
+		t.Run("accepts "+tc.name, func(t *testing.T) {
+			if err := validateAppWireInputItems(tc.items); err != nil {
+				t.Fatalf("validateAppWireInputItems rejected %s: %v", tc.name, err)
+			}
+		})
+	}
+	rejects := []struct {
+		name  string
+		items []appwire.InputItem
+	}{
+		{"a file over the per-file cap", []appwire.InputItem{file(hubcore.SendMaxFileBytes + 1)}},
+		{"cumulative files over the file cap", []appwire.InputItem{file(11 << 20), file(11 << 20)}},
+		{"nine attachment items", func() []appwire.InputItem {
+			items := make([]appwire.InputItem, hubcore.SendMaxAttachments+1)
+			for i := range items {
+				items[i] = file(1)
+			}
+			return items
+		}()},
+		{"attachment bytes over the total cap", append(func() []appwire.InputItem {
+			items := make([]appwire.InputItem, hubcore.SendMaxImageItems-1)
+			for i := range items {
+				items[i] = image(hubcore.SendMaxImageBytes)
+			}
+			return items
+		}(), file(hubcore.SendMaxFileBytes))},
+	}
+	for _, tc := range rejects {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			if err := validateAppWireInputItems(tc.items); err == nil {
+				t.Fatalf("validateAppWireInputItems accepted %s", tc.name)
+			}
+		})
+	}
+}
+
+// fileInputStubSource is a registered source that answers only what thread/start
+// routing asks of it: its id, and whether the attached peer takes files. The
+// embedded nil Source keeps every other call a panic, so a test that reaches one
+// fails instead of silently forwarding.
+type fileInputStubSource struct {
+	appsource.Source
+	id        string
+	fileInput bool
+}
+
+func (s *fileInputStubSource) ID() string { return s.id }
+
+func (s *fileInputStubSource) FileInputSupportedIfAttached() bool { return s.fileInput }
+
+func TestFileInputRouteThreadStartGatesRemoteBeforeForwarding(t *testing.T) {
+	t.Parallel()
+	fileItems := []appwire.InputItem{{Type: "file", Name: "a.bin", Data: []byte("a")}}
+	for _, supported := range []bool{true, false} {
+		t.Run(map[bool]string{true: "supported", false: "unsupported"}[supported], func(t *testing.T) {
+			registry := appsource.NewRegistry()
+			registry.Add(&fileInputStubSource{id: "h1", fileInput: supported})
+			source, forwarded, err := routeThreadStart(t.Context(), registry, appwire.ThreadStartParams{
+				Source: "h1",
+				Input:  fileItems,
+			})
+			if !supported {
+				wire, ok := wireErrorFromError(err)
+				if !ok || wire.Code != appwire.CodeInvalidParams {
+					t.Fatalf("unsupported remote file start = %v, want invalid params", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("supported remote file start: %v", err)
+			}
+			if source == nil || forwarded.Source != "h1" {
+				t.Fatalf("routed (%v, %+v), want the h1 source with its normalized ref", source, forwarded)
+			}
+		})
+	}
+}
+
+func TestFileInputRouteThreadStartRejectsNonEvenerHarness(t *testing.T) {
+	t.Parallel()
+	_, _, err := routeThreadStart(t.Context(), appsource.NewRegistry(), appwire.ThreadStartParams{
+		Harness: "codex",
+		Input:   []appwire.InputItem{{Type: "file", Name: "a.bin", Data: []byte("a")}},
+	})
+	wire, ok := wireErrorFromError(err)
+	if !ok || wire.Code != appwire.CodeInvalidParams {
+		t.Fatalf("non-Evener harness file start = %v, want invalid params", err)
+	}
+}
+
+// A host's file-input support is live-only: the retained record of an attached
+// row must not answer it for the host's later offline rows, so a client knows
+// the capability is unknown rather than supported.
+func TestFileInputHostRowRetentionStaysUnknownOffline(t *testing.T) {
+	t.Parallel()
+	state := newHostAttachState()
+	row := appwire.HostRow{Name: "h1", Attached: true}
+	supported := true
+	row.FileInput = &supported
+	state.recordKnown(row, hostFactsValidity{handshake: true}, 1)
+	offline := appwire.HostRow{Name: "h1"}
+	state.apply(&offline, 1)
+	if offline.FileInput != nil {
+		t.Fatalf("offline row FileInput = %v, want unknown", *offline.FileInput)
+	}
+}
+
+// appThreadLifecycleScratchFixture seeds one saved session whose recorded meta
+// names a scratch tree on disk, the same shape a turn-1 upload leaves behind.
+func appThreadLifecycleScratchFixture(t *testing.T) (hubcore.WebConfig, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	base := t.TempDir()
+	proj := filepath.Join(root, "projects", "project-start-0000000000")
+	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
+	if err := os.MkdirAll(filepath.Join(proj, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.SaveSessionMeta(proj, schema.SessionMeta{
+		ID: sessionID, UpdatedAt: time.Now(), OriginalPrompt: "started session",
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: t.TempDir()},
+		ScratchTempDir: base,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scratch := scratchTreePath(base, sessionID, sessionID)
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}
+	return cfg, sessionID, scratch
+}
+
+// The initial turn can eagerly create scratch for an unsandboxed upload. The
+// start response must announce the directory the doc route then serves, not the
+// empty one the pre-turn read answered.
+func TestAppThreadLifecycleRestampsScratchDirAfterInitialTurn(t *testing.T) {
+	t.Parallel()
+	cfg, sessionID, scratch := appThreadLifecycleScratchFixture(t)
+	stale := appwire.Thread{ID: sessionID, SessionID: sessionID, Evener: appwire.EvenerThread{Ref: "local:" + sessionID}}
+	restamped := restampStartedThreadScratch(cfg, stale)
+	if restamped.Evener.ScratchDir != scratch {
+		t.Fatalf("ScratchDir = %q, want %q", restamped.Evener.ScratchDir, scratch)
+	}
+	target := filepath.Join(scratch, "upload.txt")
+	if err := os.WriteFile(target, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, abs, contained, ok := scratchDocTarget(t.Context(), cfg, sessionID, target)
+	if !ok || !contained || root != scratch || abs != target {
+		t.Fatalf("doc target = (%q, %q, %v, %v), want (%q, %q, true, true)", root, abs, contained, ok, scratch, target)
+	}
+}
+
+// The persisted journal shape is the module's own strict format: a terminal
+// applied record with a hashed payload. A cold session must answer from it with
+// no daemon and no spawn.
+func TestMutationStatusColdLocalSessionReadsPersistedJournal(t *testing.T) {
+	t.Parallel()
+	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-cold-0000000000")
+	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+		ID: sessionID, UpdatedAt: time.Now(), OriginalPrompt: "cold session",
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: t.TempDir()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	payload := json.RawMessage(`{"k":"v"}`)
+	sum := sha256.Sum256(payload)
+	journal := map[string]any{
+		"cm_cold": map[string]any{
+			"client_mutation_id": "cm_cold",
+			"method":             "turn/start",
+			"payload":            payload,
+			"payload_hash":       hex.EncodeToString(sum[:]),
+			"operation_state":    "applied",
+			"execution_state":    "accepted",
+			"projection_state":   "pending",
+			"attempt_generation": 1,
+			"stable_turn_id":     "turn_cold",
+		},
+	}
+	snapshot := map[string]any{
+		"version":                   1,
+		"session_id":                sessionID,
+		"accepted_turns":            1,
+		"journal":                   journal,
+		"input_queue":               []any{},
+		"queue_revision":            0,
+		"next_turn_sequence":        0,
+		"budget_reservations":       map[string]any{},
+		"pending_executions":        map[string]any{},
+		"next_queue_entry_sequence": 0,
+	}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stateDir, "mutations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "mutations", sessionID+".json"), encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}
+	registry := appsource.NewRegistry()
+	registry.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry {
+		return nil
+	}, nil))
+
+	resp, err := hubMutationStatus(t.Context(), cfg, registry, appwire.MutationStatusParams{
+		Ref:               "local:" + sessionID,
+		ClientMutationIDs: []string{"cm_cold", "cm_unknown"},
+	})
+	if err != nil {
+		t.Fatalf("hubMutationStatus: %v", err)
+	}
+	if len(resp.Receipts) != 1 || resp.Receipts[0].ClientMutationID != "cm_cold" {
+		t.Fatalf("receipts = %+v, want exactly cm_cold", resp.Receipts)
+	}
+}

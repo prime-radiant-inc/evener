@@ -4,6 +4,36 @@ Ordinary user text and its optional voice presentation evidence are one durable
 input. The daemon's existing mutation journal owns acceptance, replay and
 recovery. Text remains byte-identical; evidence is never concatenated into it.
 
+## File attachments
+
+A `{type:"file"}` input item carries bytes the client selected and a name; the
+daemon stages those bytes in the session's scratch directory under
+`$EVENER_SCRATCH_DIR/uploads/`. The mutation journal keeps the file's canonical
+content hash, media type and size rather than the bytes, so a replay is
+recognised by the content the user sent and a reconnect can settle the mutation
+without retransmitting it. The committed turn projects the attachments as
+`ThreadItem.Files`; the model sees a bounded system-notification manifest that
+names each file and its scratch path beside the user text.
+
+Hub ingress enforces the shared attachment caps before anything is forwarded or
+spawned: at most 8 attachment items, 8 MiB per image, 20 MiB per file and
+cumulatively across files, and 64 MiB across all attachments. File input is a
+capability, so a target must advertise it: the hub advertises
+`FeatureSet.FileInput` and `ThreadCapabilities.FileInput`, the Evener harness
+descriptor sets `FileInput`, and a remote host's capability is masked unless the
+peer hub's handshake and the remote daemon's own projection both claim it. A
+file-bearing `thread/start` aimed at a non-Evener harness or an attached remote
+hub without file input is refused before any session exists. A forwarded turn
+re-verifies the target daemon's capability on the same connection that carries
+the mutation, so an older auto-resumed daemon refuses the file item instead of
+silently dropping it.
+
+`evener/mutation/status` settles a reconnecting client's journaled mutations by
+id. The live daemon or owning remote hub answers from its journal; a retired
+local session answers from its persisted `mutations/<sessionID>.json` without
+launching a daemon. Unknown ids are omitted, so a client resends only what the
+target does not already know.
+
 ## Voice presentation evidence
 
 `appwire.InputItem.VoicePresentation` is supported only on one nonblank ordinary

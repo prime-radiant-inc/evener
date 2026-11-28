@@ -1029,7 +1029,32 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 	if pool, ok := forwardedFilesSearch(method, params); ok {
 		return pool, true
 	}
+	if pool, ok := forwardedMutationStatus(method, params); ok {
+		return pool, true
+	}
 	return forwardedDaemonControl(method, params)
+}
+
+// forwardedMutationStatus admits a reconnect status query into its target's
+// per-host pool: settlement reads must not serialize behind an upload forwarding
+// over the same host's connection.
+func forwardedMutationStatus(method string, params json.RawMessage) (string, bool) {
+	if method != appwire.MethodEvenerMutationStatus {
+		return "", false
+	}
+	var status appwire.MutationStatusParams
+	if json.Unmarshal(params, &status) != nil {
+		return "", false
+	}
+	ref := strings.TrimSpace(status.Ref)
+	if ref == "" {
+		return appwire.LocalSourceID, true
+	}
+	parsed, err := appwire.ParseRef(ref)
+	if err != nil || parsed.SourceID == "" {
+		return "", false
+	}
+	return parsed.SourceID, true
 }
 
 func forwardedFilesSearch(method string, params json.RawMessage) (string, bool) {
@@ -1222,6 +1247,8 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 			TranscriptDisplaySettings:  true,
 			KeybindingsSettings:        true,
 			ThreadStartIdempotency:     cfg.CreationIdempotencyAvailable(),
+			FileInput:                  true,
+			MutationStatusV1:           true,
 		},
 	})
 	// One credentials store for every credential surface this server builds.
@@ -1412,6 +1439,9 @@ func registerThreadHandlers(
 	// read, for the controller's /doc/file proxy (S7).
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSessionDocument, func(ctx context.Context, params appwire.SessionDocumentParams) (appwire.SessionDocumentResponse, error) {
 		return sessionDocumentFromHub(ctx, cfg, sources, params)
+	})
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerMutationStatus, func(ctx context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+		return hubMutationStatus(ctx, cfg, sources, params)
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadList, func(ctx context.Context, params appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
 		return hubThreadList(ctx, cfg, sources, params)

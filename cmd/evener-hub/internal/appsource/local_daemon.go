@@ -1386,6 +1386,21 @@ func (s *LocalDaemonSource) StopDelegate(ctx context.Context, params appwire.Del
 	return out, err
 }
 
+// MutationStatus asks the live daemon that routes this ref which of the named
+// mutations it already settled. It reads only; a missing route is the caller's
+// signal to fall back to the session's persisted journal.
+func (s *LocalDaemonSource) MutationStatus(ctx context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+	entry, err := s.entryForRef(params.Ref, params.ThreadID)
+	if err != nil {
+		return appwire.MutationStatusResponse{}, err
+	}
+	var out appwire.MutationStatusResponse
+	err = s.withClient(ctx, entry, func(ctx context.Context, client *appwire.Client) error {
+		return client.Request(ctx, appwire.MethodEvenerMutationStatus, params, &out)
+	})
+	return out, err
+}
+
 func (s *LocalDaemonSource) StopJob(ctx context.Context, request appwire.SessionStopRequest) (appwire.SessionStopResponse, error) {
 	ref := ""
 	if request.Job != nil {
@@ -1720,6 +1735,15 @@ func hasSkillInputItem(items []appwire.InputItem) bool {
 	return false
 }
 
+func hasFileInputItem(items []appwire.InputItem) bool {
+	for _, item := range items {
+		if item.Type == "file" {
+			return true
+		}
+	}
+	return false
+}
+
 // gateSkillInputOnClient enforces the target daemon's SkillInput capability on
 // the same connection as the mutation being forwarded: the capability read and
 // the mutation cannot be split across endpoints, so a daemon restart between
@@ -1729,7 +1753,7 @@ func hasSkillInputItem(items []appwire.InputItem) bool {
 // cannot be read is treated exactly like one that does not support skill
 // input, and an older daemon's absent capability reads false the same way.
 func gateSkillInputOnClient(ctx context.Context, client *appwire.Client, ref, threadID string, input []appwire.InputItem) error {
-	if !hasSkillInputItem(input) {
+	if !hasSkillInputItem(input) && !hasFileInputItem(input) {
 		return nil
 	}
 	response, err := client.ThreadRead(ctx, appwire.ThreadReadParams{
@@ -1745,6 +1769,9 @@ func gateSkillInputOnClient(ctx context.Context, client *appwire.Client, ref, th
 		return appwire.InvalidParams(err.Error())
 	}
 	if err := appwire.ValidateCommandInputSupport(input, response.Thread.Evener.Capabilities.CommandInput); err != nil {
+		return appwire.InvalidParams(err.Error())
+	}
+	if err := appwire.ValidateFileInputSupport(input, response.Thread.Evener.Capabilities.FileInput); err != nil {
 		return appwire.InvalidParams(err.Error())
 	}
 	return nil
