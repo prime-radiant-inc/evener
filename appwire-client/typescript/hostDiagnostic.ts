@@ -17,7 +17,7 @@ export interface NormalizedHostDiagnostic {
  * boundaries. They are transport jargon, never prose a reader needs. */
 const TRANSPORT_MARKER = /sshconn:|run failed:|exit status \d+/i;
 const WRAPPER_PREFIX =
-  /^(?:sshconn:|run failed:|ssh channel start failed:|ssh authentication failed:|deployed build is not stamped by this controller:|remote hub endpoint migration required:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|preflight|launch-check|deploy|restart|attach):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|preflight exited:)\s*/i;
+  /^(?:host attach refused:|host attach deploy failed:|sshconn:|run failed:|ssh channel start failed:|ssh authentication failed:|deployed build is not stamped by this controller:|remote hub endpoint migration required:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|preflight|launch-check|deploy|restart|attach):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|preflight exited:)\s*/i;
 
 /** leadingPrefixSegments counts how many `scope: ` wrappers lead the text.
  * Two or more is the stacked-prefix shape of a raw internal error, distinct
@@ -43,6 +43,9 @@ function looksLikeRawError(message: string): boolean {
  * (including meaningful colons such as `[hub] unexpected arguments: ...`). */
 function legacySummary(message: string): string {
   const firstLine = message.split(/\r?\n/, 1)[0] ?? "";
+  if (/deployed build is not stamped by this controller:/i.test(firstLine)) {
+    return "The deployed build did not match the expected controller revision.";
+  }
   let text = firstLine.replace(/\s+/g, " ").trim();
   let stripped = false;
   for (;;) {

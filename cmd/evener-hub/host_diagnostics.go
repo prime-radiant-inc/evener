@@ -135,6 +135,11 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string, *a
 			return appwire.HostDiagnosticCodeSSHUnreachable,
 				fmt.Sprintf("host %q could not be reached over SSH; check the host's address and network", hostName), editHost
 		}
+		if errors.Is(err, sshconn.ErrSSHAuth) {
+			return appwire.HostDiagnosticCodeSSHAuth,
+				fmt.Sprintf("SSH authentication to host %q failed; edit the host's credentials and retry", hostName), editHost
+		}
+		return appwire.HostDiagnosticCodeUnknown, sshStartStepSummary(hostName, raw), nil
 	}
 
 	switch {
@@ -147,6 +152,22 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string, *a
 	}
 
 	return appwire.HostDiagnosticCodeUnknown, unknownDiagnosticSummary(hostName, raw), nil
+}
+
+// sshStartStepSummary produces a concise summary for an unmatched ErrSSHStart
+// failure, naming the remote step (such as "endpoint inspection") when
+// sshRunFailure supplied one, while keeping the exit status and stderr in Detail.
+func sshStartStepSummary(hostName, raw string) string {
+	marker := fmt.Sprintf("host %q ", hostName)
+	if _, rest, found := strings.Cut(raw, marker); found {
+		if step, _, ok := strings.Cut(rest, ":"); ok {
+			step = strings.TrimSpace(step)
+			if step != "" && len(step) <= 60 && !strings.ContainsAny(step, "\r\n") {
+				return fmt.Sprintf("SSH %s failed on host %q", step, hostName)
+			}
+		}
+	}
+	return fmt.Sprintf("starting the SSH command on host %q failed", hostName)
 }
 
 // unknownDiagnosticSummary is the fallback summary: the first line of the

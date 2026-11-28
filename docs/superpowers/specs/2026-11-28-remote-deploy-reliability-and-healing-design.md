@@ -137,7 +137,7 @@ Closed `HostDiagnostic.Code` constants (declared in `appwire/types_hosts.go`):
 - `invalid-host-config`: host registration carries an invalid `evener_path` basename (`ErrRunTargetUnservable`) or unusable `addr` (`ErrHostAddr`) (`Heal: edit-host`).
 - `preflight-failed`: remote preflight or launch-check output could not be decoded (`ErrPreflightDecode`).
 - `snapshot-channel-moved`: installer fallback fetched a different commit from a moved channel (`sshconn.ErrVersionMismatch` from `deploy.go:1037-1039`, distinct from pending-launch executable drift).
-- `ssh-host-key`: SSH host key verification failed (`Heal: edit-host`).
+- `ssh-host-key`: SSH host key verification failed (directs the operator to verify the server key and update the controller account's SSH `known_hosts`; no `edit-host` action because host registration has no server-key trust field).
 - `ssh-auth`: SSH authentication failed (`Heal: edit-host`).
 - `ssh-unreachable`: SSH could not connect to the host (no route, refused, timeout, DNS) (`Heal: edit-host`).
 - `stale-entry`: host configuration or registration changed mid-operation (maps `appwire.ErrorStaleEntry` / `checkOperationFingerprint` drift).
@@ -166,7 +166,7 @@ One canonical `classifyHostError(hostName string, err error) appwire.HostDiagnos
 - `sshconn.ErrOwnExecutableCannotServe` / `sshconn.ErrDeployArtifactUnusable` -> `cross-platform-no-source`.
 - `sshconn.ErrVersionMismatch`: split its two existing producers by adding a wrapped sentinel `sshconn.ErrPendingLaunchDrift` on `pendingRestartState.validateExecutable` (`manager.go:1640-1646`). `ErrPendingLaunchDrift` maps to `restart-failed` (explaining that the on-disk binary changed while a restart was pending); remaining `ErrVersionMismatch` (installer moved-channel refusal at `deploy.go:1037-1039`) maps to `snapshot-channel-moved`.
 - `appwire.WireError` with `EvenerErrorInfo == appwire.ErrorStaleEntry` (including `checkOperationFingerprint` at `app_host_deploy.go:1068-1071`) -> `stale-entry`.
-- `sshconn.ErrSSHAuth` or `sshconn.ErrSSHStart` whose stderr contains `Host key verification failed` -> `ssh-host-key` (`Heal: edit-host`); `Permission denied (` / `Too many authentication failures` -> `ssh-auth` (`Heal: edit-host`); `No route to host` / `Connection refused` / `Operation timed out` / `Connection timed out` / `Could not resolve hostname` -> `ssh-unreachable` (`Heal: edit-host`).
+- `sshconn.ErrSSHAuth` or `sshconn.ErrSSHStart` whose stderr contains `Host key verification failed` -> `ssh-host-key` (no `edit-host` heal; direct the operator to verify the server key and update the controller account's SSH `known_hosts`); `Permission denied (` / `Too many authentication failures` -> `ssh-auth` (`Heal: edit-host`); `No route to host` / `Connection refused` / `Operation timed out` / `Connection timed out` / `Could not resolve hostname` -> `ssh-unreachable` (`Heal: edit-host`).
 - `sshconn.ErrRestart` -> `restart-failed`; `sshconn.ErrDeploy` -> `deploy-failed`.
 - Existing `app_host_deploy.go` `failOperation`, `finishEnsureOperation`, and `app_host_attach_state.go` `observe` all route through `classifyHostError`.
 

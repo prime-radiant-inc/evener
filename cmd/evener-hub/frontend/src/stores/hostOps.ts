@@ -1561,7 +1561,7 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
 
   loadLatestOperation: async (row) => {
     const existing = get().operations[row.name];
-    if (existing !== undefined && operationShownOnHost(existing, row)) return;
+    if (existing !== undefined && operationShownOnHost(existing, row) && !operationStateSettled(existing.state)) return;
     const client = connectionStore.getState().client;
     if (client === null) return;
     try {
@@ -1577,7 +1577,12 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
       if (record === undefined) return;
       set((previous) => {
         const current = previous.operations[row.name];
-        if (current !== undefined && operationShownOnHost(current, row)) return previous;
+        if (current !== undefined && operationShownOnHost(current, row) && !operationStateSettled(current.state)) {
+          return previous;
+        }
+        if (current !== undefined && current.id === record.id && current.state === record.state && current.fetched) {
+          return previous;
+        }
         return { operations: { ...previous.operations, [row.name]: recordToOperationRef(record) } };
       });
     } catch {

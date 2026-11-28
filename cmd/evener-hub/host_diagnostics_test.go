@@ -287,6 +287,22 @@ func TestClassifyHostError(t *testing.T) {
 	if multiDiag.Detail != multiRaw {
 		t.Fatalf("multiline unknown detail = %q, want verbatim %q", multiDiag.Detail, multiRaw)
 	}
+
+	// Unmatched ErrSSHStart command failures (such as pre-endpoint
+	// endpoint-inspection failures recorded before Task 5's terminal mapping)
+	// get a concise summary naming the failed step while preserving the full
+	// transport chain and stderr in Detail.
+	sshCmdErr := fmt.Errorf("%w: host %q endpoint inspection: exit status 2: [hub] unexpected arguments: endpoint --json",
+		sshconn.ErrSSHStart, "paradise-park")
+	sshCmdDiag := classifyHostError("paradise-park", sshCmdErr)
+	if strings.Contains(sshCmdDiag.Summary, "ssh channel start failed") ||
+		strings.Contains(sshCmdDiag.Summary, "exit status") ||
+		strings.Contains(sshCmdDiag.Summary, "[hub]") {
+		t.Fatalf("unmatched ErrSSHStart summary %q leaked raw transport/command text", sshCmdDiag.Summary)
+	}
+	if sshCmdDiag.Detail != sshCmdErr.Error() {
+		t.Fatalf("unmatched ErrSSHStart detail = %q, want verbatim %q", sshCmdDiag.Detail, sshCmdErr.Error())
+	}
 }
 
 // TestClassifyHostErrorTruncatesOversizedDetailUTF8Safely is the review-focus

@@ -2367,7 +2367,7 @@ test("a Connect refusal inside DeployDialog folds raw sshconn details behind Tec
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   const rawAttachError =
-    'sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after deploy, want "newsha"';
+    'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; the build the host now holds was not built from this controller\'s tree — set -deploy-binary <path>';
   fake.on("evener/host/list", () => ({
     hosts: [row({ name: "flower-garden", address: "fg.example", attached: false })],
   }));
@@ -2388,6 +2388,7 @@ test("a Connect refusal inside DeployDialog folds raw sshconn details behind Tec
 
   await user.click(within(dialog).getByRole("button", { name: "Connect and plan" }));
   await waitFor(() => expect(within(dialog).getByRole("alert").textContent).not.toContain("sshconn:"));
+  expect(within(dialog).getByRole("alert").textContent).not.toContain("set -deploy-binary");
   expect(within(dialog).getByRole("alert").getAttribute("data-reason")).toBe("unknown");
   const disclosure = dialog.querySelector(
     '[data-testid="deploy-error-diagnostic:flower-garden"]',
@@ -2399,4 +2400,46 @@ test("a Connect refusal inside DeployDialog folds raw sshconn details behind Tec
 
   fireEvent.click(disclosure.querySelector("summary")!);
   await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawAttachError));
+});
+
+test("connecting a detached host replaces a previously loaded failed operation with the newer persisted record", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let attached = false;
+  let latestRecord = operationRecord({
+    id: "op-1",
+    host: "m5max",
+    generation: 2,
+    incarnationId: "inc-2",
+    state: "failed",
+    result: {
+      ok: false,
+      message: "old provisioning failure",
+      diagnostic: { code: "deploy-failed", summary: "old provisioning failure", detail: "raw old detail" },
+    },
+  });
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "m5max", address: "m5max.example", attached, generation: 2, incarnationId: "inc-2" })],
+  }));
+  fake.on("evener/host/operations", () => ({ operations: [latestRecord] }));
+  fake.on("evener/host/attach", () => {
+    attached = true;
+    latestRecord = operationRecord({
+      id: "op-2",
+      host: "m5max",
+      generation: 2,
+      incarnationId: "inc-2",
+      state: "complete",
+      result: { ok: true, message: "operation complete" },
+    });
+    return { attached: true, host: "m5max" };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await waitFor(() => expect(within(sheet).getByRole("alert").textContent).toBe("old provisioning failure"));
+
+  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(operationState(sheet)).toBe("complete"));
+  expect(within(sheet).queryByText("old provisioning failure")).toBeNull();
 });

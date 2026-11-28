@@ -323,6 +323,16 @@ export function HostsSection(_props: HostsSectionProps) {
         next.delete(row.name);
         return next;
       });
+      const currentLoad = hostsStore.getState().load;
+      const latestRow =
+        currentLoad.phase === "ready"
+          ? (currentLoad.hosts.find((candidate) => candidate.name === row.name) ?? row)
+          : row;
+      void hostOpsStore.getState().loadLatestOperation({
+        name: latestRow.name,
+        generation: latestRow.generation,
+        incarnationId: latestRow.incarnationId,
+      });
     }
   }
 

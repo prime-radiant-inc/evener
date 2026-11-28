@@ -101,6 +101,20 @@ describe("normalizeHostDiagnostic", () => {
     });
   });
 
+  test("a production host attach deploy unstamped refusal collapses to a concise summary and keeps full text in detail", () => {
+    const raw =
+      'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; the build the host now holds was not built from this controller\'s tree — set -deploy-binary <path>';
+
+    const normalized = normalizeHostDiagnostic(raw);
+    expect(normalized).not.toBeNull();
+    expect(normalized?.code).toBe("unknown");
+    expect(normalized?.detail).toBe(raw);
+    expect(normalized?.summary).not.toContain("host attach deploy failed");
+    expect(normalized?.summary).not.toContain("sshconn:");
+    expect(normalized?.summary).not.toContain("set -deploy-binary");
+    expect(normalized?.summary.length).toBeLessThan(120);
+  });
+
   test("a clean short message is already the summary and needs no disclosure", () => {
     const message = "deploy failed: the remote evener service exited with status 1 after the swap";
 
