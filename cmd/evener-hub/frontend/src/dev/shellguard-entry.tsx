@@ -119,6 +119,32 @@ let visibleRowIDs: string[] = [];
 let changedObserverRowID: string | null = null;
 
 function sessionValue(projectKey: string, projectName: string, index: number) {
+  if (projectKey === "p0" && index === 2) {
+    return {
+      ref: `local:${projectKey}-s${index}`,
+      host_id: "local",
+      session_id: `${projectKey}-s${index}`,
+      title: `${projectName} session ${index}`,
+      project: projectName,
+      state: "active",
+      kind: "session",
+      live: true,
+      branch: "feature/dense-short-viewport",
+      updated_at: new Date().toISOString(),
+      running_job_count: 1,
+      running_job_intent: "Running short-viewport browser checks across hydrated rail rows",
+      watch_count: 2,
+      armed_watch_count: 1,
+      subagents: { running: 1, failed: 1, done: 4 },
+      tasks: {
+        total: 7,
+        done: 3,
+        current_id: 4,
+        current: "Verify short viewport hover card bounds on dense hydrated sessions",
+      },
+      children: [],
+    };
+  }
   return {
     ref: `local:${projectKey}-s${index}`,
     host_id: "local",
@@ -442,14 +468,25 @@ async function boot(): Promise<void> {
         evener: {
           ...response.thread.evener,
           goal:
-            ref === "local:p0-s0"
+            ref === "local:p0-s0" || ref === "local:p0-s2"
               ? {
                   objective:
-                    "Keep the hydrated hover card inside a short viewport while keeping title, status, and primary facts visible.",
+                    "Keep the hydrated hover card inside a short viewport while keeping title, status, and primary facts visible.\nConfirm bottom rows never clip off-screen.",
                   status: "active",
                   iterations: 1,
                 }
               : response.thread.evener.goal,
+          ...(ref === "local:p0-s2"
+            ? {
+                failedToolCalls: 2,
+                queue: { revision: 1, depth: 2 },
+                workMillis: 45_000,
+                reasoningEffort: "high",
+                reasoningEffortLevels: ["low", "medium", "high"],
+                supportsReasoning: true,
+                manager: true,
+              }
+            : {}),
           capabilities: { ...response.thread.evener.capabilities, sharedNotes: ref === "local:p0-s1" },
           sessionUrls: [
             {

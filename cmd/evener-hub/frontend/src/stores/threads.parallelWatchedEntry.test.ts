@@ -17,7 +17,7 @@ import {
 import { resetWorkspaceStoreForTests } from "../shell/workspace";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
-import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
+import { existingEntryRoute, setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { SessionEntryCache } from "./sessionEntryCache";
 import {
@@ -177,6 +177,8 @@ describe("useThreadsStore.watchThread", () => {
     await watching;
 
     expect(threadsStore.getState().watchedThreads.get("ref_a")?.status).toEqual({ type: "active" });
+    // Watching a ref with no open transcript must not allocate a retained entry route.
+    expect(existingEntryRoute("ref_a")).toBeUndefined();
   });
 
   test("a watched refresh answered history-failed marks the watched model failed and arms no retry", async () => {

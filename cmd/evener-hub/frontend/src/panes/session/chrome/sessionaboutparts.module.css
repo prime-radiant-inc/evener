@@ -244,10 +244,10 @@
   color: var(--tone-ink);
 }
 
-/* Short viewports: tighten the non-interactive hover card's vertical rhythm
- * and line clamps so the hydrated card stays inside the viewport without
- * affecting the scrollable Overview About pane. */
-@media (max-height: 700px) {
+/* Short viewports (matching SHORT_VIEWPORT_QUERY): tighten the non-interactive
+ * hover card's vertical rhythm and line clamps so dense hydrated cards stay
+ * inside the viewport without affecting the scrollable Overview About pane. */
+@media (max-height: 860px) {
   .compact > .group {
     gap: var(--space-1);
     padding: var(--space-2) 0;
@@ -265,12 +265,6 @@
     -webkit-line-clamp: 1;
   }
 
-  .compact .goalReadOnlyClamp {
-    -webkit-line-clamp: 2;
-  }
-}
-
-@media (max-height: 600px) {
   .compact .goalReadOnlyClamp {
     -webkit-line-clamp: 1;
   }

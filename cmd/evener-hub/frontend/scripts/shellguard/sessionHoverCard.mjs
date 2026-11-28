@@ -16,11 +16,13 @@ import {
 import { witnessFailure } from "../browserGuardWitness.mjs";
 import { Driver } from "../skillguard/run.mjs";
 
-const TITLE = '[data-session-ref="local:p0-s0"] [data-testid="rail-row-title"]';
+const DEFAULT_REF = "local:p0-s0";
+const titleSelector = (ref = DEFAULT_REF) => `[data-session-ref="${ref}"] [data-testid="rail-row-title"]`;
 const CASES = [
   { width: 1400, height: 900, sidebar: 200, theme: "dark" },
   { width: 1400, height: 900, sidebar: 560, theme: "light" },
   { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true },
+  { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
   { width: 390, height: 844, mobile: true, touch: true, theme: "dark" },
 ];
 
@@ -33,8 +35,8 @@ async function settleCard(driver) {
   );
 }
 
-async function moveToTitle(driver) {
-  const point = await driver.elementBox(TITLE);
+async function moveToTitle(driver, selector = titleSelector()) {
+  const point = await driver.elementBox(selector);
   if (!point) throw new Error("session title is not visible");
   await driver.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y });
 }
@@ -282,7 +284,7 @@ async function desktopJourney(driver, viewport) {
 }
 
 async function shortViewportJourney(driver, viewport) {
-  await moveToTitle(driver);
+  await moveToTitle(driver, titleSelector(viewport.ref));
   await settleCard(driver);
   await driver.waitPage(
     `(() => {
@@ -323,7 +325,7 @@ async function shortViewportJourney(driver, viewport) {
 }
 
 async function touchJourney(driver) {
-  const point = await driver.elementBox(TITLE);
+  const point = await driver.elementBox(titleSelector());
   if (!point) throw new Error("touch session title is not visible");
   const beforePanes = await evaluate(driver.send, "window.overviewGuardState().panes");
   await evaluate(
@@ -495,7 +497,7 @@ async function onPage(cdpEndpoint, vitePort, viewport) {
     await evaluate(
       driver.send,
       `(async () => {
-      const title = document.querySelector(${JSON.stringify(TITLE)});
+      const title = document.querySelector(${JSON.stringify(titleSelector(viewport.ref))});
       const row = title.closest('[role="treeitem"]');
       const rail = title.closest('[data-testid="rail"]');
       const box = element => element.getBoundingClientRect().toJSON();

@@ -20,6 +20,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vi
 import { accessibleName } from "../../accessibleNameTestUtils";
 import { installMobileViewport } from "../../panes/session/testing/mobileViewport";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { existingEntryRoute, resetEntryTranscriptRoutesForTests } from "../../stores/entryTranscriptRoutes";
 import { selectRailModel } from "../../stores/navigation/selectors";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { activityDetailsThread } from "../../stores/sessionActivityTestUtils";
@@ -201,6 +202,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   resetNavigationStoreForTests();
   resetThreadsStoreForTests();
+  resetEntryTranscriptRoutesForTests();
 });
 
 function apiNode(overrides: Partial<RailSession> = {}): RailSession {
@@ -1199,6 +1201,7 @@ describe("session context card lean hydration", () => {
     connectionStore.setState({ state: "ready", client });
     renderRow({ tasks: { total: 2, done: 1 } });
 
+    expect(existingEntryRoute(ref)).toBeUndefined();
     const button = screen.getByRole("button", { name: "Fix flaky test" });
     const panel = hoverForTooltip(button);
 
@@ -1220,6 +1223,8 @@ describe("session context card lean hydration", () => {
 
     fireEvent.mouseLeave(button);
     await waitFor(() => expect(threadsStore.getState().watchedThreads.has(ref)).toBe(false));
+    // Previewing an unopened session must not register a retained entry-transcript route.
+    expect(existingEntryRoute(ref)).toBeUndefined();
   });
 
   // A dialog opened from the row's own menu covers the card it reveals
