@@ -35,14 +35,11 @@
 // with no hover to reveal them).
 
 import {
-  acquireThreadSubscription,
   effortReadout,
   humanizeState,
-  hydrateThread,
   LOCAL_HOST,
   SHUT_DOWN_STATUSES,
   sessionEffortLevels,
-  type ThreadModel,
   taskSettledCount,
   watchCadenceLabel,
   watchDurationLabel,
@@ -66,9 +63,7 @@ import {
   type Ref,
   useCallback,
   useContext,
-  useEffect,
   useRef,
-  useState,
 } from "react";
 import { formatTimestamp } from "../../panes/session/chrome/detailsAccounting";
 import {
@@ -88,7 +83,6 @@ import {
 import { modelLabel } from "../../panes/session/chrome/statusFormat";
 import { useSessionHost } from "../../panes/session/chrome/useSessionHost";
 import { settingsURLWithQuery } from "../../panes/settings/settingsHost";
-import { useConnectionStore } from "../../stores/connection";
 import { relativeAge, selectPinSectionSummaries, selectSources } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
 import { useThreadsStore } from "../../stores/threads";
@@ -638,61 +632,6 @@ function subagentContext(session: RailSession): string | undefined {
   return parts.length > 0 ? parts.join(", ") : undefined;
 }
 
-const HOVER_METADATA_READ = {
-  includeTurns: false,
-  includeConversation: false,
-  includeThinking: false,
-  includeToolCalls: false,
-  includeToolCallIntents: false,
-  includeSystemMessages: false,
-  includeDiagnostics: false,
-} as const;
-
-// useHoverThreadModel keeps the hover card fed from the store's model when a
-// pane or delegate watcher already holds one. Otherwise it performs one
-// metadata-only read through the shared subscription lease (excluding every
-// transcript content category and diagnostics, and releasing the lease as soon
-// as the snapshot lands) and keeps the hydrated snapshot in local card state
-// only. That prevents live transcript streaming during hover, leaves any other
-// lease holder untouched, and avoids growing per-ref bookkeeping maps in
-// threadsStore. Rejection is silent because the rail fields are the baseline.
-function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undefined {
-  const storeModel = useThreadsStore((state) => state.threads.get(ref) ?? state.watchedThreads.get(ref));
-  const client = useConnectionStore((state) => (state.state === "ready" ? state.client : null));
-  const [preview, setPreview] = useState<{ ref: string; model: ThreadModel } | undefined>(undefined);
-  const hasStoreModel = storeModel !== undefined;
-
-  useEffect(() => {
-    if (!enabled || !client || hasStoreModel) {
-      setPreview(undefined);
-      return;
-    }
-    let cancelled = false;
-    let released = false;
-    const lease = acquireThreadSubscription(client, ref);
-    const release = () => {
-      if (released) return;
-      released = true;
-      lease.release();
-    };
-    lease
-      .read(HOVER_METADATA_READ)
-      .then((response) => {
-        if (cancelled) return;
-        setPreview({ ref, model: hydrateThread(response, ref, Date.now()) });
-      })
-      .catch(() => {})
-      .finally(release);
-    return () => {
-      cancelled = true;
-      release();
-      setPreview(undefined);
-    };
-  }, [ref, enabled, client, hasStoreModel]);
-
-  return storeModel ?? (preview?.ref === ref ? preview.model : undefined);
-}
-
 const HOVER_STATE_TONE: Partial<Record<CadenceState, "attention" | "danger">> = {
   "needs-you": "attention",
   failed: "danger",
@@ -706,12 +645,10 @@ function SessionContextCard({
   session,
   effectiveState,
   notStarted,
-  suppressHydration,
 }: {
   session: RailSession;
   effectiveState: string;
   notStarted: boolean;
-  suppressHydration: boolean;
 }) {
   // The hover card and the Overview About pane name the host the same way:
   // one manifest label, with the offline marker only when the host is down,
@@ -737,14 +674,9 @@ function SessionContextCard({
   const now = useRailNow();
   const tightViewport = useMediaQuery(TIGHT_VIEWPORT_QUERY);
   const shortViewport = useMediaQuery(SHORT_VIEWPORT_QUERY) || tightViewport;
-  // A dialog opened inside the row focuses its own first control, and that
-  // focus bubbles to the row's HoverCard. The card is covered by the dialog,
-  // so it must not spend the lean read until the dialog is gone; ordinary
-  // hover and keyboard focus still hydrate it.
-  const hydrated = useHoverThreadModel(
-    session.ref,
-    !suppressHydration && session.offline !== true && host?.online !== false,
-  );
+  // Reuse the live ThreadModel when this session is already open in a pane or
+  // watched by a delegate card, spending zero thread/read RPCs on hover.
+  const hydrated = useThreadsStore((state) => state.threads.get(session.ref) ?? state.watchedThreads.get(session.ref));
   const status = sessionStatusLabel(session, state, notStarted, read, now);
   const effortLevels = hydrated ? sessionEffortLevels(hydrated.reasoningEffortLevels, hydrated.supportsReasoning) : [];
   const effort =
@@ -866,7 +798,6 @@ function SessionTitle({
   effectiveState,
   notStarted,
   focusTarget,
-  suppressHydration,
   stacked,
   detail,
   metadata,
@@ -875,7 +806,6 @@ function SessionTitle({
   effectiveState: string;
   notStarted: boolean;
   focusTarget: () => HTMLElement | null;
-  suppressHydration: boolean;
   stacked: boolean;
   detail?: ReactNode;
   metadata?: ReactNode;
@@ -888,14 +818,7 @@ function SessionTitle({
   }, [focusTarget]);
   return (
     <HoverCard
-      label={
-        <SessionContextCard
-          session={session}
-          effectiveState={effectiveState}
-          notStarted={notStarted}
-          suppressHydration={suppressHydration}
-        />
-      }
+      label={<SessionContextCard session={session} effectiveState={effectiveState} notStarted={notStarted} />}
       focusTarget={focusTarget}
       sideAnchor={sideAnchor}
       longPressEnabled
@@ -994,14 +917,6 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
   const stacked = flat || isMobile;
   const rowRef = useRef<HTMLSpanElement>(null);
   const focusTarget = useCallback(() => rowRef.current?.closest<HTMLElement>('[role="treeitem"]') ?? null, []);
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const onRowDialogChange = useCallback(
-    (open: boolean) => {
-      setDialogOpen(open);
-      actions.onRowDialogChange(open);
-    },
-    [actions.onRowDialogChange],
-  );
   const host = node.liveHost;
   const state = node.live ?? (flat ? boardState({ ...session, state: effectiveState }, false) : undefined);
   const detail =
@@ -1048,7 +963,6 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
           effectiveState={effectiveState}
           notStarted={notStarted}
           focusTarget={focusTarget}
-          suppressHydration={dialogOpen}
           stacked={stacked}
           detail={
             flat ? (
@@ -1073,7 +987,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
             </span>
           )}
           <span className={CLASS.actions}>
-            <SessionMenuRow session={session} actions={actions} onDialogOpenChange={onRowDialogChange} />
+            <SessionMenuRow session={session} actions={actions} onDialogOpenChange={actions.onRowDialogChange} />
           </span>
         </span>
       }

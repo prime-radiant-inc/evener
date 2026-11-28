@@ -4,7 +4,7 @@
 
 **Goal:** Extract Overview About's reusable layout, Goal, Usage, metric-grid, and session-fact components into a shared module and compose both `DetailsPanelBody` and the sidebar `SessionContextCard` hover card from them, rendering instant rail facts immediately and progressively hydrating lean `ThreadModel` metadata while the hover card is open.
 
-**Architecture:** Extract the shared hairline-divided section stack, Goal header and read-only group, Usage ring and 2x2 metric grid, property-list row builder, and `State`/`Host`/`Model` value renderers from `DetailsPanel.tsx` and `detailspanel.module.css` into `SessionAboutParts.tsx` and `sessionaboutparts.module.css`. Keep dependency flow one-way: `DetailsPanelBody` composes the shared parts alongside its interactive Goal editor, CopyButtons, and Launch settings disclosure, while `SessionContextCard` in `RailRow.tsx` composes the same shared parts with instant rail data (`RailSession`, `useSessionHost`, `useSessionActivityRead`, `useRailNow`) plus progressive metadata-only hydration (`useHoverThreadModel` reusing `threadsStore.threads` / `watchedThreads` or running one content-excluded `thread/read` through `acquireThreadSubscription` released on settle).
+**Architecture:** Extract the shared hairline-divided section stack, Goal header and read-only group, Usage ring and 2x2 metric grid, property-list row builder, and `State`/`Host`/`Model` value renderers from `DetailsPanel.tsx` and `detailspanel.module.css` into `SessionAboutParts.tsx` and `sessionaboutparts.module.css`. Keep dependency flow one-way: `DetailsPanelBody` composes the shared parts alongside its interactive Goal editor, CopyButtons, and Launch settings disclosure, while `SessionContextCard` in `RailRow.tsx` composes the same shared parts with instant rail data (`RailSession`, `useSessionHost`, `useSessionActivityRead`, `useRailNow`) plus zero-RPC reuse of already-open or already-watched `ThreadModel` state from `threadsStore` (unopened-session hover hydration split to #7955).
 
 **Tech Stack:** React 19, TypeScript (strict), CSS Modules with design tokens (`tokens.css`, `tone.module.css`), Vitest + Testing Library, Biome, Chrome CDP `shellguard`.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Hover card data model: rail facts render immediately with zero extra RPCs; an already-open or already-watched session supplies its `ThreadModel` directly with zero RPCs; an eligible unopened session runs one metadata-only `thread/read` (`includeTurns: false` with all transcript content categories and diagnostics excluded) through the shared subscription lease, releasing the lease as soon as the snapshot lands and holding the snapshot only in local card state (skipped when disconnected, offline, or while a row dialog is open).
+- Hover card data model: rail facts render immediately with zero extra RPCs; an already-open or already-watched session supplies its `ThreadModel` directly from `threadsStore` with zero RPCs; unopened sessions render from their navigation summary without issuing `thread/read` (deferred to follow-up issue #7955).
 - `HoverCard` remains non-interactive (`pointer-events: none`), portaled to `document.body`, `max-width: min(320px, calc(100vw - var(--space-4)))`, preserving `aria-describedby` and `shellguard` hover-card placement/resize/long-press invariants; on short viewports (`max-height: 860px`), the card trims secondary accounting/identity rows and clamps long status intents, and on very short viewports (`max-height: 560px`, such as landscape phones) it keeps only title, status (2-line clamped), context ring, and core workspace/session facts inside the viewport while Overview About keeps full details.
 - No widget API changes in `src/widgets`; import widgets only from the barrel `src/widgets` (and `requireClass` from `widgets/internal/requireClass`).
 - CSS token and `ds-audit` compliance: zero raw color literals, zero non-zero literal `px` in spacing/font-size/weight/radius/line-height, semantic tones composed from `src/styles/tone.module.css` (never raw `--attention-ink`/`--danger-ink` outside allowlisted files), and zero class names matching `ds-audit`'s widget-concept prefix regex (`*Card`, `*Badge`, `*Chip`, etc.).
@@ -286,7 +286,7 @@ Commit only the 6 owned files with your standard commit provenance trailer.
 
 ---
 
-### Task 5: Enrich `SessionContextCard` with all instant rail fields, metadata-only hover hydration, and evergreen doc update
+### Task 5: Enrich `SessionContextCard` with all instant rail fields, zero-RPC store model reuse, and evergreen doc update
 
 **Files:**
 - Modify: `cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx`
@@ -296,7 +296,7 @@ Commit only the 6 owned files with your standard commit provenance trailer.
 **Interfaces:**
 - Consumes: `SessionAboutStack`, `SessionAboutHeader`, `SessionAboutGroup`, `SessionAboutPropertyGroup`, `SessionAboutCaption`, `SessionMetricGrid`, `SessionGoalReadOnlyGroup`, `SessionUsageGroup`, `sessionDetailRow`, `SessionHostValue`, `SessionModelValue` from `../../panes/session/chrome/SessionAboutParts`; `useSessionHost` from `../../panes/session/chrome/useSessionHost`; `formatTimestamp` from `../../panes/session/chrome/detailsAccounting`; `modelLabel` from `../../panes/session/chrome/statusFormat`; `effortReadout`, `sessionEffortLevels`, `taskSettledCount` from `@evener/appwire-client`; `taskLine` from `@evener/appwire-client/state/navigation`; `threadsStore`, `useThreadsStore` from `../../stores/threads`; `useConnectionStore` from `../../stores/connection`.
 - Produces:
-  - `useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undefined` (local to `RailRow.tsx` or clean helper): reads `threads.get(ref) ?? watchedThreads.get(ref)` synchronously; when `enabled && client && !hasStoreModel`, acquires `acquireThreadSubscription(client, ref)`, performs one metadata-only `lease.read(...)` with `includeTurns: false` and all transcript content categories and diagnostics excluded, hydrates into local card state only, and releases the lease immediately in `.finally()` and cleanup.
+  - Inside `SessionContextCard`: read `useThreadsStore((state) => state.threads.get(session.ref) ?? state.watchedThreads.get(session.ref))` synchronously with zero hover `thread/read` RPCs (unopened-session hover hydration split to #7955).
   - Enriched `SessionContextCard` rendering:
     1. `SessionAboutHeader`: `title`, `SessionStateValue` (`rail-context-status`), and contextual `detail` (`rail-context-detail`: pending `question.text`, pending `approval_tool` + `approval_target`, `failure.title`, or idle/finished `last_message`).
     2. `SessionGoalReadOnlyGroup` (`clamp`, when hydrated and objective non-empty).
@@ -312,7 +312,7 @@ Add behavior tests covering:
   - `Tasks` (`rail-context-tasks`: settled / total) and in-progress `taskLine` (`rail-context-current-task`) render inside `Activity` region.
   - Contextual `rail-context-detail` renders pending `question.text` (when `ask_pending`), pending `approval_tool`/`approval_target` (when `approval_pending`), `failure.title` (when `errored`), and `last_message` (when idle/ended, omitted when working).
   - `Session ID` (`session-details-id`) and `Started` (`session-details-created` from `created_at`) render inside `Session` region from rail data alone.
-- **Metadata-only hover hydration (no turns, no transcript content, no diagnostics):**
+- **Zero-RPC open/watched `ThreadModel` reuse:**
   - Hovering an unopened session while `connectionStore` is `"ready"` calls `thread/read` with `includeTurns: false`, progressively renders About's `Goal` (`session-details-goal`), `Usage` (`session-details-context`, `session-details-cost`, `session-details-tokens`), `Directory` (`session-details-cwd`), `Model` + inline `effort` (`session-details-effort`), and `Role` (`session-details-manager`), and releases the watched model (`watchedThreads.has(ref) === false`) when hover ends.
   - Hovering a session already open in `threadsStore.threads` displays its Goal and Usage immediately with zero `thread/read` RPCs.
   - Hovering an offline remote session skips `thread/read` and keeps instant rail fields intact; a rejected `thread/read` degrades silently with zero errors while keeping instant rail fields visible.

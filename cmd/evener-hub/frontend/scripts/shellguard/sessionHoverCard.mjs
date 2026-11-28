@@ -21,9 +21,9 @@ const titleSelector = (ref = DEFAULT_REF) => `[data-session-ref="${ref}"] [data-
 const CASES = [
   { width: 1400, height: 900, sidebar: 200, theme: "dark" },
   { width: 1400, height: 900, sidebar: 560, theme: "light" },
-  { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true, tightViewport: true },
-  { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
-  { width: 844, height: 390, mobile: true, touch: true, tightViewport: true, theme: "dark", ref: "local:p0-s2" },
+  { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true, tightViewport: true, seedStore: true },
+  { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2", seedStore: true },
+  { width: 844, height: 390, mobile: true, touch: true, tightViewport: true, theme: "dark", ref: "local:p0-s2", seedStore: true },
   { width: 390, height: 844, mobile: true, touch: true, theme: "dark" },
 ];
 
@@ -31,8 +31,16 @@ async function settleCard(driver) {
   await driver.waitPage("window.__sessionHoverGuard.card() !== null", { label: "session context card revealed" });
   await evaluate(
     driver.send,
-    `Promise.all(document.getAnimations().filter(a =>
-    a.effect.getTiming().iterations !== Infinity).map(a => a.finished))`,
+    `(async () => {
+    const results = await Promise.allSettled(
+      document.getAnimations()
+        .filter(a => a.effect.getTiming().iterations !== Infinity)
+        .map(a => a.finished),
+    );
+    for (const result of results) {
+      if (result.status === 'rejected' && result.reason?.name !== 'AbortError') throw result.reason;
+    }
+  })()`,
   );
 }
 
@@ -173,12 +181,23 @@ async function resizeSidebarWithCard(driver, width) {
 
 async function desktopJourney(driver, viewport) {
   const beforePanes = await evaluate(driver.send, "window.overviewGuardState().panes");
+  const readsBeforeHover = await evaluate(
+    driver.send,
+    "(window.shellGuardCalls() ?? []).filter((m) => m === 'thread/read').length",
+  );
   await moveToTitle(driver);
   await settleCard(driver);
   const initial = await measureCard(driver);
   assertCard(initial, true);
   if (!initial.focusUnchanged || JSON.stringify(initial.panes) !== JSON.stringify(beforePanes))
     throw new Error("hover reveal took focus or activated a session");
+  const readsAfterHover = await evaluate(
+    driver.send,
+    "(window.shellGuardCalls() ?? []).filter((m) => m === 'thread/read').length",
+  );
+  if (readsAfterHover !== readsBeforeHover) {
+    throw new Error(`hovering an unopened session issued ${readsAfterHover - readsBeforeHover} thread/read call(s)`);
+  }
   await saveCard(driver, `${viewport.sidebar}-${viewport.theme}`);
   const longTitle = "Session context with a longer title that wraps onto several lines. ".repeat(2);
   await evaluate(driver.send, `window.applyShellNavigationDelta(${JSON.stringify(longTitle)})`);
@@ -546,6 +565,7 @@ async function onPage(cdpEndpoint, vitePort, viewport) {
       prefsStore.getState().setTheme(${JSON.stringify(viewport.theme)});
       prefsStore.getState().setFontSize('m');
       ${viewport.sidebar ? `prefsStore.getState().setSidebarWidth(${viewport.sidebar});` : ""}
+      ${viewport.seedStore ? `window.seedShellHoverThread(${JSON.stringify(viewport.ref ?? DEFAULT_REF)});` : ""}
     })()`,
     );
     await driver.waitPage(

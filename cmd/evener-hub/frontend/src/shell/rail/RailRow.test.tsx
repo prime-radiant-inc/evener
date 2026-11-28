@@ -1,5 +1,5 @@
 import type { EvenerWatchInfo, NavigationManifest, ThreadReadResponse } from "@evener/appwire-client";
-import { acquireThreadSubscription, hydrateThread } from "@evener/appwire-client";
+import { hydrateThread } from "@evener/appwire-client";
 import {
   keyID,
   type NormalizedResource,
@@ -1193,12 +1193,11 @@ function threadReadParams(client: FakeClient): unknown[] {
   return client.calls.filter((call) => call.method === "thread/read").map((call) => call.params);
 }
 
-describe("session context card lean hydration", () => {
-  test("hovering an unopened session reads metadata without transcript content, renders About details, and unsubscribes immediately without touching threadsStore", async () => {
+describe("session context card store reuse", () => {
+  test("hovering an unopened session renders instant rail facts without issuing a thread/read", () => {
     const ref = "local:a";
     const client = new FakeClient();
     client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
-    client.on("thread/unsubscribe", () => ({}));
     connectionStore.setState({ state: "ready", client });
     renderRow({ tasks: { total: 2, done: 1 } });
 
@@ -1206,9 +1205,24 @@ describe("session context card lean hydration", () => {
     const button = screen.getByRole("button", { name: "Fix flaky test" });
     const panel = hoverForTooltip(button);
 
-    await waitFor(() =>
-      expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
-    );
+    expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("1 / 2");
+    expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
+    expect(threadReadParams(client)).toHaveLength(0);
+    expect(threadsStore.getState().watchedThreads.has(ref)).toBe(false);
+    expect(existingEntryRoute(ref)).toBeUndefined();
+
+    fireEvent.mouseLeave(button);
+  });
+
+  test("a session already open in a pane renders its Goal, Usage, Directory, effort, and Role without a read", () => {
+    const ref = "local:a";
+    const client = new FakeClient();
+    connectionStore.setState({ state: "ready", client });
+    threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
+    renderRow({ tasks: { total: 2, done: 1 } });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
     const usage = within(panel).getByRole("region", { name: "Usage" });
     expect(within(usage).getByTestId("session-details-context")).toBeTruthy();
     expect(within(usage).getByTestId("session-details-cost").textContent).toBe("~$1.00");
@@ -1219,32 +1233,7 @@ describe("session context card lean hydration", () => {
     expect(within(sessionRegion).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
     expect(within(sessionRegion).getByTestId("session-details-effort").textContent).toBe("high");
     expect(within(sessionRegion).getByTestId("session-details-manager").closest("dd")).toBeTruthy();
-
-    expect(threadReadParams(client)).toEqual([
-      expect.objectContaining({
-        ref,
-        includeTurns: false,
-        includeConversation: false,
-        includeThinking: false,
-        includeToolCalls: false,
-        includeToolCallIntents: false,
-        includeSystemMessages: false,
-        includeDiagnostics: false,
-      }),
-    ]);
-    // The preview releases its wire membership as soon as the snapshot lands
-    // and never allocates watched state or entry routes in threadsStore.
-    await waitFor(() =>
-      expect(
-        client.calls.some(
-          (call) => call.method === "thread/unsubscribe" && (call.params as { ref?: string }).ref === ref,
-        ),
-      ).toBe(true),
-    );
-    expect(threadsStore.getState().watchedThreads.has(ref)).toBe(false);
-    expect(existingEntryRoute(ref)).toBeUndefined();
-
-    fireEvent.mouseLeave(button);
+    expect(threadReadParams(client)).toHaveLength(0);
   });
 
   test("a session already watched in threadsStore renders its Goal and Usage without a read", () => {
@@ -1260,152 +1249,11 @@ describe("session context card lean hydration", () => {
     expect(threadReadParams(client)).toHaveLength(0);
   });
 
-  test("hovering a ref that another consumer already subscribes to preserves that subscription on close", async () => {
-    const ref = "local:a";
-    const client = new FakeClient();
-    client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
-    client.on("thread/unsubscribe", () => ({}));
-    connectionStore.setState({ state: "ready", client });
-
-    const externalLease = acquireThreadSubscription(client, ref);
-    try {
-      await externalLease.ensure();
-      renderRow({ tasks: { total: 2, done: 1 } });
-
-      const button = screen.getByRole("button", { name: "Fix flaky test" });
-      const panel = hoverForTooltip(button);
-      await waitFor(() =>
-        expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
-      );
-      expect(threadReadParams(client).at(-1)).toMatchObject({
-        ref,
-        includeTurns: false,
-        includeDiagnostics: false,
-        subscribe: false,
-      });
-
-      fireEvent.mouseLeave(button);
-      await Promise.resolve();
-      expect(client.calls.some((call) => call.method === "thread/unsubscribe")).toBe(false);
-    } finally {
-      externalLease.release();
-    }
-  });
-
-  // A dialog opened from the row's own menu covers the card it reveals
-  // behind it. The gate follows the dialog's open state, so the card spends
-  // no lean read while the dialog is up and hydrates once it closes.
-  test("a row dialog defers the lean read until it closes", async () => {
-    const ref = "local:a";
-    const client = new FakeClient();
-    client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
-    connectionStore.setState({ state: "ready", client });
-    renderRow({ rename: true });
-
-    const user = await openMenu(/actions for/i);
-    await user.click(screen.getByRole("menuitem", { name: "Rename" }));
-    const dialog = screen.getByRole("dialog");
-
-    // The card is revealed behind the open dialog, but its hydration stays
-    // suppressed: no lean read is spent under the dialog.
-    const title = screen.getByText("Fix flaky test");
-    const panel = hoverForTooltip(title);
-    expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
-    expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
-    expect(threadReadParams(client)).toHaveLength(0);
-
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    const hydrated = hoverForTooltip(title);
-    await waitFor(() =>
-      expect(within(hydrated).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
-    );
-    expect(threadReadParams(client)).toEqual([expect.objectContaining({ ref, includeTurns: false })]);
-  });
-
-  test("a session already open in a pane renders its Goal and Usage without a read", () => {
-    const ref = "local:a";
-    const client = new FakeClient();
-    connectionStore.setState({ state: "ready", client });
-    threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
-    renderRow();
-
-    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
-    expect(within(panel).getByRole("region", { name: "Usage" })).toBeTruthy();
-    expect(threadReadParams(client)).toHaveLength(0);
-  });
-
-  test("an offline session skips the read and keeps its rail fields", () => {
-    const client = new FakeClient();
-    connectionStore.setState({ state: "ready", client });
-    renderRow({ offline: true, tasks: { total: 3, done: 1, current: "Drain the queue", current_id: 2 } });
-
-    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    const activity = within(panel).getByRole("region", { name: "Activity" });
-    expect(within(activity).getByTestId("rail-context-tasks").textContent).toBe("1 / 3");
-    expect(within(activity).getByTestId("rail-context-current-task").textContent).toBe("Task 2 of 3 · Drain the queue");
-    expect(threadReadParams(client)).toHaveLength(0);
-  });
-
-  test("a remote host marked offline skips the read while the connection is ready", () => {
-    seedSources([
-      { id: "local", label: "Local", kind: "local", online: true },
-      { id: "buildbox", label: "buildbox", kind: "ssh", online: false },
-    ]);
-    const client = new FakeClient();
-    connectionStore.setState({ state: "ready", client });
-    render(
-      <RailRow
-        node={sessionRailNode(apiNode({ ref: "buildbox:abc", host_id: "buildbox", tasks: { total: 2, done: 1 } }))}
-        info={info()}
-        actions={actions()}
-      />,
-    );
-
-    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByTestId("session-details-host-state").getAttribute("data-online")).toBe("false");
-    expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("1 / 2");
-    expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
-    expect(threadReadParams(client)).toHaveLength(0);
-  });
-
-  test("a connection that is not ready skips the read", () => {
-    const client = new FakeClient();
-    connectionStore.setState({ state: "reconnecting", client });
-    renderRow({ tasks: { total: 2, done: 1 } });
-
-    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("1 / 2");
-    expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
-    expect(threadReadParams(client)).toHaveLength(0);
-  });
-
-  test("a rejected read degrades silently and keeps its rail fields", async () => {
-    const client = new FakeClient();
-    connectionStore.setState({ state: "ready", client });
-    renderRow({ tasks: { total: 3, done: 1 } });
-    const errors = vi.spyOn(console, "error");
-    const warnings = vi.spyOn(console, "warn");
-    try {
-      const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-      await waitFor(() => expect(client.calls.some((call) => call.method === "thread/read")).toBe(true));
-      expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("1 / 3");
-      expect(errors).not.toHaveBeenCalled();
-      expect(warnings).not.toHaveBeenCalled();
-    } finally {
-      errors.mockRestore();
-      warnings.mockRestore();
-    }
-  });
-
-  test("a short viewport keeps the hydrated card to primary facts while Overview About keeps full accounting", async () => {
+  test("a short viewport keeps an enriched card to primary facts while Overview About keeps full accounting", () => {
     const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY]);
     try {
       const ref = "local:a";
-      const client = new FakeClient();
-      client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
-      connectionStore.setState({ state: "ready", client });
+      threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
       renderRow({
         project: "prime-radiant",
         updated_at: minutesAgo(3),
@@ -1413,9 +1261,7 @@ describe("session context card lean hydration", () => {
       });
 
       const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
-      await waitFor(() =>
-        expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
-      );
+      expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
       expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
       expect(within(panel).getByTestId("session-details-context")).toBeTruthy();
       expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("2 / 4");
@@ -1440,13 +1286,11 @@ describe("session context card lean hydration", () => {
     }
   });
 
-  test("a landscape phone viewport keeps the hydrated card to title, status, context ring, and core facts", async () => {
+  test("a landscape phone viewport keeps an enriched card to title, status, context ring, and core facts", () => {
     const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY]);
     try {
       const ref = "local:a";
-      const client = new FakeClient();
-      client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
-      connectionStore.setState({ state: "ready", client });
+      threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
       renderRow({
         state: "active",
         project: "prime-radiant",
@@ -1460,7 +1304,7 @@ describe("session context card lean hydration", () => {
       });
 
       const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
-      await waitFor(() => expect(within(panel).getByTestId("session-details-context")).toBeTruthy());
+      expect(within(panel).getByTestId("session-details-context")).toBeTruthy();
       expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
       expect(within(panel).getByText("prime-radiant")).toBeTruthy();
       expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
