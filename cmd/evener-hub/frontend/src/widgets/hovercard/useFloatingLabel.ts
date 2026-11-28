@@ -31,6 +31,14 @@ export function isHoverless(): boolean {
   return typeof window !== "undefined" && !!window.matchMedia?.("(hover: none)")?.matches;
 }
 
+// Exclude ancestor modals so floating labels mounted inside a dialog still work.
+function isInsideNestedModal(target: HTMLElement, node: Node | null): boolean {
+  if (!node) return false;
+  const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
+  const modal = element?.closest('[aria-modal="true"]');
+  return Boolean(modal && modal !== target && target.contains(modal));
+}
+
 interface UseFloatingLabelArgs {
   measure: () => void;
   observe: RefObject<HTMLElement | null>;
@@ -175,16 +183,27 @@ export function useFloatingLabel({
     hide();
   }, [hide]);
 
+  const dismissForNestedModal = useCallback(() => {
+    activeRef.current = { hovered: false, wrapperFocused: false, externalFocused: false };
+    hide();
+  }, [hide]);
+
   useEffect(() => {
     const target = focusTarget?.();
     if (!target) return;
-    const handleFocus = () => {
+    const activateFocus = () => {
       if (pointerTookFocus()) return;
       activeRef.current.externalFocused = true;
       showImmediately();
     };
+    const handleFocus = (event: FocusEvent) => {
+      if (isInsideNestedModal(target, event.target as Node | null)) return dismissForNestedModal();
+      activateFocus();
+    };
     const handleBlur = (event: FocusEvent) => {
-      if (target.contains(event.relatedTarget as Node | null)) return;
+      const next = event.relatedTarget as Node | null;
+      if (isInsideNestedModal(target, next)) return dismissForNestedModal();
+      if (target.contains(next)) return;
       activeRef.current.externalFocused = false;
       hideWhenInactive();
     };
@@ -192,12 +211,13 @@ export function useFloatingLabel({
     target.addEventListener("focusout", handleBlur);
     // The target's own document: in a popout the opener's activeElement is the
     // iframe, never the row that already has focus there.
-    if (target.contains(ownerDocumentOf(target).activeElement)) handleFocus();
+    const active = ownerDocumentOf(target).activeElement;
+    if (target.contains(active) && !isInsideNestedModal(target, active)) activateFocus();
     return () => {
       target.removeEventListener("focusin", handleFocus);
       target.removeEventListener("focusout", handleBlur);
     };
-  }, [focusTarget, hideWhenInactive, pointerTookFocus, showImmediately]);
+  }, [dismissForNestedModal, focusTarget, hideWhenInactive, pointerTookFocus, showImmediately]);
 
   return {
     visible,
@@ -206,8 +226,15 @@ export function useFloatingLabel({
     showImmediately,
     dismiss: hide,
     triggerProps: {
-      onMouseEnter: () => {
+      onMouseEnter: (event) => {
         if (isHoverless()) return;
+        const scope = focusTarget?.() ?? event.currentTarget;
+        if (
+          isInsideNestedModal(event.currentTarget, event.target as Node | null) ||
+          isInsideNestedModal(scope, ownerDocumentOf(scope).activeElement)
+        ) {
+          return;
+        }
         activeRef.current.hovered = true;
         show();
       },
@@ -217,13 +244,17 @@ export function useFloatingLabel({
       },
       // Bubbling focus events within a multi-control wrapper must not flicker the label.
       onFocus: (event) => {
+        if (isInsideNestedModal(event.currentTarget, event.target as Node | null)) return dismissForNestedModal();
         if (pointerTookFocus()) return;
-        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+        const from = event.relatedTarget as Node | null;
+        if (event.currentTarget.contains(from) && !isInsideNestedModal(event.currentTarget, from)) return;
         activeRef.current.wrapperFocused = true;
         show();
       },
       onBlur: (event) => {
-        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+        const next = event.relatedTarget as Node | null;
+        if (isInsideNestedModal(event.currentTarget, next)) return dismissForNestedModal();
+        if (event.currentTarget.contains(next)) return;
         activeRef.current.wrapperFocused = false;
         hideWhenInactive();
       },
