@@ -2429,36 +2429,48 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
 		turn.Actor = s.clientMutationActor(queuedIdentity.ClientMutationID)
+		turn.Files = cloneAttachedFiles(queuedIdentity.Files)
 		if skillInput != nil {
 			turn.SkillState = &schema.SkillTurnState{Input: skillInput}
 		}
 		pending := s.clientMutations.snapshot().PendingExecutions[queuedIdentity.ClientMutationID]
-		if pending.Method == clientMutationMethodStart && s.clientMutationPreAppendFailure != nil {
-			if failure := s.clientMutationPreAppendFailure(turn); failure != nil {
-				if err := s.beginClientMutationFailure(queuedIdentity.ClientMutationID, failure); err != nil {
-					return errors.Join(failure, fmt.Errorf("persist client start failure intent: %w", err))
-				}
-				recoveryErr := s.recoverClientMutationFailures(true)
-				userRecorded := s.clientMutationTranscriptItems(queuedIdentity.ClientMutationID, queuedIdentity.StableTurnID).User
-				if userRecorded {
-					s.clearAskPendingResolution(s.clientMutationAskResolution(queuedIdentity.ClientMutationID))
-				}
-				if recoveryErr != nil {
-					return errors.Join(failure, fmt.Errorf("record client start failure: %w", recoveryErr))
-				}
-				if !userRecorded {
-					return failure
-				}
-				s.emit(events.UserInputData{
-					Text:             input,
-					Images:           userInputImagesFromAttachments(images),
-					ClientMutationID: queuedIdentity.ClientMutationID,
-					StableTurnID:     queuedIdentity.StableTurnID,
-					Turn:             s.recordedUserInputTurn(userInputTurn),
-				})
-				s.emit(errorDataFromError(failure))
+		// A start or queued input whose attachment bytes vanished from the
+		// scratch fails here, before any turn records the missing path, and the
+		// mutation is retired instead of being returned to the queue to fail
+		// again forever.
+		var preAppendFailure error
+		if s.clientMutationPreAppendFailure != nil {
+			preAppendFailure = s.clientMutationPreAppendFailure(turn)
+		}
+		if preAppendFailure == nil {
+			preAppendFailure = missingScratchAttachment(queuedIdentity.Files)
+		}
+		if (pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) && preAppendFailure != nil {
+			failure := preAppendFailure
+			if err := s.beginClientMutationFailure(queuedIdentity.ClientMutationID, failure); err != nil {
+				return errors.Join(failure, fmt.Errorf("persist client start failure intent: %w", err))
+			}
+			recoveryErr := s.recoverClientMutationFailures(true)
+			userRecorded := s.clientMutationTranscriptItems(queuedIdentity.ClientMutationID, queuedIdentity.StableTurnID).User
+			if userRecorded {
+				s.clearAskPendingResolution(s.clientMutationAskResolution(queuedIdentity.ClientMutationID))
+			}
+			if recoveryErr != nil {
+				return errors.Join(failure, fmt.Errorf("record client start failure: %w", recoveryErr))
+			}
+			if !userRecorded {
 				return failure
 			}
+			s.emit(events.UserInputData{
+				Text:             input,
+				Images:           userInputImagesFromAttachments(images),
+				Files:            userInputFilesFromAttachments(queuedIdentity.Files),
+				ClientMutationID: queuedIdentity.ClientMutationID,
+				StableTurnID:     queuedIdentity.StableTurnID,
+				Turn:             s.recordedUserInputTurn(userInputTurn),
+			})
+			s.emit(errorDataFromError(failure))
+			return failure
 		}
 		s.setClientMutationAskEvidence(&turn, queuedIdentity.ClientMutationID, "")
 		if err := s.appendTurnAfterTranscriptWrite(
@@ -2495,6 +2507,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	s.emit(events.UserInputData{
 		Text:             input,
 		Images:           userInputImagesFromAttachments(images),
+		Files:            userInputFilesFromAttachments(queuedIdentity.Files),
 		ClientMutationID: queuedIdentity.ClientMutationID,
 		StableTurnID:     queuedIdentity.StableTurnID,
 		Turn:             s.recordedUserInputTurn(userInputTurn),

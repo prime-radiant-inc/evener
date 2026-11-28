@@ -2987,3 +2987,293 @@ func writeSkillMDAndReturn(t *testing.T, root, name, body string) string {
 	writeSkillMD(t, root, name, "---\nname: "+name+"\ndescription: fixture\n---\n"+body)
 	return filepath.Join(root, "skills", name, "SKILL.md")
 }
+
+// fileInputMutation builds the input of one text+file mutation.
+func fileInputMutation(text, name string, data []byte, marker string) []appwire.InputItem {
+	return []appwire.InputItem{
+		{Type: "text", Text: text},
+		{Type: "file", Name: name, MediaType: "text/csv", Data: data, Metadata: map[string]string{"marker": marker}},
+	}
+}
+
+// uploadsEntries returns the uploads directory's entries, creating nothing.
+func uploadsEntries(t *testing.T, sess *Session) []os.DirEntry {
+	t.Helper()
+	entries, err := os.ReadDir(expectedUploadsDir(t, sess))
+	if err != nil {
+		t.Fatalf("read uploads dir: %v", err)
+	}
+	return entries
+}
+
+// TestClientMutationFileRejectionLeavesNoUploads pins that a mutation refused by
+// its preconditions publishes nothing: the staged temp must be gone, and no
+// final attachment may exist either.
+func TestClientMutationFileRejectionLeavesNoUploads(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "cm-running",
+		Input:            []appwire.InputItem{{Type: "text", Text: "hold the slot"}},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationStart(cm-running): %v", err)
+	}
+	_, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "cm-rejected-file",
+		Input:            fileInputMutation("never runs", "rejected.csv", []byte("rejected"), "1"),
+	})
+	if err == nil {
+		t.Fatal("a start while a turn is active was accepted")
+	}
+	if entries := uploadsEntries(t, s); len(entries) != 0 {
+		t.Fatalf("rejected mutation left %d entries in uploads (want 0): %v", len(entries), entries)
+	}
+	if record := s.clientMutations.snapshot().Journal["cm-rejected-file"]; len(record.Files) != 0 {
+		t.Fatalf("rejected mutation recorded %d files", len(record.Files))
+	}
+}
+
+// TestClientMutationFileInFlightTakeoverPromotesIdempotently pins the crash
+// window between reservation and effect: the retry takes over the in-flight
+// record, stages again, and promotes the same bytes onto the same path.
+func TestClientMutationFileInFlightTakeoverPromotesIdempotently(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	data := []byte("idempotent bytes")
+	params := appwire.TurnStartParams{
+		ClientMutationID: "cm-file-takeover",
+		Input:            fileInputMutation("keep going", "takeover.csv", data, "2"),
+	}
+	crash := errors.New("crash after reservation")
+	s.clientMutations.faults.AfterReservation = func() error { return crash }
+	if _, err := s.AcceptClientMutationStart(params); !errors.Is(err, crash) {
+		t.Fatalf("accept with injected crash: err = %v, want %v", err, crash)
+	}
+	if record := s.clientMutations.snapshot().Journal["cm-file-takeover"]; record.OperationState != clientMutationOperationInFlight {
+		t.Fatalf("reserved record operation state = %q, want inFlight", record.OperationState)
+	}
+	s.clientMutations.faults.AfterReservation = nil
+
+	response, err := s.AcceptClientMutationStart(params)
+	if err != nil {
+		t.Fatalf("takeover retry: %v", err)
+	}
+	record := s.clientMutations.snapshot().Journal["cm-file-takeover"]
+	if len(record.Files) != 1 || record.Files[0].SHA != sha256Hex(data) {
+		t.Fatalf("takeover recorded files = %+v, want one sha %q", record.Files, sha256Hex(data))
+	}
+	if response.Turn.ID == "" {
+		t.Fatalf("takeover produced no turn id")
+	}
+	entries := uploadsEntries(t, s)
+	var staged, finals int
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), stagedAttachmentPrefix) {
+			staged++
+			continue
+		}
+		finals++
+	}
+	if staged != 0 || finals != 1 {
+		t.Fatalf("uploads after takeover: %d staging, %d final entries; want 0 and 1", staged, finals)
+	}
+	if _, err := os.Stat(record.Files[0].Path); err != nil {
+		t.Fatalf("promoted path %q: %v", record.Files[0].Path, err)
+	}
+}
+
+// TestClientMutationFileDrainAndPromoteCarryFiles pins that attachments follow
+// queued input into steering, and that both status readers report the same
+// durable receipt for an ID-only reconnect.
+func TestClientMutationFileDrainAndPromoteCarryFiles(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	promotedData := []byte("promoted bytes")
+	queued, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-file-queued-promote",
+		Input:            fileInputMutation("promote me", "promote.csv", promotedData, "1"),
+	})
+	if err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	promoted, err := s.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
+		ClientMutationID: "cm-file-promote",
+		Index:            0,
+		ExpectedEntryID:  queued.Receipt.QueueEntryIDs[0],
+	})
+	if err != nil {
+		t.Fatalf("AcceptClientMutationPromoteQueuedAsSteer: %v", err)
+	}
+	promoteRecord := s.clientMutations.snapshot().Journal["cm-file-promote"]
+	if len(promoteRecord.Files) != 1 || promoteRecord.Files[0].SHA != sha256Hex(promotedData) {
+		t.Fatalf("promoted steering files = %+v", promoteRecord.Files)
+	}
+	if _, err := os.Stat(promoteRecord.Files[0].Path); err != nil {
+		t.Fatalf("promoted steering path %q: %v", promoteRecord.Files[0].Path, err)
+	}
+
+	drainedData := []byte("drained bytes")
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-file-queued-drain",
+		Input:            fileInputMutation("drain me", "drain.csv", drainedData, "2"),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue(drain): %v", err)
+	}
+	revision := s.clientMutations.snapshot().QueueRevision
+	if _, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+		ClientMutationID:      "cm-file-drain",
+		ExpectedQueueRevision: revision,
+		Input:                 []appwire.InputItem{{Type: "text", Text: "and this"}},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
+	}
+	drainRecord := s.clientMutations.snapshot().Journal["cm-file-drain"]
+	if len(drainRecord.Files) != 1 || drainRecord.Files[0].SHA != sha256Hex(drainedData) {
+		t.Fatalf("drained steering files = %+v", drainRecord.Files)
+	}
+	if promoteRecord.StableTurnID == "" || promoted.Receipt.TurnID != promoteRecord.StableTurnID {
+		t.Fatalf("promote receipt turn = %q, record turn = %q", promoted.Receipt.TurnID, promoteRecord.StableTurnID)
+	}
+
+	live := s.ClientMutationStatus([]string{"cm-file-promote", "cm-not-journaled"})
+	if len(live) != 1 || live[0].ClientMutationID != "cm-file-promote" {
+		t.Fatalf("ClientMutationStatus = %+v, want one receipt for cm-file-promote", live)
+	}
+	if live[0].TurnID != promoteRecord.StableTurnID || live[0].ProjectionState != promoteRecord.ProjectionState {
+		t.Fatalf("live receipt = %+v, want turn %q projection %q", live[0], promoteRecord.StableTurnID, promoteRecord.ProjectionState)
+	}
+	durable, err := ReadPersistedClientMutationStatus(s.stateDir, s.ID(), []string{"cm-file-promote", "cm-not-journaled"})
+	if err != nil {
+		t.Fatalf("ReadPersistedClientMutationStatus: %v", err)
+	}
+	if !reflect.DeepEqual(live, durable) {
+		t.Fatalf("live receipts %+v differ from durable %+v", live, durable)
+	}
+}
+
+// TestMissingScratchFileFailsStartTerminally pins that a start whose staged file
+// disappeared before execution records a terminal failure instead of running a
+// turn that names an unreadable path.
+func TestMissingScratchFileFailsStartTerminally(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "cm-file-start-gone",
+		Input:            fileInputMutation("read this", "start-gone.csv", []byte("gone"), "1"),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationStart: %v", err)
+	}
+	claimed, ok, err := s.claimClientMutationStart()
+	if err != nil || !ok {
+		t.Fatalf("claimClientMutationStart: ok=%v err=%v", ok, err)
+	}
+	record := s.clientMutations.snapshot().Journal["cm-file-start-gone"]
+	if err := os.Remove(record.Files[0].Path); err != nil {
+		t.Fatalf("remove scratch file: %v", err)
+	}
+	if err := s.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); err == nil {
+		t.Fatal("acceptUserInput ran a turn whose scratch file is gone")
+	}
+	record = s.clientMutations.snapshot().Journal["cm-file-start-gone"]
+	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "failed" {
+		t.Fatalf("missing-file start left operation=%q execution=%q, want terminal/failed", record.OperationState, record.ExecutionState)
+	}
+	if _, pending := s.clientMutations.snapshot().PendingExecutions["cm-file-start-gone"]; pending {
+		t.Fatal("missing-file start is still pending and would be requeued")
+	}
+}
+
+// TestMissingScratchFileFailsQueuedTurnTerminally pins the same contract for a
+// queued turn: the mutation is retired, not returned to the queue.
+func TestMissingScratchFileFailsQueuedTurnTerminally(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-file-queue-gone",
+		Input:            fileInputMutation("read this", "queue-gone.csv", []byte("gone"), "1"),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	claimed := s.popQueueHead()
+	if claimed.ClientMutationID != "cm-file-queue-gone" {
+		t.Fatalf("claimed %q, want cm-file-queue-gone", claimed.ClientMutationID)
+	}
+	record := s.clientMutations.snapshot().Journal["cm-file-queue-gone"]
+	if err := os.Remove(record.Files[0].Path); err != nil {
+		t.Fatalf("remove scratch file: %v", err)
+	}
+	if err := s.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, false); err == nil {
+		t.Fatal("acceptUserInput ran a queued turn whose scratch file is gone")
+	}
+	record = s.clientMutations.snapshot().Journal["cm-file-queue-gone"]
+	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "failed" {
+		t.Fatalf("missing-file queue left operation=%q execution=%q, want terminal/failed", record.OperationState, record.ExecutionState)
+	}
+	if _, pending := s.clientMutations.snapshot().PendingExecutions["cm-file-queue-gone"]; pending {
+		t.Fatal("missing-file queue mutation is still pending and would be requeued")
+	}
+	s.mu.Lock()
+	failures := 0
+	for _, turn := range s.history {
+		if turn.Kind == schema.TurnFailure && turn.ClientMutationID == "cm-file-queue-gone" {
+			failures++
+		}
+	}
+	s.mu.Unlock()
+	if failures != 1 {
+		t.Fatalf("queued missing-file turn recorded %d failure turns, want 1", failures)
+	}
+}
+
+// TestMissingScratchFileFailsSteeringTerminally pins that a steer whose file
+// vanished records a failure and leaves the steering queue, rather than being
+// requeued forever.
+func TestMissingScratchFileFailsSteeringTerminally(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
+		ClientMutationID: "cm-file-steer-gone",
+		Input:            fileInputMutation("read this", "steer-gone.csv", []byte("gone"), "1"),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationSteer: %v", err)
+	}
+	record := s.clientMutations.snapshot().Journal["cm-file-steer-gone"]
+	if err := os.Remove(record.Files[0].Path); err != nil {
+		t.Fatalf("remove scratch file: %v", err)
+	}
+	s.mu.Lock()
+	msg := s.steeringQueue[0]
+	s.mu.Unlock()
+	if got := s.consumeSteeringMessage(msg); got != steeringRetired {
+		t.Fatalf("consumeSteeringMessage = %v, want steeringRetired", got)
+	}
+	record = s.clientMutations.snapshot().Journal["cm-file-steer-gone"]
+	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "failed" {
+		t.Fatalf("missing-file steer left operation=%q execution=%q, want terminal/failed", record.OperationState, record.ExecutionState)
+	}
+	snapshot := s.clientMutations.snapshot()
+	if _, pending := snapshot.PendingExecutions["cm-file-steer-gone"]; pending {
+		t.Fatal("missing-file steer is still pending and would be requeued")
+	}
+	if slices.Contains(snapshot.SteeringOrder, "cm-file-steer-gone") {
+		t.Fatal("missing-file steer is still in the steering order")
+	}
+}

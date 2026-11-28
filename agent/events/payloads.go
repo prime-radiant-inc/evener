@@ -565,6 +565,10 @@ type QueueChangedData struct {
 	// client's queued text+image row: the restore seam cannot carry the
 	// images, and the edit's cancel half would destroy them.
 	ImageCounts []int `json:"image_counts,omitempty"`
+	// FileCounts is FIFO-aligned with Preview and carries each entry's
+	// non-inline attachment count, so a client can refuse an edit that would
+	// drop a queued message's uploaded files. Nil when no entry carries one.
+	FileCounts []int `json:"file_counts,omitempty"`
 	// ConsumedClientMutationIDs names the queued entries THIS push's
 	// transition just consumed (currently: a drain folding the queue into
 	// steering) so a client can settle those optimistic records by positive

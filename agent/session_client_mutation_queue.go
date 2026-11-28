@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf16"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -160,6 +162,7 @@ func (s *Session) AcceptClientMutationQueueAs(params appwire.TurnQueueParams, ac
 			ID:               record.StableQueueEntryIDs[0],
 			ClientMutationID: record.ClientMutationID,
 			Input:            cloneClientMutationInput(params.Input),
+			Files:            cloneAttachedFiles(record.Files),
 		})
 		snapshot.QueueRevision++
 		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
@@ -719,7 +722,7 @@ func (s *Session) reflectDurableInputQueue(consumedClientMutationIDs ...string) 
 }
 
 func queuedInputFromClientMutation(entry clientMutationQueueEntry) queuedInput {
-	var queued queuedInput
+	queued := queuedInput{Files: cloneAttachedFiles(entry.Files)}
 	queued.ID = entry.ID
 	for _, item := range entry.Input {
 		switch item.Type {
@@ -961,6 +964,9 @@ func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsS
 			return marshalErr
 		}
 		// Drain combines entries from potentially different authors into one message, so attribute it to the draining actor.
+		// The drained entries' attachments keep their original order ahead of
+		// any files the drain itself carried in params.Input.
+		record.Files = append(clientMutationEntryFiles(entries), record.Files...)
 		addPendingSteering(snapshot, record, steeringInput)
 		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
 		return nil
@@ -1024,6 +1030,36 @@ func combineClientMutationInputs(entries []clientMutationQueueEntry, extra []app
 	return clientMutationInputWithMentions(strings.Join(texts, "\n\n"), images, skillNames, mentions, commandNames)
 }
 
+// clientMutationEntryFiles collects the attachments the given queue entries
+// materialized, in queue order.
+func clientMutationEntryFiles(entries []clientMutationQueueEntry) []schema.AttachedFile {
+	var files []schema.AttachedFile
+	for _, entry := range entries {
+		files = append(files, entry.Files...)
+	}
+	return files
+}
+
+// userInputFilesFromAttachments converts recorded attachments into the
+// UserInputFile payload shape, returning nil when there are none.
+func userInputFilesFromAttachments(files []schema.AttachedFile) []events.UserInputFile {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]events.UserInputFile, 0, len(files))
+	for _, file := range files {
+		out = append(out, events.UserInputFile{
+			Name:      file.Name,
+			MediaType: file.MediaType,
+			Size:      file.Size,
+			SHA:       file.SHA,
+			Path:      file.Path,
+			Marker:    file.Marker,
+		})
+	}
+	return out
+}
+
 // AcceptClientMutationPromoteQueuedAsSteer durably accepts or replays one
 // queued-input promotion into steering.
 func (s *Session) AcceptClientMutationPromoteQueuedAsSteer(params appwire.TurnPromoteQueuedAsSteerParams) (appwire.TurnPromoteQueuedAsSteerResponse, error) {
@@ -1085,6 +1121,7 @@ func (s *Session) AcceptClientMutationPromoteQueuedAsSteerAs(params appwire.Turn
 		if marshalErr != nil {
 			return marshalErr
 		}
+		record.Files = cloneAttachedFiles(entry.Files)
 		addPendingSteeringAs(snapshot, record, entry.Input, entry.Actor)
 		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
 		return nil
@@ -1440,6 +1477,7 @@ func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessa
 			Kind:             origin.steeringKind(),
 			ClientMutationID: id,
 			StableTurnID:     pending.TurnID,
+			Files:            cloneAttachedFiles(snapshot.Journal[id].Files),
 		})
 	}
 	return client
@@ -1449,6 +1487,14 @@ func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessa
 // runtime queues before a restored Session becomes visible. It emits nothing:
 // reconnect projections read the already-restored fields.
 func (s *Session) restoreDurableClientMutationQueues() {
+	// A crash between staging and promotion leaves temps nothing will ever
+	// promote. Sweep them before the queue projections below publish any
+	// attachment path, so a restored session starts from a clean uploads dir.
+	if le, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment); ok {
+		if scratch := le.SessionScratchDir(); scratch != "" {
+			sweepStagedAttachmentTemps(filepath.Join(scratch, uploadsSubdir))
+		}
+	}
 	// The turn this process inherited from the durable snapshot, and only when a
 	// client turn/start owns it. See the recoveredTurnID field doc: a
 	// queue-origin owner leaves it empty on purpose, so no follow-up start is
@@ -1649,8 +1695,8 @@ func (s *Session) claimedQueuedRecordedInTranscript() map[string]bool {
 func (s *Session) beginClientMutationFailure(clientMutationID string, cause error) error {
 	return s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		pending, ok := snapshot.PendingExecutions[clientMutationID]
-		if !ok || pending.Method != clientMutationMethodStart {
-			return fmt.Errorf("client start %q is not pending", clientMutationID)
+		if !ok || (pending.Method != clientMutationMethodStart && pending.Method != clientMutationMethodQueue) {
+			return fmt.Errorf("client input %q is not pending", clientMutationID)
 		}
 		record := snapshot.Journal[clientMutationID]
 		record.ExecutionState = "failureRecording"
@@ -1669,7 +1715,7 @@ func (s *Session) recoverClientMutationFailures(publishEnvironment bool) error {
 	snapshot := s.clientMutations.snapshot()
 	for id, pending := range snapshot.PendingExecutions {
 		record := snapshot.Journal[id]
-		if pending.Method != clientMutationMethodStart ||
+		if (pending.Method != clientMutationMethodStart && pending.Method != clientMutationMethodQueue) ||
 			pending.ExecutionState != "failureRecording" ||
 			record.Failure == nil {
 			continue
@@ -1691,7 +1737,7 @@ func (s *Session) recoverClientMutationFailures(publishEnvironment bool) error {
 		if own {
 			s.beginExecution(pending.TurnID)
 		}
-		err := s.recordClientMutationFailure(id, pending, *record.Failure, publishEnvironment)
+		err := s.recordClientMutationFailure(id, pending, record.Files, *record.Failure, publishEnvironment)
 		switch {
 		case own && err == nil:
 			s.completeExecution(schema.TurnFailed)
@@ -1737,11 +1783,12 @@ func (s *Session) recoverClientMutationFailures(publishEnvironment bool) error {
 func (s *Session) recordClientMutationFailure(
 	clientMutationID string,
 	pending appwire.PendingMutation,
+	files []schema.AttachedFile,
 	failure clientMutationFailure,
 	publishEnvironment bool,
 ) error {
 	items := s.clientMutationTranscriptItems(clientMutationID, pending.TurnID)
-	queued := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input})
+	queued := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input, Files: files})
 	if !items.User {
 		if err := s.clientMutationFailureFault("before_user"); err != nil {
 			return err
@@ -1761,6 +1808,7 @@ func (s *Session) recordClientMutationFailure(
 		attachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)
 		turn.Actor = s.clientMutationActor(clientMutationID)
 		turn.StableTurnID = pending.TurnID
+		turn.Files = cloneAttachedFiles(queued.Files)
 		s.setClientMutationAskEvidence(&turn, clientMutationID, "")
 		// The typed selection must ride the persisted failed input before the
 		// journal payload cleanup below clears it: the record keeps both the
@@ -2045,6 +2093,7 @@ func returnClaimedQueuedMutation(
 		ID:               pending.QueueEntryIDs[0],
 		ClientMutationID: clientMutationID,
 		Input:            cloneClientMutationInput(pending.Input),
+		Files:            cloneAttachedFiles(record.Files),
 	}}, snapshot.InputQueue...)
 	if snapshot.AcceptedTurns > 0 {
 		snapshot.AcceptedTurns--

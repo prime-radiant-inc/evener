@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
@@ -75,6 +76,31 @@ func decodeClientMutationSnapshot(data []byte, sessionID string) (clientMutation
 		return clientMutationSnapshot{}, fmt.Errorf("validate client mutation snapshot: %w", err)
 	}
 	return snapshot, nil
+}
+
+// ReadPersistedClientMutationStatus reports the durable state of the named
+// mutations from a session's store on disk, for a client reconnecting to a daemon
+// that does not hold the session. An absent store, or an ID it never journaled,
+// yields no receipt for that ID.
+func ReadPersistedClientMutationStatus(stateDir, sessionID string, ids []string) ([]appwire.MutationReceipt, error) {
+	if err := schema.ValidateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+	if stateDir == "" || len(ids) == 0 {
+		return nil, nil
+	}
+	data, err := afero.ReadFile(afero.NewOsFs(), clientMutationFilePath(stateDir, sessionID))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read client mutation snapshot: %w", err)
+	}
+	snapshot, err := decodeClientMutationSnapshot(data, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return clientMutationReceipts(sessionID, snapshot, ids), nil
 }
 
 // ClientMutationInputIdentities validates a persisted snapshot and maps stable

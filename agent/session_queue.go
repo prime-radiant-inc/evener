@@ -27,6 +27,9 @@ type queuedClientMutationIdentity struct {
 	ClientMutationID  string
 	StableTurnID      string
 	QueueEntryID      string
+	// Files are the attachments this input materialized. Every consumer that
+	// builds the recorded user or steering turn copies them onto it.
+	Files []schema.AttachedFile
 	// SteeringCarrier marks the synthetic entry claimSteeringCarrierInput
 	// builds for pending user steering: ClientMutationID is the steer's,
 	// StableTurnID the id it reserved, and there is no content of its own.
@@ -70,6 +73,7 @@ func queuedClientMutationIdentityOf(queued queuedInput) queuedClientMutationIden
 		ClientMutationID:  queued.ClientMutationID,
 		StableTurnID:      queued.StableTurnID,
 		QueueEntryID:      queued.ID,
+		Files:             cloneAttachedFiles(queued.Files),
 		SteeringCarrier:   queued.SteeringCarrier,
 	}
 }
@@ -116,6 +120,9 @@ type steeringMessage struct {
 	Actor             schema.SessionActor               `json:"actor,omitzero"`
 	Text              string                            `json:"text,omitempty"`
 	Images            []ImageAttachment                 `json:"images,omitempty"`
+	// Files are the steering input's materialized attachments, carried so a
+	// steering turn records them beside its text.
+	Files []schema.AttachedFile `json:"files,omitempty"`
 	// SkillNames carries the canonical skill identities a durable client
 	// steering input selected. Identities only, never bodies: the complete
 	// instructions load from the recorded sources at consumption.
@@ -468,6 +475,9 @@ type queuedInput struct {
 	StableTurnID      string                            `json:"stable_turn_id,omitempty"`
 	Text              string                            `json:"text,omitempty"`
 	Images            []ImageAttachment                 `json:"images,omitempty"`
+	// Files are this input's materialized attachments. Images ride the model
+	// request inline; files are read back from their Path.
+	Files []schema.AttachedFile `json:"files,omitempty"`
 	// SkillNames carries the canonical skill identities this durable input
 	// selected. Identities only, never bodies: the complete instructions load
 	// from the recorded sources at actual consumption.
@@ -673,7 +683,7 @@ func queueHeadClaimable(snapshot *clientMutationSnapshot) bool {
 }
 
 func (s *Session) pushQueueHead(entry queuedInput) error {
-	if !inputHasContent(entry.Text, entry.Images, entry.SkillNames, entry.CommandNames) {
+	if !inputHasContent(entry.Text, entry.Images, entry.SkillNames, entry.CommandNames) && len(entry.Files) == 0 {
 		return nil
 	}
 	if entry.ClientMutationID != "" {
@@ -703,6 +713,7 @@ func (s *Session) pushQueueHead(entry queuedInput) error {
 				ID:               entry.ID,
 				ClientMutationID: entry.ClientMutationID,
 				Input:            clientMutationInputWithMentions(entry.Text, entry.Images, entry.SkillNames, entry.Mentions, entry.CommandNames),
+				Files:            cloneAttachedFiles(record.Files),
 			}}, snapshot.InputQueue...)
 			snapshot.QueueRevision++
 			if snapshot.AcceptedTurns > 0 {
@@ -739,6 +750,8 @@ func (s *Session) queueChangedDataLocked() events.QueueChangedData {
 		data.CommandNames = make([][]string, len(s.inputQueue))
 		data.Mentions = make([][]appwire.InputMention, len(s.inputQueue))
 		data.ImageCounts = make([]int, len(s.inputQueue))
+		data.FileCounts = make([]int, len(s.inputQueue))
+		haveFiles := false
 		for i, entry := range s.inputQueue {
 			data.Preview[i] = queuedEntryPreviewLine(entry)
 			data.IDs[i] = entry.ID
@@ -747,6 +760,11 @@ func (s *Session) queueChangedDataLocked() events.QueueChangedData {
 			data.CommandNames[i] = slices.Clone(entry.CommandNames)
 			data.Mentions[i] = slices.Clone(entry.Mentions)
 			data.ImageCounts[i] = len(entry.Images)
+			data.FileCounts[i] = len(entry.Files)
+			haveFiles = haveFiles || len(entry.Files) > 0
+		}
+		if !haveFiles {
+			data.FileCounts = nil
 		}
 	}
 	return data
@@ -1025,6 +1043,16 @@ const (
 // rather than reimplementing it, when pinning the crash-window behavior
 // documented above.
 func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumption {
+	// The recorded attachments must still exist when the steer lands: a file
+	// whose scratch entry vanished (a host reboot clears /tmp) would otherwise
+	// be announced to the model as a readable path that nothing can read.
+	// Retire the steer with a failure record instead of retrying forever.
+	if err := missingScratchAttachment(msg.Files); err != nil {
+		if !s.recordFailedSteeringSelection(msg, err) {
+			return steeringAppendFailed
+		}
+		return steeringRetired
+	}
 	// A skill-bearing steering message is prepared at actual consumption, as
 	// one atomic group tied to the steering's durable identity. A failed
 	// preparation delivers NONE of the steering input to the in-flight turn --
@@ -1064,6 +1092,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	}
 	t.SteeringKind = msg.Kind
 	t.ClientMutationID = msg.ClientMutationID
+	t.Files = cloneAttachedFiles(msg.Files)
 	attachVoicePresentation(&t, msg.VoicePresentation, msg.ClientMutationID)
 	if msg.ClientMutationID != "" || msg.Source == events.SteeringSourceUser {
 		t.ConversationInputIDs = s.conversationInputIDs(msg.ClientMutationID)
@@ -1166,6 +1195,7 @@ func queuedInputFromSteering(msg steeringMessage) queuedInput {
 		StableTurnID:      msg.StableTurnID,
 		Text:              msg.Text,
 		Images:            msg.Images,
+		Files:             cloneAttachedFiles(msg.Files),
 		SkillNames:        msg.SkillNames,
 		CommandNames:      msg.CommandNames,
 	}
