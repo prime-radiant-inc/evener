@@ -1,0 +1,19 @@
+{
+  "name": "disclosure-chevron-alignment",
+  "description": "A Disclosure's trailing chevron is vertically centred on the summary's text, not on the row's top edge. It holds for the phone tap floor (the summary is taller than one text line), for the caption-sized rows in the task panel, and for a summary whose text wraps: the glyph centres on the text block rather than riding above it.",
+  "cssFiles": [
+    "styles/global.css",
+    "styles/tokens.css",
+    "styles/motion.module.css",
+    "widgets/disclosure/disclosure.module.css",
+    "panes/session/chrome/taskspanel.module.css",
+    "panes/session/transcript/tools/taskcheck.module.css"
+  ],
+  "viewport": { "width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": true, "touch": true },
+  "mutation": {
+    "declaration": "widgets/disclosure/disclosure.module.css: .chevron { align-self: flex-start; height: 1lh } (the pre-fix first-line pin)",
+    "verified": "2026-11-28",
+    "expect": "fail",
+    "note": "Red-first on the pre-fix CSS at the phone viewport: the single-line task summaries' chevrons sat above their text line, and the case reported the measured offsets. Green after the pin was removed; re-adding it turns the case red again."
+  }
+}

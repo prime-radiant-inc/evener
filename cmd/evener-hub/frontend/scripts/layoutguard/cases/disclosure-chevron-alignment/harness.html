@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>disclosure-chevron-alignment layoutguard harness</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="resolved.css">
+<style>
+  /* Transitions OFF (docs/testing.md): the chevron turn is motion; the
+     assertion reads settled glyph placement. */
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+  body {
+    margin: 0;
+    background: var(--surface-1);
+    font-family: var(--font-sans);
+    color: var(--ink-hi);
+  }
+  .panel {
+    width: 345px;
+    padding: 12px;
+    box-sizing: border-box;
+  }
+  .fixture + .fixture { margin-top: 8px; }
+</style>
+</head>
+<body data-font-size="m">
+<!-- Reproduces the Task panel's real Disclosure markup (TasksPanel.tsx):
+     a summary whose content is the widget's own flex item plus the shared
+     trailing Chevron. At the phone viewport the Disclosure summary takes its
+     --tap-min floor, so the row is taller than one text line; the glyph must
+     still centre on the text, not sit at the row's top edge.
+
+     The task-row fixture reproduces the two-line live row (checkbox,
+     description + time, latest note); the last fixture is the wrapped-summary
+     case, where the glyph's centre must ride the text block's centre. -->
+<div class="panel">
+  <div class="fixture" id="fixture-completed">
+    <details class="details" data-variant="default">
+      <summary class="summary">
+        <span class="settledSummary" id="text-completed">8 completed tasks</span>
+        <span class="chevron" aria-hidden="true" data-open="false">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" style="display:block">
+            <path d="M6 3.5 L10.5 8 L6 12.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"></path>
+          </svg>
+        </span>
+      </summary>
+    </details>
+  </div>
+
+  <div class="fixture" id="fixture-prompt">
+    <details class="details" data-variant="default">
+      <summary class="summary">
+        <span class="promptSummary" id="text-prompt">
+          <span class="promptLabel">Prompt</span>
+          <span class="promptPreview">Run whole-branch review on glm-5.3, address Cr</span>
+        </span>
+        <span class="chevron" aria-hidden="true" data-open="false">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" style="display:block">
+            <path d="M6 3.5 L10.5 8 L6 12.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"></path>
+          </svg>
+        </span>
+      </summary>
+    </details>
+  </div>
+
+  <div class="fixture" id="fixture-taskrow">
+    <details class="details" data-variant="default">
+      <summary class="summary">
+        <svg class="check pending" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" style="display:block">
+          <path d="M2.5 2.5 H13.5 V13.5 H2.5 Z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"></path>
+        </svg>
+        <span class="summaryMain" id="text-taskrow">
+          <span class="summaryLine"><span class="description">Whole-branch final review, fix wave, an...</span><span class="time">2m ago</span></span>
+          <span class="latest"><span class="latestText">Latest update from the agent.</span></span>
+        </span>
+        <span class="chevron" aria-hidden="true" data-open="false">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" style="display:block">
+            <path d="M6 3.5 L10.5 8 L6 12.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"></path>
+          </svg>
+        </span>
+      </summary>
+    </details>
+  </div>
+
+  <div class="fixture" id="fixture-wrapped">
+    <details class="details" data-variant="default">
+      <summary class="summary">
+        <span id="text-wrapped">A summary long enough to wrap onto a second line in the phone-width panel, so the glyph has a text block to sit beside rather than one line.</span>
+        <span class="chevron" aria-hidden="true" data-open="false">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" style="display:block">
+            <path d="M6 3.5 L10.5 8 L6 12.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"></path>
+          </svg>
+        </span>
+      </summary>
+    </details>
+  </div>
+</div>
+<script>
+window.measure = () => {
+  const round = (value) => Math.round(value * 100) / 100;
+  const lineRects = (id) => {
+    const range = document.createRange();
+    range.selectNodeContents(document.getElementById(id));
+    return [...range.getClientRects()]
+      .filter((rect) => rect.width > 0 && rect.height > 0)
+      .map((rect) => ({ top: round(rect.top), bottom: round(rect.bottom), height: round(rect.height) }));
+  };
+  const fixture = (id) => {
+    const summary = document.querySelector(`#${id} .summary`);
+    const text = document.getElementById(id.replace("fixture-", "text-"));
+    const textRect = text.getBoundingClientRect();
+    const svg = summary.querySelector(".chevron svg").getBoundingClientRect();
+    const summaryRect = summary.getBoundingClientRect();
+    return {
+      summary: { top: round(summaryRect.top), bottom: round(summaryRect.bottom), height: round(summaryRect.height) },
+      text: {
+        top: round(textRect.top),
+        bottom: round(textRect.bottom),
+        height: round(textRect.height),
+        center: round((textRect.top + textRect.bottom) / 2),
+      },
+      lines: lineRects(id.replace("fixture-", "text-")),
+      chevron: { top: round(svg.top), bottom: round(svg.bottom), center: round((svg.top + svg.bottom) / 2) },
+    };
+  };
+  return {
+    completed: fixture("fixture-completed"),
+    prompt: fixture("fixture-prompt"),
+    taskrow: fixture("fixture-taskrow"),
+    wrapped: fixture("fixture-wrapped"),
+  };
+};
+</script>
+</body>
+</html>
