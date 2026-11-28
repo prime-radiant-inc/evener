@@ -1220,6 +1220,39 @@ describe("session context card lean hydration", () => {
     await waitFor(() => expect(threadsStore.getState().watchedThreads.has(ref)).toBe(false));
   });
 
+  // A dialog opened from the row's own menu covers the card it reveals
+  // behind it. The gate follows the dialog's open state, so the card spends
+  // no lean read while the dialog is up and hydrates once it closes.
+  test("a row dialog defers the lean read until it closes", async () => {
+    const ref = "local:a";
+    const client = new FakeClient();
+    client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
+    connectionStore.setState({ state: "ready", client });
+    renderRow({ rename: true });
+
+    const user = await openMenu(/actions for/i);
+    await user.click(screen.getByRole("menuitem", { name: "Rename" }));
+    const dialog = screen.getByRole("dialog");
+
+    // The card is revealed behind the open dialog, but its hydration stays
+    // suppressed: no lean read is spent under the dialog.
+    const title = screen.getByText("Fix flaky test");
+    const panel = hoverForTooltip(title);
+    expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
+    expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
+    expect(client.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
+
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const hydrated = hoverForTooltip(title);
+    await waitFor(() =>
+      expect(within(hydrated).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
+    );
+    expect(client.calls.filter((call) => call.method === "thread/read").map((call) => call.params)).toEqual([
+      expect.objectContaining({ ref, includeTurns: false }),
+    ]);
+  });
+
   test("a session already open in a pane renders its Goal and Usage without a read", () => {
     const ref = "local:a";
     const client = new FakeClient();

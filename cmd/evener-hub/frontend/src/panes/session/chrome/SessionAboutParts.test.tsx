@@ -143,18 +143,11 @@ test("SessionStateValue carries the status text and one decorative state dot", (
   expect(dots[0]?.getAttribute("aria-hidden")).toBe("true");
 });
 
-test("SessionStateValue's tone wins over muted ink", () => {
-  const { rerender } = render(
-    <SessionStateValue state="failed" text="sentinel failure" testId="sentinel-status" muted />,
-  );
-  expect(classesOf(screen.getByTestId("sentinel-status"))).toContain(rawStyles.stateMuted);
-  expect(classesOf(screen.getByTestId("sentinel-status"))).not.toContain(rawStyles.stateDanger);
-
-  rerender(<SessionStateValue state="failed" text="sentinel failure" testId="sentinel-status" tone="danger" muted />);
+test("SessionStateValue carries the danger tone", () => {
+  render(<SessionStateValue state="failed" text="sentinel failure" testId="sentinel-status" tone="danger" />);
   const status = screen.getByTestId("sentinel-status");
   expect(status.getAttribute("data-hue")).toBe("danger");
   expect(classesOf(status)).toContain(rawStyles.stateDanger);
-  expect(classesOf(status)).not.toContain(rawStyles.stateMuted);
 });
 
 test("SessionHostValue leaves a reachable or unknown host unmarked", () => {

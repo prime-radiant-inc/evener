@@ -13,7 +13,9 @@ While the card is open it also hydrates the session from one lean
 `thread/read` (`includeTurns: false`), which supplies the goal, usage
 (context, cost and tokens), working directory, model reasoning effort,
 Manager role, live session id and refreshed start time. The lean model is
-released when the card closes; a session already open in a pane serves those
+released when the card closes. A dialog opened from the row's own menu defers
+that read until the dialog closes, so the card revealed behind it spends no
+request underneath the dialog. A session already open in a pane serves those
 facts from its own read without another request, and a session that is
 offline or whose read fails keeps its instant rows and shows no error.
 Hovering the title or focusing its tree row reveals that context; on a

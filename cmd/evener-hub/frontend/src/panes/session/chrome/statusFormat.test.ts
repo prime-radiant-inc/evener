@@ -123,15 +123,17 @@ test("context pressure at or above the ceiling tier is danger", () => {
   expect(contextTone(1.5)).toBe("danger");
 });
 
-// The two gauge surfaces each carried their own copy of this ladder, and two
+// The gauge surfaces each carried their own copy of this ladder, and two
 // copies can drift into reporting different severities for one session. This
 // asserts the copies are gone: each surface imports the one helper and
-// declares no contextTone of its own. Comments are stripped first, so a doc
-// comment that merely MENTIONS contextTone can't satisfy the import check or
-// trip the local-declaration check.
+// declares no contextTone of its own. The Overview About pane now draws its
+// gauge through the shared SessionUsageGroup, so it too must carry no local
+// ladder. Comments are stripped first, so a doc comment that merely MENTIONS
+// contextTone can't satisfy the import check or trip the local-declaration
+// check.
 test("both gauge surfaces read the one shared contextTone, not a local copy", () => {
   const here = dirname(fileURLToPath(import.meta.url));
-  for (const surface of ["StatusRow.tsx", "DetailsPanel.tsx"]) {
+  for (const surface of ["StatusRow.tsx", "SessionAboutParts.tsx"]) {
     const code = readFileSync(join(here, surface), "utf8")
       .replace(/\/\/[^\n]*/g, "")
       .replace(/\/\*[\s\S]*?\*\//g, "");
@@ -139,4 +141,8 @@ test("both gauge surfaces read the one shared contextTone, not a local copy", ()
     expect(code).toMatch(/import\s*\{[^}]*\bcontextTone\b[^}]*\}\s*from\s*"\.\/statusFormat"/);
     expect(code).not.toMatch(/function\s+contextTone/);
   }
+  const details = readFileSync(join(here, "DetailsPanel.tsx"), "utf8")
+    .replace(/\/\/[^\n]*/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  expect(details).not.toMatch(/function\s+contextTone/);
 });

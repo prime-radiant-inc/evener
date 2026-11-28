@@ -420,7 +420,7 @@ function SessionMenuRow({
 }: {
   session: RailSession;
   actions: RailRowActions;
-  onDialogOpenChange?: (open: boolean) => void;
+  onDialogOpenChange: (open: boolean) => void;
 }) {
   const ref = session.ref;
   // The Overview ✓ marks the shared sidebar's scope. A leftover
@@ -454,7 +454,7 @@ function SessionMenuRow({
         onDelete: () => actions.onDeleteSession(session),
       }}
       triggerTabIndex={-1}
-      onDialogOpenChange={onDialogOpenChange ?? actions.onRowDialogChange}
+      onDialogOpenChange={onDialogOpenChange}
     />
   );
 }

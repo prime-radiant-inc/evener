@@ -5,13 +5,19 @@
 // Presentational only: callers own their data and interactions, so the same
 // layout cannot drift between the two surfaces.
 
-import { effectiveContextStatus, formatTokenCount, type SessionHost, type ThreadModel } from "@evener/appwire-client";
+import { formatTokenCount, type SessionHost, type ThreadModel } from "@evener/appwire-client";
 import type { ReactNode } from "react";
 import { type CadenceState, Meter, PropertyList, type PropertyListRow, StatusDot } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { sessionTokens, tokenUnitLabel } from "./detailsAccounting";
 import styles from "./sessionaboutparts.module.css";
-import { assumedWindowMark, contextTone, formatWorkDuration, totalWorkMillis } from "./statusFormat";
+import {
+  assumedWindowMark,
+  contextTone,
+  effectiveContextStatus,
+  formatWorkDuration,
+  totalWorkMillis,
+} from "./statusFormat";
 
 const CLASS = {
   stack: requireClass(styles.stack, "sessionaboutparts.module.css", "stack"),
@@ -33,7 +39,6 @@ const CLASS = {
   dim: requireClass(styles.dim, "sessionaboutparts.module.css", "dim"),
   stateValue: requireClass(styles.stateValue, "sessionaboutparts.module.css", "stateValue"),
   stateDot: requireClass(styles.stateDot, "sessionaboutparts.module.css", "stateDot"),
-  stateMuted: requireClass(styles.stateMuted, "sessionaboutparts.module.css", "stateMuted"),
   stateAttention: requireClass(styles.stateAttention, "sessionaboutparts.module.css", "stateAttention"),
   stateDanger: requireClass(styles.stateDanger, "sessionaboutparts.module.css", "stateDanger"),
   metricGrid: requireClass(styles.metricGrid, "sessionaboutparts.module.css", "metricGrid"),
@@ -370,28 +375,24 @@ export function sessionDetailRow(
 
 /** One session state as About shows it: a single decorative dot and the
  * caller's status text, with the semantic tone carried on `data-hue` so the
- * caller's own words stay the only copy in the row. A semantic tone wins over
- * muted ink: a failed or attention state must not lose its hue while the row
- * is otherwise quiet. */
+ * caller's own words stay the only copy in the row. */
 export function SessionStateValue({
   state,
   text,
   testId,
   statusKind,
   tone,
-  muted = false,
 }: {
   state: CadenceState;
   text: ReactNode;
   testId?: string;
   statusKind?: string;
   tone?: "attention" | "danger";
-  muted?: boolean;
 }) {
   const toneClass = tone === "attention" ? CLASS.stateAttention : tone === "danger" ? CLASS.stateDanger : undefined;
   return (
     <span
-      className={classes(CLASS.stateValue, muted && !tone && CLASS.stateMuted, toneClass)}
+      className={classes(CLASS.stateValue, toneClass)}
       data-testid={testId}
       data-status-kind={statusKind}
       data-hue={tone}

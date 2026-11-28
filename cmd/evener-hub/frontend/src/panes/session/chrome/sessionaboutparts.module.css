@@ -153,10 +153,6 @@
   min-block-size: 1lh;
 }
 
-.stateMuted {
-  color: var(--ink-mid);
-}
-
 .stateAttention {
   composes: toneAttention from "../../../styles/tone.module.css";
   color: var(--tone-ink);
