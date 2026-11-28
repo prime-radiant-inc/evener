@@ -2368,8 +2368,25 @@ async function measureOverviewTasks(send) {
     const aside = document.querySelector(${JSON.stringify(OVERVIEW)});
     const scroller = overviewScrollContainers(aside).find((el) => el.tagName === "DIV");
     const rows = document.querySelectorAll('[data-testid="task-row"]').length;
+    const settled = document.querySelector('[data-testid="task-settled-group"]');
+    const summary = settled?.querySelector(':scope > summary') ?? null;
+    const label = summary?.querySelector('[data-testid="task-settled-group-summary"]') ?? null;
+    const content = summary?.firstElementChild ?? null;
+    const chevron = content?.querySelector('svg') ?? null;
+    const center = (el) => {
+      const box = el.getBoundingClientRect();
+      return box.top + box.height / 2;
+    };
     return {
       rows,
+      settled:
+        content && label && chevron
+          ? {
+              display: getComputedStyle(content).display,
+              labelCenter: center(label),
+              chevronCenter: center(chevron),
+            }
+          : null,
       scroller: scroller && {
         clientHeight: scroller.clientHeight,
         scrollHeight: scroller.scrollHeight,
@@ -2387,6 +2404,18 @@ function assertOverviewTasks(result, viewport) {
   // a measurement of the loaded tab, not of an empty one that never fetched.
   if (result.rows < TALL_TASK_ROWS) {
     failures.push(`expected a tall task list in the Overview, found ${result.rows} rows`);
+  }
+  if (!result.settled) {
+    failures.push("the completed-tasks disclosure has no measurable content row");
+  } else {
+    if (result.settled.display !== "flex") {
+      failures.push(`the completed-tasks content row is ${result.settled.display}, not a flex row`);
+    }
+    if (Math.abs(result.settled.labelCenter - result.settled.chevronCenter) > 1) {
+      failures.push(
+        `the completed-tasks chevron is ${Math.abs(result.settled.labelCenter - result.settled.chevronCenter).toFixed(1)}px off its label center`,
+      );
+    }
   }
   // The list must actually overflow the tab, so the document check below is
   // a real measurement: a list shorter than the viewport would make it vacuous.
@@ -3025,8 +3054,10 @@ async function measureActivityRowPadding(send, viewport) {
       const row = kind === 'watch' || kind === 'task' ? container.querySelector('summary') : container.firstElementChild;
       // The watch row's own box is the ListRow inside its disclosure summary;
       // the summary contributes no inset, but the glyph inset is measured from
-      // the summary so it counts both boxes.
-      const rowBox = kind === 'watch' ? row.firstElementChild : row;
+      // the summary so it counts both boxes. The summary may interpose the
+      // Disclosure content wrapper, so find the ListRow rather than assuming
+      // it is the summary's first child.
+      const rowBox = kind === 'watch' ? row.querySelector('div') : row;
       let glyph = row.firstElementChild;
       let nested = null;
       if (kind === 'task') {
