@@ -1423,6 +1423,7 @@ func registerThreadHandlers(
 
 	readThread := operations.Read
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, readThread)
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadMetadataRead, operations.readMetadata)
 	operations.install()
 	registerSessionToolsPeer(server, cfg.HubID)
 	operations.registerRemoteInput()

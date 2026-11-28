@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -1139,6 +1140,91 @@ func (o *sessionOperations) Read(ctx context.Context, params appwire.ThreadReadP
 		return o.read(ctx, params, false)
 	}
 	return o.read(ctx, params, true)
+}
+
+// readMetadata answers evener/thread/metadata/read with one non-subscribing
+// metadata snapshot (without turns, overlays, or diagnostics). Reading directly
+// from the resolved source with Subscribe:false avoids spawning or mutating any
+// hub relay session and registers zero daemon or downstream subscribers, while
+// falling back to saved session metadata when no live daemon owns the ref.
+func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.ThreadMetadataReadParams) (appwire.ThreadReadResponse, error) {
+	ref := strings.TrimSpace(params.Ref)
+	if ref == "" {
+		return appwire.ThreadReadResponse{}, appwire.InvalidParams("ref required")
+	}
+	if _, err := appwire.ParseRef(ref); err != nil {
+		return appwire.ThreadReadResponse{}, appwire.InvalidParams(err.Error())
+	}
+	if err := deletionFenceError(o.cfg, ref, "", ""); err != nil {
+		return appwire.ThreadReadResponse{}, err
+	}
+	no := false
+	readParams := appwire.ThreadReadParams{
+		ThreadContentParams: appwire.ThreadContentParams{IncludeDiagnostics: &no},
+		Ref:                 ref,
+		IncludeTurns:        false,
+		Subscribe:           false,
+	}
+	finalize := func(resp appwire.ThreadReadResponse) appwire.ThreadReadResponse {
+		resp.Thread = annotateThreadProject(resp.Thread)
+		resp.Thread = applyHubCapabilities(o.cfg, resp.Thread)
+		resp.Thread.Turns = nil
+		resp.Overlay = nil
+		resp.Thread.Evener.Diagnostics = nil
+		resp.Thread.Evener.LatestExecutionTurnID = ""
+		return resp
+	}
+	savedFallback := func(cause error) (appwire.ThreadReadResponse, bool, error) {
+		saved, ok, pastErr := unavailableThreadReadResponseOwned(ctx, o.cfg, o.sources, readParams, savedHistoryStampFor(ctx, o.cfg, readParams, cause), nil)
+		if pastErr != nil {
+			return appwire.ThreadReadResponse{}, false, pastErr
+		}
+		if !ok {
+			return appwire.ThreadReadResponse{}, false, nil
+		}
+		return finalize(saved), true, nil
+	}
+	if o.cfg.Roster != nil {
+		if _, required, ownershipErr := restartRequiredDaemon(ctx, o.cfg, ref, ""); required || ownershipErr != nil {
+			if ctx.Err() != nil {
+				return appwire.ThreadReadResponse{}, ctx.Err()
+			}
+			cause := ownershipErr
+			if required {
+				cause = daemonRestartRequiredError(ctx, o.cfg, ref, "", "")
+			}
+			if saved, ok, pastErr := savedFallback(cause); pastErr != nil || ok {
+				return saved, pastErr
+			}
+			if required {
+				return appwire.ThreadReadResponse{}, cause
+			}
+		}
+	}
+	source, err := sourceForThreadWithDeletionFence(ctx, o.cfg, o.sources, ref, "")
+	if err != nil {
+		if ctx.Err() != nil || isTargetDeletedError(err) {
+			return appwire.ThreadReadResponse{}, err
+		}
+		if saved, ok, pastErr := savedFallback(err); pastErr != nil || ok {
+			return saved, pastErr
+		}
+		return appwire.ThreadReadResponse{}, err
+	}
+	resp, err := source.ReadThread(ctx, readParams)
+	if err != nil {
+		if ctx.Err() != nil || isTargetDeletedError(err) {
+			return appwire.ThreadReadResponse{}, err
+		}
+		if saved, ok, pastErr := savedFallback(err); pastErr != nil || ok {
+			return saved, pastErr
+		}
+		return appwire.ThreadReadResponse{}, err
+	}
+	if err := deletionFenceError(o.cfg, ref, resp.Thread.ID, ""); err != nil {
+		return appwire.ThreadReadResponse{}, err
+	}
+	return finalize(resp), nil
 }
 
 // retainedFetchRead answers a fetch-cursor read from the exact canonical

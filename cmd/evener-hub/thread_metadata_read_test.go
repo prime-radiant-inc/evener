@@ -1,0 +1,299 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/rendezvous"
+	daemonserver "primeradiant.com/evener/server"
+)
+
+func seedPastMetadataSession(t *testing.T, id string) (hubcore.WebConfig, string) {
+	t.Helper()
+	root := t.TempDir()
+	state := filepath.Join(root, "projects", "project-meta-0000000000")
+	if err := os.MkdirAll(filepath.Join(state, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.SaveSessionMeta(state, schema.SessionMeta{
+		ID:        id,
+		Name:      "Metadata Preview Session",
+		ProfileID: "anthropic",
+		Model:     "claude-sonnet-4-5",
+		Manager:   true,
+		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/meta-preview"},
+		CreatedAt: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(state, "sessions", id+".transcript.jsonl")
+	w, err := transcript.NewWriter(path, transcript.Header{SessionID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Record(schema.Turn{
+		Format:   schema.TurnFormatIdentity,
+		TurnID:   "turn_1",
+		TurnKind: schema.TurnSpanExecution,
+		Kind:     schema.TurnUserInput,
+		Message:  llm.User("hello metadata"),
+	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	indexPastTranscriptForTest(t, state, id)
+	past := closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*")))
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	return hubcore.WebConfig{Past: past}, path
+}
+
+func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	const id = "02wMz5Txv5aIxgf9yMeta1"
+	const ref = "local:" + id
+	cfg, path := seedPastMetadataSession(t, id)
+
+	daemon := daemonserver.NewServer(daemonserver.ServerConfig{})
+	defer daemon.Close()
+	identity, err := daemonserver.PrepareAppIdentityForRef("local", id, ref, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon.ReplaceAppIdentity(identity.WithBootGeneration("9"), nil)
+
+	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
+	defer upstream.Close()
+	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+		return []appsource.LocalDaemonEntry{{
+			Entry: rendezvous.Entry{
+				Protocol:     appwire.ProtocolVersion,
+				Endpoint:     upstream.URL,
+				SourceID:     "local",
+				SessionID:    id,
+				ThreadID:     id,
+				WorkspaceRef: ref,
+				InstanceID:   id,
+			},
+			SessionID: id,
+		}}
+	}, upstream.Client())
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+
+	hub := newHubAppServer(cfg, sources)
+	defer hub.Shutdown(ctx)
+
+	hubTransport, err := hub.NewInProcessTransport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := appwire.NewClient(hubTransport)
+	client.Start(ctx)
+	defer client.Close()
+	if _, err := client.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+
+	var resp appwire.ThreadReadResponse
+	if err := client.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: ref}, &resp); err != nil {
+		t.Fatalf("evener/thread/metadata/read: %v", err)
+	}
+	if resp.Thread.ID != id {
+		t.Fatalf("thread ID = %q, want %q", resp.Thread.ID, id)
+	}
+	if len(resp.Thread.Turns) != 0 {
+		t.Fatalf("turns = %d, want 0", len(resp.Thread.Turns))
+	}
+	if len(resp.Overlay) != 0 {
+		t.Fatalf("overlay = %d, want 0", len(resp.Overlay))
+	}
+	if resp.Thread.Evener.Diagnostics != nil {
+		t.Fatalf("diagnostics = %+v, want nil", resp.Thread.Evener.Diagnostics)
+	}
+	if got := hub.SubscriberCount(ref); got != 0 {
+		t.Fatalf("hub subscribers = %d, want 0", got)
+	}
+	if got := daemon.AppServer().SubscriberCount(ref); got != 0 {
+		t.Fatalf("daemon subscribers = %d, want 0", got)
+	}
+
+	// A separate client subscribing on the same ref continues working cleanly
+	// when another client runs a metadata read alongside it.
+	subTransport, err := hub.NewInProcessTransport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subClient := appwire.NewClient(subTransport)
+	subClient.Start(ctx)
+	defer subClient.Close()
+	if _, err := subClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := subClient.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, Subscribe: true}); err != nil {
+		t.Fatalf("subscribed ThreadRead: %v", err)
+	}
+	if got := hub.SubscriberCount(ref); got != 1 {
+		t.Fatalf("hub subscribers after subscribe = %d, want 1", got)
+	}
+	var second appwire.ThreadReadResponse
+	if err := client.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: ref}, &second); err != nil {
+		t.Fatalf("second evener/thread/metadata/read: %v", err)
+	}
+	if got := hub.SubscriberCount(ref); got != 1 {
+		t.Fatalf("hub subscribers after metadata read = %d, want 1", got)
+	}
+}
+
+func TestHubRPCThreadMetadataReadSavedAndValidation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	const id = "02wMz5Txv5aIxgf9yMeta2"
+	const ref = "local:" + id
+	cfg, _ := seedPastMetadataSession(t, id)
+
+	sources := appsource.NewRegistry()
+	hub := newHubAppServer(cfg, sources)
+	defer hub.Shutdown(ctx)
+
+	transport, err := hub.NewInProcessTransport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := appwire.NewClient(transport)
+	client.Start(ctx)
+	defer client.Close()
+	if _, err := client.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Saved session fallback returns metadata without turns, diagnostics, or a subscription.
+	var saved appwire.ThreadReadResponse
+	if err := client.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: ref}, &saved); err != nil {
+		t.Fatalf("saved metadata read: %v", err)
+	}
+	if saved.Thread.ID != id || saved.Thread.CWD != "/work/meta-preview" {
+		t.Fatalf("saved thread = %+v, want id %q cwd /work/meta-preview", saved.Thread, id)
+	}
+	if len(saved.Thread.Turns) != 0 || saved.Thread.Evener.Diagnostics != nil {
+		t.Fatalf("saved metadata read leaked turns (%d) or diagnostics (%+v)", len(saved.Thread.Turns), saved.Thread.Evener.Diagnostics)
+	}
+	if got := hub.SubscriberCount(ref); got != 0 {
+		t.Fatalf("hub subscribers after saved metadata read = %d, want 0", got)
+	}
+
+	// Empty and malformed refs fail with InvalidParams.
+	for _, bad := range []string{"", "   ", "not-a-valid-ref"} {
+		err := client.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: bad}, &saved)
+		var wireErr appwire.WireError
+		if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
+			t.Fatalf("ref %q error = %v, want InvalidParams", bad, err)
+		}
+	}
+
+	// Durably deleted refs respect the deletion fence and return targetDeleted.
+	deletions, err := hubcore.NewDeletionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deletions.Begin("project-meta-0000000000", []hubcore.DeletionTarget{{Ref: ref, ThreadID: id}}); err != nil {
+		t.Fatal(err)
+	}
+	fencedCfg := cfg
+	fencedCfg.DeletionStore = deletions
+	fencedHub := newHubAppServer(fencedCfg, appsource.NewRegistry())
+	defer fencedHub.Shutdown(ctx)
+	fencedTransport, err := fencedHub.NewInProcessTransport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fencedClient := appwire.NewClient(fencedTransport)
+	fencedClient.Start(ctx)
+	defer fencedClient.Close()
+	if _, err := fencedClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+	err = fencedClient.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: ref}, &saved)
+	var fencedErr appwire.WireError
+	if !errors.As(err, &fencedErr) {
+		t.Fatalf("deleted ref error = %T %v, want WireError", err, err)
+	}
+	data, ok := fencedErr.Data.(appwire.ErrorData)
+	if !ok || data.MutationOutcome != appwire.MutationOutcomeTargetDeleted {
+		t.Fatalf("deleted ref error data = %#v, want targetDeleted", fencedErr.Data)
+	}
+}
+
+func TestHubRPCThreadMetadataReadRemoteSourceStripsSubscriptionAndDiagnostics(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	var capturedParams appwire.ThreadReadParams
+	remoteThread := appwire.Thread{
+		ID:            "t1",
+		CWD:           "/remote/work",
+		ModelProvider: "anthropic",
+		Turns: []appwire.Turn{{
+			ID:     "turn_1",
+			Status: appwire.TurnStatusCompleted,
+		}},
+		Evener: appwire.EvenerThread{
+			Ref:             "local:t1",
+			ReasoningEffort: "high",
+			Goal:            &appwire.GoalState{Objective: "Remote hover goal", Status: "active"},
+			Diagnostics:     &appwire.EvenerDiagnostics{Plugins: []appwire.EvenerPluginInfo{{Name: "superpowers"}}},
+		},
+	}
+	remoteClient, _ := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
+		case appwire.MethodThreadRead:
+			_ = json.Unmarshal(raw, &capturedParams)
+			return appwire.ThreadReadResponse{Thread: remoteThread}
+		default:
+			return appwire.EmptyResponse{}
+		}
+	})
+	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
+		return remoteClient, nil
+	})
+	srv := newWebSourceTestServer(t, source)
+	rpc := dialHubRPCInitialized(t, srv)
+
+	var resp appwire.ThreadReadResponse
+	if err := rpc.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: "h1:t1"}, &resp); err != nil {
+		t.Fatalf("remote metadata read: %v", err)
+	}
+	if capturedParams.Subscribe || capturedParams.IncludeTurns {
+		t.Fatalf("remote ThreadRead params = %+v, want Subscribe=false IncludeTurns=false", capturedParams)
+	}
+	if capturedParams.IncludeDiagnostics == nil || *capturedParams.IncludeDiagnostics {
+		t.Fatalf("remote IncludeDiagnostics = %v, want false", capturedParams.IncludeDiagnostics)
+	}
+	if resp.Thread.Evener.Goal == nil || resp.Thread.Evener.Goal.Objective != "Remote hover goal" {
+		t.Fatalf("remote goal = %+v, want Remote hover goal", resp.Thread.Evener.Goal)
+	}
+	if len(resp.Thread.Turns) != 0 || resp.Thread.Evener.Diagnostics != nil {
+		t.Fatalf("remote metadata read leaked turns (%d) or diagnostics (%+v)", len(resp.Thread.Turns), resp.Thread.Evener.Diagnostics)
+	}
+}

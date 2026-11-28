@@ -37,9 +37,11 @@
 import {
   effortReadout,
   humanizeState,
+  hydrateThread,
   LOCAL_HOST,
   SHUT_DOWN_STATUSES,
   sessionEffortLevels,
+  type ThreadModel,
   taskSettledCount,
   watchCadenceLabel,
   watchDurationLabel,
@@ -63,7 +65,9 @@ import {
   type Ref,
   useCallback,
   useContext,
+  useEffect,
   useRef,
+  useState,
 } from "react";
 import { formatTimestamp } from "../../panes/session/chrome/detailsAccounting";
 import {
@@ -83,6 +87,7 @@ import {
 import { modelLabel } from "../../panes/session/chrome/statusFormat";
 import { useSessionHost } from "../../panes/session/chrome/useSessionHost";
 import { settingsURLWithQuery } from "../../panes/settings/settingsHost";
+import { useConnectionStore } from "../../stores/connection";
 import { relativeAge, selectPinSectionSummaries, selectSources } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
 import { useThreadsStore } from "../../stores/threads";
@@ -624,6 +629,41 @@ function subagentContext(session: RailSession): string | undefined {
   return parts.length > 0 ? parts.join(", ") : undefined;
 }
 
+// useHoverThreadModel keeps the hover card fed from the store's model when a
+// pane or delegate watcher already holds one. Otherwise it issues one
+// non-subscribing `evener/thread/metadata/read` snapshot and keeps the hydrated
+// model in local card state only, discarding it when the card unmounts. That
+// avoids starting a live subscription or growing `threadsStore` bookkeeping on
+// hover; rejections (including MethodNotFound on older hubs) degrade silently
+// to the instant rail fields.
+function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undefined {
+  const storeModel = useThreadsStore((state) => state.threads.get(ref) ?? state.watchedThreads.get(ref));
+  const client = useConnectionStore((state) => (state.state === "ready" ? state.client : null));
+  const [preview, setPreview] = useState<{ ref: string; model: ThreadModel } | undefined>(undefined);
+  const hasStoreModel = storeModel !== undefined;
+
+  useEffect(() => {
+    if (!enabled || !client || hasStoreModel) {
+      setPreview(undefined);
+      return;
+    }
+    let cancelled = false;
+    client
+      .request("evener/thread/metadata/read", { ref })
+      .then((response) => {
+        if (cancelled) return;
+        setPreview({ ref, model: hydrateThread(response, ref, Date.now()) });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      setPreview(undefined);
+    };
+  }, [ref, enabled, client, hasStoreModel]);
+
+  return storeModel ?? (preview?.ref === ref ? preview.model : undefined);
+}
+
 const HOVER_STATE_TONE: Partial<Record<CadenceState, "attention" | "danger">> = {
   "needs-you": "attention",
   failed: "danger",
@@ -666,9 +706,7 @@ function SessionContextCard({
   const now = useRailNow();
   const tightViewport = useMediaQuery(TIGHT_VIEWPORT_QUERY);
   const shortViewport = useMediaQuery(SHORT_VIEWPORT_QUERY) || tightViewport;
-  // Reuse the live ThreadModel when this session is already open in a pane or
-  // watched by a delegate card, spending zero thread/read RPCs on hover.
-  const hydrated = useThreadsStore((state) => state.threads.get(session.ref) ?? state.watchedThreads.get(session.ref));
+  const hydrated = useHoverThreadModel(session.ref, session.offline !== true && host?.online !== false);
   const status = sessionStatusLabel(session, state, notStarted, read, now);
   const effortLevels = hydrated ? sessionEffortLevels(hydrated.reasoningEffortLevels, hydrated.supportsReasoning) : [];
   const effort =

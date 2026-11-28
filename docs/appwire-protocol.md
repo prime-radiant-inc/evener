@@ -243,6 +243,7 @@ no router (reserved).
 | `evener/daemon/status` | daemon | [DaemonStatusParams](#daemonstatusparams) | [DaemonStatusResponse](#daemonstatusresponse) | Reports the daemon retirement lifecycle snapshot, including why the last automatic retirement attempt did not retire the process; a detached control read that never resets eligibility. |
 | `evener/daemon/idle-timeout/set` | daemon | [DaemonIdleTimeoutSetParams](#daemonidletimeoutsetparams) | [DaemonIdleTimeoutSetResponse](#daemonidletimeoutsetresponse) | Retargets the automatic idle-retirement deadline (0 disables it) against exact ownership identity and answers with the current lifecycle; the Hub sets this from session archive decisions. |
 | `evener/thread/transcripts/list` | hub | [ThreadTranscriptListParams](#threadtranscriptlistparams) | [ThreadTranscriptListResponse](#threadtranscriptlistresponse) | Lists transcript targets (subagents/related threads) for a ref. |
+| `evener/thread/metadata/read` | hub | [ThreadMetadataReadParams](#threadmetadatareadparams) | [ThreadReadResponse](#threadreadresponse) | Reads one thread's metadata snapshot without turns, diagnostics, or establishing a live subscription. |
 | `evener/thread/activity/read` | both | [SessionActivityReadParams](#sessionactivityreadparams) | [SessionActivitySummary](#sessionactivitysummary) | Reads cheap activity counts and context for an explicit session ref and ownership scope; unknown counts are explicit. |
 | `evener/thread/delegates/list` | both | [SessionActivityListParams](#sessionactivitylistparams) | [SessionDelegatesResponse](#sessiondelegatesresponse) | Pages compact stable delegates logically owned by a session or its subtree; bounded by 200 rows and 256 KiB. |
 | `evener/thread/jobs/list` | both | [SessionActivityListParams](#sessionactivitylistparams) | [SessionJobsResponse](#sessionjobsresponse) | Pages shell jobs logically owned by a session or its subtree; job output is read separately. |
@@ -4926,6 +4927,13 @@ Underlying Go kind: `string` (no struct fields).
 | `data` | [][appwire.Thread](#thread) |  |  |
 | `nextCursor` | string | yes |  |
 | `backwardsCursor` | string | yes |  |
+
+
+### `ThreadMetadataReadParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
 
 
 ### `ThreadModelChangedParams`

@@ -377,9 +377,10 @@ func TestConcurrentDispatchMethodsAreExactlyTheSlowReads(t *testing.T) {
 
 		appwire.MethodThreadRead:             true,
 		appwire.MethodThreadTurnsList:        true,
-		appwire.MethodThreadHistoryRead:      true,
-		appwire.MethodThreadHistoryTurnsList: true,
-		appwire.MethodEvenerSubagentPreview:  true,
+		appwire.MethodThreadHistoryRead:        true,
+		appwire.MethodThreadHistoryTurnsList:   true,
+		appwire.MethodEvenerThreadMetadataRead: true,
+		appwire.MethodEvenerSubagentPreview:    true,
 		// evener/update/check does synchronous GitHub I/O (up to two
 		// 10s timeouts); inline dispatch would block unrelated RPCs
 		// on the connection. Read-only, frontend discards stale results.

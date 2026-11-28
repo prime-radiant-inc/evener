@@ -75,6 +75,7 @@ func concurrentDispatchMethod(method string) bool {
 	switch method {
 	case appwire.MethodThreadRead, appwire.MethodThreadTurnsList,
 		appwire.MethodThreadHistoryRead, appwire.MethodThreadHistoryTurnsList,
+		appwire.MethodEvenerThreadMetadataRead,
 		appwire.MethodEvenerSubagentPreview,
 		// evener/update/check is a read-only network comparison with no
 		// shared-state writes; running it inline blocks unrelated RPCs

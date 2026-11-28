@@ -21,10 +21,10 @@ const titleSelector = (ref = DEFAULT_REF) => `[data-session-ref="${ref}"] [data-
 const CASES = [
   { width: 1400, height: 900, sidebar: 200, theme: "dark" },
   { width: 1400, height: 900, sidebar: 560, theme: "light" },
-  { width: 1400, height: 900, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2", seedStore: true },
-  { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true, tightViewport: true, seedStore: true },
-  { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2", seedStore: true },
-  { width: 844, height: 390, mobile: true, touch: true, tightViewport: true, theme: "dark", ref: "local:p0-s2", seedStore: true },
+  { width: 1400, height: 900, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
+  { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true, tightViewport: true },
+  { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
+  { width: 844, height: 390, mobile: true, touch: true, tightViewport: true, theme: "dark", ref: "local:p0-s2" },
   { width: 390, height: 844, mobile: true, touch: true, theme: "dark" },
 ];
 
@@ -186,7 +186,16 @@ async function desktopJourney(driver, viewport) {
     driver.send,
     "(window.shellGuardCalls() ?? []).filter((m) => m === 'thread/read').length",
   );
+  const metadataReadsBeforeHover = await evaluate(
+    driver.send,
+    "(window.shellGuardCalls() ?? []).filter((m) => m === 'evener/thread/metadata/read').length",
+  );
   await moveToTitle(driver);
+  await settleCard(driver);
+  await driver.waitPage(
+    `Boolean(window.__sessionHoverGuard.card()?.querySelector('[data-testid="session-details-context"]'))`,
+    { label: "desktop unopened hover card hydrates via evener/thread/metadata/read" },
+  );
   await settleCard(driver);
   const initial = await measureCard(driver);
   assertCard(initial, true);
@@ -196,8 +205,15 @@ async function desktopJourney(driver, viewport) {
     driver.send,
     "(window.shellGuardCalls() ?? []).filter((m) => m === 'thread/read').length",
   );
+  const metadataReadsAfterHover = await evaluate(
+    driver.send,
+    "(window.shellGuardCalls() ?? []).filter((m) => m === 'evener/thread/metadata/read').length",
+  );
   if (readsAfterHover !== readsBeforeHover) {
     throw new Error(`hovering an unopened session issued ${readsAfterHover - readsBeforeHover} thread/read call(s)`);
+  }
+  if (metadataReadsAfterHover <= metadataReadsBeforeHover) {
+    throw new Error("hovering an unopened session did not hydrate via evener/thread/metadata/read");
   }
   await saveCard(driver, `${viewport.sidebar}-${viewport.theme}`);
   const longTitle = "Session context with a longer title that wraps onto several lines. ".repeat(2);
@@ -623,7 +639,6 @@ async function onPage(cdpEndpoint, vitePort, viewport) {
       prefsStore.getState().setTheme(${JSON.stringify(viewport.theme)});
       prefsStore.getState().setFontSize('m');
       ${viewport.sidebar ? `prefsStore.getState().setSidebarWidth(${viewport.sidebar});` : ""}
-      ${viewport.seedStore ? `window.seedShellHoverThread(${JSON.stringify(viewport.ref ?? DEFAULT_REF)});` : ""}
     })()`,
     );
     await driver.waitPage(
