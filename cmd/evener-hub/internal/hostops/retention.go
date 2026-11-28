@@ -165,13 +165,21 @@ func (t Tombstone) record() Record {
 	}
 }
 
-// cloneResult copies a terminal result so a tombstone's value never aliases a
-// caller's.
+// cloneResult copies a terminal result, including its diagnostic and heal
+// action, so a tombstone's value never aliases a caller's.
 func cloneResult(result *Result) *Result {
 	if result == nil {
 		return nil
 	}
 	copied := *result
+	if result.Diagnostic != nil {
+		diagnostic := *result.Diagnostic
+		if result.Diagnostic.Heal != nil {
+			heal := *result.Diagnostic.Heal
+			diagnostic.Heal = &heal
+		}
+		copied.Diagnostic = &diagnostic
+	}
 	return &copied
 }
 
@@ -253,6 +261,9 @@ func validateTombstone(tombstone Tombstone, compactSeq uint64) error {
 	if len(tombstone.Result.Message) > MaxOperationMessageBytes {
 		return fmt.Errorf("%w: tombstone %q carries a %d-byte terminal result message, over the %d-byte bound",
 			ErrInvalidRecord, tombstone.ID, len(tombstone.Result.Message), MaxOperationMessageBytes)
+	}
+	if err := validateResult(tombstone.Result, fmt.Sprintf("tombstone %q", tombstone.ID)); err != nil {
+		return err
 	}
 	return nil
 }

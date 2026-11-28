@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/appwire"
 )
 
 // readTestRecord persists one pending deploy record pinned to the pair.
@@ -427,4 +429,101 @@ func TestOperationsReadSerializesUnderTheStoreMutex(t *testing.T) {
 	if len(page.Records) != 20 {
 		t.Fatalf("store holds %d records, want 20", len(page.Records))
 	}
+}
+
+// TestReadOperationsLatestReturnsNewestRecord pins the `latest` read: the
+// newest matching record is the highest controller-assigned id, regardless of
+// where the listed page would have stopped.
+func TestReadOperationsLatestReturnsNewestRecord(t *testing.T) {
+	store, _ := openTestStore(t)
+	mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
+	readTestRecord(t, store, "m5max", "op-1", 2, "inc-m5max")
+	readTestRecord(t, store, "m5max", "op-2", 2, "inc-m5max")
+	third := readTestRecord(t, store, "m5max", "op-3", 2, "inc-m5max")
+
+	page, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
+	if err != nil {
+		t.Fatalf("ReadOperations(latest): %v", err)
+	}
+	if len(page.Records) != 1 || page.Records[0].ID != third.ID {
+		t.Fatalf("latest listing = %v, want only %q", recordIDs(page.Records), third.ID)
+	}
+}
+
+// legacyTerminalRecordStoreJSON is a store file this build's writer would not
+// emit: a terminal record whose result carries no diagnostic. It pins the
+// additive-field compatibility rule — an older operations.json keeps decoding.
+const legacyTerminalRecordStoreJSON = `{"version":1,"sequence":1,"allocatorHighWaterMark":1,"records":[` +
+	`{"id":"00000000000000000001","clientOperationId":"op-legacy","host":"m5max","kind":"deploy",` +
+	`"state":"failed","generation":2,"incarnationId":"inc-m5max",` +
+	`"result":{"ok":false,"message":"legacy summary"},` +
+	`"createdAt":"2026-11-01T00:00:00Z","updatedAt":"2026-11-01T00:00:01Z",` +
+	`"hostRemoved":false,"sequence":1}]}`
+
+// TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords pins two halves of the
+// additive diagnostic field: a record's structured diagnostic survives a
+// reload with its heal action intact, and a legacy record without the field
+// decodes cleanly with no diagnostic.
+func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
+	t.Run("diagnostic round-trips", func(t *testing.T) {
+		store, path := openTestStore(t)
+		mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
+		record := readTestRecord(t, store, "m5max", "op-diag", 2, "inc-m5max")
+		diagnostic := &appwire.HostDiagnostic{
+			Code:    appwire.HostDiagnosticCodeEvenerPathMismatch,
+			Summary: "summary",
+			Detail:  "raw",
+			Heal: &appwire.HostHealAction{
+				Kind:       appwire.HostHealKindAdoptRunningPath,
+				TargetPath: "/usr/local/bin/evener",
+			},
+		}
+		if _, err := store.Transition(record.ID, StateFailed, func(r *Record) {
+			r.Result = &Result{OK: false, Message: "summary", Diagnostic: diagnostic}
+		}); err != nil {
+			t.Fatalf("Transition(%s): %v", record.ID, err)
+		}
+
+		// The store owns every value it adopts: mutating the caller's
+		// diagnostic must not reach the stored record.
+		diagnostic.Heal.TargetPath = "/tampered"
+		stored, ok := store.Record(record.ID)
+		if !ok || stored.Result == nil || stored.Result.Diagnostic == nil {
+			t.Fatalf("stored record = %+v, want its diagnostic", stored)
+		}
+		if stored.Result.Diagnostic.Heal == nil || stored.Result.Diagnostic.Heal.TargetPath != "/usr/local/bin/evener" {
+			t.Fatalf("stored diagnostic aliases the caller's value: %+v", stored.Result.Diagnostic)
+		}
+
+		reloaded := reopenFresh(t, path)
+		got, ok := reloaded.Record(record.ID)
+		if !ok || got.Result == nil || got.Result.Diagnostic == nil {
+			t.Fatalf("reloaded record = %+v, want its diagnostic", got)
+		}
+		if got.Result.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch ||
+			got.Result.Diagnostic.Summary != "summary" || got.Result.Diagnostic.Detail != "raw" {
+			t.Fatalf("reloaded diagnostic = %+v", got.Result.Diagnostic)
+		}
+		if got.Result.Diagnostic.Heal == nil ||
+			got.Result.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
+			got.Result.Diagnostic.Heal.TargetPath != "/usr/local/bin/evener" {
+			t.Fatalf("reloaded heal = %+v", got.Result.Diagnostic.Heal)
+		}
+	})
+
+	t.Run("legacy record without a diagnostic", func(t *testing.T) {
+		path := StorePath(t.TempDir())
+		writeRawStore(t, path, 0o600, legacyTerminalRecordStoreJSON)
+		store, err := Open(path, RetentionPolicy{})
+		if err != nil {
+			t.Fatalf("Open(legacy store): %v", err)
+		}
+		records := store.Records()
+		if len(records) != 1 || records[0].Result == nil {
+			t.Fatalf("legacy records = %+v, want one terminal record", records)
+		}
+		if records[0].Result.Diagnostic != nil {
+			t.Fatalf("legacy record decoded a diagnostic: %+v", records[0].Result.Diagnostic)
+		}
+	})
 }

@@ -62,6 +62,10 @@ type OperationsQuery struct {
 	// Limit is the page size: 0 reads the default, values above the cap are
 	// capped, and a negative limit is refused.
 	Limit int
+	// Latest asks for at most the newest matching record: the scan runs in
+	// reverse controller-assigned id order and stops at the first match, so a
+	// caller never has to page to the tail to learn the latest outcome.
+	Latest bool
 }
 
 // OperationsPage is one bounded listing of records plus the identity the
@@ -120,7 +124,9 @@ func validateOperationsQuery(q OperationsQuery) error {
 // mutex across the whole read, so the listing describes one record set.
 func readOperationsLocked(state *snapshot, q OperationsQuery) (OperationsPage, error) {
 	limit := q.Limit
-	if limit == 0 {
+	if q.Latest {
+		limit = 1
+	} else if limit == 0 {
 		limit = DefaultOperationsLimit
 	}
 	if limit > MaxOperationsLimit {
@@ -184,17 +190,31 @@ func readOperationsLocked(state *snapshot, q OperationsQuery) (OperationsPage, e
 	// comparison the numeric one (formatAllocatorID); createdAt never
 	// participates. The filters are applied exactly as the request names them.
 	records := make([]Record, 0, limit)
-	for i := range state.Records {
-		record := state.Records[i]
-		if !pageHosts[record.Host] {
-			continue
-		}
-		if !matchesOperationsQuery(record, q, windowPairs, detailOnly) {
-			continue
-		}
-		records = append(records, cloneRecord(record))
-		if len(records) == limit {
+	if q.Latest {
+		for i := len(state.Records) - 1; i >= 0; i-- {
+			record := state.Records[i]
+			if !pageHosts[record.Host] {
+				continue
+			}
+			if !matchesOperationsQuery(record, q, windowPairs, detailOnly) {
+				continue
+			}
+			records = append(records, cloneRecord(record))
 			break
+		}
+	} else {
+		for i := range state.Records {
+			record := state.Records[i]
+			if !pageHosts[record.Host] {
+				continue
+			}
+			if !matchesOperationsQuery(record, q, windowPairs, detailOnly) {
+				continue
+			}
+			records = append(records, cloneRecord(record))
+			if len(records) == limit {
+				break
+			}
 		}
 	}
 	page.Records = records

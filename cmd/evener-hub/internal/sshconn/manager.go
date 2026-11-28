@@ -1640,7 +1640,8 @@ func (p pendingRestartState) completedBy(running hubIdentity, facts Preflight) b
 func (p pendingRestartState) validateExecutable(name string, facts Preflight) error {
 	if p.active() && !p.deployment && facts.LaunchCheckKnown && facts.Version != "" &&
 		p.expectedVersion != "" && facts.Version != p.expectedVersion {
-		return fmt.Errorf("%w: host %q executable reports %q, pending launch requires %q; restore the requested executable before retrying", ErrVersionMismatch, name, facts.Version, p.expectedVersion)
+		return fmt.Errorf("%w: %w: host %q executable reports %q, pending launch requires %q; restore the requested executable before retrying",
+			ErrPendingLaunchDrift, ErrVersionMismatch, name, facts.Version, p.expectedVersion)
 	}
 	return nil
 }
