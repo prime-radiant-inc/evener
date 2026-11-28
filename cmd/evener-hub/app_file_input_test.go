@@ -117,6 +117,16 @@ func TestFileInputRouteThreadStartGatesRemoteBeforeForwarding(t *testing.T) {
 			}
 		})
 	}
+
+	// A source that cannot prove its attached peer takes files fails closed: an
+	// older hub behind this one must not receive an attachment it cannot accept.
+	t.Run("unprovable", func(t *testing.T) {
+		registry := appsource.NewRegistry()
+		registry.Add(&recordingStartSource{scriptedAppSource: &scriptedAppSource{id: "h1"}})
+		if _, _, err := routeThreadStart(t.Context(), registry, appwire.ThreadStartParams{Source: "h1", Input: fileItems}); err == nil {
+			t.Fatal("a source that cannot prove file support accepted a file start")
+		}
+	})
 }
 
 func TestFileInputRouteThreadStartRejectsNonEvenerHarness(t *testing.T) {
@@ -128,6 +138,46 @@ func TestFileInputRouteThreadStartRejectsNonEvenerHarness(t *testing.T) {
 	wire, ok := wireErrorFromError(err)
 	if !ok || wire.Code != appwire.CodeInvalidParams {
 		t.Fatalf("non-Evener harness file start = %v, want invalid params", err)
+	}
+}
+
+// harnessNamedFileInputSource is a registered remote source that advertises
+// file input and records any start it receives, so a refusal is distinguishable
+// from a forward.
+type harnessNamedFileInputSource struct {
+	*recordingStartSource
+}
+
+func (s *harnessNamedFileInputSource) FileInputSupportedIfAttached() bool { return true }
+
+// A harness value names the caller's backend, not a host, so thread/start must
+// never reach a registered source through it — and carrying a file must not
+// change that refusal. Host selection stays the source field's job: a file's
+// presence cannot make a refused request routable, and a refusal must not
+// depend on whether one is attached.
+func TestFileInputHarnessNamingRegisteredSourceStaysRefused(t *testing.T) {
+	t.Parallel()
+	refusal := func(t *testing.T, input []appwire.InputItem) error {
+		t.Helper()
+		registry := appsource.NewRegistry()
+		source := &harnessNamedFileInputSource{recordingStartSource: &recordingStartSource{
+			scriptedAppSource: &scriptedAppSource{id: "h1"},
+		}}
+		registry.Add(source)
+		_, _, err := routeThreadStart(t.Context(), registry, appwire.ThreadStartParams{Harness: "h1", Input: input})
+		if err == nil {
+			t.Fatalf("harness naming the registered source routed (%d files)", len(input))
+		}
+		if source.startCalls != 0 {
+			t.Fatalf("harness naming the registered source forwarded (%d StartThread calls)", source.startCalls)
+		}
+		return err
+	}
+
+	fileless := refusal(t, nil)
+	withFile := refusal(t, []appwire.InputItem{{Type: "file", Name: "a.bin", Data: []byte("a")}})
+	if withFile.Error() != fileless.Error() {
+		t.Fatalf("a file changed the refusal: with file = %v, without = %v", withFile, fileless)
 	}
 }
 

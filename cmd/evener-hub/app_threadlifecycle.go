@@ -537,9 +537,6 @@ func routeThreadStart(ctx context.Context, sources *appsource.Registry, params a
 	if err := validateAppWireInputItems(params.Input); err != nil {
 		return nil, appwire.ThreadStartParams{}, appwire.InvalidParams(err.Error())
 	}
-	if err := refuseNonEvenerHarnessFileInput(params); err != nil {
-		return nil, appwire.ThreadStartParams{}, err
-	}
 	sourceID := strings.TrimSpace(params.Source)
 	// Forward the normalized routing value, not the verbatim field the lookup
 	// trimmed: a source must not observe surrounding whitespace the hub already
@@ -556,6 +553,13 @@ func routeThreadStart(ctx context.Context, sources *appsource.Registry, params a
 	// registry). The launchSourceID fallback above is retained for every other
 	// harness value (component 06, §"Write contract (session targeting)").
 	if err := refuseHarnessNamingHost(sources, params.Harness); err != nil {
+		return nil, appwire.ThreadStartParams{}, err
+	}
+	// A harness naming a registered host is refused above for every start, file
+	// or not, so this check speaks only for harness values that name no source:
+	// they are harnesses this hub does not run, and it runs no other backend
+	// that consumes attachments.
+	if err := refuseNonEvenerHarnessFileInput(params); err != nil {
 		return nil, appwire.ThreadStartParams{}, err
 	}
 	// A request that arrived over a peer hub's attach bridge resolves only to
@@ -579,8 +583,11 @@ func routeThreadStart(ctx context.Context, sources *appsource.Registry, params a
 	return nil, appwire.ThreadStartParams{}, nil
 }
 
-// refuseNonEvenerHarnessFileInput fails a file-bearing start aimed at a harness
-// this hub does not run: only the hub's own backend consumes file attachments.
+// refuseNonEvenerHarnessFileInput fails a file-bearing start whose harness names
+// no source: the hub consumes attachments only through its own backend, and a
+// harness the hub cannot resolve never reaches one. A harness naming a
+// registered host is refused earlier by the routing rule; a host that does accept
+// files is selected with source, which carries the file through to it.
 // It runs before any spawn or forward, so a rejected start never creates a
 // session for a selection it cannot honour.
 func refuseNonEvenerHarnessFileInput(params appwire.ThreadStartParams) error {
