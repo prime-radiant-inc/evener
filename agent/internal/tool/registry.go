@@ -1340,10 +1340,7 @@ var (
 )
 
 func compileSchema(params map[string]any) (schema *jsonschema.Schema, err error) {
-	return compileSchemaWith(params,
-		func(c *jsonschema.Compiler, uri string, r io.Reader) error { return c.AddResource(uri, r) },
-		func(c *jsonschema.Compiler, uri string) (*jsonschema.Schema, error) { return c.Compile(uri) },
-	)
+	return compileSchemaWith(params, nil, nil)
 }
 
 func compileSchemaWith(params map[string]any, addResource func(*jsonschema.Compiler, string, io.Reader) error, compile func(*jsonschema.Compiler, string) (*jsonschema.Schema, error)) (schema *jsonschema.Schema, err error) {
@@ -1373,30 +1370,34 @@ func compileSchemaWith(params map[string]any, addResource func(*jsonschema.Compi
 	if err := llm.ValidateRegistryJSONSchemaBounds(b); err != nil {
 		return nil, err
 	}
-	key := string(b)
-	compiledSchemaMu.Lock()
-	if cached, ok := compiledSchemaCache[key]; ok {
-		compiledSchemaMu.Unlock()
-		return cached, nil
-	}
-	compiledSchemaMu.Unlock()
-
-	c := llm.NewClosedSchemaCompiler()
 	// Use an absolute URI so the library never calls filepath.Abs → os.Getwd().
 	// A relative URL like "schema.json" triggers os.Getwd() which can panic
 	// in transient environments (e.g. deleted git worktrees).
 	const schemaURI = "urn:evener:tool-schema"
+	if addResource == nil && compile == nil {
+		key := string(b)
+		compiledSchemaMu.Lock()
+		if cached, ok := compiledSchemaCache[key]; ok {
+			compiledSchemaMu.Unlock()
+			return cached, nil
+		}
+		compiledSchemaMu.Unlock()
+
+		compiled, err := llm.CompileRegistryJSONSchema(schemaURI, b)
+		if err != nil {
+			return nil, err
+		}
+		compiledSchemaMu.Lock()
+		compiledSchemaCache[key] = compiled
+		compiledSchemaMu.Unlock()
+		return compiled, nil
+	}
+
+	c := llm.NewClosedSchemaCompiler()
 	if err := addResource(c, schemaURI, bytes.NewReader(b)); err != nil {
 		return nil, err
 	}
-	compiled, err := compile(c, schemaURI)
-	if err != nil {
-		return nil, err
-	}
-	compiledSchemaMu.Lock()
-	compiledSchemaCache[key] = compiled
-	compiledSchemaMu.Unlock()
-	return compiled, nil
+	return compile(c, schemaURI)
 }
 
 func toolValueToString(v any) string {
