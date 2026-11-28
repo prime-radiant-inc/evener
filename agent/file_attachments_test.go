@@ -16,12 +16,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -128,32 +130,73 @@ func attachmentManifestOf(t *testing.T, req llm.Request) string {
 	return ""
 }
 
-// manifestLineFor finds the manifest line naming name and requires that same
-// line to pair it with the marker number, media type, byte size and path. The
-// pairing is what the model needs to resolve the user's "attached file N"
-// reference; the line's wording is copy and is not pinned.
-func manifestLineFor(t *testing.T, note, name string, marker int, want ...string) string {
+// manifestLineFor requires the manifest to have a line naming name that pairs
+// it with the marker number, media type, byte size and path. The pairing is
+// what the model needs to resolve the user's "attached file N" reference; the
+// line's wording is copy and is not pinned.
+func manifestLineFor(t *testing.T, note, name string, marker int, want ...string) {
 	t.Helper()
+	if !manifestLinePaired(note, name, marker, want...) {
+		t.Fatalf("manifest has no line pairing %q with marker %d and %v: %q", name, marker, want, note)
+	}
+}
+
+// manifestLinePaired reports whether some manifest line names name and both
+// carries every wanted field after the name and pairs the name with marker in
+// the label before it. Reading the marker from the label segment keeps a digit
+// inside the byte size or the stored path from standing in for it.
+func manifestLinePaired(note, name string, marker int, want ...string) bool {
 	for _, line := range strings.Split(note, "\n") {
-		if !strings.Contains(line, name) {
+		idx := strings.Index(line, name)
+		if idx < 0 {
 			continue
 		}
-		if !strings.Contains(line, strconv.Itoa(marker)) {
+		if !labelPairsMarker(line[:idx], marker) {
 			continue
 		}
-		missing := ""
+		rest := line[idx:]
+		paired := true
 		for _, w := range want {
-			if !strings.Contains(line, w) {
-				missing = w
+			if !strings.Contains(rest, w) {
+				paired = false
 				break
 			}
 		}
-		if missing == "" {
-			return line
+		if paired {
+			return true
 		}
 	}
-	t.Fatalf("manifest has no line pairing %q with marker %d and %v: %q", name, marker, want, note)
-	return ""
+	return false
+}
+
+// labelPairsMarker reports whether the text before an attachment's name ends
+// with the marker number as its own token ("attached file 2:"), the shape a
+// composer reference like "attached file 2: report.csv" points at.
+func labelPairsMarker(label string, marker int) bool {
+	tokens := strings.Fields(label)
+	if len(tokens) == 0 {
+		return false
+	}
+	return strings.TrimSuffix(tokens[len(tokens)-1], ":") == strconv.Itoa(marker)
+}
+
+// TestManifestLinePairedRequiresTheMarkerLabel proves the assertion helper can
+// fail: a line without the label, or labelled with another marker, never
+// satisfies the pairing check, so the end-to-end test cannot pass on a digit
+// that came from the byte size or the path.
+func TestManifestLinePairedRequiresTheMarkerLabel(t *testing.T) {
+	t.Parallel()
+	const line = "attached file 3: notes.txt (text/plain, 9 bytes) at /scratch/uploads/notes.txt"
+	const wantPath = "/scratch/uploads/notes.txt"
+	if !manifestLinePaired(line, "notes.txt", 3, "text/plain", "9 bytes", wantPath) {
+		t.Fatal("a correctly paired line did not satisfy the pairing check")
+	}
+	if manifestLinePaired("notes.txt (text/plain, 9 bytes) at "+wantPath, "notes.txt", 3, "9 bytes", wantPath) {
+		t.Fatal("a line without the marker label satisfied the pairing check")
+	}
+	if manifestLinePaired(line, "notes.txt", 1, "9 bytes", wantPath) {
+		t.Fatal("a line labelled marker 3 satisfied marker 1")
+	}
 }
 
 // TestFileAttachmentsModelManifestPairsMarkersAndMetadata is the end-to-end
@@ -204,6 +247,12 @@ func TestFileAttachmentsModelManifestPairsMarkersAndMetadata(t *testing.T) {
 	presented := attachmentManifestOf(t, requests[0])
 	manifestLineFor(t, presented, "report.csv", 1, "text/csv", firstSize, paths[0])
 	manifestLineFor(t, presented, "report.csv", 2, "text/csv", secondSize, paths[1])
+	if manifestLinePaired(presented, "report.csv", 2, paths[0]) {
+		t.Error("the manifest pairs marker 2 with the first upload's path")
+	}
+	if manifestLinePaired(presented, "report.csv", 1, paths[1]) {
+		t.Error("the manifest pairs marker 1 with the second upload's path")
+	}
 
 	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
 	note, ok := findSystemNotificationPart(turn.Message)
@@ -355,6 +404,69 @@ func TestFileAttachmentsQueuedPreviewNamesFiles(t *testing.T) {
 		Files:  []schema.AttachedFile{{Name: "one.csv"}},
 	}); got != "[image]" {
 		t.Errorf("image-first preview = %q, want the image placeholder", got)
+	}
+}
+
+// TestFileAttachmentsForkAtFileOnlyTurnReturnsEmptyInput pins the fork
+// projection: a file-only divergence turn hands the hub an empty prefill, never
+// the machinery manifest. Fork is the one projection site with no filename
+// fallback, so a regression to UserFacingText there would leak the
+// <system-notification> block into the fork/edit surface.
+func TestFileAttachmentsForkAtFileOnlyTurnReturnsEmptyInput(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	parentID := "01PARENTFILES00000000002"
+	tw, err := transcript.NewWriter(schema.SessionTranscriptPath(stateDir, parentID), transcript.Header{
+		SessionID:  parentID,
+		CreatedAt:  time.Now().UTC(),
+		ProfileID:  "openai",
+		Model:      "gpt-5.2",
+		WorkingDir: "/tmp/test",
+	})
+	if err != nil {
+		t.Fatalf("transcript.NewWriter: %v", err)
+	}
+	file := schema.AttachedFile{
+		Name:      "report.csv",
+		MediaType: "text/csv",
+		Size:      int64(len("a,b\n")),
+		Path:      "/state/scratch/uploads/report.csv",
+		Marker:    1,
+	}
+	fileTurn := schema.NewTurn(schema.TurnUserInput, buildUserInputMessage("", nil, []schema.AttachedFile{file}))
+	fileTurn.Files = []schema.AttachedFile{file}
+	for _, turn := range []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("first task")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("first reply")),
+		fileTurn,
+	} {
+		if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+			t.Fatalf("Record turn: %v", err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("Close transcript: %v", err)
+	}
+	meta := schema.SessionMeta{
+		ID:        parentID,
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		Config:    schema.ConfigSnapshot{MaxToolRoundsPerInput: 50},
+		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/tmp/test"},
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+		TurnCount: 1,
+	}
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatalf("SaveSessionMeta: %v", err)
+	}
+
+	if _, originalInput, err := ForkSessionAtUserTurn(stateDir, parentID, 3, ""); err != nil {
+		t.Fatalf("ForkSessionAtUserTurn: %v", err)
+	} else if originalInput != "" {
+		// Empty is the whole contract: any text here is either the machinery
+		// manifest or prose the file-only turn never had.
+		t.Fatalf("fork prefill = %q, want empty for a file-only turn", originalInput)
 	}
 }
 
