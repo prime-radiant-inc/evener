@@ -60,6 +60,7 @@ var keyedWireTypes = []string{
 	"InputItem",
 	"InputMention",
 	"OutputImage",
+	"AttachedFile",
 	"QueueState",
 	"EvenerUsage",
 	"EvenerDelegateInfo",

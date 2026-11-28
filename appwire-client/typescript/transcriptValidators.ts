@@ -407,6 +407,13 @@ function validWireItem(value: unknown): value is ThreadItem {
       (key) => image[key] === undefined || typeof image[key] === "string",
     ) &&
     (image.size === undefined || isNonNegativeInteger(image.size));
+  const validAttachedFile = (file: unknown): boolean =>
+    isRecord(file) &&
+    hasOnlyKeys(file, WIRE_FIELD_KEYS.AttachedFile) &&
+    typeof file.name === "string" &&
+    ["mediaType", "sha", "path"].every((key) => file[key] === undefined || typeof file[key] === "string") &&
+    isNonNegativeInteger(file.size) &&
+    (file.marker === undefined || isNonNegativeInteger(file.marker));
   if (value.images !== undefined && (!Array.isArray(value.images) || !value.images.every(validInputImage)))
     return false;
   if (
@@ -414,6 +421,7 @@ function validWireItem(value: unknown): value is ThreadItem {
     (!Array.isArray(value.outputImages) || !value.outputImages.every(validOutputImage))
   )
     return false;
+  if (value.files !== undefined && (!Array.isArray(value.files) || !value.files.every(validAttachedFile))) return false;
   return true;
 }
 
@@ -433,6 +441,13 @@ function validQueue(value: unknown): boolean {
       value[key] !== undefined &&
       (!Array.isArray(value[key]) ||
         value[key].some((list) => !Array.isArray(list) || list.some((entry) => typeof entry !== "string")))
+    )
+      return false;
+  }
+  for (const key of ["imageCounts", "fileCounts"]) {
+    if (
+      value[key] !== undefined &&
+      (!Array.isArray(value[key]) || value[key].some((entry) => !isNonNegativeInteger(entry)))
     )
       return false;
   }
