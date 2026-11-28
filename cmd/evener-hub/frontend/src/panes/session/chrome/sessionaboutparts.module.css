@@ -236,6 +236,14 @@
   width: 100%;
 }
 
+.modelLabelClamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
 .effortInline {
   font-family: var(--font-sans);
   font-size: var(--font-size-caption);

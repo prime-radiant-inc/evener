@@ -451,7 +451,7 @@ function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: bo
   const response = activityDetailsThread(ref, {
     id: "sessionidentifier".repeat(12),
     ...(ref === "local:p0-s1" ? { name: "Tablet session" } : {}),
-    modelProvider: `anthropic/${"modelidentifier".repeat(12)}`,
+    modelProvider: ref === "local:p0-s2" ? "anthropic/claude-sonnet-4-5" : `anthropic/${"modelidentifier".repeat(12)}`,
     cwd: `/work/${"directorysegment".repeat(12)}/session`,
     projectPath: "/work",
     gitInfo: { branch: `feature/${"branchidentifier".repeat(12)}` },

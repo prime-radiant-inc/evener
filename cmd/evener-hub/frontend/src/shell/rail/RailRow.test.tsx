@@ -649,6 +649,7 @@ describe("compact session status", () => {
     const session = apiNode({
       state: "active",
       project: "prime-radiant",
+      ref: "buildbox:a",
       host_id: "buildbox",
       branch: "sidebar-status-dots",
       updated_at: minutesAgo(2),

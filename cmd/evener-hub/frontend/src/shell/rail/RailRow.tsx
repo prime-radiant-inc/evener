@@ -410,15 +410,7 @@ function saysNotStarted(session: RailSession, hasSignal: boolean): boolean {
 // Overview's explicit session scope drives the ✓ marker; triggerTabIndex
 // -1 keeps the Tree widget's single-roving-Tab-stop contract (see
 // ActionsMenu's own comment, which this replaces for session rows).
-function SessionMenuRow({
-  session,
-  actions,
-  onDialogOpenChange,
-}: {
-  session: RailSession;
-  actions: RailRowActions;
-  onDialogOpenChange: (open: boolean) => void;
-}) {
+function SessionMenuRow({ session, actions }: { session: RailSession; actions: RailRowActions }) {
   const ref = session.ref;
   // The Overview ✓ marks the shared sidebar's scope. A leftover
   // sessionActivity pane is not an opener and is intentionally not marked.
@@ -451,7 +443,7 @@ function SessionMenuRow({
         onDelete: () => actions.onDeleteSession(session),
       }}
       triggerTabIndex={-1}
-      onDialogOpenChange={onDialogOpenChange}
+      onDialogOpenChange={actions.onRowDialogChange}
     />
   );
 }
@@ -653,7 +645,7 @@ function SessionContextCard({
   // The hover card and the Overview About pane name the host the same way:
   // one manifest label, with the offline marker only when the host is down,
   // and no host row at all on a hub that is its own only host.
-  const host = useSessionHost(session.ref, session.host_id);
+  const host = useSessionHost(session.ref);
   const pinSection = useNavigationStore((state) => {
     if (session.pin_section_id === undefined || !isTopLevelSession(session)) return undefined;
     return (
@@ -771,11 +763,10 @@ function SessionContextCard({
         label="Session"
         rows={[
           modelName
-            ? machineDetailRow(
-                "Model",
-                <SessionModelValue label={modelName} effort={effort} />,
-                "session-details-model",
-              )
+            ? sessionDetailRow("Model", <SessionModelValue label={modelName} effort={effort} clampLabel />, {
+                testId: "session-details-model",
+                mono: true,
+              })
             : null,
           !shortViewport ? machineDetailRow("Session ID", threadId, "session-details-id") : null,
           !shortViewport && hydrated?.manager
@@ -987,7 +978,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
             </span>
           )}
           <span className={CLASS.actions}>
-            <SessionMenuRow session={session} actions={actions} onDialogOpenChange={actions.onRowDialogChange} />
+            <SessionMenuRow session={session} actions={actions} />
           </span>
         </span>
       }

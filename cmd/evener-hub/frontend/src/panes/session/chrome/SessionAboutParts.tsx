@@ -55,6 +55,7 @@ const CLASS = {
   wrapValue: requireClass(styles.wrapValue, "sessionaboutparts.module.css", "wrapValue"),
   clampTwoLines: requireClass(styles.clampTwoLines, "sessionaboutparts.module.css", "clampTwoLines"),
   copyableValue: requireClass(styles.copyableValue, "sessionaboutparts.module.css", "copyableValue"),
+  modelLabelClamp: requireClass(styles.modelLabelClamp, "sessionaboutparts.module.css", "modelLabelClamp"),
   effortInline: requireClass(styles.effortInline, "sessionaboutparts.module.css", "effortInline"),
   hostOffline: requireClass(styles.hostOffline, "sessionaboutparts.module.css", "hostOffline"),
 };
@@ -433,11 +434,21 @@ export function SessionHostValue({ host }: { host: SessionHost }) {
   );
 }
 
-/** A model label with its effort readout appended only when one is known. */
-export function SessionModelValue({ label, effort }: { label: string; effort?: string | null }) {
+/** A model label with its effort readout appended only when one is known.
+ * `clampLabel` bounds only the model identifier to two lines so the effort
+ * readout stays visible beside it even on short viewports. */
+export function SessionModelValue({
+  label,
+  effort,
+  clampLabel = false,
+}: {
+  label: string;
+  effort?: string | null;
+  clampLabel?: boolean;
+}) {
   return (
     <>
-      <span>{label}</span>
+      <span className={clampLabel ? CLASS.modelLabelClamp : undefined}>{label}</span>
       {effort ? (
         <span className={CLASS.effortInline} data-testid="session-details-effort">
           {effort}

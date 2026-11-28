@@ -323,13 +323,28 @@ async function shortViewportJourney(driver, viewport) {
     driver.send,
     `(() => {
     const card = window.__sessionHoverGuard.card();
+    const model = card.querySelector('[data-testid="session-details-model"]');
+    const effort = card.querySelector('[data-testid="session-details-effort"]');
+    const modelLabelEl = model?.firstElementChild;
+    const modelBox = model?.getBoundingClientRect();
+    const effortBox = effort?.getBoundingClientRect();
     return {
       hasStatus: Boolean(card.querySelector('[data-testid="rail-context-status"]')),
       hasGoal: Boolean(card.querySelector('[data-testid="session-details-goal"]')),
       hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
       hasTasks: Boolean(card.querySelector('[data-testid="rail-context-tasks"]')),
       hasBranch: Boolean(card.querySelector('[data-testid="session-details-branch"]')),
-      hasModel: Boolean(card.querySelector('[data-testid="session-details-model"]')),
+      hasModel: Boolean(model),
+      hasEffort: Boolean(effort),
+      modelClipped: Boolean(model && (model.scrollHeight > model.clientHeight + 1 || (modelLabelEl && modelLabelEl.scrollHeight > modelLabelEl.clientHeight + 1))),
+      effortVisible: Boolean(
+        effortBox &&
+          modelBox &&
+          effortBox.width > 0 &&
+          effortBox.height > 0 &&
+          effortBox.bottom <= modelBox.bottom + 1 &&
+          effortBox.right <= modelBox.right + 1,
+      ),
       scrollHeight: card.scrollHeight,
       clientHeight: card.clientHeight,
     };
@@ -343,6 +358,9 @@ async function shortViewportJourney(driver, viewport) {
     (!viewport.tightViewport && (!facts.hasGoal || !facts.hasTasks))
   ) {
     throw new Error(`short-viewport hover card dropped primary facts: ${JSON.stringify(facts)}`);
+  }
+  if (viewport.ref === "local:p0-s2" && (facts.modelClipped || !facts.hasEffort || !facts.effortVisible)) {
+    throw new Error(`short-viewport hover card clipped model version or effort: ${JSON.stringify(facts)}`);
   }
   if (facts.scrollHeight > facts.clientHeight + 1) {
     throw new Error(`short-viewport hover card clipped content: ${JSON.stringify(facts)}`);
@@ -375,6 +393,10 @@ async function landscapeTouchJourney(driver, viewport) {
     const card = window.__sessionHoverGuard.card();
     const status = card.querySelector('[data-testid="rail-context-status"]');
     const model = card.querySelector('[data-testid="session-details-model"]');
+    const effort = card.querySelector('[data-testid="session-details-effort"]');
+    const modelLabelEl = model?.firstElementChild;
+    const modelBox = model?.getBoundingClientRect();
+    const effortBox = effort?.getBoundingClientRect();
     const sessionRegion = card.querySelector('[aria-label="Session"]');
     const lastSessionValue = [...(sessionRegion?.querySelectorAll('dd') ?? [])].at(-1);
     return {
@@ -382,8 +404,18 @@ async function landscapeTouchJourney(driver, viewport) {
       hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
       hasBranch: Boolean(card.querySelector('[data-testid="session-details-branch"]')),
       hasModel: Boolean(model),
+      hasEffort: Boolean(effort),
+      modelClipped: Boolean(model && (model.scrollHeight > model.clientHeight + 1 || (modelLabelEl && modelLabelEl.scrollHeight > modelLabelEl.clientHeight + 1))),
+      effortVisible: Boolean(
+        effortBox &&
+          modelBox &&
+          effortBox.width > 0 &&
+          effortBox.height > 0 &&
+          effortBox.bottom <= modelBox.bottom + 1 &&
+          effortBox.right <= modelBox.right + 1,
+      ),
       hasUpdated: Boolean(lastSessionValue?.textContent?.trim()),
-      modelBottom: model?.getBoundingClientRect().bottom ?? Infinity,
+      modelBottom: modelBox?.bottom ?? Infinity,
       updatedBottom: lastSessionValue?.getBoundingClientRect().bottom ?? Infinity,
       statusHeight: status?.getBoundingClientRect().height ?? 0,
       scrollHeight: card.scrollHeight,
@@ -393,6 +425,9 @@ async function landscapeTouchJourney(driver, viewport) {
   );
   if (!facts.hasStatus || !facts.hasContext || !facts.hasBranch || !facts.hasModel || !facts.hasUpdated) {
     throw new Error(`landscape phone hover card dropped primary facts: ${JSON.stringify(facts)}`);
+  }
+  if (facts.modelClipped || !facts.hasEffort || !facts.effortVisible) {
+    throw new Error(`landscape phone hover card clipped model version or effort: ${JSON.stringify(facts)}`);
   }
   if (facts.modelBottom > measured.viewport.height - 7 || facts.updatedBottom > measured.viewport.height - 7) {
     throw new Error(`landscape phone hover card pushed bottom facts off-screen: ${JSON.stringify(facts)}`);

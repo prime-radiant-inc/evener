@@ -2,7 +2,7 @@
 
 ## Intent and why
 
-The sidebar's session summary hover card (`SessionContextCard` in `cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx`) should match the Overview panel's About pane (`DetailsPanelBody` in `cmd/evener-hub/frontend/src/panes/session/chrome/DetailsPanel.tsx`) and actually share its components, so both surfaces feel like one consistent UI and hovering a sidebar session surfaces rich, useful context immediately and progressively.
+The sidebar's session summary hover card (`SessionContextCard` in `cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx`) should match the Overview panel's About pane (`DetailsPanelBody` in `cmd/evener-hub/frontend/src/panes/session/chrome/DetailsPanel.tsx`) and actually share its components, so both surfaces feel like one consistent UI and hovering a sidebar session surfaces rich, useful context immediately.
 
 ## Goals
 
@@ -10,11 +10,11 @@ The sidebar's session summary hover card (`SessionContextCard` in `cmd/evener-hu
 - Show rich rail data instantaneously on hover (zero extra RPCs): full title, single-`StatusDot` live status/intent, contextual detail excerpt (`question.text`, `approval_tool`/`approval_target`, `failure.title`, or `last_message`), Activity metrics (`Jobs`, `Subagents`, `Watches`, `Tasks` + current `taskLine`), Workspace (`Project`, `Branch`, `Host` via `useSessionHost`), and Session (`Model`, `Session ID`, `Pinned`, `Tier`, `Started`, live `Updated`).
 - Reuse already-open or already-watched `ThreadModel` state from `threadsStore` (`threads.get(ref) ?? watchedThreads.get(ref)`) with zero additional RPCs to enrich the hover card with About's read-only `SessionGoalReadOnlyGroup`, `SessionUsageGroup` (context ring + Cost / Work time / Tokens / Failed tools / Queue), `Directory`, hydrated `Branch`, `Model` + inline effort, and `Role`. Unopened-session hover hydration (requiring a hub-side non-capturing metadata read) is deferred to follow-up issue #7955.
 - Keep the non-scrollable hover card cleanly bounded even on long paths, branches, goals, or IDs by clamping long hover values (2 lines on long machine-shaped rows and excerpts, 3 lines on Goal) while preserving full wrapping in the scrollable About pane.
-- Keep evergreen docs (`docs/product/session-activity.md`) in sync with the hover card's fields and lean read lifecycle.
+- Keep evergreen docs (`docs/product/session-activity.md`) in sync with the hover card's fields and zero-RPC store reuse.
 
 ## Non-goals
 
-- Transferring transcript turns on hover (`includeTurns` remains `false`).
+- Issuing `thread/read` RPCs when hovering unopened sessions (deferred to #7955).
 - Making `HoverCard` interactive (`pointer-events: none` stays unchanged; no copy buttons, inline Goal editor, or collapsible Launch settings disclosure in hover).
 - Changing transcript `EntityRef` hover cards (jobs, delegates, watches) or adding new widget APIs in `src/widgets`.
 
@@ -44,10 +44,9 @@ Card structure inside `SessionAboutStack compact`, separated by `1px solid var(-
 2. **Goal (`SessionGoalReadOnlyGroup`, when hydrated and non-empty):** About's Goal header (suppressing `"active"`, styling exception/terminal states) + 3-line-clamped objective (`data-testid="session-details-goal"`).
 3. **Usage (`SessionUsageGroup`, when hydrated and context or metrics exist):** About's exact circular `Meter variant="ring"` context readout + 2x2 `SessionMetricGrid` (Cost, Work time, Tokens, Failed tools, Queue).
 4. **Activity (`SessionAboutGroup` + `SessionMetricGrid`, instant from rail when present):** `Jobs`, `Subagents`, `Watches`, `Tasks` (`settled / total`), plus optional current `taskLine` caption (`data-testid="rail-context-current-task"`).
-5. **Workspace (`SessionAboutPropertyGroup`):** `Directory` (when hydrated, mono, 2-line clamp), `Project`, `Branch` (hydrated or rail, mono, 2-line clamp), and `Host` (`useSessionHost(session.ref, session.host_id)` via `SessionHostValue`).
-6. **Session (`SessionAboutPropertyGroup`):** `Model` (hydrated `modelLabel` + inline effort via `SessionModelValue`, else rail `model_name`/`model`, mono, 2-line clamp), `Session ID` (hydrated `threadId` or rail `session_id`, mono, 2-line clamp), `Role` (`Manager` when hydrated), `Pinned`, `Tier`, `Started` (`formatTimestamp(hydrated?.createdAt || session.created_at)`), and live ticking `Updated` (`relativeAge`).
+5. **Workspace (`SessionAboutPropertyGroup`):** `Directory` (when hydrated, mono, 2-line clamp), `Project`, `Branch` (hydrated or rail, mono, 2-line clamp), and `Host` (`useSessionHost(session.ref)` via `SessionHostValue`).
+6. **Session (`SessionAboutPropertyGroup`):** `Model` (hydrated `modelLabel` + inline effort via `SessionModelValue` with a 2-line label clamp keeping effort visible, else rail `model_name`/`model`, mono), `Session ID` (hydrated `threadId` or rail `session_id`, mono, 2-line clamp), `Role` (`Manager` when hydrated), `Pinned`, `Tier`, `Started` (`formatTimestamp(hydrated?.createdAt || session.created_at)`), and live ticking `Updated` (`relativeAge`).
 
 ## Left to the builder
 
-- Exact `useHoverThreadModel` hook placement and clean subscription teardown.
 - Capturing realistic populated-session dark/light screenshots alongside `shellguard` verification so the enriched density can be visually verified end to end.

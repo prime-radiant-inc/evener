@@ -175,10 +175,16 @@ test("SessionModelValue shows the model label alone without an effort readout", 
 });
 
 test("SessionModelValue appends the effort readout when one is present", () => {
-  render(<SessionModelValue label="sentinel model" effort="sentinel effort" />);
+  const { rerender } = render(<SessionModelValue label="sentinel model" effort="sentinel effort" />);
+  const label = screen.getByText("sentinel model");
   const effort = screen.getByTestId("session-details-effort");
+  expect(classesOf(label)).not.toContain(rawStyles.modelLabelClamp);
   expect(effort.textContent).toBe("sentinel effort");
   expect(classesOf(effort)).toContain(rawStyles.effortInline);
+
+  rerender(<SessionModelValue label="sentinel model" effort="sentinel effort" clampLabel />);
+  expect(classesOf(screen.getByText("sentinel model"))).toContain(rawStyles.modelLabelClamp);
+  expect(classesOf(screen.getByTestId("session-details-effort"))).not.toContain(rawStyles.modelLabelClamp);
 });
 
 test("SessionAboutHeader renders the untruncated title and shared state value in the Summary region", () => {
