@@ -59,7 +59,7 @@ func (f *darwinBootstrapFixture) runner(t *testing.T, host hostreg.Host) *fakeRu
 	}
 	fr := &fakeRunner{startFn: goodStartFn(t)}
 	fr.runFn = func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		switch remote {
 		case "uname -s":
 			return []byte("Darwin\n"), nil
@@ -164,7 +164,7 @@ func TestEnsureDarwinFreshAdHocBootstrap(t *testing.T) {
 				t.Fatalf("launches=%d pending=%+v attaches=%d", f.launches, m.pendingRestart(host.Name), len(fr.recordedStarts()))
 			}
 			want := []string{"/opt/evener", "hub", "attach", "--stdio", "--config", "/srv/selected.toml"}
-			if got := fr.recordedStarts()[0][12:]; !equalStrings(got, want) {
+			if got := sshRemoteArgv(fr.recordedStarts()[0]); !equalStrings(got, want) {
 				t.Fatalf("attach=%v want=%v", got, want)
 			}
 		})

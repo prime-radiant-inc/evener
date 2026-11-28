@@ -29,7 +29,7 @@ func TestSelectedRestartWithoutPredecessorHealth(t *testing.T) {
 			effects, writes, imageProbes := 0, 0, 0
 			var selected pendingRestartState
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if name == "retry-unavailable-predecessor" && remote == processAliveRemote("4242") {
 					return []byte(pidAliveMarker + "\n"), nil
 				}
@@ -128,7 +128,7 @@ func TestSelectedRestartPendingPredecessorHangs(t *testing.T) {
 			retry, gate := false, false
 			attempts, effects, writes, reports, imageProbes := 0, 0, 0, 0, 0
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if retry && remote == process.exe+" hub endpoint --json" {
 					reports++
 					// Recovery reads selection and owner first, then the final gate.

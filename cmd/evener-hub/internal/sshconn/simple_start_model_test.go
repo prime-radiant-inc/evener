@@ -93,7 +93,7 @@ func TestSelectedRestartBoundary(t *testing.T) {
 				}
 				mutations, definitionReads, coldEnvironmentReads, nextRootReads := 0, 0, 0, 0
 				fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					if name == "live-report-error" && remote == "/opt/evener hub endpoint --json --config /srv/selected.toml" {
 						return nil, errReplacementFixture
 					}

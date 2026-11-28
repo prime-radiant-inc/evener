@@ -154,7 +154,7 @@ func TestSystemdEffectiveLaunchEnvironment(t *testing.T) {
 			}
 			reads, passwdReads := 0, 0
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if strings.HasPrefix(remote, "getent passwd ") {
 					passwdReads++
 				}
@@ -237,7 +237,7 @@ func TestSystemdLoginEnvironmentDefinition(t *testing.T) {
 							properties += "SetLoginEnvironment=" + policy + "\n"
 						}
 						stub := "systemctl() { case \"$*\" in " + shellquote.RemoteWord(show) + ") printf '%s' " + shellquote.RemoteWord(properties) + ";; show-environment|'--user show-environment') :;; *) return 1;; esac; }; "
-						return exec.CommandContext(ctx, "/bin/sh", "-c", stub+strings.Join(argv[12:], " ")).Output()
+						return exec.CommandContext(ctx, "/bin/sh", "-c", stub+sshRemoteCommand(argv)).Output()
 					}}
 					m := newTestManager(t, testRegistry(t, host), fr, Options{})
 					before, err := m.serviceDefinition(t.Context(), host, sup)

@@ -75,7 +75,7 @@ func TestAdhocRelaunchRevalidatesAfterDrain(t *testing.T) {
 				return cmd.Output()
 			}
 			fr.runFn = func(ctx context.Context, args []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(args[12:], " ")
+				remote := sshRemoteCommand(args)
 				switch {
 				case remote == "kill -- 4242":
 					kills++
@@ -136,9 +136,7 @@ func TestAdhocRelaunchRevalidatesAfterDrain(t *testing.T) {
 				case remote == hubArgvRemote("4242"), remote == hubArgvRemote("4343"):
 					return []byte(strings.Join(argv, "\x00") + "\x00"), nil
 				case remote == selectedLockRemote(root):
-					translated := append([]string(nil), args[:12]...)
-					translated = append(translated, selectedLockRemote("/home/dev/.local/state/evener"))
-					return base(ctx, translated, in)
+					return base(ctx, sshWithRemoteCommand(args, selectedLockRemote("/home/dev/.local/state/evener")), in)
 				case remote == "lsof -p 4242 -a -d 1,2":
 					return nil, nil
 				}

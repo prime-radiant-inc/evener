@@ -96,7 +96,7 @@ func TestSupervisedInPlaceListenerRewrite(t *testing.T) {
 				}
 				commands := identityOwnerCommands(t, platform, false)
 				fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					current := live
 					currentReport := report
 					if unresponsive {

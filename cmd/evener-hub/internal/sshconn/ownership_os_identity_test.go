@@ -118,7 +118,7 @@ func TestOwnerOSIdentity(t *testing.T) {
 				}
 				t.Cleanup(func() {
 					for _, call := range fr.recordedRuns() {
-						remote := strings.Join(call[12:], " ")
+						remote := sshRemoteCommand(call)
 						if strings.HasPrefix(remote, "kill ") || strings.Contains(remote, "systemctl start ") || strings.Contains(remote, "systemctl restart ") || strings.Contains(remote, "nohup ") {
 							t.Errorf("inspection mutated owner: %s", remote)
 						}
@@ -136,7 +136,7 @@ func TestOwnerOSIdentity(t *testing.T) {
 					return out, nil
 				}
 				fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					pid := "4242"
 					if fixture.mutated {
 						pid = "4343"
@@ -251,7 +251,7 @@ func TestProcessOwnerUIDIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			host := hostreg.Host{Name: "fixture", SSH: "fixture.invalid", User: tc.sshUser}
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				return exec.CommandContext(ctx, "/bin/sh", "-c", remote).Output()
 			}}
 			m := newTestManager(t, testRegistry(t, host), fr, Options{})

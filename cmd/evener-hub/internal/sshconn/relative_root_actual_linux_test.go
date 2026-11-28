@@ -145,7 +145,7 @@ func TestRemoteRelativeStateRootActualDisposableHub(t *testing.T) {
 			host := hostreg.Host{Name: "relative-root", SSH: "root@disposable", EvenerPath: target}
 			starts, writes := 0, 0
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if strings.Contains(remote, "nohup ") {
 					starts++
 				}
