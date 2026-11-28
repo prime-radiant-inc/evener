@@ -27,8 +27,8 @@ import { navigationStore, useNavigationStore } from "../../stores/navigation/sto
 import {
   clampOverviewWidth,
   OVERVIEW_WIDTH_DEFAULT,
-  OVERVIEW_WIDTH_MIN,
   overviewWidthMax,
+  overviewWidthMin,
   usePrefsStore,
 } from "../../stores/prefs";
 import { useSessionActivity, useSubagentCounts } from "../../stores/sessionActivity";
@@ -63,6 +63,7 @@ const CLASS = {
   scope: requireClass(styles.scope, "activitybar.module.css", "scope"),
   pending: requireClass(styles.pending, "activitybar.module.css", "pending"),
   head: requireClass(styles.head, "activitybar.module.css", "head"),
+  scopeBar: requireClass(styles.scopeBar, "activitybar.module.css", "scopeBar"),
   chipBar: requireClass(styles.chipBar, "activitybar.module.css", "chipBar"),
   sidebarExiting: requireClass(styles.sidebarExiting, "activitybar.module.css", "sidebarExiting"),
   body: requireClass(styles.body, "activitybar.module.css", "body"),
@@ -196,8 +197,12 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
   }, [mobile, open]);
-  const maxWidth = overviewWidthMax(viewportWidth);
-  const displayWidth = clampOverviewWidth(overviewWidth, viewportWidth);
+  const desktopOpen = open && !mobile;
+  const minWidth = desktopOpen ? overviewWidthMin() : OVERVIEW_WIDTH_DEFAULT;
+  const maxWidth = desktopOpen ? overviewWidthMax(viewportWidth, minWidth) : OVERVIEW_WIDTH_DEFAULT;
+  const displayWidth = desktopOpen
+    ? clampOverviewWidth(overviewWidth, viewportWidth, minWidth)
+    : OVERVIEW_WIDTH_DEFAULT;
   useEffect(
     () => () => {
       if (returnFrame.current !== null) cancelAnimationFrame(returnFrame.current);
@@ -315,6 +320,43 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, close]);
+  const hideControl =
+    open && scope !== null ? (
+      <IconButton
+        ref={hideButton}
+        label="Hide Overview"
+        icon={<OverviewIcon />}
+        variant="quiet"
+        size={mobile ? "sm" : "md"}
+        onClick={close}
+      />
+    ) : null;
+  const scopeContent =
+    open && scope !== null ? (
+      <div className={CLASS.scope}>
+        <ScopeCrumbs
+          path={scope.path}
+          hierarchy
+          onNavigate={
+            focusedPane?.type === "sessionZoom"
+              ? (ancestor) => {
+                  // The origin conversation never renders inside a
+                  // separated inspector's cascade, and selecting it
+                  // there is refused: its crumb routes to the
+                  // retained origin pane instead of doing nothing.
+                  const origin = cascadeOriginRef(focusedPane) === ancestor ? cascadeOrigin(focusedPane) : null;
+                  if (origin) {
+                    workspaceStore.getState().focusPane(origin.id);
+                    return;
+                  }
+                  popAgentCascade(focusedPane.id, ancestor);
+                }
+              : undefined
+          }
+        />
+        {!scope.ancestryKnown ? <span className={CLASS.pending}>Finding session context…</span> : null}
+      </div>
+    ) : null;
   return (
     <>
       <AnimatePresence initial={false}>
@@ -327,40 +369,17 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
             exitTransition={exitTransition}
           >
             <FocusScope className={CLASS.focusBody} trap={mobile} autoFocus={false}>
-              <div className={CLASS.head}>
-                <div className={CLASS.scope}>
-                  <ScopeCrumbs
-                    path={scope.path}
-                    hierarchy
-                    onNavigate={
-                      focusedPane?.type === "sessionZoom"
-                        ? (ancestor) => {
-                            // The origin conversation never renders inside a
-                            // separated inspector's cascade, and selecting it
-                            // there is refused: its crumb routes to the
-                            // retained origin pane instead of doing nothing.
-                            const origin =
-                              cascadeOriginRef(focusedPane) === ancestor ? cascadeOrigin(focusedPane) : null;
-                            if (origin) {
-                              workspaceStore.getState().focusPane(origin.id);
-                              return;
-                            }
-                            popAgentCascade(focusedPane.id, ancestor);
-                          }
-                        : undefined
-                    }
-                  />
-                  {!scope.ancestryKnown ? <span className={CLASS.pending}>Finding session context…</span> : null}
+              {!mobile ? (
+                <>
+                  <div className={CLASS.head}>{hideControl}</div>
+                  <div className={CLASS.scopeBar}>{scopeContent}</div>
+                </>
+              ) : (
+                <div className={CLASS.head}>
+                  {scopeContent}
+                  {hideControl}
                 </div>
-                <IconButton
-                  ref={hideButton}
-                  label="Hide Overview"
-                  icon={<OverviewIcon />}
-                  variant="quiet"
-                  size={mobile ? "sm" : "md"}
-                  onClick={close}
-                />
-              </div>
+              )}
               <OverviewTabs
                 key={scope.leaf.ref}
                 value={tab}
@@ -391,7 +410,7 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
               <EdgeResizeHandle
                 edge="left"
                 width={displayWidth}
-                minWidth={OVERVIEW_WIDTH_MIN}
+                minWidth={minWidth}
                 maxWidth={maxWidth}
                 defaultWidth={OVERVIEW_WIDTH_DEFAULT}
                 cssProperty={OVERVIEW_WIDTH_PROPERTY}

@@ -11,7 +11,9 @@ import {
   OVERVIEW_WIDTH_DEFAULT,
   OVERVIEW_WIDTH_MAX,
   OVERVIEW_WIDTH_MIN,
+  OVERVIEW_WIDTH_MIN_TOUCH,
   overviewWidthMax,
+  overviewWidthMin,
   prefsStore,
   readLegacyPreference,
   readTranscriptDisplayLocal,
@@ -571,6 +573,31 @@ describe("overviewWidth", () => {
     // Even a very narrow viewport never pushes max below min.
     expect(overviewWidthMax(600)).toBe(OVERVIEW_WIDTH_MIN);
     expect(clampOverviewWidth(500, 600)).toBe(OVERVIEW_WIDTH_MIN);
+  });
+
+  test("overviewWidthMin and clampOverviewWidth enforce the touch floor on coarse pointers", () => {
+    expect(OVERVIEW_WIDTH_MIN_TOUCH).toBe(340);
+    expect(overviewWidthMin()).toBe(OVERVIEW_WIDTH_MIN);
+    expect(clampOverviewWidth(320, 1180)).toBe(320);
+
+    const { mql } = fakeMatchMedia(true);
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => (query === "(any-pointer: coarse)" ? mql : fakeMatchMedia(false).mql)),
+    );
+    expect(overviewWidthMin()).toBe(OVERVIEW_WIDTH_MIN_TOUCH);
+    expect(clampOverviewWidth(320, 1180)).toBe(OVERVIEW_WIDTH_MIN_TOUCH);
+    expect(clampOverviewWidth(OVERVIEW_WIDTH_MIN, 1180)).toBe(OVERVIEW_WIDTH_MIN_TOUCH);
+    expect(clampOverviewWidth(420, 1180)).toBe(420);
+    expect(overviewWidthMax(600)).toBe(OVERVIEW_WIDTH_MIN_TOUCH);
+
+    localStorage.setItem(KEY("overviewWidth"), String(OVERVIEW_WIDTH_MIN));
+    resetPrefsStoreForTests();
+    expect(prefsStore.getState().overviewWidth).toBe(OVERVIEW_WIDTH_MIN_TOUCH);
+
+    localStorage.removeItem(KEY("overviewWidth"));
+    resetPrefsStoreForTests();
+    expect(prefsStore.getState().overviewWidth).toBe(OVERVIEW_WIDTH_MIN_TOUCH);
   });
 });
 
