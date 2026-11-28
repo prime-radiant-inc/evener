@@ -25,6 +25,7 @@ type HostMessage =
   | { type: "appearance"; dark: boolean }
   | { type: "sessionHeader"; header: IPhoneHeader | null }
   | { type: "sessionsToolbar"; id: string; mode: "list" | "launcher" | null }
+  | { type: "sessionsToolbar"; id: string; mode: "overview"; needsYou: number }
   | {
       type: "sessionsToolbar";
       id: string;

@@ -453,6 +453,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const boardToggleRef = useRef<HTMLButtonElement>(null);
   const workspaceSessionsRef = useRef<HTMLButtonElement>(null);
   const returnToWorkspaceSessionsRef = useRef(false);
+  const overviewAnchor = useRef<HTMLSpanElement>(null);
   const restoreToggleFocusRef = useRef(false);
   const boardTransition = useMemo(() => spatialTransition(), []);
   const boardExitTransition = useMemo(() => spatialExitTransition(), []);
@@ -1101,7 +1102,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     publishHeader ||
     (tabletSplit && !boardVisible) ||
     (paneEdge && !tabletSplit) ||
-    (homeEdge !== null && !boardVisible);
+    (homeEdge !== null && !boardVisible) ||
+    (sessionsEdge && activityOpen);
   const needsYou = useNavigationStore(
     useCallback((state: NavigationStoreState) => (showAttention ? selectNeedsYouCount(state) : 0), [showAttention]),
   );
@@ -1314,7 +1316,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       <div className={styles.activityOverlay}>
         <ActivitySidebar
           mobile
-          hideHeaderClose={Boolean(homeEdge)}
+          hideHeaderClose={Boolean(homeEdge || sessionsEdge)}
           edgeGutter={
             homeEdge ? (
               <EdgeGutterRail
@@ -1326,17 +1328,34 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                 onToggleOverview={closeOverviewFromGutter}
                 onToggleSessions={openSessionsFromOverviewGutter}
               />
+            ) : sessionsEdge ? (
+              <span ref={overviewAnchor} hidden />
             ) : undefined
           }
         />
       </div>
+      {sessionsEdge && activityOpen && (
+        <IPhoneSessionsToolbar
+          mode="overview"
+          panelAnchor={overviewAnchor}
+          needsYou={needsYou}
+          onToggle={closeOverviewFromGutter}
+          onOpenSessions={openSessionsFromOverviewGutter}
+        />
+      )}
       {!tabletSplit && (
         <MobilePanel
-          rail={homeEdge ? <RailCreateActionProvider value={true}>{railSlot}</RailCreateActionProvider> : railSlot}
+          rail={
+            homeEdge || sessionsEdge ? (
+              <RailCreateActionProvider value={true}>{railSlot}</RailCreateActionProvider>
+            ) : (
+              railSlot
+            )
+          }
           open={panelOpen}
           onClose={closePanel}
           toolbarEdge={sessionsEdge ? "system" : null}
-          compactHeader={Boolean(homeEdge)}
+          compactHeader={Boolean(homeEdge || sessionsEdge)}
           edgeGutter={
             homeEdge ? (
               <EdgeGutterRail

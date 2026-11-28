@@ -373,6 +373,14 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 					endRestore();
 					setSessionsToolbar({ id: data.id, mode: data.mode });
 				} else if (
+					data.mode === "overview" &&
+					typeof data.needsYou === "number" &&
+					Number.isSafeInteger(data.needsYou) &&
+					data.needsYou >= 0
+				) {
+					endRestore();
+					setSessionsToolbar({ id: data.id, mode: data.mode, needsYou: data.needsYou });
+				} else if (
 					data.mode === "navigation" &&
 					typeof data.back === "boolean" &&
 					typeof data.needsYou === "number" &&

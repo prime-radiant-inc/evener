@@ -200,9 +200,13 @@ or give the speech provider manager tools.
 
 S02 owns the New session action and its placement in the Board or Sessions
 drawer. The iPhone shell can present a native button in that spot. On a Duo
-with a free side edge, the active reader, Sessions drawer, or Welcome screen
-supplies the actions for the native bar and handles taps for that screen.
-See [Duo layouts](../design/mobile/iphone-duo.md).
+with a free side edge, the active reader, navigation page, Welcome screen,
+Sessions drawer, or Overview supplies the actions for the edge rail or native
+bar and handles taps for that screen: Sessions (`sidebar.leading`) stays in one
+consistent slot, the single-pane Sessions drawer moves New session (`plus`)
+alongside Settings and native Hubs into the edge instead of an in-list button,
+and Overview keeps Hide Overview (`sidebar.trailing`) and Sessions
+(`sidebar.leading`) in the edge. See [Duo layouts](../design/mobile/iphone-duo.md).
 
 S02's workspace store owns current logical pane slots; DockHost mirrors only
 actual slot transitions into Dockview placement. Params, document bindings and

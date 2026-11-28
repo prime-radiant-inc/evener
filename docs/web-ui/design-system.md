@@ -35,8 +35,15 @@ The Duo inner display keeps the Board and the reader side by side while there
 is room for both at the chosen text size. When iOS reserves a side edge for
 the status area, its navigation bar owns the reader’s actions. Find and
 Overview return to the same edge after opening a menu or switching
-conversations. The composer stays with the conversation.
-See the [Duo layout guide](../design/mobile/iphone-duo.md).
+conversations, and Sessions (`sidebar.leading`) stays in one consistent edge
+slot across reader, Welcome, navigation pages, the Sessions drawer, and
+Overview. In both the Home Screen PWA edge rail and the native Duo edge bar,
+the single-pane Sessions drawer moves New session (`plus`), Settings (plus
+native Hubs), and Hide Sessions (`sidebar.leading`) into the edge while
+omitting the empty drawer header and in-list create button, and Overview keeps
+Hide Overview (`sidebar.trailing`) and Sessions (`sidebar.leading`) in that
+same edge while omitting its in-header close button. The composer stays with
+the conversation. See the [Duo layout guide](../design/mobile/iphone-duo.md).
 
 In the hosted composer, WebKit owns editing, selection, dictation and the
 keyboard. Value selectors use the platform picker. Command menus and inline
@@ -78,7 +85,7 @@ symbols with SVG. Native iOS controls use the corresponding SF Symbols.
 | More actions | Three horizontal dots | `ellipsis` |
 | Back | Backward chevron | `chevron.backward` |
 | Show or hide Sessions | Window with the leading sidebar marked | `sidebar.leading` |
-| Open Overview | Window with the trailing sidebar marked | `sidebar.trailing` |
+| Show or hide Overview | Window with the trailing sidebar marked | `sidebar.trailing` |
 | Search or find in a session | Magnifying glass | `magnifyingglass` |
 | Settings | Gear | `gearshape` |
 | Switch hubs in the iPhone app | Server rack | `server.rack` |
@@ -1669,9 +1676,11 @@ session links live in the dedicated Links tab (Recent or Grouped, filterable,
 hover-underlined labels with hover/focus destination bar and Open beside for
 local files) on both desktop and mobile. The overlay's header carries the
 trailing-panel Hide Overview control (while the desktop sidebar places Hide
-Overview on its inner-left seam beside the workspace), and the session
-header's Overview action remains the outside control. Dismissing Overview
-returns focus to that header entry when it still belongs to that session.
+Overview on its inner-left seam beside the workspace); on Duo edge-gutter
+layouts (Home Screen PWA and native edge toolbar), the overlay omits its
+in-header Hide Overview control and keeps Overview (`sidebar.trailing`) and
+Sessions (`sidebar.leading`) in the edge rail or native bar. Dismissing
+Overview returns focus to its opener when it still belongs to that session.
 
 The phone composer keeps Attach, Session actions and Send or Stop while
 collapsed or expanded. It announces current work to assistive technology

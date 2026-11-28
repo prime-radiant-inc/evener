@@ -2908,6 +2908,194 @@ test("non-gutter Duo inner portrait XL PWA does not apply the phantom .inside dr
   }
 });
 
+test("native Duo edge toolbar owns Overview and drawer New session without duplicate chrome", async () => {
+  const restoreViewport = installMobileViewport();
+  const ua = vi
+    .spyOn(navigator, "userAgent", "get")
+    .mockReturnValue(
+      "EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1",
+    );
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(58);
+  const prevGetAnimations = Object.getOwnPropertyDescriptor(Element.prototype, "getAnimations");
+  const prevElementFromPoint = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+  Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: () => document.querySelector('[data-testid="rail-new-session"]'),
+  });
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 320, 44, 44));
+  const messages: Array<{ type: string; id?: string; mode?: string | null; needsYou?: number; frame?: unknown }> = [];
+  vi.stubGlobal("evenerEdgeToolbar", true);
+  vi.stubGlobal("ReactNativeWebView", {
+    postMessage(json: string) {
+      messages.push(JSON.parse(json));
+    },
+  });
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  vi.stubGlobal("IntersectionObserver", StubResizeObserver);
+  const send = (command: unknown) =>
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(command) })));
+  const lastToolbar = () => messages.filter((m) => m.type === "sessionsToolbar").at(-1);
+  const lastHeader = () =>
+    (messages.filter((m) => m.type === "sessionHeader").at(-1) as { header?: { id: string } | null } | undefined)
+      ?.header;
+  const client = activityClient();
+  const ref = "remote:duo-native-edge";
+  client.on("thread/read", ({ ref: requested }) => activityDetailsThread(requested, { name: "Duo native session" }));
+  client.on("evener/thread/activity/read", ({ ref: requested, scope }) => ({
+    ...activitySummary(requested, scope),
+    context: activityContext(requested),
+  }));
+  connectionStore.getState().connect(client);
+  const sessionPaneId = workspaceStore.getState().openPane("session", { ref });
+  setNeedsYouCount(2);
+  try {
+    render(
+      <ClientProvider client={client}>
+        <MotionProvider>
+          <StackHost railSlot={<Rail />} />
+        </MotionProvider>
+      </ClientProvider>,
+    );
+    await waitFor(() => expect(lastHeader()?.id).toBe(sessionPaneId));
+
+    // Opening Sessions drawer uses compactHeader, suppresses Rail's create button, and handles newSession.
+    send({ type: "headerAction", id: sessionPaneId, action: "sessions" });
+    const drawer = await screen.findByRole("dialog", { name: "Sessions" });
+    expect(drawer.querySelector("header")).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: "Close" })).toBeNull();
+    expect(screen.queryByTestId("rail-new-session")).toBeNull();
+    expect(messages.filter((m) => m.type === "createButton" && m.frame !== null)).toEqual([]);
+    await waitFor(() => expect(lastToolbar()?.mode).toBe("list"));
+    const listId = lastToolbar()?.id;
+
+    send({ type: "sessionsAction", id: listId, action: "newSession" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sessions" })).toBeNull());
+    expect(window.location.pathname).toBe("/new");
+
+    // Opening Overview hides its in-header close control and emits mode: "overview" with live needsYou.
+    send({ type: "headerAction", id: sessionPaneId, action: "overview" });
+    const overview = await screen.findByTestId("activity-sidebar");
+    expect(within(overview).queryByRole("button", { name: "Hide Overview" })).toBeNull();
+    await waitFor(() => expect(lastToolbar()).toMatchObject({ mode: "overview", needsYou: 2 }));
+    const overviewId = lastToolbar()?.id;
+    const beforeCountUpdate = messages.length;
+    act(() => setNeedsYouCount(4));
+    await waitFor(() => expect(lastToolbar()).toMatchObject({ id: overviewId, mode: "overview", needsYou: 4 }));
+    expect(
+      messages
+        .slice(beforeCountUpdate)
+        .filter((m) => m.type === "sessionsToolbar")
+        .map((m) => m.mode),
+    ).not.toContain(null);
+
+    // A nested modal over Overview yields the native edge toolbar and ignores stale actions until dismissed.
+    const nestedModal = document.body.appendChild(document.createElement("div"));
+    nestedModal.setAttribute("aria-modal", "true");
+    try {
+      await waitFor(() => expect(lastToolbar()?.mode).toBeNull());
+      send({ type: "sessionsAction", id: overviewId, action: "close" });
+      expect(screen.getByTestId("activity-sidebar")).toBeTruthy();
+    } finally {
+      nestedModal.remove();
+    }
+    await waitFor(() => expect(lastToolbar()).toMatchObject({ id: overviewId, mode: "overview", needsYou: 4 }));
+
+    // Receiving "close" dismisses Overview and restores the session header.
+    send({ type: "sessionsAction", id: overviewId, action: "close" });
+    await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+    await waitFor(() => expect(lastToolbar()?.mode).toBeNull());
+    await waitFor(() => expect(lastHeader()?.id).toBe(sessionPaneId));
+
+    // Receiving "sessions" while Overview is open closes Overview and opens the Sessions drawer.
+    send({ type: "headerAction", id: sessionPaneId, action: "overview" });
+    await screen.findByTestId("activity-sidebar");
+    await waitFor(() => expect(lastToolbar()?.mode).toBe("overview"));
+    send({ type: "sessionsAction", id: lastToolbar()?.id, action: "sessions" });
+    await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+    expect(await screen.findByRole("dialog", { name: "Sessions" })).toBeTruthy();
+    await waitFor(() => expect(lastToolbar()?.mode).toBe("list"));
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+    ua.mockRestore();
+    height.mockRestore();
+    rect.mockRestore();
+    if (prevGetAnimations) Object.defineProperty(Element.prototype, "getAnimations", prevGetAnimations);
+    else Reflect.deleteProperty(Element.prototype, "getAnimations");
+    if (prevElementFromPoint) Object.defineProperty(document, "elementFromPoint", prevElementFromPoint);
+    else Reflect.deleteProperty(document, "elementFromPoint");
+    restoreViewport();
+  }
+});
+
+test("non-edge native iPhone keeps in-header Hide Overview and in-list Rail New session", async () => {
+  const restoreViewport = installMobileViewport();
+  const ua = vi
+    .spyOn(navigator, "userAgent", "get")
+    .mockReturnValue(
+      "EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1",
+    );
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(58);
+  const prevGetAnimations = Object.getOwnPropertyDescriptor(Element.prototype, "getAnimations");
+  const prevElementFromPoint = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+  Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: () => document.querySelector('[data-testid="rail-new-session"]'),
+  });
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 320, 44, 44));
+  const messages: Array<{ type: string; mode?: string | null; frame?: unknown }> = [];
+  vi.stubGlobal("evenerEdgeToolbar", false);
+  vi.stubGlobal("ReactNativeWebView", {
+    postMessage(json: string) {
+      messages.push(JSON.parse(json));
+    },
+  });
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  vi.stubGlobal("IntersectionObserver", StubResizeObserver);
+  const send = (command: unknown) =>
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(command) })));
+  const client = activityClient();
+  const ref = "remote:iphone-non-edge";
+  client.on("thread/read", ({ ref: requested }) => activityDetailsThread(requested, { name: "iPhone session" }));
+  client.on("evener/thread/activity/read", ({ ref: requested, scope }) => ({
+    ...activitySummary(requested, scope),
+    context: activityContext(requested),
+  }));
+  connectionStore.getState().connect(client);
+  const sessionPaneId = workspaceStore.getState().openPane("session", { ref });
+  try {
+    render(
+      <ClientProvider client={client}>
+        <StackHost railSlot={<Rail />} />
+      </ClientProvider>,
+    );
+    send({ type: "headerAction", id: sessionPaneId, action: "sessions" });
+    const drawer = await screen.findByRole("dialog", { name: "Sessions" });
+    expect(within(drawer).getByTestId("rail-new-session")).toBeTruthy();
+    expect(within(drawer).getByRole("button", { name: "Close" })).toBeTruthy();
+    await waitFor(() => expect(messages.some((m) => m.type === "createButton" && m.frame !== null)).toBe(true));
+    await userEvent.keyboard("{Escape}");
+
+    send({ type: "headerAction", id: sessionPaneId, action: "overview" });
+    const overview = await screen.findByTestId("activity-sidebar");
+    expect(within(overview).getByRole("button", { name: "Hide Overview" })).toBeTruthy();
+    expect(messages.filter((m) => m.type === "sessionsToolbar" && m.mode === "overview")).toEqual([]);
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+    ua.mockRestore();
+    height.mockRestore();
+    rect.mockRestore();
+    if (prevGetAnimations) Object.defineProperty(Element.prototype, "getAnimations", prevGetAnimations);
+    else Reflect.deleteProperty(Element.prototype, "getAnimations");
+    if (prevElementFromPoint) Object.defineProperty(document, "elementFromPoint", prevElementFromPoint);
+    else Reflect.deleteProperty(document, "elementFromPoint");
+    restoreViewport();
+  }
+});
+
 test("mobile notes tuck in the reading direction and return on reversal or explicit open", async () => {
   vi.stubGlobal("ResizeObserver", StubResizeObserver);
   window.history.replaceState({}, "", "/");

@@ -111,3 +111,36 @@ test("renders edgeGutter inside the modal dialog FocusScope and omits header/Clo
   // Compact header keeps initial focus on the dialog container rather than jumping into the filter input.
   expect(document.activeElement).toBe(dialog);
 });
+
+test("system edge toolbar with compactHeader handles newSession by closing and navigating to /new", () => {
+  const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1 EvenerSessionsToolbar/1");
+  let toolbarId: string | undefined;
+  vi.stubGlobal("ReactNativeWebView", {
+    postMessage(json: string) {
+      const message = JSON.parse(json);
+      if (message.type === "sessionsToolbar" && message.mode === "list") toolbarId = message.id;
+    },
+  });
+  const onClose = vi.fn();
+  try {
+    render(<MobilePanel rail={<RailFixture />} open onClose={onClose} toolbarEdge="system" compactHeader />);
+    const dialog = screen.getByRole("dialog", { name: "Sessions" });
+    expect(dialog.querySelector("header")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+    expect(toolbarId).toBeDefined();
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: JSON.stringify({ type: "sessionsAction", id: toolbarId, action: "newSession" }),
+        }),
+      );
+    });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(window.location.pathname).toBe("/new");
+  } finally {
+    window.history.pushState({}, "", "/");
+    vi.unstubAllGlobals();
+    ua.mockRestore();
+  }
+});
