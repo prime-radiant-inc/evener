@@ -70,6 +70,7 @@ import {
 } from "react";
 import { formatTimestamp } from "../../panes/session/chrome/detailsAccounting";
 import {
+  distinctProjectPath,
   SessionAboutCaption,
   SessionAboutGroup,
   SessionAboutHeader,
@@ -656,6 +657,15 @@ function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undef
   return hydrated;
 }
 
+const HOVER_STATE_TONE: Partial<Record<CadenceState, "attention" | "danger">> = {
+  "needs-you": "attention",
+  failed: "danger",
+};
+
+function machineDetailRow(label: string, value: ReactNode, testId: string) {
+  return sessionDetailRow(label, value, { testId, mono: true, clampLines: 2 });
+}
+
 function SessionContextCard({
   session,
   effectiveState,
@@ -703,13 +713,11 @@ function SessionContextCard({
     hydrated && effortLevels.length > 0
       ? effortReadout(hydrated.reasoningEffort ?? "", effortLevels, hydrated.defaultReasoningEffort)
       : null;
-  const modelName = hydrated
-    ? modelLabel(hydrated.modelProvider, hydrated.model) || session.model_name || session.model
-    : session.model_name || session.model;
+  const modelName =
+    (hydrated && modelLabel(hydrated.modelProvider, hydrated.model)) || session.model_name || session.model;
   const threadId = hydrated?.threadId || session.session_id;
   const startedAt = formatTimestamp(hydrated?.createdAt || session.created_at);
-  const projectPath = hydrated?.projectPath && hydrated.projectPath !== hydrated.cwd ? hydrated.projectPath : undefined;
-  const project = session.project || projectPath;
+  const project = session.project || distinctProjectPath(hydrated);
   const branch = hydrated?.gitBranch || session.branch;
   const tier = session.tier !== undefined && session.tier !== "current" ? session.tier : undefined;
   const age = relativeAge(session.updated_at, now);
@@ -718,9 +726,7 @@ function SessionContextCard({
   const question = session.ask_pending === true ? session.question?.text.trim() : "";
   const approval =
     session.approval_pending === true && session.approval_tool
-      ? session.approval_target
-        ? `${session.approval_tool}: ${session.approval_target}`
-        : session.approval_tool
+      ? [session.approval_tool, session.approval_target].filter(Boolean).join(": ")
       : "";
   const failure = state === "failed" ? (session.failure?.title?.trim() ?? "") : "";
   const lastMessage =
@@ -760,15 +766,17 @@ function SessionContextCard({
         statusText={status.text}
         statusKind={status.kind}
         statusTestId="rail-context-status"
-        statusTone={state === "needs-you" ? "attention" : state === "failed" ? "danger" : undefined}
+        statusTone={HOVER_STATE_TONE[state]}
         detail={detail}
         detailTestId="rail-context-detail"
       />
       {hydrated ? (
-        <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
+        <>
+          <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
+          <SessionUsageGroup model={hydrated} now={now} />
+        </>
       ) : null}
-      {hydrated ? <SessionUsageGroup model={hydrated} now={now} /> : null}
-      {activityItems.some((item) => item !== null) || currentTask !== null ? (
+      {activityItems.some(Boolean) || currentTask !== null ? (
         <SessionAboutGroup label="Activity">
           <SessionMetricGrid items={activityItems} />
           {currentTask ? (
@@ -781,21 +789,9 @@ function SessionContextCard({
       <SessionAboutPropertyGroup
         label="Workspace"
         rows={[
-          hydrated?.cwd
-            ? sessionDetailRow("Directory", hydrated.cwd, {
-                testId: "session-details-cwd",
-                mono: true,
-                clampLines: 2,
-              })
-            : null,
+          hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
           project ? sessionDetailRow("Project", project) : null,
-          branch
-            ? sessionDetailRow("Branch", branch, {
-                testId: "session-details-branch",
-                mono: true,
-                clampLines: 2,
-              })
-            : null,
+          branch ? machineDetailRow("Branch", branch, "session-details-branch") : null,
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
       />
@@ -803,17 +799,13 @@ function SessionContextCard({
         label="Session"
         rows={[
           modelName
-            ? sessionDetailRow("Model", <SessionModelValue label={modelName} effort={effort} />, {
-                testId: "session-details-model",
-                mono: true,
-                clampLines: 2,
-              })
+            ? machineDetailRow(
+                "Model",
+                <SessionModelValue label={modelName} effort={effort} />,
+                "session-details-model",
+              )
             : null,
-          sessionDetailRow("Session ID", threadId, {
-            testId: "session-details-id",
-            mono: true,
-            clampLines: 2,
-          }),
+          machineDetailRow("Session ID", threadId, "session-details-id"),
           hydrated?.manager ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" }) : null,
           pinSection ? sessionDetailRow("Pinned", pinSection) : null,
           tier ? sessionDetailRow("Tier", tier) : null,

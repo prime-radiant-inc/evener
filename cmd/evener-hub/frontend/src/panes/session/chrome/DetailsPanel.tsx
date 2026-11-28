@@ -51,6 +51,7 @@ import { requireClass } from "../../../widgets/internal/requireClass";
 import { formatTimestamp } from "./detailsAccounting";
 import styles from "./detailspanel.module.css";
 import {
+  distinctProjectPath,
   SESSION_ABOUT_DIM_CLASS,
   SESSION_ABOUT_GROUP_CLASS,
   SessionAboutGroup,
@@ -279,9 +280,7 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
   const goalStatus = model.goal?.status?.trim() ?? "";
   const createdAt = formatTimestamp(model.createdAt);
   const updatedAt = formatTimestamp(model.updatedAt);
-  // A project path identical to the cwd is the common case (a session in its
-  // own project root); repeating it under a second label says nothing.
-  const projectPath = model.projectPath && model.projectPath !== model.cwd ? model.projectPath : undefined;
+  const projectPath = distinctProjectPath(model);
   const branch = model.gitBranch || resolvedBranch;
   const access = accessFacts(model);
   const plugins = loadedPluginNames(model);
@@ -296,15 +295,12 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
       ? sessionDetailRow("Directory", model.cwd, {
           testId: "session-details-cwd",
           mono: true,
-          wrap: true,
           title: model.cwd,
           copyAction: <CopyButton text={model.cwd} label="Copy working directory" size="xs" />,
         })
       : null,
-    projectPath
-      ? sessionDetailRow("Project", projectPath, { testId: "session-details-project", mono: true, wrap: true })
-      : null,
-    branch ? sessionDetailRow("Branch", branch, { testId: "session-details-branch", mono: true, wrap: true }) : null,
+    projectPath ? sessionDetailRow("Project", projectPath, { testId: "session-details-project", mono: true }) : null,
+    branch ? sessionDetailRow("Branch", branch, { testId: "session-details-branch", mono: true }) : null,
     host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
   ];
 
@@ -320,12 +316,11 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
     sessionDetailRow(
       "Model",
       <SessionModelValue label={modelLabel(model.modelProvider, model.model)} effort={effort} />,
-      { testId: "session-details-model", mono: true, wrap: true },
+      { testId: "session-details-model", mono: true },
     ),
     sessionDetailRow("Session ID", model.threadId, {
       testId: "session-details-id",
       mono: true,
-      wrap: true,
       title: model.threadId,
       copyAction: <CopyButton text={model.threadId} label="Copy session ID" size="xs" />,
     }),

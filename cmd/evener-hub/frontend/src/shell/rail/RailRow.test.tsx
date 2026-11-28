@@ -1187,6 +1187,10 @@ describe("session context card rail fields", () => {
   });
 });
 
+function threadReadParams(client: FakeClient): unknown[] {
+  return client.calls.filter((call) => call.method === "thread/read").map((call) => call.params);
+}
+
 describe("session context card lean hydration", () => {
   test("hovering an unopened session reads lean, renders the About details, and releases on hover end", async () => {
     const ref = "local:a";
@@ -1212,9 +1216,7 @@ describe("session context card lean hydration", () => {
     expect(within(sessionRegion).getByTestId("session-details-effort").textContent).toBe("high");
     expect(within(sessionRegion).getByTestId("session-details-manager").closest("dd")).toBeTruthy();
 
-    expect(client.calls.filter((call) => call.method === "thread/read").map((call) => call.params)).toEqual([
-      expect.objectContaining({ ref, includeTurns: false }),
-    ]);
+    expect(threadReadParams(client)).toEqual([expect.objectContaining({ ref, includeTurns: false })]);
 
     fireEvent.mouseLeave(button);
     await waitFor(() => expect(threadsStore.getState().watchedThreads.has(ref)).toBe(false));
@@ -1240,7 +1242,7 @@ describe("session context card lean hydration", () => {
     const panel = hoverForTooltip(title);
     expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
     expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
-    expect(client.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
+    expect(threadReadParams(client)).toHaveLength(0);
 
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -1248,9 +1250,7 @@ describe("session context card lean hydration", () => {
     await waitFor(() =>
       expect(within(hydrated).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
     );
-    expect(client.calls.filter((call) => call.method === "thread/read").map((call) => call.params)).toEqual([
-      expect.objectContaining({ ref, includeTurns: false }),
-    ]);
+    expect(threadReadParams(client)).toEqual([expect.objectContaining({ ref, includeTurns: false })]);
   });
 
   test("a session already open in a pane renders its Goal and Usage without a read", () => {
@@ -1263,7 +1263,7 @@ describe("session context card lean hydration", () => {
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
     expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
     expect(within(panel).getByRole("region", { name: "Usage" })).toBeTruthy();
-    expect(client.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
+    expect(threadReadParams(client)).toHaveLength(0);
   });
 
   test("an offline session skips the read and keeps its rail fields", () => {
@@ -1275,7 +1275,7 @@ describe("session context card lean hydration", () => {
     const activity = within(panel).getByRole("region", { name: "Activity" });
     expect(within(activity).getByTestId("rail-context-tasks").textContent).toBe("1 / 3");
     expect(within(activity).getByTestId("rail-context-current-task").textContent).toBe("Task 2 of 3 · Drain the queue");
-    expect(client.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
+    expect(threadReadParams(client)).toHaveLength(0);
   });
 
   test("a remote host marked offline skips the read while the connection is ready", () => {
@@ -1297,7 +1297,7 @@ describe("session context card lean hydration", () => {
     expect(within(panel).getByTestId("session-details-host-state").getAttribute("data-online")).toBe("false");
     expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("1 / 2");
     expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
-    expect(client.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
+    expect(threadReadParams(client)).toHaveLength(0);
   });
 
   test("a connection that is not ready skips the read", () => {
@@ -1308,7 +1308,7 @@ describe("session context card lean hydration", () => {
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
     expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("1 / 2");
     expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
-    expect(client.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
+    expect(threadReadParams(client)).toHaveLength(0);
   });
 
   test("a rejected read degrades silently and keeps its rail fields", async () => {

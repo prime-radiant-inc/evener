@@ -133,16 +133,15 @@ test("context pressure at or above the ceiling tier is danger", () => {
 // check.
 test("both gauge surfaces read the one shared contextTone, not a local copy", () => {
   const here = dirname(fileURLToPath(import.meta.url));
-  for (const surface of ["StatusRow.tsx", "SessionAboutParts.tsx"]) {
-    const code = readFileSync(join(here, surface), "utf8")
+  const sourceWithoutComments = (file: string) =>
+    readFileSync(join(here, file), "utf8")
       .replace(/\/\/[^\n]*/g, "")
       .replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const surface of ["StatusRow.tsx", "SessionAboutParts.tsx"]) {
+    const code = sourceWithoutComments(surface);
     expect(code).toContain('from "./statusFormat"');
     expect(code).toMatch(/import\s*\{[^}]*\bcontextTone\b[^}]*\}\s*from\s*"\.\/statusFormat"/);
     expect(code).not.toMatch(/function\s+contextTone/);
   }
-  const details = readFileSync(join(here, "DetailsPanel.tsx"), "utf8")
-    .replace(/\/\/[^\n]*/g, "")
-    .replace(/\/\*[\s\S]*?\*\//g, "");
-  expect(details).not.toMatch(/function\s+contextTone/);
+  expect(sourceWithoutComments("DetailsPanel.tsx")).not.toMatch(/function\s+contextTone/);
 });

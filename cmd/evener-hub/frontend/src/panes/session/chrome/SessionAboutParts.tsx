@@ -5,7 +5,7 @@
 // Presentational only: callers own their data and interactions, so the same
 // layout cannot drift between the two surfaces.
 
-import { formatTokenCount, type SessionHost, type ThreadModel } from "@evener/appwire-client";
+import { formatTokenCount, normalizeWireState, type SessionHost, type ThreadModel } from "@evener/appwire-client";
 import type { ReactNode } from "react";
 import { type CadenceState, Meter, PropertyList, type PropertyListRow, StatusDot } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
@@ -116,7 +116,7 @@ export function SessionAboutCaption({
   clamp?: boolean;
 }) {
   return (
-    <p className={clamp ? classes(CLASS.headerDetail, CLASS.clampTwoLines) : CLASS.headerDetail} data-testid={testId}>
+    <p className={classes(CLASS.headerDetail, clamp && CLASS.clampTwoLines)} data-testid={testId}>
       {children}
     </p>
   );
@@ -161,10 +161,7 @@ export function SessionGoalReadOnlyGroup({
   return (
     <SessionAboutGroup label="Goal">
       <SessionGoalHeader status={status} />
-      <p
-        className={clamp ? classes(CLASS.goalReadOnly, CLASS.goalReadOnlyClamp) : CLASS.goalReadOnly}
-        data-testid="session-details-goal"
-      >
+      <p className={classes(CLASS.goalReadOnly, clamp && CLASS.goalReadOnlyClamp)} data-testid="session-details-goal">
         {text}
       </p>
     </SessionAboutGroup>
@@ -217,21 +214,19 @@ export function SessionMetricGrid({ items }: { items: readonly (SessionMetricIte
   );
 }
 
-// A finished session has no live context occupancy to report: the hub builds
-// an exited session's thread from its persisted SessionMeta, which carries
-// work time, cumulative usage, and cost but no context figures at all
-// (cmd/evener-hub/app_threadread.go's pastEntryThread). The wire's zeroes there
-// mean "not measured", so the row is omitted rather than shown reading empty.
-// Matches the TUI drawer's own ContextPressure > 0 guard.
-function isEndedStatus(type: string): boolean {
-  return type === "ended" || type === "closed";
+/** A project path identical to the cwd is the common case (a session in its
+ * own project root); repeating it under a second label says nothing. */
+export function distinctProjectPath(model: Pick<ThreadModel, "projectPath" | "cwd"> | undefined): string | undefined {
+  return model?.projectPath && model.projectPath !== model.cwd ? model.projectPath : undefined;
 }
 
 /** About's Usage section: the live context ring and readout above the 2x2
  * accounting grid, or nothing at all for a session with neither. */
 export function SessionUsageGroup({ model, now }: { model: ThreadModel; now: number }) {
   const status = effectiveContextStatus(model);
-  const showContext = status.ceiling > 0 && !isEndedStatus(model.status.type);
+  // Finished sessions have no live context occupancy to report; the wire's
+  // zeroes there mean "not measured", so omit the gauge row.
+  const showContext = status.ceiling > 0 && normalizeWireState(model.status.type) !== "ended";
   const percent = Math.round(status.pressure * 100);
   const capacityMark = status.hasCustomThreshold ? "" : assumedWindowMark(model.contextAssumed);
   const customThresholdWindowNote = model.contextAssumed
@@ -299,9 +294,9 @@ export function SessionUsageGroup({ model, now }: { model: ThreadModel; now: num
           value: `${queueDepth} queued`,
         }
       : null,
-  ].filter((item): item is NonNullable<typeof item> => item !== null);
+  ];
 
-  if (!showContext && metrics.length === 0) return null;
+  if (!showContext && !metrics.some(Boolean)) return null;
 
   return (
     <SessionAboutGroup label="Usage">
@@ -373,6 +368,11 @@ export function sessionDetailRow(
   };
 }
 
+const TONE_CLASS = {
+  attention: CLASS.stateAttention,
+  danger: CLASS.stateDanger,
+} as const;
+
 /** One session state as About shows it: a single decorative dot and the
  * caller's status text, with the semantic tone carried on `data-hue` so the
  * caller's own words stay the only copy in the row. */
@@ -389,7 +389,7 @@ export function SessionStateValue({
   statusKind?: string;
   tone?: "attention" | "danger";
 }) {
-  const toneClass = tone === "attention" ? CLASS.stateAttention : tone === "danger" ? CLASS.stateDanger : undefined;
+  const toneClass = tone ? TONE_CLASS[tone] : undefined;
   return (
     <span
       className={classes(CLASS.stateValue, toneClass)}
