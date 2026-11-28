@@ -1370,6 +1370,9 @@ func compileSchemaWith(params map[string]any, addResource func(*jsonschema.Compi
 	if err != nil {
 		return nil, err
 	}
+	if err := llm.ValidateRegistryJSONSchemaBounds(b); err != nil {
+		return nil, err
+	}
 	key := string(b)
 	compiledSchemaMu.Lock()
 	if cached, ok := compiledSchemaCache[key]; ok {
@@ -1378,7 +1381,7 @@ func compileSchemaWith(params map[string]any, addResource func(*jsonschema.Compi
 	}
 	compiledSchemaMu.Unlock()
 
-	c := jsonschema.NewCompiler()
+	c := llm.NewClosedSchemaCompiler()
 	// Use an absolute URI so the library never calls filepath.Abs → os.Getwd().
 	// A relative URL like "schema.json" triggers os.Getwd() which can panic
 	// in transient environments (e.g. deleted git worktrees).
