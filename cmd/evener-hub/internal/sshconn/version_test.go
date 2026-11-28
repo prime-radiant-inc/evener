@@ -741,6 +741,18 @@ func TestHubExecutableMatchesReturnsTypedExecutableMismatchWithAbsoluteRunningPa
 			},
 			wantRunning: "/usr/local/bin/evener",
 		},
+		{
+			// A resolver answer that is still relative cannot be adopted as
+			// evener_path, so the canonical path stands in for RunningPath.
+			name:       "relative resolver answer falls back to the canonical path",
+			exe:        "evener",
+			pathAnswer: "bin/evener\n",
+			answers: map[string]string{
+				"bin/evener": "/opt/legacy/bin/evener",
+				configured:   configured,
+			},
+			wantRunning: "/opt/legacy/bin/evener",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
