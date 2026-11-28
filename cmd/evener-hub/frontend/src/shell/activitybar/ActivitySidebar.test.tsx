@@ -20,6 +20,7 @@ import {
   OVERVIEW_WIDTH_DEFAULT,
   OVERVIEW_WIDTH_MAX,
   OVERVIEW_WIDTH_MIN,
+  OVERVIEW_WIDTH_MIN_TOUCH,
   overviewWidthMax,
   prefsStore,
   resetPrefsStoreForTests,
@@ -417,6 +418,25 @@ test("the phone puts its Hide control inside the pane and offers no edge Show ch
   act(() => activitySidebarStore.getState().openWith("agents"));
   const aside = await screen.findByTestId("activity-sidebar");
   expect(within(aside).getByRole("button", { name: "Hide Overview" })).toBeTruthy();
+});
+
+test("desktop Overview places Hide Overview before ScopeCrumbs on the inner seam while mobile keeps it trailing", async () => {
+  connectionStore.getState().connect(activityClient());
+  installFocusedScope(ref);
+  activitySidebarStore.getState().openWith("about");
+
+  const desktop = mount(false);
+  const desktopAside = await screen.findByTestId("activity-sidebar");
+  const desktopHide = within(desktopAside).getByRole("button", { name: "Hide Overview" });
+  const desktopCrumbs = within(desktopAside).getByRole("navigation", { name: "Scope" });
+  expect(Boolean(desktopHide.compareDocumentPosition(desktopCrumbs) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  desktop.unmount();
+
+  mount(true);
+  const mobileAside = await screen.findByTestId("activity-sidebar");
+  const mobileHide = within(mobileAside).getByRole("button", { name: "Hide Overview" });
+  const mobileCrumbs = within(mobileAside).getByRole("navigation", { name: "Scope" });
+  expect(Boolean(mobileCrumbs.compareDocumentPosition(mobileHide) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 });
 
 test("Escape dismisses only an unclaimed sidebar gesture", async () => {
@@ -979,6 +999,46 @@ test("desktop Overview mounts a left-edge resize handle that persists width and 
     expect(screen.queryByTestId("overview-resize-handle")).toBeNull();
     expect(mobileSidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("");
   } finally {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
+  }
+});
+
+test("coarse-pointer desktop Overview floors width and double-click reset at OVERVIEW_WIDTH_MIN_TOUCH", async () => {
+  const originalInnerWidth = window.innerWidth;
+  try {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1180 });
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        matches: query === "(any-pointer: coarse)",
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    );
+    connectionStore.getState().connect(activityClient());
+    installFocusedScope(ref);
+    activitySidebarStore.getState().openWith("about");
+    mount(false);
+
+    const sidebar = await screen.findByTestId("activity-sidebar");
+    const separator = screen.getByTestId("overview-resize-handle");
+    expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("340px");
+    expect(separator.getAttribute("aria-valuemin")).toBe("340");
+    expect(separator.getAttribute("aria-valuenow")).toBe("340");
+    expect(OVERVIEW_WIDTH_MIN_TOUCH).toBe(340);
+
+    fireEvent.keyDown(separator, { key: "ArrowLeft" });
+    expect(prefsStore.getState().overviewWidth).toBe(356);
+    fireEvent.doubleClick(separator);
+    expect(prefsStore.getState().overviewWidth).toBe(340);
+    expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("340px");
+  } finally {
+    vi.unstubAllGlobals();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
   }
 });

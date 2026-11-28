@@ -27,8 +27,8 @@ import { navigationStore, useNavigationStore } from "../../stores/navigation/sto
 import {
   clampOverviewWidth,
   OVERVIEW_WIDTH_DEFAULT,
-  OVERVIEW_WIDTH_MIN,
   overviewWidthMax,
+  overviewWidthMin,
   usePrefsStore,
 } from "../../stores/prefs";
 import { useSessionActivity, useSubagentCounts } from "../../stores/sessionActivity";
@@ -196,8 +196,10 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
   }, [mobile, open]);
-  const maxWidth = overviewWidthMax(viewportWidth);
-  const displayWidth = clampOverviewWidth(overviewWidth, viewportWidth);
+  const minWidth = overviewWidthMin();
+  const maxWidth = overviewWidthMax(viewportWidth, { min: minWidth });
+  const displayWidth = clampOverviewWidth(overviewWidth, viewportWidth, { min: minWidth });
+  const defaultWidth = clampOverviewWidth(OVERVIEW_WIDTH_DEFAULT, viewportWidth, { min: minWidth });
   useEffect(
     () => () => {
       if (returnFrame.current !== null) cancelAnimationFrame(returnFrame.current);
@@ -315,6 +317,16 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, close]);
+  const hideControl = (
+    <IconButton
+      ref={hideButton}
+      label="Hide Overview"
+      icon={<OverviewIcon />}
+      variant="quiet"
+      size={mobile ? "sm" : "md"}
+      onClick={close}
+    />
+  );
   return (
     <>
       <AnimatePresence initial={false}>
@@ -328,6 +340,7 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
           >
             <FocusScope className={CLASS.focusBody} trap={mobile} autoFocus={false}>
               <div className={CLASS.head}>
+                {!mobile ? hideControl : null}
                 <div className={CLASS.scope}>
                   <ScopeCrumbs
                     path={scope.path}
@@ -352,14 +365,7 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
                   />
                   {!scope.ancestryKnown ? <span className={CLASS.pending}>Finding session context…</span> : null}
                 </div>
-                <IconButton
-                  ref={hideButton}
-                  label="Hide Overview"
-                  icon={<OverviewIcon />}
-                  variant="quiet"
-                  size={mobile ? "sm" : "md"}
-                  onClick={close}
-                />
+                {mobile ? hideControl : null}
               </div>
               <OverviewTabs
                 key={scope.leaf.ref}
@@ -391,9 +397,9 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
               <EdgeResizeHandle
                 edge="left"
                 width={displayWidth}
-                minWidth={OVERVIEW_WIDTH_MIN}
+                minWidth={minWidth}
                 maxWidth={maxWidth}
-                defaultWidth={OVERVIEW_WIDTH_DEFAULT}
+                defaultWidth={defaultWidth}
                 cssProperty={OVERVIEW_WIDTH_PROPERTY}
                 label="Resize Overview"
                 testId="overview-resize-handle"

@@ -326,24 +326,39 @@ export function clampSidebarWidth(value: number, min = sidebarWidthMin(), max = 
 
 // Desktop Overview sidebar width bounds, in CSS pixels. Narrow desktop
 // viewports (900-1200px) cap below OVERVIEW_WIDTH_MAX so the rail and
-// workspace column keep a comfortable reading floor.
+// workspace column keep a comfortable reading floor. Coarse pointers raise the
+// floor to 340px so all six 44px-tap-floor tabs fit without horizontal clipping.
 export const OVERVIEW_WIDTH_MIN = 280;
+export const OVERVIEW_WIDTH_MIN_TOUCH = 340;
 export const OVERVIEW_WIDTH_MAX = 640;
 export const OVERVIEW_WIDTH_DEFAULT = 320;
 const OVERVIEW_VIEWPORT_RESERVE = 560;
 
-export function overviewWidthMax(viewportWidth?: number): number {
-  if (viewportWidth === undefined || !Number.isFinite(viewportWidth)) return OVERVIEW_WIDTH_MAX;
-  return Math.min(
-    OVERVIEW_WIDTH_MAX,
-    Math.max(OVERVIEW_WIDTH_MIN, Math.round(viewportWidth - OVERVIEW_VIEWPORT_RESERVE)),
-  );
+export interface OverviewWidthBoundsOptions {
+  min?: number;
+  railWidth?: number;
 }
 
-export function clampOverviewWidth(value: number, viewportWidth?: number): number {
-  const max = overviewWidthMax(viewportWidth);
-  if (!Number.isFinite(value)) return Math.min(max, OVERVIEW_WIDTH_DEFAULT);
-  return Math.round(Math.min(max, Math.max(OVERVIEW_WIDTH_MIN, value)));
+export function overviewWidthMin(): number {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return OVERVIEW_WIDTH_MIN;
+  return window.matchMedia("(any-pointer: coarse)").matches ? OVERVIEW_WIDTH_MIN_TOUCH : OVERVIEW_WIDTH_MIN;
+}
+
+export function overviewWidthMax(viewportWidth?: number, options?: OverviewWidthBoundsOptions): number {
+  const min = options?.min ?? overviewWidthMin();
+  if (viewportWidth === undefined || !Number.isFinite(viewportWidth)) return OVERVIEW_WIDTH_MAX;
+  return Math.min(OVERVIEW_WIDTH_MAX, Math.max(min, Math.round(viewportWidth - OVERVIEW_VIEWPORT_RESERVE)));
+}
+
+export function clampOverviewWidth(
+  value: number,
+  viewportWidth?: number,
+  options?: OverviewWidthBoundsOptions,
+): number {
+  const min = options?.min ?? overviewWidthMin();
+  const max = overviewWidthMax(viewportWidth, { ...options, min });
+  if (!Number.isFinite(value)) return Math.min(max, Math.max(min, OVERVIEW_WIDTH_DEFAULT));
+  return Math.round(Math.min(max, Math.max(min, value)));
 }
 
 // Numeric prefs persist as a plain base-10 string. Anything unparseable
@@ -550,7 +565,9 @@ function loadInitialState(): Omit<
     phoneDensity,
     sidebarHidden: readBool("sidebarHidden", false),
     sidebarWidth: readNumber("sidebarWidth", SIDEBAR_WIDTH_DEFAULT, clampSidebarWidth),
-    overviewWidth: readNumber("overviewWidth", OVERVIEW_WIDTH_DEFAULT, (value) => clampOverviewWidth(value)),
+    overviewWidth: readNumber("overviewWidth", clampOverviewWidth(OVERVIEW_WIDTH_DEFAULT), (value) =>
+      clampOverviewWidth(value),
+    ),
     sidebarGrouping: readEnum("sidebarGrouping", SIDEBAR_GROUPING_VALUES, "project-host"),
     sessionListStyle: {
       phone: readSessionListStyle("phone"),
