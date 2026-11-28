@@ -30,7 +30,7 @@ import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { Tree, type TreeRowInfo } from "../../widgets/tree";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { registerPaneForTests } from "../paneRegistry";
-import { MOBILE_QUERY } from "../useIsMobile";
+import { MOBILE_QUERY, SHORT_VIEWPORT_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import {
   watchGloss as domainWatchGloss,
@@ -1326,6 +1326,47 @@ describe("session context card lean hydration", () => {
     } finally {
       errors.mockRestore();
       warnings.mockRestore();
+    }
+  });
+
+  test("a short viewport keeps the hydrated card to primary facts while Overview About keeps full accounting", async () => {
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY]);
+    try {
+      const ref = "local:a";
+      const client = new FakeClient();
+      client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
+      connectionStore.setState({ state: "ready", client });
+      renderRow({
+        project: "prime-radiant",
+        updated_at: minutesAgo(3),
+        tasks: { total: 4, done: 2, current_id: 3, current: "Keep hover card inside 500px" },
+      });
+
+      const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+      await waitFor(() =>
+        expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
+      );
+      expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-context")).toBeTruthy();
+      expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("2 / 4");
+      expect(within(panel).getByTestId("rail-context-current-task").textContent).toContain(
+        "Keep hover card inside 500px",
+      );
+      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
+      expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
+      expect(within(panel).getByText("3m")).toBeTruthy();
+
+      // Secondary accounting and deep identity stay in Overview About on short viewports.
+      expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-tokens")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-cwd")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-id")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-manager")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-created")).toBeNull();
+    } finally {
+      restoreViewport();
     }
   });
 });

@@ -441,6 +441,15 @@ async function boot(): Promise<void> {
         tasks: { total: 100, done: 100 },
         evener: {
           ...response.thread.evener,
+          goal:
+            ref === "local:p0-s0"
+              ? {
+                  objective:
+                    "Keep the hydrated hover card inside a short viewport while keeping title, status, and primary facts visible.",
+                  status: "active",
+                  iterations: 1,
+                }
+              : response.thread.evener.goal,
           capabilities: { ...response.thread.evener.capabilities, sharedNotes: ref === "local:p0-s1" },
           sessionUrls: [
             {

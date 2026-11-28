@@ -370,3 +370,16 @@ test("SessionUsageGroup renders nothing when a session has neither context nor m
   expect(container.childElementCount).toBe(0);
   expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
 });
+
+test("SessionUsageGroup summaryOnly keeps the context ring and drops the accounting grid", () => {
+  const { rerender, container } = render(<SessionUsageGroup model={usageModel()} now={0} summaryOnly />);
+  const region = screen.getByRole("region", { name: "Usage" });
+  expect(within(region).getByTestId("session-details-context")).toBeTruthy();
+  expect(within(region).queryByTestId("session-details-cost")).toBeNull();
+  expect(within(region).queryByTestId("session-details-work-time")).toBeNull();
+  expect(within(region).queryByTestId("session-details-tokens")).toBeNull();
+
+  rerender(<SessionUsageGroup model={usageModel({ status: { type: "ended" } })} now={0} summaryOnly />);
+  expect(container.childElementCount).toBe(0);
+  expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
+});

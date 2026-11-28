@@ -108,7 +108,7 @@ import { useActivitySidebarOpenFor } from "../activitybar/activitySidebarStore";
 import { navigate } from "../routing";
 import { type PinTarget, SessionMenu } from "../sessionMenu/SessionMenu";
 import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
-import { useIsMobile } from "../useIsMobile";
+import { SHORT_VIEWPORT_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
 import styles from "./RailRow.module.css";
 import { type RailActivityRead, type RailStatus, useSessionActivityRead, workingStatus } from "./railActivity";
 import { HostGlyph, ICON, MoreIcon, PlusIcon, STROKE } from "./railIcons";
@@ -699,6 +699,7 @@ function SessionContextCard({
   // state word is already settled by the row's own fields.
   const read = useSessionActivityRead(session.ref, state === "working");
   const now = useRailNow();
+  const shortViewport = useMediaQuery(SHORT_VIEWPORT_QUERY);
   // A dialog opened inside the row focuses its own first control, and that
   // focus bubbles to the row's HoverCard. The card is covered by the dialog,
   // so it must not spend the lean read until the dialog is gone; ordinary
@@ -773,7 +774,7 @@ function SessionContextCard({
       {hydrated ? (
         <>
           <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
-          <SessionUsageGroup model={hydrated} now={now} />
+          <SessionUsageGroup model={hydrated} now={now} summaryOnly={shortViewport} />
         </>
       ) : null}
       {activityItems.some(Boolean) || currentTask !== null ? (
@@ -789,7 +790,7 @@ function SessionContextCard({
       <SessionAboutPropertyGroup
         label="Workspace"
         rows={[
-          hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
+          !shortViewport && hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
           project ? sessionDetailRow("Project", project) : null,
           branch ? machineDetailRow("Branch", branch, "session-details-branch") : null,
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
@@ -805,11 +806,15 @@ function SessionContextCard({
                 "session-details-model",
               )
             : null,
-          machineDetailRow("Session ID", threadId, "session-details-id"),
-          hydrated?.manager ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" }) : null,
+          !shortViewport ? machineDetailRow("Session ID", threadId, "session-details-id") : null,
+          !shortViewport && hydrated?.manager
+            ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" })
+            : null,
           pinSection ? sessionDetailRow("Pinned", pinSection) : null,
-          tier ? sessionDetailRow("Tier", tier) : null,
-          startedAt ? sessionDetailRow("Started", startedAt, { testId: "session-details-created" }) : null,
+          !shortViewport && tier ? sessionDetailRow("Tier", tier) : null,
+          !shortViewport && startedAt
+            ? sessionDetailRow("Started", startedAt, { testId: "session-details-created" })
+            : null,
           age ? sessionDetailRow("Updated", age) : null,
         ]}
       />

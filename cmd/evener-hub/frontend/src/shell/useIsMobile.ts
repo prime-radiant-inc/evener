@@ -1,6 +1,9 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 export const MOBILE_QUERY = "(max-width: 899px)";
+/** Short desktop/landscape viewports where a non-interactive hover card trims
+ * secondary About rows so title, status, and primary facts stay inside the viewport. */
+export const SHORT_VIEWPORT_QUERY = "(max-height: 600px)";
 // The Duo inner display can use the desktop workspace in landscape. Its touch
 // controls and notices still belong to a phone-sized window.
 export const LANDSCAPE_PHONE_QUERY =

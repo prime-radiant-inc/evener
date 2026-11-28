@@ -20,6 +20,7 @@ const TITLE = '[data-session-ref="local:p0-s0"] [data-testid="rail-row-title"]';
 const CASES = [
   { width: 1400, height: 900, sidebar: 200, theme: "dark" },
   { width: 1400, height: 900, sidebar: 560, theme: "light" },
+  { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true },
   { width: 390, height: 844, mobile: true, touch: true, theme: "dark" },
 ];
 
@@ -280,6 +281,47 @@ async function desktopJourney(driver, viewport) {
   return { gap: initial.card.left - initial.sidebar.right, initial, changed, resized, bottom };
 }
 
+async function shortViewportJourney(driver, viewport) {
+  await moveToTitle(driver);
+  await settleCard(driver);
+  await driver.waitPage(
+    `(() => {
+    const card = window.__sessionHoverGuard.card();
+    return Boolean(
+      card?.querySelector('[data-testid="session-details-goal"]') &&
+      card?.querySelector('[data-testid="session-details-context"]'),
+    );
+  })()`,
+    { label: "populated hover card hydrates goal and context in short viewport" },
+  );
+  await settleCard(driver);
+  const measured = await measureCard(driver);
+  assertCard(measured, true);
+  const facts = await evaluate(
+    driver.send,
+    `(() => {
+    const card = window.__sessionHoverGuard.card();
+    return {
+      hasGoal: Boolean(card.querySelector('[data-testid="session-details-goal"]')),
+      hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
+      hasTasks: Boolean(card.querySelector('[data-testid="rail-context-tasks"]')),
+      hasBranch: Boolean(card.querySelector('[data-testid="session-details-branch"]')),
+      hasModel: Boolean(card.querySelector('[data-testid="session-details-model"]')),
+      scrollHeight: card.scrollHeight,
+      clientHeight: card.clientHeight,
+    };
+  })()`,
+  );
+  if (!facts.hasGoal || !facts.hasContext || !facts.hasTasks || !facts.hasBranch || !facts.hasModel) {
+    throw new Error(`short-viewport hover card dropped primary facts: ${JSON.stringify(facts)}`);
+  }
+  if (facts.scrollHeight > facts.clientHeight + 1) {
+    throw new Error(`short-viewport hover card clipped content: ${JSON.stringify(facts)}`);
+  }
+  await saveCard(driver, `short-${viewport.height}-${viewport.theme}`);
+  return { gap: measured.card.left - measured.sidebar.right, measured, facts };
+}
+
 async function touchJourney(driver) {
   const point = await driver.elementBox(TITLE);
   if (!point) throw new Error("touch session title is not visible");
@@ -477,7 +519,11 @@ async function onPage(cdpEndpoint, vitePort, viewport) {
       window.__sessionHoverGuard.before = box(row);
     })()`,
     );
-    return viewport.touch ? await touchJourney(driver) : await desktopJourney(driver, viewport);
+    return viewport.touch
+      ? await touchJourney(driver)
+      : viewport.shortViewport
+        ? await shortViewportJourney(driver, viewport)
+        : await desktopJourney(driver, viewport);
   } catch (error) {
     throw await describeHoverFailure(driver, error);
   } finally {
@@ -490,7 +536,7 @@ async function onPage(cdpEndpoint, vitePort, viewport) {
 export async function checkSessionHoverCards(cdpEndpoint, vitePort) {
   const failures = [];
   for (const viewport of CASES) {
-    const label = `session hover card ${viewport.width}px ${viewport.sidebar ?? "drawer"} ${viewport.theme}`;
+    const label = `session hover card ${viewport.width}x${viewport.height} ${viewport.sidebar ?? "drawer"} ${viewport.theme}`;
     try {
       const result = await onPage(cdpEndpoint, vitePort, viewport);
       console.log(`${label}: ${JSON.stringify(result)}`);

@@ -221,8 +221,18 @@ export function distinctProjectPath(model: Pick<ThreadModel, "projectPath" | "cw
 }
 
 /** About's Usage section: the live context ring and readout above the 2x2
- * accounting grid, or nothing at all for a session with neither. */
-export function SessionUsageGroup({ model, now }: { model: ThreadModel; now: number }) {
+ * accounting grid, or nothing at all for a session with neither. `summaryOnly`
+ * keeps only the context ring for tight non-scrollable surfaces such as a
+ * hover card in a short viewport. */
+export function SessionUsageGroup({
+  model,
+  now,
+  summaryOnly = false,
+}: {
+  model: ThreadModel;
+  now: number;
+  summaryOnly?: boolean;
+}) {
   const status = effectiveContextStatus(model);
   // Finished sessions have no live context occupancy to report; the wire's
   // zeroes there mean "not measured", so omit the gauge row.
@@ -246,55 +256,57 @@ export function SessionUsageGroup({ model, now }: { model: ThreadModel; now: num
   const failedToolCalls = model.failedToolCalls ?? 0;
   const queueDepth = model.queue?.depth ?? 0;
 
-  const metrics = [
-    model.cost
-      ? {
-          key: "cost",
-          label: "Cost",
-          testId: "session-details-cost",
-          value: model.cost,
-        }
-      : null,
-    workMs > 0
-      ? {
-          key: "work",
-          label: "Work time",
-          testId: "session-details-work-time",
-          value: formatWorkDuration(workMs),
-        }
-      : null,
-    tokens
-      ? {
-          key: "tokens",
-          label: tokensLabel,
-          testId: "session-details-tokens",
-          scope: tokens.scope,
-          capitalizeLabel: true,
-          value: (
-            <>
-              <span>↑{formatTokenCount(tokens.inputTokens)}</span>
-              <span>↓{formatTokenCount(tokens.outputTokens)}</span>
-            </>
-          ),
-        }
-      : null,
-    failedToolCalls > 0
-      ? {
-          key: "failed",
-          label: "Failed tools",
-          testId: "session-details-failed-tool-calls",
-          value: String(failedToolCalls),
-        }
-      : null,
-    queueDepth > 0
-      ? {
-          key: "queue",
-          label: "Queue",
-          testId: "session-details-queue",
-          value: `${queueDepth} queued`,
-        }
-      : null,
-  ];
+  const metrics = summaryOnly
+    ? []
+    : [
+        model.cost
+          ? {
+              key: "cost",
+              label: "Cost",
+              testId: "session-details-cost",
+              value: model.cost,
+            }
+          : null,
+        workMs > 0
+          ? {
+              key: "work",
+              label: "Work time",
+              testId: "session-details-work-time",
+              value: formatWorkDuration(workMs),
+            }
+          : null,
+        tokens
+          ? {
+              key: "tokens",
+              label: tokensLabel,
+              testId: "session-details-tokens",
+              scope: tokens.scope,
+              capitalizeLabel: true,
+              value: (
+                <>
+                  <span>↑{formatTokenCount(tokens.inputTokens)}</span>
+                  <span>↓{formatTokenCount(tokens.outputTokens)}</span>
+                </>
+              ),
+            }
+          : null,
+        failedToolCalls > 0
+          ? {
+              key: "failed",
+              label: "Failed tools",
+              testId: "session-details-failed-tool-calls",
+              value: String(failedToolCalls),
+            }
+          : null,
+        queueDepth > 0
+          ? {
+              key: "queue",
+              label: "Queue",
+              testId: "session-details-queue",
+              value: `${queueDepth} queued`,
+            }
+          : null,
+      ];
 
   if (!showContext && !metrics.some(Boolean)) return null;
 

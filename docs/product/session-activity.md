@@ -17,7 +17,11 @@ released when the card closes. A dialog opened from the row's own menu defers
 that read until the dialog closes, so the card revealed behind it spends no
 request underneath the dialog. A session already open in a pane serves those
 facts from its own read without another request, and a session that is
-offline or whose read fails keeps its instant rows and shows no error.
+offline or whose read fails keeps its instant rows and shows no error. On short
+viewports (`max-height: 600px`), the non-interactive hover card trims secondary
+accounting and identity rows so title, status, goal, context, activity and
+primary facts stay inside the viewport while Overview About retains full
+details.
 Hovering the title or focusing its tree row reveals that context; on a
 hoverless device, a long press on the title reveals it, and a tap activates the
 session. The card floats beside the sidebar, aligned with the row, with
