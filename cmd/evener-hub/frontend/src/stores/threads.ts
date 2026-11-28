@@ -7043,8 +7043,11 @@ function handleNotification(n: AnyNotification): void {
       }
     }
     for (const ref of refs) {
-      const fixture = canonicalThreadOwnerActive(ref) ? entryTranscriptRoute(ref) : existingEntryRoute(ref);
-      if (fixture && threadsStore.getState().clearInFlight !== undefined && canonicalThreadOwnerActive(ref)) {
+      // Only canonical owners may allocate a route here; watched-only and unowned
+      // refs reuse an existing route without creating an orphaned entry.
+      const ownerActive = canonicalThreadOwnerActive(ref);
+      const fixture = ownerActive ? entryTranscriptRoute(ref) : existingEntryRoute(ref);
+      if (fixture && threadsStore.getState().clearInFlight !== undefined && ownerActive) {
         fixture.clearRefreshGeneration = hydrationOwnerGeneration("thread", ref);
       }
       if (fixture?.ref === ref && fixture.repository && threadsStore.getState().clearInFlight === undefined) {
@@ -7063,7 +7066,7 @@ function handleNotification(n: AnyNotification): void {
         !threadsStore.getState().deletedRefs.has(ref) &&
         !threadsStore.getState().cacheLifetimes.get(ref)?.suppressed &&
         !pendingThreadHydrations.has(ref) &&
-        canonicalThreadOwnerActive(ref) &&
+        ownerActive &&
         wiredClient?.state === "ready"
       ) {
         // A content clear leaves a bare new thread and retires the old cache
