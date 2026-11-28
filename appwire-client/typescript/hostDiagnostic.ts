@@ -17,7 +17,7 @@ export interface NormalizedHostDiagnostic {
  * boundaries. They are transport jargon, never prose a reader needs. */
 const TRANSPORT_MARKER = /sshconn:|run failed:|exit status \d+/i;
 const WRAPPER_PREFIX =
-  /^(?:sshconn:|run failed:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|preflight|launch-check|deploy|restart|attach):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|preflight exited:)\s*/i;
+  /^(?:sshconn:|run failed:|ssh channel start failed:|ssh authentication failed:|deployed build is not stamped by this controller:|remote hub endpoint migration required:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|preflight|launch-check|deploy|restart|attach):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|preflight exited:)\s*/i;
 
 /** leadingPrefixSegments counts how many `scope: ` wrappers lead the text.
  * Two or more is the stacked-prefix shape of a raw internal error, distinct

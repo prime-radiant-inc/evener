@@ -159,10 +159,9 @@ func TestClassifyHostError(t *testing.T) {
 			code: appwire.HostDiagnosticCodeStaleEntry,
 		},
 		{
-			name:     "ssh host key verification refused",
-			err:      fmt.Errorf("%w: %s", sshconn.ErrSSHStart, "Host key verification failed."),
-			code:     appwire.HostDiagnosticCodeSSHHostKey,
-			healKind: appwire.HostHealKindEditHost,
+			name: "ssh host key verification refused",
+			err:  fmt.Errorf("%w: %s", sshconn.ErrSSHStart, "Host key verification failed."),
+			code: appwire.HostDiagnosticCodeSSHHostKey,
 		},
 		{
 			name:     "ssh authentication refused",

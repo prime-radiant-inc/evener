@@ -567,6 +567,9 @@ interface HostDiagnosticNoticeProps {
   /** Stable disclosure identity: one host surface's Technical details is the
    * same reader choice across re-renders, and a different surface's is not. */
   disclosureId: string;
+  /** Optional machine-readable refusal kind carried on InlineNotice as
+   * `data-reason` when the notice renders a dialog refusal. */
+  reason?: string;
 }
 
 /**
@@ -575,11 +578,13 @@ interface HostDiagnosticNoticeProps {
  * folded behind a collapsed Technical details disclosure (design-system §10,
  * remote-deploy design §5.3).
  */
-function HostDiagnosticNotice({ diagnostic, disclosureId }: HostDiagnosticNoticeProps) {
+function HostDiagnosticNotice({ diagnostic, disclosureId, reason }: HostDiagnosticNoticeProps) {
   if (diagnostic === null) return null;
   return (
     <div className={CLASS.diagnostic}>
-      <InlineNotice tone="danger">{diagnostic.summary}</InlineNotice>
+      <InlineNotice tone="danger" data-reason={reason}>
+        {diagnostic.summary}
+      </InlineNotice>
       {diagnostic.detail !== null && (
         <Disclosure id={disclosureId} summary="Technical details" data-testid={disclosureId}>
           <CodeBlock text={diagnostic.detail} />
@@ -1070,9 +1075,11 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
         </div>
       ) : state.phase === "error" ? (
         <div className={CLASS.planFields}>
-          <InlineNotice tone="danger" data-reason={state.refusal.kind}>
-            {state.refusal.message}
-          </InlineNotice>
+          <HostDiagnosticNotice
+            diagnostic={normalizeHostDiagnostic(state.refusal.message)}
+            disclosureId={`deploy-error-diagnostic:${name}`}
+            reason={state.refusal.kind}
+          />
           {state.recovery !== "none" && (
             <Button size="sm" variant="quiet" disabled={busy} onClick={() => void submit(state.recovery)}>
               {RECOVERY_LABEL[state.recovery]}

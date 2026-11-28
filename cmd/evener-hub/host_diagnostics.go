@@ -123,7 +123,7 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string, *a
 		switch {
 		case strings.Contains(raw, "Host key verification failed"):
 			return appwire.HostDiagnosticCodeSSHHostKey,
-				fmt.Sprintf("host %q's SSH host key could not be verified; edit the host's configuration to trust the right key", hostName), editHost
+				fmt.Sprintf("host %q's SSH host key is not trusted; verify the server key and update the controller account's SSH known_hosts", hostName), nil
 		case strings.Contains(raw, "Permission denied ("), strings.Contains(raw, "Too many authentication failures"):
 			return appwire.HostDiagnosticCodeSSHAuth,
 				fmt.Sprintf("SSH authentication to host %q was refused; edit the host's credentials and retry", hostName), editHost

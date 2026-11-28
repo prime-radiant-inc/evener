@@ -91,7 +91,7 @@ describe("normalizeHostDiagnostic", () => {
 
   test("a legacy pre-endpoint rejection strips transport wrappers without cutting meaningful colons in the cause", () => {
     const raw =
-      'sshconn: run failed: host "paradise-park" endpoint inspection: exit status 2: [hub] unexpected arguments: endpoint --json';
+      'sshconn: ssh channel start failed: host "paradise-park" endpoint inspection: exit status 2: [hub] unexpected arguments: endpoint --json';
 
     expect(normalizeHostDiagnostic(raw)).toEqual({
       code: "unknown",

@@ -2362,3 +2362,41 @@ test("opening a host sheet without a locally tracked operation loads the host's 
   fireEvent.click(disclosure.querySelector("summary")!);
   await waitFor(() => expect(sheet.querySelector("pre code")?.textContent).toBe(detail));
 });
+
+test("a Connect refusal inside DeployDialog folds raw sshconn details behind Technical details", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawAttachError =
+    'sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after deploy, want "newsha"';
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "flower-garden", address: "fg.example", attached: false })],
+  }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: { message: 'host "flower-garden" is not attached', attached: false, reason: "unattached" },
+    terminal: false,
+  }));
+  fake.on("evener/host/attach", () => {
+    throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("flower-garden");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy flower-garden" });
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy());
+
+  await user.click(within(dialog).getByRole("button", { name: "Connect and plan" }));
+  await waitFor(() => expect(within(dialog).getByRole("alert").textContent).not.toContain("sshconn:"));
+  expect(within(dialog).getByRole("alert").getAttribute("data-reason")).toBe("unknown");
+  const disclosure = dialog.querySelector(
+    '[data-testid="deploy-error-diagnostic:flower-garden"]',
+  ) as HTMLDetailsElement;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  expect(dialog.querySelector("pre code")).toBeNull();
+  expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
+
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawAttachError));
+});
