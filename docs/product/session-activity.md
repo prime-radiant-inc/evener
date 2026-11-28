@@ -15,13 +15,15 @@ in a pane or watched by a delegate card, surfacing About's read-only goal,
 usage (context ring, cost, work time and tokens), working directory, model
 reasoning effort, Manager role, live session id and refreshed start time with
 zero additional RPCs. Unopened sessions render from their navigation summary
-without starting a `thread/read` subscription. On short viewports
-(`max-height: 860px`), the non-interactive hover card trims secondary
-accounting and identity rows and clamps long status intents; on very short
-viewports (`max-height: 560px`, such as a landscape phone) it also trims goal,
-detail and the activity grid and tightens the title and status-intent clamps so
-title, status, context ring and core workspace/session facts stay inside the
-viewport while Overview About retains full details.
+without starting a `thread/read` subscription. The hover card always wraps the
+full session title untruncated while clamping long status intents and machine
+strings so enriched desktop cards fit inside the viewport. On short viewports
+(`max-height: 860px`), it trims secondary accounting and identity rows; on very
+short viewports (`max-height: 560px`, such as a landscape phone) it also trims
+goal, detail, the activity grid, project and pinned rows and tightens the
+status-intent clamp so the full title, status, context ring, branch, host,
+model with effort and updated time stay inside the viewport while Overview
+About retains full details.
 Hovering the title or focusing its tree row reveals that context; on a
 hoverless device, a long press on the title reveals it, and a tap activates the
 session. The card floats beside the sidebar, aligned with the row, with

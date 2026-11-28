@@ -754,7 +754,7 @@ function SessionContextCard({
         label="Workspace"
         rows={[
           !shortViewport && hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
-          project ? sessionDetailRow("Project", project) : null,
+          !tightViewport && project ? sessionDetailRow("Project", project) : null,
           branch ? machineDetailRow("Branch", branch, "session-details-branch") : null,
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
@@ -772,7 +772,7 @@ function SessionContextCard({
           !shortViewport && hydrated?.manager
             ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" })
             : null,
-          pinSection ? sessionDetailRow("Pinned", pinSection) : null,
+          !tightViewport && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
           !shortViewport && tier ? sessionDetailRow("Tier", tier) : null,
           !shortViewport && startedAt
             ? sessionDetailRow("Started", startedAt, { testId: "session-details-created" })

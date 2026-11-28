@@ -403,6 +403,8 @@ async function landscapeTouchJourney(driver, viewport) {
     `(() => {
     const card = window.__sessionHoverGuard.card();
     const status = card.querySelector('[data-testid="rail-context-status"]');
+    const titleEl = card.querySelector('[aria-label="Summary"]')?.firstElementChild;
+    const titleBox = titleEl?.getBoundingClientRect();
     const model = card.querySelector('[data-testid="session-details-model"]');
     const effort = card.querySelector('[data-testid="session-details-effort"]');
     const modelLabelEl = model?.firstElementChild;
@@ -412,6 +414,8 @@ async function landscapeTouchJourney(driver, viewport) {
     const lastSessionValue = [...(sessionRegion?.querySelectorAll('dd') ?? [])].at(-1);
     return {
       hasStatus: Boolean(status),
+      titleHeight: titleBox?.height ?? 0,
+      titleClipped: Boolean(titleEl && titleEl.scrollHeight > titleEl.clientHeight + 1),
       hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
       hasBranch: Boolean(card.querySelector('[data-testid="session-details-branch"]')),
       hasModel: Boolean(model),
@@ -436,6 +440,9 @@ async function landscapeTouchJourney(driver, viewport) {
   );
   if (!facts.hasStatus || !facts.hasContext || !facts.hasBranch || !facts.hasModel || !facts.hasUpdated) {
     throw new Error(`landscape phone hover card dropped primary facts: ${JSON.stringify(facts)}`);
+  }
+  if (facts.titleClipped || facts.titleHeight < 48) {
+    throw new Error(`landscape phone hover card clipped long session title: ${JSON.stringify(facts)}`);
   }
   if (facts.modelClipped || !facts.hasEffort || !facts.effortVisible) {
     throw new Error(`landscape phone hover card clipped model version or effort: ${JSON.stringify(facts)}`);

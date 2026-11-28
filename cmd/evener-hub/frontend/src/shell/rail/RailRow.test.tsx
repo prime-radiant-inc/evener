@@ -1305,14 +1305,17 @@ describe("session context card store reuse", () => {
       });
 
       const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+      expect(within(panel).getByText("Fix flaky test")).toBeTruthy();
       expect(within(panel).getByTestId("session-details-context")).toBeTruthy();
       expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
-      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
       expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
       expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
+      expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
       expect(within(panel).getByText("3m")).toBeTruthy();
 
-      // Goal, Activity grid, and deep accounting stay in Overview About on tight viewports.
+      // Goal, Activity grid, secondary workspace/pin rows, and deep accounting
+      // stay in Overview About on tight viewports so full titles remain unclipped.
+      expect(within(panel).queryByText("prime-radiant")).toBeNull();
       expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-detail")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-jobs")).toBeNull();

@@ -125,7 +125,8 @@ function sessionValue(projectKey: string, projectName: string, index: number) {
       ref: `local:${projectKey}-s${index}`,
       host_id: "local",
       session_id: `${projectKey}-s${index}`,
-      title: `${projectName} session ${index}`,
+      title:
+        "Investigate landscape phone hover card layout so long saved session titles stay completely readable on hold",
       project: projectName,
       state: "active",
       kind: "session",
