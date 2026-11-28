@@ -615,13 +615,14 @@ test("an observer callback with no steeringKind still renders its notification c
 test("the diamond leads the summary, then the label, then the Disclosure's own chevron", () => {
   render(<SteeringItem item={item({ text: "x", steeringKind: "loop-detected" })} turn={turn} live={false} />);
   const summary = screen.getByTestId("steering-item").querySelector("summary");
-  const kids = Array.from(summary?.children ?? []);
+  const kids = Array.from(summary?.firstElementChild?.children ?? []);
   expect(kids[0]?.getAttribute("data-testid")).toBe("steering-rail-icon");
   expect(kids[0]?.querySelector('[data-testid="steering-glyph"]')).not.toBeNull();
   expect(kids[1]?.querySelector("svg")).toBeNull();
   expect(kids[1]?.textContent).not.toBe("");
-  expect(kids[kids.length - 1]?.getAttribute("aria-hidden")).toBe("true");
-  expect(kids[kids.length - 1]?.querySelector("svg")).not.toBeNull();
+  const chevron = kids[kids.length - 1];
+  expect(chevron?.getAttribute("aria-hidden")).toBe("true");
+  expect(chevron?.querySelector("svg")).not.toBeNull();
   expect(screen.queryByTestId("steering-chevron")).toBeNull();
 });
 

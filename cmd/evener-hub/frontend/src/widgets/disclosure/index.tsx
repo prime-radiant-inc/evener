@@ -7,6 +7,7 @@ import { isDisclosureOpen, setDisclosureOpen } from "./disclosureStore";
 const CLASS = {
   details: requireClass(styles.details, "disclosure.module.css", "details"),
   summary: requireClass(styles.summary, "disclosure.module.css", "summary"),
+  summaryContent: requireClass(styles.summaryContent, "disclosure.module.css", "summaryContent"),
   chevron: requireClass(styles.chevron, "disclosure.module.css", "chevron"),
   body: requireClass(styles.body, "disclosure.module.css", "body"),
 };
@@ -76,10 +77,14 @@ function DisclosureView({
           if (!disabled) requestToggle();
         }}
       >
-        {summary}
-        {variant !== "rule" && (
-          <span className={CLASS.chevron} aria-hidden="true" data-open={open ? "true" : "false"}>
-            <Chevron />
+        {variant === "rule" ? (
+          summary
+        ) : (
+          <span className={CLASS.summaryContent}>
+            {summary}
+            <span className={CLASS.chevron} aria-hidden="true" data-open={open ? "true" : "false"}>
+              <Chevron />
+            </span>
           </span>
         )}
       </summary>

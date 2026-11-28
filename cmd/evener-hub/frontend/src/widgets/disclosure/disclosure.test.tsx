@@ -235,7 +235,7 @@ test("controlled native Enter and Space activation each request exactly one stat
       Body
     </Disclosure>,
   );
-  const summary = screen.getByText("Head");
+  const summary = screen.getByText("Head").closest("summary")!;
   summary.focus();
   // jsdom/user-event dispatches the key events but does not implement the
   // browser's native <summary> default action, which is a follow-up click.
@@ -274,7 +274,7 @@ test("disabled controlled disclosure preserves open state and is inert until ree
     </Disclosure>,
   );
   const details = screen.getByTestId("controlled-disabled");
-  const summary = screen.getByText("Head");
+  const summary = details.querySelector("summary")!;
   expect(screen.getByText("Body")).toBeTruthy();
   expect(summary.getAttribute("aria-disabled")).toBe("true");
   expect(summary.getAttribute("tabindex")).toBe("-1");
@@ -327,7 +327,7 @@ test("disabled store-backed disclosure does not mutate a collapsed or open state
       Open body
     </Disclosure>,
   );
-  const summary = screen.getByText("Open");
+  const summary = screen.getByText("Open").closest("summary")!;
   expect(summary.getAttribute("aria-disabled")).toBe("true");
   expect(summary.getAttribute("tabindex")).toBe("-1");
   fireEvent.keyDown(summary, { key: "Enter" });
