@@ -160,13 +160,13 @@ func TestClassifyHostError(t *testing.T) {
 		},
 		{
 			name:     "ssh host key verification refused",
-			err:      fmt.Errorf("%w: Host key verification failed.", sshconn.ErrSSHStart),
+			err:      fmt.Errorf("%w: %s", sshconn.ErrSSHStart, "Host key verification failed."),
 			code:     appwire.HostDiagnosticCodeSSHHostKey,
 			healKind: appwire.HostHealKindEditHost,
 		},
 		{
 			name:     "ssh authentication refused",
-			err:      fmt.Errorf("%w: Permission denied (publickey).", sshconn.ErrSSHStart),
+			err:      fmt.Errorf("%w: %s", sshconn.ErrSSHStart, "Permission denied (publickey)."),
 			code:     appwire.HostDiagnosticCodeSSHAuth,
 			healKind: appwire.HostHealKindEditHost,
 		},
@@ -199,8 +199,18 @@ func TestClassifyHostError(t *testing.T) {
 			code: appwire.HostDiagnosticCodeDeployFailed,
 		},
 		{
+			name: "deploy unstamped build verification mismatch",
+			err:  fmt.Errorf("%w: host %q still reports version %q, want %q", sshconn.ErrDeployUnstamped, "m5max", "oldsha", "newsha"),
+			code: appwire.HostDiagnosticCodeDeployFailed,
+		},
+		{
 			name: "unknown failure",
 			err:  errors.New("something entirely unexpected"),
+			code: appwire.HostDiagnosticCodeUnknown,
+		},
+		{
+			name: "unknown multiline wrapped command output",
+			err:  errors.New("sshconn: run failed: remote command exited\nline 2 stderr\nline 3 stack"),
 			code: appwire.HostDiagnosticCodeUnknown,
 		},
 		{
@@ -241,6 +251,42 @@ func TestClassifyHostError(t *testing.T) {
 				t.Fatalf("heal target = %+v, want %q", diag.Heal, tc.targetPath)
 			}
 		})
+	}
+
+	// ErrDeployArtifactUnusable and ErrOwnExecutableCannotServe must not share
+	// the same summary: an unusable operator-supplied artifact points at
+	// -deploy-binary rather than claiming the controller's own build lacks a
+	// cross-platform source.
+	ownDiag := classifyHostError("m5max", fmt.Errorf("%w: linux/amd64 vs darwin/arm64", sshconn.ErrOwnExecutableCannotServe))
+	artDiag := classifyHostError("m5max", fmt.Errorf("%w: -deploy-binary targets linux/amd64, host needs darwin/arm64", sshconn.ErrDeployArtifactUnusable))
+	if artDiag.Summary == ownDiag.Summary {
+		t.Fatalf("ErrDeployArtifactUnusable summary %q must differ from ErrOwnExecutableCannotServe summary", artDiag.Summary)
+	}
+	if !strings.Contains(artDiag.Detail, "-deploy-binary") {
+		t.Fatalf("ErrDeployArtifactUnusable detail = %q, want verbatim rejection preserved", artDiag.Detail)
+	}
+
+	// ErrDeployUnstamped must produce a concise summary distinct from its full
+	// wrapped build-verification error and remedy text, which stay in Detail.
+	unstampedErr := fmt.Errorf("%w: host %q still reports version %q after this controller deployed its build, want %q; remedy text here",
+		sshconn.ErrDeployUnstamped, "flower-garden", "oldsha", "newsha")
+	unstampedDiag := classifyHostError("flower-garden", unstampedErr)
+	if unstampedDiag.Code != appwire.HostDiagnosticCodeDeployFailed {
+		t.Fatalf("ErrDeployUnstamped code = %q, want %q", unstampedDiag.Code, appwire.HostDiagnosticCodeDeployFailed)
+	}
+	if unstampedDiag.Summary == unstampedDiag.Detail || len(unstampedDiag.Summary) >= len(unstampedDiag.Detail) {
+		t.Fatalf("ErrDeployUnstamped summary %q should be more concise than detail %q", unstampedDiag.Summary, unstampedDiag.Detail)
+	}
+
+	// Unknown multi-line errors keep only the first line in Summary while
+	// preserving all lines verbatim in Detail.
+	multiRaw := "sshconn: run failed: remote helper exited\nstderr line two\nstderr line three"
+	multiDiag := classifyHostError("m5max", errors.New(multiRaw))
+	if strings.Contains(multiDiag.Summary, "\n") || strings.Contains(multiDiag.Summary, "stderr line two") {
+		t.Fatalf("multiline unknown summary %q leaked wrapped command output", multiDiag.Summary)
+	}
+	if multiDiag.Detail != multiRaw {
+		t.Fatalf("multiline unknown detail = %q, want verbatim %q", multiDiag.Detail, multiRaw)
 	}
 }
 

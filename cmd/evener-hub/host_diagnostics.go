@@ -49,8 +49,7 @@ func classifyHostError(hostName string, err error) appwire.HostDiagnostic {
 func classifyHostErrorParts(hostName, raw string, err error) (string, string, *appwire.HostHealAction) {
 	editHost := &appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
 
-	var mismatch *sshconn.ExecutableMismatchError
-	if errors.As(err, &mismatch) {
+	if mismatch, ok := errors.AsType[*sshconn.ExecutableMismatchError](err); ok {
 		summary := fmt.Sprintf("host %q is running a hub from an executable other than its configured evener_path, so the hub was not restarted", hostName)
 		// RunningPath is absolute in production; a relative or empty value
 		// cannot be adopted as evener_path, so it earns no heal action.
@@ -101,9 +100,15 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string, *a
 	case errors.Is(err, sshconn.ErrDeployDisabled):
 		return appwire.HostDiagnosticCodeDeployDisabled,
 			fmt.Sprintf("deploying is disabled on this controller, so host %q cannot be updated", hostName), nil
-	case errors.Is(err, sshconn.ErrOwnExecutableCannotServe), errors.Is(err, sshconn.ErrDeployArtifactUnusable):
+	case errors.Is(err, sshconn.ErrOwnExecutableCannotServe):
 		return appwire.HostDiagnosticCodeCrossPlatformNoSource,
 			fmt.Sprintf("this controller's binary cannot serve host %q's OS/architecture and no build source is configured", hostName), nil
+	case errors.Is(err, sshconn.ErrDeployArtifactUnusable):
+		return appwire.HostDiagnosticCodeCrossPlatformNoSource,
+			fmt.Sprintf("the selected deploy artifact cannot be used for host %q; check -deploy-binary and retry", hostName), nil
+	case errors.Is(err, sshconn.ErrDeployUnstamped):
+		return appwire.HostDiagnosticCodeDeployFailed,
+			fmt.Sprintf("the build installed on host %q did not match the expected revision", hostName), nil
 	}
 
 	if data, ok := typedWireErrorData(err); ok && data.EvenerErrorInfo == appwire.ErrorStaleEntry {
@@ -144,11 +149,17 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string, *a
 	return appwire.HostDiagnosticCodeUnknown, unknownDiagnosticSummary(hostName, raw), nil
 }
 
-// unknownDiagnosticSummary is the fallback summary: the error's own text with
-// the transport prefixes stripped, so a user never sees the Go package boundary
-// in prose while the verbatim error survives in Detail.
+// unknownDiagnosticSummary is the fallback summary: the first line of the
+// error with transport prefixes stripped and bounded concisely, so wrapped
+// command output never spills inline while verbatim text survives in Detail.
 func unknownDiagnosticSummary(hostName, raw string) string {
 	text := strings.TrimSpace(raw)
+	if line, _, found := strings.Cut(text, "\n"); found {
+		text = strings.TrimSpace(line)
+	}
+	if line, _, found := strings.Cut(text, "\r"); found {
+		text = strings.TrimSpace(line)
+	}
 	for {
 		trimmed := strings.TrimPrefix(strings.TrimPrefix(text, "sshconn:"), "run failed:")
 		if trimmed == text {
@@ -159,7 +170,7 @@ func unknownDiagnosticSummary(hostName, raw string) string {
 	if text == "" {
 		return fmt.Sprintf("host %q failed with an unclassified error", hostName)
 	}
-	return text
+	return truncateDiagnosticDetail(text, 200)
 }
 
 // truncateDiagnosticDetail bounds text to maxBytes. The result is always valid

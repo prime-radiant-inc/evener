@@ -202,14 +202,11 @@ type HostUpdateParams struct {
 }
 
 // HostHealAction describes one concrete in-place repair a client can invoke
-// for a HostDiagnostic. Kind is the closed discriminator below; Label is a
-// short button hint a client may render or localize; TargetPath is populated
-// for adopt-running-path and Channel for update-controller.
+// for a HostDiagnostic. Kind is the closed discriminator below; TargetPath is
+// populated for adopt-running-path.
 type HostHealAction struct {
 	Kind       string `json:"kind"`
-	Label      string `json:"label,omitempty"`
 	TargetPath string `json:"targetPath,omitempty"`
-	Channel    string `json:"channel,omitempty"`
 }
 
 // The closed HostHealAction.Kind vocabulary.
@@ -217,9 +214,6 @@ const (
 	// HostHealKindAdoptRunningPath writes the running hub's own launch path
 	// into a host's evener_path.
 	HostHealKindAdoptRunningPath = "adopt-running-path"
-	// HostHealKindRestartController restarts this controller hub so its
-	// running process matches its on-disk binary.
-	HostHealKindRestartController = "restart-controller"
 	// HostHealKindUpdateController updates this controller hub.
 	HostHealKindUpdateController = "update-controller"
 	// HostHealKindUpgradeLegacyBinary upgrades an older remote binary through
@@ -247,9 +241,6 @@ const (
 	// HostDiagnosticCodeEvenerPathMismatch: the configured evener_path resolves
 	// to a different binary than the running hub.
 	HostDiagnosticCodeEvenerPathMismatch = "evener-path-mismatch"
-	// HostDiagnosticCodeControllerRestartRequired: the controller's own on-disk
-	// binary differs from its running version.
-	HostDiagnosticCodeControllerRestartRequired = "controller-restart-required"
 	// HostDiagnosticCodeControllerDirty: the controller was built from a dirty
 	// source tree.
 	HostDiagnosticCodeControllerDirty = "controller-dirty"
@@ -460,9 +451,6 @@ type HostPlanNoToken struct {
 	StaleFacts HostPlanStaleFacts `json:"staleFacts"`
 	Terminal   bool               `json:"terminal"`
 	RemnantID  string             `json:"remnantId,omitempty"`
-	// Diagnostic is the structured reason the plan minted no token; StaleFacts
-	// carries its Summary. Absent on arms that predate the field.
-	Diagnostic *HostDiagnostic `json:"diagnostic,omitempty"`
 }
 
 // HostPlanResult is evener/host/plan's result union (deploy pipeline 08b §10):

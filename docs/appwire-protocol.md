@@ -1695,9 +1695,7 @@ Underlying Go kind: `struct` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `kind` | string |  |  |
-| `label` | string | yes |  |
 | `targetPath` | string | yes |  |
-| `channel` | string | yes |  |
 
 
 ### `HostListResponse`
@@ -1825,7 +1823,6 @@ Underlying Go kind: `string` (no struct fields).
 | `staleFacts` | [appwire.HostPlanStaleFacts](#hostplanstalefacts) |  |  |
 | `terminal` | bool |  |  |
 | `remnantId` | string | yes |  |
-| `diagnostic` | \*[appwire.HostDiagnostic](#hostdiagnostic) | yes |  |
 
 
 ### `HostPlanParams`

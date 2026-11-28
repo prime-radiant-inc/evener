@@ -24,9 +24,9 @@
 
 import type {
   AppwireClientLike,
-  HostDiagnostic,
   HostPlan,
   HostPlanStaleFacts,
+  HostRow,
   HostTeardownAttestation,
   HostTeardownRecoverResult,
   MethodTypes,
@@ -37,6 +37,7 @@ import type {
 } from "@evener/appwire-client";
 import {
   friendlyErrorMessage,
+  latestOperationFromPage,
   lifecycleStateIsTerminal,
   normalizeHostDiagnostic,
   operationShownInIncarnation,
@@ -425,15 +426,7 @@ export type HostPlanPhase =
       notice: string | null;
       refusal: HostOpRefusal | null;
     }
-  | {
-      phase: "no-token";
-      staleFacts: HostPlanStaleFacts;
-      terminal: boolean;
-      remnantId: string | null;
-      /** The structured reason the plan minted no token; absent on a hub that
-       * predates the field, so the surfaces normalize the stale facts instead. */
-      diagnostic: HostDiagnostic | null;
-    }
+  | { phase: "no-token"; staleFacts: HostPlanStaleFacts; terminal: boolean; remnantId: string | null }
   | { phase: "error"; refusal: HostOpRefusal; recovery: HostOpRecovery }
   | { phase: "started" };
 
@@ -672,6 +665,11 @@ interface HostOpsStoreState {
    * refusal. The caller owns the cadence; the section's mounted interval drives
    * this and stops when its target is settled. */
   pollOperation: (name: string) => Promise<void>;
+  /** Reads the host's newest persisted operation when the workspace does not
+   * already track a current-incarnation record (e.g., opening a host sheet on a
+   * fresh reload or iPhone web session). Never overwrites a locally started or
+   * tracked operation for the same incarnation. */
+  loadLatestOperation: (row: Pick<HostRow, "name" | "generation" | "incarnationId">) => Promise<void>;
   /** Submits `evener/host/teardown-retry` for exactly this remnant (registry
    * spec 08 §6/§11) and publishes the arm it answers. */
   teardownRetry: (name: string, remnantId: string) => Promise<void>;
@@ -1109,7 +1107,6 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
               staleFacts: result.staleFacts,
               terminal: result.terminal,
               remnantId: result.remnantId ?? null,
-              diagnostic: result.diagnostic ?? null,
             },
           },
         }));
@@ -1559,6 +1556,33 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
       }
     } finally {
       endOperationRead(name, ref.id, readToken);
+    }
+  },
+
+  loadLatestOperation: async (row) => {
+    const existing = get().operations[row.name];
+    if (existing !== undefined && operationShownOnHost(existing, row)) return;
+    const client = connectionStore.getState().client;
+    if (client === null) return;
+    try {
+      const response = await client.request(
+        "evener/host/operations",
+        { name: row.name, latest: true, limit: 50 },
+        { timeoutMs: OPERATION_READ_TIMEOUT_MS },
+      );
+      if (connectionStore.getState().client !== client) return;
+      const record = latestOperationFromPage(
+        response.operations.filter((operation) => operationShownInIncarnation(operation, row)),
+      );
+      if (record === undefined) return;
+      set((previous) => {
+        const current = previous.operations[row.name];
+        if (current !== undefined && operationShownOnHost(current, row)) return previous;
+        return { operations: { ...previous.operations, [row.name]: recordToOperationRef(record) } };
+      });
+    } catch {
+      // Best-effort hydration: an older controller or transient error leaves
+      // the sheet showing the host's facts and any attach diagnostic.
     }
   },
 

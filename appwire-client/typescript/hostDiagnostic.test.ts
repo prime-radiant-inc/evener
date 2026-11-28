@@ -4,7 +4,6 @@ import { type HostDiagnostic, latestOperationFromPage, normalizeHostDiagnostic, 
 
 const heal = {
   kind: "adopt-running-path",
-  label: "Use running hub path",
   targetPath: "/Users/jesse/.local/bin/evener",
 };
 

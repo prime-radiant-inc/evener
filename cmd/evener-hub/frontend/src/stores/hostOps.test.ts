@@ -256,26 +256,6 @@ describe("plan", () => {
     expect(state.remnantId).toBeNull();
   });
 
-  test("a no-token response retains its structured diagnostic", async () => {
-    const fake = connectReadyFakeClient();
-    const diagnostic = {
-      code: "controller-dirty",
-      summary: 'controller "beta" was built from a dirty source tree',
-      detail: "sshconn: controller restart required: branch main has uncommitted changes",
-    };
-    fake.on("evener/host/plan", () => ({
-      outcome: "no-token",
-      staleFacts: { message: diagnostic.summary, attached: true, reason: "refresh-failed" },
-      terminal: false,
-      diagnostic,
-    }));
-    await hostOpsStore.getState().plan("beta");
-
-    const state = hostOpsStore.getState().plans.beta;
-    if (state?.phase !== "no-token") throw new Error("unreachable");
-    expect(state.diagnostic).toEqual(diagnostic);
-  });
-
   test("an envelope refusal publishes the classified refusal", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/host/plan", () => {

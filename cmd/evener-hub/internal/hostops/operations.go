@@ -194,8 +194,7 @@ func readOperationsLocked(state *snapshot, q OperationsQuery) (OperationsPage, e
 		return pageHosts[record.Host] && matchesOperationsQuery(record, q, windowPairs, detailOnly)
 	}
 	if q.Latest {
-		for i := len(state.Records) - 1; i >= 0; i-- {
-			record := state.Records[i]
+		for _, record := range slices.Backward(state.Records) {
 			if !matches(record) {
 				continue
 			}

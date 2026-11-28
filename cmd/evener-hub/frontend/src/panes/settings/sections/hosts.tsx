@@ -12,7 +12,7 @@ import {
   rootsFromText,
   rootsToText,
 } from "@evener/appwire-client";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import {
   clearedOutcomeLine,
@@ -567,9 +567,6 @@ interface HostDiagnosticNoticeProps {
   /** Stable disclosure identity: one host surface's Technical details is the
    * same reader choice across re-renders, and a different surface's is not. */
   disclosureId: string;
-  /** The heal affordance for this diagnostic, when the surface offers one.
-   * Task 8 wires the concrete actions; the notice places them for it. */
-  action?: ReactNode;
 }
 
 /**
@@ -578,13 +575,11 @@ interface HostDiagnosticNoticeProps {
  * folded behind a collapsed Technical details disclosure (design-system §10,
  * remote-deploy design §5.3).
  */
-function HostDiagnosticNotice({ diagnostic, disclosureId, action }: HostDiagnosticNoticeProps) {
+function HostDiagnosticNotice({ diagnostic, disclosureId }: HostDiagnosticNoticeProps) {
   if (diagnostic === null) return null;
   return (
     <div className={CLASS.diagnostic}>
-      <InlineNotice tone="danger" action={action}>
-        {diagnostic.summary}
-      </InlineNotice>
+      <InlineNotice tone="danger">{diagnostic.summary}</InlineNotice>
       {diagnostic.detail !== null && (
         <Disclosure id={disclosureId} summary="Technical details" data-testid={disclosureId}>
           <CodeBlock text={diagnostic.detail} />
@@ -612,6 +607,13 @@ function HostSheet({
   // inside the sheet rather than dropping it to <body>.
   const focusRoot = useRef<HTMLDivElement>(null);
   useFocusRehome(focusRoot);
+  useEffect(() => {
+    void hostOpsStore.getState().loadLatestOperation({
+      name: row.name,
+      generation: row.generation,
+      incarnationId: row.incarnationId,
+    });
+  }, [row.name, row.generation, row.incarnationId]);
   // The remnant repair affordance (registry spec 08 §13): a host whose name
   // holds an open remnant carries teardown-retry (escalating to
   // teardown-recover past the bound).
@@ -969,8 +971,7 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
   if (state?.phase === "error") recovery = state.recovery;
   else if (planned !== null && planned.refusal !== null) recovery = deployRefusalAction(planned.refusal.kind);
   const noTokenRecovery = noToken !== null ? planNoTokenAction(noToken.staleFacts.reason, noToken.terminal) : "none";
-  const noTokenDiagnostic =
-    noToken === null ? null : normalizeHostDiagnostic(noToken.staleFacts.message, noToken.diagnostic);
+  const noTokenDiagnostic = noToken === null ? null : normalizeHostDiagnostic(noToken.staleFacts.message);
 
   return (
     <Dialog

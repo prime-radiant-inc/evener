@@ -765,27 +765,25 @@ test("the no-token unattached arm directs Connect first", async () => {
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
 });
 
-test("a no-token plan's structured diagnostic hides its raw detail until Technical details is expanded", async () => {
+test("a no-token plan's raw sshconn error hides its raw detail until Technical details is expanded", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
-  const diagnostic = {
-    code: "controller-dirty",
-    summary: 'controller "beta" was built from a dirty source tree',
-    detail: "sshconn: controller restart required: branch main has uncommitted changes",
-  };
+  const rawMessage = "sshconn: run failed: preflight exited: branch main has uncommitted changes";
   fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
   fake.on("evener/host/plan", () => ({
     outcome: "no-token",
-    staleFacts: { message: diagnostic.summary, attached: true, reason: "refresh-failed" },
+    staleFacts: { message: rawMessage, attached: true, reason: "refresh-failed" },
     terminal: false,
-    diagnostic,
   }));
   render(<HostsSection sectionId="hosts" />);
   const betaSheet = await openHost("beta");
   await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
   const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
 
-  await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toContain(diagnostic.summary));
+  await waitFor(() =>
+    expect(within(dialog).getByRole("alert").textContent).toContain("branch main has uncommitted changes"),
+  );
+  expect(within(dialog).getByRole("alert").textContent).not.toContain("sshconn:");
   const noTokenDisclosure = dialog.querySelector(
     '[data-testid="deploy-no-token-diagnostic:beta"]',
   ) as HTMLDetailsElement;
@@ -794,7 +792,7 @@ test("a no-token plan's structured diagnostic hides its raw detail until Technic
   expect((within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement).disabled).toBe(true);
 
   fireEvent.click(noTokenDisclosure.querySelector("summary")!);
-  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(diagnostic.detail));
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawMessage));
 });
 
 test("refresh-failed retries the plan and never offers Connect", async () => {
@@ -1224,8 +1222,13 @@ function operationState(hostRow: HTMLElement): string | null {
   return hostRow.querySelector("[data-testid='host-operation']")?.getAttribute("data-state") ?? null;
 }
 
+// operationReads counts mounted detail-poll reads (`{name, id}`), excluding
+// the one-shot `{latest: true}` hydration read when a host sheet opens.
 const operationReads = (fake: FakeClient): number =>
-  fake.calls.filter((call) => call.method === "evener/host/operations").length;
+  fake.calls.filter(
+    (call) =>
+      call.method === "evener/host/operations" && (call.params as { id?: string } | undefined)?.id !== undefined,
+  ).length;
 
 /** What the host list's own polite status region announces, as "host:reason"
  * pairs: the list states a host's trouble without the sheet being open. */
@@ -1503,7 +1506,18 @@ test("a slow read is not re-issued by later ticks, and still publishes when it l
     fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
     fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
     fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
-    const settlements = gateSettlements(fake, "evener/host/operations");
+    const settlements: Array<{
+      resolve: (value: { operations: OperationRecord[] }) => void;
+      reject: (err: unknown) => void;
+    }> = [];
+    fake.on("evener/host/operations", (params) => {
+      if ((params as { latest?: boolean } | undefined)?.latest === true) {
+        return { operations: [] };
+      }
+      return new Promise<{ operations: OperationRecord[] }>((resolve, reject) => {
+        settlements.push({ resolve, reject });
+      });
+    });
     render(<HostsSection sectionId="hosts" />);
     const betaSheet = await openHost("beta");
     fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
@@ -2294,4 +2308,57 @@ test("the host sheet lists the host's retained facts in full", async () => {
   expect(field("platform")).toContain("linux");
   expect(field("platform")).toContain("arm64");
   expect(field("origin")).toBe("hub.toml");
+});
+
+test("opening a host sheet without a locally tracked operation loads the host's saved latest failure", async () => {
+  const fake = connectReadyFakeClient();
+  const detail = "sshconn: hub restart failed: selected owner evidence missing";
+  const summary = 'host "m5max" runs a different binary than configured';
+  const opCalls: unknown[] = [];
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "m5max", address: "m5max.example", attached: true, generation: 2, incarnationId: "inc-2" })],
+  }));
+  fake.on("evener/host/operations", (params) => {
+    opCalls.push(params);
+    return {
+      operations: [
+        {
+          id: "op-20",
+          clientOperationId: "client-20",
+          host: "m5max",
+          generation: 2,
+          incarnationId: "inc-2",
+          kind: "deploy",
+          state: "failed",
+          progress: [],
+          result: {
+            ok: false,
+            message: summary,
+            diagnostic: {
+              code: "evener-path-mismatch",
+              summary,
+              detail,
+              heal: { kind: "adopt-running-path", targetPath: "/Users/jesse/.local/bin/evener" },
+            },
+          },
+          createdAt: "2026-11-28T08:00:00Z",
+          updatedAt: "2026-11-28T08:05:00Z",
+          hostRemoved: false,
+        },
+      ],
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+
+  await waitFor(() => expect(within(sheet).getByTestId("host-operation")).toBeTruthy());
+  expect(opCalls).toContainEqual({ name: "m5max", latest: true, limit: 50 });
+  expect(within(sheet).getByRole("alert").textContent).toBe(summary);
+  const disclosure = sheet.querySelector('[data-testid="host-operation-diagnostic:m5max"]') as HTMLDetailsElement;
+  expect(disclosure.open).toBe(false);
+  expect(sheet.querySelector("pre code")).toBeNull();
+
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(sheet.querySelector("pre code")?.textContent).toBe(detail));
 });

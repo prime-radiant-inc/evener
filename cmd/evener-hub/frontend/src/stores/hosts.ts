@@ -223,6 +223,18 @@ function sameRoots(a: readonly string[] | undefined, b: readonly string[] | unde
   return left.length === right.length && left.every((value, i) => value === right[i]);
 }
 
+function sameHostDiagnostic(a: HostRow["lastAttachDiagnostic"], b: HostRow["lastAttachDiagnostic"]): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.code === b.code &&
+    a.summary === b.summary &&
+    a.detail === b.detail &&
+    a.heal?.kind === b.heal?.kind &&
+    a.heal?.targetPath === b.heal?.targetPath
+  );
+}
+
 // hostRowEqual compares two rows on every field the wire contract carries;
 // an absent row counts as different, so the poll's skip test can pass a
 // possibly-undefined index result straight through.
@@ -250,6 +262,7 @@ function hostRowEqual(a: HostRow, b: HostRow | undefined): boolean {
     a.os === b.os &&
     a.arch === b.arch &&
     a.lastAttachError === b.lastAttachError &&
+    sameHostDiagnostic(a.lastAttachDiagnostic, b.lastAttachDiagnostic) &&
     a.midAttach === b.midAttach &&
     a.removed === b.removed &&
     // The remnant fence's own fields are part of the row's contract too
