@@ -16,6 +16,7 @@ import { hostOpsStore } from "../../../stores/hostOps";
 import { hostsStore } from "../../../stores/hosts";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { enterText } from "../../../textEntryTestUtils";
+import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { HostsSection, OPERATION_POLL_MS } from "./hosts";
@@ -69,6 +70,7 @@ function planFixture(overrides: Partial<HostPlan> = {}): HostPlan {
 }
 
 beforeEach(() => {
+  resetDisclosureStoreForTests();
   resetConnectionStoreForTests();
   hostsStore.getState().resetForTests();
   hostOpsStore.getState().resetForTests();
@@ -592,6 +594,37 @@ test("the row and the sheet show the last attach error under the same rule", asy
   expect(within(betaSheet).getByRole("alert").textContent).toContain(staleError);
 });
 
+// §5.3: a structured attach diagnostic leads with its summary everywhere and
+// keeps the raw technical text folded behind the sheet's Technical details.
+test("a structured attach diagnostic shows its summary and hides the raw detail until expanded", async () => {
+  const fake = connectReadyFakeClient();
+  const diagnostic = {
+    code: "ssh-host-key",
+    summary: 'host "beta"\'s SSH host key could not be verified',
+    detail: "sshconn: run failed: exit status 255: Host key verification failed.",
+    heal: { kind: "edit-host" },
+  };
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({ name: "beta", attached: false, lastAttachError: diagnostic.summary, lastAttachDiagnostic: diagnostic }),
+    ],
+  }));
+  render(<HostsSection sectionId="hosts" />);
+  await screen.findByText("beta");
+  expect(listRowFor("beta").textContent).toContain(diagnostic.summary);
+  expect(listRowFor("beta").textContent).not.toContain("sshconn:");
+
+  const betaSheet = await openHost("beta");
+  expect(within(betaSheet).getByRole("alert").textContent).toContain(diagnostic.summary);
+  const attachDisclosure = betaSheet.querySelector('[data-testid="host-attach-diagnostic:beta"]') as HTMLDetailsElement;
+  expect(attachDisclosure.open).toBe(false);
+  expect(betaSheet.querySelector("pre code")).toBeNull();
+
+  fireEvent.click(attachDisclosure.querySelector("summary")!);
+  await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(diagnostic.detail));
+  expect(betaSheet.querySelector('[data-testid="host-attach-diagnostic:beta"]')?.getAttribute("open")).not.toBeNull();
+});
+
 // --- S14: the Deploy/Restart actions, plan confirmation, and refusals --------
 
 test("a live row offers Deploy and Restart; a tombstone row renders both disabled and they never fire", async () => {
@@ -730,6 +763,38 @@ test("the no-token unattached arm directs Connect first", async () => {
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/attach")).toHaveLength(1));
   await waitFor(() => expect(plans).toBe(2));
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
+});
+
+test("a no-token plan's structured diagnostic hides its raw detail until Technical details is expanded", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const diagnostic = {
+    code: "controller-dirty",
+    summary: 'controller "beta" was built from a dirty source tree',
+    detail: "sshconn: controller restart required: branch main has uncommitted changes",
+  };
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: { message: diagnostic.summary, attached: true, reason: "refresh-failed" },
+    terminal: false,
+    diagnostic,
+  }));
+  render(<HostsSection sectionId="hosts" />);
+  const betaSheet = await openHost("beta");
+  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+
+  await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toContain(diagnostic.summary));
+  const noTokenDisclosure = dialog.querySelector(
+    '[data-testid="deploy-no-token-diagnostic:beta"]',
+  ) as HTMLDetailsElement;
+  expect(noTokenDisclosure.open).toBe(false);
+  expect(dialog.querySelector("pre code")).toBeNull();
+  expect((within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement).disabled).toBe(true);
+
+  fireEvent.click(noTokenDisclosure.querySelector("summary")!);
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(diagnostic.detail));
 });
 
 test("refresh-failed retries the plan and never offers Connect", async () => {
@@ -1262,6 +1327,68 @@ test("an operation's progress renders on its host row, then its failure renders 
     await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
     await waitFor(() => expect(within(betaSheet).getByText(verbatim)).toBeTruthy());
     expect(operationState(betaSheet)).toBe("failed");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a failed operation's structured diagnostic hides its raw detail until Technical details is expanded", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const fake = connectReadyFakeClient();
+    const diagnostic = {
+      code: "restart-failed",
+      summary: 'restarting the hub on host "beta" failed',
+      detail: "sshconn: hub restart failed: exit status 1: the process did not come back",
+    };
+    fake.on("evener/host/operations", () => ({
+      operations: [
+        operationRecord({ state: "failed", result: { ok: false, message: diagnostic.summary, diagnostic } }),
+      ],
+    }));
+    const { betaSheet } = await startDeploy(fake);
+    await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
+
+    await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(diagnostic.summary));
+    expect(listRowFor("beta").textContent).toContain(diagnostic.summary);
+    expect(listRowFor("beta").textContent).not.toContain("sshconn:");
+    const operationDisclosure = betaSheet.querySelector(
+      '[data-testid="host-operation-diagnostic:beta"]',
+    ) as HTMLDetailsElement;
+    expect(operationDisclosure.open).toBe(false);
+    expect(betaSheet.querySelector("pre code")).toBeNull();
+
+    fireEvent.click(operationDisclosure.querySelector("summary")!);
+    await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(diagnostic.detail));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a legacy raw operation message folds behind Technical details without a structured diagnostic", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const fake = connectReadyFakeClient();
+    const raw = 'command "uname -s": run failed: exit status 255: Host key verification failed.';
+    fake.on("evener/host/operations", () => ({
+      operations: [operationRecord({ state: "failed", result: { ok: false, message: raw } })],
+    }));
+    const { betaSheet } = await startDeploy(fake);
+    await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
+
+    await waitFor(() =>
+      expect(within(betaSheet).getByRole("alert").textContent).toContain("Host key verification failed."),
+    );
+    expect(listRowFor("beta").textContent).toContain("Host key verification failed.");
+    expect(listRowFor("beta").textContent).not.toContain("exit status");
+    const operationDisclosure = betaSheet.querySelector(
+      '[data-testid="host-operation-diagnostic:beta"]',
+    ) as HTMLDetailsElement;
+    expect(operationDisclosure.open).toBe(false);
+    expect(betaSheet.querySelector("pre code")).toBeNull();
+
+    fireEvent.click(operationDisclosure.querySelector("summary")!);
+    await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(raw));
   } finally {
     vi.useRealTimers();
   }

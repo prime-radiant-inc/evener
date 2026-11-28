@@ -1,12 +1,20 @@
 // A host's detail in the Hub (spec 12): its state in words, its last-known
 // version beside the drift tag, its system, live sessions and project roots;
-// the hub's last error reaching it while it is offline;
+// the hub's last error reaching it while it is offline, split into its clean
+// summary and a Technical details disclosure, and the newest operation's
+// failure in the same shape;
 // Connect for a host the hub isn't attached to or already retrying; and Edit
 // and Remove on every host, hub.toml's included (spec 12), through the guarded
 // host mutations.
-import { friendlyErrorMessage } from "@evener/appwire-client";
+import {
+	friendlyErrorMessage,
+	type HostRow,
+	latestOperationFromPage,
+	normalizeHostDiagnostic,
+	type OperationRecord,
+} from "@evener/appwire-client";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, Text } from "react-native";
 import { whenReady } from "../connectionDisplay";
 import { fonts, scaledType, space, uiType } from "../design/tokens";
@@ -20,15 +28,59 @@ import { allowFontScaling, useColors, useTextScale } from "../ui";
 import { type HubRoutes, useHubSheet } from "./hubSheetContext";
 import { useHostsOnScreen, useLeavesWithHost } from "./useHostsOnScreen";
 
+/** operationShownInIncarnation applies the host-operation display rules to a
+ * record: an older generation belongs to a previous incarnation, and at the
+ * same generation a differing incarnation id does too. A record from a newer
+ * generation is the row's current work while the row catches up. */
+function operationShownInIncarnation(
+	operation: Pick<OperationRecord, "generation" | "incarnationId">,
+	row: Pick<HostRow, "generation" | "incarnationId">,
+): boolean {
+	if (operation.generation < row.generation) return false;
+	return !(operation.generation === row.generation && operation.incarnationId !== row.incarnationId);
+}
+
 export function HostDetailPage({ navigation, route }: NativeStackScreenProps<HubRoutes, "HostDetail">) {
 	const { name } = route.params;
-	const { hubId, hubName, ready, canUseConnection, hosts } = useHubSheet();
+	const { hubId, hubName, ready, canUseConnection, hosts, client } = useHubSheet();
 	const [removing, setRemoving] = useState(false);
 	const [removeError, setRemoveError] = useState<string | null>(null);
+	const [lastOperation, setLastOperation] = useState<OperationRecord | null>(null);
+	const [attachDetailsOpen, setAttachDetailsOpen] = useState(false);
+	const [operationDetailsOpen, setOperationDetailsOpen] = useState(false);
 	const { palette } = useColors();
 	const scale = useTextScale();
 	const { state, loadError, liveCount, hubVersion } = useHostsOnScreen();
 	const row = state?.rows?.find((candidate) => candidate.name === name);
+	const generation = row?.generation;
+	const incarnationId = row?.incarnationId;
+	// The newest operation for the row's current incarnation. `latest: true`
+	// asks the controller for one record; an older hub ignores the flag and
+	// answers the ascending page, whose tail is the newest (remote-deploy
+	// design §5.3). A hub that refuses the read has no operation to show.
+	useEffect(() => {
+		setLastOperation(null);
+		if (client === null || generation === undefined || incarnationId === undefined) return;
+		let cancelled = false;
+		void (async () => {
+			try {
+				const response = await client.request("evener/host/operations", { name, latest: true, limit: 50 });
+				if (cancelled) return;
+				setLastOperation(
+					latestOperationFromPage(
+						response.operations.filter((operation) =>
+							operationShownInIncarnation(operation, { generation, incarnationId }),
+						),
+					) ?? null,
+				);
+			} catch {
+				// The attach diagnostic, when there is one, is still the page's truth.
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [client, name, generation, incarnationId]);
 	useLeavesWithHost(state ? !!row : null, navigation.goBack);
 	if (!state || !row || !hosts) return <HostsNotListed hubName={hubName} error={loadError} />;
 	const connecting = state.connecting.has(name);
@@ -37,6 +89,15 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 	const system = systemLabel(row);
 	const roots = row.roots ?? [];
 	const connectError = state.connectErrors.get(name);
+	const attachDiagnostic = normalizeHostDiagnostic(row.lastAttachError, row.lastAttachDiagnostic);
+	const failedOperation =
+		lastOperation !== null && (lastOperation.state === "failed" || lastOperation.state === "interrupted")
+			? lastOperation
+			: null;
+	const operationDiagnostic =
+		failedOperation === null || failedOperation.result === undefined
+			? null
+			: normalizeHostDiagnostic(failedOperation.result.message, failedOperation.result.diagnostic);
 	const remove = async () => {
 		setRemoving(true);
 		setRemoveError(null);
@@ -81,9 +142,7 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 					<Row label="Project roots" value="None" />
 				)}
 			</Group>
-			{!row.attached && row.lastAttachError ? (
-				// Raw text the hub reported, at the prototype's footnote size
-				// (hub.js:67): too long for a 17pt row label.
+			{attachDiagnostic !== null ? (
 				<Group label="Last error">
 					<Text
 						allowFontScaling={allowFontScaling}
@@ -91,13 +150,80 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 						style={{
 							color: palette.dangerInk,
 							...scaledType(uiType.footnote, scale),
-							fontFamily: fonts.mono,
 							paddingHorizontal: space.rowInset,
 							paddingVertical: space.rowPadding,
 						}}
 					>
-						{row.lastAttachError}
+						{attachDiagnostic.summary}
 					</Text>
+					{attachDiagnostic.detail !== null ? (
+						<>
+							<Row
+								label="Technical details"
+								testID="host-last-error-details"
+								accessibilityLabel={attachDetailsOpen ? "Technical details, expanded" : "Technical details, collapsed"}
+								onPress={() => setAttachDetailsOpen((open) => !open)}
+							/>
+							{attachDetailsOpen ? (
+								<Text
+									allowFontScaling={allowFontScaling}
+									testID="host-last-error-detail"
+									style={{
+										color: palette.dangerInk,
+										...scaledType(uiType.footnote, scale),
+										fontFamily: fonts.mono,
+										paddingHorizontal: space.rowInset,
+										paddingVertical: space.rowPadding,
+									}}
+								>
+									{attachDiagnostic.detail}
+								</Text>
+							) : null}
+						</>
+					) : null}
+				</Group>
+			) : null}
+			{failedOperation !== null && operationDiagnostic !== null ? (
+				<Group label={failedOperation.kind === "restart" ? "Last restart" : "Last deploy"}>
+					<Text
+						allowFontScaling={allowFontScaling}
+						testID="host-last-operation"
+						style={{
+							color: palette.dangerInk,
+							...scaledType(uiType.footnote, scale),
+							paddingHorizontal: space.rowInset,
+							paddingVertical: space.rowPadding,
+						}}
+					>
+						{operationDiagnostic.summary}
+					</Text>
+					{operationDiagnostic.detail !== null ? (
+						<>
+							<Row
+								label="Technical details"
+								testID="host-operation-details"
+								accessibilityLabel={
+									operationDetailsOpen ? "Technical details, expanded" : "Technical details, collapsed"
+								}
+								onPress={() => setOperationDetailsOpen((open) => !open)}
+							/>
+							{operationDetailsOpen ? (
+								<Text
+									allowFontScaling={allowFontScaling}
+									testID="host-operation-detail"
+									style={{
+										color: palette.dangerInk,
+										...scaledType(uiType.footnote, scale),
+										fontFamily: fonts.mono,
+										paddingHorizontal: space.rowInset,
+										paddingVertical: space.rowPadding,
+									}}
+								>
+									{operationDiagnostic.detail}
+								</Text>
+							) : null}
+						</>
+					) : null}
 				</Group>
 			) : null}
 			<Group>

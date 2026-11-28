@@ -7,10 +7,12 @@ import {
   type HostRow,
   hostChangedSinceOpened,
   hostFieldError,
+  type NormalizedHostDiagnostic,
+  normalizeHostDiagnostic,
   rootsFromText,
   rootsToText,
 } from "@evener/appwire-client";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import {
   clearedOutcomeLine,
@@ -34,8 +36,10 @@ import { hostsStore, useHostsStore } from "../../../stores/hosts";
 import {
   Button,
   Chip,
+  CodeBlock,
   ConfirmDialog,
   Dialog,
+  Disclosure,
   EmptyState,
   FormRow,
   InlineNotice,
@@ -78,6 +82,7 @@ const CLASS = {
   operation: requireClass(styles.operation, "hosts.module.css", "operation"),
   sheetActions: requireClass(styles.sheetActions, "hosts.module.css", "sheetActions"),
   sheetDivider: requireClass(styles.sheetDivider, "hosts.module.css", "sheetDivider"),
+  diagnostic: requireClass(styles.diagnostic, "hosts.module.css", "diagnostic"),
 };
 
 export interface HostsSectionProps {
@@ -99,9 +104,11 @@ function stateChip(row: HostRow, connecting: boolean) {
 
 // The last attach's failure explains why a host is detached and Connect is
 // back; on an attached or connecting host it is stale. The row and the sheet
-// both show it under this one rule.
-function shownAttachError(row: HostRow, connecting: boolean): string | undefined {
-  return !row.attached && !connecting && row.lastAttachError ? row.lastAttachError : undefined;
+// both show it under this one rule, normalized so only its summary sits
+// inline and the raw text stays in the sheet's Technical details.
+function shownAttachDiagnostic(row: HostRow, connecting: boolean): NormalizedHostDiagnostic | null {
+  if (row.attached || connecting) return null;
+  return normalizeHostDiagnostic(row.lastAttachError, row.lastAttachDiagnostic);
 }
 
 function rowDetail(row: HostRow, connecting: boolean): string | null {
@@ -117,19 +124,23 @@ function rowDetail(row: HostRow, connecting: boolean): string | null {
   // for every host (registry spec 08 §6). Render the server's own value so the
   // pane cannot drift from the wire's answer.
   if (row.origin) parts.push(row.origin);
-  const attachError = shownAttachError(row, connecting);
-  if (attachError !== undefined) parts.push(attachError);
+  const attachDiagnostic = shownAttachDiagnostic(row, connecting);
+  if (attachDiagnostic !== null) parts.push(attachDiagnostic.summary);
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 type HostOperationView = ReturnType<typeof hostOperationView>;
 
 // rowMeta: the list row's one meta line. The operation's own line leads it - a
-// failure's message, or a stopped read's notice - so the reason is on the list
-// rather than only in the sheet; the sheet still shows each in full.
+// failure's normalized summary, or a stopped read's notice - so the reason is
+// on the list rather than only in the sheet; the raw technical detail never
+// appears here, only behind the sheet's Technical details.
 function rowMeta(row: HostRow, connecting: boolean, operationView: HostOperationView | null): string | undefined {
-  const parts = [operationView?.unavailable ?? operationView?.line ?? null, rowDetail(row, connecting)];
-  const meta = parts.filter((part): part is string => part !== null).join(" · ");
+  const parts = [
+    operationView?.unavailable ?? operationView?.diagnostic?.summary ?? operationView?.line ?? null,
+    rowDetail(row, connecting),
+  ];
+  const meta = parts.filter((part): part is string => part !== null && part !== undefined).join(" · ");
   return meta === "" ? undefined : meta;
 }
 
@@ -146,7 +157,8 @@ function hostTrouble(
 ): { reason: "operation-failed" | "operation-unavailable" | "remnant-open"; text: string }[] {
   const trouble: { reason: "operation-failed" | "operation-unavailable" | "remnant-open"; text: string }[] = [];
   if (operationView?.tone === "danger") {
-    const line = operationView.line === null ? "" : `: ${operationView.line}`;
+    const summary = operationView.diagnostic?.summary ?? operationView.line;
+    const line = summary === null || summary === undefined ? "" : `: ${summary}`;
     trouble.push({ reason: "operation-failed", text: `${row.name}: ${operationView.label}${line}` });
   }
   if (operationView !== null && operationView.unavailable !== null) {
@@ -550,6 +562,38 @@ function hostFacts(row: HostRow): PropertyListRow[] {
     }));
 }
 
+interface HostDiagnosticNoticeProps {
+  diagnostic: NormalizedHostDiagnostic | null;
+  /** Stable disclosure identity: one host surface's Technical details is the
+   * same reader choice across re-renders, and a different surface's is not. */
+  disclosureId: string;
+  /** The heal affordance for this diagnostic, when the surface offers one.
+   * Task 8 wires the concrete actions; the notice places them for it. */
+  action?: ReactNode;
+}
+
+/**
+ * HostDiagnosticNotice renders one normalized diagnostic the design system's
+ * way: the clean summary in a danger notice, and the verbatim raw detail
+ * folded behind a collapsed Technical details disclosure (design-system §10,
+ * remote-deploy design §5.3).
+ */
+function HostDiagnosticNotice({ diagnostic, disclosureId, action }: HostDiagnosticNoticeProps) {
+  if (diagnostic === null) return null;
+  return (
+    <div className={CLASS.diagnostic}>
+      <InlineNotice tone="danger" action={action}>
+        {diagnostic.summary}
+      </InlineNotice>
+      {diagnostic.detail !== null && (
+        <Disclosure id={disclosureId} summary="Technical details" data-testid={disclosureId}>
+          <CodeBlock text={diagnostic.detail} />
+        </Disclosure>
+      )}
+    </div>
+  );
+}
+
 function HostSheet({
   row,
   connecting,
@@ -572,7 +616,7 @@ function HostSheet({
   // holds an open remnant carries teardown-retry (escalating to
   // teardown-recover past the bound).
   const repairable = remnantOpen(row);
-  const attachError = shownAttachError(row, connecting);
+  const attachDiagnostic = shownAttachDiagnostic(row, connecting);
   return (
     <Sheet open onClose={onClose} title={row.name} side={isMobile ? "bottom" : "right"}>
       <div ref={focusRoot} className={CLASS.sheetBody}>
@@ -582,7 +626,7 @@ function HostSheet({
         <PropertyList rows={hostFacts(row)} />
         {/* The last attach's own failure, so a background attach that fails
             while the sheet is open explains why Connect is back. */}
-        {attachError !== undefined && <InlineNotice tone="danger">{attachError}</InlineNotice>}
+        <HostDiagnosticNotice diagnostic={attachDiagnostic} disclosureId={`host-attach-diagnostic:${row.name}`} />
         {operationView !== null && (
           // The operation's progress/terminal state (registry spec 08 §13): the
           // chip names the state, the line is the record's own prose - a
@@ -592,7 +636,14 @@ function HostSheet({
             <div className={CLASS.chipRow}>
               <Chip tone={operationView.tone}>{operationView.label}</Chip>
             </div>
-            {operationView.line !== null && <InlineNotice live="off">{operationView.line}</InlineNotice>}
+            {operationView.tone === "danger" ? (
+              <HostDiagnosticNotice
+                diagnostic={operationView.diagnostic}
+                disclosureId={`host-operation-diagnostic:${row.name}`}
+              />
+            ) : (
+              operationView.line !== null && <InlineNotice live="off">{operationView.line}</InlineNotice>
+            )}
             {operationView.replay !== null && (
               <InlineNotice live="off" data-testid="host-operation-replay">
                 {operationView.replay}
@@ -914,6 +965,8 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
   if (state?.phase === "error") recovery = state.recovery;
   else if (planned !== null && planned.refusal !== null) recovery = deployRefusalAction(planned.refusal.kind);
   const noTokenRecovery = noToken !== null ? planNoTokenAction(noToken.staleFacts.reason, noToken.terminal) : "none";
+  const noTokenDiagnostic =
+    noToken === null ? null : normalizeHostDiagnostic(noToken.staleFacts.message, noToken.diagnostic);
 
   return (
     <Dialog
@@ -941,7 +994,7 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
         <Loader label={`Planning deploy for ${name}…`} />
       ) : noToken !== null ? (
         <div className={CLASS.planFields}>
-          <InlineNotice tone="danger">{noToken.staleFacts.message}</InlineNotice>
+          <HostDiagnosticNotice diagnostic={noTokenDiagnostic} disclosureId={`deploy-no-token-diagnostic:${name}`} />
           {noToken.remnantId !== null && (
             <>
               <InlineNotice tone="danger" live="off">

@@ -24,15 +24,24 @@
 
 import type {
   AppwireClientLike,
+  HostDiagnostic,
   HostPlan,
   HostPlanStaleFacts,
   HostTeardownAttestation,
   HostTeardownRecoverResult,
   MethodTypes,
+  NormalizedHostDiagnostic,
   OperationProgressEntry,
   OperationRecord,
+  OperationResult,
 } from "@evener/appwire-client";
-import { friendlyErrorMessage, lifecycleStateIsTerminal, RequestTimeoutError, WireError } from "@evener/appwire-client";
+import {
+  friendlyErrorMessage,
+  lifecycleStateIsTerminal,
+  normalizeHostDiagnostic,
+  RequestTimeoutError,
+  WireError,
+} from "@evener/appwire-client";
 import { create, useStore } from "zustand";
 import { connectedClientPort, connectionStore } from "./connection";
 import { HOST_GATE_TIMEOUT_MS, type HostMutationPair, hostsStore } from "./hosts";
@@ -415,7 +424,15 @@ export type HostPlanPhase =
       notice: string | null;
       refusal: HostOpRefusal | null;
     }
-  | { phase: "no-token"; staleFacts: HostPlanStaleFacts; terminal: boolean; remnantId: string | null }
+  | {
+      phase: "no-token";
+      staleFacts: HostPlanStaleFacts;
+      terminal: boolean;
+      remnantId: string | null;
+      /** The structured reason the plan minted no token; absent on a hub that
+       * predates the field, so the surfaces normalize the stale facts instead. */
+      diagnostic: HostDiagnostic | null;
+    }
   | { phase: "error"; refusal: HostOpRefusal; recovery: HostOpRecovery }
   | { phase: "started" };
 
@@ -455,9 +472,10 @@ export interface HostOperationRef {
   /** The record's progress entries, newest last (08b §10). Empty until the
    * first read answers. */
   progress: OperationProgressEntry[];
-  /** The record's terminal result; absent until a read answers one. The poll
-   * renders a failure's `message` VERBATIM (registry spec 08 §13). */
-  result?: { ok: boolean; message: string };
+  /** The record's terminal result; absent until a read answers one. Its
+   * `message` stays verbatim for the record, and its `diagnostic` is the
+   * structured classification the surfaces render. */
+  result?: OperationResult;
   /** S6's tombstone-replay marker. The generated base types do not name it yet
    * (app_host_ops.go's operationRecordWire leaves `compacted` absent until S6
    * registers it), so the poll reads it structurally: a replayed record renders
@@ -531,6 +549,10 @@ export interface HostOperationView {
    * operation runs, or the terminal result's message — verbatim, never
    * rewritten into a generic failure (§13). */
   line: string | null;
+  /** The terminal result's normalized diagnostic: the clean summary every
+   * surface leads with and the raw detail folded behind Technical details.
+   * Null while the operation is in flight or has no result. */
+  diagnostic: NormalizedHostDiagnostic | null;
   /** The compacted-tombstone note, separate from `line` so the retained result
    * stays verbatim. */
   replay: string | null;
@@ -572,6 +594,8 @@ export function hostOperationView(ref: HostOperationRef): HostOperationView {
   // A record with no result (or an empty message) renders the state chip alone
   // rather than an invented sentence.
   const outcome = ref.result === undefined || ref.result.message === "" ? null : ref.result.message;
+  const diagnostic =
+    ref.result === undefined ? null : normalizeHostDiagnostic(ref.result.message, ref.result.diagnostic);
   let tone: HostOperationView["tone"] = "neutral";
   let label = `${kind} ${ref.state}`;
   // A state outside the wire's closed set still shows the record's own prose:
@@ -609,6 +633,7 @@ export function hostOperationView(ref: HostOperationRef): HostOperationView {
     tone,
     label,
     line,
+    diagnostic,
     replay:
       ref.compacted === true
         ? "This record was replayed from a compacted operation; the result shown is its retained terminal outcome."
@@ -877,7 +902,7 @@ function recordToOperationRef(record: OperationRecord): HostOperationRef {
     incarnationId: record.incarnationId,
     fetched: true,
   };
-  if (record.result !== undefined) ref.result = { ok: record.result.ok, message: record.result.message };
+  if (record.result !== undefined) ref.result = record.result;
   if ((record as { compacted?: unknown }).compacted === true) ref.compacted = true;
   return ref;
 }
@@ -1091,6 +1116,7 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
               staleFacts: result.staleFacts,
               terminal: result.terminal,
               remnantId: result.remnantId ?? null,
+              diagnostic: result.diagnostic ?? null,
             },
           },
         }));

@@ -256,6 +256,26 @@ describe("plan", () => {
     expect(state.remnantId).toBeNull();
   });
 
+  test("a no-token response retains its structured diagnostic", async () => {
+    const fake = connectReadyFakeClient();
+    const diagnostic = {
+      code: "controller-dirty",
+      summary: 'controller "beta" was built from a dirty source tree',
+      detail: "sshconn: controller restart required: branch main has uncommitted changes",
+    };
+    fake.on("evener/host/plan", () => ({
+      outcome: "no-token",
+      staleFacts: { message: diagnostic.summary, attached: true, reason: "refresh-failed" },
+      terminal: false,
+      diagnostic,
+    }));
+    await hostOpsStore.getState().plan("beta");
+
+    const state = hostOpsStore.getState().plans.beta;
+    if (state?.phase !== "no-token") throw new Error("unreachable");
+    expect(state.diagnostic).toEqual(diagnostic);
+  });
+
   test("an envelope refusal publishes the classified refusal", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/host/plan", () => {
@@ -1001,6 +1021,7 @@ describe("operations polling (S15)", () => {
       tone: "attention",
       label: "Deploying…",
       line: "pushing evener",
+      diagnostic: null,
       replay: null,
       unavailable: null,
     });
@@ -1041,6 +1062,55 @@ describe("operations polling (S15)", () => {
     // Exact equality: §13's verbatim 04b error, never rewritten, prefixed, or
     // generalised into a generic failure.
     expect(view.line).toBe(verbatim);
+  });
+
+  test("a terminal failure's structured diagnostic is retained and normalized for the surfaces", async () => {
+    const fake = connectReadyFakeClient();
+    const diagnostic = {
+      code: "ssh-host-key",
+      summary: 'host "beta"\'s SSH host key could not be verified',
+      detail: "sshconn: run failed: exit status 255: Host key verification failed.",
+      heal: { kind: "edit-host" },
+    };
+    await startedDeploy(fake, () => ({
+      operations: [
+        operationRecord({
+          state: "failed",
+          result: { ok: false, message: diagnostic.summary, diagnostic },
+        }),
+      ],
+    }));
+
+    await hostOpsStore.getState().pollOperation("beta");
+
+    const ref = hostOpsStore.getState().operations.beta;
+    if (ref === undefined) throw new Error("unreachable");
+    expect(ref.result?.diagnostic).toEqual(diagnostic);
+    expect(hostOperationView(ref).diagnostic).toEqual({
+      code: "ssh-host-key",
+      summary: diagnostic.summary,
+      detail: diagnostic.detail,
+      heal: diagnostic.heal,
+    });
+  });
+
+  test("a legacy raw result message normalizes without a structured diagnostic", async () => {
+    const fake = connectReadyFakeClient();
+    const raw = 'command "uname -s": run failed: exit status 255: Host key verification failed.';
+    await startedDeploy(fake, () => ({
+      operations: [operationRecord({ state: "failed", result: { ok: false, message: raw } })],
+    }));
+
+    await hostOpsStore.getState().pollOperation("beta");
+
+    const ref = hostOpsStore.getState().operations.beta;
+    if (ref === undefined) throw new Error("unreachable");
+    expect(hostOperationView(ref).diagnostic).toEqual({
+      code: "unknown",
+      summary: "Host key verification failed.",
+      detail: raw,
+      heal: null,
+    });
   });
 
   test("a terminal read ends the loop: no further reads, and the rows refresh", async () => {

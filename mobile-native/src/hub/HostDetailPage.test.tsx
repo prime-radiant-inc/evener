@@ -1,4 +1,4 @@
-import { createHubUpdateController, type HostRow, WireError } from "@evener/appwire-client";
+import { createHubUpdateController, type HostRow, type OperationRecord, WireError } from "@evener/appwire-client";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { act } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
@@ -61,7 +61,7 @@ async function mount(fleet: ScriptedFleet, name: string, options: { ready?: bool
 	const context: HubSheetContextValue = {
 		hubId: "hub-1",
 		hubName: "magic-kingdom",
-		client: null,
+		client: fleet.client as unknown as HubSheetContextValue["client"],
 		ready: options.ready ?? true,
 		canUseConnection: () => options.ready ?? true,
 		updates,
@@ -140,7 +140,7 @@ it("puts an offline host's state in the attention ink, its last error in Menlo, 
 	expect(page.button("Connect")).not.toBeNull();
 });
 
-it("keeps the last error inside its own group, in footnote Menlo and the danger ink (hub.js:67)", async () => {
+it("keeps the last error inside its own group, as danger footnote text rather than a mono dump", async () => {
 	const page = await mount(
 		scriptedFleet([hostRow("attic", { attached: false, origin: "sidecar", lastAttachError: "ssh: connect refused" })]),
 		"attic",
@@ -151,10 +151,120 @@ it("keeps the last error inside its own group, in footnote Menlo and the danger 
 	).toHaveLength(1);
 	expect(error?.props.children).toBe("ssh: connect refused");
 	const style = Object.assign({}, ...[error?.props.style].flat());
-	expect(style.fontFamily).toBe(fonts.mono);
+	expect(style.fontFamily).toBeUndefined();
 	expect(style.color).toBe(palettes.light.dangerInk);
 	// Footnote-sized, as the prototype's 13px, not a 17pt row label.
 	expect(style.fontSize).toBe(uiType.footnote.fontSize);
+});
+
+function operationRecord(overrides: Partial<OperationRecord> = {}): OperationRecord {
+	return {
+		id: "op-20",
+		clientOperationId: "client-op-20",
+		host: "m5max",
+		generation: 2,
+		incarnationId: "m5max-2",
+		kind: "deploy",
+		state: "failed",
+		createdAt: "2026-09-28T08:00:00Z",
+		updatedAt: "2026-09-28T08:05:00Z",
+		hostRemoved: false,
+		...overrides,
+	};
+}
+
+it("hides an attach diagnostic's raw detail until Technical details is tapped", async () => {
+	const diagnostic = {
+		code: "ssh-host-key",
+		summary: 'host "attic"\'s SSH host key could not be verified',
+		detail: "sshconn: run failed: exit status 255: Host key verification failed.",
+		heal: { kind: "edit-host" },
+	};
+	const page = await mount(
+		scriptedFleet([
+			hostRow("attic", {
+				attached: false,
+				origin: "sidecar",
+				lastAttachError: diagnostic.summary,
+				lastAttachDiagnostic: diagnostic,
+			}),
+		]),
+		"attic",
+	);
+	expect(page.lastError().map((node) => textOf(node))).toEqual([diagnostic.summary]);
+	expect(renderedText(page.tree)).not.toContain(diagnostic.detail);
+
+	await act(async () => page.tree.root.findByProps({ testID: "host-last-error-details" }).props.onPress());
+	const detail = page.tree.root.findByProps({ testID: "host-last-error-detail" });
+	expect(textOf(detail)).toBe(diagnostic.detail);
+	expect(Object.assign({}, ...[detail.props.style].flat()).fontFamily).toBe(fonts.mono);
+});
+
+it("reads the newest operation for an online host and shows its failure behind Technical details", async () => {
+	const diagnostic = {
+		code: "evener-path-mismatch",
+		summary: 'host "m5max" runs a different evener binary than the configured path',
+		detail: "sshconn: hub restart failed: exit status 1: /opt/evener/evener",
+		heal: { kind: "adopt-running-path", targetPath: "/opt/evener/evener" },
+	};
+	const fleet = scriptedFleet([hostRow("m5max", { generation: 2, incarnationId: "m5max-2" })]);
+	fleet.client.on("evener/host/operations", () => ({
+		operations: [
+			operationRecord({
+				state: "failed",
+				result: { ok: false, message: diagnostic.summary, diagnostic },
+			}),
+		],
+	}));
+	const page = await mount(fleet, "m5max");
+
+	expect(fleet.calls.find((call) => call.method === "evener/host/operations")?.params).toEqual({
+		name: "m5max",
+		latest: true,
+		limit: 50,
+	});
+	expect(textOf(page.tree.root.findByProps({ testID: "host-last-operation" }))).toBe(diagnostic.summary);
+	expect(renderedText(page.tree)).not.toContain(diagnostic.detail);
+
+	await act(async () => page.tree.root.findByProps({ testID: "host-operation-details" }).props.onPress());
+	expect(textOf(page.tree.root.findByProps({ testID: "host-operation-detail" }))).toBe(diagnostic.detail);
+});
+
+it("falls back to the newest current-incarnation record when an older hub ignores latest", async () => {
+	const older = {
+		code: "deploy-failed",
+		summary: "the previous incarnation's deploy failed",
+		detail: "sshconn: exit status 1: previous incarnation",
+	};
+	const current = {
+		code: "restart-failed",
+		summary: "the current incarnation's restart failed",
+		detail: "sshconn: exit status 1: current incarnation",
+	};
+	const fleet = scriptedFleet([hostRow("m5max", { generation: 2, incarnationId: "m5max-2" })]);
+	fleet.client.on("evener/host/operations", () => ({
+		operations: [
+			operationRecord({
+				id: "op-1",
+				generation: 1,
+				incarnationId: "m5max-1",
+				state: "failed",
+				result: { ok: false, message: older.summary, diagnostic: older },
+			}),
+			operationRecord({ id: "op-2", generation: 2, incarnationId: "m5max-2", state: "running" }),
+			operationRecord({
+				id: "op-3",
+				generation: 2,
+				incarnationId: "m5max-2",
+				state: "failed",
+				result: { ok: false, message: current.summary, diagnostic: current },
+			}),
+		],
+	}));
+	const page = await mount(fleet, "m5max");
+
+	expect(textOf(page.tree.root.findByProps({ testID: "host-last-operation" }))).toBe(current.summary);
+	expect(renderedText(page.tree)).not.toContain(older.summary);
 });
 
 it("offers no Connect while the hub is already reaching for the host", async () => {
