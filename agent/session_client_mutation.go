@@ -605,7 +605,7 @@ func missingScratchAttachment(files []schema.AttachedFile) error {
 // reconnecting client that holds only their IDs. Unknown IDs are omitted.
 func (s *Session) ClientMutationStatus(ids []string) []appwire.MutationReceipt {
 	if s == nil || s.clientMutations == nil || len(ids) == 0 {
-		return nil
+		return []appwire.MutationReceipt{}
 	}
 	return clientMutationReceipts(s.ID(), s.clientMutations.snapshot(), ids)
 }
@@ -613,6 +613,11 @@ func (s *Session) ClientMutationStatus(ids []string) []appwire.MutationReceipt {
 // clientMutationReceipts projects the journal's answer for each named mutation.
 // A record's own projection state is authoritative: an accepted-but-unrecorded
 // mutation must not report itself reflected.
+//
+// Only a settled record is reported. An in-flight mutation may still be settled
+// by its retry, and a rejected one was never accepted: a client that never saw
+// its acceptance receipt must retry -- taking over the in-flight record or
+// receiving the journaled rejection -- rather than believe it landed.
 func clientMutationReceipts(threadID string, snapshot clientMutationSnapshot, ids []string) []appwire.MutationReceipt {
 	receipts := make([]appwire.MutationReceipt, 0, len(ids))
 	for _, id := range ids {
@@ -620,7 +625,10 @@ func clientMutationReceipts(threadID string, snapshot clientMutationSnapshot, id
 		if !ok {
 			continue
 		}
-		receipts = append(receipts, mutationReceipt(threadID, record, appwire.MutationDispositionApplied, record.ProjectionState))
+		switch record.OperationState {
+		case clientMutationOperationApplied, clientMutationOperationTerminal:
+			receipts = append(receipts, mutationReceipt(threadID, record, appwire.MutationDispositionApplied, record.ProjectionState))
+		}
 	}
 	return receipts
 }

@@ -76,7 +76,11 @@ func (s *Server) handleAppMutationStatus(_ context.Context, params appwire.Mutat
 	if fn == nil {
 		return appwire.MutationStatusResponse{}, appwire.Unavailable("mutation status not available")
 	}
-	return appwire.MutationStatusResponse{Receipts: fn(params.ClientMutationIDs)}, nil
+	receipts := fn(params.ClientMutationIDs)
+	if receipts == nil {
+		receipts = []appwire.MutationReceipt{}
+	}
+	return appwire.MutationStatusResponse{Receipts: receipts}, nil
 }
 
 func (s *Server) handleAppThreadList(_ context.Context, params appwire.ThreadListParams) (appwire.ThreadListResponse, error) {

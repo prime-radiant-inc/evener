@@ -402,31 +402,28 @@ func AddressedImageProjector(image llm.ImageData) appwire.InputItem {
 	return item
 }
 
-// UserFacingText concatenates a message's text parts the way Message.Text
-// does, except parts flagged as machinery — llm.ContentPart.Machinery, the
-// notifications the session manufactured for the model (e.g. the
-// stored-attachment path note for a pasted image), which the live stream
-// keeps out of the user bubble and reload must match. Filtering matches the
-// flag alone, never the text shape: an unflagged part is the user's own
-// words even when it is exactly a machinery block pasted verbatim. Entries
-// written before the flag existed get their block-shaped parts flagged by
-// transcript.DecodeEntry's migration before they reach here. A message whose
-// only content is machinery (a cancelled-watches notice routed as steering)
-// keeps its full text — the live stream projects that text as-is, and
-// stripping it would delete the reloaded item outright. An image-bearing
-// turn keeps its stripped text even when empty: the image is the bubble.
+// UserFacingTextForTurn concatenates a message's text parts the way
+// Message.Text does, except parts flagged as machinery —
+// llm.ContentPart.Machinery, the notifications the session manufactured for
+// the model (e.g. the stored-attachment path note for a pasted image), which
+// the live stream keeps out of the user bubble and reload must match.
+// Filtering matches the flag alone, never the text shape: an unflagged part is
+// the user's own words even when it is exactly a machinery block pasted
+// verbatim. Entries written before the flag existed get their block-shaped
+// parts flagged by transcript.DecodeEntry's migration before they reach here.
+//
+// hasFiles names a recorded turn that also carries non-inline attachments
+// (schema.Turn.Files). A file-only turn has no user prose of its own — its
+// bubble is the attachment list — so it projects an empty text instead of
+// falling back to the machinery manifest the model reads. hasFiles false keeps
+// the machinery-only fallback: a message whose only content is machinery (a
+// cancelled-watches notice routed as steering) keeps its full text, because
+// the live stream projects that text as-is and stripping it would delete the
+// reloaded item outright. An image-bearing turn keeps its stripped text even
+// when empty: the image is the bubble.
+//
 // Exported because agent's fork/edit surface (ForkSessionAtUserTurn) hands a
 // stored turn's text back as editable input and must apply the same rule.
-func UserFacingText(msg llm.Message) string {
-	return UserFacingTextForTurn(msg, false)
-}
-
-// UserFacingTextForTurn is UserFacingText for a recorded turn that also
-// carries non-inline attachments (schema.Turn.Files). A file-only turn has no
-// user prose of its own — its bubble is the attachment list — so it projects
-// an empty text instead of falling back to the machinery manifest the model
-// reads. hasFiles false keeps UserFacingText's machinery-only fallback, which
-// is what a cancelled-watches notice needs.
 func UserFacingTextForTurn(msg llm.Message, hasFiles bool) string {
 	var b strings.Builder
 	hasInline := false

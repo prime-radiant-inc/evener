@@ -30,6 +30,9 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		if ok {
 			resp, callErr := status.MutationStatus(ctx, params)
 			if callErr == nil {
+				if resp.Receipts == nil {
+					resp.Receipts = []appwire.MutationReceipt{}
+				}
 				return resp, nil
 			}
 			srcErr = callErr
@@ -45,10 +48,10 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		if err != nil {
 			return appwire.MutationStatusResponse{}, appwire.InternalError("read persisted mutation status: " + err.Error())
 		}
+		if receipts == nil {
+			receipts = []appwire.MutationReceipt{}
+		}
 		return appwire.MutationStatusResponse{Receipts: receipts}, nil
 	}
-	if srcErr != nil {
-		return appwire.MutationStatusResponse{}, srcErr
-	}
-	return appwire.MutationStatusResponse{}, appwire.Unavailable("session not found")
+	return appwire.MutationStatusResponse{}, srcErr
 }

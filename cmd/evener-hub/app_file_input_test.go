@@ -77,6 +77,24 @@ func TestValidateAppWireInputFileCaps(t *testing.T) {
 	}
 }
 
+// TestValidateAppWireInputCountsExistingAttachments pins that the ids a
+// mutation would consume count toward the attachment ceiling alongside the new
+// items: six already-attached images plus three files exceeds eight, while six
+// plus two fits.
+func TestValidateAppWireInputCountsExistingAttachments(t *testing.T) {
+	t.Parallel()
+	file := func() appwire.InputItem {
+		return appwire.InputItem{Type: "file", Name: "f.bin", Data: []byte("x")}
+	}
+	threeFiles := []appwire.InputItem{file(), file(), file()}
+	if err := validateAppWireInputItemsWithExisting(threeFiles, 6); err == nil {
+		t.Fatal("validateAppWireInputItemsWithExisting accepted six existing plus three file items (nine attachments)")
+	}
+	if err := validateAppWireInputItemsWithExisting(threeFiles[:2], 6); err != nil {
+		t.Fatalf("validateAppWireInputItemsWithExisting rejected six existing plus two file items (eight attachments): %v", err)
+	}
+}
+
 // fileInputStubSource is a registered source that answers only what thread/start
 // routing asks of it: its id, and whether the attached peer takes files. The
 // embedded nil Source keeps every other call a panic, so a test that reaches one
@@ -314,5 +332,22 @@ func TestMutationStatusColdLocalSessionReadsPersistedJournal(t *testing.T) {
 	}
 	if len(resp.Receipts) != 1 || resp.Receipts[0].ClientMutationID != "cm_cold" {
 		t.Fatalf("receipts = %+v, want exactly cm_cold", resp.Receipts)
+	}
+
+	// A cold store that knows none of the named ids answers with an empty
+	// array, not null.
+	empty, err := hubMutationStatus(t.Context(), cfg, registry, appwire.MutationStatusParams{
+		Ref:               "local:" + sessionID,
+		ClientMutationIDs: []string{"cm_unknown"},
+	})
+	if err != nil {
+		t.Fatalf("hubMutationStatus(unknown id): %v", err)
+	}
+	encodedEmpty, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatalf("marshal empty mutation status: %v", err)
+	}
+	if got, want := string(encodedEmpty), `{"receipts":[]}`; got != want {
+		t.Fatalf("empty mutation status = %s, want %s", got, want)
 	}
 }

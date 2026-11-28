@@ -191,6 +191,31 @@ func TestAppWireMutationStatusReturnsReceipts(t *testing.T) {
 	}
 }
 
+// TestAppWireMutationStatusEmptyReceiptsSerializesAsArray pins the answer a
+// reconnect settles against when the session knows none of the named
+// mutations: receipts serializes as [] and never null.
+func TestAppWireMutationStatusEmptyReceiptsSerializesAsArray(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "th_1")
+	srv.SetClientMutationStatusFunc(func([]string) []appwire.MutationReceipt { return nil })
+
+	response, err := srv.handleAppMutationStatus(context.Background(), appwire.MutationStatusParams{
+		Ref:               "local:th_1",
+		ThreadID:          "th_1",
+		ClientMutationIDs: []string{"cm-unknown"},
+	})
+	if err != nil {
+		t.Fatalf("handleAppMutationStatus: %v", err)
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		t.Fatalf("marshal mutation status response: %v", err)
+	}
+	if got, want := string(encoded), `{"receipts":[]}`; got != want {
+		t.Fatalf("mutation status response = %s, want %s", got, want)
+	}
+}
+
 // TestAppWireQueueFileCountsPassThrough pins the queue projection: the
 // daemon publishes the session's per-entry file counts verbatim, and omits the
 // key entirely when every queued entry has no files.

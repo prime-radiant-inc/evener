@@ -717,6 +717,15 @@ type Session struct {
 	// clientMutationInterruptJoined observes a same-ID interrupt owner join in
 	// deterministic concurrency tests. Nil in production.
 	clientMutationInterruptJoined func()
+	// uploadsInitMu serializes the one-time uploads directory creation and its
+	// leftover staging sweep, so a concurrent caller cannot stage into the
+	// directory while another caller's sweep is still removing leftovers.
+	uploadsInitMu sync.Mutex
+	// uploadsSweepDone records that this session's one-time uploads sweep ran.
+	uploadsSweepDone bool
+	// uploadsSweepHook is a deterministic test seam inside the one-time sweep.
+	// Nil in production.
+	uploadsSweepHook func()
 	// restoredClientMutationTurns is the complete transcript identity index
 	// captured before ResumeHistory compacts model context.
 	restoredClientMutationTurns map[string]string

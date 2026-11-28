@@ -1017,6 +1017,7 @@ func combineClientMutationInputs(entries []clientMutationQueueEntry, extra []app
 	var skillNames []string
 	var commandNames []string
 	var mentions []appwire.InputMention
+	var fileItems []appwire.InputItem
 	var textOffset int
 	appendInput := func(queued queuedInput) {
 		if strings.TrimSpace(queued.Text) != "" {
@@ -1036,11 +1037,48 @@ func combineClientMutationInputs(entries []clientMutationQueueEntry, extra []app
 	}
 	for _, entry := range entries {
 		appendInput(queuedInputFromClientMutation(entry))
+		fileItems = append(fileItems, clientMutationFileInputItems(entry.Files)...)
 	}
 	if len(extra) > 0 {
 		appendInput(queuedInputFromClientMutation(clientMutationQueueEntry{Input: extra}))
+		fileItems = append(fileItems, sanitizedFileInputItems(extra)...)
 	}
-	return clientMutationInputWithMentions(strings.Join(texts, "\n\n"), images, skillNames, mentions, commandNames)
+	input := clientMutationInputWithMentions(strings.Join(texts, "\n\n"), images, skillNames, mentions, commandNames)
+	return append(input, fileItems...)
+}
+
+// clientMutationFileInputItems describes the given attachments as the
+// {type:"file"} items a pending-input projection carries: name, media type, and
+// marker only, never bytes or a path.
+func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputItem {
+	if len(files) == 0 {
+		return nil
+	}
+	items := make([]appwire.InputItem, 0, len(files))
+	for _, file := range files {
+		item := appwire.InputItem{Type: "file", Name: file.Name, MediaType: file.MediaType}
+		if file.Marker > 0 {
+			item.Metadata = map[string]string{"marker": strconv.Itoa(file.Marker)}
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// sanitizedFileInputItems returns copies of the {type:"file"} items in input
+// with the byte and path fields cleared, so an input rebuilt from a canonical
+// payload still names its attachments without carrying their bytes.
+func sanitizedFileInputItems(input []appwire.InputItem) []appwire.InputItem {
+	var items []appwire.InputItem
+	for _, item := range input {
+		if item.Type != "file" {
+			continue
+		}
+		item.Data = nil
+		item.Path = ""
+		items = append(items, item)
+	}
+	return items
 }
 
 // clientMutationEntryFiles collects the attachments the given queue entries

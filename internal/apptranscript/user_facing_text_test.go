@@ -147,12 +147,12 @@ func TestProjectTurnSteeringFlaggedMachineryOnlyKeepsFullText(t *testing.T) {
 	}
 }
 
-// TestUserFacingTextKeepsVerbatimMachineryPasteWithImage: THE verbatim-paste
+// TestUserFacingTextForTurnKeepsVerbatimMachineryPasteWithImage: THE verbatim-paste
 // gap. A user pasting the exact machinery block as their whole message, with
 // an image attached, must keep their text — the block shape alone must never
 // decide visibility, because the user's paste has the same shape as the
 // session's own notes.
-func TestUserFacingTextKeepsVerbatimMachineryPasteWithImage(t *testing.T) {
+func TestUserFacingTextForTurnKeepsVerbatimMachineryPasteWithImage(t *testing.T) {
 	msg := llm.Message{
 		Role: llm.RoleUser,
 		Content: []llm.ContentPart{
@@ -160,27 +160,27 @@ func TestUserFacingTextKeepsVerbatimMachineryPasteWithImage(t *testing.T) {
 			{Kind: llm.ContentText, Text: notificationNote},
 		},
 	}
-	if got, want := UserFacingText(msg), notificationNote; got != want {
-		t.Fatalf("UserFacingText on a verbatim paste = %q, want the user's own block %q", got, want)
+	if got, want := UserFacingTextForTurn(msg, false), notificationNote; got != want {
+		t.Fatalf("UserFacingTextForTurn on a verbatim paste = %q, want the user's own block %q", got, want)
 	}
 }
 
-// TestUserFacingTextKeepsVerbatimMachineryPasteWithoutImage: the lone-paste
+// TestUserFacingTextForTurnKeepsVerbatimMachineryPasteWithoutImage: the lone-paste
 // variant — one unflagged block part and nothing else — must also survive.
-func TestUserFacingTextKeepsVerbatimMachineryPasteWithoutImage(t *testing.T) {
+func TestUserFacingTextForTurnKeepsVerbatimMachineryPasteWithoutImage(t *testing.T) {
 	msg := llm.Message{
 		Role:    llm.RoleUser,
 		Content: []llm.ContentPart{{Kind: llm.ContentText, Text: notificationNote}},
 	}
-	if got, want := UserFacingText(msg), notificationNote; got != want {
-		t.Fatalf("UserFacingText on a lone paste = %q, want the user's own block %q", got, want)
+	if got, want := UserFacingTextForTurn(msg, false), notificationNote; got != want {
+		t.Fatalf("UserFacingTextForTurn on a lone paste = %q, want the user's own block %q", got, want)
 	}
 }
 
-// TestUserFacingTextStripsFlaggedPartRegardlessOfShape: the flag alone
+// TestUserFacingTextForTurnStripsFlaggedPartRegardlessOfShape: the flag alone
 // decides. A flagged part whose text is not block-shaped still strips from
 // user-facing text; an unflagged part with the same text would stay.
-func TestUserFacingTextStripsFlaggedPartRegardlessOfShape(t *testing.T) {
+func TestUserFacingTextForTurnStripsFlaggedPartRegardlessOfShape(t *testing.T) {
 	msg := llm.Message{
 		Role: llm.RoleUser,
 		Content: []llm.ContentPart{
@@ -188,8 +188,8 @@ func TestUserFacingTextStripsFlaggedPartRegardlessOfShape(t *testing.T) {
 			llm.MachineryText("internal session note"),
 		},
 	}
-	if got, want := UserFacingText(msg), "user prose"; got != want {
-		t.Fatalf("UserFacingText = %q, want %q (the flagged part must strip on the flag alone)", got, want)
+	if got, want := UserFacingTextForTurn(msg, false), "user prose"; got != want {
+		t.Fatalf("UserFacingTextForTurn = %q, want %q (the flagged part must strip on the flag alone)", got, want)
 	}
 }
 
@@ -222,9 +222,6 @@ func TestUserFacingTextForTurnFileOnlyIsEmpty(t *testing.T) {
 	// what a cancelled-watches notice needs.
 	if got := UserFacingTextForTurn(msg, false); got == "" {
 		t.Fatal("machinery-only text without files must keep its text")
-	}
-	if got := UserFacingText(msg); got == "" {
-		t.Fatal("UserFacingText must keep machinery-only text")
 	}
 }
 

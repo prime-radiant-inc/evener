@@ -54,6 +54,10 @@ const (
 	// collision fallback carries: enough to separate distinct content, short
 	// enough to stay readable.
 	attachmentCollisionSHALen = 8
+	// attachmentExtMaxBytes caps the sanitized extension, so a stem at its own
+	// cap plus the collision suffix plus the extension still fits the
+	// filesystem's per-component limit (NAME_MAX, 255).
+	attachmentExtMaxBytes = 255 - attachmentStemMaxBytes - (1 + attachmentCollisionSHALen)
 	// attachmentFallbackName is the stem an empty or unusable original name
 	// degrades to, with a media-typed extension when one is known.
 	attachmentFallbackName = "attachment"
@@ -90,10 +94,18 @@ func (s *Session) persistInputImages(images []ImageAttachment) []ImageAttachment
 	// tool (role toolsets are plugin-configurable) must not hear that promise.
 	// The stored bytes are for later readers regardless.
 	announceStoredPath := s.reg.Get("read_file") != nil
-	uploadsDir, _, err := s.ensureUploadsDir()
+	uploadsDir, createdScratch, err := s.ensureUploadsDir()
 	if err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("persist input attachments: %v", err)})
 		return out
+	}
+	if createdScratch {
+		// The session metadata that names the scratch must land before a turn
+		// references a path inside it. A failed save degrades like a failed
+		// write: the image still rides the turn inline, with a warning.
+		if saveErr := s.saveMeta(); saveErr != nil {
+			s.emit(events.WarningData{Message: fmt.Sprintf("persist session scratch: %v", saveErr)})
+		}
 	}
 	for i := range out {
 		if out[i].Path != "" {
@@ -124,9 +136,10 @@ func (s *Session) persistInputImages(images []ImageAttachment) []ImageAttachment
 // directory: MkdirAll's Stat follows a symlink planted there, so without the
 // check a link would succeed and be written through.
 //
-// A scratch this call provisioned is swept for leftover staging files: the
-// directory can have been reopened after a crash, and no other operation in
-// this process can be staging into it yet (the lease was just taken).
+// The directory's first use in this session sweeps leftover staging files: the
+// tree can have been reopened after a crash. The sweep runs under
+// uploadsInitMu and completes before any caller receives the directory, so a
+// file another caller staged in that window is never mistaken for a leftover.
 func (s *Session) ensureUploadsDir() (uploadsDir string, createdScratch bool, err error) {
 	le, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
 	if !ok {
@@ -140,10 +153,16 @@ func (s *Session) ensureUploadsDir() (uploadsDir string, createdScratch bool, er
 		return "", false, errors.New("attachment materialization requires a session scratch directory")
 	}
 	uploads := filepath.Join(scratch, uploadsSubdir)
+	s.uploadsInitMu.Lock()
+	defer s.uploadsInitMu.Unlock()
 	if err := ensurePrivateDir(uploads); err != nil {
 		return "", created, err
 	}
-	if created {
+	if !s.uploadsSweepDone {
+		s.uploadsSweepDone = true
+		if s.uploadsSweepHook != nil {
+			s.uploadsSweepHook()
+		}
 		sweepStagedAttachmentTemps(uploads)
 	}
 	return uploads, created, nil
@@ -409,12 +428,17 @@ func sanitizeAttachmentComponent(s string) string {
 }
 
 // sanitizeAttachmentExtension keeps an extension's leading dot and restricts
-// its body the same way as a stem, dropping the dot when nothing is left.
+// its body the same way as a stem, dropping the dot when nothing is left. The
+// body is capped so a long pseudo-extension cannot push a promoted name past
+// NAME_MAX; compound extensions like .tar.gz are well inside the cap.
 func sanitizeAttachmentExtension(ext string) string {
 	if !strings.HasPrefix(ext, ".") {
 		return ""
 	}
 	body := sanitizeAttachmentComponent(strings.TrimPrefix(ext, "."))
+	if len(body) > attachmentExtMaxBytes-1 {
+		body = strings.TrimRight(body[:attachmentExtMaxBytes-1], "._")
+	}
 	if body == "" {
 		return ""
 	}

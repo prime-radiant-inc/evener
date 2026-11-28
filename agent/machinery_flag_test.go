@@ -11,7 +11,7 @@ import (
 
 // Every producer that manufactures machinery notification content for a
 // persisted message must set the part's Machinery flag at construction:
-// display-side filtering (apptranscript.UserFacingText) matches the flag
+// display-side filtering (apptranscript.UserFacingTextForTurn) matches the flag
 // alone, so an unflagged machinery note would leak into reloaded bubbles —
 // and an unflagged exact-block part is indistinguishable from a user pasting
 // the same block verbatim. These tests pin each producer site.

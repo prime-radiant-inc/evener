@@ -3398,3 +3398,198 @@ func TestClientMutationProjectionCarriesFileCounts(t *testing.T) {
 		t.Fatalf("FileCounts = %v, want [0 1] aligned with Preview %v", queue.FileCounts, queue.Preview)
 	}
 }
+
+// TestClientMutationStatusEmptyIsNonNil pins the wire shape a reconnecting
+// client settles against: a target that knows none of the named mutations
+// answers with an empty receipts array, which serializes as [] and never null.
+func TestClientMutationStatusEmptyIsNonNil(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	for _, tc := range []struct {
+		name string
+		ids  []string
+	}{
+		{"unknown ids", []string{"cm-never-journaled"}},
+		{"no ids", nil},
+	} {
+		live := s.ClientMutationStatus(tc.ids)
+		if live == nil {
+			t.Fatalf("%s: ClientMutationStatus returned nil receipts", tc.name)
+		}
+		if len(live) != 0 {
+			t.Fatalf("%s: ClientMutationStatus = %+v, want no receipts", tc.name, live)
+		}
+		encoded, err := json.Marshal(appwire.MutationStatusResponse{Receipts: live})
+		if err != nil {
+			t.Fatalf("%s: marshal status response: %v", tc.name, err)
+		}
+		if got, want := string(encoded), `{"receipts":[]}`; got != want {
+			t.Fatalf("%s: status response = %s, want %s", tc.name, got, want)
+		}
+	}
+
+	// An absent journal store answers the same way as one that never saw the id.
+	durable, err := ReadPersistedClientMutationStatus(t.TempDir(), s.ID(), []string{"cm-never-journaled"})
+	if err != nil {
+		t.Fatalf("ReadPersistedClientMutationStatus: %v", err)
+	}
+	if durable == nil {
+		t.Fatal("ReadPersistedClientMutationStatus returned nil receipts for an absent journal")
+	}
+	if len(durable) != 0 {
+		t.Fatalf("ReadPersistedClientMutationStatus = %+v, want no receipts", durable)
+	}
+	encoded, err := json.Marshal(appwire.MutationStatusResponse{Receipts: durable})
+	if err != nil {
+		t.Fatalf("marshal persisted status response: %v", err)
+	}
+	if got, want := string(encoded), `{"receipts":[]}`; got != want {
+		t.Fatalf("persisted status response = %s, want %s", got, want)
+	}
+}
+
+// TestClientMutationReceiptsSkipsInFlightAndRejected pins which journal states
+// settle a reconnecting client. An in-flight mutation may still be settled by
+// its retry, and a rejected one was never accepted; a client that never saw its
+// acceptance receipt must retry rather than believe it landed. Applied and
+// terminal records are settled and reported.
+func TestClientMutationReceiptsSkipsInFlightAndRejected(t *testing.T) {
+	t.Parallel()
+	snapshot := clientMutationSnapshot{Journal: map[string]clientMutationRecord{
+		"cm-in-flight": {
+			ClientMutationID: "cm-in-flight",
+			OperationState:   clientMutationOperationInFlight,
+		},
+		"cm-rejected": {
+			ClientMutationID: "cm-rejected",
+			OperationState:   clientMutationOperationRejected,
+			Rejection:        &clientMutationRejection{Code: 400},
+		},
+		"cm-applied": {
+			ClientMutationID: "cm-applied",
+			OperationState:   clientMutationOperationApplied,
+			StableTurnID:     "turn-applied",
+			ProjectionState:  appwire.MutationProjectionPending,
+		},
+		"cm-terminal": {
+			ClientMutationID: "cm-terminal",
+			OperationState:   clientMutationOperationTerminal,
+			StableTurnID:     "turn-terminal",
+			ProjectionState:  appwire.MutationProjectionRemoved,
+		},
+	}}
+	receipts := clientMutationReceipts("sess", snapshot, []string{
+		"cm-in-flight", "cm-rejected", "cm-applied", "cm-terminal",
+	})
+	if len(receipts) != 2 {
+		t.Fatalf("clientMutationReceipts = %+v, want only the applied and terminal records", receipts)
+	}
+	if receipts[0].ClientMutationID != "cm-applied" || receipts[0].TurnID != "turn-applied" {
+		t.Fatalf("first receipt = %+v, want the applied record", receipts[0])
+	}
+	if receipts[1].ClientMutationID != "cm-terminal" || receipts[1].TurnID != "turn-terminal" {
+		t.Fatalf("second receipt = %+v, want the terminal record", receipts[1])
+	}
+}
+
+// TestClientMutationDrainKeepsFileItemsInPendingInput pins that draining queued
+// file attachments into steering keeps a {type:"file"} placeholder for each
+// attachment in the pending input, drained entries first, with neither bytes nor
+// a path. Without it the reconnect projection loses the attachment items.
+func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-file-drain-input-queued",
+		Input:            fileInputMutation("drain me", "drain.csv", []byte("drained bytes"), "2"),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	if _, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+		ClientMutationID:      "cm-file-drain-input",
+		ExpectedQueueRevision: s.clientMutations.snapshot().QueueRevision,
+		Input:                 fileInputMutation("and this", "extra.csv", []byte("extra bytes"), "3"),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
+	}
+
+	_, pending := s.ClientMutationProjection()
+	var found *appwire.PendingMutation
+	for i := range pending {
+		if pending[i].ClientMutationID == "cm-file-drain-input" {
+			found = &pending[i]
+		}
+	}
+	if found == nil {
+		t.Fatal("the drained steering is missing from ClientMutationProjection")
+	}
+	var fileItems []appwire.InputItem
+	for _, item := range found.Input {
+		if item.Type == "file" {
+			fileItems = append(fileItems, item)
+		}
+	}
+	want := []struct{ name, marker string }{{"drain.csv", "2"}, {"extra.csv", "3"}}
+	if len(fileItems) != len(want) {
+		t.Fatalf("pending file items = %+v, want %d (drained first, then the drain's own)", fileItems, len(want))
+	}
+	for i, w := range want {
+		item := fileItems[i]
+		if item.Name != w.name || item.MediaType != "text/csv" || item.Metadata["marker"] != w.marker {
+			t.Errorf("file item %d = %+v, want %s with marker %s", i, item, w.name, w.marker)
+		}
+		if len(item.Data) != 0 || item.Path != "" {
+			t.Errorf("file item %d carries bytes or a path: %+v", i, item)
+		}
+	}
+}
+
+// TestClientMutationPushQueueHeadKeepsFileItems pins the requeue half: a
+// claimed queue head returned to the queue keeps a {type:"file"} placeholder
+// for each attachment it materialized, with neither bytes nor a path.
+func TestClientMutationPushQueueHeadKeepsFileItems(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-file-requeue",
+		Input:            fileInputMutation("requeue me", "requeue.csv", []byte("requeue bytes"), "4"),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	claimed := s.popQueueHead()
+	if claimed.ClientMutationID != "cm-file-requeue" {
+		t.Fatalf("popQueueHead claimed = %#v", claimed)
+	}
+	if err := s.pushQueueHead(claimed); err != nil {
+		t.Fatalf("pushQueueHead: %v", err)
+	}
+	queue := s.clientMutations.snapshot().InputQueue
+	if len(queue) != 1 {
+		t.Fatalf("requeued queue = %#v, want the returned claim at the head", queue)
+	}
+	var fileItems []appwire.InputItem
+	for _, item := range queue[0].Input {
+		if item.Type == "file" {
+			fileItems = append(fileItems, item)
+		}
+	}
+	if len(fileItems) != 1 {
+		t.Fatalf("requeued file items = %+v, want the one attachment", fileItems)
+	}
+	item := fileItems[0]
+	if item.Name != "requeue.csv" || item.MediaType != "text/csv" || item.Metadata["marker"] != "4" {
+		t.Errorf("requeued file item = %+v, want requeue.csv with marker 4", item)
+	}
+	if len(item.Data) != 0 || item.Path != "" {
+		t.Errorf("requeued file item carries bytes or a path: %+v", item)
+	}
+}

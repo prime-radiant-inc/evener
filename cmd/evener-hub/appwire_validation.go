@@ -14,7 +14,9 @@ func validateAppWireInputItems(items []appwire.InputItem) error {
 }
 
 func validateAppWireInputItemsWithExisting(items []appwire.InputItem, imageCount int) error {
-	attachments, fileBytes, totalBytes := 0, 0, 0
+	// Images the caller already holds count against the shared attachment cap;
+	// only their bytes are absent from this item list.
+	attachments, fileBytes, totalBytes := imageCount, 0, 0
 	for i, it := range items {
 		switch {
 		case isImageInputItem(it):

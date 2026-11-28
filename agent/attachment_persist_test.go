@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/sandbox"
@@ -355,6 +356,43 @@ func TestSanitizeAttachmentFilename(t *testing.T) {
 	}
 }
 
+// TestPromoteStagedAttachmentLongExtensionFitsNameMax pins the length ceiling
+// on the extension side: an absurdly long post-dot pseudo-extension must not
+// push either the direct name or the collision fallback past NAME_MAX, so both
+// promotions land instead of failing with ENAMETOOLONG.
+func TestPromoteStagedAttachmentLongExtensionFitsNameMax(t *testing.T) {
+	t.Parallel()
+	uploads := t.TempDir()
+	longName := "photo." + strings.Repeat("x", 300)
+
+	directStaged, err := stageAttachmentBytes(uploads, []byte("direct bytes"), longName, "", 1)
+	if err != nil {
+		t.Fatalf("stageAttachmentBytes(direct): %v", err)
+	}
+	direct, err := promoteStagedAttachment(uploads, directStaged)
+	if err != nil {
+		t.Fatalf("promote with a long pseudo-extension: %v", err)
+	}
+	if got := len(filepath.Base(direct.Path)); got > 255 {
+		t.Fatalf("promoted name is %d bytes, want at most NAME_MAX (255)", got)
+	}
+
+	collidingStaged, err := stageAttachmentBytes(uploads, []byte("different colliding bytes"), longName, "", 2)
+	if err != nil {
+		t.Fatalf("stageAttachmentBytes(colliding): %v", err)
+	}
+	colliding, err := promoteStagedAttachment(uploads, collidingStaged)
+	if err != nil {
+		t.Fatalf("promote the collision fallback with a long pseudo-extension: %v", err)
+	}
+	if colliding.Path == direct.Path {
+		t.Fatal("the colliding attachment reused the direct name")
+	}
+	if got := len(filepath.Base(colliding.Path)); got > 255 {
+		t.Fatalf("collision fallback name is %d bytes, want at most NAME_MAX (255)", got)
+	}
+}
+
 // TestDetectAttachmentMediaType pins the media-type fallback chain: an explicit
 // type wins, a blank or octet-stream type falls back to the extension, then to
 // content sniffing, then to application/octet-stream.
@@ -424,6 +462,82 @@ func TestSweepStagedAttachmentTemps(t *testing.T) {
 	}
 	if info, err := os.Lstat(filepath.Join(uploads, "sub")); err != nil || !info.IsDir() {
 		t.Errorf("the sweep disturbed an unrelated directory: err=%v", err)
+	}
+}
+
+// TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging pins the ordering on a
+// fresh session: the one-time leftover sweep must finish before any other
+// caller receives the uploads directory, so a file another caller staged in
+// that window is never mistaken for a leftover and removed.
+func TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging(t *testing.T) {
+	t.Parallel()
+	sess := newImagePersistenceSession(t, t.TempDir())
+	// Session construction overlays the environment variables, which mints the
+	// env's scratch eagerly. The bug lives on the create path, so start from an
+	// environment whose scratch has not been minted yet.
+	sess.env = execenv.NewLocalExecutionEnvironment(t.TempDir())
+
+	sweepStarted := make(chan struct{})
+	allowSweep := make(chan struct{})
+	sess.uploadsSweepHook = func() {
+		close(sweepStarted)
+		<-allowSweep
+	}
+
+	initDone := make(chan error, 1)
+	go func() {
+		_, _, err := sess.ensureUploadsDir()
+		initDone <- err
+	}()
+	select {
+	case <-sweepStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first ensureUploadsDir never reached the one-time sweep")
+	}
+
+	stagedPath := make(chan string, 1)
+	stageErr := make(chan error, 1)
+	go func() {
+		uploads, _, err := sess.ensureUploadsDir()
+		if err != nil {
+			stageErr <- err
+			return
+		}
+		staged, err := stageAttachmentBytes(uploads, []byte("active"), "active.csv", "text/csv", 1)
+		if err != nil {
+			stageErr <- err
+			return
+		}
+		stagedPath <- staged.TempPath
+	}()
+
+	var path string
+	progressed := false
+	select {
+	case path = <-stagedPath:
+		progressed = true
+	case err := <-stageErr:
+		close(allowSweep)
+		<-initDone
+		t.Fatalf("racing caller: %v", err)
+	case <-time.After(250 * time.Millisecond):
+		// Expected: the racing caller is blocked until the sweep completes.
+	}
+	close(allowSweep)
+	if err := <-initDone; err != nil {
+		t.Fatalf("first ensureUploadsDir: %v", err)
+	}
+	if !progressed {
+		select {
+		case path = <-stagedPath:
+		case err := <-stageErr:
+			t.Fatalf("racing caller: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the racing ensureUploadsDir never returned after the sweep")
+		}
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the one-time sweep deleted another caller's active staging file %q: %v", path, err)
 	}
 }
 

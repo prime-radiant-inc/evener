@@ -712,6 +712,8 @@ func (s *Session) pushQueueHead(entry queuedInput) error {
 			record.ProjectionState = acceptedClientMutationProjection(record.Method)
 			snapshot.Journal[entry.ClientMutationID] = record
 			delete(snapshot.PendingExecutions, entry.ClientMutationID)
+			input := clientMutationInputWithMentions(entry.Text, entry.Images, entry.SkillNames, entry.Mentions, entry.CommandNames)
+			input = append(input, clientMutationFileInputItems(record.Files)...)
 			snapshot.InputQueue = append([]clientMutationQueueEntry{{
 				// Promotion reads the queue entry's author, so a claim
 				// returned to the queue must keep it (journal record is the
@@ -719,7 +721,7 @@ func (s *Session) pushQueueHead(entry queuedInput) error {
 				Actor:            record.Actor,
 				ID:               entry.ID,
 				ClientMutationID: entry.ClientMutationID,
-				Input:            clientMutationInputWithMentions(entry.Text, entry.Images, entry.SkillNames, entry.Mentions, entry.CommandNames),
+				Input:            input,
 				Files:            cloneAttachedFiles(record.Files),
 			}}, snapshot.InputQueue...)
 			snapshot.QueueRevision++

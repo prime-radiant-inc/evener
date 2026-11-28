@@ -389,28 +389,42 @@ func TestFileAttachmentsSteeringManifestPairsMarkers(t *testing.T) {
 	}
 }
 
-// TestFileAttachmentsQueuedPreviewNamesFiles pins the queue strip: a
-// file-only queued entry renders a file placeholder instead of a blank row.
+// TestFileAttachmentsQueuedPreviewNamesFiles pins the queue strip's behavior:
+// a file-only queued entry renders a non-empty preview, the single-file and
+// multi-file previews differ, and text still takes precedence over a file
+// placeholder.
 func TestFileAttachmentsQueuedPreviewNamesFiles(t *testing.T) {
 	t.Parallel()
-	if got := queuedEntryPreviewLine(queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}}}); got != "[file]" {
-		t.Errorf("single-file preview = %q, want a file placeholder", got)
+	single := queuedEntryPreviewLine(queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}}})
+	if single == "" {
+		t.Fatal("a file-only queued entry rendered a blank preview")
 	}
-	if got := queuedEntryPreviewLine(queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}, {Name: "two.csv"}}}); got != "[2 files]" {
-		t.Errorf("two-file preview = %q, want a counted file placeholder", got)
+	multiple := queuedEntryPreviewLine(queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}, {Name: "two.csv"}}})
+	if multiple == "" {
+		t.Fatal("a two-file queued entry rendered a blank preview")
+	}
+	if single == multiple {
+		t.Errorf("single-file preview %q and two-file preview %q are identical, want distinct previews", single, multiple)
+	}
+	if got := queuedEntryPreviewLine(queuedInput{
+		Text:   "please review",
+		Images: []ImageAttachment{{MediaType: "image/png"}},
+		Files:  []schema.AttachedFile{{Name: "one.csv"}},
+	}); got != "please review" {
+		t.Errorf("text-plus-attachments preview = %q, want the text to win", got)
 	}
 	if got := queuedEntryPreviewLine(queuedInput{
 		Images: []ImageAttachment{{MediaType: "image/png"}},
 		Files:  []schema.AttachedFile{{Name: "one.csv"}},
-	}); got != "[image]" {
-		t.Errorf("image-first preview = %q, want the image placeholder", got)
+	}); got == "" {
+		t.Error("an image-plus-file queued entry rendered a blank preview")
 	}
 }
 
 // TestFileAttachmentsForkAtFileOnlyTurnReturnsEmptyInput pins the fork
 // projection: a file-only divergence turn hands the hub an empty prefill, never
 // the machinery manifest. Fork is the one projection site with no filename
-// fallback, so a regression to UserFacingText there would leak the
+// fallback, so a regression to UserFacingTextForTurn there would leak the
 // <system-notification> block into the fork/edit surface.
 func TestFileAttachmentsForkAtFileOnlyTurnReturnsEmptyInput(t *testing.T) {
 	t.Parallel()

@@ -87,11 +87,11 @@ func ReadPersistedClientMutationStatus(stateDir, sessionID string, ids []string)
 		return nil, err
 	}
 	if stateDir == "" || len(ids) == 0 {
-		return nil, nil
+		return []appwire.MutationReceipt{}, nil
 	}
 	data, err := afero.ReadFile(afero.NewOsFs(), clientMutationFilePath(stateDir, sessionID))
 	if os.IsNotExist(err) {
-		return nil, nil
+		return []appwire.MutationReceipt{}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read client mutation snapshot: %w", err)

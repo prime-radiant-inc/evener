@@ -280,6 +280,34 @@ func TestProcessInput_PersistsImageAttachmentToDisk(t *testing.T) {
 	}
 }
 
+// TestPersistInputImagesPersistsScratchMeta pins the durability point for the
+// scratch a turn-1 upload creates: materializing an image must save the
+// session metadata that names the scratch base, before any turn references a
+// path inside it. Removing the initial meta makes the write observable.
+func TestPersistInputImagesPersistsScratchMeta(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sess := newImagePersistenceSession(t, stateDir)
+	if err := os.Remove(filepath.Join(stateDir, "sessions", sess.ID()+".meta.json")); err != nil {
+		t.Fatalf("remove initial session meta: %v", err)
+	}
+
+	png := validPNGFixture(t)
+	out := sess.persistInputImages([]ImageAttachment{{MediaType: "image/png", Data: png, Name: "shot.png"}})
+	if out[0].Path == "" {
+		t.Fatal("the image was not materialized")
+	}
+
+	meta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+	if err != nil {
+		t.Fatalf("persistInputImages did not persist session meta: %v", err)
+	}
+	scratch := sessionScratchDir(t, sess)
+	if meta.ScratchTempDir == "" || !strings.HasPrefix(scratch, meta.ScratchTempDir+string(filepath.Separator)) {
+		t.Fatalf("persisted ScratchTempDir = %q, want the base containing %q", meta.ScratchTempDir, scratch)
+	}
+}
+
 // TestProcessInput_NoStateDir_LeavesImageUnpersisted pins the degradation
 // gate: a session without a state directory behaves exactly as before — the
 // image rides the message inline and nothing is announced or written.

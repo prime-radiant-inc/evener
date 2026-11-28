@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,6 +50,29 @@ func TestMutationStatusForwardsToRemoteSource(t *testing.T) {
 	}
 	if len(resp.Receipts) != 1 || resp.Receipts[0].ClientMutationID != "cm_remote" {
 		t.Fatalf("receipts = %+v, want cm_remote", resp.Receipts)
+	}
+}
+
+// TestMutationStatusRemoteEmptyReceiptsSerializesAsArray pins that a live
+// source that knows none of the named ids answers with [] rather than null.
+func TestMutationStatusRemoteEmptyReceiptsSerializesAsArray(t *testing.T) {
+	t.Parallel()
+	stub := &mutationStatusStubSource{id: "h1"}
+	registry := appsource.NewRegistry()
+	registry.Add(stub)
+	resp, err := hubMutationStatus(t.Context(), hubcore.WebConfig{}, registry, appwire.MutationStatusParams{
+		Ref:               "h1:th_remote",
+		ClientMutationIDs: []string{"cm_unknown"},
+	})
+	if err != nil {
+		t.Fatalf("hubMutationStatus: %v", err)
+	}
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal mutation status: %v", err)
+	}
+	if got, want := string(encoded), `{"receipts":[]}`; got != want {
+		t.Fatalf("mutation status = %s, want %s", got, want)
 	}
 }
 
