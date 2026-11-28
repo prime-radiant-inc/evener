@@ -47,8 +47,8 @@ const stagedAttachmentPrefix = ".staging-"
 
 const (
 	// attachmentStemMaxBytes caps the sanitized stem. The extension is kept
-	// whole, so a long page title cannot push the name past the filesystem's
-	// per-component limit.
+	// within its own cap below, so a long page title cannot push the name past
+	// the filesystem's per-component limit.
 	attachmentStemMaxBytes = 120
 	// attachmentCollisionSHALen is how many hex digest characters the
 	// collision fallback carries: enough to separate distinct content, short
@@ -105,6 +105,7 @@ func (s *Session) persistInputImages(images []ImageAttachment) []ImageAttachment
 		// write: the image still rides the turn inline, with a warning.
 		if saveErr := s.saveMeta(); saveErr != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("persist session scratch: %v", saveErr)})
+			return out
 		}
 	}
 	for i := range out {

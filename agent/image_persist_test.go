@@ -288,6 +288,17 @@ func TestPersistInputImagesPersistsScratchMeta(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	sess := newImagePersistenceSession(t, stateDir)
+	// NewSession probes capabilities through the session's environment, which
+	// mints its scratch. The durability point under test is the create path, so
+	// release that scratch's lease and start from an environment that has not
+	// minted one, named for this session the way the daemon names it.
+	if prior, ok := sess.env.(*execenv.LocalExecutionEnvironment); ok {
+		if err := prior.EndSessionScratch(); err != nil {
+			t.Fatalf("release the probe's session scratch: %v", err)
+		}
+	}
+	sess.env = execenv.NewLocalExecutionEnvironment(t.TempDir())
+	nameRootScratch(sess.env, sess.ID(), sess.ID())
 	if err := os.Remove(filepath.Join(stateDir, "sessions", sess.ID()+".meta.json")); err != nil {
 		t.Fatalf("remove initial session meta: %v", err)
 	}
