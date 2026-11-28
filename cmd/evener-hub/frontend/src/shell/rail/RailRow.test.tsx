@@ -1737,6 +1737,48 @@ describe("session row", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  test("opening Rename keeps the row hover card dismissed while the modal holds focus, and restores cleanly after close", async () => {
+    const acts = actions();
+    const session = apiNode({ rename: true });
+    render(
+      <>
+        <div role="treeitem" tabIndex={0}>
+          <RailRow node={sessionRailNode(session)} info={info()} actions={acts} />
+        </div>
+        <button type="button">Outside</button>
+      </>,
+    );
+    const row = screen.getByRole("treeitem");
+    const outside = screen.getByRole("button", { name: "Outside" });
+
+    act(() => row.focus());
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+
+    const user = await openMenu(/actions for/i);
+    await user.click(screen.getByRole("menuitem", { name: "Rename" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(row.contains(dialog)).toBe(true);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(row.getAttribute("aria-describedby")).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    act(() => outside.focus());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    const hoveredCard = hoverForTooltip(screen.getByTestId("rail-row-title"));
+    expect(hoveredCard).toBeTruthy();
+    fireEvent.mouseLeave(screen.getByTestId("rail-row-title"));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    act(() => row.focus());
+    const focusedCard = screen.getByRole("tooltip");
+    expect(row.getAttribute("aria-describedby")).toBe(focusedCard.id);
+  });
+
   test("menu offers 'Archive' for a session outside the archived tier, and calls onToggleArchiveSession", async () => {
     const acts = actions();
     const session = apiNode({ tier: "current" });

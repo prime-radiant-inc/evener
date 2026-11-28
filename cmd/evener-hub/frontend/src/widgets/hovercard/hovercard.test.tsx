@@ -179,6 +179,122 @@ test("mounting under an already-focused target inside a popout opens the card th
   }
 });
 
+test("focusing inside a nested modal inside focusTarget does not reveal the card", () => {
+  function Fixture({ showCard }: { showCard: boolean }) {
+    return (
+      <div role="treeitem" tabIndex={0} data-testid="row">
+        {showCard && (
+          <HoverCard label={<div>Project prime-radiant</div>} focusTarget={() => screen.queryByTestId("row")}>
+            <button type="button" tabIndex={-1}>
+              Row title
+            </button>
+          </HoverCard>
+        )}
+        <div role="dialog" aria-modal="true" data-testid="nested-modal">
+          <input type="text" aria-label="Dialog field" />
+        </div>
+      </div>
+    );
+  }
+
+  const view = render(<Fixture showCard />);
+  const row = screen.getByTestId("row");
+  const input = screen.getByRole("textbox", { name: "Dialog field" });
+
+  act(() => input.focus());
+  expect(document.activeElement).toBe(input);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(row.getAttribute("aria-describedby")).toBeNull();
+
+  // Mounting while focus already sits inside the nested modal also stays closed.
+  view.rerender(<Fixture showCard={false} />);
+  act(() => input.focus());
+  view.rerender(<Fixture showCard />);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(row.getAttribute("aria-describedby")).toBeNull();
+});
+
+test("moving focus into a nested modal dismisses a card opened by focus or hover and clears aria-describedby", () => {
+  vi.useFakeTimers();
+  render(
+    <div role="treeitem" tabIndex={0} data-testid="row">
+      <HoverCard label={<div>Project prime-radiant</div>} focusTarget={() => screen.queryByTestId("row")}>
+        <button type="button" tabIndex={-1}>
+          Row title
+        </button>
+      </HoverCard>
+      <div role="dialog" aria-modal="true" data-testid="nested-modal">
+        <input type="text" aria-label="Dialog field" />
+      </div>
+    </div>,
+  );
+  const row = screen.getByTestId("row");
+  const trigger = screen.getByRole("button", { name: "Row title" });
+  const input = screen.getByRole("textbox", { name: "Dialog field" });
+
+  // Opened via external focus on the row.
+  act(() => row.focus());
+  const focusCard = screen.getByRole("tooltip");
+  expect(row.getAttribute("aria-describedby")).toBe(focusCard.id);
+
+  act(() => input.focus());
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(row.getAttribute("aria-describedby")).toBeNull();
+
+  // Opened via pointer hover (without mouseLeave firing before the modal takes focus).
+  act(() => input.blur());
+  fireEvent.mouseEnter(trigger);
+  act(() => vi.advanceTimersByTime(SHOW_DELAY_MS));
+  const hoverCard = screen.getByRole("tooltip");
+  expect(row.getAttribute("aria-describedby")).toBe(hoverCard.id);
+
+  act(() => input.focus());
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(row.getAttribute("aria-describedby")).toBeNull();
+  fireEvent.mouseEnter(trigger);
+  act(() => vi.advanceTimersByTime(SHOW_DELAY_MS));
+  expect(screen.queryByRole("tooltip")).toBeNull();
+});
+
+test("a card mounted inside an ancestor modal still opens normally on focus and hover", () => {
+  vi.useFakeTimers();
+  render(
+    <div role="dialog" aria-modal="true">
+      <div role="treeitem" tabIndex={0} data-testid="modal-row">
+        <HoverCard label={<div>Project prime-radiant</div>} focusTarget={() => screen.queryByTestId("modal-row")}>
+          <button type="button" tabIndex={-1}>
+            Row inside modal
+          </button>
+        </HoverCard>
+      </div>
+      <HoverCard label={<div>Standalone detail</div>}>
+        <button type="button">Standalone trigger</button>
+      </HoverCard>
+    </div>,
+  );
+  const row = screen.getByTestId("modal-row");
+  const rowTrigger = screen.getByRole("button", { name: "Row inside modal" });
+  const standalone = screen.getByRole("button", { name: "Standalone trigger" });
+
+  act(() => row.focus());
+  const focusCard = screen.getByRole("tooltip");
+  expect(row.getAttribute("aria-describedby")).toBe(focusCard.id);
+
+  act(() => row.blur());
+  expect(screen.queryByRole("tooltip")).toBeNull();
+
+  fireEvent.mouseEnter(rowTrigger);
+  act(() => vi.advanceTimersByTime(SHOW_DELAY_MS));
+  expect(screen.getByRole("tooltip")).toBeTruthy();
+  fireEvent.mouseLeave(rowTrigger);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+
+  act(() => standalone.focus());
+  act(() => vi.advanceTimersByTime(SHOW_DELAY_MS));
+  const standaloneCard = screen.getByRole("tooltip");
+  expect(standalone.getAttribute("aria-describedby")).toBe(standaloneCard.id);
+});
+
 test("a hoverless tap activates the row and opens no card", () => {
   installHoverlessMatchMedia();
   const activate = vi.fn();
