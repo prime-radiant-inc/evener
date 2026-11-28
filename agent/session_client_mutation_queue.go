@@ -55,7 +55,9 @@ func (s *Session) ClientMutationProjection() (appwire.QueueState, []appwire.Pend
 		queue.CommandNames = make([][]string, len(snapshot.InputQueue))
 		queue.Mentions = make([][]appwire.InputMention, len(snapshot.InputQueue))
 		queue.ImageCounts = make([]int, len(snapshot.InputQueue))
+		queue.FileCounts = make([]int, len(snapshot.InputQueue))
 	}
+	haveFiles := false
 	pendingByID := make(map[string]appwire.PendingMutation, len(snapshot.PendingExecutions)+len(snapshot.InputQueue))
 	for id, pending := range snapshot.PendingExecutions {
 		if pending.ExecutionState == "incorporated" &&
@@ -76,6 +78,8 @@ func (s *Session) ClientMutationProjection() (appwire.QueueState, []appwire.Pend
 		queue.CommandNames[i] = slices.Clone(queued.CommandNames)
 		queue.Mentions[i] = slices.Clone(queued.Mentions)
 		queue.ImageCounts[i] = len(queued.Images)
+		queue.FileCounts[i] = len(queued.Files)
+		haveFiles = haveFiles || len(queued.Files) > 0
 		if _, exists := pendingByID[entry.ClientMutationID]; exists {
 			continue
 		}
@@ -89,6 +93,9 @@ func (s *Session) ClientMutationProjection() (appwire.QueueState, []appwire.Pend
 			QueueEntryIDs:    []string{entry.ID},
 			ProjectionState:  record.ProjectionState,
 		}
+	}
+	if !haveFiles {
+		queue.FileCounts = nil
 	}
 	pending := make([]appwire.PendingMutation, 0, len(pendingByID))
 	for _, mutation := range pendingByID {
@@ -292,14 +299,14 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 	if refusal != nil {
 		return "", false, refusal
 	}
-	if !inputHasContent(queued.Text, queued.Images, queued.SkillNames, queued.CommandNames) && s.steeringParkedNow() {
+	if !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && s.steeringParkedNow() {
 		// A wake the daemon buffered before the last attempt failed -- the
 		// steer's own acceptance wake, held while the input that then ran the
 		// carrier inline was still running. That attempt spent it; the next
 		// wake sender unparks (Session.steeringParked).
 		return "", false, nil
 	}
-	if !inputHasContent(queued.Text, queued.Images, queued.SkillNames, queued.CommandNames) && s.hasPendingUserSteering() {
+	if !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && s.hasPendingUserSteering() {
 		carrier, carrierRefusal := s.claimSteeringCarrierInput()
 		if carrierRefusal != nil {
 			return "", false, carrierRefusal
@@ -318,7 +325,7 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 		// closed session before the loop (releaseSteeringCarrierClaim). One
 		// owner, so nothing here releases it a second time.
 	}
-	if inputHasContent(queued.Text, queued.Images, queued.SkillNames, queued.CommandNames) || queued.SteeringCarrier {
+	if inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) || queued.SteeringCarrier {
 		// The claims above decided their refusals on the generations they
 		// committed against, so a poisoning can still land between a decision and
 		// its commit; announceClaimedInput orders the announce against it.

@@ -3277,3 +3277,124 @@ func TestMissingScratchFileFailsSteeringTerminally(t *testing.T) {
 		t.Fatal("missing-file steer is still in the steering order")
 	}
 }
+
+// TestClientMutationFileOnlyQueuedInputRunsThroughProcessPendingUserInput pins
+// that a queued message carrying only an uploaded file is real content: it is
+// claimed and run, not popped, treated as empty, and abandoned.
+func TestClientMutationFileOnlyQueuedInputRunsThroughProcessPendingUserInput(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-file-only-run",
+		Input: []appwire.InputItem{
+			{Type: "file", Name: "only.csv", MediaType: "text/csv", Data: []byte("only bytes"), Metadata: map[string]string{"marker": "1"}},
+		},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	turnID, ran, err := s.ProcessPendingUserInput(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ProcessPendingUserInput: %v", err)
+	}
+	if !ran || turnID == "" {
+		t.Fatalf("file-only queued input: ran=%v turn=%q, want a run turn", ran, turnID)
+	}
+	if depth := s.queueDepth(); depth != 0 {
+		t.Fatalf("queue depth = %d after the file-only input ran, want 0", depth)
+	}
+	record := s.clientMutations.snapshot().Journal["cm-file-only-run"]
+	if record.OperationState != clientMutationOperationTerminal || record.ExecutionState != "terminal" {
+		t.Fatalf("file-only mutation operation=%q execution=%q, want terminal/terminal", record.OperationState, record.ExecutionState)
+	}
+	if _, pending := s.clientMutations.snapshot().PendingExecutions["cm-file-only-run"]; pending {
+		t.Fatal("file-only mutation is still pending after running")
+	}
+	s.mu.Lock()
+	var inputs int
+	var files int
+	for _, turn := range s.history {
+		if turn.Kind == schema.TurnUserInput && turn.ClientMutationID == "cm-file-only-run" {
+			inputs++
+			files = len(turn.Files)
+		}
+	}
+	s.mu.Unlock()
+	if inputs != 1 || files != 1 {
+		t.Fatalf("recorded user turns = %d files = %d, want 1 and 1", inputs, files)
+	}
+}
+
+// TestSelectDrainNextActionTreatsFileOnlyQueuedInputAsQueued pins the completed-
+// turn drain ladder: a popped entry whose only content is an attachment still
+// outranks a pending notification.
+func TestSelectDrainNextActionTreatsFileOnlyQueuedInputAsQueued(t *testing.T) {
+	t.Parallel()
+	action, _ := selectDrainNextAction(drainInputs{
+		RanKind:              EntryUserInput,
+		QueuedFiles:          1,
+		NotificationsPending: true,
+	})
+	if action != runQueued {
+		t.Fatalf("file-only queued input: action = %v, want runQueued", action)
+	}
+	action, _ = selectDrainNextAction(drainInputs{
+		RanKind:              EntryUserInput,
+		NotificationsPending: true,
+	})
+	if action != runNotification {
+		t.Fatalf("empty queued input: action = %v, want runNotification", action)
+	}
+}
+
+// TestTrySteerMessageUnlessSupersededAcceptsFileOnlySteering pins the steering
+// enqueue gate: a steer whose content is an attachment is not empty.
+func TestTrySteerMessageUnlessSupersededAcceptsFileOnlySteering(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	ok, err := s.trySteerMessageUnlessSuperseded(steeringMessage{
+		Files: []schema.AttachedFile{{Name: "steer.csv", MediaType: "text/csv", Size: 1, Path: "/tmp/steer.csv", Marker: 1}},
+	}, ungatedFoldRevision)
+	if err != nil {
+		t.Fatalf("trySteerMessageUnlessSuperseded: %v", err)
+	}
+	if !ok {
+		t.Fatal("file-only steering was refused as empty")
+	}
+}
+
+// TestClientMutationProjectionCarriesFileCounts pins the read projection a
+// reconnecting client uses: FileCounts is nil while every entry has none, and
+// FIFO-aligned with Preview once one entry carries a file.
+func TestClientMutationProjectionCarriesFileCounts(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-projection-text",
+		Input:            []appwire.InputItem{{Type: "text", Text: "no files here"}},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue(text): %v", err)
+	}
+	queue, _ := s.ClientMutationProjection()
+	if queue.FileCounts != nil {
+		t.Fatalf("FileCounts = %v for an all-text queue, want nil", queue.FileCounts)
+	}
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-projection-file",
+		Input:            fileInputMutation("with a file", "projection.csv", []byte("projected"), "2"),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue(file): %v", err)
+	}
+	queue, _ = s.ClientMutationProjection()
+	if !reflect.DeepEqual(queue.FileCounts, []int{0, 1}) {
+		t.Fatalf("FileCounts = %v, want [0 1] aligned with Preview %v", queue.FileCounts, queue.Preview)
+	}
+}

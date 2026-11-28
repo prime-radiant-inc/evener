@@ -25,10 +25,11 @@ type ImageAttachment struct {
 }
 
 // inputHasContent reports whether a durable input's typed parts carry
-// content. Prose, images, and selected skill or command identities all count:
-// a selection-only input is content even with no text of its own.
-func inputHasContent(text string, images []ImageAttachment, selections ...[]string) bool {
-	if strings.TrimSpace(text) != "" || len(images) > 0 {
+// content. Prose, images, materialized files, and selected skill or command
+// identities all count: a selection-only or file-only input is content even
+// with no text of its own.
+func inputHasContent(text string, images []ImageAttachment, files []schema.AttachedFile, selections ...[]string) bool {
+	if strings.TrimSpace(text) != "" || len(images) > 0 || len(files) > 0 {
 		return true
 	}
 	for _, names := range selections {

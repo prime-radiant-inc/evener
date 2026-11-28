@@ -184,7 +184,7 @@ func (s *Session) trySteerTurnOwnedMessage(entry steeringMessage, owner *struct{
 	defer release()
 	entry.turnOwner = owner
 	s.mu.Lock()
-	if s.closingOrClosedLocked() || !inputHasContent(entry.Text, entry.Images, entry.SkillNames, entry.CommandNames) {
+	if s.closingOrClosedLocked() || !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
 		s.mu.Unlock()
 		return false
 	}
@@ -396,7 +396,7 @@ func (s *Session) trySteerMessageUnlessSuperseded(entry steeringMessage, publish
 		s.mu.Unlock()
 		return false, nil
 	}
-	if !inputHasContent(entry.Text, entry.Images, entry.SkillNames, entry.CommandNames) {
+	if !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
 		s.mu.Unlock()
 		return false, nil
 	}
@@ -683,7 +683,7 @@ func queueHeadClaimable(snapshot *clientMutationSnapshot) bool {
 }
 
 func (s *Session) pushQueueHead(entry queuedInput) error {
-	if !inputHasContent(entry.Text, entry.Images, entry.SkillNames, entry.CommandNames) && len(entry.Files) == 0 {
+	if !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
 		return nil
 	}
 	if entry.ClientMutationID != "" {

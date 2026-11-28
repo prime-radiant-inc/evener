@@ -228,6 +228,7 @@ func (p *AppEventProjector) Project(event events.SessionEvent) []AppNotification
 				CommandNames:      data.CommandNames,
 				Mentions:          data.Mentions,
 				ImageCounts:       data.ImageCounts,
+				FileCounts:        data.FileCounts,
 			}),
 			ConsumedClientMutationIDs: append([]string(nil), data.ConsumedClientMutationIDs...),
 		})}
