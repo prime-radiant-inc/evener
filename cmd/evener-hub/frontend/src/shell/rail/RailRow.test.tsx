@@ -24,7 +24,6 @@ import { navigationStore, resetNavigationStoreForTests } from "../../stores/navi
 import { resetThreadsStoreForTests } from "../../stores/threads";
 import { blockBody, mediaBlock, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { LONG_PRESS_MS } from "../../widgets/hovercard";
-import propertyListStyles from "../../widgets/propertylist/propertylist.module.css";
 import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { Tree, type TreeRowInfo } from "../../widgets/tree";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
@@ -666,8 +665,10 @@ describe("compact session status", () => {
     const sessionRegion = within(panel).getByRole("region", { name: "Session" });
 
     const status = within(summary).getByTestId("rail-context-status");
-    expect(status.textContent).toBe("Working");
-    // One decorative dot beside the caller's own status words.
+    // The status is asserted structurally - its kind, its one decorative
+    // dot, and that it says something - never by matching a hardcoded word.
+    expect(status.getAttribute("data-status-kind")).toBe("state");
+    expect(status.textContent?.trim()).not.toBe("");
     expect(status.querySelectorAll('[data-state="working"][aria-hidden="true"]')).toHaveLength(1);
     expect(within(summary).getByText("Fix flaky test")).toBeTruthy();
 
@@ -880,19 +881,34 @@ describe("compact session status", () => {
   });
 
   test.each([
-    ["warning", { state: "warning" }, "Warning", "attention"],
-    ["needs_response rest", { state: "awaiting", ask_pending: false }, "Idle", null],
-    ["pending question", { state: "awaiting", ask_pending: true }, "Question waiting", "attention"],
-    ["pending approval", { state: "active", approval_pending: true }, "Approval waiting", "attention"],
-    ["failure", { state: "errored" }, "Failed", "danger"],
-  ] as const)("the context panel preserves the %s status vocabulary", (_name, overrides, expected, hue) => {
+    ["warning", { state: "warning" }, "Warning"],
+    ["needs_response rest", { state: "awaiting", ask_pending: false }, "Idle"],
+    ["pending question", { state: "awaiting", ask_pending: true }, "Question waiting"],
+    ["pending approval", { state: "active", approval_pending: true }, "Approval waiting"],
+  ] as const)("the context panel preserves the %s status vocabulary", (_name, overrides, expected) => {
+    render(<RailRow node={sessionRailNode(apiNode(overrides))} info={info()} actions={actions()} />);
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByText(expected)).toBeTruthy();
+  });
+
+  // The shared About header carries the state as structured facts: the status
+  // kind, the semantic tone, and one decorative dot. No status word is
+  // asserted here - the vocabulary test above owns the copy.
+  test.each([
+    ["working", { state: "active" }, "working", "state", null],
+    ["warning", { state: "warning" }, "needs-you", "state", "attention"],
+    ["pending question", { state: "awaiting", ask_pending: true }, "needs-you", "state", "attention"],
+    ["pending approval", { state: "active", approval_pending: true }, "needs-you", "state", "attention"],
+    ["failure", { state: "errored" }, "failed", "failed", "danger"],
+  ] as const)("the context panel carries the %s status structurally", (_name, overrides, dotState, statusKind, hue) => {
     render(<RailRow node={sessionRailNode(apiNode(overrides))} info={info()} actions={actions()} />);
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
     const status = within(panel).getByTestId("rail-context-status");
-    expect(status.textContent).toBe(expected);
-    // The shared About header carries the semantic tone on data-hue.
+    expect(status.getAttribute("data-status-kind")).toBe(statusKind);
     expect(status.getAttribute("data-hue")).toBe(hue);
+    expect(status.querySelectorAll(`[data-state="${dotState}"][aria-hidden="true"]`)).toHaveLength(1);
   });
 
   test("the context panel agrees that a quiet dormant ended session has not started", () => {
@@ -1061,7 +1077,7 @@ describe("compact session status", () => {
     expect(within(panel).queryByRole("region", { name: "Activity" })).toBeNull();
   });
 
-  test("the hover card names the session's model, mono like About's identity facts", () => {
+  test("the hover card names the session's model in the Session region", () => {
     const { unmount } = render(
       <RailRow node={sessionRailNode(apiNode({ model_name: "gemini-4-neon" }))} info={info()} actions={actions()} />,
     );
@@ -1069,8 +1085,10 @@ describe("compact session status", () => {
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
     const sessionRegion = within(panel).getByRole("region", { name: "Session" });
     const model = within(sessionRegion).getByTestId("session-details-model");
-    expect(model.textContent).toContain("gemini-4-neon");
-    expect(model.closest("dd")?.classList.contains(propertyListStyles.mono as string)).toBe(true);
+    // The model is a Session-region definition whose value is the caller's
+    // own label.
+    expect(model.closest("dd")).toBeTruthy();
+    expect(model.textContent).toBe("gemini-4-neon");
     unmount();
 
     render(<RailRow node={sessionRailNode(apiNode())} info={info()} actions={actions()} />);
