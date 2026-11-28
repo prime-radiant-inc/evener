@@ -895,12 +895,9 @@ func liveThreadRead(
 	relays *hubRelay,
 	source appsource.Source,
 	params appwire.ThreadReadParams,
-	capture bool,
 	liveOnly bool,
+	read func(context.Context) (*hubThreadReadResult, error),
 ) (*hubThreadReadResult, error) {
-	read := func(ctx context.Context) (*hubThreadReadResult, error) {
-		return relays.readThreadWithSubscription(ctx, source, params, capture)
-	}
 	if !savedFallbackAnswers(source, params) {
 		return read(ctx)
 	}
@@ -1143,10 +1140,11 @@ func (o *sessionOperations) Read(ctx context.Context, params appwire.ThreadReadP
 }
 
 // readMetadata answers evener/thread/metadata/read with one non-subscribing
-// metadata snapshot (without turns, overlays, or diagnostics). Reading directly
-// from the resolved source with Subscribe:false avoids spawning or mutating any
-// hub relay session and registers zero daemon or downstream subscribers, while
-// falling back to saved session metadata when no live daemon owns the ref.
+// metadata snapshot (without turns, overlays, or diagnostics). It reuses the
+// shared read ladder (validation, deletion fence, roster/restart recovery,
+// saved-history fallback, and response normalization) in directSnapshot mode so
+// live sources read with Subscribe:false without spawning or mutating any hub
+// relay session.
 func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.ThreadMetadataReadParams) (appwire.ThreadReadResponse, error) {
 	ref := strings.TrimSpace(params.Ref)
 	if ref == "" {
@@ -1155,76 +1153,24 @@ func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.Thr
 	if _, err := appwire.ParseRef(ref); err != nil {
 		return appwire.ThreadReadResponse{}, appwire.InvalidParams(err.Error())
 	}
-	if err := deletionFenceError(o.cfg, ref, "", ""); err != nil {
-		return appwire.ThreadReadResponse{}, err
-	}
 	no := false
-	readParams := appwire.ThreadReadParams{
+	resp, err := o.readCore(ctx, appwire.ThreadReadParams{
 		ThreadContentParams: appwire.ThreadContentParams{IncludeDiagnostics: &no},
 		Ref:                 ref,
 		IncludeTurns:        false,
 		Subscribe:           false,
-	}
-	finalize := func(resp appwire.ThreadReadResponse) appwire.ThreadReadResponse {
-		resp.Thread = annotateThreadProject(resp.Thread)
-		resp.Thread = applyHubCapabilities(o.cfg, resp.Thread)
-		resp.Thread.Turns = nil
-		resp.Overlay = nil
-		resp.Thread.Evener.Diagnostics = nil
-		resp.Thread.Evener.LatestExecutionTurnID = ""
-		return resp
-	}
-	savedFallback := func(cause error) (appwire.ThreadReadResponse, bool, error) {
-		saved, ok, pastErr := unavailableThreadReadResponseOwned(ctx, o.cfg, o.sources, readParams, savedHistoryStampFor(ctx, o.cfg, readParams, cause), nil)
-		if pastErr != nil {
-			return appwire.ThreadReadResponse{}, false, pastErr
-		}
-		if !ok {
-			return appwire.ThreadReadResponse{}, false, nil
-		}
-		return finalize(saved), true, nil
-	}
-	if o.cfg.Roster != nil {
-		if _, required, ownershipErr := restartRequiredDaemon(ctx, o.cfg, ref, ""); required || ownershipErr != nil {
-			if ctx.Err() != nil {
-				return appwire.ThreadReadResponse{}, ctx.Err()
-			}
-			cause := ownershipErr
-			if required {
-				cause = daemonRestartRequiredError(ctx, o.cfg, ref, "", "")
-			}
-			if saved, ok, pastErr := savedFallback(cause); pastErr != nil || ok {
-				return saved, pastErr
-			}
-			if required {
-				return appwire.ThreadReadResponse{}, cause
-			}
-		}
-	}
-	source, err := sourceForThreadWithDeletionFence(ctx, o.cfg, o.sources, ref, "")
+	}, false, true)
 	if err != nil {
-		if ctx.Err() != nil || isTargetDeletedError(err) {
-			return appwire.ThreadReadResponse{}, err
-		}
-		if saved, ok, pastErr := savedFallback(err); pastErr != nil || ok {
-			return saved, pastErr
-		}
 		return appwire.ThreadReadResponse{}, err
 	}
-	resp, err := source.ReadThread(ctx, readParams)
-	if err != nil {
-		if ctx.Err() != nil || isTargetDeletedError(err) {
-			return appwire.ThreadReadResponse{}, err
-		}
-		if saved, ok, pastErr := savedFallback(err); pastErr != nil || ok {
-			return saved, pastErr
-		}
-		return appwire.ThreadReadResponse{}, err
-	}
-	if err := deletionFenceError(o.cfg, ref, resp.Thread.ID, ""); err != nil {
-		return appwire.ThreadReadResponse{}, err
-	}
-	return finalize(resp), nil
+	// Saved-history fallback and older daemons can still populate content
+	// fields; strip them here so metadata previews never carry turns, overlays,
+	// or diagnostics.
+	resp.Thread.Turns = nil
+	resp.Overlay = nil
+	resp.Thread.Evener.Diagnostics = nil
+	resp.Thread.Evener.LatestExecutionTurnID = ""
+	return resp, nil
 }
 
 // retainedFetchRead answers a fetch-cursor read from the exact canonical
@@ -1274,6 +1220,10 @@ func (o *sessionOperations) retainedFetchRead(ctx context.Context, params appwir
 }
 
 func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadParams, capture bool) (appwire.ThreadReadResponse, error) {
+	return o.readCore(ctx, params, capture, false)
+}
+
+func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadReadParams, capture, directSnapshot bool) (appwire.ThreadReadResponse, error) {
 	cfg, sources, relays := o.cfg, o.sources, o.relays
 	if err := params.ValidateAnswerContinuation(); err != nil {
 		return appwire.ThreadReadResponse{}, err
@@ -1388,7 +1338,29 @@ func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadP
 			sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
 		}
 	}
-	read, err := liveThreadRead(ctx, relays, source, sourceParams, capture, params.LiveOnly)
+	readSource := func(readCtx context.Context, target appsource.Source, readParams appwire.ThreadReadParams) (*hubThreadReadResult, error) {
+		if directSnapshot {
+			readParams.Subscribe = false
+			response, err := target.ReadThread(readCtx, readParams)
+			if err != nil {
+				return nil, err
+			}
+			if err := deletionFenceError(cfg, readParams.Ref, response.Thread.ID, ""); err != nil {
+				return nil, err
+			}
+			if !readParams.IncludeTurns {
+				response.Thread.Turns = nil
+				response.Overlay = nil
+				response.Thread.Evener.Diagnostics = nil
+				response.Thread.Evener.LatestExecutionTurnID = ""
+			}
+			return &hubThreadReadResult{response: response}, nil
+		}
+		return relays.readThreadWithSubscription(readCtx, target, readParams, capture)
+	}
+	read, err := liveThreadRead(ctx, relays, source, sourceParams, params.LiveOnly, func(readCtx context.Context) (*hubThreadReadResult, error) {
+		return readSource(readCtx, source, sourceParams)
+	})
 	if remoteSavedWindowAttempt && params.TurnWindow.Latest > 0 &&
 		((err != nil && isOlderPeerWindowRefusal(err)) || (err == nil && read.response.Window == nil)) {
 		// An older remote hub cannot serve window fields for a live session.
@@ -1403,7 +1375,7 @@ func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadP
 		hubCompatibility = true
 		sourceParams.ThreadWindowParams = appwire.ThreadWindowParams{}
 		sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
-		read, err = relays.readThreadWithSubscription(ctx, source, sourceParams, capture)
+		read, err = readSource(ctx, source, sourceParams)
 	}
 	if err == nil && params.LiveOnly && liveReadDaemonless(read.response) {
 		// A remote hub that loses its daemon answers a non-subscribing read from
@@ -1437,7 +1409,7 @@ func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadP
 			hubCompatibility = true
 			sourceParams.ThreadWindowParams = appwire.ThreadWindowParams{}
 			sourceParams.ItemLimit = appwire.TranscriptItemPageLimit
-			read, err = relays.readThreadWithSubscription(ctx, source, sourceParams, capture)
+			read, err = readSource(ctx, source, sourceParams)
 		}
 	}
 	if err != nil {
@@ -1487,7 +1459,7 @@ func (o *sessionOperations) read(ctx context.Context, params appwire.ThreadReadP
 					source = refreshedSource
 					_, err = daemon.ResolveSubscriptionAdmission(params)
 					if err == nil {
-						read, err = relays.readThreadWithSubscription(ctx, source, sourceParams, capture)
+						read, err = readSource(ctx, source, sourceParams)
 						recovered = err == nil
 					}
 					if ctx.Err() != nil {

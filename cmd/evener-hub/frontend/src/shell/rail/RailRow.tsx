@@ -657,7 +657,6 @@ function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undef
       .catch(() => {});
     return () => {
       cancelled = true;
-      setPreview(undefined);
     };
   }, [ref, enabled, client, hasStoreModel]);
 
