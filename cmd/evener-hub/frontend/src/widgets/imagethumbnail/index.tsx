@@ -1,5 +1,33 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
+import { createRecencyMap } from "../internal/recencyMap";
 import { ZoomableMedia } from "../zoomablemedia";
+
+/** The dimensions one decoded image reported, so a remount can reserve the box
+ * it last occupied before the new decode lands. */
+interface CachedImageDimensions {
+  naturalWidth: number;
+  naturalHeight: number;
+  renderedWidth: number;
+  renderedHeight: number;
+}
+
+const IMAGE_SIZE_CACHE_LIMIT = 256;
+// Module-scoped so it survives the unmount a virtualized transcript causes.
+// Insertion order is recency: a hit or a load moves an entry to the end.
+const imageDimensionsBySrc = createRecencyMap<string, CachedImageDimensions>(IMAGE_SIZE_CACHE_LIMIT);
+
+function rememberImageDimensions(src: string, dimensions: CachedImageDimensions): void {
+  imageDimensionsBySrc.set(src, dimensions);
+}
+
+function cachedImageDimensions(src: string): CachedImageDimensions | undefined {
+  return imageDimensionsBySrc.get(src);
+}
+
+/** Test-only: a fresh cache between cases. */
+export function resetImageThumbnailSizeCacheForTests(): void {
+  imageDimensionsBySrc.clear();
+}
 
 export interface ImageThumbnailProps {
   /** The image to draw. Omit only while the media is not ready, passing
@@ -80,6 +108,29 @@ export function ImageThumbnail({
   fill = true,
   radius,
 }: ImageThumbnailProps) {
+  // The src whose load has already settled in this mount. Keyed by src rather
+  // than a bare boolean so a new src clears the settled state on its own.
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const loaded = src !== undefined && loadedSrc === src;
+  // A fixed box (width and height given) already reserves its geometry; only
+  // the intrinsic-size path needs a cached reservation.
+  const reservation =
+    src !== undefined && width === undefined && height === undefined && !loaded
+      ? cachedImageDimensions(src)
+      : undefined;
+  const reservedStyle =
+    reservation === undefined
+      ? undefined
+      : {
+          width: `${
+            reservation.renderedWidth > 0
+              ? Math.min(reservation.renderedWidth, reservation.naturalWidth)
+              : reservation.naturalWidth
+          }px`,
+          aspectRatio: `${reservation.naturalWidth} / ${reservation.naturalHeight}`,
+          maxWidth: "100%",
+        };
+
   return (
     <div className={frameClassName} data-testid={frameTestId}>
       {placeholder ??
@@ -94,6 +145,26 @@ export function ImageThumbnail({
               loading={loading}
               decoding={decoding}
               onError={onImageError}
+              style={reservedStyle}
+              onLoad={(event) => {
+                const image = event.currentTarget;
+                // A fixed-size tile already reserves its box, and its rendered
+                // size is the tile's, so caching it would make a later
+                // intrinsically sized use of the same src reserve the
+                // thumbnail's dimensions. A broken image reports no intrinsic
+                // size, and caching it would reserve a 0px box, the exact
+                // collapse this cache prevents.
+                if (width === undefined && height === undefined && image.naturalWidth > 0 && image.naturalHeight > 0) {
+                  const rect = image.getBoundingClientRect();
+                  rememberImageDimensions(src, {
+                    naturalWidth: image.naturalWidth,
+                    naturalHeight: image.naturalHeight,
+                    renderedWidth: rect.width,
+                    renderedHeight: rect.height,
+                  });
+                }
+                setLoadedSrc(src);
+              }}
             />
             {caption !== undefined && (
               <span className={captionClassName} data-testid={captionTestId}>

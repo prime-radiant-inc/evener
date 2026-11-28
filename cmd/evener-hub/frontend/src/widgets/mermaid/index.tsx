@@ -1,12 +1,13 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useResolvedScheme } from "../../stores/prefs";
 import { CODEBLOCK_CLASS, CodeBlockHeader, CodeBlockPre } from "../codeblock";
 import { requireClass } from "../internal/requireClass";
+import { widthBucketFor } from "../internal/widthBucket";
 import { ZoomableMedia } from "../zoomablemedia";
 import { DiagramViewer } from "./DiagramViewer";
 import { MERMAID_DIAGRAM_ATTR, MERMAID_FENCE_LANGUAGE } from "./markers";
 import styles from "./mermaid.module.css";
-import { noteMermaidRender } from "./renderState";
+import { cachedMermaidSize, noteMermaidRender, noteMermaidSize } from "./renderState";
 import { mermaidThemeVariables } from "./resolveScheme";
 import { renderMermaidSvg } from "./security";
 
@@ -17,6 +18,11 @@ const CLASS = {
   error: requireClass(styles.error, "mermaid.module.css", "error"),
   svg: requireClass(styles.svg, "mermaid.module.css", "svg"),
 };
+
+// An unmeasured diagram's pending box. A diagram has no intrinsic height until
+// its async render lands, so without this floor a remount would collapse the
+// row to 0px and the scroll position would jump when the SVG arrives.
+const DEFAULT_PENDING_HEIGHT_PX = 180;
 
 type State = { status: "loading" } | { status: "ok"; svg: string } | { status: "error" };
 
@@ -40,6 +46,14 @@ export function MermaidDiagram({ source, renderTimeoutMs = 10000 }: MermaidDiagr
   // state (rather than threading an onOpen prop to a caller) is what makes the
   // diagram's own container the viewer's trigger.
   const [viewer, setViewer] = useState<{ svg: string } | null>(null);
+  // The reading column the diagram was rendered into. null until the first
+  // measurement, which happens before paint; the pending box uses bucket 0
+  // until then.
+  const [widthBucket, setWidthBucket] = useState<number | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const renderedRef = useRef<HTMLDivElement>(null);
+  const bucket = widthBucket ?? 0;
+  const cachedSize = cachedMermaidSize(source, scheme, bucket);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,6 +85,37 @@ export function MermaidDiagram({ source, renderTimeoutMs = 10000 }: MermaidDiagr
     };
   }, [source, scheme, renderTimeoutMs]);
 
+  // Measure the reading column before paint and follow it on resize, so the
+  // cache key tracks the width the diagram actually lays out at. The settling
+  // branch renders its own root, so the observation is re-established from the
+  // element that branch mounts.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the rendered branch, not the effect body, is what the observation follows
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (root === null) return;
+    const measure = () => {
+      const width = root.getBoundingClientRect().width;
+      if (width <= 0) return;
+      const next = widthBucketFor(width);
+      setWidthBucket((current) => (current === next ? current : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [state.status]);
+
+  // Record the height the rendered SVG occupies at this width so a later
+  // remount can reserve it before the render resolves.
+  useLayoutEffect(() => {
+    if (state.status !== "ok" || widthBucket === null) return;
+    const rendered = renderedRef.current;
+    if (rendered === null) return;
+    const height = rendered.getBoundingClientRect().height;
+    if (height > 0) noteMermaidSize(source, scheme, widthBucket, { height });
+  }, [state, source, scheme, widthBucket]);
+
   let body: ReactNode;
   if (state.status === "error") {
     // Same styling as a fenced code block, plus the honest note.
@@ -87,14 +132,14 @@ export function MermaidDiagram({ source, renderTimeoutMs = 10000 }: MermaidDiagr
       // Sanitized by security.ts's two layers; see that file. pointer-events
       // come from mermaid.module.css's .svg rules.
       // biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized via the mermaid pipeline's two DOMPurify layers, see security.ts
-      <div className={CLASS.svg} aria-hidden="true" dangerouslySetInnerHTML={{ __html: svg }} />
+      <div ref={renderedRef} className={CLASS.svg} aria-hidden="true" dangerouslySetInnerHTML={{ __html: svg }} />
     );
     // A rendered diagram is a real control, not a static block: it renders as
     // ZoomableMedia so a keyboard user can open the viewer too, and the click
     // handler is on a focusable element (no a11y suppression).
     return (
       <>
-        <div className={CLASS.root}>
+        <div ref={rootRef} className={CLASS.root}>
           <ZoomableMedia
             label="Open diagram fullscreen"
             onOpen={() => setViewer({ svg })}
@@ -107,11 +152,17 @@ export function MermaidDiagram({ source, renderTimeoutMs = 10000 }: MermaidDiagr
       </>
     );
   } else {
-    body = <div className={CLASS.svg} aria-busy="true" />;
+    body = (
+      <div
+        className={CLASS.svg}
+        aria-busy="true"
+        style={{ minHeight: `${cachedSize?.height ?? DEFAULT_PENDING_HEIGHT_PX}px` }}
+      />
+    );
   }
 
   return (
-    <div className={CLASS.root} {...{ [MERMAID_DIAGRAM_ATTR]: "" }}>
+    <div ref={rootRef} className={CLASS.root} {...{ [MERMAID_DIAGRAM_ATTR]: "" }}>
       {body}
     </div>
   );

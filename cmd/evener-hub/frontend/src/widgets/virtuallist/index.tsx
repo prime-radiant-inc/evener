@@ -1,8 +1,10 @@
 import {
+  defaultRangeExtractor,
   elementScroll,
   measureElement,
   observeElementOffset,
   observeElementRect,
+  type Range,
   type ScrollToOptions,
   useVirtualizer,
   type Virtualizer,
@@ -10,6 +12,8 @@ import {
 import { type ReactNode, type Ref, useCallback, useImperativeHandle, useLayoutEffect, useReducer, useRef } from "react";
 import { flushSync } from "react-dom";
 import { requireClass } from "../internal/requireClass";
+import { widthBucketFor } from "../internal/widthBucket";
+import { MERMAID_DIAGRAM_ATTR } from "../mermaid/markers";
 import styles from "./virtuallist.module.css";
 
 export interface CommittedVirtualListLayout {
@@ -151,9 +155,11 @@ const CLASS = {
   item: requireClass(styles.item, "virtuallist.module.css", "item"),
 };
 
-// A handful of rows above/below the viewport so fast scrolling and
-// keyboard paging don't flash blank rows before the next frame paints.
-const DEFAULT_OVERSCAN = 6;
+// Rows above/below the viewport so fast scrolling and keyboard paging don't
+// flash blank rows before the next frame paints. Generous enough that the row
+// above a reader moving backward is already mounted and measured before it
+// reaches the viewport top.
+const DEFAULT_OVERSCAN = 14;
 
 // How close to the true end (px) counts as "following the tail" when
 // anchorToEnd is on. Matches the transcript scroll metrics' own
@@ -164,6 +170,51 @@ const DEFAULT_OVERSCAN = 6;
 // Duplicated rather than imported because the import direction is panes ->
 // widgets, never the reverse.
 const END_ANCHOR_THRESHOLD_PX = 4;
+
+// A leaf block is the smallest unit a reader's eye rests on: a paragraph,
+// heading, list item, quote, code block, table, rule or diagram. Growth above
+// the leaf the reader is looking at pushes it down inside its row; growth below
+// it does not.
+const LEAF_BLOCK_SELECTOR = `p, pre, blockquote, li, h1, h2, h3, h4, h5, h6, table, hr, [${MERMAID_DIAGRAM_ATTR}]`;
+
+// iOS defers scroll adjustments through the whole touch gesture and a short
+// tail after it, because momentum keeps moving the port after the finger
+// lifts; a write made at touchend would fight the fling.
+const IOS_TOUCH_SETTLE_MS = 150;
+
+type ItemKey = string | number | bigint;
+
+function isIosWebKit(): boolean {
+  if (typeof navigator === "undefined") return false;
+  if (/iP(hone|od|ad)/.test(navigator.userAgent)) return true;
+  return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 0;
+}
+
+// The first leaf block below the viewport top. Rows whose message body is a
+// bare content node (an image gallery, a widget) have no leaf descendant, so
+// the first content child of the message body is the leaf itself.
+function findVisibleLeafBlock(row: HTMLElement, viewportTop: number): HTMLElement | undefined {
+  const candidates = Array.from(row.querySelectorAll<HTMLElement>(LEAF_BLOCK_SELECTOR));
+  let appended = 0;
+  for (const body of row.querySelectorAll<HTMLElement>("[data-message-body]")) {
+    for (const child of body.children) {
+      if (child instanceof HTMLElement && !child.querySelector(LEAF_BLOCK_SELECTOR)) {
+        candidates.push(child);
+        appended += 1;
+      }
+    }
+  }
+  // querySelectorAll already returns document order; only the bare body
+  // children appended above need merging into it.
+  if (appended > 0) {
+    candidates.sort((a, b) => (a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  }
+  for (const candidate of candidates) {
+    const rect = candidate.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && rect.bottom > viewportTop) return candidate;
+  }
+  return undefined;
+}
 
 function hasCommittedGeometry(
   instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
@@ -235,7 +286,53 @@ export function VirtualList({
     | { row: number; id: string; offset: number; offsetInRow: number; height: number; width: number; viewport: number }
     | undefined
   >(undefined);
+  // The key of the row holding the last recorded reading point. A count change
+  // can insert rows above it (a preset switch, a prepend), moving the row to a
+  // new index while the list still renders at the old offset.
+  const readingRowKeyRef = useRef<ItemKey | undefined>(undefined);
+  // The index that key held when it was captured. A count change shifts every
+  // row by the same delta, so the extractor can probe the expected index
+  // instead of scanning the whole list for it.
+  const readingRowIndexRef = useRef<number | undefined>(undefined);
+  // The reading row to keep mounted across a count change until the rendered
+  // window reaches it again.
+  const pinnedReadingKeyRef = useRef<ItemKey | undefined>(undefined);
+  const prevCountRef = useRef(count);
+  // The measurement-ready check runs from a layout effect, which can precede
+  // the commit that would update a closure over count.
+  const countRef = useRef(count);
+  countRef.current = count;
+  // The stable rangeExtractor reads the current key extractor through this ref,
+  // so an inline getItemKey prop does not rebuild the extractor each render.
+  const getItemKeyRef = useRef(getItemKey);
+  getItemKeyRef.current = getItemKey;
   const recordedReadingTopRef = useRef<number | null>(null);
+  // Every key the present DOM elements have been measured under, whether or
+  // not the size differed from the estimate: itemSizeCache only receives the
+  // differing sizes, so it cannot answer "has this row ever been measured".
+  const measuredKeysRef = useRef(new Set<ItemKey>());
+  // The row whose element triggered the resize being decided right now. Set
+  // by the measurement wrapper immediately before upstream calls the rule.
+  const measuredKeySnapshotRef = useRef<{ key: ItemKey; wasMeasured: boolean } | null>(null);
+  // The leaf block the reader's eye rests on inside the recorded reading row,
+  // and its place relative to that row's top. Growth above it moves it down
+  // inside the row, however the row itself moved on screen.
+  const readingBlockRef = useRef<{ row: number; element: HTMLElement; offsetInRow: number } | null>(null);
+  // Compensation already written for the current reading layout, so several
+  // measurements in one commit do not each re-pay the earlier growth.
+  const pendingCrossingAdjustmentRef = useRef(0);
+  const pendingCrossingCommitRef = useRef(false);
+  const deferredPartialAdjustmentRef = useRef(0);
+  // The crossing row's top when its growth was deferred, so a reader who ends
+  // up above that row is not pulled back down to compensate content they left.
+  const deferredPartialRowStartRef = useRef<number | undefined>(undefined);
+  const selfWriteRef = useRef<{ target: number } | null>(null);
+  const iosTouchingRef = useRef(false);
+  const iosJustTouchEndedRef = useRef(false);
+  const estimateSnapshotRef = useRef(new Map<ItemKey, number>());
+  const layoutContextRef = useRef<{ widthBucket: number; estimateSize: (index: number) => number } | null>(null);
+  const flushDeferredPartialRef = useRef<() => void>(() => {});
+  const recordReadingPointRef = useRef<() => void>(() => {});
 
   // The reading point is the one the reader had when they last moved. A
   // measurement that does not move the port leaves it alone, so a late growth
@@ -246,55 +343,31 @@ export function VirtualList({
     const recorded = readingPointRef.current;
     const viewportChanged =
       recorded === undefined || recorded.width !== port.clientWidth || recorded.viewport !== port.clientHeight;
+    // A reflow's own rule places the reading point, so a scroll event that
+    // arrives while the recorded viewport no longer matches the port is not
+    // the reader moving: it would pin a mid-reflow position as their place.
+    if (viewportChanged && !force && recorded !== undefined) return;
     if (!force && !viewportChanged && recordedReadingTopRef.current === port.scrollTop) return;
     recordedReadingTopRef.current = port.scrollTop;
     readingPointRef.current = readingPoint?.();
+    pendingCrossingAdjustmentRef.current = 0;
+    readingBlockRef.current = null;
+    const point = readingPointRef.current;
+    if (!point) return;
+    readingRowKeyRef.current = virtualizer.options.getItemKey(point.row);
+    readingRowIndexRef.current = point.row;
+    const rowElement = port.querySelector<HTMLElement>(`[data-index="${point.row}"]`);
+    if (!rowElement) return;
+    const visible = findVisibleLeafBlock(rowElement, port.getBoundingClientRect().top);
+    if (!visible) return;
+    const rowTop = rowElement.getBoundingClientRect().top;
+    readingBlockRef.current = {
+      row: point.row,
+      element: visible,
+      offsetInRow: visible.getBoundingClientRect().top - rowTop,
+    };
   };
   const pendingMeasurementsRef = useRef<Set<HTMLDivElement> | null>(null);
-
-  // Equal-estimate measurements and same-range rectangles do not notify the
-  // core. Record actual observations and request their missing React commit.
-  const geometryOptions = onLayout
-    ? {
-        measureElement: (
-          node: HTMLDivElement,
-          entry: ResizeObserverEntry | undefined,
-          instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
-        ) => {
-          // Rounding down lets the preceding row overlap the next reading point.
-          const box = entry?.borderBoxSize?.[0];
-          const height = box ? Math.ceil(box.blockSize) : measureElement(node, entry, instance);
-          const previous = measuredHeightsRef.current.get(node);
-          measuredHeightsRef.current.set(node, height);
-          if (previous !== height) requestGeometryCommit();
-          return height;
-        },
-        observeElementRect: (
-          instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
-          publish: (rect: { width: number; height: number }) => void,
-        ) => {
-          let previous: { width: number; height: number } | undefined;
-          return observeElementRect(instance, (rect) => {
-            const changed = !previous || previous.width !== rect.width || previous.height !== rect.height;
-            previous = rect;
-            publish(rect);
-            if (changed) requestGeometryCommit();
-          });
-        },
-        observeElementOffset: (
-          instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
-          publish: (offset: number, isScrolling: boolean) => void,
-        ) => {
-          publishOffsetRef.current = publish;
-          const dispose = observeElementOffset(instance, publish);
-          return () => {
-            if (publishOffsetRef.current === publish) publishOffsetRef.current = null;
-            backwardMovementRef.current = false;
-            dispose?.();
-          };
-        },
-      }
-    : {};
 
   // A measured list keeps the reader's place across row measurements (the
   // size-change rule below, and completing scroll writes the browser clamped)
@@ -303,14 +376,264 @@ export function VirtualList({
   // feeds the rule's movement record, which outlives the core's scroll
   // direction (reset 150ms after the last scroll).
   const keepsPlaceOnMeasure = dynamic && (anchorToEnd || onLayout !== undefined);
+
+  // The one scroll write. Upstream's size-change rule reaches it through the
+  // scrollToFn option with `adjustments`; the leaf-block compensation calls it
+  // directly, so it never issues a second absolute scroll command.
+  const writeScroll = (
+    offset: number,
+    options: { adjustments?: number; behavior?: "auto" | "smooth" | "instant" },
+    instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+  ) => {
+    if (suppressScrollWriteRef.current) {
+      clampedScrollRef.current = null;
+      return;
+    }
+    if (options.adjustments === undefined && options.behavior !== undefined) {
+      pendingProgrammaticScrollRef.current = true;
+    }
+    if (options.adjustments === undefined) {
+      // An absolute command supersedes any deferred or pending compensation.
+      deferredPartialAdjustmentRef.current = 0;
+      deferredPartialRowStartRef.current = undefined;
+      pendingCrossingAdjustmentRef.current = 0;
+      pendingCrossingCommitRef.current = false;
+      selfWriteRef.current = null;
+    }
+    elementScroll(offset, options, instance);
+    const port = instance.scrollElement;
+    const target = offset + (options.adjustments ?? 0);
+    if (options.adjustments !== undefined && port) {
+      // A write past the current sizer clamps; publish the intended offset so
+      // the read-back does not look like reader movement.
+      selfWriteRef.current = { target: Math.max(0, target) };
+    }
+    if (!keepsPlaceOnMeasure) return;
+    clampedScrollRef.current =
+      port && target > Math.max(0, port.scrollHeight - port.clientHeight)
+        ? { offset: target, clampedOffset: port.scrollTop }
+        : null;
+  };
+
+  const applyPartialAdjustment = (
+    instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+    offset: number,
+    delta: number,
+  ) => {
+    pendingCrossingAdjustmentRef.current += delta;
+    pendingCrossingCommitRef.current = true;
+    writeScroll(offset, { adjustments: delta, behavior: undefined }, instance);
+    // The rule decides from the intended offset, which includes adjustments
+    // the browser cannot accept until the sizer commits.
+    instance.scrollOffset = Math.max(0, offset + delta);
+  };
+
+  // The core reports a momentum fling through isScrolling until its own 150ms
+  // tail lapses, so a touch that ended long ago can still be moving the port.
+  const adjustCrossingRow = (
+    instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+    offset: number,
+    delta: number,
+    rowStart: number,
+  ) => {
+    if (isIosWebKit() && (iosTouchingRef.current || iosJustTouchEndedRef.current || instance.isScrolling)) {
+      const starting = deferredPartialAdjustmentRef.current === 0;
+      deferredPartialAdjustmentRef.current += delta;
+      deferredPartialRowStartRef.current = starting
+        ? rowStart
+        : Math.min(deferredPartialRowStartRef.current ?? rowStart, rowStart);
+      pendingCrossingCommitRef.current = true;
+      return;
+    }
+    applyPartialAdjustment(instance, offset, delta);
+  };
+
+  // A partial adjustment deferred through an iOS touch gesture lands once the
+  // gesture and its momentum tail have settled, added to wherever the reader
+  // ended up.
+  const flushDeferredPartial = () => {
+    const deferred = deferredPartialAdjustmentRef.current;
+    if (deferred === 0) return;
+    const port = scrollRef.current;
+    if (!port || !virtualizer.scrollElement) return;
+    if (virtualizer.isScrolling || iosTouchingRef.current || iosJustTouchEndedRef.current) return;
+    const current = port.scrollTop;
+    const max = Math.max(0, port.scrollHeight - port.clientHeight);
+    // Rubber-banding and the overscroll restore themselves; writing there
+    // fights the bounce and lands on the wrong offset.
+    if (current < 0 || current > max) return;
+    const rowStart = deferredPartialRowStartRef.current;
+    if (rowStart !== undefined && current <= rowStart) {
+      // The fling carried the reader above the crossing row, so the growth it
+      // deferred is no longer above their reading line; pushing the delta
+      // would drag them back down into content they left.
+      deferredPartialAdjustmentRef.current = 0;
+      deferredPartialRowStartRef.current = undefined;
+      pendingCrossingCommitRef.current = false;
+      return;
+    }
+    const pending = clampedScrollRef.current;
+    deferredPartialAdjustmentRef.current = 0;
+    deferredPartialRowStartRef.current = undefined;
+    applyPartialAdjustment(virtualizer, Math.max(current, pending?.offset ?? 0), deferred);
+    if (hasCommittedGeometry(virtualizer, measuredHeightsRef.current)) recordReadingPoint(true);
+  };
+  useLayoutEffect(() => {
+    flushDeferredPartialRef.current = flushDeferredPartial;
+    recordReadingPointRef.current = () => recordReadingPoint();
+  });
+
+  // Equal-estimate measurements and same-range rectangles do not notify the
+  // core. Record actual observations and request their missing React commit.
+  const geometryOptions = {
+    ...(dynamic || onLayout
+      ? {
+          measureElement: (
+            node: HTMLDivElement,
+            entry: ResizeObserverEntry | undefined,
+            instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+          ) => {
+            // Rounding down lets the preceding row overlap the next reading point.
+            const box = entry?.borderBoxSize?.[0];
+            const height = box ? Math.ceil(box.blockSize) : measureElement(node, entry, instance);
+            const previous = measuredHeightsRef.current.get(node);
+            measuredHeightsRef.current.set(node, height);
+            if (previous !== height) requestGeometryCommit();
+            const index = instance.indexFromElement(node);
+            if (index >= 0) {
+              const key = instance.options.getItemKey(index);
+              measuredKeySnapshotRef.current = {
+                key,
+                wasMeasured: measuredKeysRef.current.has(key) || instance.itemSizeCache.has(key),
+              };
+              estimateSnapshotRef.current.set(key, estimateSize(index));
+              measuredKeysRef.current.add(key);
+            }
+            return height;
+          },
+        }
+      : {}),
+    ...(onLayout
+      ? {
+          observeElementRect: (
+            instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+            publish: (rect: { width: number; height: number }) => void,
+          ) => {
+            let previous: { width: number; height: number } | undefined;
+            return observeElementRect(instance, (rect) => {
+              const changed = !previous || previous.width !== rect.width || previous.height !== rect.height;
+              previous = rect;
+              publish(rect);
+              if (changed) requestGeometryCommit();
+            });
+          },
+        }
+      : {}),
+    ...(dynamic || onLayout
+      ? {
+          observeElementOffset: (
+            instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+            publish: (offset: number, isScrolling: boolean) => void,
+          ) => {
+            publishOffsetRef.current = publish;
+            const dispose = observeElementOffset(instance, (offset, isScrolling) => {
+              const selfWrite = selfWriteRef.current;
+              if (selfWrite !== null) {
+                selfWriteRef.current = null;
+                publish(Math.abs(offset - selfWrite.target) <= 1.5 ? selfWrite.target : offset, isScrolling);
+              } else {
+                if (isScrolling) {
+                  // A reader's own scroll re-baselines the reading point here,
+                  // not in onChange: a scroll that leaves the rendered range
+                  // unchanged never reaches onChange, and a stale baseline would
+                  // compensate the next measurement against the wrong place. The
+                  // movement record also outlives the core's scroll direction,
+                  // which resets 150ms after the last scroll event.
+                  const previous = instance.scrollOffset;
+                  if (previous !== null && offset !== previous) backwardMovementRef.current = offset < previous;
+                  recordReadingPointRef.current();
+                  // A port move redefines where the reader is; the row pinned
+                  // across a count change need not stay mounted off-window.
+                  pinnedReadingKeyRef.current = undefined;
+                }
+                publish(offset, isScrolling);
+              }
+              flushDeferredPartialRef.current();
+            });
+            return () => {
+              if (publishOffsetRef.current === publish) publishOffsetRef.current = null;
+              backwardMovementRef.current = false;
+              dispose?.();
+            };
+          },
+        }
+      : {}),
+  };
+
+  // A count change can insert rows above the reader's row (a verbosity preset
+  // that reveals tool rows, a prepend) and move it to a new index in one
+  // commit. The normal window is computed from the pre-change offset, so the
+  // reading row would unmount for a frame and remount as a new DOM node,
+  // losing focus, selection and any external reference to it. Keep that one
+  // row inside the rendered index list until the window reaches it again.
+  // The pin is released as soon as the row is in the normal window, or once
+  // the reader moves the port (below).
+  const rangeExtractor = useCallback((range: Range) => {
+    const base = defaultRangeExtractor(range);
+    const pinnedKey = pinnedReadingKeyRef.current;
+    if (pinnedKey === undefined || range.count === 0) return base;
+    const keyAt = (index: number) => getItemKeyRef.current?.(index) ?? index;
+    const matches = (index: number) => index >= 0 && index < range.count && keyAt(index) === pinnedKey;
+    let pinnedIndex = -1;
+    // Item keys are unique, so the row is at its last index plus the count
+    // change. Probe the few rows around that prediction before scanning.
+    const expected = readingRowIndexRef.current;
+    if (expected !== undefined) {
+      for (const candidate of [expected - 2, expected - 1, expected, expected + 1, expected + 2]) {
+        if (matches(candidate)) {
+          pinnedIndex = candidate;
+          break;
+        }
+      }
+    }
+    if (pinnedIndex < 0) {
+      for (let index = 0; index < range.count; index += 1) {
+        if (keyAt(index) === pinnedKey) {
+          pinnedIndex = index;
+          break;
+        }
+      }
+    }
+    if (pinnedIndex < 0) {
+      pinnedReadingKeyRef.current = undefined;
+      return base;
+    }
+    if (base.includes(pinnedIndex)) {
+      pinnedReadingKeyRef.current = undefined;
+      return base;
+    }
+    let insertAt = base.length;
+    for (let position = 0; position < base.length; position += 1) {
+      if ((base[position] ?? 0) > pinnedIndex) {
+        insertAt = position;
+        break;
+      }
+    }
+    base.splice(insertAt, 0, pinnedIndex);
+    return base;
+  }, []);
+
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize,
     overscan: DEFAULT_OVERSCAN,
     getItemKey,
+    rangeExtractor,
     onChange: (instance, sync) => {
-      recordReadingPoint();
+      // A clamped write and a crossing commit both name an offset the port
+      // cannot hold yet, so the committed geometry below is the baseline.
+      if (!pendingCrossingCommitRef.current && clampedScrollRef.current === null) recordReadingPoint();
       onChange?.(instance, sync);
     },
     ...geometryOptions,
@@ -323,30 +646,73 @@ export function VirtualList({
           scrollEndThreshold: followEnd ? END_ANCHOR_THRESHOLD_PX : -1,
         }
       : {}),
-    ...(keepsPlaceOnMeasure || onLayout !== undefined
-      ? {
-          scrollToFn: (offset, options, instance) => {
-            if (suppressScrollWriteRef.current) {
-              clampedScrollRef.current = null;
-              return;
-            }
-            if (options.adjustments === undefined && options.behavior !== undefined) {
-              pendingProgrammaticScrollRef.current = true;
-            }
-            elementScroll(offset, options, instance);
-            if (!keepsPlaceOnMeasure) return;
-            const port = instance.scrollElement;
-            const target = offset + (options.adjustments ?? 0);
-            clampedScrollRef.current =
-              port && target > Math.max(0, port.scrollHeight - port.clientHeight)
-                ? { offset: target, clampedOffset: port.scrollTop }
-                : null;
-          },
-        }
-      : {}),
+    ...(keepsPlaceOnMeasure || onLayout !== undefined ? { scrollToFn: writeScroll } : {}),
   });
+  // Pin before the window is computed: the count-change render must already
+  // include the reading row, or React unmounts its element in this commit.
+  if (count !== prevCountRef.current) {
+    const previousCount = prevCountRef.current;
+    prevCountRef.current = count;
+    if (readingRowKeyRef.current !== undefined) {
+      pinnedReadingKeyRef.current = readingRowKeyRef.current;
+      const index = readingRowIndexRef.current;
+      if (index !== undefined) readingRowIndexRef.current = index + (count - previousCount);
+    }
+  }
   const items = virtualizer.getVirtualItems();
   const totalSize = virtualizer.getTotalSize();
+
+  // The handle is attached before the layout effects below run consumer
+  // callbacks, so a consumer callback that reserves the port sees it
+  // populated even in the commit that re-creates the handle.
+  useImperativeHandle(
+    ref,
+    () => ({
+      scrollToIndex: (index, options) => {
+        backwardMovementRef.current = false;
+        virtualizer.scrollToIndex(index, options);
+      },
+      scrollToOffset: (offset) => virtualizer.scrollToOffset(offset),
+      getScrollElement: () => scrollRef.current,
+      isMeasurementReady: () => {
+        const el = scrollRef.current;
+        if (!el || el.clientHeight === 0) return false;
+        const sizer = el.firstElementChild as HTMLElement | null;
+        if (Number.parseFloat(sizer?.style.height ?? "") !== virtualizer.getTotalSize()) return false;
+        if (!dynamic || countRef.current === 0) return true;
+        const rows = virtualizer.getVirtualItems();
+        return (
+          rows.length > 0 &&
+          rows.every((item) => {
+            const node = virtualizer.elementsCache.get(item.key);
+            if (!node) return false;
+            const observed = measuredHeightsRef.current.get(node);
+            const height = node.getBoundingClientRect().height;
+            // Filtered turns retain keyed rows with exactly zero measured size.
+            const empty = observed === 0 && height === 0 && item.size === 0;
+            return (
+              observed !== undefined &&
+              (empty || (observed > 0 && height > 0)) &&
+              Math.abs(observed - height) <= 1.5 &&
+              Math.abs(height - item.size) <= 1.5
+            );
+          })
+        );
+      },
+      isLayoutCurrent: () => hasCommittedGeometry(virtualizer, measuredHeightsRef.current),
+      noteBackwardMovement: () => {
+        backwardMovementRef.current = true;
+      },
+      getVisibleRange: () => {
+        const items = virtualizer.getVirtualItems();
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (!first || !last) return null;
+        return { startIndex: first.index, endIndex: last.index };
+      },
+    }),
+    [dynamic, virtualizer],
+  );
 
   // Upstream onChange runs before React commits the new sizer and row window.
   // Consumers restoring a measured position also need that committed geometry.
@@ -355,7 +721,13 @@ export function VirtualList({
     // onChange already ran with the pre-commit geometry. A snapshot taken
     // mid-compensation names a position the reader never held, so replace it
     // with the committed one.
-    if (hasCommittedGeometry(virtualizer, measuredHeightsRef.current)) recordReadingPoint(true);
+    if (
+      !pendingCrossingCommitRef.current &&
+      clampedScrollRef.current === null &&
+      hasCommittedGeometry(virtualizer, measuredHeightsRef.current)
+    ) {
+      recordReadingPoint(true);
+    }
     onChange?.(virtualizer, false);
   });
 
@@ -365,8 +737,18 @@ export function VirtualList({
     const pending = clampedScrollRef.current;
     clampedScrollRef.current = null;
     const port = scrollRef.current;
-    if (pending && port && port.scrollTop === pending.clampedOffset && virtualizer.scrollOffset === pending.offset) {
-      port.scrollTop = pending.offset;
+    let flushed = false;
+    if (pending !== null && port !== null) {
+      flushed = port.scrollTop === pending.clampedOffset && virtualizer.scrollOffset === pending.offset;
+      if (flushed) port.scrollTop = pending.offset;
+    }
+    if (
+      (flushed || pendingCrossingCommitRef.current) &&
+      hasCommittedGeometry(virtualizer, measuredHeightsRef.current)
+    ) {
+      pendingCrossingCommitRef.current = false;
+      pendingCrossingAdjustmentRef.current = 0;
+      recordReadingPoint(true);
     }
   });
 
@@ -452,6 +834,41 @@ export function VirtualList({
     return offset + recorded.viewport < instance.getTotalSize() - 4;
   };
 
+  // A leaf block inside a backward crossing row moved down because content
+  // above it grew, so compensate only that growth. Content below the reading
+  // line arrived after the reader and leaves their place alone.
+  const crossingDecision = (
+    item: { index: number; key: ItemKey; start: number; end: number },
+    delta: number,
+    instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+    offset: number,
+  ): boolean | undefined => {
+    const port = instance.scrollElement;
+    const recorded = readingPointRef.current;
+    const block = readingBlockRef.current;
+    if (!port || !recorded || !block) return undefined;
+    if (recorded.row !== item.index || block.row !== item.index) return undefined;
+    if (!block.element.isConnected) return undefined;
+    if (port.clientWidth !== recorded.width || port.clientHeight !== recorded.viewport) return undefined;
+    // A reader at the end is following new content, not holding a place.
+    if (offset + recorded.viewport >= instance.getTotalSize() - 4) return undefined;
+    const rowElement = block.element.closest<HTMLElement>("[data-index]");
+    if (!rowElement) return undefined;
+    const displacement =
+      block.element.getBoundingClientRect().top -
+      rowElement.getBoundingClientRect().top -
+      block.offsetInRow -
+      pendingCrossingAdjustmentRef.current;
+    if (Math.abs(displacement) <= 1) return false;
+    // Growth entirely above the reading line is what the shared rule already
+    // compensates.
+    if (Math.abs(displacement - delta) <= 1.5) return true;
+    const growth = Math.round(displacement);
+    if (growth <= 0) return false;
+    adjustCrossingRow(instance, offset, growth, item.start);
+    return false;
+  };
+
   // Width changes can remeasure cached rows during a backward gesture.
   // Anchor rows fully above the viewport while retaining the upstream
   // protection against adjustment within a partially visible backward row.
@@ -462,7 +879,21 @@ export function VirtualList({
         const offset = instance.scrollOffset ?? instance.scrollElement?.scrollTop ?? 0;
         const backward = instance.scrollDirection === "backward" || backwardMovementRef.current;
         if (_delta > 0 && keepsReadingEntry(item, instance, offset)) return false;
-        return item.start < offset && (!instance.itemSizeCache.has(item.key) || !backward || item.end <= offset);
+        const snapshot = measuredKeySnapshotRef.current?.key === item.key ? measuredKeySnapshotRef.current : null;
+        if (snapshot) measuredKeySnapshotRef.current = null;
+        const wasMeasured =
+          snapshot?.wasMeasured ?? (instance.itemSizeCache.has(item.key) || measuredKeysRef.current.has(item.key));
+        if (_delta > 0 && wasMeasured && backward && item.start < offset && item.end > offset) {
+          const decision = crossingDecision(item, _delta, instance, offset);
+          if (decision !== undefined) return decision;
+        }
+        // A shrinking crossing row keeps its top edge. Subtracting its whole
+        // shrink is only meaningful when the viewport can reach that edge;
+        // otherwise the row leaves the viewport and the reading line with it.
+        if (_delta < 0 && item.start < offset && item.end > offset && Math.max(0, offset + _delta) < item.start) {
+          return false;
+        }
+        return item.start < offset && (!wasMeasured || !backward || item.end <= offset);
       }
     : undefined;
 
@@ -501,6 +932,18 @@ export function VirtualList({
           for (const row of batch) {
             if (!row.isConnected || row.parentElement !== port.firstElementChild) continue;
             virtualizer.measureElement(row);
+            // Attaching the present element is also this key's first
+            // observation when a scroll defers the measurement itself: the
+            // rule must treat its later growth as a re-measurement, not as a
+            // size the reader never saw.
+            const index = virtualizer.indexFromElement(row);
+            if (index >= 0) {
+              const key = virtualizer.options.getItemKey(index);
+              if (!estimateSnapshotRef.current.has(key)) {
+                estimateSnapshotRef.current.set(key, virtualizer.options.estimateSize(index));
+              }
+              measuredKeysRef.current.add(key);
+            }
             row.setAttribute("data-measured", "");
           }
         });
@@ -515,44 +958,128 @@ export function VirtualList({
     };
   }, [dynamic]);
 
-  useImperativeHandle(
-    ref,
-    () => ({
-      scrollToIndex: (index, options) => {
-        backwardMovementRef.current = false;
-        virtualizer.scrollToIndex(index, options);
-      },
-      scrollToOffset: (offset) => virtualizer.scrollToOffset(offset),
-      getScrollElement: () => scrollRef.current,
-      isMeasurementReady: () => {
-        const el = scrollRef.current;
-        if (!el || el.clientHeight === 0) return false;
-        const sizer = el.firstElementChild as HTMLElement | null;
-        if (Number.parseFloat(sizer?.style.height ?? "") !== virtualizer.getTotalSize()) return false;
-        if (!dynamic || count === 0) return true;
-        const rows = virtualizer.getVirtualItems();
-        return (
-          rows.length > 0 &&
-          rows.every((item) => {
-            const node = virtualizer.elementsCache.get(item.key);
-            return node !== undefined && virtualizer.itemSizeCache.get(item.key) === node.offsetHeight;
-          })
-        );
-      },
-      isLayoutCurrent: () => hasCommittedGeometry(virtualizer, measuredHeightsRef.current),
-      noteBackwardMovement: () => {
-        backwardMovementRef.current = true;
-      },
-      getVisibleRange: () => {
-        const items = virtualizer.getVirtualItems();
-        const first = items[0];
-        const last = items[items.length - 1];
-        if (!first || !last) return null;
-        return { startIndex: first.index, endIndex: last.index };
-      },
-    }),
-    [count, dynamic, virtualizer],
-  );
+  // iOS defers our own partial adjustment while a touch is in flight and for
+  // the momentum tail after it, matching the core's own size-change deferral.
+  useLayoutEffect(() => {
+    if (!dynamic) return;
+    const port = scrollRef.current;
+    if (!port) return;
+    let timer: number | null = null;
+    const onTouchStart = () => {
+      iosTouchingRef.current = true;
+      iosJustTouchEndedRef.current = false;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const onTouchEnd = () => {
+      iosTouchingRef.current = false;
+      if (!isIosWebKit()) return;
+      iosJustTouchEndedRef.current = true;
+      timer = window.setTimeout(() => {
+        timer = null;
+        iosJustTouchEndedRef.current = false;
+        flushDeferredPartialRef.current();
+      }, IOS_TOUCH_SETTLE_MS);
+    };
+    port.addEventListener("touchstart", onTouchStart, { passive: true });
+    port.addEventListener("touchend", onTouchEnd, { passive: true });
+    return () => {
+      port.removeEventListener("touchstart", onTouchStart);
+      port.removeEventListener("touchend", onTouchEnd);
+      if (timer !== null) window.clearTimeout(timer);
+      iosTouchingRef.current = false;
+      iosJustTouchEndedRef.current = false;
+    };
+  }, [dynamic]);
+
+  // The core keeps a row's measured size across estimateSize changes and
+  // viewport widths. A stale offscreen size would remount that row at the old
+  // layout, so re-seed it from the current estimate when the context really
+  // changed: the width bucket moved, or the estimator now yields a different
+  // size for a cached row. Mounted rows are left alone — the ResizeObserver
+  // owns their present height, and discarding it would undo the compensation
+  // for a row that grew in the same commit. An inline estimator that still
+  // yields the same numbers is not a change, so it cannot re-measure in a loop.
+  useLayoutEffect(() => {
+    if (!dynamic) return;
+    const port = scrollRef.current;
+    if (!port) return;
+    const widthBucket = widthBucketFor(port.clientWidth);
+    const previous = layoutContextRef.current;
+    layoutContextRef.current = { widthBucket, estimateSize };
+    if (previous === null) return;
+    const bucketChanged = previous.widthBucket !== widthBucket;
+    const estimateChanged = previous.estimateSize !== estimateSize;
+    if (!bucketChanged && !estimateChanged) return;
+    // A prepend shifts every index, so each row is resolved by its key at its
+    // current index: resizeItem writes through getItemKey(index), and a
+    // remembered index would land the estimate on a different row.
+    // resizeItem runs the size-change rule, and a re-estimate of an offscreen
+    // row above the reader returns true from it, issuing a scroll adjustment
+    // per row. For a reader at the tail that is not the end anchor's own
+    // correction: rows below the viewport shrink the end too, so compensating
+    // only the rows above leaves the reader above the end, and every later row
+    // in the loop re-seeds against a distance that no longer counts as the
+    // end. At the tail the end anchor's own branch in resizeItem already
+    // carries the reader through the whole re-seed, so suppress the rule
+    // there; a reader up in history still needs the rule's per-row
+    // compensation for the reflow.
+    const endDistance = Math.max(
+      0,
+      virtualizer.getTotalSize() - (virtualizer.scrollRect?.height ?? 0) - (virtualizer.scrollOffset ?? 0),
+    );
+    // A held reader (followEnd off) satisfies no position against the core's
+    // negative scrollEndThreshold, so the end distance alone must not count as
+    // following the tail here either.
+    const anchorsTail =
+      virtualizer.options.anchorTo === "end" && endDistance <= (virtualizer.options.scrollEndThreshold ?? -1);
+    const sizeChangeRule = virtualizer.shouldAdjustScrollPositionOnItemSizeChange;
+    // Every decision reads the layout as it stood before this loop resized
+    // anything, or the writes the earlier rows issue during the loop move the
+    // offsets the later rows compare against. Only rows that ended entirely
+    // above the viewport may carry the reader.
+    // The core's measurement list is a live view it rewrites in place when a
+    // change handler reads the layout, so the pre-loop sizes are copied into
+    // plain numbers before the first resize. Walking the rows from the last
+    // down keeps each earlier row outside that rewrite's range until its own
+    // turn, so every row's delta is the difference from its own old size.
+    const initialOffset = virtualizer.scrollOffset ?? port.scrollTop;
+    const rawMeasurements = virtualizer.measurementsCache;
+    const snapshot = Array.from({ length: count }, (_, index) => {
+      const measurement = rawMeasurements[index];
+      return measurement ? { end: measurement.end, size: measurement.size } : undefined;
+    });
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = anchorsTail
+      ? () => false
+      : (item) => (snapshot[item.index]?.end ?? item.end) <= initialOffset;
+    try {
+      for (let index = count - 1; index >= 0; index -= 1) {
+        const key = virtualizer.options.getItemKey(index);
+        if (virtualizer.elementsCache.get(key)?.isConnected) continue;
+        const estimate = estimateSize(index);
+        if (virtualizer.itemSizeCache.has(key)) {
+          if (!bucketChanged && estimateSnapshotRef.current.get(key) === estimate) continue;
+          virtualizer.resizeItem(index, estimate);
+          estimateSnapshotRef.current.set(key, estimate);
+          measuredKeysRef.current.delete(key);
+          continue;
+        }
+        // A row this widget never measured is absent from itemSizeCache, but
+        // its stale size still sits in the pre-reseed layout. Re-estimate it
+        // too, then drop the cache entry resizeItem wrote, so the row stays a
+        // first measurement when it later mounts.
+        const currentSize = snapshot[index]?.size;
+        if (currentSize === undefined || currentSize === estimate) continue;
+        virtualizer.resizeItem(index, estimate);
+        virtualizer.itemSizeCache.delete(key);
+        estimateSnapshotRef.current.set(key, estimate);
+      }
+    } finally {
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = sizeChangeRule;
+    }
+  });
 
   return (
     <div ref={scrollRef} className={CLASS.root}>

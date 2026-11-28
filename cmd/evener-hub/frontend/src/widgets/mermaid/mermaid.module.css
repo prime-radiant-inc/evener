@@ -19,7 +19,10 @@
   padding: var(--mermaid-pad, 0);
 }
 
+/* Block layout removes the inline baseline gap, so the container measures the
+ * diagram's own height and a height cached from a previous mount lines up. */
 .svg > svg {
+  display: block;
   pointer-events: none;
   max-width: 100%;
   height: auto;
