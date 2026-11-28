@@ -66,6 +66,7 @@ import {
   useContext,
   useEffect,
   useRef,
+  useState,
 } from "react";
 import { formatTimestamp } from "../../panes/session/chrome/detailsAccounting";
 import {
@@ -412,7 +413,15 @@ function saysNotStarted(session: RailSession, hasSignal: boolean): boolean {
 // Overview's explicit session scope drives the ✓ marker; triggerTabIndex
 // -1 keeps the Tree widget's single-roving-Tab-stop contract (see
 // ActionsMenu's own comment, which this replaces for session rows).
-function SessionMenuRow({ session, actions }: { session: RailSession; actions: RailRowActions }) {
+function SessionMenuRow({
+  session,
+  actions,
+  onDialogOpenChange,
+}: {
+  session: RailSession;
+  actions: RailRowActions;
+  onDialogOpenChange?: (open: boolean) => void;
+}) {
   const ref = session.ref;
   // The Overview ✓ marks the shared sidebar's scope. A leftover
   // sessionActivity pane is not an opener and is intentionally not marked.
@@ -445,7 +454,7 @@ function SessionMenuRow({ session, actions }: { session: RailSession; actions: R
         onDelete: () => actions.onDeleteSession(session),
       }}
       triggerTabIndex={-1}
-      onDialogOpenChange={actions.onRowDialogChange}
+      onDialogOpenChange={onDialogOpenChange ?? actions.onRowDialogChange}
     />
   );
 }
@@ -651,12 +660,12 @@ function SessionContextCard({
   session,
   effectiveState,
   notStarted,
-  focusTarget,
+  suppressHydration,
 }: {
   session: RailSession;
   effectiveState: string;
   notStarted: boolean;
-  focusTarget: () => HTMLElement | null;
+  suppressHydration: boolean;
 }) {
   // The hover card and the Overview About pane name the host the same way:
   // one manifest label, with the offline marker only when the host is down,
@@ -684,10 +693,9 @@ function SessionContextCard({
   // focus bubbles to the row's HoverCard. The card is covered by the dialog,
   // so it must not spend the lean read until the dialog is gone; ordinary
   // hover and keyboard focus still hydrate it.
-  const rowDialogOpen = Boolean(focusTarget()?.querySelector('[role="dialog"]'));
   const hydrated = useHoverThreadModel(
     session.ref,
-    !rowDialogOpen && session.offline !== true && host?.online !== false,
+    !suppressHydration && session.offline !== true && host?.online !== false,
   );
   const status = sessionStatusLabel(session, state, notStarted, read, now);
   const effortLevels = hydrated ? sessionEffortLevels(hydrated.reasoningEffortLevels, hydrated.supportsReasoning) : [];
@@ -822,6 +830,7 @@ function SessionTitle({
   effectiveState,
   notStarted,
   focusTarget,
+  suppressHydration,
   stacked,
   detail,
   metadata,
@@ -830,6 +839,7 @@ function SessionTitle({
   effectiveState: string;
   notStarted: boolean;
   focusTarget: () => HTMLElement | null;
+  suppressHydration: boolean;
   stacked: boolean;
   detail?: ReactNode;
   metadata?: ReactNode;
@@ -847,7 +857,7 @@ function SessionTitle({
           session={session}
           effectiveState={effectiveState}
           notStarted={notStarted}
-          focusTarget={focusTarget}
+          suppressHydration={suppressHydration}
         />
       }
       focusTarget={focusTarget}
@@ -948,6 +958,14 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
   const stacked = flat || isMobile;
   const rowRef = useRef<HTMLSpanElement>(null);
   const focusTarget = useCallback(() => rowRef.current?.closest<HTMLElement>('[role="treeitem"]') ?? null, []);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const onRowDialogChange = useCallback(
+    (open: boolean) => {
+      setDialogOpen(open);
+      actions.onRowDialogChange(open);
+    },
+    [actions.onRowDialogChange],
+  );
   const host = node.liveHost;
   const state = node.live ?? (flat ? boardState({ ...session, state: effectiveState }, false) : undefined);
   const detail =
@@ -994,6 +1012,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
           effectiveState={effectiveState}
           notStarted={notStarted}
           focusTarget={focusTarget}
+          suppressHydration={dialogOpen}
           stacked={stacked}
           detail={
             flat ? (
@@ -1018,7 +1037,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
             </span>
           )}
           <span className={CLASS.actions}>
-            <SessionMenuRow session={session} actions={actions} />
+            <SessionMenuRow session={session} actions={actions} onDialogOpenChange={onRowDialogChange} />
           </span>
         </span>
       }
