@@ -1,0 +1,215 @@
+package hub
+
+// Canonical host failure classification (spec §5.1): one classifier maps every
+// deploy, restart, and attach failure onto the wire's closed HostDiagnostic
+// vocabulary, separating concise human prose (Summary) from the verbatim error
+// (Detail). Persistence and row projection both go through here, so a client
+// reads the same code and heal action whichever surface carried the failure.
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+	"unicode/utf8"
+
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
+	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+)
+
+// diagnosticTruncationSuffix marks a Detail or Summary the operation store's
+// byte bound cut. Its length is reserved inside the bound so the marker itself
+// can never push a truncated value over hostops.MaxOperationMessageBytes.
+const diagnosticTruncationSuffix = "… (truncated)"
+
+// classifyHostError maps one deploy, restart, or attach failure onto the wire's
+// closed HostDiagnostic vocabulary. Summary is concise human prose, Detail is
+// the verbatim error bounded for the operation store, and Heal names a concrete
+// repair only when this controller can express one.
+//
+// Typed errors are matched in specificity order: an ExecutableMismatchError
+// travels wrapped in ErrRestart at the restart boundary, and ErrPendingLaunchDrift
+// wraps ErrVersionMismatch, so the more specific class must win each overlap.
+func classifyHostError(hostName string, err error) appwire.HostDiagnostic {
+	raw := ""
+	if err != nil {
+		raw = err.Error()
+	}
+	code, summary, heal := classifyHostErrorParts(hostName, raw, err)
+	return appwire.HostDiagnostic{
+		Code:    code,
+		Summary: truncateDiagnosticDetail(summary, hostops.MaxOperationMessageBytes),
+		Detail:  truncateDiagnosticDetail(raw, hostops.MaxOperationMessageBytes),
+		Heal:    heal,
+	}
+}
+
+// classifyHostErrorParts answers one failure's code, summary, and heal action.
+func classifyHostErrorParts(hostName, raw string, err error) (string, string, *appwire.HostHealAction) {
+	editHost := &appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
+
+	var mismatch *sshconn.ExecutableMismatchError
+	if errors.As(err, &mismatch) {
+		summary := fmt.Sprintf("host %q is running a hub from an executable other than its configured evener_path, so the hub was not restarted", hostName)
+		// RunningPath is absolute in production; a relative or empty value
+		// cannot be adopted as evener_path, so it earns no heal action.
+		if path.IsAbs(mismatch.RunningPath) {
+			return appwire.HostDiagnosticCodeEvenerPathMismatch, summary, &appwire.HostHealAction{
+				Kind:       appwire.HostHealKindAdoptRunningPath,
+				TargetPath: mismatch.RunningPath,
+			}
+		}
+		return appwire.HostDiagnosticCodeEvenerPathMismatch, summary, nil
+	}
+
+	switch {
+	case errors.Is(err, sshconn.ErrPendingLaunchDrift):
+		return appwire.HostDiagnosticCodeRestartFailed,
+			fmt.Sprintf("host %q's hub executable changed on disk while a restart was pending; restore the requested build and retry", hostName), nil
+	case errors.Is(err, sshconn.ErrVersionMismatch):
+		return appwire.HostDiagnosticCodeSnapshotChannelMoved,
+			fmt.Sprintf("host %q's installer fetched a build from a channel that moved; retrying the same channel cannot resolve it", hostName), nil
+	case errors.Is(err, sshconn.ErrEndpointMigration),
+		errors.Is(err, errPlanHandlerAbsent),
+		errors.Is(err, sshconn.ErrLaunchContract):
+		return appwire.HostDiagnosticCodeOldRemoteBinary,
+			fmt.Sprintf("host %q runs a hub build that predates a capability this controller needs; upgrade the host's binary before retrying", hostName),
+			&appwire.HostHealAction{Kind: appwire.HostHealKindUpgradeLegacyBinary}
+	case errors.Is(err, sshconn.ErrHostProtocolNewer):
+		return appwire.HostDiagnosticCodeProtocolNewer,
+			fmt.Sprintf("host %q speaks a newer AppWire protocol than this controller; update the controller before retrying", hostName), nil
+	case errors.Is(err, sshconn.ErrProtocolIncompatible):
+		return appwire.HostDiagnosticCodeProtocolIncompatible,
+			fmt.Sprintf("host %q speaks an AppWire protocol this controller cannot deploy to with its current configuration", hostName), nil
+	case errors.Is(err, sshconn.ErrUnsupportedHost):
+		return appwire.HostDiagnosticCodeUnsupportedHost,
+			fmt.Sprintf("host %q runs an OS/architecture for which no Evener build exists", hostName), nil
+	case errors.Is(err, sshconn.ErrExecutableMissing):
+		return appwire.HostDiagnosticCodeExecutableMissing,
+			fmt.Sprintf("no Evener executable was found on host %q and no deploy source is configured", hostName), nil
+	case errors.Is(err, sshconn.ErrHostAddr), errors.Is(err, sshconn.ErrRunTargetUnservable):
+		return appwire.HostDiagnosticCodeInvalidHostConfig,
+			fmt.Sprintf("host %q's registration carries an unusable address or evener_path; correct the host's configuration", hostName), editHost
+	case errors.Is(err, sshconn.ErrPreflightDecode):
+		return appwire.HostDiagnosticCodePreflightFailed,
+			fmt.Sprintf("host %q's preflight or launch-check output could not be decoded", hostName), nil
+	case errors.Is(err, sshconn.ErrControllerDirty):
+		return appwire.HostDiagnosticCodeControllerDirty,
+			"this controller was built from a dirty source tree, so it cannot install its own build or prove a host's build matches it", nil
+	case errors.Is(err, sshconn.ErrDeployDisabled):
+		return appwire.HostDiagnosticCodeDeployDisabled,
+			fmt.Sprintf("deploying is disabled on this controller, so host %q cannot be updated", hostName), nil
+	case errors.Is(err, sshconn.ErrOwnExecutableCannotServe), errors.Is(err, sshconn.ErrDeployArtifactUnusable):
+		return appwire.HostDiagnosticCodeCrossPlatformNoSource,
+			fmt.Sprintf("this controller's binary cannot serve host %q's OS/architecture and no build source is configured", hostName), nil
+	}
+
+	if data, ok := typedWireErrorData(err); ok && data.EvenerErrorInfo == appwire.ErrorStaleEntry {
+		return appwire.HostDiagnosticCodeStaleEntry,
+			fmt.Sprintf("host %q's configuration changed after this operation was confirmed; start a new operation", hostName), nil
+	}
+
+	// SSH's own diagnostics arrive on the bridge's stderr, so the failure class
+	// is named by the stderr text the bridge wrapped; the sentinel alone cannot
+	// tell a refused host key from an unreachable host.
+	if errors.Is(err, sshconn.ErrSSHAuth) || errors.Is(err, sshconn.ErrSSHStart) {
+		switch {
+		case strings.Contains(raw, "Host key verification failed"):
+			return appwire.HostDiagnosticCodeSSHHostKey,
+				fmt.Sprintf("host %q's SSH host key could not be verified; edit the host's configuration to trust the right key", hostName), editHost
+		case strings.Contains(raw, "Permission denied ("), strings.Contains(raw, "Too many authentication failures"):
+			return appwire.HostDiagnosticCodeSSHAuth,
+				fmt.Sprintf("SSH authentication to host %q was refused; edit the host's credentials and retry", hostName), editHost
+		case strings.Contains(raw, "No route to host"),
+			strings.Contains(raw, "Connection refused"),
+			strings.Contains(raw, "Operation timed out"),
+			strings.Contains(raw, "Connection timed out"),
+			strings.Contains(raw, "Could not resolve hostname"):
+			return appwire.HostDiagnosticCodeSSHUnreachable,
+				fmt.Sprintf("host %q could not be reached over SSH; check the host's address and network", hostName), editHost
+		}
+	}
+
+	switch {
+	case errors.Is(err, sshconn.ErrRestart):
+		return appwire.HostDiagnosticCodeRestartFailed,
+			fmt.Sprintf("restarting the hub on host %q failed", hostName), nil
+	case errors.Is(err, sshconn.ErrDeploy):
+		return appwire.HostDiagnosticCodeDeployFailed,
+			fmt.Sprintf("deploying the build to host %q failed", hostName), nil
+	}
+
+	return appwire.HostDiagnosticCodeUnknown, unknownDiagnosticSummary(hostName, raw), nil
+}
+
+// unknownDiagnosticSummary is the fallback summary: the error's own text with
+// the transport prefixes stripped, so a user never sees the Go package boundary
+// in prose while the verbatim error survives in Detail.
+func unknownDiagnosticSummary(hostName, raw string) string {
+	text := strings.TrimSpace(raw)
+	for {
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(text, "sshconn:"), "run failed:")
+		if trimmed == text {
+			break
+		}
+		text = strings.TrimSpace(trimmed)
+	}
+	if text == "" {
+		return fmt.Sprintf("host %q failed with an unclassified error", hostName)
+	}
+	return text
+}
+
+// truncateDiagnosticDetail bounds text to maxBytes. The result is always valid
+// UTF-8: an invalid value is converted first, then an oversized value is cut on
+// a rune boundary, reserving room for the truncation suffix inside the bound.
+func truncateDiagnosticDetail(text string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if !utf8.ValidString(text) {
+		text = strings.ToValidUTF8(text, "\uFFFD")
+	}
+	if len(text) <= maxBytes {
+		return text
+	}
+	suffix := diagnosticTruncationSuffix
+	budget := maxBytes - len(suffix)
+	if budget < 0 {
+		suffix = ""
+		budget = maxBytes
+	}
+	for budget > 0 && !utf8.RuneStart(text[budget]) {
+		budget--
+	}
+	return text[:budget] + suffix
+}
+
+// cloneHostDiagnostic copies a diagnostic so a projected row or stored result
+// cannot alias the value another consumer holds.
+func cloneHostDiagnostic(diag *appwire.HostDiagnostic) *appwire.HostDiagnostic {
+	if diag == nil {
+		return nil
+	}
+	out := *diag
+	if diag.Heal != nil {
+		heal := *diag.Heal
+		out.Heal = &heal
+	}
+	return &out
+}
+
+// recordTerminalDiagnostic writes one terminal outcome — its state, result,
+// structured diagnostic, and progress line — in one atomic store write,
+// logging a failure to record it. diag, when non-nil, is the classification
+// persisted beside the human message every result consumer already reads.
+func (m *hubHostManager) recordTerminalDiagnostic(id string, state hostops.State, ok bool, message string, diag *appwire.HostDiagnostic) {
+	result := &hostops.Result{OK: ok, Message: message}
+	if diag != nil {
+		result.Diagnostic = cloneHostDiagnostic(diag)
+	}
+	if _, err := m.opsStore().TransitionToState(id, state, result, message); err != nil {
+		m.logf("operation %s: could not record its %s outcome %q: %v", id, state, message, err)
+	}
+}

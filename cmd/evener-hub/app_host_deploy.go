@@ -838,7 +838,7 @@ func (r *opRun) fail(err error) {
 	if !r.handOff("as the operation failed") {
 		err = errors.Join(err, errors.New("the host's supervisor could not be started, so the host may be attached without automatic reconnect"))
 	}
-	r.m.failOperation(r.ctx, r.id, err)
+	r.m.failOperation(r.ctx, r.id, r.work.entry.Name, err)
 }
 
 // deploy pushes the controller's build, then runs the planned restart when the
@@ -1253,19 +1253,17 @@ func (m *hubHostManager) interruptIfShuttingDown(ctx context.Context, id string)
 // terminal path (worker success, worker failure, shutdown, Ensure) goes through
 // here so their records cannot drift apart.
 func (m *hubHostManager) recordTerminal(id string, state hostops.State, ok bool, message string) {
-	if _, err := m.opsStore().TransitionToState(id, state, &hostops.Result{
-		OK: ok, Message: message,
-	}, message); err != nil {
-		m.logf("operation %s: could not record its %s outcome %q: %v", id, state, message, err)
-	}
+	m.recordTerminalDiagnostic(id, state, ok, message, nil)
 }
 
 // failOperation records the terminal outcome of a worker step that did not
-// succeed: a plain step failure is recorded verbatim as `failed` (§6: the
-// record carries what could not be verified), while a failure whose cause is
-// the controller's own cancellation is the shutdown's `interrupted` — a client
-// disconnect never reaches here, because the worker's context is not the RPC's.
-func (m *hubHostManager) failOperation(ctx context.Context, id string, err error) {
+// succeed: the failure is classified into the record's structured diagnostic
+// and recorded as `failed` (§6: the record carries what could not be verified),
+// with the diagnostic's summary as the human message every result consumer
+// reads. A failure whose cause is the controller's own cancellation is the
+// shutdown's `interrupted` — a client disconnect never reaches here, because
+// the worker's context is not the RPC's.
+func (m *hubHostManager) failOperation(ctx context.Context, id, hostName string, err error) {
 	if ctx.Err() != nil {
 		// The controller-lifetime context ended: a controller shutdown, never a
 		// phase timeout (those arrive as a deadline error with this context
@@ -1274,7 +1272,8 @@ func (m *hubHostManager) failOperation(ctx context.Context, id string, err error
 		m.recordTerminal(id, hostops.StateInterrupted, false, operationsShutdownNote)
 		return
 	}
-	m.recordTerminal(id, hostops.StateFailed, false, err.Error())
+	diag := classifyHostError(hostName, err)
+	m.recordTerminalDiagnostic(id, hostops.StateFailed, false, diag.Summary, &diag)
 }
 
 // recordProgress appends one progress line; a failure to write it is logged,
@@ -1393,7 +1392,8 @@ func (m *hubHostManager) finishEnsureOperation(id, name string, kind hostops.Kin
 	case errors.Is(err, sshconn.ErrManagerClosed), errors.Is(err, context.Canceled):
 		m.recordTerminal(id, hostops.StateInterrupted, false, operationsShutdownNote)
 	default:
-		m.recordTerminal(id, hostops.StateFailed, false, err.Error())
+		diag := classifyHostError(name, err)
+		m.recordTerminalDiagnostic(id, hostops.StateFailed, false, diag.Summary, &diag)
 	}
 }
 

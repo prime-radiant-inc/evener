@@ -1297,8 +1297,10 @@ func TestHostRestartReattachFailsFastOnATerminalAttachFailure(t *testing.T) {
 	if record.Result == nil || record.Result.OK {
 		t.Fatalf("terminal-reattach restart record result = %+v, want a failure", record.Result)
 	}
-	if msg := record.Result.Message; !strings.Contains(msg, terminalDetail) {
-		t.Fatalf("the record does not carry the terminal cause the attach returned:\n%s", msg)
+	if diag := record.Result.Diagnostic; diag == nil || diag.Code != appwire.HostDiagnosticCodeProtocolIncompatible {
+		t.Fatalf("the record's diagnostic = %+v, want %q", diag, appwire.HostDiagnosticCodeProtocolIncompatible)
+	} else if !strings.Contains(diag.Detail, terminalDetail) {
+		t.Fatalf("the record does not carry the terminal cause the attach returned:\n%s", diag.Detail)
 	}
 	if progress := progressText(record); strings.Count(progress, "reattaching the host under the held host gate") != 1 {
 		t.Fatalf("the record does not show the reattach path exactly once:\n%s", progress)
@@ -2019,7 +2021,11 @@ func TestHostRestartRefusesFingerprintDriftBeforeTheRestart(t *testing.T) {
 		t.Fatalf("Restart: %v", err)
 	}
 	record := waitOperationState(t, store, response.ID, hostops.StateFailed)
-	if record.Result == nil || !strings.Contains(record.Result.Message, "stale-entry (hub.toml-fingerprint)") {
+	if record.Result == nil || record.Result.Diagnostic == nil {
+		t.Fatalf("failure = %+v, want the stale-entry hub.toml-fingerprint classification", record.Result)
+	}
+	if diag := record.Result.Diagnostic; diag.Code != appwire.HostDiagnosticCodeStaleEntry ||
+		!strings.Contains(diag.Detail, string(appwire.StaleEntryBindingHubTOMLFingerprint)) {
 		t.Fatalf("failure = %+v, want the stale-entry fingerprint note", record.Result)
 	}
 	if got := counters.restarts.Load(); got != 0 {

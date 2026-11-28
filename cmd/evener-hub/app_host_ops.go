@@ -698,6 +698,7 @@ func operationsQuery(params appwire.HostOperationsParams) (hostops.OperationsQue
 		IncarnationID:     params.IncarnationID,
 		ID:                params.ID,
 		Limit:             params.Limit,
+		Latest:            params.Latest,
 	}
 	if params.State != "" {
 		state, err := validOperationState(params.State)
@@ -779,7 +780,11 @@ func operationRecordWire(record hostops.Record) (appwire.OperationRecord, error)
 		})
 	}
 	if record.Result != nil {
-		wire.Result = &appwire.OperationResult{OK: record.Result.OK, Message: record.Result.Message}
+		wire.Result = &appwire.OperationResult{
+			OK:         record.Result.OK,
+			Message:    record.Result.Message,
+			Diagnostic: cloneHostDiagnostic(record.Result.Diagnostic),
+		}
 	}
 	return wire, nil
 }

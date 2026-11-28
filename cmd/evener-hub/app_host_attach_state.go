@@ -14,7 +14,10 @@ import (
 type hostAttachRecord struct {
 	midAttach bool
 	lastErr   string
-	known     appwire.HostRow // only the fact fields are read back
+	// lastDiagnostic is the structured classification of the last EventFailed,
+	// with lastErr carrying its Summary for readers of the plain field.
+	lastDiagnostic *appwire.HostDiagnostic
+	known          appwire.HostRow // only the fact fields are read back
 	// retiredThrough fences the retained state to the entry generations that are
 	// still live: content is served only to a row whose entry generation is
 	// above this mark, and a row at or below it writes nothing back. It is the
@@ -67,10 +70,13 @@ func (s *hostAttachState) observe(ev sshconn.Event) {
 		// the in-progress state.
 		rec.midAttach = false
 		rec.lastErr = ""
+		rec.lastDiagnostic = nil
 	case sshconn.EventFailed:
 		rec.midAttach = false
 		if ev.Err != nil {
-			rec.lastErr = ev.Err.Error()
+			diag := classifyHostError(ev.Host, ev.Err)
+			rec.lastErr = diag.Summary
+			rec.lastDiagnostic = &diag
 		}
 	case sshconn.EventDetached:
 		// A reconnecting detach does not end the in-progress attach: the
@@ -151,6 +157,7 @@ func (s *hostAttachState) apply(row *appwire.HostRow, gen uint64) {
 	}
 	row.MidAttach = rec.midAttach
 	row.LastAttachErr = rec.lastErr
+	row.LastAttachDiagnostic = cloneHostDiagnostic(rec.lastDiagnostic)
 	if !row.Attached {
 		row.ServerName = rec.known.ServerName
 		row.ServerVersion = rec.known.ServerVersion
@@ -182,6 +189,7 @@ func (s *hostAttachState) retire(name string, gen uint64) {
 	}
 	rec.midAttach = false
 	rec.lastErr = ""
+	rec.lastDiagnostic = nil
 	rec.known = appwire.HostRow{}
 }
 
