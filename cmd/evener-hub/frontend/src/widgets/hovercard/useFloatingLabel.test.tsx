@@ -477,59 +477,6 @@ test("a label moved into a popout observes through that window's ResizeObserver"
   }
 });
 
-function WrapperWithNestedModal() {
-  const observe = useRef<HTMLSpanElement>(null);
-  const { visible, wrapperRef, triggerProps } = useFloatingLabel({ measure: () => {}, observe });
-
-  return (
-    <span ref={wrapperRef} {...triggerProps}>
-      <button type="button">Trigger</button>
-      <div role="dialog" aria-modal="true">
-        <input type="text" aria-label="Nested input" />
-      </div>
-      {visible && (
-        <span ref={observe} data-testid="observed-label">
-          Label
-        </span>
-      )}
-    </span>
-  );
-}
-
-test("wrapper focus and blur ignore and dismiss for a modal nested inside the wrapper", () => {
-  vi.useFakeTimers();
-  render(<WrapperWithNestedModal />);
-  const trigger = screen.getByRole("button", { name: "Trigger" });
-  const modalInput = screen.getByRole("textbox", { name: "Nested input" });
-
-  // Focusing directly inside the nested modal never opens the label.
-  act(() => modalInput.focus());
-  advance(SHOW_DELAY_MS);
-  expect(screen.queryByTestId("observed-label")).toBeNull();
-
-  // Moving focus from the nested modal back to the trigger reveals the label.
-  act(() => trigger.focus());
-  advance(SHOW_DELAY_MS);
-  expect(screen.getByTestId("observed-label")).toBeTruthy();
-
-  // Moving focus from the trigger into the nested modal dismisses immediately.
-  act(() => modalInput.focus());
-  expect(screen.queryByTestId("observed-label")).toBeNull();
-  advance(SHOW_DELAY_MS);
-  expect(screen.queryByTestId("observed-label")).toBeNull();
-
-  // Moving focus into the nested modal while hovered also dismisses immediately.
-  act(() => modalInput.blur());
-  fireEvent.mouseEnter(trigger);
-  advance(SHOW_DELAY_MS);
-  expect(screen.getByTestId("observed-label")).toBeTruthy();
-  act(() => modalInput.focus());
-  expect(screen.queryByTestId("observed-label")).toBeNull();
-  fireEvent.mouseEnter(trigger);
-  advance(SHOW_DELAY_MS);
-  expect(screen.queryByTestId("observed-label")).toBeNull();
-});
-
 test("a nested modal inside a popout focusTarget suppresses and dismisses the label across realms", () => {
   const { frame, doc } = appendPopout();
   function PopoutHarness() {

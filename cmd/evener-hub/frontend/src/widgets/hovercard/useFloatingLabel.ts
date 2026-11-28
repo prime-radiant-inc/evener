@@ -226,10 +226,10 @@ export function useFloatingLabel({
     showImmediately,
     dismiss: hide,
     triggerProps: {
-      onMouseEnter: (event) => {
+      onMouseEnter: () => {
         if (isHoverless()) return;
-        const scope = focusTarget?.() ?? event.currentTarget;
-        if (isInsideNestedModal(scope, ownerDocumentOf(scope).activeElement)) return;
+        const target = focusTarget?.();
+        if (target && isInsideNestedModal(target, ownerDocumentOf(target).activeElement)) return;
         activeRef.current.hovered = true;
         show();
       },
@@ -239,17 +239,13 @@ export function useFloatingLabel({
       },
       // Bubbling focus events within a multi-control wrapper must not flicker the label.
       onFocus: (event) => {
-        if (isInsideNestedModal(event.currentTarget, event.target as Node | null)) return dismissForNestedModal();
         if (pointerTookFocus()) return;
-        const from = event.relatedTarget as Node | null;
-        if (event.currentTarget.contains(from) && !isInsideNestedModal(event.currentTarget, from)) return;
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
         activeRef.current.wrapperFocused = true;
         show();
       },
       onBlur: (event) => {
-        const next = event.relatedTarget as Node | null;
-        if (isInsideNestedModal(event.currentTarget, next)) return dismissForNestedModal();
-        if (event.currentTarget.contains(next)) return;
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
         activeRef.current.wrapperFocused = false;
         hideWhenInactive();
       },
