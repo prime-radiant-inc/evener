@@ -313,9 +313,29 @@ export function HostsSection(_props: HostsSectionProps) {
       await hostsStore.getState().connect(row.name);
       toasts.push("success", `Connected to ${row.name}`);
     } catch (err) {
-      // The row keeps its Connect button: the failure toast names the error
-      // and the user retries by pressing Connect again.
-      toasts.push("error", `Connect ${row.name} failed: ${friendlyErrorMessage(err)}`);
+      // The row keeps its Connect button: the failure toast carries only the
+      // concise summary while Technical details stay folded inside the sheet.
+      // Prefer the refreshed row's structured diagnostic when it describes this
+      // failure, and fall back to normalizing the raw RPC refusal.
+      const raw = friendlyErrorMessage(err);
+      const currentLoad = hostsStore.getState().load;
+      const latestRow =
+        currentLoad.phase === "ready" ? currentLoad.hosts.find((candidate) => candidate.name === row.name) : undefined;
+      const rowDiag =
+        latestRow !== undefined && !latestRow.attached
+          ? normalizeHostDiagnostic(latestRow.lastAttachError, latestRow.lastAttachDiagnostic)
+          : null;
+      const diagChanged =
+        latestRow?.lastAttachDiagnostic?.summary !== row.lastAttachDiagnostic?.summary ||
+        latestRow?.lastAttachDiagnostic?.detail !== row.lastAttachDiagnostic?.detail;
+      const rowDiagMatches =
+        rowDiag !== null &&
+        (rowDiag.detail === raw ||
+          (rowDiag.detail !== null && raw.includes(rowDiag.detail)) ||
+          rowDiag.summary === raw ||
+          diagChanged);
+      const summary = (rowDiagMatches ? rowDiag.summary : null) ?? normalizeHostDiagnostic(raw)?.summary ?? raw;
+      toasts.push("error", `Connect ${row.name} failed: ${summary}`);
     } finally {
       setConnecting((current) => {
         if (!current.has(row.name)) return current;
@@ -585,8 +605,7 @@ interface HostDiagnosticNoticeProps {
 /**
  * HostDiagnosticNotice renders one normalized diagnostic the design system's
  * way: the clean summary in a danger notice, and the verbatim raw detail
- * folded behind a collapsed Technical details disclosure (design-system §10,
- * remote-deploy design §5.3).
+ * folded behind a collapsed Technical details disclosure.
  */
 function HostDiagnosticNotice({ diagnostic, disclosureId, reason }: HostDiagnosticNoticeProps) {
   if (diagnostic === null) return null;

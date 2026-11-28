@@ -458,3 +458,56 @@ it("holds Edit and Remove while the phone's connection is down", async () => {
 	expect(page.button("Edit")?.props.accessibilityState.disabled).toBe(true);
 	expect(page.button("Remove")?.props.accessibilityState.disabled).toBe(true);
 });
+
+it("refreshes the latest operation when Connect succeeds and clears the old failure", async () => {
+	const fleet = scriptedFleet([hostRow("attic", { attached: false, generation: 2, incarnationId: "inc-2" })]);
+	let operations: OperationRecord[] = [
+		operationRecord({
+			id: "op-1",
+			generation: 2,
+			incarnationId: "inc-2",
+			state: "failed",
+			result: {
+				ok: false,
+				message: "old provisioning failure",
+				diagnostic: { code: "deploy-failed", summary: "old provisioning failure", detail: "raw old detail" },
+			},
+		}),
+	];
+	fleet.client.on("evener/host/operations", () => ({ operations }));
+	const page = await mount(fleet, "attic");
+	await settle();
+	expect(renderedText(page.tree)).toContain("old provisioning failure");
+
+	operations = [
+		operationRecord({
+			id: "op-2",
+			generation: 2,
+			incarnationId: "inc-2",
+			state: "complete",
+			result: { ok: true, message: "operation complete" },
+		}),
+	];
+	fleet.hosts = [hostRow("attic", { attached: true, generation: 2, incarnationId: "inc-2" })];
+	await act(async () => page.button("Connect")?.props.onPress());
+	await settle();
+	expect(renderedText(page.tree)).not.toContain("old provisioning failure");
+});
+
+it("normalizes a raw Connect RPC refusal and hides raw details behind Technical details", async () => {
+	const raw =
+		'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after deploy, want "newsha"; set -deploy-binary <path>';
+	// Even when the row itself carries no structured diagnostic yet, the Connect
+	// RPC refusal is normalized so raw transport prefixes stay folded behind
+	// Technical details instead of printing inline in the footer.
+	const fleet = scriptedFleet([hostRow("flower-garden", { attached: false })]);
+	fleet.attach.refuse = raw;
+	const page = await mount(fleet, "flower-garden");
+	await act(async () => page.button("Connect")?.props.onPress());
+	await settle();
+	expect(renderedText(page.tree)).not.toContain("host attach deploy failed");
+	expect(renderedText(page.tree)).not.toContain("set -deploy-binary");
+	const detailsToggle = page.tree.root.findByProps({ testID: "host-last-error-details" });
+	await act(async () => detailsToggle.props.onPress());
+	expect(renderedText(page.tree)).toContain(raw);
+});

@@ -646,9 +646,14 @@ export const hostsStore = create<HostsStoreState>((set) => ({
   connect: async (name) => {
     // The same fire-and-wait the spawn picker's Connect trigger issues
     // (Spawn.tsx's connectHost): evener/host/attach, then re-read the row.
-    // A failure throws to the caller — the row keeps its retry affordance.
-    await requireClient().request("evener/host/attach", { host: name }, { timeoutMs: HOST_GATE_TIMEOUT_MS });
-    await reReadAfterMutation();
+    // Re-read in finally so a failed attach immediately brings back the hub's
+    // fresh lastAttachDiagnostic before throwing to the caller (which keeps the
+    // row's retry affordance).
+    try {
+      await requireClient().request("evener/host/attach", { host: name }, { timeoutMs: HOST_GATE_TIMEOUT_MS });
+    } finally {
+      await reReadAfterMutation();
+    }
   },
 
   remove: async (name) => {

@@ -72,6 +72,7 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 	const [removing, setRemoving] = useState(false);
 	const [removeError, setRemoveError] = useState<string | null>(null);
 	const [lastOperation, setLastOperation] = useState<OperationRecord | null>(null);
+	const [operationRefreshSeq, setOperationRefreshSeq] = useState(0);
 	const [attachDetailsOpen, setAttachDetailsOpen] = useState(false);
 	const [operationDetailsOpen, setOperationDetailsOpen] = useState(false);
 	const { palette } = useColors();
@@ -80,14 +81,19 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 	const row = state?.rows?.find((candidate) => candidate.name === name);
 	const generation = row?.generation;
 	const incarnationId = row?.incarnationId;
-	// The newest operation for the row's current incarnation. `latest: true`
-	// asks the controller for one record; an older hub ignores the flag and
-	// answers the ascending page, whose tail is the newest (remote-deploy
-	// design §5.3). A hub that refuses the read has no operation to show.
+	const attached = row?.attached;
+	// Reset per-host disclosure state only when switching hosts or incarnations.
 	useEffect(() => {
 		setLastOperation(null);
 		setAttachDetailsOpen(false);
 		setOperationDetailsOpen(false);
+	}, [name, generation, incarnationId]);
+	// The newest operation for the row's current incarnation. `latest: true`
+	// asks the controller for one record; an older hub ignores the flag and
+	// answers the ascending page, whose tail is the newest. Re-runs when
+	// attachment changes or Connect settles so a successful provisioning clears
+	// a prior failure without requiring the page to be reopened.
+	useEffect(() => {
 		if (client === null || generation === undefined || incarnationId === undefined) return;
 		let cancelled = false;
 		void (async () => {
@@ -108,7 +114,7 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 		return () => {
 			cancelled = true;
 		};
-	}, [client, name, generation, incarnationId]);
+	}, [client, name, generation, incarnationId, attached, operationRefreshSeq]);
 	useLeavesWithHost(state ? !!row : null, navigation.goBack);
 	if (!state || !row || !hosts) return <HostsNotListed hubName={hubName} error={loadError} />;
 	const connecting = state.connecting.has(name);
@@ -119,7 +125,12 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 	const connectError = state.connectErrors.get(name);
 	// The last attach's failure explains why the host is detached; once it is
 	// attached, that error is stale and the page drops it (same rule as web).
-	const attachDiagnostic = row.attached ? null : normalizeHostDiagnostic(row.lastAttachError, row.lastAttachDiagnostic);
+	// Prefer the row's structured diagnostic when present and fall back to
+	// normalizing the Connect RPC refusal so raw error chains stay folded behind
+	// Technical details instead of printing inline in the footer.
+	const attachDiagnostic = row.attached
+		? null
+		: (normalizeHostDiagnostic(row.lastAttachError, row.lastAttachDiagnostic) ?? normalizeHostDiagnostic(connectError));
 	const failedOperation =
 		lastOperation !== null && (lastOperation.state === "failed" || lastOperation.state === "interrupted")
 			? lastOperation
@@ -128,6 +139,13 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 		failedOperation === null || failedOperation.result === undefined
 			? null
 			: normalizeHostDiagnostic(failedOperation.result.message, failedOperation.result.diagnostic);
+	const connect = async () => {
+		try {
+			await hosts.connect(name);
+		} finally {
+			setOperationRefreshSeq((n) => n + 1);
+		}
+	};
 	const remove = async () => {
 		setRemoving(true);
 		setRemoveError(null);
@@ -228,7 +246,7 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 						label={connecting ? "Connecting…" : "Connect"}
 						tone="accent"
 						disabled={connecting || !ready}
-						onPress={() => void hosts.connect(name)}
+						onPress={() => void connect()}
 					/>
 				) : null}
 				<Row
@@ -251,7 +269,6 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 			) : status.footer ? (
 				<GroupFooter testID={`host-footer-${status.state}`}>{status.footer}</GroupFooter>
 			) : null}
-			{connectError ? <GroupFooter tone="danger">{connectError}</GroupFooter> : null}
 			{removeError ? <GroupFooter tone="danger">{removeError}</GroupFooter> : null}
 		</GroupedPage>
 	);

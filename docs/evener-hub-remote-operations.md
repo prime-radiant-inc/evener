@@ -194,6 +194,21 @@ build and installation target; it does not silently retarget the work. Replaying
 the same operation ID or reconnecting cannot authorize the changed entry. A new
 confirmed Deploy can replace the unfinished request at its first authorized write.
 
+### Structured host failure diagnostics
+
+The controller classifies every deploy, restart, and attach failure into a structured `HostDiagnostic` (`code`, concise `summary`, bounded verbatim `detail`, and optional `heal` hint) persisted on `OperationResult` (including compacted dedup tombstones) and projected on `HostRow.lastAttachDiagnostic`. The summary also populates `OperationResult.message` and `HostRow.lastAttachError` so every consumer reads concise human prose without Go package prefixes, exit codes, or wrapped shell stderr, while verbatim raw output remains available in `detail`.
+
+Notable classification rules:
+
+- Executable path mismatches (`sshconn.ExecutableMismatchError`) map to `evener-path-mismatch` and carry an `adopt-running-path` heal hint only when the running launch path is absolute.
+- Pending-launch executable drift (`sshconn.ErrPendingLaunchDrift`) maps to `restart-failed`, separate from installer channel movement (`snapshot-channel-moved`).
+- Dirty controller refusals (`sshconn.ErrControllerDirty`) identify the unverified selected deploy source while preserving the documented recovery paths (rebuilding from a clean checkout or using this controller's own executable for same-platform hosts).
+- Unusable supplied artifacts (`sshconn.ErrDeployArtifactUnusable`) direct the operator to `-deploy-binary`, separate from cross-platform own-executable refusals (`ErrOwnExecutableCannotServe`).
+- Untrusted SSH host keys (`ssh-host-key`) direct the operator to verify the server key and update the controller account's SSH `known_hosts` (no `edit-host` action, because host registration has no host-key trust field).
+- Unmatched `ErrSSHStart` command failures produce a concise step-naming summary while retaining the full exit status and stderr in `detail`.
+
+Web Settings -> Hosts (`HostSheet`, `DeployDialog`) and the native host detail screen render the concise summary inline and fold `detail` behind a collapsed **Technical details** disclosure. Both surfaces read the newest persisted operation via `evener/host/operations` with `latest: true` (falling back to the tail of an older hub's ascending page), refreshing after Connect settles while preserving locally tracked in-flight operations. Client-side `normalizeHostDiagnostic` in `@evener/appwire-client` strips recognized transport wrappers from legacy or unannotated raw errors without splitting meaningful colons inside the cause.
+
 ## Restart and upgrade safely
 
 Record the actual supervisor job, executable, flags, and config paths when provisioning. Keep environment sources private. Restart that exact service rather than killing every process named `evener`; session daemons can share the same executable name.

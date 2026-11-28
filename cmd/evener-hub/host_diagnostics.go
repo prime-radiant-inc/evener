@@ -96,7 +96,7 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string, *a
 			fmt.Sprintf("host %q's preflight or launch-check output could not be decoded", hostName), nil
 	case errors.Is(err, sshconn.ErrControllerDirty):
 		return appwire.HostDiagnosticCodeControllerDirty,
-			"this controller was built from a dirty source tree, so it cannot install its own build or prove a host's build matches it", nil
+			"this controller was built from a dirty source tree and cannot verify the selected deploy source; rebuild from a clean checkout or use this controller's own executable for same-platform hosts", nil
 	case errors.Is(err, sshconn.ErrDeployDisabled):
 		return appwire.HostDiagnosticCodeDeployDisabled,
 			fmt.Sprintf("deploying is disabled on this controller, so host %q cannot be updated", hostName), nil

@@ -17,7 +17,7 @@ import { hostsStore } from "../../../stores/hosts";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { enterText } from "../../../textEntryTestUtils";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
-import { resetToastStoreForTests } from "../../../widgets/toast/store";
+import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { HostsSection, OPERATION_POLL_MS } from "./hosts";
 import { statusReasons } from "./reasonTestUtils";
@@ -2442,4 +2442,76 @@ test("connecting a detached host replaces a previously loaded failed operation w
   await user.click(within(sheet).getByRole("button", { name: "Connect" }));
   await waitFor(() => expect(operationState(sheet)).toBe("complete"));
   expect(within(sheet).queryByText("old provisioning failure")).toBeNull();
+});
+
+test("a failed Connect toast on HostSheet shows only the concise summary, not the raw sshconn refusal", async () => {
+  resetToastStoreForTests();
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawAttachError =
+    'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; set -deploy-binary <path>';
+  const canonicalSummary = "host build verification failed after deploy";
+  let listCalls = 0;
+  fake.on("evener/host/list", () => {
+    listCalls += 1;
+    return {
+      hosts: [
+        row({
+          name: "flower-garden",
+          address: "fg.example",
+          attached: false,
+          ...(listCalls > 1
+            ? {
+                lastAttachError: canonicalSummary,
+                lastAttachDiagnostic: {
+                  code: "deploy-failed",
+                  summary: canonicalSummary,
+                  detail: rawAttachError,
+                },
+              }
+            : {}),
+        }),
+      ],
+    };
+  });
+  fake.on("evener/host/attach", () => {
+    throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("flower-garden");
+  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
+  const toastText = getToasts()[0]?.text ?? "";
+  expect(toastText).toContain("flower-garden");
+  expect(toastText).toContain(canonicalSummary);
+  expect(toastText).not.toContain("host attach deploy failed");
+  expect(toastText).not.toContain("set -deploy-binary");
+  // The refreshed sheet renders the canonical summary inline and keeps raw
+  // text folded behind Technical details.
+  expect(within(sheet).getByText(canonicalSummary)).toBeTruthy();
+  expect(sheet.textContent).not.toContain("set -deploy-binary");
+});
+
+test("a failed Connect toast falls back to normalizing the raw RPC refusal when the row carries no diagnostic", async () => {
+  resetToastStoreForTests();
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawAttachError =
+    'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; set -deploy-binary <path>';
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "flower-garden", address: "fg.example", attached: false })],
+  }));
+  fake.on("evener/host/attach", () => {
+    throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("flower-garden");
+  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
+  const toastText = getToasts()[0]?.text ?? "";
+  expect(toastText).toContain("flower-garden");
+  expect(toastText).not.toContain("host attach deploy failed");
+  expect(toastText).not.toContain("set -deploy-binary");
 });

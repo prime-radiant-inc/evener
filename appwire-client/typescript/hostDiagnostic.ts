@@ -1,7 +1,7 @@
-// hostDiagnostic.ts is the client-side half of the host diagnostic contract
-// (remote-deploy design §5.1): the hub classifies host failures into a
-// HostDiagnostic, and this module turns either that structured value or a
-// legacy raw error message into the one shape every host surface renders.
+// hostDiagnostic.ts is the client-side half of the host diagnostic contract:
+// the hub classifies host failures into a HostDiagnostic, and this module turns
+// either that structured value or a legacy raw error message into the one shape
+// every host surface renders.
 // A summary never carries transport or shell prefixes; the verbatim raw text
 // survives as detail, folded behind the surface's Technical details control.
 import type { HostDiagnostic, HostHealAction, OperationRecord } from "./types.gen";
