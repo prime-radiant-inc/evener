@@ -219,6 +219,7 @@ test("SessionAboutHeader renders the untruncated title and shared state value in
   const detail = within(summary).getByTestId("sentinel-header-detail");
   expect(detail.textContent).toBe("sentinel header detail");
   expect(classesOf(detail)).toContain(rawStyles.headerDetail);
+  expect(classesOf(detail)).toContain(rawStyles.clampTwoLines);
 
   rerender(<SessionAboutHeader title={title} state="failed" statusText="sentinel header status" />);
   expect(screen.queryByTestId("sentinel-header-detail")).toBeNull();
