@@ -55,6 +55,11 @@ export interface UseTranscriptScrollKeysOptions {
    * classifier needs: the browser delivers the scroll event later, in the
    * frame's own scroll steps, never synchronously from the assignment. */
   markGesture: (readerIntent?: boolean, beforeOffset?: number) => void;
+  /** useTranscriptScroll's markReaderScrolledUp. These chords are dispatched
+   * from `window` and write scrollTop directly, so the transcript's own
+   * listener never sees the movement that says the reader went up into
+   * history. Called only for a chord that moves UP. */
+  markReaderScrolledUp?: () => void;
   onPositioningCommand?: () => void;
 }
 
@@ -80,6 +85,7 @@ export function useTranscriptScrollKeys({
   listRef,
   jumpToBottom,
   markGesture,
+  markReaderScrolledUp,
   onPositioningCommand,
 }: UseTranscriptScrollKeysOptions): void {
   const isMobile = useIsMobile();
@@ -90,6 +96,8 @@ export function useTranscriptScrollKeys({
   jumpToBottomRef.current = jumpToBottom;
   const markGestureRef = useRef(markGesture);
   markGestureRef.current = markGesture;
+  const markReaderScrolledUpRef = useRef(markReaderScrolledUp);
+  markReaderScrolledUpRef.current = markReaderScrolledUp;
   const positioningCommandRef = useRef(onPositioningCommand);
   positioningCommandRef.current = onPositioningCommand;
 
@@ -105,7 +113,10 @@ export function useTranscriptScrollKeys({
         const el = scrollElement();
         if (!el) return false;
         const beforeOffset = el.scrollTop;
-        if (scrollPortBy(el, -TRANSCRIPT_LINE_SCROLL_PX)) markGestureRef.current(true, beforeOffset);
+        if (scrollPortBy(el, -TRANSCRIPT_LINE_SCROLL_PX)) {
+          markGestureRef.current(true, beforeOffset);
+          markReaderScrolledUpRef.current?.();
+        }
         return true;
       }),
       registry.registerAction(ACTIONS.transcriptLineDown, () => {
@@ -121,8 +132,10 @@ export function useTranscriptScrollKeys({
         const el = scrollElement();
         if (!el) return false;
         const beforeOffset = el.scrollTop;
-        if (scrollPortBy(el, -el.clientHeight * TRANSCRIPT_PAGE_SCROLL_RATIO))
+        if (scrollPortBy(el, -el.clientHeight * TRANSCRIPT_PAGE_SCROLL_RATIO)) {
           markGestureRef.current(true, beforeOffset);
+          markReaderScrolledUpRef.current?.();
+        }
         return true;
       }),
       registry.registerAction(ACTIONS.transcriptPageDown, () => {
@@ -139,6 +152,7 @@ export function useTranscriptScrollKeys({
         const list = listRef.current;
         if (!list) return false;
         positioningCommandRef.current?.();
+        markReaderScrolledUpRef.current?.();
         list.scrollToIndex(0, { align: "start" });
         return true;
       }),

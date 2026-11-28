@@ -726,18 +726,28 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       const scrollTop = clampedScrollTop(target);
       const prevScrollTop = lastScrollTopRef.current;
       lastScrollTopRef.current = scrollTop;
-      const heightChanged = target.scrollHeight !== lastScrollHeightRef.current;
+      const previousScrollHeight = lastScrollHeightRef.current;
+      const heightChanged = target.scrollHeight !== previousScrollHeight;
       lastScrollHeightRef.current = target.scrollHeight;
       const type = focusedPaneRef.current?.type;
       const input = readerScrollInput.get(target);
-      // A content shift contributes no travel in either direction. A slow
-      // reversal can span several streaming updates.
-      if (heightChanged || input === "opening") return;
+      if (input === "opening") return;
       if (type !== "session" && type !== "sessionZoom" && type !== "transcript") return;
       if (headerPinnedRef.current || scrollTop === prevScrollTop) return;
-      collapseScrollerRef.current = target;
       const current = readingChromeRef.current;
       const step = scrollTop - prevScrollTop;
+      // A measurement that lands the reader (opening, folding chrome back in)
+      // moves the offset by the height it changed, so the two deltas match and
+      // the movement is not travel. A measurement that only changes the extent
+      // below the viewport leaves the offset alone; a scroll event carrying the
+      // reader's own reversal at the same time is theirs, and discarding it
+      // loses the gesture. A slow reversal can span several streaming updates.
+      if (
+        heightChanged &&
+        (!current.floating || Math.abs(step) >= Math.abs(target.scrollHeight - previousScrollHeight))
+      )
+        return;
+      collapseScrollerRef.current = target;
       const direction = Math.sign(step);
       if (input === "followingEnd") {
         // Measurement can extend the tail again after the first confirmed

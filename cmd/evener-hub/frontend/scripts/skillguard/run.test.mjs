@@ -418,7 +418,7 @@ describe("skillguard Chrome profile fits the singleton socket budget", () => {
 // reader's position (plus a small overscan) keeps it mounted, and a reader
 // away from the bottom does not follow appends. A reply that arrived while the
 // guard was editing a newer draft was therefore rendered by the app yet absent
-// from every mounted turn-block, and the old wait polled those blocks until
+// from every mounted transcript row, and the old wait polled those blocks until
 // its 25s timeout -- the failure reported as "timed out ... waiting for the
 // reply to PROSE_DELAY_14i ..." (#4823). waitForReply must put the tail in view
 // first, the reader's own jump-to-latest gesture, and only then look for the
@@ -435,9 +435,9 @@ describe("waitForReply brings a virtualized transcript tail into view", () => {
     let scrollTopValue = atBottom ? 900 : 0;
     const mountTailRow = () => {
       if (scrollTopValue < 896) return;
-      if (document.querySelector("[data-testid='turn-block']")) return;
+      if (document.querySelector("[data-testid='transcript-row']")) return;
       const row = document.createElement("div");
-      row.setAttribute("data-testid", "turn-block");
+      row.setAttribute("data-testid", "transcript-row");
       row.setAttribute("data-turn-id", "turn_m12");
       row.textContent = `${PROSE} /pkg:probe skillguard turn complete`;
       document.querySelector("[data-pane-scaffold='session:ref_a']").appendChild(row);
@@ -483,7 +483,7 @@ describe("waitForReply brings a virtualized transcript tail into view", () => {
     // The barrier moved the port to the end (the row mounted), it did not
     // poll a row the reader's position never exposed.
     expect(port.scrollTop).toBeGreaterThanOrEqual(896);
-    expect(document.querySelector("[data-testid='turn-block']")?.getAttribute("data-turn-id")).toBe("turn_m12");
+    expect(document.querySelector("[data-testid='transcript-row']")?.getAttribute("data-turn-id")).toBe("turn_m12");
   });
 
   test("an already-following transcript needs no scroll", async () => {
@@ -513,9 +513,9 @@ describe("waitForReply brings a virtualized transcript tail into view", () => {
     let restoredAwayWithReplyUnseen = false;
     const mountReplyIfReady = () => {
       if (!replyReady || scrollTopValue < 896) return;
-      if (pane.querySelector("[data-testid='turn-block']")) return;
+      if (pane.querySelector("[data-testid='transcript-row']")) return;
       const row = document.createElement("div");
-      row.setAttribute("data-testid", "turn-block");
+      row.setAttribute("data-testid", "transcript-row");
       row.setAttribute("data-turn-id", "turn_m12");
       row.textContent = `${PROSE} /pkg:probe skillguard turn complete`;
       pane.appendChild(row);
@@ -533,7 +533,7 @@ describe("waitForReply brings a virtualized transcript tail into view", () => {
     const restore = setTimeout(() => {
       replyReady = true;
       scrollTopValue = 0;
-      for (const row of pane.querySelectorAll("[data-testid='turn-block']")) row.remove();
+      for (const row of pane.querySelectorAll("[data-testid='transcript-row']")) row.remove();
       // At this instant the wait's own predicate cannot see the reply: the
       // restore moved the reader away from the row the virtual list unmounted.
       restoredAwayWithReplyUnseen = evaluateExpr(replyExpr) === null;
@@ -550,7 +550,7 @@ describe("waitForReply brings a virtualized transcript tail into view", () => {
     }
     expect(restoredAwayWithReplyUnseen).toBe(true);
     expect(port.scrollTop).toBeGreaterThanOrEqual(896);
-    expect(document.querySelector("[data-testid='turn-block']")?.getAttribute("data-turn-id")).toBe("turn_m12");
+    expect(document.querySelector("[data-testid='transcript-row']")?.getAttribute("data-turn-id")).toBe("turn_m12");
   });
 });
 

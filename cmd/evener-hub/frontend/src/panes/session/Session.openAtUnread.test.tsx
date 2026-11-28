@@ -25,7 +25,7 @@ import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import "./index";
 import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
 import { resetPendingTurnsStoreForTests } from "./composer/queue/pendingTurnsStore";
-import { readResponse, setNavigationTitle, stubSessionSlots, turnFixture } from "./sessionTestUtils";
+import { readResponse, renderedTurnIds, setNavigationTitle, stubSessionSlots, turnFixture } from "./sessionTestUtils";
 import { CommittedSession as Session } from "./testing/CommittedSession";
 import { readSeenWatermark, writeSeenWatermark } from "./transcript/flow/seenWatermark";
 
@@ -97,7 +97,7 @@ async function renderSession(fake: ReturnType<typeof connectReadyFakeClient>) {
       <Session params={{ ref: REF }} paneId="p1" focused={true} />
     </ClientProvider>,
   );
-  await waitFor(() => expect(screen.getAllByTestId("turn-block").length).toBe(2));
+  await waitFor(() => expect(renderedTurnIds()).toEqual(["turn_1", "turn_2"]));
   return rendered;
 }
 
@@ -122,7 +122,7 @@ test("with the preference on, it lands at the start of the first unseen reply", 
   // offer and the divider marks the reply it landed on.
   expect(screen.getByTestId("new-content-pill")).toBeTruthy();
   const divider = screen.getByTestId("seen-divider");
-  expect(divider.closest('[data-testid="turn-block"]')?.getAttribute("data-turn-id")).toBe("turn_2");
+  expect(divider.closest('[data-testid="transcript-row"]')?.getAttribute("data-turn-id")).toBe("turn_2");
 });
 
 // A turn that failed still ends where it ends, so its start is a place a

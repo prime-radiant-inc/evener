@@ -172,7 +172,7 @@ test("treats a transcript whose only turn is the synthetic prelude (turn_system)
   );
 
   await screen.findByTestId("empty-state");
-  expect(screen.queryByTestId("turn-block")).toBeNull();
+  expect(screen.queryByTestId("transcript-row")).toBeNull();
   expect(await screen.findByTestId("composer-slot")).toBeTruthy();
 });
 
@@ -335,7 +335,7 @@ test("a dormant session's transcript follows new content the instant its first r
       },
     } as AnyNotification);
   });
-  await waitFor(() => expect(screen.getAllByTestId("turn-block").length).toBeGreaterThan(0));
+  await waitFor(() => expect(screen.getAllByTestId("transcript-row").length).toBeGreaterThan(0));
 
   // Scroll away, then a third live turn arrives. If the mount effect never
   // (re)ran at the dormant -> real transition, initializedRef is stuck
@@ -538,10 +538,11 @@ test("a pending ask counts the dock row in the scroll coordinator's rendered row
     });
 
     // The dock row is on screen (placement contract), and the last options
-    // the coordinator saw count it: one turn row + the synthetic dock row +
-    // the end inset row (the floating-composer reserve, always last).
+    // the coordinator saw count it: the turn's item and footer rows + the
+    // synthetic dock row + the end inset row (the floating-composer reserve,
+    // always last).
     await waitFor(() => expect(document.querySelector("[data-ask-response-dock]")).not.toBeNull());
-    expect(capturedCounts.at(-1)).toBe(3);
+    expect(capturedCounts.at(-1)).toBe(4);
   } finally {
     spy.mockRestore();
   }
@@ -1669,9 +1670,9 @@ test("the live-edge region with a queued row renders below the server's transcri
   await waitFor(() => {
     const liveEdge = document.querySelector('[data-row-id="live-edge"]');
     expect(liveEdge).not.toBeNull();
-    const serverTurn = document.querySelector('[data-testid="turn-block"]');
+    const serverTurn = document.querySelector('[data-testid="transcript-row"][data-turn-id]');
     expect(serverTurn).not.toBeNull();
-    // DOM order: the server's turn block precedes the live-edge region.
+    // DOM order: the server's turn row precedes the live-edge region.
     expect(serverTurn!.compareDocumentPosition(liveEdge!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

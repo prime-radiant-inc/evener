@@ -1,33 +1,17 @@
-import type {
-  ItemModel,
-  ProjectedEntry,
-  ProjectedTurn,
-  ThreadModel,
-  TranscriptProjection,
-  TurnModel,
-} from "@evener/appwire-client";
-import {
-  APPROVAL_DECISION_EVENT_KIND,
-  attentionWarningNotice,
-  configFingerprint,
-  entryDisplayKey,
-  hasFailedNotification,
-  hasItemFailure,
-  isActiveItem,
-  isErrorEvent,
-  isParentSteer,
-  isQuietYield,
-  projectThread,
-  steeringNotificationFragments,
-  type TranscriptDisplayConfigV1,
-} from "@evener/appwire-client";
+import type { ThreadModel, TranscriptDisplayConfigV1, TranscriptProjection } from "@evener/appwire-client";
+import { configFingerprint, projectThread, scopedDisclosureId } from "@evener/appwire-client";
 import type { ReactNode, RefObject } from "react";
-import { createContext, useContext, useMemo, useRef } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
 import { workspaceStore } from "../../../shell/workspace";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
-import { createTranscriptRenderContext, TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
+import {
+  createTranscriptRenderContext,
+  disclosureScopeForSession,
+  TranscriptRenderProvider,
+} from "../../../transcriptDisplay/renderContext";
 import { type CommittedVirtualListLayout, VirtualList, type VirtualListHandle } from "../../../widgets";
+import { isDisclosureOpenNow, migrateDisclosureChoice } from "../../../widgets/disclosure/disclosureStore";
 import { modelLabel } from "../chrome/statusFormat";
 import { exchangeClosersFor } from "./exchangeClosers";
 import { exchangeOpenersFor } from "./exchangeOpeners";
@@ -35,16 +19,41 @@ import { FlowOverlay } from "./flow/FlowOverlay";
 import type { CapturedTranscriptView } from "./flow/transcriptViewRegistry";
 import { useTranscriptViewRegistration } from "./flow/useTranscriptViewRegistration";
 import { readingEntryPoint } from "./flow/viewAnchor";
-import { ProjectedIntentGroup, ProjectedQuietYieldGroup, TurnBlock } from "./TurnBlock";
-import { foldTurnEntries, intentGroupId } from "./toolRuns";
+import { createRowHeightCache, estimateTranscriptRowHeight, rowHeightCacheKey } from "./rowHeightEstimator";
+import {
+  createStreamSettlementMap,
+  type StreamSettlement,
+  type StreamSettlementMap,
+  stableEntryKey,
+} from "./stableEntryKey";
+import {
+  intentGroupDefaultOpen,
+  TranscriptIntentGroupRowView,
+  TranscriptItemRowView,
+  TranscriptQuietYieldGroupRowView,
+  TranscriptSeenDividerRowView,
+  TranscriptSystemGroupRowView,
+  TranscriptToolRunRowView,
+  TranscriptTurnFooterRowView,
+} from "./TurnBlock";
 import type { TranscriptReadView } from "./transcriptReadView";
-import { asTurnError } from "./turnFailure";
+import {
+  type TranscriptAnchorEntry,
+  type TranscriptBodyRow,
+  transcriptAnchorEntriesForRows,
+  transcriptEligibleDisclosureIdsForRows,
+  transcriptRowsForProjection,
+} from "./transcriptRows";
 import { useEntityView } from "./useEntityView";
 import "./messages";
 import "./tools";
 import styles from "../session.module.css";
 
-const ESTIMATED_TURN_HEIGHT = 96;
+const ESTIMATED_END_INSET_HEIGHT = 150;
+// Before the scroll port exists, the estimator has no width to wrap against.
+// A desktop reading column is the safest first-paint guess; the widget
+// re-seeds every offscreen row once the real width bucket is known.
+const FALLBACK_VIEWPORT_WIDTH = 720;
 
 // The end inset row: the phone's floating composer overlays the transcript's
 // bottom edge (PaneScaffold's footer overlay), so the scroll content carries
@@ -53,412 +62,71 @@ const ESTIMATED_TURN_HEIGHT = 96;
 // never ask which host is showing); session.module.css measures it to the
 // reserved height only under the phone's media gate, 0 everywhere else.
 const END_INSET_ROW_ID = "transcript-end-inset";
-const ESTIMATED_END_INSET_HEIGHT = 150;
-type IntentEntry = Extract<ProjectedEntry, { kind: "intent" }>;
-type QuietWakeEntry = Extract<ProjectedEntry, { kind: "item" | "critical" | "thinking" }>;
 
 export const TranscriptSourcePaneContext = createContext<string | undefined>(undefined);
 
-export interface TranscriptTurnRow {
-  readonly kind: "turn";
-  readonly id: string;
-  readonly turn: ProjectedTurn;
-  readonly sourceTurnIndex: number;
-  readonly showTurnSeparator: boolean;
+export type { TranscriptAnchorEntry, TranscriptBodyRow } from "./transcriptRows";
+// The row list is owned by transcriptRows.ts. These re-exports keep existing
+// callers (Find's tests, the stores' cache, the paged conversation body) on
+// one import site while they migrate; the values are the same ones the body
+// renders.
+export {
+  transcriptAnchorEntriesForRows,
+  transcriptEligibleDisclosureIdsForRows,
+  transcriptFirstRowIndexForTurn,
+  transcriptRowsForProjection,
+  transcriptSeenDividerRowIndex,
+  transcriptSourceTurnRowIndexesForRows,
+} from "./transcriptRows";
+
+type CoalescedGroupKind = "toolRun" | "systemGroup" | "intentGroup" | "quietYieldGroup";
+
+/** One folded group's disclosure id and the stable keys of the members it
+ * folds. A prepend that moves a group's leader changes the disclosure id while
+ * the members overlap, which is how the body recognizes a group that must
+ * carry its expansion forward. */
+interface CoalescedGroupIdentity {
+  readonly kind: CoalescedGroupKind;
+  readonly disclosureId: string;
+  readonly memberKeys: readonly string[];
 }
 
-export interface TranscriptIntentGroupRow {
-  readonly kind: "intentGroup";
-  readonly id: string;
-  readonly entries: readonly IntentEntry[];
-  readonly sourceTurnIndexes: readonly number[];
-  readonly sourceTurnIds: readonly string[];
-  readonly separatorTurn?: TurnModel;
-}
-
-export interface TranscriptQuietYieldGroupRow {
-  readonly kind: "quietYieldGroup";
-  readonly id: string;
-  readonly entries: readonly QuietWakeEntry[];
-  readonly turns: readonly ProjectedTurn[];
-  readonly quietCount: number;
-  readonly sourceTurnIds: readonly string[];
-  readonly separatorTurn?: TurnModel;
-}
-
-export type TranscriptBodyRow = TranscriptTurnRow | TranscriptIntentGroupRow | TranscriptQuietYieldGroupRow;
-
-function quietYieldGroupId(firstEntryKey: string): string {
-  return `quiet-yield-group:${firstEntryKey}`;
-}
-
-const QUIET_WAKE_BOUNDARY_EVENT_KINDS: ReadonlySet<string> = new Set([
-  "warning",
-  "interrupted",
-  "loop_detection",
-  "turn_limit",
-  "tool_repair",
-]);
-
-function isRoutineDaemonNotificationSteer(item: ItemModel): boolean {
-  if (
-    item.type !== "steering" ||
-    item.source === "user" ||
-    item.steeringKind === "human-note" ||
-    isParentSteer(item.source)
-  ) {
-    return false;
-  }
-  const fragments = steeringNotificationFragments(item.text ?? "");
-  if (hasFailedNotification(fragments)) return false;
-  return item.steeringKind === "notification" || fragments !== null;
-}
-
-function isQuietWakeSystemBoundary(item: ItemModel, turnStatus: string | undefined): boolean {
-  if (isErrorEvent(item) || attentionWarningNotice(item) !== null) return true;
-  if (item.eventKind === APPROVAL_DECISION_EVENT_KIND) return true;
-  if (item.eventKind !== undefined && QUIET_WAKE_BOUNDARY_EVENT_KINDS.has(item.eventKind)) return true;
-  if (item.eventKind === "hook_completed" && typeof item.exitCode === "number" && item.exitCode !== 0) return true;
-  return hasItemFailure(item) || isActiveItem(item, turnStatus);
-}
-
-function isQuietWakeBoundary(entry: ProjectedEntry, turnStatus: string | undefined): boolean {
-  if (entry.kind === "intent") return true;
-  if (entry.kind === "critical") return !isRoutineDaemonNotificationSteer(entry.item);
-  if (entry.kind === "thinking") return entry.live || hasItemFailure(entry.item);
-  const item = entry.item;
-  switch (item.type) {
-    case "reasoning":
-      return isActiveItem(item, turnStatus) || hasItemFailure(item);
-    case "steering":
-      return !isRoutineDaemonNotificationSteer(item);
-    case "systemMessage":
-      return isQuietWakeSystemBoundary(item, turnStatus);
-    default:
-      return true;
-  }
-}
-
-function isEmptyHiddenTurn(turn: ProjectedTurn): boolean {
-  return turn.entries.length === 0 && !asTurnError(turn.source.error);
-}
-
-function quietWakeEntries(turn: ProjectedTurn): { entries: readonly QuietWakeEntry[]; quietCount: number } | undefined {
-  if (turn.entries.length === 0) return undefined;
-  if (asTurnError(turn.source.error) || turn.source.status === "failed" || turn.source.status === "interrupted") {
-    return undefined;
-  }
-  const entries: QuietWakeEntry[] = [];
-  let quietCount = 0;
-  for (const entry of turn.entries) {
-    if (isQuietWakeBoundary(entry, turn.source.status)) return undefined;
-    if (entry.kind === "item" && entry.item.type === "systemMessage" && isQuietYield(entry.item)) {
-      quietCount += 1;
-    }
-    entries.push(entry as QuietWakeEntry);
-  }
-  return quietCount > 0 ? { entries, quietCount } : undefined;
-}
-
-export interface TranscriptAnchorEntry {
-  readonly id: string;
-  readonly sourceIndex: number;
-  readonly index: number;
-  readonly isMessage: boolean;
-  /** For a folded tool run: the entry ids it stands in for (toolRuns.ts). */
-  members?: readonly string[];
-}
-
-interface FlatEntry {
-  readonly entry: ProjectedEntry;
-  readonly turnIndex: number;
-}
-
-interface CrossTurnIntentRun {
-  readonly id: string;
-  readonly entries: readonly IntentEntry[];
-  readonly sourceTurnIndexes: readonly number[];
-  readonly sourceTurnIds: readonly string[];
-  readonly separatorTurn?: TurnModel;
-}
-
-function entryKey(turnIndex: number, entry: ProjectedEntry): string {
-  return `${turnIndex}\0${entry.id}`;
-}
-
-function fragmentTurn(turn: ProjectedTurn, entries: readonly ProjectedEntry[]): ProjectedTurn {
-  const visibleIds = new Set(entries.map((entry) => (entry.kind === "intent" ? entry.sourceItemId : entry.item.id)));
-  return {
-    id: turn.id,
-    source: turn.source,
-    entries,
-    visibleItems: turn.visibleItems.filter((item) => visibleIds.has(item.id)),
-  };
-}
-
-function turnRow(
-  turn: ProjectedTurn,
-  sourceTurnIndex: number,
-  entries: readonly ProjectedEntry[],
-  segment: number,
-  showTurnSeparator: boolean,
-): TranscriptTurnRow {
-  const isWholeTurn = entries.length === turn.entries.length;
-  return {
-    kind: "turn",
-    id: isWholeTurn ? turn.id : `turn:${turn.id}:segment:${segment}`,
-    turn: isWholeTurn ? turn : fragmentTurn(turn, entries),
-    sourceTurnIndex,
-    showTurnSeparator,
-  };
-}
-
-/**
- * Converts projected turns into the stable rows consumed by both the virtual
- * and preview layouts. A contiguous intent run that crosses a turn boundary
- * becomes one row; any visible item/critical/message entry or source turn with
- * a renderable failure end cap breaks that run.
- * Single-turn intent groups remain inside TurnBlock except for a terminal run:
- * that run gets its eventual first-action row identity before a following turn
- * streams in, while separator metadata preserves its ordinary turn chrome.
- */
-export function transcriptRowsForProjection(projection: TranscriptProjection): readonly TranscriptBodyRow[] {
-  const flat: FlatEntry[] = projection.turns.flatMap((turn, turnIndex) =>
-    turn.entries.map((entry) => ({ entry, turnIndex })),
-  );
-  const crossRunByEntry = new Map<string, CrossTurnIntentRun>();
-  const registerIntentRun = (start: number, end: number) => {
-    if (start >= end) return;
-    const run = flat.slice(start, end);
-    const sourceTurnIndexes = [...new Set(run.map((item) => item.turnIndex))];
-    let adjacentTurns = sourceTurnIndexes.length > 1;
-    for (let index = 1; index < sourceTurnIndexes.length; index += 1) {
-      const previous = sourceTurnIndexes[index - 1];
-      const current = sourceTurnIndexes[index];
-      if (previous === undefined || current === undefined) {
-        adjacentTurns = false;
-        break;
-      }
-      for (let mid = previous + 1; mid < current; mid += 1) {
-        const midTurn = projection.turns[mid];
-        if (midTurn === undefined || !isEmptyHiddenTurn(midTurn)) {
-          adjacentTurns = false;
-          break;
-        }
-      }
-      if (!adjacentTurns) break;
-    }
-    const terminalSingleTurn = sourceTurnIndexes.length === 1 && end === flat.length;
-    if (!adjacentTurns && !terminalSingleTurn) return;
-    const entries = run.map((item) => item.entry).filter((entry): entry is IntentEntry => entry.kind === "intent");
-    const sourceTurnIds = sourceTurnIndexes.map((turnIndex) => projection.turns[turnIndex]?.id ?? "");
-    const finalSourceTurnIndex = sourceTurnIndexes.at(-1);
-    const group: CrossTurnIntentRun = {
-      id: intentGroupId(entries[0]?.id),
-      entries,
-      sourceTurnIndexes,
-      sourceTurnIds,
-      separatorTurn:
-        end === flat.length && finalSourceTurnIndex !== undefined
-          ? projection.turns[finalSourceTurnIndex]?.source
-          : undefined,
-    };
-    for (const item of run) crossRunByEntry.set(entryKey(item.turnIndex, item.entry), group);
-  };
-  let flatIndex = 0;
-  while (flatIndex < flat.length) {
-    const first = flat[flatIndex];
-    if (first?.entry.kind !== "intent") {
-      flatIndex += 1;
-      continue;
-    }
-    let end = flatIndex + 1;
-    while (end < flat.length && flat[end]?.entry.kind === "intent") end += 1;
-    let cleanStart = flatIndex;
-    for (let cursor = flatIndex; cursor < end; cursor += 1) {
-      const candidate = flat[cursor];
-      const sourceTurn = candidate === undefined ? undefined : projection.turns[candidate.turnIndex]?.source;
-      if (sourceTurn && asTurnError(sourceTurn.error)) {
-        registerIntentRun(cleanStart, cursor);
-        cleanStart = cursor + 1;
-      }
-    }
-    registerIntentRun(cleanStart, end);
-    flatIndex = end;
-  }
-
-  const rows: TranscriptBodyRow[] = [];
-  const emittedRuns = new Set<CrossTurnIntentRun>();
-  for (const [sourceTurnIndex, projectedTurn] of projection.turns.entries()) {
-    let segmentStart = 0;
-    let cursor = 0;
-    let segment = 0;
-    let hadCrossRun = false;
-    while (cursor < projectedTurn.entries.length) {
-      const entry = projectedTurn.entries[cursor];
-      const run = entry === undefined ? undefined : crossRunByEntry.get(entryKey(sourceTurnIndex, entry));
-      if (run === undefined) {
-        cursor += 1;
-        continue;
-      }
-      hadCrossRun = true;
-      if (cursor > segmentStart) {
-        const entries = projectedTurn.entries.slice(segmentStart, cursor);
-        rows.push(turnRow(projectedTurn, sourceTurnIndex, entries, segment++, false));
-      }
-      if (!emittedRuns.has(run)) {
-        rows.push({
-          kind: "intentGroup",
-          id: run.id,
-          entries: run.entries,
-          sourceTurnIndexes: run.sourceTurnIndexes,
-          sourceTurnIds: run.sourceTurnIds,
-          separatorTurn: run.separatorTurn,
-        });
-        emittedRuns.add(run);
-      }
-      while (cursor < projectedTurn.entries.length) {
-        const candidate = projectedTurn.entries[cursor];
-        if (candidate === undefined || crossRunByEntry.get(entryKey(sourceTurnIndex, candidate)) !== run) break;
-        cursor += 1;
-      }
-      segmentStart = cursor;
-    }
-    if (!hadCrossRun) {
-      rows.push({ kind: "turn", id: projectedTurn.id, turn: projectedTurn, sourceTurnIndex, showTurnSeparator: true });
-    } else if (segmentStart < projectedTurn.entries.length) {
-      const entries = projectedTurn.entries.slice(segmentStart);
-      rows.push(turnRow(projectedTurn, sourceTurnIndex, entries, segment++, true));
-    }
-  }
-  const grouped: TranscriptBodyRow[] = [];
-  let rowIndex = 0;
-  while (rowIndex < rows.length) {
-    const firstRow = rows[rowIndex];
-    const firstWake =
-      firstRow?.kind === "turn" && firstRow.showTurnSeparator ? quietWakeEntries(firstRow.turn) : undefined;
-    if (firstRow?.kind !== "turn" || firstWake === undefined) {
-      if (firstRow) grouped.push(firstRow);
-      rowIndex += 1;
-      continue;
-    }
-    const run: { row: TranscriptTurnRow; entries: readonly QuietWakeEntry[]; quietCount: number }[] = [
-      { row: firstRow, entries: firstWake.entries, quietCount: firstWake.quietCount },
-    ];
-    const skippedEmptyIds: string[] = [];
-    let pendingEmpty: TranscriptTurnRow[] = [];
-    let end = rowIndex + 1;
-    let lastQuietEnd = rowIndex + 1;
-    while (end < rows.length) {
-      const candidate = rows[end];
-      if (candidate?.kind !== "turn" || !candidate.showTurnSeparator) break;
-      if (isEmptyHiddenTurn(candidate.turn)) {
-        pendingEmpty.push(candidate);
-        end += 1;
-        continue;
-      }
-      const wake = quietWakeEntries(candidate.turn);
-      if (wake === undefined) break;
-      for (const empty of pendingEmpty) skippedEmptyIds.push(empty.turn.id);
-      pendingEmpty = [];
-      run.push({ row: candidate, entries: wake.entries, quietCount: wake.quietCount });
-      end += 1;
-      lastQuietEnd = end;
-    }
-    const firstEntry = run[0]?.entries[0];
-    if (run.length < 2 || firstEntry === undefined) {
-      grouped.push(firstRow);
-      rowIndex += 1;
-    } else {
-      const entries = run.flatMap((member) => member.entries);
-      const turns = run.flatMap((member) => member.entries.map(() => member.row.turn));
-      const quietCount = run.reduce((total, member) => total + member.quietCount, 0);
-      const lastRunTurn = run.at(-1)?.row.turn.source;
-      grouped.push({
+function rowGroupIdentity(row: TranscriptBodyRow): CoalescedGroupIdentity | undefined {
+  switch (row.kind) {
+    case "toolRun":
+      return {
+        kind: "toolRun",
+        disclosureId: row.run.id,
+        memberKeys: row.run.entries.map((entry) => stableEntryKey(entry)),
+      };
+    case "systemGroup":
+      return {
+        kind: "systemGroup",
+        disclosureId: row.disclosureKey,
+        memberKeys: row.entries.map((entry) => stableEntryKey(entry)),
+      };
+    case "intentGroup":
+      return {
+        kind: "intentGroup",
+        disclosureId: row.id,
+        memberKeys: row.entries.map((entry) => stableEntryKey(entry)),
+      };
+    case "quietYieldGroup":
+      return {
         kind: "quietYieldGroup",
-        id: quietYieldGroupId(entryDisplayKey(firstEntry)),
-        entries,
-        turns,
-        quietCount,
-        sourceTurnIds: [...run.map((member) => member.row.turn.id), ...skippedEmptyIds],
-        separatorTurn: lastQuietEnd === rows.length ? lastRunTurn : undefined,
-      });
-      rowIndex = lastQuietEnd;
-    }
+        disclosureId: row.id,
+        memberKeys: row.entries.map((entry) => stableEntryKey(entry)),
+      };
+    default:
+      return undefined;
   }
-  return grouped;
 }
 
-// Anchors are registered from the SAME fold TurnBlock renders (toolRuns.ts's
-// foldTurnEntries): a folded run is one anchor under the run's id, carrying
-// its first entry's source index, because while the run is closed no element
-// carries the individual entry ids and a restore that looked for one would
-// find nothing (roborev on PR #947).
-export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[]): readonly TranscriptAnchorEntry[] {
-  return rows.flatMap((row, index) => {
-    if (row.kind === "intentGroup" || row.kind === "quietYieldGroup") {
-      return row.entries.map((entry) => ({
-        id: entryDisplayKey(entry),
-        sourceIndex: entry.sourceIndex,
-        index,
-        isMessage: false,
-      }));
-    }
-    return foldTurnEntries(row.turn).flatMap((entry) => {
-      if (entry.kind === "run") {
-        const first = entry.entries[0];
-        return first
-          ? [
-              {
-                id: entry.id,
-                sourceIndex: first.sourceIndex,
-                index,
-                isMessage: false,
-                members: entry.entries.map((member) => member.id),
-              },
-            ]
-          : [];
-      }
-      return [
-        {
-          id: entryDisplayKey(entry),
-          sourceIndex: entry.sourceIndex,
-          index,
-          isMessage: entry.kind === "item" && entry.isMessage,
-        },
-      ];
-    });
+export function coalescedGroupIdentities(rows: readonly TranscriptBodyRow[]): readonly CoalescedGroupIdentity[] {
+  return rows.flatMap((row): CoalescedGroupIdentity[] => {
+    const group = rowGroupIdentity(row);
+    return group === undefined ? [] : [group];
   });
-}
-
-// The disclosure ids ToolRunGroup mints (run:<first entry>) for the runs
-// TurnBlock will fold. The projector's eligibleDisclosureIds inventory only
-// knows source item ids, so without these the Full-view baseline could not
-// clear a run the reader closed before leaving Full and coming back
-// (roborev on PR #947): a stale explicit close would keep the run shut in a
-// view whose contract is "everything open".
-export function transcriptRunDisclosureIdsForRows(rows: readonly TranscriptBodyRow[]): readonly string[] {
-  return rows.flatMap((row) =>
-    row.kind === "turn" ? foldTurnEntries(row.turn).flatMap((entry) => (entry.kind === "run" ? [entry.id] : [])) : [],
-  );
-}
-
-function rowSourceTurnIds(row: TranscriptBodyRow): readonly string[] {
-  return row.kind === "turn" ? [row.turn.source.id] : row.sourceTurnIds;
-}
-
-export function transcriptSourceTurnRowIndexesForRows(rows: readonly TranscriptBodyRow[]): ReadonlyMap<string, number> {
-  const indexes = new Map<string, number>();
-  for (const [index, row] of rows.entries()) {
-    for (const turnId of rowSourceTurnIds(row)) indexes.set(turnId, index);
-  }
-  return indexes;
-}
-
-/** The first row that renders any of a source turn: where the seen divider
- * for that turn goes, and the row a session opening at it scrolls to. */
-export function transcriptFirstRowIndexForTurn(rows: readonly TranscriptBodyRow[], turnId: string): number {
-  return rows.findIndex((row) => rowSourceTurnIds(row).includes(turnId));
 }
 
 export interface TranscriptBodyProps {
@@ -479,11 +147,32 @@ export interface TranscriptBodyProps {
     projection: TranscriptProjection;
     rows: readonly TranscriptBodyRow[];
     anchorEntries: readonly TranscriptAnchorEntry[];
+    /**
+     * The seen-divider turn id `rows` was built with. When it matches
+     * `showSeenDividerTurnId`, the body reuses `rows` directly instead of
+     * flattening the projection a second time.
+     */
+    seenDividerTurnId?: string;
+    /**
+     * The caller's settlement map and the disclosure migrations its own
+     * reconcile produced. They travel together: reconciling one map twice
+     * would bind each settled stream on the first call and report nothing on
+     * the second, so a caller that reconciles must hand the migrations down
+     * rather than leave the body to reconcile again.
+     */
+    settlement?: StreamSettlementMap;
+    settlementMigrations?: readonly StreamSettlement[];
   };
   surface: "live" | "readOnly" | "preview";
   disclosureScope: string;
   sessionRef?: string;
   showSeenDividerTurnId?: string;
+  /**
+   * The open places the reader on a row (the unseen reply) instead of the
+   * live end. The list must not also pin itself to the end while it mounts,
+   * or that anchor wins the mount race and the landing never happens.
+   */
+  opensAtRow?: boolean;
   loadOlderRow?: ReactNode;
   liveOverlay?: ReactNode;
   attentionOverlay?: ReactNode;
@@ -523,10 +212,11 @@ export interface TranscriptBodyProps {
 
 // Every rendered row carries the same identity attributes, and every live
 // column the same class. One wrapper each keeps that contract in one place
-// for all row kinds and both column branches.
-function TranscriptRow({ id, children }: { id: string; children: ReactNode }) {
+// for all row kinds and both column branches. `turnId` is the source turn the
+// row belongs to, so the unseen-reply landing can find the turn's first row.
+function TranscriptRow({ id, turnId, children }: { id: string; turnId: string | undefined; children: ReactNode }) {
   return (
-    <div data-testid="transcript-row" data-row-id={id}>
+    <div data-testid="transcript-row" data-row-id={id} data-turn-id={turnId} className={styles.transcriptRow}>
       {children}
     </div>
   );
@@ -534,6 +224,46 @@ function TranscriptRow({ id, children }: { id: string; children: ReactNode }) {
 
 function TranscriptColumn({ children }: { children: ReactNode }) {
   return <div className={styles.transcriptContent}>{children}</div>;
+}
+
+/** The disclosure a row owns, if its height depends on one. */
+function rowDisclosureId(row: TranscriptBodyRow, scope: string): string | undefined {
+  switch (row.kind) {
+    case "item":
+      return row.entry.kind === "thinking" || row.item.type === "reasoning"
+        ? scopedDisclosureId(scope, row.id)
+        : undefined;
+    case "toolRun":
+      return scopedDisclosureId(scope, row.run.id);
+    case "systemGroup":
+      return scopedDisclosureId(scope, row.disclosureKey);
+    case "intentGroup":
+    case "quietYieldGroup":
+      return scopedDisclosureId(scope, row.id);
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Whether a row's disclosure starts expanded with nothing recorded. Intent
+ * groups open by preset or configuration, matching ProjectedIntentGroup.
+ */
+function rowDisclosureDefaultFor(row: TranscriptBodyRow, scope: string, config: TranscriptDisplayConfigV1): boolean {
+  if (row.kind !== "intentGroup") return false;
+  return intentGroupDefaultOpen(config, scope, row.id);
+}
+
+function rowTurnId(row: TranscriptBodyRow): string | undefined {
+  switch (row.kind) {
+    case "intentGroup":
+    case "quietYieldGroup":
+      return row.sourceTurnIds[0];
+    case "seenDivider":
+      return row.turnId;
+    default:
+      return row.turn.id;
+  }
 }
 
 export function TranscriptBody({
@@ -544,6 +274,7 @@ export function TranscriptBody({
   disclosureScope,
   sessionRef,
   showSeenDividerTurnId,
+  opensAtRow = false,
   loadOlderRow,
   liveOverlay,
   attentionOverlay,
@@ -568,11 +299,20 @@ export function TranscriptBody({
     () => preparedView?.projection ?? projectThread(model, config),
     [preparedView, model, config],
   );
-  const rows = useMemo(() => preparedView?.rows ?? transcriptRowsForProjection(projection), [preparedView, projection]);
-  // Source item ids from the projector plus the folded-run ids the rows will
-  // render, so the Full baseline reaches every disclosure on screen.
+  const preparedRowsMatch = preparedView !== undefined && preparedView.seenDividerTurnId === showSeenDividerTurnId;
+  const rows = useMemo(() => {
+    if (preparedView === undefined) return transcriptRowsForProjection(projection, showSeenDividerTurnId);
+    // Reuse the caller's rows whenever they were already derived for the same
+    // seen-divider boundary; otherwise re-derive so the rendered list carries
+    // the exact divider state the caller asked for.
+    if (preparedRowsMatch) return preparedView.rows;
+    return transcriptRowsForProjection(preparedView.projection, showSeenDividerTurnId);
+  }, [preparedView, preparedRowsMatch, projection, showSeenDividerTurnId]);
+  // Source item ids from the projector plus the stable keys of the
+  // disclosures the rendered rows actually own, so the Full-view baseline
+  // reaches every disclosure on screen.
   const eligibleDisclosureIds = useMemo(
-    () => [...projection.eligibleDisclosureIds, ...transcriptRunDisclosureIdsForRows(rows)],
+    () => transcriptEligibleDisclosureIdsForRows(rows, projection),
     [projection, rows],
   );
   const openers = useMemo(() => exchangeOpenersFor(model.turns), [model.turns]);
@@ -611,7 +351,139 @@ export function TranscriptBody({
   // empty-state paths) must keep seeing a rowless list.
   const endInsetIndex =
     rows.length === 0 && trailingRow === undefined ? -1 : rows.length + (trailingRow === undefined ? 0 : 1);
+  // The estimator reads the inset index through a ref so a row appended or a
+  // trailing-row object handed down on every render does not change the
+  // estimator's identity and re-seed every cached offscreen row.
+  const endInsetIndexRef = useRef(endInsetIndex);
+  endInsetIndexRef.current = endInsetIndex;
   const isEndInsetIndex = (index: number) => index === endInsetIndex;
+  // The trailing row is index rows.length when present: one synthetic row
+  // past every transcript row, keyed by its own stable id so the list's
+  // append-following and measurement treat it like any other row.
+  const isTrailingRowIndex = (index: number) => trailingRow !== undefined && index === rows.length;
+
+  // A mounted stream keeps its stream-slot React key until the recorded item
+  // that replaced it is bound; anchors and disclosure keys resolve forward to
+  // the immutable recorded key from then on.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new session must start with a fresh settlement map even though the factory takes no arguments
+  const ownSettlement = useMemo(() => createStreamSettlementMap(), [sessionRef, model.ref]);
+  const settlement = preparedView?.settlement ?? ownSettlement;
+  const projectionEntries = useMemo(() => projection.turns.flatMap((turn) => turn.entries), [projection]);
+  const settlementMigrations = useMemo(
+    () => preparedView?.settlementMigrations ?? ownSettlement.reconcile(projectionEntries).migratedDisclosures,
+    [preparedView?.settlementMigrations, ownSettlement, projectionEntries],
+  );
+
+  const heightContext = useMemo(
+    () => ({
+      sessionKey: sessionRef ?? model.ref,
+      configFingerprint: configFingerprint(config),
+    }),
+    [sessionRef, model.ref, config],
+  );
+  const disclosureScopeId = useMemo(
+    () => disclosureScopeForSession(itemRenderContext, sessionRef),
+    [itemRenderContext, sessionRef],
+  );
+  // A stream that settled keeps the expansion the reader gave it while it was
+  // streaming: the mounted stream id held the choice, the recorded item key
+  // owns it from the settle on. Migrations are applied in an effect, never
+  // inside the reconcile memo, so a render never writes to the store.
+  useLayoutEffect(() => {
+    for (const migration of settlementMigrations) {
+      migrateDisclosureChoice(
+        scopedDisclosureId(disclosureScopeId, migration.from),
+        scopedDisclosureId(disclosureScopeId, migration.to),
+      );
+    }
+  }, [disclosureScopeId, settlementMigrations]);
+  // A prepend can merge older items into an existing group, moving its leader
+  // and therefore its disclosure id. The group's members are the same, so the
+  // reader's expansion follows the overlap to the new id.
+  const coalescedGroups = useMemo(() => coalescedGroupIdentities(rows), [rows]);
+  const coalescedGroupIdentity = `${sessionRef ?? model.ref}\0${disclosureScopeId}`;
+  const previousCoalescedGroups = useRef<
+    { readonly identity: string; readonly groups: readonly CoalescedGroupIdentity[] } | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    const previous = previousCoalescedGroups.current;
+    previousCoalescedGroups.current = { identity: coalescedGroupIdentity, groups: coalescedGroups };
+    if (previous === undefined || previous.identity !== coalescedGroupIdentity) return;
+    const liveGroups = new Set(coalescedGroups.map((group) => `${group.kind}\0${group.disclosureId}`));
+    for (const group of coalescedGroups) {
+      const memberSet = new Set(group.memberKeys);
+      let best: CoalescedGroupIdentity | undefined;
+      let bestOverlap = 0;
+      for (const candidate of previous.groups) {
+        if (candidate.kind !== group.kind || candidate.disclosureId === group.disclosureId) continue;
+        // A disclosure id that still renders owns its recorded choice; only a
+        // superseded leader (such as an older member prepending ahead of it)
+        // hands its choice to the overlapping replacement.
+        if (liveGroups.has(`${candidate.kind}\0${candidate.disclosureId}`)) continue;
+        const overlap = candidate.memberKeys.filter((key) => memberSet.has(key)).length;
+        if (overlap > bestOverlap) {
+          best = candidate;
+          bestOverlap = overlap;
+        }
+      }
+      if (best === undefined) continue;
+      migrateDisclosureChoice(
+        scopedDisclosureId(disclosureScopeId, best.disclosureId),
+        scopedDisclosureId(disclosureScopeId, group.disclosureId),
+      );
+    }
+  }, [coalescedGroupIdentity, coalescedGroups, disclosureScopeId]);
+  // Measured heights outlive the rows that produced them, so scrolling back
+  // to a row the browser already measured re-seeds it at its real height.
+  const rowHeightCache = useMemo(() => createRowHeightCache(), []);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+
+  const viewportWidth = () => {
+    const port = listRef?.current?.getScrollElement();
+    return port !== null && port !== undefined && port.clientWidth > 0 ? port.clientWidth : FALLBACK_VIEWPORT_WIDTH;
+  };
+
+  const heightContextFor = (row: TranscriptBodyRow, width: number) => {
+    const disclosureId = rowDisclosureId(row, disclosureScopeId);
+    const disclosureSignature =
+      disclosureId === undefined
+        ? undefined
+        : isDisclosureOpenNow(disclosureId, rowDisclosureDefaultFor(row, disclosureScopeId, config))
+          ? "open"
+          : "closed";
+    return { ...heightContext, viewportWidth: width, ...(disclosureSignature ? { disclosureSignature } : {}) };
+  };
+
+  // Memoized so a settled row keeps its estimate across unrelated deltas,
+  // while a session or display-config change hands the widget a new estimator
+  // identity; the widget re-seeds every cached offscreen row when either the
+  // identity or its own width bucket moves.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the estimator reads the live rows, inset index, cache, and disclosure scope through refs; its identity must change only with the session/config context
+  const estimateSize = useMemo(
+    () =>
+      (index: number): number => {
+        if (index === endInsetIndexRef.current) return ESTIMATED_END_INSET_HEIGHT;
+        const row = rowsRef.current[index];
+        if (row === undefined) return ESTIMATED_END_INSET_HEIGHT;
+        const context = heightContextFor(row, viewportWidth());
+        return rowHeightCache.get(rowHeightCacheKey(row, context)) ?? estimateTranscriptRowHeight(row, context);
+      },
+    [heightContext, disclosureScopeId, rowHeightCache],
+  );
+
+  const recordMeasuredHeights = (layout: CommittedVirtualListLayout) => {
+    const liveWidth = layout.virtualizer.scrollElement?.clientWidth ?? 0;
+    const width = liveWidth > 0 ? liveWidth : viewportWidth();
+    for (const item of layout.virtualizer.getVirtualItems()) {
+      const element = layout.virtualizer.elementsCache.get(item.key);
+      if (element === undefined || !element.isConnected) continue;
+      const row = rowsRef.current[item.index];
+      if (row === undefined) continue;
+      rowHeightCache.set(rowHeightCacheKey(row, heightContextFor(row, width)), item.size);
+    }
+  };
+
   const viewRegistration = useTranscriptViewRegistration({
     enabled: surface !== "preview",
     id: viewId ?? `${surface}:${sessionRef ?? disclosureScope}`,
@@ -622,7 +494,8 @@ export function TranscriptBody({
     readView,
     followingBottom,
     listRef,
-    anchorEntries: preparedView?.anchorEntries ?? transcriptAnchorEntriesForRows(rows),
+    anchorEntries: preparedRowsMatch ? preparedView.anchorEntries : transcriptAnchorEntriesForRows(rows),
+    settlement,
     // Include the synthetic rows: the trailing row when present, and the end
     // inset row whenever any content exists. Following-bottom view restores
     // target renderedRowCount - 1 - the inset row - which lands the last turn
@@ -634,63 +507,43 @@ export function TranscriptBody({
     announce: onAnnounceViewChange,
   });
 
-  const seenDividerRowIndex = useMemo(
-    () => (showSeenDividerTurnId === undefined ? -1 : transcriptFirstRowIndexForTurn(rows, showSeenDividerTurnId)),
-    [rows, showSeenDividerTurnId],
-  );
-
   const renderRow = (row: TranscriptBodyRow, index: number) => {
-    const showSeenDivider = index === seenDividerRowIndex;
-    if (row.kind === "intentGroup") {
-      return (
-        <TranscriptRow id={row.id}>
-          <ProjectedIntentGroup
-            entries={row.entries}
-            rowId={row.id}
-            sourceTurnIds={row.sourceTurnIds}
-            separatorTurn={row.separatorTurn}
-            viewAnchorIndex={index}
-            showSeenDivider={showSeenDivider}
-            sessionRef={sessionRef}
-            renderContext={itemRenderContext}
-            thread={model}
-          />
-        </TranscriptRow>
-      );
-    }
-    if (row.kind === "quietYieldGroup") {
-      return (
-        <TranscriptRow id={row.id}>
-          <ProjectedQuietYieldGroup
-            entries={row.entries}
-            turns={row.turns}
-            quietCount={row.quietCount}
-            rowId={row.id}
-            sourceTurnIds={row.sourceTurnIds}
-            separatorTurn={row.separatorTurn}
-            viewAnchorIndex={index}
-            showSeenDivider={showSeenDivider}
-            sessionRef={sessionRef}
-            renderContext={itemRenderContext}
-            thread={model}
-          />
-        </TranscriptRow>
-      );
+    const viewProps = {
+      index,
+      sessionRef,
+      renderContext: itemRenderContext,
+      thread: model,
+      exchangeOpeners: openers,
+      exchangeClosers: closers,
+      agentLabel,
+    };
+    let content: ReactNode;
+    switch (row.kind) {
+      case "item":
+        content = <TranscriptItemRowView row={row} {...viewProps} />;
+        break;
+      case "toolRun":
+        content = <TranscriptToolRunRowView row={row} {...viewProps} />;
+        break;
+      case "systemGroup":
+        content = <TranscriptSystemGroupRowView row={row} {...viewProps} />;
+        break;
+      case "intentGroup":
+        content = <TranscriptIntentGroupRowView row={row} {...viewProps} />;
+        break;
+      case "quietYieldGroup":
+        content = <TranscriptQuietYieldGroupRowView row={row} {...viewProps} />;
+        break;
+      case "turnFooter":
+        content = <TranscriptTurnFooterRowView row={row} {...viewProps} />;
+        break;
+      case "seenDivider":
+        content = <TranscriptSeenDividerRowView row={row} {...viewProps} />;
+        break;
     }
     return (
-      <TranscriptRow id={row.id}>
-        <TurnBlock
-          turn={row.turn}
-          sessionRef={sessionRef}
-          showSeenDivider={showSeenDivider}
-          exchangeOpeners={openers}
-          exchangeClosers={closers}
-          agentLabel={agentLabel}
-          viewAnchorIndex={index}
-          showTurnSeparator={row.showTurnSeparator}
-          renderContext={itemRenderContext}
-          thread={model}
-        />
+      <TranscriptRow id={row.id} turnId={rowTurnId(row)}>
+        {content}
       </TranscriptRow>
     );
   };
@@ -706,11 +559,6 @@ export function TranscriptBody({
     return row;
   };
 
-  // The trailing row is index rows.length when present: one synthetic row
-  // past every transcript row, keyed by its own stable id so the list's
-  // append-following and measurement treat it like any other row.
-  const isTrailingRowIndex = (index: number) => trailingRow !== undefined && index === rows.length;
-
   const list = (
     <section
       ref={focusFallbackRef}
@@ -723,18 +571,20 @@ export function TranscriptBody({
       <VirtualList
         ref={listRef}
         dynamic
-        anchorToEnd={!viewRegistration.hasRetainedPlacement()}
+        anchorToEnd={!viewRegistration.hasRetainedPlacement() && !opensAtRow}
         followEnd={!holdsPlace}
         readingPoint={readingPoint}
         count={endInsetIndex + 1}
-        estimateSize={(index) => (isEndInsetIndex(index) ? ESTIMATED_END_INSET_HEIGHT : ESTIMATED_TURN_HEIGHT)}
-        getItemKey={(index) =>
-          isEndInsetIndex(index)
-            ? END_INSET_ROW_ID
-            : isTrailingRowIndex(index) && trailingRow
-              ? trailingRow.id
-              : rowAt(index).id
-        }
+        estimateSize={estimateSize}
+        getItemKey={(index) => {
+          if (isEndInsetIndex(index)) return END_INSET_ROW_ID;
+          if (isTrailingRowIndex(index) && trailingRow) return trailingRow.id;
+          const row = rowAt(index);
+          // A stream that settled into a recorded item keeps its slot key
+          // until the recorded entry is bound, so the mounted reply is not
+          // remounted mid-read; every other row uses its immutable key.
+          return row.kind === "item" ? settlement.reactKeyFor(row.entry) : row.id;
+        }}
         renderRow={(index) =>
           isEndInsetIndex(index) ? (
             <div
@@ -744,7 +594,9 @@ export function TranscriptBody({
               className={styles.transcriptEndInset}
             />
           ) : isTrailingRowIndex(index) && trailingRow ? (
-            <TranscriptRow id={trailingRow.id}>{trailingRow.content}</TranscriptRow>
+            <TranscriptRow id={trailingRow.id} turnId={undefined}>
+              {trailingRow.content}
+            </TranscriptRow>
           ) : (
             renderRow(rowAt(index), index)
           )
@@ -757,6 +609,7 @@ export function TranscriptBody({
           }
         }}
         onLayout={(layout) => {
+          recordMeasuredHeights(layout);
           viewRegistration.restoreAfterLayout(layout);
           if (onMeasurementsChange && !viewRegistration.isPlacementPending() && layout.isCurrent())
             onMeasurementsChange(layout);

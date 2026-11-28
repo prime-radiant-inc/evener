@@ -1,0 +1,449 @@
+import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
+import { makeTranscriptDisplayConfig, projectThread } from "@evener/appwire-client";
+import { describe, expect, test } from "vitest";
+import "./tools";
+import {
+  transcriptAnchorEntriesForRows,
+  transcriptEligibleDisclosureIdsForRows,
+  transcriptFirstRowIndexForTurn,
+  transcriptRowsForProjection,
+  transcriptSeenDividerRowIndex,
+  transcriptSourceTurnRowIndexesForRows,
+} from "./transcriptRows";
+
+const BASE_THREAD = {
+  ref: "session:rows",
+  threadId: "thread:rows",
+  name: "rows",
+  status: { type: "idle" },
+  modelProvider: "test",
+  model: "test-model",
+  askPending: false,
+  pendingEscalations: [],
+} as unknown as Omit<ThreadModel, "turns">;
+
+function item(id: string, type: string, overrides: Partial<ItemModel> = {}): ItemModel {
+  return { id, turnId: "turn_1", type, text: "", status: "completed", ...overrides };
+}
+
+function readCall(id: string, turnId: string, overrides: Partial<ItemModel> = {}): ItemModel {
+  return item(id, "commandExecution", {
+    turnId,
+    toolName: "read_file",
+    description: "Read a file",
+    argumentsJSON: JSON.stringify({ path: `${id}.ts` }),
+    output: "contents",
+    ...overrides,
+  });
+}
+
+function turn(id: string, items: ItemModel[], overrides: Partial<TurnModel> = {}): TurnModel {
+  return { id, status: "completed", items: items.map((entry) => ({ ...entry, turnId: id })), ...overrides };
+}
+
+function threadWith(turns: TurnModel[]): ThreadModel {
+  return { ...BASE_THREAD, turns } as unknown as ThreadModel;
+}
+
+function preset(level: "chat" | "intent" | "tools" | "activity" | "full", advanced: Record<string, unknown> = {}) {
+  return makeTranscriptDisplayConfig({ kind: "preset", level }, { systemEvents: true, ...advanced });
+}
+
+let turnSequence = 0;
+function rowId(prefix: string): string {
+  turnSequence += 1;
+  return `${prefix}-${turnSequence}`;
+}
+
+describe("transcriptRowsForProjection item rows", () => {
+  test("flattens a multi-item turn into item rows, one folded tool run, and a turn footer", () => {
+    const first = readCall(rowId("read"), "turn_1");
+    const second = readCall(rowId("read"), "turn_1");
+    const third = readCall(rowId("read"), "turn_1");
+    const model = threadWith([
+      turn("turn_1", [
+        item("user_1", "userMessage", { text: "please read" }),
+        first,
+        second,
+        third,
+        item("agent_1", "agentMessage", { text: "read them" }),
+      ]),
+    ]);
+
+    const projection = projectThread(model, preset("tools"));
+    const rows = transcriptRowsForProjection(projection);
+
+    expect(rows.map((row) => row.kind)).toEqual(["item", "toolRun", "item", "turnFooter"]);
+
+    const run = rows[1];
+    expect(run?.kind).toBe("toolRun");
+    if (run?.kind !== "toolRun") throw new Error("expected a folded tool run");
+    expect(run.id).toBe(`run:${first.id}`);
+    expect(run.run.entries.map((entry) => entry.item.id)).toEqual([first.id, second.id, third.id]);
+    expect(run.toolCardPosition).toBe("only");
+
+    const footer = rows[3];
+    expect(footer?.kind).toBe("turnFooter");
+    if (footer?.kind !== "turnFooter") throw new Error("expected a turn footer");
+    expect(footer.id).toBe("turn-footer:turn_1");
+    expect(footer.showTurnSeparator).toBe(true);
+    expect(footer.showFailureEndCap).toBe(false);
+  });
+
+  test("filters a suppressed task_list view and empty replies while keeping adjacent tool-card positions", () => {
+    const readA = readCall(rowId("read"), "turn_1");
+    const view = item(rowId("task"), "commandExecution", {
+      turnId: "turn_1",
+      toolName: "task_list",
+      argumentsJSON: JSON.stringify({ action: "view" }),
+      status: "completed",
+    });
+    const readB = readCall(rowId("read"), "turn_1");
+    const emptyReply = item(rowId("empty"), "agentMessage", { turnId: "turn_1", text: "" });
+    const readC = readCall(rowId("read"), "turn_1");
+    const model = threadWith([turn("turn_1", [readA, view, readB, emptyReply, readC])]);
+
+    const projection = projectThread(model, preset("tools"));
+    const rows = transcriptRowsForProjection(projection);
+
+    const itemRows = rows.filter((row) => row.kind === "item");
+    expect(itemRows.map((row) => (row.kind === "item" ? row.item.id : ""))).toEqual([readA.id, readB.id, readC.id]);
+    expect(itemRows.map((row) => (row.kind === "item" ? row.toolCardPosition : undefined))).toEqual([
+      "first",
+      "last",
+      "only",
+    ]);
+    expect(rows.some((row) => row.kind === "item" && row.item.id === view.id)).toBe(false);
+    expect(rows.some((row) => row.kind === "item" && row.item.id === emptyReply.id)).toBe(false);
+  });
+
+  test("keeps a live empty thought's row and drops a settled empty thought's row", () => {
+    const liveThought = item(rowId("live-thought"), "reasoning", {
+      turnId: "turn_1",
+      status: "inProgress",
+      reasoningSummaries: [],
+    });
+    const liveModel = threadWith([turn("turn_1", [liveThought], { status: "inProgress" })]);
+    const liveRows = transcriptRowsForProjection(projectThread(liveModel, preset("intent")));
+    expect(liveRows.some((row) => row.kind === "item" && row.item.id === liveThought.id)).toBe(true);
+
+    const settledThought = item(rowId("settled-thought"), "reasoning", {
+      turnId: "turn_2",
+      status: "completed",
+      reasoningSummaries: [],
+    });
+    const settledModel = threadWith([turn("turn_2", [settledThought])]);
+    const settledRows = transcriptRowsForProjection(projectThread(settledModel, preset("intent")));
+    expect(settledRows.some((row) => row.kind === "item" && row.item.id === settledThought.id)).toBe(false);
+  });
+});
+
+describe("transcriptRowsForProjection system groups", () => {
+  test("groups three consecutive joinable system messages under the leader's stable key", () => {
+    const notice = (id: string, transcriptKey: string) =>
+      item(id, "systemMessage", { turnId: "turn_1", transcriptKey, text: `${id} happened`, eventKind: "environment" });
+    const first = notice(rowId("system"), "key-system-1");
+    const second = notice(rowId("system"), "key-system-2");
+    const third = notice(rowId("system"), "key-system-3");
+    let projection = projectThread(threadWith([turn("turn_1", [first, second, third])]), preset("full"));
+    let rows = transcriptRowsForProjection(projection);
+
+    expect(rows.map((row) => row.kind)).toEqual(["systemGroup", "turnFooter"]);
+    const group = rows[0];
+    expect(group?.kind).toBe("systemGroup");
+    if (group?.kind !== "systemGroup") throw new Error("expected a system group");
+    expect(group.id).toBe(`system-group:${first.transcriptKey}`);
+    expect(group.disclosureKey).toBe(first.transcriptKey);
+    expect(group.items.map((entry) => entry.id)).toEqual([first.id, second.id, third.id]);
+
+    // Below three members the notices stay individual item rows.
+    projection = projectThread(threadWith([turn("turn_1", [first, second])]), preset("full"));
+    rows = transcriptRowsForProjection(projection);
+    expect(rows.map((row) => row.kind)).toEqual(["item", "item", "turnFooter"]);
+  });
+
+  test("groups visible notices over the displayed turn, never a hidden prompt", () => {
+    const prompt = item("prompt", "systemMessage", {
+      turnId: "turn_1",
+      eventKind: "system_prompt",
+      text: "session prompt",
+    });
+    const firstNotice = item(rowId("system"), "systemMessage", {
+      turnId: "turn_1",
+      transcriptKey: "key-env-1",
+      eventKind: "environment",
+      text: "first environment",
+    });
+    const secondNotice = item(rowId("system"), "systemMessage", {
+      turnId: "turn_1",
+      transcriptKey: "key-env-2",
+      eventKind: "environment",
+      text: "second environment",
+    });
+
+    const leading = projectThread(
+      threadWith([turn("turn_1", [prompt, firstNotice, secondNotice])]),
+      preset("full", { promptEvents: false }),
+    );
+    expect(leading.turns[0]?.visibleItems.some((visible) => visible.id === prompt.id)).toBe(false);
+    const leadingRows = transcriptRowsForProjection(leading);
+    expect(leadingRows.map((row) => row.kind)).toEqual(["item", "item", "turnFooter"]);
+    expect(leadingRows.flatMap((row) => (row.kind === "item" ? [row.item.id] : []))).toEqual([
+      firstNotice.id,
+      secondNotice.id,
+    ]);
+
+    const trailing = projectThread(
+      threadWith([turn("turn_1", [firstNotice, secondNotice, prompt])]),
+      preset("full", { promptEvents: false }),
+    );
+    expect(trailing.turns[0]?.visibleItems.some((visible) => visible.id === prompt.id)).toBe(false);
+    const trailingRows = transcriptRowsForProjection(trailing);
+    expect(trailingRows.some((row) => row.kind === "systemGroup")).toBe(false);
+    expect(trailingRows.flatMap((row) => (row.kind === "item" ? [row.item.id] : []))).toEqual([
+      firstNotice.id,
+      secondNotice.id,
+    ]);
+  });
+});
+
+describe("transcriptRowsForProjection turn footers", () => {
+  test("carries the failure end cap on a failed turn's footer", () => {
+    const model = threadWith([
+      turn("turn_1", [item("user_1", "userMessage", { text: "go" })], {
+        status: "failed",
+        error: { message: "the provider exploded" },
+      }),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("chat")));
+    const footer = rows.find((row) => row.kind === "turnFooter");
+    expect(footer?.kind).toBe("turnFooter");
+    if (footer?.kind !== "turnFooter") throw new Error("expected a turn footer");
+    expect(footer.showFailureEndCap).toBe(true);
+    expect(footer.showTurnSeparator).toBe(true);
+  });
+});
+
+describe("transcriptRowsForProjection seen divider", () => {
+  test("sits immediately before the boundary turn's first non-user row", () => {
+    const model = threadWith([
+      turn("turn_1", [
+        item("user_1", "userMessage", { text: "hello" }),
+        item("agent_1", "agentMessage", { text: "hi" }),
+      ]),
+      turn("turn_2", [
+        item("user_2", "userMessage", { text: "new question" }),
+        item("agent_2", "agentMessage", { text: "new answer" }),
+      ]),
+    ]);
+    const projection = projectThread(model, preset("chat"));
+    const rows = transcriptRowsForProjection(projection, "turn_2");
+
+    const dividerIndex = rows.findIndex((row) => row.kind === "seenDivider");
+    const divider = rows[dividerIndex];
+    expect(divider?.kind).toBe("seenDivider");
+    if (divider?.kind !== "seenDivider") throw new Error("expected a seen divider");
+    expect(divider.id).toBe("seen-divider:turn_2");
+    expect(divider.turnId).toBe("turn_2");
+    const before = rows[dividerIndex - 1];
+    const after = rows[dividerIndex + 1];
+    expect(before?.kind === "item" && before.item.id === "user_2").toBe(true);
+    expect(after?.kind === "item" && after.item.id === "agent_2").toBe(true);
+  });
+
+  test("sits after the boundary turn's last user row when its non-user rows render nothing", () => {
+    const model = threadWith([
+      turn("turn_1", [item("user_1", "userMessage", { text: "hello" })]),
+      turn("turn_2", [
+        item("user_2a", "userMessage", { text: "one" }),
+        item("user_2b", "userMessage", { text: "two" }),
+        item("empty_2", "agentMessage", { text: "" }),
+      ]),
+    ]);
+    const projection = projectThread(model, preset("chat"));
+    const rows = transcriptRowsForProjection(projection, "turn_2");
+
+    const dividerIndex = rows.findIndex((row) => row.kind === "seenDivider");
+    expect(dividerIndex).toBeGreaterThan(0);
+    const before = rows[dividerIndex - 1];
+    const after = rows[dividerIndex + 1];
+    expect(before?.kind === "item" && before.item.id === "user_2b").toBe(true);
+    expect(after?.kind).toBe("turnFooter");
+    expect(transcriptSeenDividerRowIndex(rows, "turn_2")).toBe(dividerIndex);
+    expect(transcriptSeenDividerRowIndex(rows, "turn_1")).toBe(-1);
+    expect(transcriptSeenDividerRowIndex(rows, undefined)).toBe(-1);
+  });
+
+  test("keeps each lone quiet wake as its own rows, split at the boundary turn", () => {
+    const quiet = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+    const model = threadWith([turn("turn_1", [quiet("quiet_1")]), turn("turn_2", [quiet("quiet_2")])]);
+    const projection = projectThread(model, preset("chat"));
+    const rows = transcriptRowsForProjection(projection, "turn_2");
+
+    // A lone wake never coalesces: it renders as the turn's own item and
+    // footer, exactly as it did before row-level virtualization.
+    expect(rows.map((row) => row.kind)).toEqual(["item", "turnFooter", "seenDivider", "item", "turnFooter"]);
+    const firstItem = rows[0];
+    const secondItem = rows[3];
+    expect(firstItem?.kind === "item" && firstItem.item.id).toBe("quiet_1");
+    expect(secondItem?.kind === "item" && secondItem.item.id).toBe("quiet_2");
+  });
+
+  test("splits a quiet-yield group when the boundary turn is a hidden empty turn between quiet turns", () => {
+    const quiet = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+    const model = threadWith([
+      turn("turn_1", [quiet("quiet_1")]),
+      turn("turn_2", []),
+      turn("turn_3", [quiet("quiet_3")]),
+    ]);
+    const projection = projectThread(model, preset("chat"));
+    const rows = transcriptRowsForProjection(projection, "turn_2");
+
+    expect(rows.map((row) => row.kind)).toEqual([
+      "item",
+      "turnFooter",
+      "seenDivider",
+      "turnFooter",
+      "item",
+      "turnFooter",
+    ]);
+    expect(transcriptFirstRowIndexForTurn(rows, "turn_2")).toBe(3);
+  });
+
+  test("does not duplicate a hidden empty turn's footer when the boundary lands on the quiet turn after it", () => {
+    const quiet = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+    const model = threadWith([
+      turn("turn_1", [quiet("quiet_1")]),
+      turn("turn_2", []),
+      turn("turn_3", [quiet("quiet_3")]),
+    ]);
+    const projection = projectThread(model, preset("chat"));
+    const rows = transcriptRowsForProjection(projection, "turn_3");
+
+    const ids = rows.map((row) => row.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(rows.map((row) => row.kind)).toEqual([
+      "item",
+      "turnFooter",
+      "turnFooter",
+      "seenDivider",
+      "item",
+      "turnFooter",
+    ]);
+    expect(rows[1]?.kind === "turnFooter" && rows[1].turn.id).toBe("turn_1");
+    expect(rows[2]?.kind === "turnFooter" && rows[2].turn.id).toBe("turn_2");
+    expect(transcriptFirstRowIndexForTurn(rows, "turn_3")).toBe(4);
+  });
+
+  test("leaves a trailing empty turn after a quiet run to emit its own footer", () => {
+    const quiet = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+    const model = threadWith([
+      turn("turn_1", [quiet("quiet_1")]),
+      turn("turn_2", [quiet("quiet_2")]),
+      turn("turn_3", []),
+    ]);
+    const projection = projectThread(model, preset("chat"));
+    const rows = transcriptRowsForProjection(projection);
+
+    expect(rows.map((row) => row.kind)).toEqual(["quietYieldGroup", "turnFooter"]);
+    const footer = rows[1];
+    expect(footer?.kind).toBe("turnFooter");
+    if (footer?.kind !== "turnFooter") throw new Error("expected the empty turn's footer");
+    expect(footer.turn.id).toBe("turn_3");
+    expect(transcriptFirstRowIndexForTurn(rows, "turn_3")).toBe(1);
+    expect(transcriptSourceTurnRowIndexesForRows(rows).get("turn_3")).toBe(1);
+  });
+
+  test("splits a cross-turn intent group at the boundary turn", () => {
+    const action = (id: string) =>
+      item(id, "commandExecution", {
+        toolName: "read_file",
+        description: "Read a file",
+        argumentsJSON: JSON.stringify({ path: `${id}.ts` }),
+        output: "contents",
+      });
+    const model = threadWith([turn("turn_1", [action("call_1")]), turn("turn_2", [action("call_2")])]);
+    const projection = projectThread(model, preset("intent"));
+    const rows = transcriptRowsForProjection(projection, "turn_2");
+
+    expect(rows.map((row) => row.kind)).toEqual([
+      "intentGroup",
+      "turnFooter",
+      "seenDivider",
+      "intentGroup",
+      "turnFooter",
+    ]);
+    const firstGroup = rows[0];
+    const secondGroup = rows[3];
+    if (firstGroup?.kind !== "intentGroup" || secondGroup?.kind !== "intentGroup") {
+      throw new Error("expected two intent groups");
+    }
+    expect(firstGroup.sourceTurnIds).toEqual(["turn_1"]);
+    expect(secondGroup.sourceTurnIds).toEqual(["turn_2"]);
+  });
+});
+
+describe("transcript row indexes and disclosure ids", () => {
+  test("maps each turn to its last row, using the footer when present", () => {
+    const model = threadWith([
+      turn("turn_1", [item("user_1", "userMessage", { text: "one" })]),
+      turn("turn_2", [item("user_2", "userMessage", { text: "two" })]),
+    ]);
+    const projection = projectThread(model, preset("chat"));
+    const rows = transcriptRowsForProjection(projection);
+    const indexes = transcriptSourceTurnRowIndexesForRows(rows);
+
+    expect(indexes.get("turn_1")).toBe(1);
+    expect(indexes.get("turn_2")).toBe(3);
+    expect(rows[indexes.get("turn_1") ?? -1]?.kind).toBe("turnFooter");
+    expect(transcriptFirstRowIndexForTurn(rows, "turn_2")).toBe(2);
+    expect(transcriptFirstRowIndexForTurn(rows, "turn_missing")).toBe(-1);
+  });
+
+  test("names disclosure ids by immutable recorded identity, never a transferable round key", () => {
+    const user = item("user_1", "userMessage", { text: "go" });
+    const thought = item("thought_1", "reasoning", {
+      turnId: "turn_1",
+      transcriptKey: "key-thought",
+      roundId: "r1",
+      reasoningSummaries: [["a thought"]],
+      status: "completed",
+    });
+    const call = readCall("call_1", "turn_1", { transcriptKey: "key-call" });
+    const reply = item("reply_1", "agentMessage", { turnId: "turn_1", transcriptKey: "key-reply", text: "done" });
+    const model = threadWith([turn("turn_1", [user, thought, call, reply])]);
+
+    const projection = projectThread(model, preset("full"));
+    const rows = transcriptRowsForProjection(projection);
+    const ids = transcriptEligibleDisclosureIdsForRows(rows, projection);
+
+    expect(ids).toContain("key-thought");
+    expect(ids).toContain("key-call");
+    expect(ids).toContain(`summary:${call.id}`);
+    expect(ids.some((id) => id.startsWith("round:"))).toBe(false);
+
+    const anchors = transcriptAnchorEntriesForRows(rows);
+    const thoughtAnchor = anchors.find((anchor) => anchor.id === "key-thought");
+    expect(thoughtAnchor?.isMessage).toBe(false);
+    const replyAnchor = anchors.find((anchor) => anchor.id === "key-reply");
+    expect(replyAnchor?.isMessage).toBe(true);
+  });
+
+  test("anchors a folded tool run once and its members together, and names the run's disclosure", () => {
+    const calls = [readCall("run_a", "turn_1"), readCall("run_b", "turn_1"), readCall("run_c", "turn_1")];
+    const model = threadWith([turn("turn_1", calls)]);
+    const projection = projectThread(model, preset("tools"));
+    const rows = transcriptRowsForProjection(projection);
+    const ids = transcriptEligibleDisclosureIdsForRows(rows, projection);
+    const anchors = transcriptAnchorEntriesForRows(rows);
+
+    const runRow = rows.find((row) => row.kind === "toolRun");
+    expect(runRow?.kind).toBe("toolRun");
+    if (runRow?.kind !== "toolRun") throw new Error("expected a folded tool run");
+    expect(ids).toContain(runRow.id);
+
+    const runAnchors = anchors.filter((anchor) => anchor.id === runRow.id);
+    expect(runAnchors).toHaveLength(1);
+    expect(runAnchors[0]?.members).toEqual(calls.map((call) => call.id));
+  });
+});

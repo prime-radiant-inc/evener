@@ -11,6 +11,7 @@ import {
   retainedTranscriptCapture,
 } from "./transcriptViewRegistry";
 import {
+  type AnchorSettlement,
   anchorFromCapture,
   captureElementView,
   captureTranscriptFocus,
@@ -36,6 +37,8 @@ export interface UseTranscriptViewRegistrationOptions {
   measure?: (el: HTMLElement) => ScrollMetrics;
   measureAnchors?: (el: HTMLElement) => ViewAnchorPosition[];
   anchorEntries?: readonly Omit<ViewAnchorPosition, "offset" | "height">[];
+  /** Resolves a pre-settlement stream anchor id to the recorded item's key. */
+  settlement?: AnchorSettlement;
   renderedRowCount?: number;
   /** Restore DOM focus only while this view still owns workspace focus. */
   canRestoreFocus?: () => boolean;
@@ -162,7 +165,7 @@ export function useTranscriptViewRegistration(
       return;
     }
 
-    const anchor = anchorFromCapture(pending.captured, candidates);
+    const anchor = anchorFromCapture(pending.captured, candidates, currentOptions.settlement);
     if (!pending.anchorRestored) {
       const pendingTargetStillExists =
         pending.target === undefined || candidates.some((candidate) => candidate.id === pending.target?.id);
@@ -170,7 +173,8 @@ export function useTranscriptViewRegistration(
         pending.target = undefined;
         pending.scrollRequested = false;
       }
-      const restored = pending.target ?? (anchor ? restoreTopAnchor(anchor, candidates) : undefined);
+      const restored =
+        pending.target ?? (anchor ? restoreTopAnchor(anchor, candidates, currentOptions.settlement) : undefined);
       if (!restored) {
         const metrics = measure(el);
         const scrollable = Math.max(0, metrics.scrollHeight - metrics.clientHeight);
@@ -185,7 +189,8 @@ export function useTranscriptViewRegistration(
         const current = measured.find((position) => position.id === restored.id);
         if (current) {
           if (!current.height || current.height <= 0) return;
-          const sameSource = anchor && positionForAnchor(anchor, candidates)?.id === restored.id;
+          const sameSource =
+            anchor && positionForAnchor(anchor, candidates, currentOptions.settlement)?.id === restored.id;
           let desired: number;
           if (!pending.viewportReflow) {
             desired = restored.offset;

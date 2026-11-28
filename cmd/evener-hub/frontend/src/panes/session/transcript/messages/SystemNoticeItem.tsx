@@ -45,6 +45,7 @@ import {
 } from "../../../../transcriptDisplay/renderContext";
 import { Disclosure, disclosureDefault, FailureGlyph, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { stableItemKey } from "../stableEntryKey";
 import { SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
 import { FAILURE_FALLBACK_LABEL, failureText } from "../turnFailure";
 import { type ItemRenderProps, registerItemRenderer } from "../types";
@@ -324,7 +325,7 @@ function SystemGroup({
   const context = useTranscriptRenderContext();
   const disclosure = useTranscriptDisclosure({
     scope: disclosureScopeForSession(context, sessionRef),
-    id: firstItem.id,
+    id: stableItemKey(firstItem),
     defaultOpen: expandDetailsByDefault(context.config),
   });
   return (
@@ -345,6 +346,25 @@ function SystemGroup({
         ))}
       </div>
     </Disclosure>
+  );
+}
+
+/** One coalesced run of notices, as the item-level row list renders it. The
+ * caller already decided the run (transcriptRows.ts); the group's disclosure
+ * is keyed by the leader's immutable recorded identity so Find, the Full
+ * baseline, and the row itself all name it the same way. */
+export function SystemNoticeGroup({
+  items,
+  turn,
+  sessionRef,
+}: {
+  items: readonly ItemModel[];
+  turn: TurnModel;
+  sessionRef?: string;
+}) {
+  const { metadata } = useTranscriptRenderContext();
+  return (
+    <SystemGroup run={{ items: [...items], isFirst: true }} turn={turn} sessionRef={sessionRef} metadata={metadata} />
   );
 }
 

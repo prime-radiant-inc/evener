@@ -136,6 +136,28 @@ function makeMeasure(initial: ScrollMetrics) {
   };
 }
 
+// A genuine reader wheel that moves the transcript UP, and the scroll event it
+// produces: the hook's real wheel handler records the gesture's starting offset
+// from the port's own scrollTop, so the bare element moves alongside the
+// injected measurement. This is what arms the authorized-lookahead latch.
+function wheelUpAndScroll(
+  el: HTMLDivElement,
+  set: (next: Partial<ScrollMetrics>) => void,
+  from: number,
+  to: number,
+): void {
+  set({ scrollTop: from });
+  el.scrollTop = from;
+  act(() => {
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+  });
+  set({ scrollTop: to });
+  el.scrollTop = to;
+  act(() => {
+    el.dispatchEvent(new Event("scroll"));
+  });
+}
+
 // Drives the store's opening state the way openEntryTranscriptFixture does:
 // through a published store update, never by repairing the DOM from the test.
 function setLocalOpening(ref: string, pending: boolean): void {
@@ -347,9 +369,12 @@ test("genuine wheel admission drops queued clamp work without a scroll event", a
 });
 
 test("temporary end clamping during reflow does not replace the restored reading point with bottom-follow", async () => {
-  const scene = await act(async () => mountReaderScene("hook-transient-end", [500, 1600, 1000]));
+  // Rows are item-level: each turn contributes its item row and a zero-height
+  // footer row, so the three turns occupy rows 0-5 with the reading row at 2.
+  const scene = await act(async () => mountReaderScene("hook-transient-end", [500, 0, 1600, 0, 1000, 0, 0]));
   try {
     await scene.start(1400);
+    const readingRowTop = () => scene.port().querySelector('[data-index="2"]')?.getBoundingClientRect().top;
     expect(scene.capture()).toMatchObject({
       anchorId: "tail-1-entry",
       anchorOffset: -900,
@@ -359,17 +384,14 @@ test("temporary end clamping during reflow does not replace the restored reading
       scene.geometry.width = 352;
       scene.geometry.rowHeights[0] = 2000;
       scene.external.notify((target) => target.dataset.index === "0");
-      expect(scene.port().scrollTop).toBe(2700);
       scene.port().dispatchEvent(new Event("scroll"));
     });
     act(() => scene.external.notify((target) => target === scene.port()));
-    expect(scene.port().scrollTop).toBe(2900);
-    expect(scene.port().querySelector('[data-index="1"]')?.getBoundingClientRect().top).toBe(-900);
+    expect(readingRowTop()).toBe(-900);
     act(() => scene.external.notify((target) => target === scene.port().firstElementChild));
-    expect(scene.port().scrollTop).toBe(2900);
-    expect(scene.port().querySelector('[data-index="1"]')?.getBoundingClientRect().top).toBe(-900);
+    expect(readingRowTop()).toBe(-900);
     await act(async () => scene.frames.release());
-    expect(scene.capture()).toMatchObject({ anchorId: "tail-1-entry", followingBottom: false });
+    expect(scene.capture()).toMatchObject({ anchorId: "tail-1-entry", anchorOffset: -900, followingBottom: false });
   } finally {
     scene.dispose();
   }
@@ -457,6 +479,88 @@ test("following-bottom intent survives a passive measurement correction and clea
   } finally {
     scene.dispose();
   }
+});
+
+test("an ungestured backward fall larger than the viewport leaves the end while rows still measure", () => {
+  const handle = makeListHandle();
+  // A reflow that has not committed: the layout the measurements describe is
+  // not current yet, the same window a background session opened at the live
+  // end is in while its rows are still being measured.
+  (handle.ref.current as unknown as { isLayoutCurrent: () => boolean }).isLayoutCurrent = () => false;
+  const m = makeMeasure({ scrollTop: 950, scrollHeight: 1000, clientHeight: 50 });
+  const loadOlder = vi.fn().mockResolvedValue(undefined);
+  const { result } = renderHook(() =>
+    useTranscriptScroll({
+      ref: "ref_a",
+      model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+      listRef: handle.ref,
+      loadOlder,
+      measure: m.measure,
+    }),
+  );
+  act(() => {
+    handle.el.scrollTop = 950;
+    handle.el.dispatchEvent(new Event("scroll"));
+  });
+  expect(result.current.isFollowingBottom()).toBe(true);
+
+  // A measurement below the reader grows the extent while they fall to the
+  // top: the heights are not held, and the fall is far more than the extent
+  // gained, so it is their own travel.
+  act(() => {
+    m.set({ scrollTop: 0, scrollHeight: 1400 });
+    handle.el.scrollTop = 0;
+    handle.el.dispatchEvent(new Event("scroll"));
+  });
+  expect(result.current.isFollowingBottom()).toBe(false);
+  expect(result.current.isReaderScrolledUp()).toBe(true);
+  expect(loadOlder).toHaveBeenCalled();
+});
+
+test("an append's in-flight end target survives an ungestured measurement scroll", () => {
+  const handle = makeListHandle();
+  const scrollToOffset = vi.fn();
+  (handle.ref.current as unknown as { scrollToOffset: (offset: number) => void }).scrollToOffset = scrollToOffset;
+  // The reflow's measurements are not committed yet.
+  (handle.ref.current as unknown as { isLayoutCurrent: () => boolean }).isLayoutCurrent = () => false;
+  const m = makeMeasure({ scrollTop: 16825, scrollHeight: 17524, clientHeight: 699 });
+  const loadOlder = vi.fn().mockResolvedValue(undefined);
+  const first = model([turn("t1", ["i1"])], { olderCursor: "cursor" });
+  const { result, rerender } = renderHook(
+    ({ current }: { current: ThreadModel }) =>
+      useTranscriptScroll({
+        ref: "ref_a",
+        model: current,
+        listRef: handle.ref,
+        loadOlder,
+        measure: m.measure,
+      }),
+    { initialProps: { current: first } },
+  );
+  act(() => {
+    handle.el.scrollTop = 16825;
+    handle.el.dispatchEvent(new Event("scroll"));
+  });
+  expect(result.current.isFollowingBottom()).toBe(true);
+
+  // A new turn appends while the reader follows the bottom: the hook arms its
+  // end target and asks the list for the last row.
+  act(() => {
+    rerender({ current: model([turn("t1", ["i1"]), turn("t2", ["i2"])], { olderCursor: "cursor" }) });
+  });
+  expect(handle.scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
+
+  // Before that end reconcile settles, the newly mounted rows measure: one
+  // shrank and another grew, so the extent net-grew while the offset fell more
+  // than a viewport. This is the in-flight measurement commit, not the
+  // reader's own travel; it must not cancel the end target or end follow.
+  act(() => {
+    m.set({ scrollTop: 15624, scrollHeight: 17609 });
+    handle.el.scrollTop = 15624;
+    handle.el.dispatchEvent(new Event("scroll"));
+  });
+  expect(scrollToOffset).not.toHaveBeenCalled();
+  expect(result.current.isFollowingBottom()).toBe(true);
 });
 
 test("an away wheel retires end-follow before its delayed scroll can be read as a measurement growth", async () => {
@@ -3188,8 +3292,8 @@ describe("the error anchor (failed turn)", () => {
     expect(result.current.pillVisible).toBe(true);
   });
 
-  test("clicking with an active error anchor jumps to the failed turn's index (align start), not the bottom, and clears the error/count state while the pill stays on offer", () => {
-    const { ref, scrollToIndex } = makeListHandle();
+  test("clicking with an active error anchor jumps to the failed turn's index (align start), not the bottom, clears the count, and keeps the anchor until the failed row actually reaches the viewport", () => {
+    const { ref, el, scrollToIndex, setVisibleRange } = makeListHandle();
     const { measure } = makeMeasure(SCROLLED_AWAY);
     const { result, rerender } = renderHook(
       ({ m }) =>
@@ -3209,11 +3313,20 @@ describe("the error anchor (failed turn)", () => {
     act(() => result.current.jumpToBottom());
 
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "start" });
-    expect(result.current.pillError).toBe(false);
+    // Not seen yet: the click only asked to go there. The anchor stays, so
+    // the pill still offers the jump until the landing's own geometry says
+    // the failed row is in view.
+    expect(result.current.pillError).toBe(true);
     expect(result.current.pillCount).toBe(0);
     // The anchor jump lands mid-transcript, NOT at the bottom: the plain
     // jump-to-latest pill must remain on offer.
     expect(result.current.pillVisible).toBe(true);
+
+    act(() => {
+      setVisibleRange({ startIndex: 1, endIndex: 1 }); // t2 (index 1) now on screen
+      el.dispatchEvent(new Event("scroll"));
+    });
+    expect(result.current.pillError).toBe(false);
   });
 
   test("after jumping to an error anchor, the next append does not auto-stick to bottom (the reader is not actually there)", () => {
@@ -3352,7 +3465,7 @@ describe("the error anchor (failed turn)", () => {
     expect(result.current.pillArrowDirection).toBe("up"); // Anchor (index 1) is above visible range
   });
 
-  test("clicking the pill clears the error anchor and resets the arrow to down (the next jump heads for the bottom)", () => {
+  test("the arrow stops pointing up once the landing brings the failed row into view and the anchor clears", () => {
     const { ref, el, setVisibleRange } = makeListHandle();
     const { measure } = makeMeasure(SCROLLED_AWAY);
     const { result, rerender } = renderHook(
@@ -3377,12 +3490,21 @@ describe("the error anchor (failed turn)", () => {
     });
     expect(result.current.pillArrowDirection).toBe("up");
 
-    // The click jumps to the anchor and clears it; the pill stays visible
-    // (still scrolled away) as a plain jump-to-latest pill, whose next jump
-    // goes DOWN to the bottom - the arrow must not stay stale at "up".
+    // The click only requests the jump: the anchor is still active until the
+    // landing shows the failed row, so the arrow still points at where it is.
     act(() => result.current.jumpToBottom());
-    expect(result.current.pillError).toBe(false);
+    expect(result.current.pillError).toBe(true);
     expect(result.current.pillVisible).toBe(true);
+    expect(result.current.pillArrowDirection).toBe("up");
+
+    // The landing arrives: the failed row is on screen, so the anchor is
+    // resolved and the pill's next jump heads DOWN to the bottom - the arrow
+    // must not stay stale at "up".
+    act(() => {
+      setVisibleRange({ startIndex: 1, endIndex: 1 });
+      el.dispatchEvent(new Event("scroll"));
+    });
+    expect(result.current.pillError).toBe(false);
     expect(result.current.pillArrowDirection).toBe("down");
   });
 
@@ -3529,10 +3651,7 @@ describe("near-top triggers loadOlder", () => {
       }),
     );
 
-    act(() => {
-      set({ scrollTop: 50 });
-      el.dispatchEvent(new Event("scroll"));
-    });
+    wheelUpAndScroll(el, set, 800, 50);
 
     expect(loadOlder).toHaveBeenCalled();
   });
@@ -3603,10 +3722,7 @@ describe("near-top triggers loadOlder", () => {
       }),
     );
 
-    act(() => {
-      set({ scrollTop: 50 });
-      el.dispatchEvent(new Event("scroll"));
-    });
+    wheelUpAndScroll(el, set, 800, 50);
     expect(loadOlder).not.toHaveBeenCalled();
 
     // The browser's real partial state: one row measured while the rest are
@@ -3655,10 +3771,7 @@ describe("near-top triggers loadOlder", () => {
         }),
       );
 
-      act(() => {
-        set({ scrollTop: 50 });
-        el.dispatchEvent(new Event("scroll"));
-      });
+      wheelUpAndScroll(el, set, 800, 50);
       expect(loadOlder).not.toHaveBeenCalled();
 
       act(() => {
@@ -3739,10 +3852,7 @@ describe("near-top triggers loadOlder", () => {
         }),
       );
 
-      act(() => {
-        set({ scrollTop: 50 });
-        el.dispatchEvent(new Event("scroll"));
-      });
+      wheelUpAndScroll(el, set, 800, 50);
       expect(loadOlder).not.toHaveBeenCalled();
 
       // The opening settles while the row is still unmeasured: the resume's
@@ -4063,6 +4173,17 @@ describe("opening at the unseen reply", () => {
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "start" });
     expect(scrollToIndex).not.toHaveBeenCalledWith(expect.anything(), { align: "end" });
     expect(result.current.pillVisible).toBe(true);
+  });
+
+  test("the row-anchored opening gate lasts only until the landing settles", () => {
+    let offset: number | undefined;
+    const { result } = mountOpening({ measureUnseenLanding: () => offset });
+    expect(result.current.openingAtRow).toBe(true);
+
+    offset = 120;
+    act(() => result.current.restoreViewAnchorAfterMeasurement());
+
+    expect(result.current.openingAtRow).toBe(false);
   });
 
   test("the landing is finished by the divider's measured offset once its row renders", () => {
@@ -5717,4 +5838,312 @@ test("the pill is needs-you on the dock edge even when the wire's snapshot-only 
 
   expect(result.current.pillCount).toBe(1);
   expect(result.current.pillNeedsYou).toBe(true);
+});
+
+// The transcript's paging triggers used to fire on POSITION alone: any scroll
+// that left scrollTop small - the mount's own placement, a measurement
+// correction, a session opened near the top - read as "the reader wants older
+// turns". The gate is the reader's own upward movement (and the keyboard chords
+// that cannot be observed from the port): only then does the 3-viewport band
+// above the top authorize a page.
+describe("gated upward lookahead", () => {
+  test("an overflowing opening that settles near the top pages nothing without reader movement", () => {
+    const { ref, el } = makeListHandle();
+    const { measure } = makeMeasure({ scrollTop: 100, scrollHeight: 600, clientHeight: 500 });
+    const loadOlder = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(el, "offsetHeight", { configurable: true, value: 500 });
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: 500 });
+    Object.defineProperty(el, "scrollHeight", { configurable: true, value: 600 });
+    setLocalOpening("ref_a", true);
+    try {
+      renderHook(() =>
+        useTranscriptScroll({
+          ref: "ref_a",
+          model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+          listRef: ref,
+          loadOlder,
+          measure,
+        }),
+      );
+
+      // scrollTop 100 of a 600px transcript in a 500px viewport: the reader is
+      // at its bottom, and the near-top band is 1500px wide. Only the mount
+      // scroll put them there.
+      act(() => {
+        setLocalOpening("ref_a", false);
+      });
+
+      expect(loadOlder).not.toHaveBeenCalled();
+    } finally {
+      setLocalOpening("ref_a", false);
+    }
+  });
+
+  test("markReaderScrolledUp authorizes the band, and a jump to latest or a new ref retires it", () => {
+    const handleA = makeListHandle();
+    const handleB = makeListHandle();
+    const measureA = makeMeasure(SCROLLED_AWAY);
+    const measureB = makeMeasure(SCROLLED_AWAY);
+    const loadA = vi.fn().mockResolvedValue(undefined);
+    const loadB = vi.fn().mockResolvedValue(undefined);
+    const { result, rerender } = renderHook(
+      ({ r, handle, loadOlder, measure }) =>
+        useTranscriptScroll({
+          ref: r,
+          model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+          listRef: handle.ref,
+          loadOlder,
+          measure,
+        }),
+      { initialProps: { r: "ref_a", handle: handleA, loadOlder: loadA, measure: measureA.measure } },
+    );
+    expect(result.current.isReaderScrolledUp()).toBe(false);
+
+    // The transcript's own keyboard chords write scrollTop from `window`, so no
+    // port listener sees them; they report the reader's direction here.
+    act(() => result.current.markReaderScrolledUp());
+    expect(result.current.isReaderScrolledUp()).toBe(true);
+    act(() => {
+      measureA.set({ scrollTop: 400 });
+      handleA.el.dispatchEvent(new Event("scroll"));
+    });
+    expect(loadA).toHaveBeenCalledTimes(1);
+
+    // Asking for the live end is not reading history.
+    act(() => result.current.jumpToBottom());
+    expect(result.current.isReaderScrolledUp()).toBe(false);
+
+    act(() => result.current.markReaderScrolledUp());
+    expect(result.current.isReaderScrolledUp()).toBe(true);
+    rerender({ r: "ref_b", handle: handleB, loadOlder: loadB, measure: measureB.measure });
+    expect(result.current.isReaderScrolledUp()).toBe(false);
+  });
+
+  test("a genuine upward scroll pages inside the three-viewport band and not outside it", () => {
+    const { ref, el } = makeListHandle();
+    const { measure, set } = makeMeasure({ scrollTop: 3000, scrollHeight: 9000, clientHeight: 500 });
+    const loadOlder = vi.fn().mockResolvedValue(undefined);
+    renderHook(() =>
+      useTranscriptScroll({
+        ref: "ref_a",
+        model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+        listRef: ref,
+        loadOlder,
+        measure,
+      }),
+    );
+
+    // 1600px from the top of a 500px viewport: the band is three viewports
+    // (1500px), so the reader is still outside it.
+    wheelUpAndScroll(el, set, 3000, 1600);
+    expect(loadOlder).not.toHaveBeenCalled();
+
+    // The reader keeps going: 1450px is inside the band, and the band stays
+    // armed across the movement.
+    set({ scrollTop: 1450 });
+    act(() => {
+      el.dispatchEvent(new Event("scroll"));
+    });
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the error anchor's viewport intersection", () => {
+  // The virtualizer renders rows at `data-index`, and the failed turn's end cap
+  // carries `data-turn-error`. jsdom performs no layout, so the rects are
+  // defined outright: the port's box is the viewport the reader sees.
+  function mountErrorRow(el: HTMLDivElement, top: number, bottom: number): void {
+    const row = document.createElement("div");
+    row.setAttribute("data-index", "1");
+    const cap = document.createElement("div");
+    cap.setAttribute("data-turn-error", "");
+    row.appendChild(cap);
+    el.appendChild(row);
+    const rect = new DOMRect(0, top, 100, bottom - top);
+    Object.defineProperty(row, "getBoundingClientRect", { configurable: true, value: () => rect });
+    Object.defineProperty(cap, "getBoundingClientRect", { configurable: true, value: () => rect });
+  }
+
+  function mountViewport(el: HTMLDivElement): void {
+    Object.defineProperty(el, "getBoundingClientRect", {
+      configurable: true,
+      value: () => new DOMRect(0, 0, 300, 500),
+    });
+  }
+
+  function anchored(handle: ReturnType<typeof makeListHandle>) {
+    const seam = makeMeasure(SCROLLED_AWAY);
+    const rendered = renderHook(
+      ({ m }) =>
+        useTranscriptScroll({
+          ref: "ref_a",
+          model: m,
+          listRef: handle.ref,
+          loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
+          measure: seam.measure,
+        }),
+      { initialProps: { m: model([turn("t1", ["i1"])]) } },
+    );
+    rendered.rerender({ m: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
+    return { ...rendered, set: seam.set };
+  }
+
+  test("a failed row inside the virtualizer's overscan but below the viewport does not resolve the anchor", () => {
+    const handle = makeListHandle();
+    mountViewport(handle.el);
+    mountErrorRow(handle.el, 600, 640); // rendered, far below the port's box
+    const { result, set } = anchored(handle);
+
+    act(() => {
+      // The virtualizer reports the row as rendered (it is in the overscan),
+      // which the old range check took as "seen".
+      handle.setVisibleRange({ startIndex: 1, endIndex: 1 });
+      set({ scrollTop: 0 });
+      handle.el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(result.current.pillError).toBe(true);
+    expect(result.current.pillArrowDirection).toBe("down");
+  });
+
+  test("the anchor resolves once its error cap is actually inside the viewport", () => {
+    const handle = makeListHandle();
+    mountViewport(handle.el);
+    mountErrorRow(handle.el, 100, 140);
+    const { result } = anchored(handle);
+
+    act(() => {
+      handle.setVisibleRange({ startIndex: 1, endIndex: 1 });
+      handle.el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(result.current.pillError).toBe(false);
+    // Only the anchor cleared: the failed turn's own item is still unseen
+    // content below the reader.
+    expect(result.current.pillCount).toBe(1);
+  });
+
+  test("reaching the bottom with the failed row above clears the count but not the anchor", () => {
+    const handle = makeListHandle();
+    mountViewport(handle.el);
+    mountErrorRow(handle.el, -200, -160); // a page up, out of the viewport
+    const { result, set } = anchored(handle);
+
+    act(() => {
+      handle.setVisibleRange({ startIndex: 2, endIndex: 4 });
+      handle.el.dispatchEvent(new Event("scroll"));
+    });
+    expect(result.current.pillArrowDirection).toBe("up");
+
+    // The reader reaches the true bottom while the failure is still higher up.
+    act(() => {
+      set({ scrollTop: 500, scrollHeight: 1000, clientHeight: 500 });
+      handle.el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(result.current.pillCount).toBe(0);
+    expect(result.current.pillError).toBe(true);
+    expect(result.current.pillArrowDirection).toBe("up");
+  });
+
+  test("an unmounted failed row above the visible range points the arrow up", () => {
+    const handle = makeListHandle();
+    mountViewport(handle.el);
+    const other = document.createElement("div");
+    other.setAttribute("data-index", "5");
+    handle.el.appendChild(other); // rows exist; the anchor's row does not
+    const { result } = anchored(handle);
+
+    act(() => {
+      handle.setVisibleRange({ startIndex: 5, endIndex: 9 });
+      handle.el.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(result.current.pillError).toBe(true);
+    expect(result.current.pillArrowDirection).toBe("up");
+  });
+});
+
+// A prepend can leave the leading turn's id untouched (items arrive above the
+// reader inside that turn) or move it while the reader's first loaded item stays
+// put (a whole turn inserted above an empty leading turn). The first ITEM's
+// stable identity catches both; backfill must not inflate the pill or yank a
+// reader who is scrolled away.
+describe("prepend detection across the first item's identity", () => {
+  const keyed = (id: string, turnId: string) => item(id, turnId, { transcriptKey: `k-${id}` });
+  const keyedTurn = (id: string, ids: string[]): TurnModel => ({
+    id,
+    status: "completed",
+    items: ids.map((each) => keyed(each, id)),
+  });
+
+  test.each([
+    {
+      name: "a split turn prepending items above the reader inside the leading turn",
+      before: [keyedTurn("t1", ["i2", "i3"])],
+      after: [keyedTurn("t1", ["i1", "i2", "i3"])],
+    },
+    {
+      name: "a whole turn prepended above an empty leading turn",
+      before: [turn("t1", []), keyedTurn("t2", ["i2"])],
+      after: [keyedTurn("t0", ["i0"]), turn("t1", []), keyedTurn("t2", ["i2"])],
+    },
+    {
+      name: "a split turn behind a prepended empty leading turn",
+      before: [turn("t0", []), keyedTurn("t2", ["i2", "i3"])],
+      after: [turn("t0", []), keyedTurn("t2", ["i1", "i2", "i3"])],
+    },
+  ])("$name is backfill, not new content", ({ before, after }) => {
+    const { ref, scrollToIndex } = makeListHandle();
+    const { measure } = makeMeasure(SCROLLED_AWAY);
+    const { result, rerender } = renderHook(
+      ({ m }) =>
+        useTranscriptScroll({
+          ref: "ref_a",
+          model: m,
+          listRef: ref,
+          loadOlder: vi.fn(() => Promise.resolve()),
+          measure,
+        }),
+      { initialProps: { m: model(before, { olderCursor: "cursor" }) } },
+    );
+    scrollToIndex.mockClear();
+
+    rerender({ m: model(after, { olderCursor: "cursor" }) });
+
+    expect(result.current.pillCount).toBe(0);
+    // A reader who is scrolled away is left where they are reading.
+    expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+
+  // A bare-stamp failure settles with NO items (the real wire's EventError
+  // shape), so a page of history can prepend a turn that changes only the
+  // leading turn's id. Its failure is history the reader is paging into, not a
+  // live failure to anchor the pill on.
+  test("an item-less failed turn prepended above a non-empty leading turn is backfill, not a live failure", () => {
+    const { ref, scrollToIndex } = makeListHandle();
+    const { measure } = makeMeasure(SCROLLED_AWAY);
+    const { result, rerender } = renderHook(
+      ({ m }) =>
+        useTranscriptScroll({
+          ref: "ref_a",
+          model: m,
+          listRef: ref,
+          loadOlder: vi.fn(() => Promise.resolve()),
+          measure,
+        }),
+      { initialProps: { m: model([turn("t1", ["i1"])], { olderCursor: "cursor" }) } },
+    );
+    scrollToIndex.mockClear();
+
+    rerender({
+      m: model([{ id: "t0", status: "failed", items: [], error: { message: "boom" } }, turn("t1", ["i1"])], {
+        olderCursor: "cursor",
+      }),
+    });
+
+    expect(result.current.pillError).toBe(false);
+    expect(result.current.pillCount).toBe(0);
+    expect(scrollToIndex).not.toHaveBeenCalled();
+  });
 });

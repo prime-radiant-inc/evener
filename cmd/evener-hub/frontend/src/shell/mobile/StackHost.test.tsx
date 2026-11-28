@@ -3303,6 +3303,66 @@ test("mobile notes tuck in the reading direction and return on reversal or expli
   }
 });
 
+test("a reversal that arrives with a measurement height change still reveals Notes", async () => {
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  window.history.replaceState({}, "", "/");
+  const restoreViewport = installMobileViewport();
+  const ref = "remote:notes-reversal-coalesced";
+  const client = activityClient();
+  client.on("thread/read", ({ ref }) => {
+    const result = activityDetailsThread(ref, {
+      turns: [{ id: "t", status: "completed", itemsView: "full", items: [] }],
+    });
+    result.thread.evener.capabilities.sharedNotes = true;
+    return result;
+  });
+  connectionStore.getState().connect(client);
+  workspaceStore.getState().openPane("session", { ref });
+  try {
+    const host = render(
+      <ClientProvider client={client}>
+        <StackHost />
+      </ClientProvider>,
+    );
+    const notes = await screen.findByTestId("top-notes-panel");
+    Object.defineProperty(notes, "offsetHeight", { configurable: true, value: 44 });
+    const bar = screen.getByTestId("topbar");
+    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 56 });
+    const scroller = document.querySelector("[data-reading-scroll-host] > *");
+    if (!(scroller instanceof HTMLElement)) throw new Error("missing transcript scroller");
+    // A measurement below the reader changes the transcript's extent without
+    // moving the offset the reader holds.
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () => (notes.closest("[data-notes-hidden]") ? 2356 : 2400),
+    });
+    const scroll = (top: number) =>
+      act(() => {
+        scroller.scrollTop = top;
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+
+    // A wheel takes the port out of its opening hold, as the browser's first
+    // gesture does; the first event then only observes the opening height.
+    fireEvent.wheel(scroller, { deltaY: 240 });
+    scroll(0);
+    // Reading down tucks Notes and the chrome compensation moves the reader up.
+    scroll(300);
+    await waitFor(() => expect(notes.closest("[data-notes-hidden]")).not.toBeNull());
+    expect(scroller.scrollTop).toBe(200);
+
+    // The reversal's event is also the first one after that height change, so
+    // the change is not the reader's travel and must not swallow it.
+    scroll(scroller.scrollTop - 16);
+    await waitFor(() => expect(notes.closest("[data-notes-hidden]")).toBeNull());
+    host.unmount();
+  } finally {
+    topNotesStore.getState().resetForTests();
+    restoreViewport();
+    vi.unstubAllGlobals();
+  }
+});
+
 // On 120Hz displays a slow upward drag moves fewer than 8px per frame. Upward
 // travel accumulates across consecutive frames until reaching 8px, and resets
 // whenever downward scrolling interrupts the run.

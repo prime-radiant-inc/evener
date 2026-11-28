@@ -52,8 +52,11 @@ function renderPaneKeys(paneId: string, { mounted = true }: { mounted?: boolean 
   const markGesture = vi.fn(() => {
     markedAt.push(el.scrollTop);
   });
-  const hook = renderHook(() => useTranscriptScrollKeys({ paneId, listRef, jumpToBottom, markGesture }));
-  return { el, scrollToIndex, jumpToBottom, markGesture, markedAt, unmount: hook.unmount };
+  const markReaderScrolledUp = vi.fn();
+  const hook = renderHook(() =>
+    useTranscriptScrollKeys({ paneId, listRef, jumpToBottom, markGesture, markReaderScrolledUp }),
+  );
+  return { el, scrollToIndex, jumpToBottom, markGesture, markReaderScrolledUp, markedAt, unmount: hook.unmount };
 }
 
 // jsdom's scrollTop is an unclamped slot, so a chord that a real browser would
@@ -364,4 +367,40 @@ test("a chord an unfocused pane declines marks no gesture on it", () => {
 
   expect(a.markGesture).toHaveBeenCalledTimes(1);
   expect(b.markGesture).not.toHaveBeenCalled();
+});
+
+// The lookahead gate reads the reader's direction from the scroll port's own
+// listener, which never sees these chords: they are dispatched from `window`
+// and write scrollTop directly. Each chord that moves UP therefore reports the
+// direction itself - and a chord that moves DOWN does not, since it is not
+// reading back into history.
+test("the scroll-up chords report the reader's direction to the lookahead gate", () => {
+  const a = renderPaneKeys("pane_a");
+  workspaceStore.setState({ focusedPaneId: "pane_a" });
+  a.el.scrollTop = 1000;
+
+  window.dispatchEvent(keydown({ key: "ArrowUp", code: "ArrowUp", altKey: true }));
+  expect(a.markReaderScrolledUp).toHaveBeenCalledTimes(1);
+
+  window.dispatchEvent(keydown({ key: "ArrowUp", code: "ArrowUp", altKey: true, shiftKey: true }));
+  expect(a.markReaderScrolledUp).toHaveBeenCalledTimes(2);
+
+  window.dispatchEvent(keydown({ key: "Home", code: "Home", altKey: true }));
+  expect(a.markReaderScrolledUp).toHaveBeenCalledTimes(3);
+  expect(a.scrollToIndex).toHaveBeenCalledWith(0, { align: "start" });
+
+  window.dispatchEvent(keydown({ key: "ArrowDown", code: "ArrowDown", altKey: true }));
+  expect(a.markReaderScrolledUp).toHaveBeenCalledTimes(3);
+});
+
+test("an unfocused pane's up-chord reports nothing", () => {
+  const a = renderPaneKeys("pane_a");
+  const b = renderPaneKeys("pane_b");
+  workspaceStore.setState({ focusedPaneId: "pane_b" });
+  a.el.scrollTop = 1000;
+
+  window.dispatchEvent(keydown({ key: "ArrowUp", code: "ArrowUp", altKey: true }));
+
+  expect(a.markReaderScrolledUp).not.toHaveBeenCalled();
+  expect(b.markReaderScrolledUp).toHaveBeenCalledTimes(1);
 });

@@ -1,4 +1,4 @@
-import type { ItemModel, ProjectedEntry, ProjectedTurn, ThreadModel, TurnModel } from "@evener/appwire-client";
+import type { ItemModel, ProjectedEntry, ThreadModel, TranscriptProjection, TurnModel } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -28,9 +28,10 @@ import {
 import { readingPointOffset } from "./flow/viewAnchor";
 import {
   TranscriptBody,
-  type TranscriptTurnRow,
+  type TranscriptBodyRow,
   transcriptAnchorEntriesForRows,
-  transcriptRunDisclosureIdsForRows,
+  transcriptEligibleDisclosureIdsForRows,
+  transcriptRowsForProjection,
 } from "./TranscriptBody";
 import { mountReaderScene, readerTouch, readerWireTurns } from "./transcriptReaderTestUtils";
 import { holdReaderFrames, installTranscriptGeometry } from "./transcriptReadingGeometryTestUtils";
@@ -513,7 +514,13 @@ function toolItem(id: string, toolName: string, status = "completed"): ItemModel
   } as ItemModel;
 }
 
-function turnRow(items: ItemModel[], status: string): TranscriptTurnRow {
+// The item-level rows the body renders, derived from a real projection so
+// folding and grouping are decided by the same code the transcript uses.
+function turnProjection(
+  items: ItemModel[],
+  status: string,
+  eligibleDisclosureIds: readonly string[] = [],
+): TranscriptProjection {
   const source: TurnModel = { id: "t1", status, items } as TurnModel;
   const entries: ProjectedEntry[] = items.map((item, sourceIndex) => ({
     kind: "item",
@@ -523,8 +530,15 @@ function turnRow(items: ItemModel[], status: string): TranscriptTurnRow {
     item,
     isMessage: false,
   }));
-  const turn: ProjectedTurn = { id: "t1", source, entries, visibleItems: items };
-  return { kind: "turn", id: "t1", turn, sourceTurnIndex: 0, showTurnSeparator: true };
+  return {
+    turns: [{ id: "t1", source, entries, visibleItems: items }],
+    metadata: {},
+    eligibleDisclosureIds,
+  } as unknown as TranscriptProjection;
+}
+
+function turnRows(items: ItemModel[], status: string): readonly TranscriptBodyRow[] {
+  return transcriptRowsForProjection(turnProjection(items, status));
 }
 
 // roborev on PR #947: TurnBlock renders a folded run under ONE anchor
@@ -533,7 +547,7 @@ function turnRow(items: ItemModel[], status: string): TranscriptTurnRow {
 // restore after a remount looks for an id that is not in the DOM.
 test("a settled run of quiet tool calls registers one anchor under the run id", () => {
   const items = [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")];
-  const anchors = transcriptAnchorEntriesForRows([turnRow(items, "completed")]);
+  const anchors = transcriptAnchorEntriesForRows(turnRows(items, "completed"));
   // members: the ids the run stands in for, so a focus or scroll position
   // captured on the second or third call still resolves to the run.
   expect(anchors).toEqual([{ id: "run:a", sourceIndex: 0, index: 0, isMessage: false, members: ["a", "b", "c"] }]);
@@ -541,7 +555,7 @@ test("a settled run of quiet tool calls registers one anchor under the run id", 
 
 test("a live turn registers every entry, matching the rows TurnBlock renders while the agent works", () => {
   const items = [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")];
-  const anchors = transcriptAnchorEntriesForRows([turnRow(items, "inProgress")]);
+  const anchors = transcriptAnchorEntriesForRows(turnRows(items, "inProgress"));
   expect(anchors.map((anchor) => anchor.id)).toEqual(["a", "b", "c"]);
 });
 
@@ -552,7 +566,7 @@ test("a tool with no fold policy keeps its own anchor and breaks the run", () =>
     toolItem("c", "read_file"),
     toolItem("d", "glob"),
   ];
-  const anchors = transcriptAnchorEntriesForRows([turnRow(items, "completed")]);
+  const anchors = transcriptAnchorEntriesForRows(turnRows(items, "completed"));
   expect(anchors.map((anchor) => anchor.id)).toEqual(["a", "b", "c", "d"]);
 });
 
@@ -561,8 +575,14 @@ test("a tool with no fold policy keeps its own anchor and breaks the run", () =>
 // knows source item ids, not the run:<first> ids ToolRunGroup mints.
 test("a settled run's disclosure id joins the Full-baseline inventory; a live turn adds none", () => {
   const items = [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")];
-  expect(transcriptRunDisclosureIdsForRows([turnRow(items, "completed")])).toEqual(["run:a"]);
-  expect(transcriptRunDisclosureIdsForRows([turnRow(items, "inProgress")])).toEqual([]);
+  // The inventory is the projector's eligible item keys plus the ids the
+  // rendered rows own; a settled run owns its folded id, a live turn owns none.
+  const inventory = (status: string) => {
+    const projection = turnProjection(items, status, ["a", "b", "c"]);
+    return transcriptEligibleDisclosureIdsForRows(transcriptRowsForProjection(projection), projection);
+  };
+  expect(inventory("completed")).toEqual(["run:a"]);
+  expect(inventory("inProgress").some((id) => id.startsWith("run:"))).toBe(false);
 });
 
 // The behaviour that inventory buys: close a folded run in Full, leave Full,
@@ -866,7 +886,9 @@ test.each([
 });
 
 test("width-only reflow preserves useful content beside a Chat-filtered daemon steer", async () => {
-  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 0, 1000] };
+  // Each turn contributes its item row and its footer row; the Chat-filtered
+  // turn contributes only its footer, and the end inset is last.
+  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 0, 0, 1000, 0, 0] };
   const external = installTranscriptGeometry(() => geometry);
   const listRef = createRef<VirtualListHandle>();
   let mounted: ReturnType<typeof render> | undefined;
@@ -904,13 +926,13 @@ test("width-only reflow preserves useful content beside a Chat-filtered daemon s
     const port = listRef.current?.getScrollElement();
     if (!port) throw new Error("Real Chat reader has no scroll port");
     await startReading(port, external.notify);
-    const filtered = port.querySelector('[data-row-id="filtered"]');
+    const filtered = port.querySelector('[data-row-id="turn-footer:filtered"]');
     expect(filtered?.textContent).toBe("");
     expect(filtered?.getBoundingClientRect().height).toBe(0);
     expect(port.querySelector('[data-view-anchor-id="filtered-steer"]')).toBeNull();
     expect(port.scrollTop).toBe(900);
     geometry.width = 352;
-    geometry.rowHeights[0] = 700;
+    geometry.rowHeights = [700, 0, 0, 1000, 0, 0];
     await act(async () => external.notify());
     await waitFor(() => expect(port.scrollTop).toBe(225));
     await waitFor(() =>
@@ -930,7 +952,7 @@ test("width-only reflow preserves useful content beside a Chat-filtered daemon s
 });
 
 test("width-only reflow preserves the first visible row beside a fractional predecessor", async () => {
-  const geometry = { width: 777, viewportHeight: 400, rowHeights: [4156.484375, 29.3125, 4156.484375] };
+  const geometry = { width: 777, viewportHeight: 400, rowHeights: [4156.484375, 0, 29.3125, 0, 4156.484375, 0, 0] };
   const external = installTranscriptGeometry(() => geometry);
   const listRef = createRef<VirtualListHandle>();
   let mounted: ReturnType<typeof render> | undefined;
@@ -963,13 +985,13 @@ test("width-only reflow preserves the first visible row beside a fractional pred
       port.scrollTop += entry.getBoundingClientRect().top + 28;
       fireEvent.scroll(port);
     });
-    expect(firstVisibleRow()).toBe("current");
+    expect(firstVisibleRow()).toBe("current-entry");
     const before = captureTranscriptView("fractional-reading");
     expect(before).toMatchObject({ anchorId: "current-entry" });
     geometry.width = 364;
-    geometry.rowHeights = [7036.171875, 29.3125, 7036.171875];
+    geometry.rowHeights = [7036.171875, 0, 29.3125, 0, 7036.171875, 0, 0];
     await act(async () => external.notify());
-    await waitFor(() => expect(firstVisibleRow()).toBe("current"));
+    await waitFor(() => expect(firstVisibleRow()).toBe("current-entry"));
     // The separator's 1.3px tail stays where it was: its height is unchanged,
     // so its offset is too.
     expect(captureTranscriptView("fractional-reading")).toMatchObject({
@@ -998,7 +1020,7 @@ async function startReading(port: HTMLElement, notify: () => void): Promise<void
 }
 
 test("width-only reflow keeps end following without restoring stale entry focus", async () => {
-  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 1000] };
+  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 0, 1000, 0, 0] };
   const external = installTranscriptGeometry(() => geometry);
   const listRef = createRef<VirtualListHandle>();
   let mounted: ReturnType<typeof render> | undefined;
@@ -1032,7 +1054,7 @@ test("width-only reflow keeps end following without restoring stale entry focus"
     const outside = screen.getByRole("button", { name: "Outside follower" });
     outside.focus();
     geometry.width = 352;
-    geometry.rowHeights = [700, 1000];
+    geometry.rowHeights = [700, 0, 1000, 0, 0];
     await act(async () => external.notify());
     await waitFor(() => expect(port.scrollTop).toBe(1300));
     expect(document.activeElement).toBe(outside);
@@ -1222,7 +1244,7 @@ test("width-only reflow transfers the original point through real display captur
 });
 
 test("width-only reflow applies a real 300px prepend once", async () => {
-  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 1000] };
+  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 0, 1000, 0, 0] };
   const external = installTranscriptGeometry(() => geometry);
   const listRef = createRef<VirtualListHandle>();
   const model = { ...makeTranscriptPreviewModel(), turns: [readingRow("current"), readingRow("tail")] };
@@ -1243,7 +1265,7 @@ test("width-only reflow applies a real 300px prepend once", async () => {
     if (!port) throw new Error("Prepend reader has no port");
     await startReading(port, external.notify);
     geometry.width = 352;
-    geometry.rowHeights = [300, 1000, 1000];
+    geometry.rowHeights = [300, 0, 1000, 0, 1000, 0, 0];
     const { rerender } = mounted;
     await act(async () => rerender(body({ ...model, turns: [readingRow("older"), ...model.turns] })));
     await act(async () => external.notify());
@@ -1356,7 +1378,7 @@ test.each(["tools", "intent"] as const)(
     const geometry = {
       width: 152,
       viewportHeight: 400,
-      rowHeights: [1600, 1000],
+      rowHeights: [1600, 0, 1000, 0, 0],
       entryBoxes: { summary: { top: 0, height: 40 } },
     };
     const external = installTranscriptGeometry(() => geometry);
@@ -1402,8 +1424,6 @@ test.each(["tools", "intent"] as const)(
       expect(port.querySelector('[data-view-anchor-id="run:a"]')?.getBoundingClientRect().top).toBe(-900);
       const outside = screen.getByRole("button", { name: "Outside reader" });
       outside.focus();
-      geometry.width = 352;
-      geometry.rowHeights = [80, 1000];
       mounted.rerender(body(level));
       if (level === "intent") {
         const summary = port.querySelector('details[data-testid="intent-group"] > summary');
@@ -1411,6 +1431,14 @@ test.each(["tools", "intent"] as const)(
         fireEvent.click(summary);
         expect(summary.parentElement?.hasAttribute("open")).toBe(false);
       }
+      // The mode switch mounts its new rows first: their observer registrations
+      // attach in a microtask, which a browser finishes before it delivers the
+      // next observation. Flush that before the reflow arrives.
+      await act(async () => {});
+      // The width reflow arrives after the mode switch, as a browser's
+      // observer delivers it, so the new row set is measured at the new width.
+      geometry.width = 352;
+      geometry.rowHeights = [80, 0, 1000, 0, 0];
       await act(async () => external.notify());
       await waitFor(() => expect(port.scrollTop).toBe(0));
       const closed = port.querySelector<HTMLDetailsElement>(
@@ -1438,7 +1466,7 @@ test.each([
 ])(
   "width-only reflow uses the equally near earlier message at $earlierHeight when its source is removed",
   async ({ earlierHeight, want, wantOffset }) => {
-    const geometry = { width: 152, viewportHeight: 400, rowHeights: [200, 1600, 200, 1000] };
+    const geometry = { width: 152, viewportHeight: 400, rowHeights: [200, 0, 1600, 0, 200, 0, 1000, 0, 0] };
     const external = installTranscriptGeometry(() => geometry);
     const listRef = createRef<VirtualListHandle>();
     const model = {
@@ -1486,8 +1514,9 @@ test.each([
         fireEvent.scroll(port);
       });
       expect(port.querySelector('[data-view-anchor-id="removed"]')?.getBoundingClientRect().top).toBe(-900);
+      // The hidden source turn keeps only its footer row.
       geometry.width = 352;
-      geometry.rowHeights = [earlierHeight, 20, 200, 1000];
+      geometry.rowHeights = [earlierHeight, 0, 20, 200, 0, 1000, 0, 0];
       mounted.rerender(body(true));
       expect(port.querySelector('[data-view-anchor-id="intent:removed"]')).toBeNull();
       await act(async () => external.notify());
@@ -1569,7 +1598,7 @@ test("a real body restores the same entry and offset after collapse and an older
   const geometry = {
     width: 500,
     viewportHeight: 500,
-    rowHeights: [500, 4500],
+    rowHeights: [500, 0, 4500, 0, 0],
     entryBoxes: { "[data-view-anchor-id]": { top: 0, height: 120 } },
   };
   const external = installTranscriptGeometry(() => geometry);
@@ -1620,7 +1649,7 @@ test("a real body restores the same entry and offset after collapse and an older
     expect(capture).toMatchObject({ anchorId: "current-entry", anchorOffset: -20, followingBottom: false });
     if (!capture) throw new Error("body capture is absent");
     first.unmount();
-    geometry.rowHeights = [500, 500, 4500];
+    geometry.rowHeights = [500, 0, 500, 0, 4500, 0, 0];
     const returnedRef = createRef<VirtualListHandle>();
     returned = await renderMeasured(
       <TranscriptBody

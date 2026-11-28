@@ -5,6 +5,8 @@ import {
   isAtBottom,
   isEndBelowFold,
   isNearTop,
+  isWithinLookahead,
+  lookaheadThresholdPx,
   NEAR_TOP_THRESHOLD_PX,
   readScrollMetrics,
   type ScrollMetrics,
@@ -107,6 +109,40 @@ test("isNearTop: accepts a custom threshold, overriding the 200px default", () =
 
 test("NEAR_TOP_THRESHOLD_PX is the legacy-matching 200px default", () => {
   expect(NEAR_TOP_THRESHOLD_PX).toBe(200);
+});
+
+// The upward lookahead band: three viewports, never less than 1500px. The
+// near-top trigger alone pages too late for a fast upward flick - by the time
+// scrollTop is under 200px the reader has already outrun the page they are
+// reading, so the DOM has to be refilled a few viewports early.
+test("lookaheadThresholdPx: three viewports of a tall port", () => {
+  expect(lookaheadThresholdPx(1000)).toBe(3000);
+});
+
+test("lookaheadThresholdPx: the 1500px floor for a short port", () => {
+  expect(lookaheadThresholdPx(500)).toBe(1500);
+});
+
+test("lookaheadThresholdPx: still the 1500px floor at exactly three short viewports", () => {
+  expect(lookaheadThresholdPx(400)).toBe(1500);
+});
+
+test("isWithinLookahead: true at the very top", () => {
+  expect(isWithinLookahead({ scrollTop: 0, scrollHeight: 5000, clientHeight: 500 })).toBe(true);
+});
+
+test("isWithinLookahead: true just inside the band, far past the 200px near-top edge", () => {
+  expect(isNearTop(1499)).toBe(false);
+  expect(isWithinLookahead({ scrollTop: 1499, scrollHeight: 5000, clientHeight: 500 })).toBe(true);
+});
+
+test("isWithinLookahead: false at exactly the threshold (strict less-than, matching isNearTop)", () => {
+  expect(isWithinLookahead({ scrollTop: 1500, scrollHeight: 5000, clientHeight: 500 })).toBe(false);
+});
+
+test("isWithinLookahead: the band follows a tall port's own three viewports", () => {
+  expect(isWithinLookahead({ scrollTop: 2999, scrollHeight: 9000, clientHeight: 1000 })).toBe(true);
+  expect(isWithinLookahead({ scrollTop: 3000, scrollHeight: 9000, clientHeight: 1000 })).toBe(false);
 });
 
 // readScrollMetrics: the real-DOM measurement seam. Kept as its own named

@@ -3,8 +3,8 @@
 // virtualized transcript so the marks have anchors to land on.
 import {
   ACTIONS,
-  entryDisplayKey,
   makeTranscriptDisplayConfig,
+  type ProjectedEntry,
   projectThread,
   type Thread,
   type Turn,
@@ -12,7 +12,7 @@ import {
 } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { keybindingsRegistry } from "../../../keybindings/appRegistry";
 import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
@@ -22,6 +22,8 @@ import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { testThread } from "../../../threadTestUtils";
 import type { VirtualListHandle } from "../../../widgets";
 import { useOwnedDocument } from "../../../widgets/internal/useOwnedDocument";
+import { useTranscriptScroll } from "../transcript/flow/useTranscriptScroll";
+import { stableEntryKey } from "../transcript/stableEntryKey";
 import { transcriptRowsForProjection } from "../transcript/TranscriptBody";
 import { resetTranscriptPagingForTests, useTranscript } from "../transcript/useTranscript";
 import "../index";
@@ -130,17 +132,21 @@ function Harness() {
       </button>
       {find.view && <FindBar view={find.view} />}
       <div ref={port} data-testid="port">
-        {rows.map((row, index) =>
-          (row.kind === "turn" ? row.turn.entries : row.entries).map((entry) => (
-            <div
-              key={entryDisplayKey(entry)}
-              data-view-anchor-id={entryDisplayKey(entry)}
-              data-view-anchor-index={index}
-            >
+        {rows.map((row, index) => {
+          const entries: readonly ProjectedEntry[] =
+            row.kind === "item"
+              ? [row.entry]
+              : row.kind === "toolRun"
+                ? row.run.entries
+                : row.kind === "turnFooter" || row.kind === "seenDivider"
+                  ? []
+                  : row.entries;
+          return entries.map((entry) => (
+            <div key={stableEntryKey(entry)} data-view-anchor-id={stableEntryKey(entry)} data-view-anchor-index={index}>
               {entry.kind === "intent" ? entry.rationale : entry.item.text}
             </div>
-          )),
-        )}
+          ));
+        })}
       </div>
     </>
   );
@@ -955,10 +961,10 @@ test("jumping to latest while Find is reading back to a dropped match gives that
   expect(requests).toBe(after);
 });
 
-test("the current match stays on its message when loading older history renames it", async () => {
-  // One long turn read in fragments. A round's first loaded reply goes by the
-  // round's key; once an older page brings the round's earlier reply, that
-  // one takes the key and the later reply goes by its own id.
+test("the current match stays on its message when loading older history adds an earlier reply", async () => {
+  // One long turn read in fragments. The chosen reply's key is its recorded
+  // identity, so an older page that brings the round's earlier reply leaves
+  // the chosen message where it was.
   const fragment = (itemId: string, text: string): Turn => ({
     id: "long",
     status: "completed",
@@ -1004,10 +1010,9 @@ test("the current match stays on its message when loading older history renames 
   expect(jumps).toEqual([]);
 });
 
-test("a match whose page a refresh drops is read back to, even when a later reply takes over its key", async () => {
-  // The earlier reply of a round holds the round's key while it is loaded.
-  // A refresh that keeps only the later reply hands that key to it; the
-  // earlier reply is still the match, and its page is read again.
+test("a match whose page a refresh drops is read back to", async () => {
+  // A refresh keeps only the later reply of the round; the earlier reply is
+  // still the match, and its page is read again.
   const fragment = (itemId: string, text: string): Turn => ({
     id: "long",
     status: "completed",
@@ -1124,4 +1129,132 @@ test("a diagram that fails while Find is open adds its source to the matches", a
     noteMermaidRender(source, "error");
   });
   expect(state()).toMatchObject({ status: "matches", count: 1 });
+});
+
+// A second harness: the REAL scroll coordinator over the same store and paging
+// owner, because the interaction under test is between Find's landing and the
+// coordinator's lookahead latch. Geometry is injected (jsdom performs no
+// layout): the module-level `scrollGeometry` below is what the port reports.
+let scrollGeometry: { scrollTop: number; scrollHeight: number; clientHeight: number } = {
+  scrollTop: 0,
+  scrollHeight: 5000,
+  clientHeight: 500,
+};
+let readerScrolledUp: () => boolean = () => false;
+
+function ScrollHarness() {
+  const port = useRef<HTMLDivElement>(null);
+  const list = useRef<VirtualListHandle>({
+    scrollToIndex: () => {},
+    getScrollElement: () => port.current,
+    isLayoutCurrent: () => true,
+    getVisibleRange: () => null,
+  });
+  const ownerDocument = useOwnedDocument(port);
+  const transcript = useTranscript(REF, "pane_a", ownerDocument);
+  const { model } = transcript;
+  const rows = useMemo(() => (model ? transcriptRowsForProjection(projectThread(model, CONFIG)) : []), [model]);
+  // Reads the module binding, not a captured object: movePort replaces it.
+  const measure = useCallback(() => scrollGeometry, []);
+  const flow = useTranscriptScroll({
+    ref: REF,
+    model,
+    listRef: list,
+    loadOlder: () => transcript.loadOlder(),
+    measure,
+  });
+  readerScrolledUp = flow.isReaderScrolledUp;
+  const find = useFindInSession({
+    ref: REF,
+    paneId: "pane_a",
+    rows,
+    config: CONFIG,
+    disclosureScope: "find-scroll-test",
+    listRef: list,
+    ownerDocument,
+    jumpToRow: flow.jumpToRow,
+    holdPosition: flow.holdPosition,
+    releaseHold: flow.releaseHold,
+    markGesture: flow.markGesture,
+    olderPageKey: transcript.olderPageKey,
+    olderLoading: transcript.loadingOlder,
+    olderError: transcript.olderError,
+    olderPermanent: transcript.olderPermanent,
+    findOlder: transcript.findOlder,
+    cancelFindOlder: transcript.cancelFindOlder,
+    ownsKeyboard: () => true,
+    itemLoaded: (itemId) => model?.turns.some((each) => each.items.some((item) => item.id === itemId)) ?? false,
+    transcriptMounted: true,
+  });
+  return (
+    <>
+      {find.view && <FindBar view={find.view} />}
+      <div ref={port} data-testid="scroll-port">
+        {rows.map((row, index) => {
+          const entries: readonly ProjectedEntry[] =
+            row.kind === "item"
+              ? [row.entry]
+              : row.kind === "toolRun"
+                ? row.run.entries
+                : row.kind === "turnFooter" || row.kind === "seenDivider"
+                  ? []
+                  : row.entries;
+          return entries.map((entry) => (
+            <div key={stableEntryKey(entry)} data-view-anchor-id={stableEntryKey(entry)} data-view-anchor-index={index}>
+              {entry.kind === "intent" ? entry.rationale : entry.item.text}
+            </div>
+          ));
+        })}
+      </div>
+    </>
+  );
+}
+
+function scrollPort(): HTMLElement {
+  return screen.getByTestId("scroll-port");
+}
+
+function movePort(next: { scrollTop: number }): void {
+  scrollGeometry = { ...scrollGeometry, ...next };
+  scrollPort().scrollTop = next.scrollTop;
+}
+
+function dispatchPortScroll(): void {
+  act(() => {
+    scrollPort().dispatchEvent(new Event("scroll"));
+  });
+}
+
+test("a Find landing retires the reader's earlier up-scroll, so typing never pages older history", async () => {
+  const client = connectReadyFakeClient();
+  const script = scriptHistory(client, [turn("t1", "a needle"), turn("t2", "nothing")], ["older needle"]);
+  await act(async () => {
+    await threadsStore.getState().ensureThread(REF);
+  });
+  render(<ScrollHarness />);
+
+  // The reader wheeled up earlier in the session and stopped outside the
+  // three-viewport band (1600px from the top of a 500px viewport).
+  movePort({ scrollTop: 2000 });
+  dispatchPortScroll();
+  scrollPort().dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+  movePort({ scrollTop: 1600 });
+  dispatchPortScroll();
+  expect(script.requests).toBe(0);
+  expect(readerScrolledUp()).toBe(true);
+
+  // Typing lands Find on the match: the coordinator holds the place, which is
+  // the same "the hook placed the reader" transition as a jump.
+  openFind();
+  type("needle");
+  expect(state()).toMatchObject({ status: "matches" });
+  expect(script.requests).toBe(0);
+  expect(readerScrolledUp()).toBe(false);
+
+  // The geometry now reports a position inside the band. The latch must have
+  // been retired by the landing: an armed latch here would page older history
+  // the reader never asked for.
+  movePort({ scrollTop: 400 });
+  dispatchPortScroll();
+  expect(script.requests).toBe(0);
 });

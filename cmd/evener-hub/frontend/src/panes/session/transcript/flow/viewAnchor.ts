@@ -34,6 +34,13 @@ export interface RestoredViewAnchor {
   offset: number;
 }
 
+/** The part of a mounted stream's settlement handoff an anchor lookup needs:
+ * a stream id captured before the round was recorded still names the reply
+ * that replaced it. */
+export interface AnchorSettlement {
+  resolveAnchorId(id: string): string;
+}
+
 export function captureTopAnchor(position: ViewAnchorPosition): ViewAnchor {
   return {
     id: position.id,
@@ -52,10 +59,15 @@ export function captureTopAnchor(position: ViewAnchorPosition): ViewAnchor {
 export function positionForAnchor(
   anchor: { id: string; sourceIndex?: number },
   positions: readonly ViewAnchorPosition[],
+  settlement?: AnchorSettlement,
 ): ViewAnchorPosition | undefined {
-  const exact = positions.find((position) => position.id === anchor.id);
+  // A capture made while a reply was still streaming names the stream slot.
+  // The projection has since recorded the reply under its own stable key, so
+  // resolve the id through the settlement handoff before matching.
+  const anchorId = settlement?.resolveAnchorId(anchor.id) ?? anchor.id;
+  const exact = positions.find((position) => position.id === anchorId);
   if (exact) return exact;
-  const identity = sourceIdentity(anchor.id);
+  const identity = sourceIdentity(anchorId);
   const sameSource = positions.find(
     (position) =>
       sourceIdentity(position.id) === identity &&
@@ -63,15 +75,16 @@ export function positionForAnchor(
   );
   if (sameSource) return sameSource;
   return positions.find((position) =>
-    position.members?.some((member) => member === anchor.id || sourceIdentity(member) === identity),
+    position.members?.some((member) => member === anchorId || sourceIdentity(member) === identity),
   );
 }
 
 export function restoreTopAnchor(
   anchor: ViewAnchor,
   positions: readonly ViewAnchorPosition[],
+  settlement?: AnchorSettlement,
 ): RestoredViewAnchor | undefined {
-  const same = positionForAnchor(anchor, positions);
+  const same = positionForAnchor(anchor, positions, settlement);
   if (same) return { id: same.id, index: same.index, offset: anchor.offset };
 
   const nearest = positions
@@ -109,18 +122,25 @@ const OPENING_CONTEXT_SHARE = 0.4;
 
 /** Where a session opening at its unseen reply lands, as an offset from the
  * top of the scroll port's viewport; undefined while the row holding the
- * divider is not rendered. The landing is the top of the divider's turn, so
- * the reader's own message gives the reply its context, unless that message
+ * divider is not rendered. The landing is the top of the divider's turn - the
+ * turn's first row, found by the `data-turn-id` every item-level row carries -
+ * so the reader's own message gives the reply its context, unless that message
  * is long enough to push the divider down the viewport: then it is the
  * divider itself. */
 export function unseenReplyLandingOffset(port: HTMLElement): number | undefined {
-  const divider = port.querySelector("[data-seen-divider]");
+  const divider = port.querySelector<HTMLElement>("[data-seen-divider]");
   if (!divider) return undefined;
   const portTop = port.getBoundingClientRect().top;
   const dividerTop = divider.getBoundingClientRect().top - portTop;
-  const turn = divider.closest("[data-turn-id]");
-  if (!turn) return dividerTop;
-  const turnTop = turn.getBoundingClientRect().top - portTop;
+  const turnId = divider.dataset.turnId ?? divider.closest<HTMLElement>("[data-turn-id]")?.dataset.turnId;
+  if (turnId === undefined) return dividerTop;
+  // Rows are siblings, not one wrapper, so the turn's top is its FIRST row in
+  // document order - the user message that opened it.
+  const firstRow = Array.from(port.querySelectorAll<HTMLElement>("[data-turn-id]")).find(
+    (row) => row.dataset.turnId === turnId,
+  );
+  if (!firstRow) return dividerTop;
+  const turnTop = firstRow.getBoundingClientRect().top - portTop;
   return dividerTop - turnTop <= port.clientHeight * OPENING_CONTEXT_SHARE ? turnTop : dividerTop;
 }
 
@@ -318,11 +338,15 @@ export function readingPointOffset(
 export function anchorFromCapture(
   captured: CapturedTranscriptView,
   candidates: readonly ViewAnchorPosition[],
+  settlement?: AnchorSettlement,
 ): ViewAnchor | undefined {
   const metadata = capturedAnchorMetadata.get(captured);
-  if (metadata) return metadata;
+  // A capture made while a reply was still streaming names its slot; the
+  // recorded reply it became is what the restored rows carry.
+  if (metadata)
+    return settlement === undefined ? metadata : { ...metadata, id: settlement.resolveAnchorId(metadata.id) };
   if (captured.anchorId === undefined) return undefined;
-  const source = positionForAnchor({ id: captured.anchorId }, candidates);
+  const source = positionForAnchor({ id: captured.anchorId }, candidates, settlement);
   if (!source) return undefined;
   return captureTopAnchor({ ...source, offset: captured.anchorOffset });
 }
@@ -442,4 +466,6 @@ export interface PendingViewAnchor {
   /** Set for a session opening at its unseen reply: the row holding the seen
    * divider, which the landing puts at the top of the viewport. */
   openingRow?: number;
+  /** The opening row request was re-issued after the list could place rows. */
+  rowPlacementRetried?: boolean;
 }

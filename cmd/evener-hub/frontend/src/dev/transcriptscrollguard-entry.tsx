@@ -104,11 +104,30 @@ const STALL_INTENT = STALL_MODE === "intent";
 const STALL_FILL = STALL && SEARCH.get("fill") === "1";
 const PREPEND_PASS = SEARCH.get("prepend");
 const HELD_PREPEND = PREPEND_PASS === "follower" || PREPEND_PASS === "replacement";
+// ?growth=mermaid|gallery: one message body whose content grows after the
+// reader has taken a place in it. Mermaid grows a diagram ABOVE the visible
+// paragraph (the reading line must not move); the gallery grows below the
+// visible text (nothing above it grew, so the reader must not be moved).
+const GROWTH = SEARCH.get("growth");
+const GROWTH_MODE = GROWTH === "mermaid" || GROWTH === "gallery" ? GROWTH : null;
+// ?splitprepend=1: a paginated turn whose older page is the SAME turn's
+// earlier items. The prepend inserts new rows above the reader's place; the
+// row they are reading must stay exactly where it is.
+const SPLIT_PREPEND = SEARCH.get("splitprepend") === "1";
 const REPLACEMENT_REF = "local:transcriptscrollguard-replacement-target";
+// Turns the replacement read installs. The pass parks this pane mid-history and
+// expects no page demand of its own: it must sit outside the three-viewport
+// lookahead band above the top, which a short transcript cannot do. The panel
+// is ~337px per turn, so 24 turns put the midpoint ~3.6k px down, well past the
+// band's 2154px floor for this 718px port.
+const REPLACEMENT_TURNS = 24;
 const DOCK = SEARCH.get("dock") === "1" || STALL || PREPEND_PASS === "replacement";
 function fixtureIdentity() {
   if (ENDED) return { refSuffix: "-ended", idSuffix: "_ended", sessionSuffix: "_ended" };
   if (STALL) return { refSuffix: "-stall", idSuffix: "_stall", sessionSuffix: "" };
+  if (GROWTH_MODE !== null)
+    return { refSuffix: `-growth-${GROWTH_MODE}`, idSuffix: `_growth_${GROWTH_MODE}`, sessionSuffix: "" };
+  if (SPLIT_PREPEND) return { refSuffix: "-split", idSuffix: "_split", sessionSuffix: "" };
   if (PREPEND_PASS === "follower" || PREPEND_PASS === "replacement")
     return { refSuffix: `-${PREPEND_PASS}`, idSuffix: `_${PREPEND_PASS}`, sessionSuffix: `_${PREPEND_PASS}` };
   if (DOCK) return { refSuffix: "-dock", idSuffix: "", sessionSuffix: "" };
@@ -182,6 +201,108 @@ const initialTurns: Turn[] = Array.from({ length: INITIAL_TURN_COUNT }, (_, i) =
   );
 });
 
+// --- ?growth=mermaid|gallery fixture -------------------------------------
+// One message body holding a leaf block the reader can sit on plus content on
+// one side of it that grows after the reader is there. Every row must render a
+// real measured height, so the pass reads the same layout production does.
+const GROWTH_TURN_COUNT = 20;
+const GROWTH_MERMAID_TURN_ID = "turn_growth_mermaid";
+const GROWTH_GALLERY_TURN_ID = "turn_growth_gallery";
+const GROWTH_TAIL_TURN_ID = "turn_growth_tail";
+// The reading paragraph sits directly under the diagram, so the diagram's
+// growth is growth above the paragraph the reader is on.
+function growthReadingParagraph(tag: string): string {
+  return `${sentence(14, tag)} ${sentence(14, `${tag} continued`)}`;
+}
+function growthMermaidText(): string {
+  return [
+    paragraphs(2, "growth lead"),
+    "```mermaid\nflowchart TD\n  Start[Start] --> Finish[Finish]\n```",
+    growthReadingParagraph("growth reading"),
+    paragraphs(18, "growth trailing"),
+  ].join("\n\n");
+}
+// The gallery hangs below the message's text inside the same row, so its
+// growth is growth BELOW the paragraph the reader is on.
+function growthGalleryTurn(): Turn {
+  return {
+    id: GROWTH_GALLERY_TURN_ID,
+    itemsView: "full",
+    status: "completed",
+    items: [
+      {
+        type: "userMessage",
+        id: `${GROWTH_GALLERY_TURN_ID}_user`,
+        turnId: GROWTH_GALLERY_TURN_ID,
+        text: growthReadingParagraph("gallery reading"),
+        images: [
+          {
+            type: "image",
+            mediaType: "image/png",
+            name: "pixel.png",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          },
+        ],
+      },
+    ],
+  };
+}
+function growthTurns(): Turn[] {
+  const turns = Array.from({ length: GROWTH_TURN_COUNT - 3 }, (_, i) => {
+    const id = `turn_growth_${i + 1}`;
+    return wireTurn(id, sentence(4, `growth ask ${i + 1}`), paragraphs(1 + (i % 3), `growth ${i + 1}`));
+  });
+  if (GROWTH_MODE === "mermaid") {
+    const lead = Array.from({ length: 2 }, (_, i) => {
+      const id = `turn_growth_lead_${i + 1}`;
+      return wireTurn(id, sentence(4, `growth lead ask ${i + 1}`), paragraphs(2, `growth lead ${i + 1}`));
+    });
+    return [
+      ...turns,
+      ...lead,
+      wireTurn(GROWTH_MERMAID_TURN_ID, sentence(4, "growth mermaid ask"), growthMermaidText()),
+    ];
+  }
+  return [
+    ...turns,
+    growthGalleryTurn(),
+    wireTurn(GROWTH_TAIL_TURN_ID, sentence(4, "growth tail ask"), paragraphs(20, "growth tail")),
+  ];
+}
+
+// --- ?splitprepend=1 fixture ---------------------------------------------
+// One paginated turn. Its later fragment is what the browser opens with; its
+// older page is the same turn's earlier items, so merging it inserts rows above
+// the reader's place inside the row they are reading.
+const SPLIT_CURSOR = "cursor_split";
+const SPLIT_TURN_ID = "turn_split";
+const SPLIT_LATER_ENTRY = 10;
+const SPLIT_EARLIER_ENTRY = 9;
+const SPLIT_LATER_ITEMS = 20;
+const SPLIT_EARLIER_ITEMS = 12;
+function splitItem(entry: number, index: number, tag: string): ThreadItem {
+  const id = `split_${tag}_${index}`;
+  const base = { id, turnId: SPLIT_TURN_ID, position: { entry, item: index } };
+  return index % 2 === 0
+    ? { ...base, type: "userMessage", text: sentence(6, `${tag} ask ${index}`) }
+    : { ...base, type: "agentMessage", text: paragraphs(1 + (index % 2), `${tag} reply ${index}`) };
+}
+const splitEarlierItems: ThreadItem[] = Array.from({ length: SPLIT_EARLIER_ITEMS }, (_, i) =>
+  splitItem(SPLIT_EARLIER_ENTRY, i, "earlier"),
+);
+const splitLaterItems: ThreadItem[] = Array.from({ length: SPLIT_LATER_ITEMS }, (_, i) =>
+  splitItem(SPLIT_LATER_ENTRY, i, "later"),
+);
+const SPLIT_TURN: Turn = {
+  id: SPLIT_TURN_ID,
+  itemsView: "fragment",
+  hasEarlierItems: true,
+  status: "completed",
+  items: splitLaterItems,
+};
+
+const fixtureTurns: Turn[] = GROWTH_MODE !== null ? growthTurns() : SPLIT_PREPEND ? [SPLIT_TURN] : initialTurns;
+
 // ?paged=1: the read answers with a page plus an olderCursor, so the paging row
 // mounts - the open-with-history shape the other passes lack.
 // ?readonly=1: render the transcript pane for a session ref instead of the
@@ -205,7 +326,7 @@ const REPLACEMENT_CURSOR = "cursor_replacement";
 const OLDER_PAGE_TURNS = ENDED ? 20 : 12;
 let releaseOlder: (() => void) | undefined;
 const olderAdmission =
-  ENDED || HELD_PREPEND
+  ENDED || HELD_PREPEND || SPLIT_PREPEND
     ? new Promise<void>((resolve) => {
         releaseOlder = resolve;
       })
@@ -274,7 +395,7 @@ const THREAD: Thread = {
   cliVersion: "1.0.0",
   source: "evener",
   evener: { ref: REF, capabilities: CAPABILITIES, queue: { revision: 0 } },
-  turns: initialTurns,
+  turns: fixtureTurns,
 };
 
 // --- #7682 compact-history fixture ---------------------------------------
@@ -474,13 +595,17 @@ fake.on("thread/read", async (params) => {
             id: `thr_${params.ref}`,
             sessionId: `sess_${params.ref}`,
             evener: { ...THREAD.evener, ref: params.ref },
-            turns: initialTurns.slice(0, 8),
+            turns: initialTurns.slice(0, REPLACEMENT_TURNS),
           },
     bootGeneration: BOOT_GENERATION,
     epoch: EPOCH,
     snapshot: { incarnation: INCARNATION, length: INITIAL_TURN_COUNT },
     requestGeneration: params.requestGeneration,
-    ...(PAGED ? { olderCursor: params.ref === REPLACEMENT_REF ? REPLACEMENT_CURSOR : OLDER_CURSOR } : {}),
+    ...(SPLIT_PREPEND
+      ? { olderCursor: SPLIT_CURSOR }
+      : PAGED
+        ? { olderCursor: params.ref === REPLACEMENT_REF ? REPLACEMENT_CURSOR : OLDER_CURSOR }
+        : {}),
   } satisfies ThreadReadResponse;
 });
 // SessionChrome/Composer idle-time reads; scripted so nothing rejects into an
@@ -504,6 +629,28 @@ if (PAGED) {
     await olderAdmission;
     olderReplies += 1;
     return { data: olderPageTurns, nextCursor: HELD_PREPEND ? NEXT_OLDER_CURSOR : undefined };
+  });
+}
+if (SPLIT_PREPEND) {
+  fake.on("thread/turns/list", async (params) => {
+    if (params.ref !== REF || params.cursor !== SPLIT_CURSOR || params.itemLimit !== 40)
+      throw new Error(`unexpected split prepend request: ${JSON.stringify(params)}`);
+    olderPageCalls += 1;
+    await olderAdmission;
+    olderReplies += 1;
+    return {
+      data: [
+        {
+          id: SPLIT_TURN_ID,
+          itemsView: "fragment",
+          hasEarlierItems: false,
+          hasLaterItems: true,
+          status: "completed",
+          items: splitEarlierItems,
+        },
+      ],
+      nextCursor: undefined,
+    };
   });
 }
 if (STALL) {
@@ -859,7 +1006,10 @@ async function waitForUnseenOpenSettled() {
     throwOnPageErrors("unseen open");
     const el = findScrollElement();
     const divider = el?.querySelector("[data-seen-divider]") ?? null;
-    const turn = divider?.closest("[data-turn-id]") ?? null;
+    // The divider is its own virtual row and carries data-turn-id, so the turn's
+    // first row is the first row after it whose data-turn-id names the same turn.
+    const turnId = divider?.getAttribute("data-turn-id") ?? null;
+    const turn = turnId === null ? null : (el?.querySelector(`[data-turn-id="${turnId}"]`) ?? null);
     const portTop = el?.getBoundingClientRect().top ?? 0;
     const dividerTop = divider === null ? undefined : divider.getBoundingClientRect().top - portTop;
     const sample =
@@ -872,7 +1022,7 @@ async function waitForUnseenOpenSettled() {
       return {
         ...metricsFrom(el),
         dividerTop,
-        dividerTurnId: turn?.getAttribute("data-turn-id") ?? null,
+        dividerTurnId: turnId,
         turnTop: (turn?.getBoundingClientRect().top ?? Number.NaN) - portTop,
       };
     }
@@ -954,8 +1104,15 @@ async function runFollowingPrepend() {
   if (!held.demand || held.viewCount !== 1 || !held.followingBottom || held.pill || Math.abs(held.bottomGap) > 1)
     throw new Error(`older response still held, but follow was not admitted: ${JSON.stringify(held)}`);
   const lastInitialTurnId = initialTurns[INITIAL_TURN_COUNT - 1]?.id;
-  const preCommit = `[data-index="${INITIAL_TURN_COUNT - 1}"] [data-row-id="${lastInitialTurnId}"]`;
-  if (!port.querySelector(preCommit)) throw new Error(`missing ${lastInitialTurnId} before release`);
+  // A turn flattens to item rows, so the last initial turn's first item row
+  // carries its own id. Capture the virtual index it occupies now: a prepend
+  // shifts every later index, so this exact index+row match disappearing is
+  // the proof that React committed the prepended turns to the DOM.
+  const preCommitRow = port.querySelector<HTMLElement>(`[data-row-id="${lastInitialTurnId}_user"]`);
+  const preCommitIndex = preCommitRow?.closest<HTMLElement>("[data-index]")?.dataset.index;
+  if (!preCommitRow || preCommitIndex === undefined)
+    throw new Error(`missing ${lastInitialTurnId}_user before release`);
+  const preCommit = `[data-index="${preCommitIndex}"] [data-row-id="${lastInitialTurnId}_user"]`;
   let [measuredFrames, worstGap, minHeight] = [0, 0, Number.POSITIVE_INFINITY];
   releaseOlder?.();
   const settled = await waitForPagedOpenSettled(INITIAL_TURN_COUNT + OLDER_PAGE_TURNS, (sample, el) => {
@@ -1013,10 +1170,10 @@ async function runObsoletePrepend() {
   const workspace = workspaceStore.getState();
   const oldPaneId = workspace.mainPane()?.id;
   const newPaneId = workspace.replacePrimary("session", { ref: REPLACEMENT_REF });
-  await waitForPagedOpenSettled(8, undefined, REPLACEMENT_REF);
+  await waitForPagedOpenSettled(REPLACEMENT_TURNS, undefined, REPLACEMENT_REF);
   const port = requireScrollElement("replacement reader");
   port.scrollTop = (port.scrollHeight - port.clientHeight) / 2;
-  await waitForPagedOpenSettled(8, undefined, REPLACEMENT_REF);
+  await waitForPagedOpenSettled(REPLACEMENT_TURNS, undefined, REPLACEMENT_REF);
   const before = replacementState(port);
   const oldReadHeld = owner.getSnapshot().loading && olderReplies === 0;
   const ready =
@@ -1028,6 +1185,7 @@ async function runObsoletePrepend() {
     before.demand.error === null &&
     before.cursor === REPLACEMENT_CURSOR &&
     before.threadId === `thr_${REPLACEMENT_REF}` &&
+    before.turns === REPLACEMENT_TURNS &&
     port.scrollTop > 200 &&
     port.scrollTop < port.scrollHeight - port.clientHeight;
   if (!ready || before.calls !== 1 || !oldReadHeld || oldPort.isConnected || oldPaneId === newPaneId)
@@ -1173,7 +1331,7 @@ async function waitForStallPagedSettled(): Promise<StallPageState & { settledSti
 // scroll-away phase and make the runner's pill assertions pass for the wrong
 // reason.
 async function waitForTranscriptSettled(): Promise<TranscriptScrollMetrics> {
-  const tracker = createTranscriptSettleTracker(INITIAL_TURN_COUNT);
+  const tracker = createTranscriptSettleTracker(fixtureTurns.length);
   const deadline = performance.now() + SETTLE_TRIPWIRE_MS;
   for (;;) {
     await nextFrame();
@@ -1402,6 +1560,218 @@ async function shrinkPortAndSettle(): Promise<
   }
 }
 
+// --- #? growth and split-turn prepend probes -------------------------------
+// The three backward-scroll shapes the item-level list must hold: a row that
+// grows above the visible paragraph inside it (compensate by exactly that
+// growth), a row that grows below it (compensate by nothing), and a page that
+// prepends rows above the reader's place (keep the row they are reading still).
+const READING_SETTLE_FRAMES = 20;
+const READING_GROWTH_PX = 120;
+
+interface ReadingSample {
+  scrollTop: number;
+  top: number;
+  height: number;
+}
+
+function portRelativeTop(el: HTMLElement): number {
+  const port = findScrollElement();
+  return el.getBoundingClientRect().top - (port?.getBoundingClientRect().top ?? 0);
+}
+
+function readingLeafSample(leaf: HTMLElement): ReadingSample {
+  return {
+    scrollTop: findScrollElement()?.scrollTop ?? 0,
+    top: portRelativeTop(leaf),
+    height: leaf.getBoundingClientRect().height,
+  };
+}
+
+async function waitForStableSample<T>(sample: () => T, label: string): Promise<T> {
+  const deadline = performance.now() + SETTLE_TRIPWIRE_MS;
+  let previous: string | undefined;
+  let still = 0;
+  for (;;) {
+    await nextFrame();
+    throwOnPageErrors(label);
+    const current = sample();
+    const serialized = JSON.stringify(current);
+    still = serialized === previous ? still + 1 : 0;
+    previous = serialized;
+    if (still >= READING_SETTLE_FRAMES) return current;
+    if (performance.now() > deadline)
+      throw new Error(`transcript harness: ${label} never settled; ${serialized ?? "nothing sampled"}`);
+  }
+}
+
+// Puts `leaf` `offset` px below the port's top by moving the native scroll to
+// it, which is what arms the hook's reading-point recording and, when the move
+// is upward, its backward-scroll compensation.
+async function placeReadingLeaf(leaf: HTMLElement, label: string, offset = 12): Promise<ReadingSample> {
+  const port = requireScrollElement(label);
+  port.scrollTop += portRelativeTop(leaf) - offset;
+  return waitForStableSample(() => readingLeafSample(leaf), label);
+}
+
+async function waitForHarnessElement(find: () => HTMLElement | null, label: string): Promise<HTMLElement> {
+  const deadline = performance.now() + SETTLE_TRIPWIRE_MS;
+  for (;;) {
+    await nextFrame();
+    throwOnPageErrors(label);
+    const el = find();
+    if (el !== null) return el;
+    if (performance.now() > deadline) throw new Error(`transcript harness: ${label} never appeared`);
+  }
+}
+
+async function runMermaidGrowthAbove() {
+  const label = "the Mermaid growth pass";
+  await waitForTranscriptSettled();
+  const port = requireScrollElement(label);
+  const diagram = await waitForHarnessElement(() => {
+    const candidate = port.querySelector<HTMLElement>("[data-mermaid-diagram]");
+    return candidate !== null && candidate.querySelector("svg") !== null ? candidate : null;
+  }, `${label} diagram`);
+  const row = diagram.closest<HTMLElement>("[data-index]");
+  if (row === null) throw new Error(`transcript harness: ${label} rendered the diagram outside a row`);
+  const diagramBottom = diagram.getBoundingClientRect().bottom;
+  const paragraph = Array.from(row.querySelectorAll<HTMLElement>("p")).find(
+    (candidate) => candidate.getBoundingClientRect().top >= diagramBottom - 1,
+  );
+  if (paragraph === undefined) throw new Error(`transcript harness: ${label} rendered no paragraph under the diagram`);
+  const before = await placeReadingLeaf(paragraph, `${label} reading place`);
+  const diagramHeight = diagram.getBoundingClientRect().height;
+  // Growth ABOVE the reading line: the reader's paragraph must not move, and
+  // the port must move up by exactly the growth to keep it there.
+  diagram.style.minHeight = `${diagramHeight + READING_GROWTH_PX}px`;
+  const after = await waitForStableSample(() => readingLeafSample(paragraph), `${label} growth`);
+  return {
+    grew: Math.round(diagram.getBoundingClientRect().height - diagramHeight),
+    paragraphDrift: after.top - before.top,
+    scrollTopDelta: after.scrollTop - before.scrollTop,
+    before,
+    after,
+    errors: pageErrors(),
+  };
+}
+
+async function runGalleryGrowthBelow() {
+  const label = "the ImageGallery growth pass";
+  await waitForTranscriptSettled();
+  const port = requireScrollElement(label);
+  const thumb = await waitForHarnessElement(
+    () => port.querySelector<HTMLElement>('[data-testid="image-gallery-thumb"]'),
+    `${label} gallery`,
+  );
+  const strip = thumb.parentElement;
+  if (strip === null) throw new Error(`transcript harness: ${label} gallery has no container`);
+  const row = thumb.closest<HTMLElement>("[data-index]");
+  if (row === null) throw new Error(`transcript harness: ${label} rendered the gallery outside a row`);
+  const paragraph = Array.from(row.querySelectorAll<HTMLElement>("p")).at(-1);
+  if (paragraph === undefined) throw new Error(`transcript harness: ${label} rendered no reading paragraph`);
+  const before = await placeReadingLeaf(paragraph, `${label} reading place`);
+  const stripHeight = strip.getBoundingClientRect().height;
+  // Growth BELOW the reading line: the paragraph must not move, and the port
+  // must not move either - any scroll here is over-compensation.
+  strip.style.minHeight = `${stripHeight + READING_GROWTH_PX}px`;
+  const after = await waitForStableSample(() => readingLeafSample(paragraph), `${label} growth`);
+  return {
+    grew: Math.round(strip.getBoundingClientRect().height - stripHeight),
+    paragraphDrift: after.top - before.top,
+    scrollTopDelta: after.scrollTop - before.scrollTop,
+    before,
+    after,
+    errors: pageErrors(),
+  };
+}
+
+function splitTurnItemCount(): number {
+  const turn = threadsStore
+    .getState()
+    .threads.get(REF)
+    ?.turns.find((candidate) => candidate.id === SPLIT_TURN_ID);
+  return turn?.items.length ?? 0;
+}
+
+function topVisibleRow(port: HTMLElement): { id: string; top: number } | null {
+  const portTop = port.getBoundingClientRect().top;
+  for (const row of port.querySelectorAll<HTMLElement>("[data-index]")) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= portTop) continue;
+    const item = row.querySelector<HTMLElement>("[data-row-id]");
+    const id = item?.getAttribute("data-row-id");
+    // The row wrapper and the item inside it are different boxes; the probe
+    // measures the item both before and after so its drift is one element's.
+    if (id && item) return { id, top: item.getBoundingClientRect().top - portTop };
+  }
+  return null;
+}
+
+async function runSplitTurnPrepend() {
+  const label = "the split-turn prepend pass";
+  await waitForPagedOpenSettled(1);
+  const port = requireScrollElement(label);
+  // A backward move inside the lookahead band authorizes the older page, which
+  // the fixture holds until this probe releases it.
+  port.scrollTop = Math.round((port.scrollHeight - port.clientHeight) / 3);
+  const deadline = performance.now() + SETTLE_TRIPWIRE_MS;
+  for (;;) {
+    await nextFrame();
+    throwOnPageErrors(label);
+    const demand = pagingByRef.get(REF)?.paging.getSnapshot();
+    if (olderPageCalls === 1 && demand?.loading === true && demand.pending) break;
+    if (performance.now() > deadline)
+      throw new Error(`transcript harness: ${label} never parked an older page: ${JSON.stringify(demand)}`);
+  }
+  const placed = await waitForStableSample(
+    () => ({ scrollTop: requireScrollElement(label).scrollTop, row: topVisibleRow(requireScrollElement(label)) }),
+    label,
+  );
+  const row = placed.row;
+  if (row === null) throw new Error(`transcript harness: ${label} has no visible row`);
+  const before = {
+    rowId: row.id,
+    top: row.top,
+    scrollTop: placed.scrollTop,
+    items: splitTurnItemCount(),
+    pillText: pillElement()?.textContent ?? null,
+  };
+  releaseOlder?.();
+  const mergeDeadline = performance.now() + SETTLE_TRIPWIRE_MS;
+  let previous: string | undefined;
+  let still = 0;
+  let settled: { top: number; scrollTop: number; items: number; pillText: string | null } | undefined;
+  for (;;) {
+    await nextFrame();
+    throwOnPageErrors(`${label} merged page`);
+    const now = requireScrollElement(label);
+    const anchor = now.querySelector<HTMLElement>(`[data-row-id="${before.rowId}"]`);
+    const sample = {
+      top: anchor === null ? Number.NaN : anchor.getBoundingClientRect().top - now.getBoundingClientRect().top,
+      scrollTop: now.scrollTop,
+      items: splitTurnItemCount(),
+      pillText: pillElement()?.textContent ?? null,
+    };
+    const serialized = JSON.stringify(sample);
+    still = sample.items > before.items && serialized === previous ? still + 1 : 0;
+    previous = serialized;
+    if (still >= READING_SETTLE_FRAMES) {
+      settled = sample;
+      break;
+    }
+    if (performance.now() > mergeDeadline)
+      throw new Error(`transcript harness: ${label} never merged the older page; ${serialized}`);
+  }
+  return {
+    before,
+    after: settled,
+    itemsAdded: settled.items - before.items,
+    rowDrift: settled.top - before.top,
+    pillChanged: settled.pillText !== before.pillText,
+    errors: pageErrors(),
+  };
+}
+
 declare global {
   interface Window {
     endedPageState: typeof endedPageState;
@@ -1421,6 +1791,9 @@ declare global {
     clickPillAndSettle: typeof clickPillAndSettle;
     growContentAndSettle: typeof growContentAndSettle;
     shrinkPortAndSettle: typeof shrinkPortAndSettle;
+    runMermaidGrowthAbove: typeof runMermaidGrowthAbove;
+    runGalleryGrowthBelow: typeof runGalleryGrowthBelow;
+    runSplitTurnPrepend: typeof runSplitTurnPrepend;
   }
 }
 
@@ -1448,3 +1821,6 @@ window.appendLargeTurns = appendLargeTurns;
 window.clickPillAndSettle = clickPillAndSettle;
 window.growContentAndSettle = growContentAndSettle;
 window.shrinkPortAndSettle = shrinkPortAndSettle;
+window.runMermaidGrowthAbove = runMermaidGrowthAbove;
+window.runGalleryGrowthBelow = runGalleryGrowthBelow;
+window.runSplitTurnPrepend = runSplitTurnPrepend;

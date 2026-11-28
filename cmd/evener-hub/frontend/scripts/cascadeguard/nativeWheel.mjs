@@ -1,7 +1,11 @@
 const WHEEL_STEP = 900;
-const REPOSITION_BUDGET_MS = 15000;
+// One item-level row is usually far shorter than a whole-turn row was, so a
+// single 900px step can land in a run of short rows (tool calls, steering)
+// between the tall replies. The hunt costs up to this budget only when the
+// reader never reaches one; the assertions that follow are unchanged.
+const REPOSITION_BUDGET_MS = 30000;
 const REPOSITION_ATTEMPT_TIMEOUT_MS = 5000;
-const REPOSITION_ATTEMPTS = 3;
+const REPOSITION_ATTEMPTS = 10;
 
 // `readInsideTallEntry` repositions the source reader with a native wheel
 // before measuring interruption and reflow behavior. An upward wheel needs a
@@ -10,6 +14,27 @@ const REPOSITION_ATTEMPTS = 3;
 // repositioning wheel always points at the end that has room.
 export function readerWheelDelta({ scrollTop }) {
   return scrollTop < WHEEL_STEP ? WHEEL_STEP : -WHEEL_STEP;
+}
+
+// A stateless wheel reverses direction as soon as one step leaves less than a
+// step of room, so a reader in a run of short rows above the tall reply
+// ping-pongs between two offsets. This stepper keeps one direction until the
+// reader reaches the boundary it was heading for, then sweeps back.
+export function createReaderWheelStepper() {
+  let direction = -1;
+  return ({ scrollTop, scrollHeight, clientHeight }) => {
+    if (direction < 0 && scrollTop < WHEEL_STEP) {
+      direction = 1;
+    } else if (
+      direction > 0 &&
+      Number.isFinite(scrollHeight) &&
+      Number.isFinite(clientHeight) &&
+      scrollHeight - clientHeight - scrollTop < WHEEL_STEP
+    ) {
+      direction = -1;
+    }
+    return direction * WHEEL_STEP;
+  };
 }
 
 // A re-render can reset the preserved scroll offset while a gesture lands,

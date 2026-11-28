@@ -62,7 +62,7 @@ afterEach(() => {
   resetTranscriptViewRegistryForTests();
 });
 
-test.each([10, 2])("same-port opening settlement preserves measured placement with %i visible rows", async (count) => {
+test.each([10, 2])("same-port opening settlement preserves measured placement with %i visible turns", async (count) => {
   const initial: CapturedTranscriptView = {
     anchorId: "restored-3-entry",
     anchorOffset: 0,
@@ -127,12 +127,16 @@ test.each([10, 2])("same-port opening settlement preserves measured placement wi
       external.notify();
       microtasks.drain();
     });
-    expect(port.querySelector('[data-row-id="filtered"]')?.parentElement?.offsetHeight).toBe(0);
-    expect(port.querySelector('[data-row-id="filtered"]')?.parentElement?.hasAttribute("data-measured")).toBe(true);
+    expect(port.querySelector('[data-row-id="turn-footer:filtered"]')?.parentElement?.offsetHeight).toBe(0);
+    expect(
+      port.querySelector('[data-row-id="turn-footer:filtered"]')?.parentElement?.hasAttribute("data-measured"),
+    ).toBe(true);
     expect(port.hasAttribute("data-opening-hold")).toBe(true);
     expect(loadOlder).not.toHaveBeenCalled();
 
-    geometry.rowHeights = [...Array<number>(count).fill(96), 0];
+    // Every turn renders its item row and its footer row, and this geometry
+    // gives each one the same stubbed height.
+    geometry.rowHeights = [...Array<number>(count * 2).fill(96)];
     act(() =>
       threadsStore.setState({
         threads: new Map([
@@ -151,8 +155,9 @@ test.each([10, 2])("same-port opening settlement preserves measured placement wi
     expect(listRef.current?.getScrollElement()).toBe(port);
     expect(port.hasAttribute("data-opening-hold")).toBe(false);
     expect(listRef.current?.isLayoutCurrent?.()).toBe(true);
-    expect(port.scrollHeight - port.clientHeight).toBe(count === 10 ? 360 : 0);
-    expect(port.scrollTop).toBe(count === 10 ? 288 : 0);
+    expect(port.scrollHeight - port.clientHeight).toBe(count === 10 ? 2 * 10 * 96 - 600 : 0);
+    // The restored turn's item row follows two rows per earlier turn.
+    expect(port.scrollTop).toBe(count === 10 ? 3 * 2 * 96 : 0);
     if (count === 10) {
       expect(port.querySelector('[data-view-anchor-id="restored-3-entry"]')?.getBoundingClientRect().top).toBe(0);
       expect(loadOlder).not.toHaveBeenCalled();

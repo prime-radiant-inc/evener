@@ -72,6 +72,23 @@ export function isNearTop(scrollTop: number, thresholdPx: number = NEAR_TOP_THRE
   return scrollTop < thresholdPx;
 }
 
+// Three viewports of lookahead, with a floor: a short pane still pre-loads a
+// useful page before the reader reaches the top, and the floor is well inside a
+// page of items at every density, so one authorized page never has to be
+// followed by another the reader's next flick would have to wait for.
+export const LOOKAHEAD_MIN_PX = 1500;
+
+/** How far above the top a reader may be and still count as approaching it:
+ * three viewports, never less than LOOKAHEAD_MIN_PX. */
+export function lookaheadThresholdPx(clientHeight: number): number {
+  return Math.max(LOOKAHEAD_MIN_PX, clientHeight * 3);
+}
+
+/** True when `scrollTop` is inside the authorized-lookahead band above the top. */
+export function isWithinLookahead(metrics: ScrollMetrics): boolean {
+  return metrics.scrollTop < lookaheadThresholdPx(metrics.clientHeight);
+}
+
 /** The real-DOM default measurement - the seam useTranscriptScroll.ts's
  * `measure` param defaults to; tests inject their own instead. */
 export function readScrollMetrics(el: HTMLElement): ScrollMetrics {

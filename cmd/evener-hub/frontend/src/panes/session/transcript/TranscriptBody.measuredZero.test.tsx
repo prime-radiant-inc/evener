@@ -97,11 +97,12 @@ test("a rendered empty turn alongside a visible turn does not veto short-page pa
   const port = section.firstElementChild as HTMLElement;
   const sizer = port.firstElementChild as HTMLElement;
 
-  // The real render shape the reviewer named: the empty projected turn keeps
-  // a wrapper with a real TurnBlock inside it, not "no wrapper".
-  const emptyRow = sizer.querySelector('[data-row-id="turn_empty"]') as HTMLElement | null;
+  // Rows are item-level now: an empty turn renders no item row, only its
+  // footer row. That row is a real wrapper, not "no wrapper"; at Chat the
+  // footer's separator has no timing segment to show, so the row renders
+  // empty.
+  const emptyRow = sizer.querySelector('[data-row-id="turn-footer:turn_empty"]') as HTMLElement | null;
   expect(emptyRow).not.toBeNull();
-  expect(emptyRow?.querySelector('[data-testid="turn-block"]')).not.toBeNull();
   const emptyWrapper = emptyRow?.parentElement as HTMLElement;
   // Model the settled empty turn's height: zero (turnblock.module.css has no
   // vertical padding, border or minimum height). The wrapper still carries the
