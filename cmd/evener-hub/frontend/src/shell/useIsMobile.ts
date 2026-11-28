@@ -5,6 +5,10 @@ export const MOBILE_QUERY = "(max-width: 899px)";
  * available height, so the non-interactive card trims secondary About rows
  * to keep title, status, and primary facts inside the viewport. */
 export const SHORT_VIEWPORT_QUERY = "(max-height: 860px)";
+/** Very short viewports (such as a 390px landscape phone) where even six
+ * compact sections can exceed available height, so the hover card keeps only
+ * title, status, context ring, and core workspace/session facts. */
+export const TIGHT_VIEWPORT_QUERY = "(max-height: 560px)";
 // The Duo inner display can use the desktop workspace in landscape. Its touch
 // controls and notices still belong to a phone-sized window.
 export const LANDSCAPE_PHONE_QUERY =

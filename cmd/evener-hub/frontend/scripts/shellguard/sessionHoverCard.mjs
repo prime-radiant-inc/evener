@@ -21,8 +21,9 @@ const titleSelector = (ref = DEFAULT_REF) => `[data-session-ref="${ref}"] [data-
 const CASES = [
   { width: 1400, height: 900, sidebar: 200, theme: "dark" },
   { width: 1400, height: 900, sidebar: 560, theme: "light" },
-  { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true },
+  { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true, tightViewport: true },
   { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
+  { width: 844, height: 390, mobile: true, touch: true, tightViewport: true, theme: "dark", ref: "local:p0-s2" },
   { width: 390, height: 844, mobile: true, touch: true, theme: "dark" },
 ];
 
@@ -286,15 +287,15 @@ async function desktopJourney(driver, viewport) {
 async function shortViewportJourney(driver, viewport) {
   await moveToTitle(driver, titleSelector(viewport.ref));
   await settleCard(driver);
+  const hydratedCheck = viewport.tightViewport
+    ? `Boolean(card?.querySelector('[data-testid="session-details-context"]'))`
+    : `Boolean(card?.querySelector('[data-testid="session-details-goal"]') && card?.querySelector('[data-testid="session-details-context"]'))`;
   await driver.waitPage(
     `(() => {
     const card = window.__sessionHoverGuard.card();
-    return Boolean(
-      card?.querySelector('[data-testid="session-details-goal"]') &&
-      card?.querySelector('[data-testid="session-details-context"]'),
-    );
+    return ${hydratedCheck};
   })()`,
-    { label: "populated hover card hydrates goal and context in short viewport" },
+    { label: "populated hover card hydrates in short viewport" },
   );
   await settleCard(driver);
   const measured = await measureCard(driver);
@@ -304,6 +305,7 @@ async function shortViewportJourney(driver, viewport) {
     `(() => {
     const card = window.__sessionHoverGuard.card();
     return {
+      hasStatus: Boolean(card.querySelector('[data-testid="rail-context-status"]')),
       hasGoal: Boolean(card.querySelector('[data-testid="session-details-goal"]')),
       hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
       hasTasks: Boolean(card.querySelector('[data-testid="rail-context-tasks"]')),
@@ -314,7 +316,13 @@ async function shortViewportJourney(driver, viewport) {
     };
   })()`,
   );
-  if (!facts.hasGoal || !facts.hasContext || !facts.hasTasks || !facts.hasBranch || !facts.hasModel) {
+  if (
+    !facts.hasStatus ||
+    !facts.hasContext ||
+    !facts.hasBranch ||
+    !facts.hasModel ||
+    (!viewport.tightViewport && (!facts.hasGoal || !facts.hasTasks))
+  ) {
     throw new Error(`short-viewport hover card dropped primary facts: ${JSON.stringify(facts)}`);
   }
   if (facts.scrollHeight > facts.clientHeight + 1) {
@@ -322,6 +330,48 @@ async function shortViewportJourney(driver, viewport) {
   }
   await saveCard(driver, `short-${viewport.height}-${viewport.theme}`);
   return { gap: measured.card.left - measured.sidebar.right, measured, facts };
+}
+
+async function landscapeTouchJourney(driver, viewport) {
+  const point = await driver.elementBox(titleSelector(viewport.ref));
+  if (!point) throw new Error("landscape phone session title is not visible");
+  await driver.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: point.x, y: point.y }],
+  });
+  await settleCard(driver);
+  await driver.waitPage(
+    `Boolean(window.__sessionHoverGuard.card()?.querySelector('[data-testid="session-details-context"]'))`,
+    { label: "landscape phone long-press hover card hydrates context" },
+  );
+  await settleCard(driver);
+  await driver.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await settleCard(driver);
+  const measured = await measureCard(driver);
+  const beside = measured.sidebar.right + 12 + measured.card.width <= measured.viewport.width - 8;
+  assertCard(measured, beside);
+  const facts = await evaluate(
+    driver.send,
+    `(() => {
+    const card = window.__sessionHoverGuard.card();
+    return {
+      hasStatus: Boolean(card.querySelector('[data-testid="rail-context-status"]')),
+      hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
+      hasBranch: Boolean(card.querySelector('[data-testid="session-details-branch"]')),
+      hasModel: Boolean(card.querySelector('[data-testid="session-details-model"]')),
+      scrollHeight: card.scrollHeight,
+      clientHeight: card.clientHeight,
+    };
+  })()`,
+  );
+  if (!facts.hasStatus || !facts.hasContext || !facts.hasBranch || !facts.hasModel) {
+    throw new Error(`landscape phone hover card dropped primary facts: ${JSON.stringify(facts)}`);
+  }
+  if (facts.scrollHeight > facts.clientHeight + 1) {
+    throw new Error(`landscape phone hover card clipped content: ${JSON.stringify(facts)}`);
+  }
+  await saveCard(driver, `landscape-${viewport.width}x${viewport.height}-${viewport.theme}`);
+  return { measured, facts };
 }
 
 async function touchJourney(driver) {
@@ -522,7 +572,9 @@ async function onPage(cdpEndpoint, vitePort, viewport) {
     })()`,
     );
     return viewport.touch
-      ? await touchJourney(driver)
+      ? viewport.tightViewport
+        ? await landscapeTouchJourney(driver, viewport)
+        : await touchJourney(driver)
       : viewport.shortViewport
         ? await shortViewportJourney(driver, viewport)
         : await desktopJourney(driver, viewport);

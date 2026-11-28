@@ -19,9 +19,10 @@ request underneath the dialog. A session already open in a pane serves those
 facts from its own read without another request, and a session that is
 offline or whose read fails keeps its instant rows and shows no error. On short
 viewports (`max-height: 860px`), the non-interactive hover card trims secondary
-accounting and identity rows so title, status, goal, context, activity and
-primary facts stay inside the viewport while Overview About retains full
-details.
+accounting and identity rows, and on very short viewports (`max-height: 560px`,
+such as a landscape phone) it also trims goal, detail and the activity grid so
+title, status, context ring and core workspace/session facts stay inside the
+viewport while Overview About retains full details.
 Hovering the title or focusing its tree row reveals that context; on a
 hoverless device, a long press on the title reveals it, and a tap activates the
 session. The card floats beside the sidebar, aligned with the row, with

@@ -108,7 +108,7 @@ import { useActivitySidebarOpenFor } from "../activitybar/activitySidebarStore";
 import { navigate } from "../routing";
 import { type PinTarget, SessionMenu } from "../sessionMenu/SessionMenu";
 import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
-import { SHORT_VIEWPORT_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
+import { SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
 import styles from "./RailRow.module.css";
 import { type RailActivityRead, type RailStatus, useSessionActivityRead, workingStatus } from "./railActivity";
 import { HostGlyph, ICON, MoreIcon, PlusIcon, STROKE } from "./railIcons";
@@ -699,7 +699,8 @@ function SessionContextCard({
   // state word is already settled by the row's own fields.
   const read = useSessionActivityRead(session.ref, state === "working");
   const now = useRailNow();
-  const shortViewport = useMediaQuery(SHORT_VIEWPORT_QUERY);
+  const tightViewport = useMediaQuery(TIGHT_VIEWPORT_QUERY);
+  const shortViewport = useMediaQuery(SHORT_VIEWPORT_QUERY) || tightViewport;
   // A dialog opened inside the row focuses its own first control, and that
   // focus bubbles to the row's HoverCard. The card is covered by the dialog,
   // so it must not spend the lean read until the dialog is gone; ordinary
@@ -768,16 +769,18 @@ function SessionContextCard({
         statusKind={status.kind}
         statusTestId="rail-context-status"
         statusTone={HOVER_STATE_TONE[state]}
-        detail={detail}
+        detail={tightViewport ? undefined : detail}
         detailTestId="rail-context-detail"
       />
       {hydrated ? (
         <>
-          <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
+          {!tightViewport ? (
+            <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
+          ) : null}
           <SessionUsageGroup model={hydrated} now={now} summaryOnly={shortViewport} />
         </>
       ) : null}
-      {activityItems.some(Boolean) || currentTask !== null ? (
+      {!tightViewport && (activityItems.some(Boolean) || currentTask !== null) ? (
         <SessionAboutGroup label="Activity">
           <SessionMetricGrid items={activityItems} />
           {currentTask ? (

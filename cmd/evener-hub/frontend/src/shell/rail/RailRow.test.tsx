@@ -31,7 +31,7 @@ import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { Tree, type TreeRowInfo } from "../../widgets/tree";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { registerPaneForTests } from "../paneRegistry";
-import { MOBILE_QUERY, SHORT_VIEWPORT_QUERY } from "../useIsMobile";
+import { MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import {
   watchGloss as domainWatchGloss,
@@ -1370,6 +1370,47 @@ describe("session context card lean hydration", () => {
       expect(within(panel).queryByTestId("session-details-id")).toBeNull();
       expect(within(panel).queryByTestId("session-details-manager")).toBeNull();
       expect(within(panel).queryByTestId("session-details-created")).toBeNull();
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  test("a landscape phone viewport keeps the hydrated card to title, status, context ring, and core facts", async () => {
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY]);
+    try {
+      const ref = "local:a";
+      const client = new FakeClient();
+      client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
+      connectionStore.setState({ state: "ready", client });
+      renderRow({
+        state: "active",
+        project: "prime-radiant",
+        updated_at: minutesAgo(3),
+        running_job_count: 1,
+        running_job_intent: "Running short-viewport browser checks",
+        watch_count: 2,
+        armed_watch_count: 1,
+        subagents: { running: 1, failed: 1, done: 4 },
+        tasks: { total: 7, done: 3, current_id: 4, current: "Verify landscape phone bounds" },
+      });
+
+      const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+      await waitFor(() => expect(within(panel).getByTestId("session-details-context")).toBeTruthy());
+      expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
+      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
+      expect(within(panel).getByText("3m")).toBeTruthy();
+
+      // Goal, Activity grid, and deep accounting stay in Overview About on tight viewports.
+      expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
+      expect(within(panel).queryByTestId("rail-context-detail")).toBeNull();
+      expect(within(panel).queryByTestId("rail-context-jobs")).toBeNull();
+      expect(within(panel).queryByTestId("rail-context-tasks")).toBeNull();
+      expect(within(panel).queryByTestId("rail-context-current-task")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-cwd")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-id")).toBeNull();
     } finally {
       restoreViewport();
     }

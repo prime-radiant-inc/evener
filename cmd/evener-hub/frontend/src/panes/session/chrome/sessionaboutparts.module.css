@@ -269,3 +269,12 @@
     -webkit-line-clamp: 1;
   }
 }
+
+@media (max-height: 560px) {
+  .compact .headerTitle {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+}
