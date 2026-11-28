@@ -28,14 +28,6 @@
   border-top: 1px solid var(--edge);
 }
 
-.compact > .group:first-child {
-  padding-top: 0;
-}
-
-.compact > .group:last-child {
-  padding-bottom: 0;
-}
-
 .headerTitle {
   color: var(--ink-hi);
   font-size: var(--font-size-ui);
@@ -257,36 +249,47 @@
   color: var(--tone-ink);
 }
 
-/* Short viewports (matching SHORT_VIEWPORT_QUERY): tighten the non-interactive
- * hover card's vertical rhythm and line clamps so dense hydrated cards stay
- * inside the viewport without affecting the scrollable Overview About pane. */
+/* Compact non-interactive hover cards keep a tighter vertical rhythm and bound
+ * runaway status intents, goals, and machine identifiers so even a dense open
+ * session stays inside a 900px desktop viewport while Overview About stays
+ * full-height and scrollable. */
+.compact > .group {
+  gap: var(--space-1);
+  padding: var(--space-2) 0;
+}
+
+.compact > .group:first-child {
+  padding-top: 0;
+}
+
+.compact > .group:last-child {
+  padding-bottom: 0;
+}
+
+.compact .metricGrid {
+  gap: var(--space-1) var(--space-3);
+}
+
+.compact .clampTwoLines {
+  -webkit-line-clamp: 1;
+}
+
+.compact .goalReadOnlyClamp {
+  -webkit-line-clamp: 2;
+}
+
+.compact .stateText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+/* Short viewports (matching SHORT_VIEWPORT_QUERY): tighten the goal clamp
+ * further alongside the JS row trim so dense cards stay inside <= 860px. */
 @media (max-height: 860px) {
-  .compact > .group {
-    gap: var(--space-1);
-    padding: var(--space-2) 0;
-  }
-
-  .compact > .group:first-child {
-    padding-top: 0;
-  }
-
-  .compact > .group:last-child {
-    padding-bottom: 0;
-  }
-
-  .compact .clampTwoLines {
-    -webkit-line-clamp: 1;
-  }
-
   .compact .goalReadOnlyClamp {
     -webkit-line-clamp: 1;
-  }
-
-  .compact .stateText {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    overflow: hidden;
   }
 }
 

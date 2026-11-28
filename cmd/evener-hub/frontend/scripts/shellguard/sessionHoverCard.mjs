@@ -21,6 +21,7 @@ const titleSelector = (ref = DEFAULT_REF) => `[data-session-ref="${ref}"] [data-
 const CASES = [
   { width: 1400, height: 900, sidebar: 200, theme: "dark" },
   { width: 1400, height: 900, sidebar: 560, theme: "light" },
+  { width: 1400, height: 900, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2", seedStore: true },
   { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true, tightViewport: true, seedStore: true },
   { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2", seedStore: true },
   { width: 844, height: 390, mobile: true, touch: true, tightViewport: true, theme: "dark", ref: "local:p0-s2", seedStore: true },
@@ -328,6 +329,8 @@ async function shortViewportJourney(driver, viewport) {
     const modelLabelEl = model?.firstElementChild;
     const modelBox = model?.getBoundingClientRect();
     const effortBox = effort?.getBoundingClientRect();
+    const sessionRegion = card.querySelector('[aria-label="Session"]');
+    const lastSessionValue = [...(sessionRegion?.querySelectorAll('dd') ?? [])].at(-1);
     return {
       hasStatus: Boolean(card.querySelector('[data-testid="rail-context-status"]')),
       hasGoal: Boolean(card.querySelector('[data-testid="session-details-goal"]')),
@@ -336,6 +339,9 @@ async function shortViewportJourney(driver, viewport) {
       hasBranch: Boolean(card.querySelector('[data-testid="session-details-branch"]')),
       hasModel: Boolean(model),
       hasEffort: Boolean(effort),
+      hasUpdated: Boolean(lastSessionValue?.textContent?.trim()),
+      modelBottom: modelBox?.bottom ?? Infinity,
+      updatedBottom: lastSessionValue?.getBoundingClientRect().bottom ?? Infinity,
       modelClipped: Boolean(model && (model.scrollHeight > model.clientHeight + 1 || (modelLabelEl && modelLabelEl.scrollHeight > modelLabelEl.clientHeight + 1))),
       effortVisible: Boolean(
         effortBox &&
@@ -359,8 +365,13 @@ async function shortViewportJourney(driver, viewport) {
   ) {
     throw new Error(`short-viewport hover card dropped primary facts: ${JSON.stringify(facts)}`);
   }
-  if (viewport.ref === "local:p0-s2" && (facts.modelClipped || !facts.hasEffort || !facts.effortVisible)) {
-    throw new Error(`short-viewport hover card clipped model version or effort: ${JSON.stringify(facts)}`);
+  if (viewport.ref === "local:p0-s2") {
+    if (facts.modelClipped || !facts.hasEffort || !facts.effortVisible) {
+      throw new Error(`short-viewport hover card clipped model version or effort: ${JSON.stringify(facts)}`);
+    }
+    if (!facts.hasUpdated || facts.modelBottom > measured.viewport.height - 7 || facts.updatedBottom > measured.viewport.height - 7) {
+      throw new Error(`populated hover card pushed Model or Updated off-screen: ${JSON.stringify(facts)}`);
+    }
   }
   if (facts.scrollHeight > facts.clientHeight + 1) {
     throw new Error(`short-viewport hover card clipped content: ${JSON.stringify(facts)}`);
