@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { contextTone, formatWorkDuration, modelLabel, totalWorkMillis } from "./statusFormat";
+import { contextTone, formatWorkDuration, modelIdentity, modelLabel, totalWorkMillis } from "./statusFormat";
 
 // A session's accumulated work time reads "Ns" under a minute, "Nm" under an
 // hour, and "Nh Nm" above. This is deliberately separate from
@@ -52,6 +52,22 @@ test("modelLabel collapses to a single label when provider and model are still i
 
 test("modelLabel shows provider/model once they've actually been split apart (post thread/model/changed)", () => {
   expect(modelLabel("anthropic", "claude-opus-5")).toBe("anthropic/claude-opus-5");
+});
+
+// modelIdentity: the picker addresses rows by qualified id, unlike modelLabel's
+// collapsed display copy (see the helper's own comment).
+test("modelIdentity keeps the bare model when the cold-hydrate equal pair names no modelProfile", () => {
+  expect(modelIdentity({ modelProvider: "kimi-for-coding", model: "kimi-for-coding" })).toBe("kimi-for-coding");
+});
+
+test("modelIdentity qualifies an equal provider/model pair through modelProfile", () => {
+  expect(
+    modelIdentity({ modelProvider: "kimi-for-coding", model: "kimi-for-coding", modelProfile: "kimi-for-coding" }),
+  ).toBe("kimi-for-coding/kimi-for-coding");
+});
+
+test("modelIdentity qualifies a split provider/model pair", () => {
+  expect(modelIdentity({ modelProvider: "anthropic", model: "claude-opus-5" })).toBe("anthropic/claude-opus-5");
 });
 
 // totalWorkMillis: workMillis is the cumulative time already banked for
@@ -107,20 +123,25 @@ test("context pressure at or above the ceiling tier is danger", () => {
   expect(contextTone(1.5)).toBe("danger");
 });
 
-// The two gauge surfaces each carried their own copy of this ladder, and two
+// The gauge surfaces each carried their own copy of this ladder, and two
 // copies can drift into reporting different severities for one session. This
 // asserts the copies are gone: each surface imports the one helper and
-// declares no contextTone of its own. Comments are stripped first, so a doc
-// comment that merely MENTIONS contextTone can't satisfy the import check or
-// trip the local-declaration check.
+// declares no contextTone of its own. The Overview About pane now draws its
+// gauge through the shared SessionUsageGroup, so it too must carry no local
+// ladder. Comments are stripped first, so a doc comment that merely MENTIONS
+// contextTone can't satisfy the import check or trip the local-declaration
+// check.
 test("both gauge surfaces read the one shared contextTone, not a local copy", () => {
   const here = dirname(fileURLToPath(import.meta.url));
-  for (const surface of ["StatusRow.tsx", "DetailsPanel.tsx"]) {
-    const code = readFileSync(join(here, surface), "utf8")
+  const sourceWithoutComments = (file: string) =>
+    readFileSync(join(here, file), "utf8")
       .replace(/\/\/[^\n]*/g, "")
       .replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const surface of ["StatusRow.tsx", "SessionAboutParts.tsx"]) {
+    const code = sourceWithoutComments(surface);
     expect(code).toContain('from "./statusFormat"');
     expect(code).toMatch(/import\s*\{[^}]*\bcontextTone\b[^}]*\}\s*from\s*"\.\/statusFormat"/);
     expect(code).not.toMatch(/function\s+contextTone/);
   }
+  expect(sourceWithoutComments("DetailsPanel.tsx")).not.toMatch(/function\s+contextTone/);
 });

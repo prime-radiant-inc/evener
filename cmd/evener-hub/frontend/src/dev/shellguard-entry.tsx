@@ -26,7 +26,6 @@ import {
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { navigationInvalidatedNotification } from "@evener/appwire-client/testing/notifications";
 import { createRoot } from "react-dom/client";
-import { TaskActivityTime } from "../panes/session/chrome/activityTime";
 import { TasksPanelBody } from "../panes/session/chrome/TasksPanel";
 import { RepoLocation } from "../panes/session/composer/RepoLocation";
 import activityStyles from "../shell/activitybar/activitybar.module.css";
@@ -38,7 +37,7 @@ import railRowStyles from "../shell/rail/RailRow.module.css";
 import { RailRenderObserver } from "../shell/rail/railRenderObserver";
 import { StatusBar } from "../shell/statusbar/StatusBar";
 import { workspaceStore } from "../shell/workspace";
-import { prefsStore, type ThemePref } from "../stores/prefs";
+import { type FontSizePref, prefsStore, type ThemePref } from "../stores/prefs";
 import {
   activityContext,
   activityDelegate,
@@ -48,10 +47,10 @@ import {
   activityThread,
   activityWatch,
 } from "../stores/sessionActivityTestUtils";
+import { putThreadModel } from "../stores/threads";
 import buttonStyles from "../widgets/button/button.module.css";
-import "../styles/tokens.css";
-import "../styles/global.css";
 import { PaneScaffold } from "../widgets/panescaffold";
+import { harnessRoot, mountHarness } from "./mountHarness";
 
 window.addEventListener("error", (event) => {
   const target = window as typeof window & { __shellGuardErrors?: string[] };
@@ -121,6 +120,33 @@ let visibleRowIDs: string[] = [];
 let changedObserverRowID: string | null = null;
 
 function sessionValue(projectKey: string, projectName: string, index: number) {
+  if (projectKey === "p0" && index === 2) {
+    return {
+      ref: `local:${projectKey}-s${index}`,
+      host_id: "local",
+      session_id: `${projectKey}-s${index}`,
+      title:
+        "Investigate landscape phone hover card layout so long saved session titles stay completely readable on hold",
+      project: projectName,
+      state: "active",
+      kind: "session",
+      live: true,
+      branch: "feature/dense-short-viewport",
+      updated_at: new Date().toISOString(),
+      running_job_count: 1,
+      running_job_intent: "横向きスマートフォンの狭い表示領域で背景ジョブとコンテキスト使用量の集計確認中。".repeat(5),
+      watch_count: 2,
+      armed_watch_count: 1,
+      subagents: { running: 1, failed: 1, done: 4 },
+      tasks: {
+        total: 7,
+        done: 3,
+        current_id: 4,
+        current: "Verify short viewport hover card bounds on dense hydrated sessions",
+      },
+      children: [],
+    };
+  }
   return {
     ref: `local:${projectKey}-s${index}`,
     host_id: "local",
@@ -401,29 +427,84 @@ async function navigationRead(params: NavigationReadParams): Promise<NavigationR
   }
 }
 
-const rootEl = document.getElementById("root");
-if (!rootEl) throw new Error("shellguard.html is missing #root");
-const root = rootEl;
-
 // The guard's own URL (/shellguard.html) resolves to no pane, which would
 // render NotFound and no rail. Stand on the welcome route instead - no
 // navigation, just the pathname AppShell's router reads at first render.
 window.history.replaceState({}, "", "/");
 
+function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: boolean | undefined) {
+  const turns =
+    includeTurns && ref === "local:p0-s1"
+      ? Array.from({ length: 24 }, (_, i) => ({
+          id: `tablet-turn-${i + 1}`,
+          status: "completed" as const,
+          itemsView: "full" as const,
+          items: [
+            {
+              id: `tablet-item-${i + 1}`,
+              turnId: `tablet-turn-${i + 1}`,
+              type: "agentMessage" as const,
+              text: `Tablet reading paragraph ${i + 1}. Keep the conversation mounted and preserve its reading position while the board toggles or resizes.`,
+            },
+          ],
+        }))
+      : undefined;
+  const response = activityDetailsThread(ref, {
+    id: "sessionidentifier".repeat(12),
+    ...(ref === "local:p0-s1" ? { name: "Tablet session" } : {}),
+    modelProvider: ref === "local:p0-s2" ? "anthropic/claude-sonnet-4-5" : `anthropic/${"modelidentifier".repeat(12)}`,
+    cwd: `/work/${"directorysegment".repeat(12)}/session`,
+    projectPath: "/work",
+    gitInfo: {
+      branch: ref === "local:p0-s2" ? "feature/session-hover-card-about" : `feature/${"branchidentifier".repeat(12)}`,
+    },
+    ...(turns ? { turns } : {}),
+  });
+  return {
+    ...response,
+    thread: {
+      ...response.thread,
+      tasks: { total: 100, done: 100 },
+      evener: {
+        ...response.thread.evener,
+        goal:
+          ref === "local:p0-s0" || ref === "local:p0-s2"
+            ? {
+                objective:
+                  "Keep the hydrated hover card inside a short viewport while keeping title, status, and primary facts visible.\nConfirm bottom rows never clip off-screen.",
+                status: "active",
+                iterations: 1,
+              }
+            : response.thread.evener.goal,
+        ...(ref === "local:p0-s2"
+          ? {
+              failedToolCalls: 2,
+              queue: { revision: 1, depth: 2 },
+              workMillis: 45_000,
+              reasoningEffort: "high",
+              reasoningEffortLevels: ["low", "medium", "high"],
+              supportsReasoning: true,
+              manager: true,
+            }
+          : {}),
+        capabilities: { ...response.thread.evener.capabilities, sharedNotes: ref === "local:p0-s1" },
+        sessionUrls: [
+          {
+            id: "guard-web-link",
+            label: "Saved review gallery",
+            url: `https://artifacts.example.test/p/${"linksegment".repeat(8)}/final-suffix`,
+          },
+        ],
+      },
+    },
+  };
+}
+
 async function boot(): Promise<void> {
   const { AppShell } = await import("../shell/AppShell");
   const fake = new FakeClient("ready");
   fake.on("evener/navigation/read", navigationRead);
-  fake.on("thread/read", ({ ref }) => {
-    const response = activityDetailsThread(ref, {
-      id: "sessionidentifier".repeat(12),
-      modelProvider: `anthropic/${"modelidentifier".repeat(12)}`,
-      cwd: `/work/${"directorysegment".repeat(12)}/session`,
-      projectPath: "/work",
-      gitInfo: { branch: `feature/${"branchidentifier".repeat(12)}` },
-    });
-    return { ...response, thread: { ...response.thread, tasks: { total: 100, done: 100 } } };
-  });
+  fake.on("thread/read", ({ ref, includeTurns }) => buildShellGuardThreadResponse(ref, includeTurns));
   fake.on("thread/unsubscribe", () => ({}));
   fake.on("evener/thread/activity/read", ({ ref, scope }) => ({
     ...activitySummary(ref, scope),
@@ -508,7 +589,8 @@ async function boot(): Promise<void> {
     },
     navigation: { version: 1, readVersions: [3], generationId: "shellguard-generation", sequence: 0 },
   });
-  createRoot(root).render(
+  mountHarness(
+    "shellguard",
     <RailRenderObserver value={(id) => renderCounts.set(id, (renderCounts.get(id) ?? 0) + 1)}>
       <AppShell client={fake} />
     </RailRenderObserver>,
@@ -611,10 +693,13 @@ function leakingElements(viewportBottom: number): { selector: string; top: numbe
 
 function measureShell() {
   const de = document.documentElement;
-  const shell = root.firstElementChild;
+  const shell = harnessRoot("shellguard").firstElementChild;
   // Select the rail directly, independently of header control placement.
-  const rail = document.querySelector(`.${railStyles.rail}`);
-  const newSession = rail === null ? null : rail.querySelector<HTMLButtonElement>(`.${railStyles.newSession} button`);
+  // Markers, not classes: composing a module class joins two class names
+  // with a space, which a single-dot interpolation turns into a descendant
+  // selector that matches nothing (kata: the .docked refactor).
+  const rail = document.querySelector("[data-sidebar-rail]");
+  const newSession = rail === null ? null : rail.querySelector<HTMLButtonElement>('[data-testid="rail-new-session"]');
   const railBody =
     rail === null ? null : ([...rail.children].find((el) => getComputedStyle(el).overflowY !== "visible") ?? null);
   // The rail's full ancestor chain up to <body>, with the computed properties
@@ -708,8 +793,14 @@ function measureShell() {
       primary: newSession?.classList.contains(buttonStyles.primary ?? "") ?? false,
       secondary: newSession?.classList.contains(buttonStyles.secondary ?? "") ?? false,
     },
+    // Filled primaries outside the rail's floating New-session action: the
+    // list's own primary verb is rail chrome and does not count against the
+    // task surface's one-primary budget.
     primaryButtons: [...document.querySelectorAll<HTMLButtonElement>("button")].filter(
-      (button) => button.getClientRects().length > 0 && button.classList.contains(buttonStyles.primary ?? ""),
+      (button) =>
+        button.getClientRects().length > 0 &&
+        button !== newSession &&
+        button.classList.contains(buttonStyles.primary ?? ""),
     ).length,
     leaks: leakingElements(window.innerHeight),
     chain,
@@ -772,13 +863,13 @@ function scrollMetrics(el: Element | null) {
 // The mobile Sheet panel hosting the rail. Shared by both mobile
 // measurements so the ancestor walk lives in exactly one place.
 function mobileRailPanel(): Element | null {
-  const rail = document.querySelector(`.${railStyles.rail}`);
+  const rail = document.querySelector("[data-sidebar-rail]");
   const panelBody = rail?.parentElement ?? null;
   return panelBody?.parentElement ?? null;
 }
 
 function measureMobileSidebar() {
-  const rail = document.querySelector(`.${railStyles.rail}`);
+  const rail = document.querySelector("[data-sidebar-rail]");
   const railBody = findRailBody();
   const panelBody = rail?.parentElement ?? null;
   const panel = mobileRailPanel();
@@ -834,8 +925,9 @@ function measureTapTargets() {
 const target = window as typeof window & {
   settledShell: Promise<unknown>;
   shellGuardCalls: () => string[] | undefined;
+  seedShellHoverThread: (ref: string) => void;
   activityRowFixture: (open: boolean) => void;
-  configureOverview: (theme: ThemePref) => void;
+  configureOverview: (theme: ThemePref, fontSize?: FontSizePref) => void;
   overviewGuardState: () => unknown;
   overviewPane: (action: "duplicate" | "other" | "focus" | "close", id?: string) => string | undefined;
   measureShell: typeof measureShell;
@@ -962,7 +1054,6 @@ target.activityRowFixture = (open) => {
         <TasksPanelBody
           sessionRef={ROW_PADDING_REF}
           model={hydrateThread(activityThread(ROW_PADDING_REF), ROW_PADDING_REF, 0)}
-          renderTime={(task) => <TaskActivityTime task={task} now={ROW_TIME_NOW} />}
         />
       </div>
     </div>,
@@ -973,8 +1064,8 @@ target.activityRowFixture = (open) => {
   };
 };
 target.shellGuardCalls = () => shellClient?.calls.map((call) => call.method);
-target.configureOverview = (theme) => {
-  prefsStore.getState().setFontSize("xl");
+target.configureOverview = (theme, fontSize = "xl") => {
+  prefsStore.getState().setFontSize(fontSize);
   prefsStore.getState().setTheme(theme);
 };
 target.overviewGuardState = () => ({
@@ -1048,7 +1139,7 @@ function revealFocusScrollActions(trigger: HTMLElement | null): boolean {
 // The rail's own scroll container, by class: shared by the mobile Sheet
 // measurement and the focus-scroll fixture so the lookup lives in one place.
 function findRailBody(): HTMLElement | null {
-  const body = document.querySelector(`.${railStyles.rail}`)?.querySelector(`.${railStyles.body}`) ?? null;
+  const body = document.querySelector("[data-sidebar-rail]")?.querySelector(`.${railStyles.body}`) ?? null;
   return body instanceof HTMLElement ? body : null;
 }
 
@@ -1128,7 +1219,10 @@ target.focusScrollFixture = {
     spacer.setAttribute("aria-hidden", "true");
     // Taller than the scrollport, so the trigger leaves through the BOTTOM
     // however near the top of the client area it started.
+    // flex: none keeps the spacer's height authoritative inside the column
+    // flex rail body so it cannot shrink toward zero.
     spacer.style.height = `${Math.ceil(body.clientHeight + 40)}px`;
+    spacer.style.flex = "none";
     body.prepend(spacer);
     const after = clientArea(body);
     return {
@@ -1138,6 +1232,10 @@ target.focusScrollFixture = {
       triggerHidden: trigger.getBoundingClientRect().top >= after.bottom,
     };
   },
+};
+
+target.seedShellHoverThread = (ref: string) => {
+  putThreadModel(ref, hydrateThread(buildShellGuardThreadResponse(ref, false), ref, Date.now()));
 };
 
 target.applyShellNavigationDelta = async (title = "project-0 session 0 changed") => {
@@ -1208,7 +1306,7 @@ target.settledShell = (async () => {
           `pane activity controls: ${activityControlCount}, ` +
           `pane repository links: ${repositoryLinkCount}, ` +
           `body children: ${[...document.body.children].map((el) => el.tagName).join(",")}, ` +
-          `root children: ${root.children.length}, pathname: ${window.location.pathname})`,
+          `root children: ${harnessRoot("shellguard").children.length}, pathname: ${window.location.pathname})`,
       );
     }
     await new Promise((resolve) => setTimeout(resolve, 50));

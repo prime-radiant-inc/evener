@@ -30,7 +30,56 @@ export async function measureEditorialTranscript() {
   const host = required(document.getElementById("root"));
   const root = createRoot(host);
   const model = makeEditorialTranscriptModel();
-  const config = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
+  function render(level: "intent" | "full", disclosureScope: string) {
+    flushSync(() =>
+      root.render(
+        createElement(TranscriptBody, {
+          model,
+          config: makeTranscriptDisplayConfig({ kind: "preset", level }),
+          surface: "preview",
+          disclosureScope,
+          sessionRef: "dev-editorial",
+        }),
+      ),
+    );
+  }
+
+  // In Intent the group can paint an edge; in Full the call itself can paint it.
+  const surfaces = [];
+  let collapsedFailure: { visible: boolean; collapsed: boolean; fill: string } | undefined;
+  for (const level of ["intent", "full"] as const) {
+    render(level, `reading:${level}`);
+    if (level === "intent") {
+      const call = required(
+        host.querySelector<HTMLElement>('[data-testid="tool-call-item"][data-item-id="preview-tool-failure"]'),
+      );
+      collapsedFailure = {
+        visible: visibleWithin(call, host.getBoundingClientRect()),
+        collapsed: !call.querySelector('[data-testid="tool-call-body"]'),
+        fill: getComputedStyle(call).backgroundColor,
+      };
+    }
+    for (const { selector, includeSelf } of [
+      // Delivered user bubbles carry the brand accent fill; check their enclosing
+      // wrappers stay flat while tool rows stay flat including themselves.
+      { selector: '[data-testid="user-bubble"]', includeSelf: false },
+      { selector: '[data-testid="tool-call-item"][data-item-id="editorial_source"]', includeSelf: true },
+    ]) {
+      const sample = required(host.querySelector<HTMLElement>(selector));
+      if (!sample.getBoundingClientRect().height) throw new Error(`Hidden reading sample: ${level} ${selector}`);
+      const row = required(sample.closest('[data-testid="transcript-row"]'));
+      for (
+        let el: HTMLElement | null = includeSelf ? sample : sample.parentElement;
+        el && el !== row;
+        el = el.parentElement
+      ) {
+        if (!el.getClientRects().length) continue;
+        const { borderInlineStartWidth: edge, backgroundColor: fill, boxShadow: shadow } = getComputedStyle(el);
+        surfaces.push({ level, element: el.className, edge, fill, shadow });
+      }
+    }
+  }
+
   const results = [];
   for (const theme of ["light", "dark"]) {
     document.body.dataset.theme = theme;
@@ -40,17 +89,7 @@ export async function measureEditorialTranscript() {
         document.body.dataset.phoneDensity = density;
         for (const width of window.innerWidth > 899 ? [560, window.innerWidth] : [window.innerWidth]) {
           host.style.width = `${width}px`;
-          flushSync(() =>
-            root.render(
-              createElement(TranscriptBody, {
-                model,
-                config,
-                surface: "preview",
-                disclosureScope: `editorial:${theme}:${scale}:${density}:${width}`,
-                sessionRef: "dev-editorial",
-              }),
-            ),
-          );
+          render("full", `editorial:${theme}:${scale}:${density}:${width}`);
           await document.fonts.ready;
           const box = host.getBoundingClientRect();
           const tools = Array.from(host.querySelectorAll<HTMLElement>('[data-testid="tool-call-item"]'));
@@ -87,6 +126,24 @@ export async function measureEditorialTranscript() {
           const anchorVisible = visibleWithin(anchor, box);
           const user = required(host.querySelector<HTMLElement>('[data-testid="user-bubble"]'));
           const userText = required(user.firstElementChild);
+          const tableBubble = required(host.querySelector<HTMLElement>('[data-testid="user-bubble"]:has(table)'));
+          const tableHead = required(tableBubble.querySelector<HTMLElement>("thead"));
+          const tableCells = Array.from(tableBubble.querySelectorAll<HTMLElement>("tbody td")).map((cell) => {
+            const rect = cell.getBoundingClientRect();
+            return { width: rect.width, height: rect.height };
+          });
+          const codeBubble = required(host.querySelector<HTMLElement>('[data-testid="user-bubble"]:has(pre)'));
+          const codeEl = required(codeBubble.querySelector<HTMLElement>("pre code"));
+          const codeLang = required(codeBubble.querySelector<HTMLElement>("span"));
+          const codeRect = codeEl.getBoundingClientRect();
+          const langRect = codeLang.getBoundingClientRect();
+          const codeOverlap =
+            langRect.left < codeRect.right &&
+            langRect.right > codeRect.left &&
+            langRect.top < codeRect.bottom &&
+            langRect.bottom > codeRect.top;
+          const hrBubble = required(host.querySelector<HTMLElement>('[data-testid="user-bubble"]:has(hr)'));
+          const hrEl = required(hrBubble.querySelector<HTMLElement>("hr"));
           const agent = host.querySelector<HTMLElement>('[data-testid="agent-bubble"] p');
           const quote = required(host.querySelector<HTMLElement>('[data-testid="subagent-quote"]'));
           const card = required(quote.closest<HTMLElement>('[data-testid="subagent-row"]'));
@@ -120,6 +177,15 @@ export async function measureEditorialTranscript() {
             userFont: getComputedStyle(userText).fontFamily,
             userSize: getComputedStyle(userText).fontSize,
             userLineHeight: getComputedStyle(userText).lineHeight,
+            userBackground: getComputedStyle(user).backgroundColor,
+            userColor: getComputedStyle(userText).color,
+            tableBubbleWidth: tableBubble.getBoundingClientRect().width,
+            tableReflowed: getComputedStyle(tableHead).position === "absolute",
+            tableCells,
+            codeBubbleWidth: codeBubble.getBoundingClientRect().width,
+            codeLangOverlap: codeOverlap,
+            codeLangClippedLeft: langRect.left < codeBubble.getBoundingClientRect().left,
+            hrWidth: hrEl.getBoundingClientRect().width,
             agentLineHeight: agent && getComputedStyle(agent).lineHeight,
             agentFont: agent && getComputedStyle(agent).fontFamily,
             quoteFont: getComputedStyle(quote).fontFamily,
@@ -130,5 +196,5 @@ export async function measureEditorialTranscript() {
       }
     }
   }
-  return results;
+  return { measurements: results, surfaces, collapsedFailure };
 }

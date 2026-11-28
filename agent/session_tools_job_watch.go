@@ -458,6 +458,7 @@ type jobWatchToolResult struct {
 	TerminalCatchup  bool   `json:"terminal_catchup,omitempty"`
 	Status           string `json:"status,omitempty"`
 	Reason           string `json:"reason,omitempty"`
+	TranscriptRef    string `json:"transcript_ref,omitempty"`
 }
 
 type jobWatchToolEventFilter struct {
@@ -487,9 +488,7 @@ type jobWatchInspectToolResult struct {
 }
 
 type jobWatchToolSendArgs struct {
-	To             string `json:"to"`
-	Message        string `json:"message,omitempty"`
-	IncludeExcerpt bool   `json:"include_excerpt,omitempty"`
+	To string `json:"to"`
 }
 
 func marshalWatchResult(res watchResult, maxChars int) (any, error) {
@@ -509,6 +508,9 @@ func marshalWatchResult(res watchResult, maxChars int) (any, error) {
 		Status:             res.Status,
 		Reason:             res.Reason,
 	}
+	if out.TerminalCatchup && strings.HasPrefix(out.Source, "job_") {
+		out.TranscriptRef = shellTranscriptRef(out.Source)
+	}
 	if res.OneShot {
 		out.AfterSeconds = res.TimerSeconds
 	} else {
@@ -522,9 +524,7 @@ func marshalWatchResult(res watchResult, maxChars int) (any, error) {
 	}
 	if res.Send != nil {
 		out.Send = &jobWatchToolSendArgs{
-			To:             res.Send.To,
-			Message:        res.Send.Message,
-			IncludeExcerpt: res.Send.IncludeExcerpt,
+			To: res.Send.To,
 		}
 	}
 	return tool.StateResult{Output: formatJobWatch(out), State: out}, nil
@@ -555,6 +555,12 @@ func formatJobWatch(out jobWatchToolResult) string {
 		}
 		if out.Status != "" {
 			parts = append(parts, out.Status)
+		}
+		if out.Reason != "" && out.Reason != out.Status {
+			parts = append(parts, out.Reason)
+		}
+		if out.TranscriptRef != "" {
+			parts = append(parts, fmt.Sprintf("read_transcript(transcript_ref=%q)", out.TranscriptRef))
 		}
 		return "[" + strings.Join(parts, " · ") + "]"
 	}

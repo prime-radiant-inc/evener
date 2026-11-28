@@ -5,7 +5,10 @@
     "styles/global.css",
     "styles/tokens.css",
     "styles/motion.module.css",
+    "widgets/internal/foldHeader.module.css",
     "widgets/disclosure/disclosure.module.css",
+    "styles/text.module.css",
+    "panes/session/chrome/activitytime.module.css",
     "panes/session/chrome/taskspanel.module.css",
     "panes/session/transcript/tools/taskcheck.module.css"
   ],

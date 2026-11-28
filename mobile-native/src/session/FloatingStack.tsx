@@ -9,7 +9,8 @@
 // follower's end once.
 import type { ReactNode } from "react";
 import { View } from "react-native";
-import type { Palette } from "../design/tokens";
+import { type Palette, radius } from "../design/tokens";
+import { floatingShadow } from "../design/floatingShadow";
 import { FLOAT_GAP } from "../design/underBar";
 import { useComposerTyping } from "../useKeyboardShown";
 import type { ComposerFocus } from "./composerFocus";
@@ -20,15 +21,11 @@ export function floatingCapsule(palette: Palette) {
 	return {
 		minHeight: 44,
 		paddingHorizontal: 16,
-		borderRadius: 999,
+		borderRadius: radius.capsule,
 		borderWidth: 1,
 		borderColor: palette.edgeStrong,
 		backgroundColor: palette.surface,
-		shadowColor: "#000",
-		shadowOpacity: 0.12,
-		shadowRadius: 8,
-		shadowOffset: { width: 0, height: 2 },
-		elevation: 3,
+		...floatingShadow({ width: 0, height: 2 }, 8),
 	} as const;
 }
 

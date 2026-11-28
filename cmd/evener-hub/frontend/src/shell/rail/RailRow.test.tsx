@@ -1,4 +1,5 @@
-import type { EvenerWatchInfo, NavigationManifest } from "@evener/appwire-client";
+import type { EvenerWatchInfo, NavigationManifest, ThreadReadResponse } from "@evener/appwire-client";
+import { hydrateThread } from "@evener/appwire-client";
 import {
   keyID,
   type NormalizedResource,
@@ -19,20 +20,22 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vi
 import { accessibleName } from "../../accessibleNameTestUtils";
 import { installMobileViewport } from "../../panes/session/testing/mobileViewport";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { existingEntryRoute, resetEntryTranscriptRoutesForTests } from "../../stores/entryTranscriptRoutes";
 import { selectRailModel } from "../../stores/navigation/selectors";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { resetThreadsStoreForTests } from "../../stores/threads";
+import { activityDetailsThread } from "../../stores/sessionActivityTestUtils";
+import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { blockBody, mediaBlock, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { LONG_PRESS_MS } from "../../widgets/hovercard";
-import { installHoverlessMatchMedia } from "../../widgets/hovercard/hovercardTestUtils";
 import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { Tree, type TreeRowInfo } from "../../widgets/tree";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { registerPaneForTests } from "../paneRegistry";
-import { MOBILE_QUERY } from "../useIsMobile";
+import { MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import {
   watchGloss as domainWatchGloss,
+  RailFlatContext,
   RailRow,
   type RailRowActions,
   watchCadenceLabel,
@@ -40,6 +43,7 @@ import {
 } from "./RailRow";
 import railStyles from "./RailRow.module.css";
 import type {
+  BandRailNode,
   HostRailNode,
   LoadingRailNode,
   OverflowRailNode,
@@ -198,6 +202,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   resetNavigationStoreForTests();
   resetThreadsStoreForTests();
+  resetEntryTranscriptRoutesForTests();
 });
 
 function apiNode(overrides: Partial<RailSession> = {}): RailSession {
@@ -644,6 +649,7 @@ describe("compact session status", () => {
     const session = apiNode({
       state: "active",
       project: "prime-radiant",
+      ref: "buildbox:a",
       host_id: "buildbox",
       branch: "sidebar-status-dots",
       updated_at: minutesAgo(2),
@@ -656,17 +662,32 @@ describe("compact session status", () => {
     render(<RailRow node={sessionRailNode(session)} info={info()} actions={actions()} />);
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByText("Session")).toBeTruthy();
-    expect(within(panel).getByText("Working")).toBeTruthy();
-    expect(within(panel).getByText("Fix flaky test")).toBeTruthy();
-    expect(within(panel).getByText("prime-radiant")).toBeTruthy();
-    expect(within(panel).getByText("buildbox")).toBeTruthy();
-    expect(within(panel).getByText("sidebar-status-dots")).toBeTruthy();
-    expect(within(panel).getByText("2 running")).toBeTruthy();
-    expect(within(panel).getByText("1 running, 4 done")).toBeTruthy();
-    expect(within(panel).getByText("3 watches · 1 armed")).toBeTruthy();
-    expect(within(panel).getByText("archived")).toBeTruthy();
-    expect(within(panel).getByText("2m")).toBeTruthy();
+    // The card composes the same About regions as the Overview pane, not a
+    // rail-only eyebrow and property list.
+    const summary = within(panel).getByRole("region", { name: "Summary" });
+    const activity = within(panel).getByRole("region", { name: "Activity" });
+    const workspace = within(panel).getByRole("region", { name: "Workspace" });
+    const sessionRegion = within(panel).getByRole("region", { name: "Session" });
+
+    const status = within(summary).getByTestId("rail-context-status");
+    // The status is asserted structurally - its kind, its one decorative
+    // dot, and that it says something - never by matching a hardcoded word.
+    expect(status.getAttribute("data-status-kind")).toBe("state");
+    expect(status.textContent?.trim()).not.toBe("");
+    expect(status.querySelectorAll('[data-state="working"][aria-hidden="true"]')).toHaveLength(1);
+    expect(within(summary).getByText("Fix flaky test")).toBeTruthy();
+
+    // Activity is About's 2x2 metric grid.
+    expect(activity.querySelector("dl")).toBeTruthy();
+    expect(within(activity).getByTestId("rail-context-jobs").textContent).toBe("2 running");
+    expect(within(activity).getByTestId("rail-context-subagents").textContent).toBe("1 running, 4 done");
+    expect(within(activity).getByTestId("rail-context-watches").textContent).toBe("3 watches · 1 armed");
+
+    expect(within(workspace).getByText("prime-radiant")).toBeTruthy();
+    expect(within(workspace).getByText("buildbox")).toBeTruthy();
+    expect(within(workspace).getByText("sidebar-status-dots")).toBeTruthy();
+    expect(within(sessionRegion).getByText("archived")).toBeTruthy();
+    expect(within(sessionRegion).getByText("2m")).toBeTruthy();
   });
 
   // #3637: a working row's compact status names what the session last set out
@@ -676,6 +697,10 @@ describe("compact session status", () => {
   // looking.
   test("a working session's context status names its latest tool intent", async () => {
     const client = new FakeClient();
+    // A multi-line intent must arrive whole: the status is the caller's own
+    // words, not a truncated label, and the only glyph beside it is the
+    // decorative state dot.
+    const intent = "Reading the board's row tests.\nChecking the hover card's regions.";
     client.on("evener/activity/read", () => ({
       sessions: [
         {
@@ -683,7 +708,7 @@ describe("compact session status", () => {
           minutes: [0, 0, 0, 0, 0, 0, 0],
           runningSubagents: 0,
           quietForMs: 0,
-          latestIntent: "Reading the board's row tests.",
+          latestIntent: intent,
         },
       ],
     }));
@@ -694,7 +719,9 @@ describe("compact session status", () => {
     await waitFor(() =>
       expect(within(panel).getByTestId("rail-context-status").getAttribute("data-status-kind")).toBe("intent"),
     );
-    expect(within(panel).getByTestId("rail-context-status").textContent).toBe("Reading the board's row tests.");
+    const status = within(panel).getByTestId("rail-context-status");
+    expect(status.textContent).toBe(intent);
+    expect(status.querySelectorAll('[data-state="working"][aria-hidden="true"]')).toHaveLength(1);
   });
 
   // A working session whose model call waits out a usage limit until a known
@@ -813,42 +840,49 @@ describe("compact session status", () => {
     }
   });
 
-  // The bug this pins: on a touch-only device the row's own tap must open the
-  // session, and only a long press may expose the context card. A real tap
-  // first fires mousedown, which RailRow uses to focus the owning tree row -
-  // exactly the focus that used to pop the card on its own.
+  // A tap opens the session. Holding the second line opens the same context
+  // card as holding the name, and lifting the hold does not open the session.
   test("a hoverless tap opens the session and only a long press opens the context panel", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    installHoverlessMatchMedia();
+    const restoreViewport = installMobileViewport([MOBILE_QUERY, "(hover: none)"]);
     const rowInfo = info();
-    render(
-      <div role="treeitem" tabIndex={0}>
-        <RailRow node={sessionRailNode(apiNode({ state: "active" }))} info={rowInfo} actions={actions()} />
-      </div>,
-    );
-    const title = screen.getByTestId("rail-row-title");
+    try {
+      render(
+        <div role="treeitem" tabIndex={0}>
+          <RailRow
+            node={sessionRailNode(apiNode({ state: "awaiting", ask_pending: true }), { live: "question" })}
+            info={rowInfo}
+            actions={actions()}
+          />
+        </div>,
+      );
+      const title = screen.getByTestId("rail-row-title");
+      const reason = screen.getByTestId("rail-row-why-text");
 
-    // Real touch order: the pointer lifts, then the compatibility mousedown
-    // focuses the row. That focus must not open the card on its own.
-    fireEvent.pointerDown(title, { button: 0 });
-    fireEvent.pointerUp(title, { button: 0 });
-    fireEvent.mouseDown(title, { button: 0 });
-    expect(screen.queryByRole("tooltip")).toBeNull();
+      // Real touch order: the pointer lifts, then the compatibility mousedown
+      // focuses the row. That focus must not open the card on its own.
+      fireEvent.pointerDown(title, { button: 0 });
+      fireEvent.pointerUp(title, { button: 0 });
+      fireEvent.mouseDown(title, { button: 0 });
+      expect(screen.queryByRole("tooltip")).toBeNull();
 
-    fireEvent.click(title);
-    expect(rowInfo.activate).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("tooltip")).toBeNull();
+      fireEvent.click(title);
+      expect(rowInfo.activate).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("tooltip")).toBeNull();
 
-    fireEvent.pointerDown(title, { button: 0, clientX: 5, clientY: 5 });
-    act(() => {
-      vi.advanceTimersByTime(LONG_PRESS_MS);
-    });
-    expect(screen.getByRole("tooltip")).toBeTruthy();
+      fireEvent.pointerDown(reason, { button: 0, clientX: 5, clientY: 5 });
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_MS);
+      });
+      expect(screen.getByRole("tooltip")).toBeTruthy();
 
-    fireEvent.pointerUp(title, { clientX: 5, clientY: 5 });
-    fireEvent.click(title);
-    expect(rowInfo.activate).toHaveBeenCalledOnce();
-    expect(screen.getByRole("tooltip")).toBeTruthy();
+      fireEvent.pointerUp(reason, { clientX: 5, clientY: 5 });
+      fireEvent.click(reason);
+      expect(rowInfo.activate).toHaveBeenCalledOnce();
+      expect(screen.getByRole("tooltip")).toBeTruthy();
+    } finally {
+      restoreViewport();
+    }
   });
 
   test.each([
@@ -861,6 +895,25 @@ describe("compact session status", () => {
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
     expect(within(panel).getByText(expected)).toBeTruthy();
+  });
+
+  // The shared About header carries the state as structured facts: the status
+  // kind, the semantic tone, and one decorative dot. No status word is
+  // asserted here - the vocabulary test above owns the copy.
+  test.each([
+    ["working", { state: "active" }, "working", "state", null],
+    ["warning", { state: "warning" }, "needs-you", "state", "attention"],
+    ["pending question", { state: "awaiting", ask_pending: true }, "needs-you", "state", "attention"],
+    ["pending approval", { state: "active", approval_pending: true }, "needs-you", "state", "attention"],
+    ["failure", { state: "errored" }, "failed", "failed", "danger"],
+  ] as const)("the context panel carries the %s status structurally", (_name, overrides, dotState, statusKind, hue) => {
+    render(<RailRow node={sessionRailNode(apiNode(overrides))} info={info()} actions={actions()} />);
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    const status = within(panel).getByTestId("rail-context-status");
+    expect(status.getAttribute("data-status-kind")).toBe(statusKind);
+    expect(status.getAttribute("data-hue")).toBe(hue);
+    expect(status.querySelectorAll(`[data-state="${dotState}"][aria-hidden="true"]`)).toHaveLength(1);
   });
 
   test("the context panel agrees that a quiet dormant ended session has not started", () => {
@@ -935,6 +988,7 @@ describe("compact session status", () => {
       { id: "local", label: "Local", kind: "local", online: true },
       { id: "buildbox", label: "buildbox", kind: "ssh", online: false },
     ]);
+    connectionStore.setState({ state: "ready" });
     render(
       <RailRow
         node={sessionRailNode(apiNode({ ref: "buildbox:abc", host_id: "buildbox" }))}
@@ -944,7 +998,9 @@ describe("compact session status", () => {
     );
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByText("buildbox (offline)")).toBeTruthy();
+    // About's shared host value: the manifest label plus the offline marker.
+    expect(within(panel).getByTestId("session-details-host").textContent).toContain("buildbox");
+    expect(within(panel).getByTestId("session-details-host-state").getAttribute("data-online")).toBe("false");
   });
 
   test("the open context panel keeps an offline host during manifest revalidation", () => {
@@ -953,6 +1009,7 @@ describe("compact session status", () => {
       { id: "buildbox", label: "buildbox", kind: "ssh", online: false },
     ];
     seedSources(sources);
+    connectionStore.setState({ state: "ready" });
     render(
       <RailRow
         node={sessionRailNode(apiNode({ ref: "buildbox:abc", host_id: "buildbox" }))}
@@ -962,10 +1019,10 @@ describe("compact session status", () => {
     );
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByText("buildbox (offline)")).toBeTruthy();
+    expect(within(panel).getByTestId("session-details-host-state").getAttribute("data-online")).toBe("false");
 
     act(() => seedSources(sources, { loading: true, stale: true }));
-    expect(within(panel).getByText("buildbox (offline)")).toBeTruthy();
+    expect(within(panel).getByTestId("session-details-host-state").getAttribute("data-online")).toBe("false");
 
     act(() =>
       seedSources([
@@ -973,8 +1030,75 @@ describe("compact session status", () => {
         { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
       ]),
     );
-    expect(within(panel).getByText("buildbox")).toBeTruthy();
-    expect(within(panel).queryByText("buildbox (offline)")).toBeNull();
+    expect(within(panel).getByTestId("session-details-host").textContent).toContain("buildbox");
+    expect(within(panel).queryByTestId("session-details-host-state")).toBeNull();
+  });
+
+  // The hover card speaks About's shared host contract: a hub that is its own
+  // only host names no host at all, even while the connection is down.
+  test("a single-host local session's hover card omits the host row while disconnected", () => {
+    seedSources([{ id: "local", label: "Local", kind: "local", online: true }]);
+    connectionStore.setState({ state: "reconnecting" });
+    render(
+      <RailRow
+        node={sessionRailNode(apiNode({ ref: "local:a", host_id: "local" }))}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByRole("region", { name: "Workspace" })).toBeTruthy();
+    expect(within(panel).queryByTestId("session-details-host")).toBeNull();
+  });
+
+  // While the hub itself is unreachable every host reads offline, exactly as
+  // the Overview About pane judges it.
+  test("a remote session's hover card marks its host offline while the hub is disconnected", () => {
+    seedSources([
+      { id: "local", label: "Local", kind: "local", online: true },
+      { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+    ]);
+    connectionStore.setState({ state: "reconnecting" });
+    render(
+      <RailRow
+        node={sessionRailNode(apiNode({ ref: "buildbox:abc", host_id: "buildbox" }))}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByTestId("session-details-host").textContent).toContain("buildbox");
+    expect(within(panel).getByTestId("session-details-host-state").getAttribute("data-online")).toBe("false");
+  });
+
+  test("a quiet session's hover card omits the Activity region", () => {
+    render(<RailRow node={sessionRailNode(apiNode())} info={info()} actions={actions()} />);
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByRole("region", { name: "Summary" })).toBeTruthy();
+    expect(within(panel).getByRole("region", { name: "Workspace" })).toBeTruthy();
+    expect(within(panel).queryByRole("region", { name: "Activity" })).toBeNull();
+  });
+
+  test("the hover card names the session's model in the Session region", () => {
+    const { unmount } = render(
+      <RailRow node={sessionRailNode(apiNode({ model_name: "gemini-4-neon" }))} info={info()} actions={actions()} />,
+    );
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    const sessionRegion = within(panel).getByRole("region", { name: "Session" });
+    const model = within(sessionRegion).getByTestId("session-details-model");
+    // The model is a Session-region definition whose value is the caller's
+    // own label.
+    expect(model.closest("dd")).toBeTruthy();
+    expect(model.textContent).toBe("gemini-4-neon");
+    unmount();
+
+    render(<RailRow node={sessionRailNode(apiNode())} info={info()} actions={actions()} />);
+    const quietPanel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(quietPanel).queryByTestId("session-details-model")).toBeNull();
   });
 
   test("a truncated title stays recoverable from the context panel", () => {
@@ -983,6 +1107,226 @@ describe("compact session status", () => {
 
     const panel = hoverForTooltip(screen.getByText(title));
     expect(within(panel).getByText(title)).toBeTruthy();
+  });
+});
+
+function detailedThread(ref: string): ThreadReadResponse {
+  const read = activityDetailsThread(ref);
+  return {
+    thread: {
+      ...read.thread,
+      evener: {
+        ...read.thread.evener,
+        goal: { objective: "Ship the session hover card", status: "active", iterations: 1 },
+        manager: true,
+        reasoningEffort: "high",
+        reasoningEffortLevels: ["low", "high"],
+        supportsReasoning: true,
+      },
+    },
+  };
+}
+
+describe("session context card rail fields", () => {
+  test("the hover card lists task progress and the task in progress from rail data", () => {
+    renderRow({
+      tasks: { total: 7, done: 3, cancelled: 1, current_id: 5, current: "Fix the settle/drain race" },
+    });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    const activity = within(panel).getByRole("region", { name: "Activity" });
+    expect(within(activity).getByTestId("rail-context-tasks").textContent).toBe("4 / 7");
+    expect(within(activity).getByTestId("rail-context-current-task").textContent).toBe(
+      "Task 5 of 7 · Fix the settle/drain race",
+    );
+  });
+
+  test.each([
+    [
+      "a pending question",
+      { state: "awaiting", ask_pending: true, question: { text: "Which branch?", count: 1 } },
+      "Which branch?",
+    ],
+    [
+      "a pending approval with a target",
+      { state: "active", approval_pending: true, approval_tool: "write", approval_target: "/etc/hosts" },
+      "write: /etc/hosts",
+    ],
+    [
+      "a pending approval without a target",
+      { state: "active", approval_pending: true, approval_tool: "write" },
+      "write",
+    ],
+    ["a failure", { state: "errored", failure: { title: "Settle/drain race" } }, "Settle/drain race"],
+    [
+      "an idle session's last message",
+      { state: "idle", last_message: "Waiting on the drain fix" },
+      "Waiting on the drain fix",
+    ],
+  ] as const)("the header detail reports %s", (_name, overrides, expected) => {
+    renderRow(overrides);
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByTestId("rail-context-detail").textContent).toBe(expected);
+  });
+
+  test("a working session's last message stays out of the header detail", () => {
+    renderRow({ state: "active", last_message: "Waiting on the drain fix" });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).queryByTestId("rail-context-detail")).toBeNull();
+  });
+
+  test("the Session region names the session id and start time from rail data alone", () => {
+    const createdAt = "2026-09-12T19:00:00Z";
+    const session = renderRow({ created_at: createdAt });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    const sessionRegion = within(panel).getByRole("region", { name: "Session" });
+    expect(within(sessionRegion).getByTestId("session-details-id").textContent).toBe(session.session_id);
+    expect(within(sessionRegion).getByTestId("session-details-created").textContent).toBe(
+      new Date(createdAt).toLocaleString(),
+    );
+  });
+});
+
+function threadReadParams(client: FakeClient): unknown[] {
+  return client.calls.filter((call) => call.method === "thread/read").map((call) => call.params);
+}
+
+describe("session context card store reuse", () => {
+  test("hovering an unopened session renders instant rail facts without issuing a thread/read", () => {
+    const ref = "local:a";
+    const client = new FakeClient();
+    client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
+    connectionStore.setState({ state: "ready", client });
+    renderRow({ tasks: { total: 2, done: 1 } });
+
+    expect(existingEntryRoute(ref)).toBeUndefined();
+    const button = screen.getByRole("button", { name: "Fix flaky test" });
+    const panel = hoverForTooltip(button);
+
+    expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("1 / 2");
+    expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
+    expect(threadReadParams(client)).toHaveLength(0);
+    expect(threadsStore.getState().watchedThreads.has(ref)).toBe(false);
+    expect(existingEntryRoute(ref)).toBeUndefined();
+
+    fireEvent.mouseLeave(button);
+  });
+
+  test("a session already open in a pane renders its Goal, Usage, Directory, effort, and Role without a read", () => {
+    const ref = "local:a";
+    const client = new FakeClient();
+    connectionStore.setState({ state: "ready", client });
+    threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
+    renderRow({ tasks: { total: 2, done: 1 } });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
+    const usage = within(panel).getByRole("region", { name: "Usage" });
+    expect(within(usage).getByTestId("session-details-context")).toBeTruthy();
+    expect(within(usage).getByTestId("session-details-cost").textContent).toBe("~$1.00");
+    expect(within(usage).getByTestId("session-details-tokens")).toBeTruthy();
+    const workspace = within(panel).getByRole("region", { name: "Workspace" });
+    expect(within(workspace).getByTestId("session-details-cwd").textContent).toBe("/work/session");
+    const sessionRegion = within(panel).getByRole("region", { name: "Session" });
+    expect(within(sessionRegion).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
+    expect(within(sessionRegion).getByTestId("session-details-effort").textContent).toBe("high");
+    expect(within(sessionRegion).getByTestId("session-details-manager").closest("dd")).toBeTruthy();
+    expect(threadReadParams(client)).toHaveLength(0);
+  });
+
+  test("a session already watched in threadsStore renders its Goal and Usage without a read", () => {
+    const ref = "local:a";
+    const client = new FakeClient();
+    connectionStore.setState({ state: "ready", client });
+    threadsStore.setState({ watchedThreads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
+    renderRow();
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
+    expect(within(panel).getByRole("region", { name: "Usage" })).toBeTruthy();
+    expect(threadReadParams(client)).toHaveLength(0);
+  });
+
+  test("a short viewport keeps an enriched card to primary facts while Overview About keeps full accounting", () => {
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY]);
+    try {
+      const ref = "local:a";
+      threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
+      renderRow({
+        project: "prime-radiant",
+        updated_at: minutesAgo(3),
+        tasks: { total: 4, done: 2, current_id: 3, current: "Keep hover card inside 500px" },
+      });
+
+      const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+      expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
+      expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-context")).toBeTruthy();
+      expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("2 / 4");
+      expect(within(panel).getByTestId("rail-context-current-task").textContent).toContain(
+        "Keep hover card inside 500px",
+      );
+      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
+      expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
+      expect(within(panel).getByText("3m")).toBeTruthy();
+
+      // Secondary accounting and deep identity stay in Overview About on short viewports.
+      expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-tokens")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-cwd")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-id")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-manager")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-created")).toBeNull();
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  test("a landscape phone viewport keeps an enriched card to title, status, context ring, and core facts", () => {
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY]);
+    try {
+      const ref = "local:a";
+      threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
+      renderRow({
+        state: "active",
+        project: "prime-radiant",
+        updated_at: minutesAgo(3),
+        running_job_count: 1,
+        running_job_intent: "Running short-viewport browser checks",
+        watch_count: 2,
+        armed_watch_count: 1,
+        subagents: { running: 1, failed: 1, done: 4 },
+        tasks: { total: 7, done: 3, current_id: 4, current: "Verify landscape phone bounds" },
+      });
+
+      const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+      expect(within(panel).getByText("Fix flaky test")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-context")).toBeTruthy();
+      expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
+      expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
+      expect(within(panel).getByText("3m")).toBeTruthy();
+
+      // Goal, Activity grid, secondary workspace/pin rows, and deep accounting
+      // stay in Overview About on tight viewports so full titles remain unclipped.
+      expect(within(panel).queryByText("prime-radiant")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
+      expect(within(panel).queryByTestId("rail-context-detail")).toBeNull();
+      expect(within(panel).queryByTestId("rail-context-jobs")).toBeNull();
+      expect(within(panel).queryByTestId("rail-context-tasks")).toBeNull();
+      expect(within(panel).queryByTestId("rail-context-current-task")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-cwd")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-id")).toBeNull();
+    } finally {
+      restoreViewport();
+    }
   });
 });
 
@@ -1143,9 +1487,13 @@ describe("row alignment", () => {
   });
 
   test("the title button reset preserves the rail label's explicit UI font size", () => {
-    const buttonReset = topRuleBlock(RAIL_CSS, ".sessionTitle .label");
+    const buttonReset = topRuleBlock(RAIL_CSS, ".sessionTitleButton");
     expect(buttonReset).toContain("font-family: inherit");
     expect(buttonReset).not.toMatch(/(?:^|\s)font:\s*inherit/);
+  });
+
+  test("the title's block presentation comes from HoverCard, not a rail-side reach-in", () => {
+    expect(RAIL_CSS).not.toMatch(/\.sessionTitle(?![A-Za-z])/);
   });
 });
 
@@ -1155,7 +1503,7 @@ describe("touch tap floor (RailRow.module.css, any-pointer: coarse)", () => {
   const coarseBlock = mediaBlock(RAIL_CSS, "any-pointer: coarse");
 
   test("long-press-enabled session titles meet the 44px floor in both dimensions", () => {
-    const rule = nestedRuleBlock(coarseBlock, ".sessionTitle button.label");
+    const rule = nestedRuleBlock(coarseBlock, ".label.sessionTitleButton");
     expect(rule).toContain("min-width: var(--tap-min)");
     expect(rule).toContain("min-height: var(--tap-min)");
   });
@@ -1946,11 +2294,21 @@ describe("project row", () => {
     expect(screen.getByText("prime-radiant")).toBeTruthy();
   });
 
-  test("shows an attention Badge when rollup_attn is nonzero, hides it when zero", () => {
+  test("shows an inline uncolored count beside the name when rollup_attn is nonzero, hides it when zero", () => {
     const { rerender } = render(
-      <RailRow node={projectRailNode(apiProject({ rollup_attn: 3 }))} info={info()} actions={actions()} />,
+      <RailRow
+        node={projectRailNode(apiProject({ rollup_attn: 3 }))}
+        info={info({ hasChildren: true })}
+        actions={actions()}
+      />,
     );
-    expect(screen.getByText("3")).toBeTruthy();
+    const count = screen.getByText("3");
+    const titleLine = screen.getByText("Proj").closest(`.${railStyles.titleLine}`);
+    expect(titleLine?.contains(count)).toBe(true);
+    expect(count.closest(`.${railStyles.rightSlot}`)).toBeNull();
+    expect(count.dataset.hue).toBeUndefined();
+    const chevron = screen.getByTestId("rail-chevron");
+    expect(Boolean(count.compareDocumentPosition(chevron) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
     rerender(<RailRow node={projectRailNode(apiProject({ rollup_attn: 0 }))} info={info()} actions={actions()} />);
     expect(screen.queryByText("0")).toBeNull();
@@ -2261,7 +2619,7 @@ describe("roving-tabindex integration (Tree + RailRow)", () => {
       act(() => vi.advanceTimersByTime(300));
 
       const card = screen.getByRole("tooltip");
-      expect(within(card).getByText("Session")).toBeTruthy();
+      expect(within(card).getByRole("region", { name: "Summary" })).toBeTruthy();
       expect(row.getAttribute("aria-describedby")).toBe(card.id);
     } finally {
       vi.useRealTimers();
@@ -2468,7 +2826,7 @@ describe("shared right slot (RailRow.module.css)", () => {
     expect(revealTargets).toEqual(
       expect.arrayContaining([
         '.railRow[data-row-focused="true"] .actions',
-        '.actions:has(button[aria-expanded="true"])',
+        '.actions:has([data-open="true"])',
         ".railRow:hover .actions",
       ]),
     );
@@ -2484,7 +2842,7 @@ describe("shared right slot (RailRow.module.css)", () => {
     const flipBlock = nestedRuleBlock(flipMedia, '.railRow[data-row-focused="true"] .rightSlot > :not(.actions)');
     for (const selector of [
       '.railRow[data-row-focused="true"] .rightSlot > :not(.actions)',
-      '.rightSlot:has(button[aria-expanded="true"]) > :not(.actions)',
+      '.rightSlot:has([data-open="true"]) > :not(.actions)',
       ".railRow:hover .rightSlot > :not(.actions)",
     ]) {
       expect(flipMedia).toContain(selector);
@@ -2665,5 +3023,102 @@ describe("host group row", () => {
     expect(screen.queryByTestId("rail-row-signal")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.getByTestId("rail-row-host-group").textContent).toBe("devbox");
+  });
+});
+
+// The unread marker is a read signal, not a status: a session can need you with
+// nothing new to read, or carry new replies that need nothing from you.
+describe("unread marker", () => {
+  test("an unread session leads its age with the marker in both Compact and Three lines", () => {
+    const node = sessionRailNode(apiNode({ updated_at: new Date(Date.now() - 60_000).toISOString() }), {
+      unseen: true,
+    });
+    const { rerender } = render(<RailRow node={node} info={info()} actions={actions()} />);
+    const compactUnread = screen.getByTestId("rail-row-unread");
+    const compactAge = screen.getByTestId("rail-row-time");
+    expect(Boolean(compactUnread.compareDocumentPosition(compactAge) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    rerender(
+      <RailFlatContext.Provider value={true}>
+        <RailRow node={node} info={info()} actions={actions()} />
+      </RailFlatContext.Provider>,
+    );
+    const flatUnread = screen.getByTestId("rail-row-unread");
+    const flatAge = screen.getByTestId("rail-row-time");
+    expect(Boolean(flatUnread.compareDocumentPosition(flatAge) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+
+  test("a session with nothing new to read shows no marker", () => {
+    render(<RailRow node={sessionRailNode(apiNode())} info={info()} actions={actions()} />);
+    expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+  });
+
+  test("a row that needs you but has been read shows the needs-you dot and no unread marker", () => {
+    render(
+      <RailRow
+        node={sessionRailNode(apiNode({ state: "awaiting", ask_pending: true }))}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+    expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+    expect(within(screen.getByTestId("rail-row-signal")).getByRole("img", { name: "Needs you" })).toBeTruthy();
+  });
+
+  test("a finished row with new replies shows the unread marker and no status dot", () => {
+    render(
+      <RailRow
+        node={sessionRailNode(apiNode({ state: "idle" }), { unseen: true })}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+    expect(screen.getByTestId("rail-row-unread")).toBeTruthy();
+    expect(screen.queryByTestId("rail-row-signal")).toBeNull();
+  });
+});
+
+describe("band row counts", () => {
+  const bandNode = (band: BandRailNode["band"], count: number): BandRailNode => ({
+    id: `band:${band}`,
+    kind: "band",
+    band,
+    expanded: true,
+    children: Array.from({ length: count }, (_, idx) => sessionRailNode(apiNode({ ref: `local:${band}-${idx}` }))),
+  });
+
+  test.each([
+    { band: "needsYou" as const, count: 2 },
+    { band: "working" as const, count: 6 },
+    { band: "idle" as const, count: 1 },
+  ])("renders an uncolored inline count beside the label for $band", ({ band, count }) => {
+    render(<RailRow node={bandNode(band, count)} info={info({ hasChildren: true })} actions={actions()} />);
+    const numberEl = screen.getByTestId("rail-row-band-count");
+    expect(numberEl.textContent).toBe(String(count));
+    expect(numberEl.dataset.hue).toBeUndefined();
+    const titleLine = screen.getByTestId("rail-row-band").querySelector(`.${railStyles.titleLine}`);
+    expect(titleLine?.contains(numberEl)).toBe(true);
+    const chevron = screen.getByTestId("rail-chevron");
+    expect(Boolean(numberEl.compareDocumentPosition(chevron) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+
+  test("desktop two-line session aligns the right slot with the title row above the full-width why line and keeps firstElementChild clickable", () => {
+    const rowInfo = info();
+    const node = sessionRailNode(
+      apiNode({ state: "awaiting", ask_pending: true, updated_at: new Date(Date.now() - 60_000).toISOString() }),
+      { live: "question" },
+    );
+    const { container } = render(<RailRow node={node} info={rowInfo} actions={actions()} />);
+    const row = container.querySelector<HTMLElement>("[data-session-ref]");
+    const why = screen.getByTestId("rail-row-why");
+    const age = screen.getByTestId("rail-row-time");
+    expect(row?.classList.contains(railStyles.stackedRow as string)).toBe(true);
+    expect(row?.firstElementChild?.classList.contains(railStyles.textCol as string)).toBe(true);
+    expect(row?.firstElementChild?.contains(screen.getByTestId("rail-row-title"))).toBe(true);
+    expect(row?.firstElementChild?.contains(why)).toBe(false);
+    expect(age.closest(`.${railStyles.rightSlot}`)?.parentElement).toBe(row);
+    expect(why.closest(`.${railStyles.belowRow}`)?.parentElement).toBe(row);
+    fireEvent.click(row?.firstElementChild as HTMLElement);
+    expect(rowInfo.activate).toHaveBeenCalledTimes(1);
   });
 });

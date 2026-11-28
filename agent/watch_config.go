@@ -131,9 +131,8 @@ func (jm *jobManager) configureWatchWithHooks(a watchArgs, hooks watchConfigureH
 	if a.Send != nil && a.ReceiverSendInternal {
 		sendTo = strings.TrimSpace(a.Send.To)
 	}
-	// The Slot is filled in below, once the request has earned an id. Every use
-	// of the key above that point is a clear or a terminal catch-up, and neither
-	// carries a slot: a fresh id would build a key that matches nothing.
+	// The Slot is filled in below, once the request has earned an id. Terminal
+	// catch-up never carries a slot (timers are excluded by watchArgsSupportsTerminalCatchup).
 	key := watchKey{
 		VisibleSessionID:   jm.sessionID,
 		Target:             a.Target,
@@ -150,54 +149,24 @@ func (jm *jobManager) configureWatchWithHooks(a watchArgs, hooks watchConfigureH
 	// goes into the key's Slot and through validateWatchConfig into the
 	// config, so the key's Slot, the config's slot, and the config's watchID
 	// are all the same id.
-	if !a.Clear && watchArgsIsTimer(a) {
+	if watchArgsIsTimer(a) {
 		key.Slot = jobstore.NewWatchID()
 	}
 	cfg, err := jm.validateWatchConfig(a, key.Slot)
 	if err != nil {
 		return watchResult{}, err
 	}
-	return jm.installWatch(key, cfg, hooks)
+	return jm.installWatch(a, key, cfg, hooks)
 }
 
 // validateWatchRequest runs the checks a request must pass before it is
 // entitled to an id. done reports that the request was answered here, as a
-// clear, a terminal catch-up or a rejection, and result and err are its
-// answer; otherwise the request is a valid install.
+// terminal catch-up or a rejection, and result and err are its answer;
+// otherwise the request is a valid install.
 func (jm *jobManager) validateWatchRequest(a watchArgs, key watchKey) (result watchResult, done bool, err error) {
-	if a.Clear && jm.hasWatchClearState(key) {
-		result, err := jm.clearWatch(key)
-		return result, true, err
-	}
 	if err := jm.validateWatchTarget(a.Target); err != nil {
-		// Clearing is idempotent regardless of target state: once a job goes
-		// terminal its concrete watch auto-removes, so a clear on that target must
-		// be a no-op success rather than target_terminal. A genuinely-missing
-		// target still returns its original target_not_found.
-		if a.Clear {
-			if _, _, terminal, statusErr := jm.terminalWatchTargetStatus(a.Target); statusErr == nil && terminal {
-				result, err := jm.clearWatch(key)
-				return result, true, err
-			}
-			return watchResult{}, true, err
-		}
-		// An output_match-only watch on an already-terminal job is served as a
-		// one-shot catch-up scan of retained output rather than rejected (spec
-		// §7.1 "Terminal target"). Any other terminal request, and target_not_found,
-		// keep their original error. terminalWatchTargetStatus resolves the terminal
-		// status directly rather than parsing the error string.
-		if watchArgsIsOutputMatchOnly(a) {
-			status, reason, terminal, statusErr := jm.terminalWatchTargetStatus(a.Target)
-			if statusErr != nil {
-				return watchResult{}, true, statusErr
-			}
-			if terminal {
-				if sendErr := validateWatchSendArgs(a); sendErr != nil {
-					return watchResult{}, true, sendErr
-				}
-				result, err := jm.runTerminalCatchup(a, key, status, reason)
-				return result, true, err
-			}
+		if result, handled, catchupErr := jm.tryTerminalCatchup(a, key); handled {
+			return result, true, catchupErr
 		}
 		return watchResult{}, true, err
 	}
@@ -206,10 +175,6 @@ func (jm *jobManager) validateWatchRequest(a watchArgs, key watchKey) (result wa
 	}
 	if err := validateWatchTriggerShape(a); err != nil {
 		return watchResult{}, true, err
-	}
-	if a.Clear {
-		result, err := jm.clearWatch(key)
-		return result, true, err
 	}
 	// Session-target shape checks are specific to configureWatch's session targets
 	// (caller, *); a concrete launch target never reaches them, so they stay here
@@ -220,15 +185,12 @@ func (jm *jobManager) validateWatchRequest(a watchArgs, key watchKey) (result wa
 		}
 		return watchResult{}, true, errors.New(`invalid_request: output_match watches concrete job output; session-source watches use events and, for assistant.tool, event_filter`)
 	}
-	if a.Send != nil && a.Send.IncludeExcerpt && isWatchSessionTarget(a.Target) {
-		return watchResult{}, true, errors.New("invalid_request: include_excerpt requires a concrete job target; session-target frames carry bounded event payloads, not output excerpts")
-	}
 	return watchResult{}, false, nil
 }
 
 // installWatch registers cfg under key, replacing an existing watch or reviving
 // a detached one, and runs the level-trigger attach scan. It takes jm.mu itself.
-func (jm *jobManager) installWatch(key watchKey, cfg *watchConfig, hooks watchConfigureHooks) (watchResult, error) {
+func (jm *jobManager) installWatch(a watchArgs, key watchKey, cfg *watchConfig, hooks watchConfigureHooks) (watchResult, error) {
 	jm.mu.Lock()
 	if !isWatchSessionTarget(key.Target) && !isWatchableConcreteJobLocked(jm.running[key.Target]) {
 		jm.mu.Unlock()
@@ -236,6 +198,9 @@ func (jm *jobManager) installWatch(key watchKey, cfg *watchConfig, hooks watchCo
 			hooks.beforeTargetRevalidate(key.Target)
 		}
 		if err := jm.validateWatchTarget(key.Target); err != nil {
+			if result, handled, catchupErr := jm.tryTerminalCatchup(a, key); handled {
+				return result, catchupErr
+			}
 			return watchResult{}, err
 		}
 		jm.mu.Lock()
@@ -382,20 +347,58 @@ func watchArgsIsTimer(a watchArgs) bool {
 }
 
 // watchArgsIsOutputMatchOnly reports whether a watch request carries an
-// output_match condition and NO other trigger source — the only shape eligible
-// for terminal catch-up (spec §7.1 "Terminal target"). events/progress/every on a
-// terminal target can never fire, so they still fail target_terminal. Clear
-// requests are never catch-up. A time field is excluded too: catch-up runs
-// before validateWatchTriggerShape, so admitting that shape would serve a scan
-// instead of the timer rules' correction. A note is not a trigger — it is the
-// watch's prose payload — so it rides the scan's notification like any other.
+// output_match condition and no other trigger source. Combined with
+// watchArgsIsProgressOnly, these are the only shapes eligible for terminal
+// catch-up. A time field is excluded because catch-up runs before
+// validateWatchTriggerShape, so admitting that shape would serve a scan instead
+// of the timer rules' correction. A note is not a trigger (it is the watch's
+// prose payload), so it rides the scan's notification like any other.
 func watchArgsIsOutputMatchOnly(a watchArgs) bool {
-	return !a.Clear &&
-		a.OutputMatch != "" &&
+	return a.OutputMatch != "" &&
 		len(a.Events) == 0 &&
 		a.Every == 0 &&
 		a.ProgressIntervalMS == 0 &&
 		!watchArgsIsTimer(a)
+}
+
+// watchArgsIsProgressOnly reports whether a watch request carries a
+// progress_interval_ms trigger and no other trigger source. Like
+// watchArgsIsOutputMatchOnly, it is eligible for terminal catch-up on an
+// already-terminal owned concrete shell job, returning the terminal status
+// without installing a live watch or emitting a progress tick.
+func watchArgsIsProgressOnly(a watchArgs) bool {
+	return a.ProgressIntervalMS > 0 &&
+		a.OutputMatch == "" &&
+		len(a.Events) == 0 &&
+		a.Every == 0 &&
+		a.EventFilter == nil &&
+		!watchArgsIsTimer(a)
+}
+
+func watchArgsSupportsTerminalCatchup(a watchArgs) bool {
+	return watchArgsIsOutputMatchOnly(a) || watchArgsIsProgressOnly(a)
+}
+
+// tryTerminalCatchup serves an output_match-only or progress_interval_ms-only
+// watch on an already-terminal owned concrete job as a one-shot catch-up.
+// Finalizing jobs, missing targets, nested-owned targets, and ineligible
+// trigger shapes return handled=false so the caller preserves its target error.
+func (jm *jobManager) tryTerminalCatchup(a watchArgs, key watchKey) (watchResult, bool, error) {
+	if !watchArgsSupportsTerminalCatchup(a) {
+		return watchResult{}, false, nil
+	}
+	status, reason, terminal, statusErr := jm.terminalWatchTargetStatus(a.Target)
+	if statusErr != nil {
+		return watchResult{}, true, statusErr
+	}
+	if !terminal {
+		return watchResult{}, false, nil
+	}
+	if sendErr := validateWatchSendArgs(a); sendErr != nil {
+		return watchResult{}, true, sendErr
+	}
+	result, err := jm.runTerminalCatchup(a, key, status, reason)
+	return result, true, err
 }
 
 // parentObserverRepair is the repair shape appended to a validation error when
@@ -771,8 +774,6 @@ func normalizedWatchConfigHash(a watchArgs) string {
 	}
 	if a.Send != nil {
 		snapshot.SendTo = a.Send.To
-		snapshot.SendMessage = a.Send.Message
-		snapshot.IncludeExcerpt = a.Send.IncludeExcerpt
 	}
 	// snapshot contains only strings, ints, bools, and slices of strings, so the
 	// standard encoder cannot fail. The receiver fields are hashed in place rather
@@ -854,6 +855,5 @@ func cloneWatchSendArgs(send *watchSendArgs) *watchSendArgs {
 	if send == nil {
 		return nil
 	}
-	clone := *send
-	return &clone
+	return &watchSendArgs{To: send.To}
 }
