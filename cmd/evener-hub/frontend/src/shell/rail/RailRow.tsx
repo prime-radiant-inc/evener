@@ -15,8 +15,9 @@
 // daemon with no pending question is a finished turn and reads idle. A warning
 // yields to work already in flight. Idle and ended rows have no indicator. The
 // stable one-line rhythm keeps the
-// title list scannable while the HoverCard preserves project, host, branch,
-// jobs, subagents, watches, tier, and age without permanent visual noise.
+// title list scannable while the HoverCard composes the same About summary the
+// Overview pane shows - project, host, branch, jobs, subagents, watches, model,
+// tier, and age - without permanent visual noise.
 //
 // CLASS.actions (RailRow.module.css) is what makes the "..." trigger (and a
 // project row's "+") quiet: transparent/borderless by default, revealed only
@@ -60,25 +61,28 @@ import {
   useContext,
   useRef,
 } from "react";
-import { settingsURLWithQuery } from "../../panes/settings/settingsHost";
 import {
-  relativeAge,
-  selectDisplaySources,
-  selectPinSectionSummaries,
-  selectSources,
-} from "../../stores/navigation/selectors";
+  SessionAboutGroup,
+  SessionAboutHeader,
+  SessionAboutPropertyGroup,
+  SessionAboutStack,
+  SessionHostValue,
+  SessionMetricGrid,
+  SessionModelValue,
+  sessionDetailRow,
+} from "../../panes/session/chrome/SessionAboutParts";
+import { useSessionHost } from "../../panes/session/chrome/useSessionHost";
+import { settingsURLWithQuery } from "../../panes/settings/settingsHost";
+import { relativeAge, selectPinSectionSummaries, selectSources } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
 import {
   Button,
   type CadenceState,
   Chevron,
-  Eyebrow,
   HoverCard,
   IconButton,
   Menu,
   type MenuItem,
-  PropertyList,
-  type PropertyListRow,
   Skeleton,
   STATE_LABELS,
   StatusDot,
@@ -132,10 +136,6 @@ const CLASS = {
   meta: requireClass(styles.meta, "RailRow.module.css", "meta"),
   label: requireClass(styles.label, "RailRow.module.css", "label"),
   sessionTitleButton: requireClass(styles.sessionTitleButton, "RailRow.module.css", "sessionTitleButton"),
-  contextCard: requireClass(styles.contextCard, "RailRow.module.css", "contextCard"),
-  contextHead: requireClass(styles.contextHead, "RailRow.module.css", "contextHead"),
-  contextStatus: requireClass(styles.contextStatus, "RailRow.module.css", "contextStatus"),
-  contextSummary: requireClass(styles.contextSummary, "RailRow.module.css", "contextSummary"),
   quotaWait: requireClass(styles.quotaWait, "RailRow.module.css", "quotaWait"),
   why: requireClass(styles.why, "RailRow.module.css", "why"),
   whyReason: requireClass(styles.whyReason, "RailRow.module.css", "whyReason"),
@@ -437,31 +437,6 @@ function SessionMenuRow({ session, actions }: { session: RailSession; actions: R
   );
 }
 
-// A row's host reachability, derived from the manifest's sources (Component
-// 06a) keyed by the row's own host_id. This is deliberately NOT part of the
-// row schema and does NOT reuse Dormant: Jesse's standing decision keeps
-// Dormant meaning "never run". Unknown hosts - including the many RailRow
-// tests that render a row with no manifest store state at all - read as
-// ONLINE, so the badge is purely additive and existing rows keep their
-// meaning. The selector returns a primitive, so a fresh inline closure each
-// render is safe for the store's reference-equality check.
-//
-// The DISPLAY view, not the settled one: a badge reports what the rail knows
-// about the host, and a manifest re-read (loading/stale) must not blank the
-// last reading - that flipped every offline badge back to online for the length
-// of the refresh (round nine). A host the fresh manifest has dropped still
-// leaves its rows reading online once the NEW manifest lands, which is the
-// unchanged "unknown host" contract below.
-function useHostOnline(hostId: string | undefined): boolean {
-  return useNavigationStore((state) => {
-    // No host to consult (a flat row asking whether its spawn needs a
-    // gate): reads as online, the same default an unknown host gets below.
-    if (hostId === undefined) return true;
-    const source = selectDisplaySources(state).find((candidate) => candidate.id === hostId);
-    return source ? source.online : true;
-  });
-}
-
 // Launchability is a different question from the display flag above: a
 // host can take a launch only while the SETTLED manifest names it and it
 // reads online - the same judgment Spawn's own hostChoice makes. A host
@@ -628,13 +603,6 @@ function sessionStatusLabel(
   return { kind: "state", text: label.charAt(0).toUpperCase() + label.slice(1) };
 }
 
-// Every fact wraps: the card is where the reader confirms which session
-// this is, so an ellipsis would hide the part that tells two apart. A fact
-// the session doesn't have is left out rather than shown blank.
-function contextRow(label: string, value: string | undefined, mono = false): PropertyListRow[] {
-  return value === undefined || value === "" ? [] : [{ label, value, mono, wrap: true }];
-}
-
 function subagentContext(session: RailSession): string | undefined {
   const tally = session.subagents;
   if (tally === undefined) return undefined;
@@ -654,7 +622,10 @@ function SessionContextCard({
   effectiveState: string;
   notStarted: boolean;
 }) {
-  const hostOnline = useHostOnline(session.host_id);
+  // The hover card and the Overview About pane name the host the same way:
+  // one manifest label, with the offline marker only when the host is down,
+  // and no host row at all on a hub that is its own only host.
+  const host = useSessionHost(session.ref, session.host_id);
   const pinSection = useNavigationStore((state) => {
     if (session.pin_section_id === undefined || !isTopLevelSession(session)) return undefined;
     return (
@@ -674,34 +645,64 @@ function SessionContextCard({
   const read = useSessionActivityRead(session.ref, state === "working");
   const now = useRailNow();
   const status = sessionStatusLabel(session, state, notStarted, read, now);
+  const modelName = session.model_name || session.model;
+  const tier = session.tier !== undefined && session.tier !== "current" ? session.tier : undefined;
+  const age = relativeAge(session.updated_at, now);
+  const subagents = subagentContext(session);
+  // About's metric grid owns the 2x2 activity layout; a quiet session drops
+  // the whole group rather than leaving an empty section and its hairline.
+  const activityItems = [
+    jobs > 0 ? { key: "jobs", label: "Jobs", value: `${jobs} running`, testId: "rail-context-jobs" } : null,
+    subagents !== undefined
+      ? { key: "subagents", label: "Subagents", value: subagents, testId: "rail-context-subagents" }
+      : null,
+    watches > 0
+      ? {
+          key: "watches",
+          label: "Watches",
+          value: watchCountLabel(armedWatches, watches),
+          testId: "rail-context-watches",
+        }
+      : null,
+  ];
   return (
-    <div className={CLASS.contextCard} data-state={state}>
-      <div className={CLASS.contextHead}>
-        <Eyebrow as="span">Session</Eyebrow>
-        <span
-          className={CLASS.contextStatus}
-          data-testid="rail-context-status"
-          data-status-kind={status.kind}
-          data-hue={state === "needs-you" ? "attention" : state === "failed" ? "danger" : undefined}
-        >
-          {status.text}
-        </span>
-      </div>
-      <div className={CLASS.contextSummary}>{session.title}</div>
-      <PropertyList
+    <SessionAboutStack compact dataState={state}>
+      <SessionAboutHeader
+        title={session.title}
+        state={state}
+        statusText={status.text}
+        statusKind={status.kind}
+        statusTestId="rail-context-status"
+        statusTone={state === "needs-you" ? "attention" : state === "failed" ? "danger" : undefined}
+      />
+      {activityItems.some((item) => item !== null) ? (
+        <SessionAboutGroup label="Activity">
+          <SessionMetricGrid items={activityItems} />
+        </SessionAboutGroup>
+      ) : null}
+      <SessionAboutPropertyGroup
+        label="Workspace"
         rows={[
-          ...contextRow("Project", session.project),
-          ...contextRow("Host", session.host_id ? offlineHostLabel(session.host_id, hostOnline) : undefined, true),
-          ...contextRow("Branch", session.branch, true),
-          ...contextRow("Jobs", jobs > 0 ? `${jobs} running` : undefined),
-          ...contextRow("Subagents", subagentContext(session)),
-          ...contextRow("Watches", watches > 0 ? watchCountLabel(armedWatches, watches) : undefined),
-          ...contextRow("Pinned", pinSection),
-          ...contextRow("Tier", session.tier !== undefined && session.tier !== "current" ? session.tier : undefined),
-          ...contextRow("Age", relativeAge(session.updated_at, now)),
+          session.project ? sessionDetailRow("Project", session.project) : null,
+          session.branch ? sessionDetailRow("Branch", session.branch, { mono: true }) : null,
+          host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
       />
-    </div>
+      <SessionAboutPropertyGroup
+        label="Session"
+        rows={[
+          modelName
+            ? sessionDetailRow("Model", <SessionModelValue label={modelName} />, {
+                testId: "session-details-model",
+                mono: true,
+              })
+            : null,
+          pinSection ? sessionDetailRow("Pinned", pinSection) : null,
+          tier ? sessionDetailRow("Tier", tier) : null,
+          age ? sessionDetailRow("Updated", age) : null,
+        ]}
+      />
+    </SessionAboutStack>
   );
 }
 

@@ -24,6 +24,7 @@ import { navigationStore, resetNavigationStoreForTests } from "../../stores/navi
 import { resetThreadsStoreForTests } from "../../stores/threads";
 import { blockBody, mediaBlock, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { LONG_PRESS_MS } from "../../widgets/hovercard";
+import propertyListStyles from "../../widgets/propertylist/propertylist.module.css";
 import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { Tree, type TreeRowInfo } from "../../widgets/tree";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
@@ -657,17 +658,30 @@ describe("compact session status", () => {
     render(<RailRow node={sessionRailNode(session)} info={info()} actions={actions()} />);
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByText("Session")).toBeTruthy();
-    expect(within(panel).getByText("Working")).toBeTruthy();
-    expect(within(panel).getByText("Fix flaky test")).toBeTruthy();
-    expect(within(panel).getByText("prime-radiant")).toBeTruthy();
-    expect(within(panel).getByText("buildbox")).toBeTruthy();
-    expect(within(panel).getByText("sidebar-status-dots")).toBeTruthy();
-    expect(within(panel).getByText("2 running")).toBeTruthy();
-    expect(within(panel).getByText("1 running, 4 done")).toBeTruthy();
-    expect(within(panel).getByText("3 watches · 1 armed")).toBeTruthy();
-    expect(within(panel).getByText("archived")).toBeTruthy();
-    expect(within(panel).getByText("2m")).toBeTruthy();
+    // The card composes the same About regions as the Overview pane, not a
+    // rail-only eyebrow and property list.
+    const summary = within(panel).getByRole("region", { name: "Summary" });
+    const activity = within(panel).getByRole("region", { name: "Activity" });
+    const workspace = within(panel).getByRole("region", { name: "Workspace" });
+    const sessionRegion = within(panel).getByRole("region", { name: "Session" });
+
+    const status = within(summary).getByTestId("rail-context-status");
+    expect(status.textContent).toBe("Working");
+    // One decorative dot beside the caller's own status words.
+    expect(status.querySelectorAll('[data-state="working"][aria-hidden="true"]')).toHaveLength(1);
+    expect(within(summary).getByText("Fix flaky test")).toBeTruthy();
+
+    // Activity is About's 2x2 metric grid.
+    expect(activity.querySelector("dl")).toBeTruthy();
+    expect(within(activity).getByTestId("rail-context-jobs").textContent).toBe("2 running");
+    expect(within(activity).getByTestId("rail-context-subagents").textContent).toBe("1 running, 4 done");
+    expect(within(activity).getByTestId("rail-context-watches").textContent).toBe("3 watches · 1 armed");
+
+    expect(within(workspace).getByText("prime-radiant")).toBeTruthy();
+    expect(within(workspace).getByText("buildbox")).toBeTruthy();
+    expect(within(workspace).getByText("sidebar-status-dots")).toBeTruthy();
+    expect(within(sessionRegion).getByText("archived")).toBeTruthy();
+    expect(within(sessionRegion).getByText("2m")).toBeTruthy();
   });
 
   // #3637: a working row's compact status names what the session last set out
@@ -677,6 +691,10 @@ describe("compact session status", () => {
   // looking.
   test("a working session's context status names its latest tool intent", async () => {
     const client = new FakeClient();
+    // A multi-line intent must arrive whole: the status is the caller's own
+    // words, not a truncated label, and the only glyph beside it is the
+    // decorative state dot.
+    const intent = "Reading the board's row tests.\nChecking the hover card's regions.";
     client.on("evener/activity/read", () => ({
       sessions: [
         {
@@ -684,7 +702,7 @@ describe("compact session status", () => {
           minutes: [0, 0, 0, 0, 0, 0, 0],
           runningSubagents: 0,
           quietForMs: 0,
-          latestIntent: "Reading the board's row tests.",
+          latestIntent: intent,
         },
       ],
     }));
@@ -695,7 +713,9 @@ describe("compact session status", () => {
     await waitFor(() =>
       expect(within(panel).getByTestId("rail-context-status").getAttribute("data-status-kind")).toBe("intent"),
     );
-    expect(within(panel).getByTestId("rail-context-status").textContent).toBe("Reading the board's row tests.");
+    const status = within(panel).getByTestId("rail-context-status");
+    expect(status.textContent).toBe(intent);
+    expect(status.querySelectorAll('[data-state="working"][aria-hidden="true"]')).toHaveLength(1);
   });
 
   // A working session whose model call waits out a usage limit until a known
@@ -860,15 +880,19 @@ describe("compact session status", () => {
   });
 
   test.each([
-    ["warning", { state: "warning" }, "Warning"],
-    ["needs_response rest", { state: "awaiting", ask_pending: false }, "Idle"],
-    ["pending question", { state: "awaiting", ask_pending: true }, "Question waiting"],
-    ["pending approval", { state: "active", approval_pending: true }, "Approval waiting"],
-  ] as const)("the context panel preserves the %s status vocabulary", (_name, overrides, expected) => {
+    ["warning", { state: "warning" }, "Warning", "attention"],
+    ["needs_response rest", { state: "awaiting", ask_pending: false }, "Idle", null],
+    ["pending question", { state: "awaiting", ask_pending: true }, "Question waiting", "attention"],
+    ["pending approval", { state: "active", approval_pending: true }, "Approval waiting", "attention"],
+    ["failure", { state: "errored" }, "Failed", "danger"],
+  ] as const)("the context panel preserves the %s status vocabulary", (_name, overrides, expected, hue) => {
     render(<RailRow node={sessionRailNode(apiNode(overrides))} info={info()} actions={actions()} />);
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByText(expected)).toBeTruthy();
+    const status = within(panel).getByTestId("rail-context-status");
+    expect(status.textContent).toBe(expected);
+    // The shared About header carries the semantic tone on data-hue.
+    expect(status.getAttribute("data-hue")).toBe(hue);
   });
 
   test("the context panel agrees that a quiet dormant ended session has not started", () => {
@@ -943,6 +967,7 @@ describe("compact session status", () => {
       { id: "local", label: "Local", kind: "local", online: true },
       { id: "buildbox", label: "buildbox", kind: "ssh", online: false },
     ]);
+    connectionStore.setState({ state: "ready" });
     render(
       <RailRow
         node={sessionRailNode(apiNode({ ref: "buildbox:abc", host_id: "buildbox" }))}
@@ -952,7 +977,9 @@ describe("compact session status", () => {
     );
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByText("buildbox (offline)")).toBeTruthy();
+    // About's shared host value: the manifest label plus the offline marker.
+    expect(within(panel).getByTestId("session-details-host").textContent).toContain("buildbox");
+    expect(within(panel).getByTestId("session-details-host-state").getAttribute("data-online")).toBe("false");
   });
 
   test("the open context panel keeps an offline host during manifest revalidation", () => {
@@ -961,6 +988,7 @@ describe("compact session status", () => {
       { id: "buildbox", label: "buildbox", kind: "ssh", online: false },
     ];
     seedSources(sources);
+    connectionStore.setState({ state: "ready" });
     render(
       <RailRow
         node={sessionRailNode(apiNode({ ref: "buildbox:abc", host_id: "buildbox" }))}
@@ -970,10 +998,10 @@ describe("compact session status", () => {
     );
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByText("buildbox (offline)")).toBeTruthy();
+    expect(within(panel).getByTestId("session-details-host-state").getAttribute("data-online")).toBe("false");
 
     act(() => seedSources(sources, { loading: true, stale: true }));
-    expect(within(panel).getByText("buildbox (offline)")).toBeTruthy();
+    expect(within(panel).getByTestId("session-details-host-state").getAttribute("data-online")).toBe("false");
 
     act(() =>
       seedSources([
@@ -981,8 +1009,73 @@ describe("compact session status", () => {
         { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
       ]),
     );
-    expect(within(panel).getByText("buildbox")).toBeTruthy();
-    expect(within(panel).queryByText("buildbox (offline)")).toBeNull();
+    expect(within(panel).getByTestId("session-details-host").textContent).toContain("buildbox");
+    expect(within(panel).queryByTestId("session-details-host-state")).toBeNull();
+  });
+
+  // The hover card speaks About's shared host contract: a hub that is its own
+  // only host names no host at all, even while the connection is down.
+  test("a single-host local session's hover card omits the host row while disconnected", () => {
+    seedSources([{ id: "local", label: "Local", kind: "local", online: true }]);
+    connectionStore.setState({ state: "reconnecting" });
+    render(
+      <RailRow
+        node={sessionRailNode(apiNode({ ref: "local:a", host_id: "local" }))}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByRole("region", { name: "Workspace" })).toBeTruthy();
+    expect(within(panel).queryByTestId("session-details-host")).toBeNull();
+  });
+
+  // While the hub itself is unreachable every host reads offline, exactly as
+  // the Overview About pane judges it.
+  test("a remote session's hover card marks its host offline while the hub is disconnected", () => {
+    seedSources([
+      { id: "local", label: "Local", kind: "local", online: true },
+      { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+    ]);
+    connectionStore.setState({ state: "reconnecting" });
+    render(
+      <RailRow
+        node={sessionRailNode(apiNode({ ref: "buildbox:abc", host_id: "buildbox" }))}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByTestId("session-details-host").textContent).toContain("buildbox");
+    expect(within(panel).getByTestId("session-details-host-state").getAttribute("data-online")).toBe("false");
+  });
+
+  test("a quiet session's hover card omits the Activity region", () => {
+    render(<RailRow node={sessionRailNode(apiNode())} info={info()} actions={actions()} />);
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByRole("region", { name: "Summary" })).toBeTruthy();
+    expect(within(panel).getByRole("region", { name: "Workspace" })).toBeTruthy();
+    expect(within(panel).queryByRole("region", { name: "Activity" })).toBeNull();
+  });
+
+  test("the hover card names the session's model, mono like About's identity facts", () => {
+    const { unmount } = render(
+      <RailRow node={sessionRailNode(apiNode({ model_name: "gemini-4-neon" }))} info={info()} actions={actions()} />,
+    );
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    const sessionRegion = within(panel).getByRole("region", { name: "Session" });
+    const model = within(sessionRegion).getByTestId("session-details-model");
+    expect(model.textContent).toContain("gemini-4-neon");
+    expect(model.closest("dd")?.classList.contains(propertyListStyles.mono as string)).toBe(true);
+    unmount();
+
+    render(<RailRow node={sessionRailNode(apiNode())} info={info()} actions={actions()} />);
+    const quietPanel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(quietPanel).queryByTestId("session-details-model")).toBeNull();
   });
 
   test("a truncated title stays recoverable from the context panel", () => {
@@ -2283,7 +2376,7 @@ describe("roving-tabindex integration (Tree + RailRow)", () => {
       act(() => vi.advanceTimersByTime(300));
 
       const card = screen.getByRole("tooltip");
-      expect(within(card).getByText("Session")).toBeTruthy();
+      expect(within(card).getByRole("region", { name: "Summary" })).toBeTruthy();
       expect(row.getAttribute("aria-describedby")).toBe(card.id);
     } finally {
       vi.useRealTimers();
