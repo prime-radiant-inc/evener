@@ -11,6 +11,20 @@ package searchresult
 
 import "strings"
 
+const truncationNotePrefix = "[results truncated at "
+
+// FormatTruncationNote formats a bracketed truncation note with the shared
+// prefix recognized by NotesReportTruncation.
+func FormatTruncationNote(detail string) string {
+	return truncationNotePrefix + detail + "]"
+}
+
+// NotesReportTruncation reports whether the notes section returned by Split
+// contains a truncation note formatted by FormatTruncationNote.
+func NotesReportTruncation(notes string) bool {
+	return strings.Contains(notes, truncationNotePrefix)
+}
+
 // WithNotes is a result listing entries, then notes after a blank line. With
 // no entries the result starts with that blank line, so a note never reads as
 // an entry.

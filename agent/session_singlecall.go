@@ -54,6 +54,8 @@ func (s *Session) resolveSingleCallRoute(_ context.Context, base *provider.Profi
 	return resolved, nil
 }
 
+// hasSingleCallUsage reports whether u carries any non-zero token counter so
+// all-zero usage from failed or unbilled calls skips contextMgr.AddUsage as a no-op.
 func hasSingleCallUsage(u llm.Usage) bool {
 	return u.InputTokens != 0 ||
 		u.OutputTokens != 0 ||

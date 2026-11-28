@@ -47,3 +47,21 @@ func TestWithNotesPutsABlankLineBeforeTheNotes(t *testing.T) {
 		t.Errorf("WithNotes with no entries = %q, want %q", got, want)
 	}
 }
+
+func TestFormatTruncationNoteRoundTripsThroughNotesReportTruncation(t *testing.T) {
+	t.Parallel()
+	note := FormatTruncationNote("10; narrow the path")
+	if !NotesReportTruncation(note) {
+		t.Fatalf("NotesReportTruncation(FormatTruncationNote(...)) = false, want true")
+	}
+	_, notes := Split(WithNotes("a.go:1:hit", "other note", note))
+	if !NotesReportTruncation(notes) {
+		t.Fatalf("NotesReportTruncation(Split(WithNotes(...))) = false, want true")
+	}
+	if NotesReportTruncation("") {
+		t.Fatal("NotesReportTruncation(\"\") = true, want false")
+	}
+	if NotesReportTruncation("0 matches; 3 paths excluded") {
+		t.Fatal("NotesReportTruncation(non-truncation note) = true, want false")
+	}
+}

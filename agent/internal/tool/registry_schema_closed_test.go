@@ -32,6 +32,10 @@ func TestCompileSchema_RejectsExternalFileRef(t *testing.T) {
 func TestCompileSchema_EnforcesRegistrySizeCapAndAllowsDeepMCPSchema(t *testing.T) {
 	t.Parallel()
 
+	if llm.MaxRegistrySchemaBytes != MaxToolArgumentBytes {
+		t.Fatalf("llm.MaxRegistrySchemaBytes = %d, want MaxToolArgumentBytes (%d)", llm.MaxRegistrySchemaBytes, MaxToolArgumentBytes)
+	}
+
 	t.Run("allows 96 KiB depth-20 nested object schema", func(t *testing.T) {
 		t.Parallel()
 		// 9 nested properties levels + additionalProperties = JSON depth 20.

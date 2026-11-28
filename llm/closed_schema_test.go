@@ -196,6 +196,12 @@ func TestCompileRegistryJSONSchema_AllowsLargeDeepMCPSchemaAndRejectsFileRef(t *
 		if len(raw) < 96<<10 {
 			t.Fatalf("len(raw) = %d, want >= %d", len(raw), 96<<10)
 		}
+		if err := checkJSONNestingDepth(raw, 20); err != nil {
+			t.Fatalf("checkJSONNestingDepth(raw, 20) = %v, want nil", err)
+		}
+		if err := checkJSONNestingDepth(raw, 19); !errors.Is(err, ErrSchemaTooDeep) {
+			t.Fatalf("checkJSONNestingDepth(raw, 19) = %v, want ErrSchemaTooDeep", err)
+		}
 		schema, err := CompileRegistryJSONSchema("urn:test:mcp-large-deep", raw)
 		if err != nil {
 			t.Fatalf("CompileRegistryJSONSchema(96 KiB depth-20) error = %v", err)

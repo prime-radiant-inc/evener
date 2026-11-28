@@ -343,6 +343,19 @@ func TestCallerAllowlistZeroToolsAndClamping(t *testing.T) {
 	if len(lowReq.Messages) != 1 || lowReq.Messages[0].Role != llm.RoleUser {
 		t.Fatalf("Messages without System = %#v, want single user message", lowReq.Messages)
 	}
+
+	// Verify caller-supplied MaxTokens below both MaxOutputTokensCap and route max output is preserved verbatim.
+	floorRes := lowCaller.Query(context.Background(), singlecall.Request{
+		Prompt:    "hello",
+		MaxTokens: 500,
+	})
+	if floorRes.Err != nil {
+		t.Fatalf("floor Query error: %v", floorRes.Err)
+	}
+	floorReq := openaiLow.Requests()[1]
+	if floorReq.MaxTokens == nil || *floorReq.MaxTokens != 500 {
+		t.Fatalf("floor MaxTokens = %v, want 500", floorReq.MaxTokens)
+	}
 }
 
 func TestCallerDetachesAPIAttemptGroupPerConcurrentQuery(t *testing.T) {

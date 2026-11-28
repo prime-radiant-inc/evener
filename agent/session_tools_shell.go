@@ -324,6 +324,8 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			if err != nil {
 				return "", err
 			}
+			// StructuredValue["paths"] keeps raw pre-OneLinePath paths for
+			// programmatic callers, while direct Output uses sanitized lines.
 			paths := make([]string, len(matches))
 			copy(paths, matches)
 			for i, match := range matches {
@@ -1019,7 +1021,7 @@ func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args ma
 
 func structuredGrepValue(out string, g fileGrepArgs) map[string]any {
 	entries, notes := searchresult.Split(out)
-	truncated := strings.Contains(notes, "[results truncated at ")
+	truncated := searchresult.NotesReportTruncation(notes)
 	mode := g.outputMode
 	if mode == "" {
 		mode = "content"
