@@ -229,12 +229,7 @@ export function useFloatingLabel({
       onMouseEnter: (event) => {
         if (isHoverless()) return;
         const scope = focusTarget?.() ?? event.currentTarget;
-        if (
-          isInsideNestedModal(event.currentTarget, event.target as Node | null) ||
-          isInsideNestedModal(scope, ownerDocumentOf(scope).activeElement)
-        ) {
-          return;
-        }
+        if (isInsideNestedModal(scope, ownerDocumentOf(scope).activeElement)) return;
         activeRef.current.hovered = true;
         show();
       },
