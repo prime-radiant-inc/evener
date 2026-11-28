@@ -39,6 +39,7 @@ import {
   friendlyErrorMessage,
   lifecycleStateIsTerminal,
   normalizeHostDiagnostic,
+  operationShownInIncarnation,
   RequestTimeoutError,
   WireError,
 } from "@evener/appwire-client";
@@ -529,15 +530,7 @@ export function operationShownOnHost(
   operation: HostOperationRef,
   row: { generation: number; incarnationId: string },
 ): boolean {
-  if (operation.generation !== undefined && operation.generation < row.generation) return false;
-  if (
-    operation.generation === row.generation &&
-    operation.incarnationId !== undefined &&
-    operation.incarnationId !== row.incarnationId
-  ) {
-    return false;
-  }
-  return true;
+  return operationShownInIncarnation(operation, row);
 }
 
 /** HostOperationView is one operation ref as a host row renders it. */
@@ -621,7 +614,7 @@ export function hostOperationView(ref: HostOperationRef): HostOperationView {
     case "interrupted":
       tone = "danger";
       label = `${kind} interrupted`;
-      line = outcome;
+      line = outcome ?? latest;
       break;
     case "orphan-unverified":
       tone = "attention";

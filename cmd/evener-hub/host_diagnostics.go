@@ -78,7 +78,8 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string, *a
 			&appwire.HostHealAction{Kind: appwire.HostHealKindUpgradeLegacyBinary}
 	case errors.Is(err, sshconn.ErrHostProtocolNewer):
 		return appwire.HostDiagnosticCodeProtocolNewer,
-			fmt.Sprintf("host %q speaks a newer AppWire protocol than this controller; update the controller before retrying", hostName), nil
+			fmt.Sprintf("host %q speaks a newer AppWire protocol than this controller; update the controller before retrying", hostName),
+			&appwire.HostHealAction{Kind: appwire.HostHealKindUpdateController}
 	case errors.Is(err, sshconn.ErrProtocolIncompatible):
 		return appwire.HostDiagnosticCodeProtocolIncompatible,
 			fmt.Sprintf("host %q speaks an AppWire protocol this controller cannot deploy to with its current configuration", hostName), nil
@@ -189,15 +190,7 @@ func truncateDiagnosticDetail(text string, maxBytes int) string {
 // cloneHostDiagnostic copies a diagnostic so a projected row or stored result
 // cannot alias the value another consumer holds.
 func cloneHostDiagnostic(diag *appwire.HostDiagnostic) *appwire.HostDiagnostic {
-	if diag == nil {
-		return nil
-	}
-	out := *diag
-	if diag.Heal != nil {
-		heal := *diag.Heal
-		out.Heal = &heal
-	}
-	return &out
+	return hostops.CloneDiagnostic(diag)
 }
 
 // recordTerminalDiagnostic writes one terminal outcome — its state, result,

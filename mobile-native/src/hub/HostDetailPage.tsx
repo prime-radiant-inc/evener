@@ -8,9 +8,9 @@
 // host mutations.
 import {
 	friendlyErrorMessage,
-	type HostRow,
 	latestOperationFromPage,
 	normalizeHostDiagnostic,
+	operationShownInIncarnation,
 	type OperationRecord,
 } from "@evener/appwire-client";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
@@ -28,16 +28,42 @@ import { allowFontScaling, useColors, useTextScale } from "../ui";
 import { type HubRoutes, useHubSheet } from "./hubSheetContext";
 import { useHostsOnScreen, useLeavesWithHost } from "./useHostsOnScreen";
 
-/** operationShownInIncarnation applies the host-operation display rules to a
- * record: an older generation belongs to a previous incarnation, and at the
- * same generation a differing incarnation id does too. A record from a newer
- * generation is the row's current work while the row catches up. */
-function operationShownInIncarnation(
-	operation: Pick<OperationRecord, "generation" | "incarnationId">,
-	row: Pick<HostRow, "generation" | "incarnationId">,
-): boolean {
-	if (operation.generation < row.generation) return false;
-	return !(operation.generation === row.generation && operation.incarnationId !== row.incarnationId);
+interface TechnicalDetailsProps {
+	open: boolean;
+	onToggle: () => void;
+	text: string;
+	rowTestID: string;
+	textTestID: string;
+}
+
+function TechnicalDetails({ open, onToggle, text, rowTestID, textTestID }: TechnicalDetailsProps) {
+	const { palette } = useColors();
+	const scale = useTextScale();
+	return (
+		<>
+			<Row
+				label="Technical details"
+				testID={rowTestID}
+				accessibilityLabel={open ? "Technical details, expanded" : "Technical details, collapsed"}
+				onPress={onToggle}
+			/>
+			{open ? (
+				<Text
+					allowFontScaling={allowFontScaling}
+					testID={textTestID}
+					style={{
+						color: palette.dangerInk,
+						...scaledType(uiType.footnote, scale),
+						fontFamily: fonts.mono,
+						paddingHorizontal: space.rowInset,
+						paddingVertical: space.rowPadding,
+					}}
+				>
+					{text}
+				</Text>
+			) : null}
+		</>
+	);
 }
 
 export function HostDetailPage({ navigation, route }: NativeStackScreenProps<HubRoutes, "HostDetail">) {
@@ -60,6 +86,8 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 	// design §5.3). A hub that refuses the read has no operation to show.
 	useEffect(() => {
 		setLastOperation(null);
+		setAttachDetailsOpen(false);
+		setOperationDetailsOpen(false);
 		if (client === null || generation === undefined || incarnationId === undefined) return;
 		let cancelled = false;
 		void (async () => {
@@ -159,29 +187,13 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 						{attachDiagnostic.summary}
 					</Text>
 					{attachDiagnostic.detail !== null ? (
-						<>
-							<Row
-								label="Technical details"
-								testID="host-last-error-details"
-								accessibilityLabel={attachDetailsOpen ? "Technical details, expanded" : "Technical details, collapsed"}
-								onPress={() => setAttachDetailsOpen((open) => !open)}
-							/>
-							{attachDetailsOpen ? (
-								<Text
-									allowFontScaling={allowFontScaling}
-									testID="host-last-error-detail"
-									style={{
-										color: palette.dangerInk,
-										...scaledType(uiType.footnote, scale),
-										fontFamily: fonts.mono,
-										paddingHorizontal: space.rowInset,
-										paddingVertical: space.rowPadding,
-									}}
-								>
-									{attachDiagnostic.detail}
-								</Text>
-							) : null}
-						</>
+						<TechnicalDetails
+							open={attachDetailsOpen}
+							onToggle={() => setAttachDetailsOpen((open) => !open)}
+							text={attachDiagnostic.detail}
+							rowTestID="host-last-error-details"
+							textTestID="host-last-error-detail"
+						/>
 					) : null}
 				</Group>
 			) : null}
@@ -200,31 +212,13 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 						{operationDiagnostic.summary}
 					</Text>
 					{operationDiagnostic.detail !== null ? (
-						<>
-							<Row
-								label="Technical details"
-								testID="host-operation-details"
-								accessibilityLabel={
-									operationDetailsOpen ? "Technical details, expanded" : "Technical details, collapsed"
-								}
-								onPress={() => setOperationDetailsOpen((open) => !open)}
-							/>
-							{operationDetailsOpen ? (
-								<Text
-									allowFontScaling={allowFontScaling}
-									testID="host-operation-detail"
-									style={{
-										color: palette.dangerInk,
-										...scaledType(uiType.footnote, scale),
-										fontFamily: fonts.mono,
-										paddingHorizontal: space.rowInset,
-										paddingVertical: space.rowPadding,
-									}}
-								>
-									{operationDiagnostic.detail}
-								</Text>
-							) : null}
-						</>
+						<TechnicalDetails
+							open={operationDetailsOpen}
+							onToggle={() => setOperationDetailsOpen((open) => !open)}
+							text={operationDiagnostic.detail}
+							rowTestID="host-operation-details"
+							textTestID="host-operation-detail"
+						/>
 					) : null}
 				</Group>
 			) : null}

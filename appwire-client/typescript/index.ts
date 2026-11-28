@@ -346,7 +346,7 @@ export { HistoryPaging, type HistoryPagingState } from "./historyPaging";
 export type { HistoryServingFacts } from "./historyServing";
 export { historyFallback, historyReplacesWindow, historyServingFacts } from "./historyServing";
 export type { NormalizedHostDiagnostic } from "./hostDiagnostic";
-export { latestOperationFromPage, normalizeHostDiagnostic } from "./hostDiagnostic";
+export { latestOperationFromPage, normalizeHostDiagnostic, operationShownInIncarnation } from "./hostDiagnostic";
 export type {
   EditableHostField,
   HostMutationPair,

@@ -28,6 +28,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"primeradiant.com/evener/appwire"
 )
 
 // §4's shipped defaults: "at most 50 terminal records per host ... at most
@@ -165,6 +167,20 @@ func (t Tombstone) record() Record {
 	}
 }
 
+// CloneDiagnostic copies a diagnostic and its heal action so callers and
+// stored rows never alias mutable pointer state.
+func CloneDiagnostic(diag *appwire.HostDiagnostic) *appwire.HostDiagnostic {
+	if diag == nil {
+		return nil
+	}
+	copied := *diag
+	if diag.Heal != nil {
+		heal := *diag.Heal
+		copied.Heal = &heal
+	}
+	return &copied
+}
+
 // cloneResult copies a terminal result, including its diagnostic and heal
 // action, so a tombstone's value never aliases a caller's.
 func cloneResult(result *Result) *Result {
@@ -172,14 +188,7 @@ func cloneResult(result *Result) *Result {
 		return nil
 	}
 	copied := *result
-	if result.Diagnostic != nil {
-		diagnostic := *result.Diagnostic
-		if result.Diagnostic.Heal != nil {
-			heal := *result.Diagnostic.Heal
-			diagnostic.Heal = &heal
-		}
-		copied.Diagnostic = &diagnostic
-	}
+	copied.Diagnostic = CloneDiagnostic(result.Diagnostic)
 	return &copied
 }
 

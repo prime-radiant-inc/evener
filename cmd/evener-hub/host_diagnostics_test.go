@@ -89,9 +89,10 @@ func TestClassifyHostError(t *testing.T) {
 			healKind: appwire.HostHealKindUpgradeLegacyBinary,
 		},
 		{
-			name: "host protocol newer",
-			err:  sshconn.ErrHostProtocolNewer,
-			code: appwire.HostDiagnosticCodeProtocolNewer,
+			name:     "host protocol newer",
+			err:      sshconn.ErrHostProtocolNewer,
+			code:     appwire.HostDiagnosticCodeProtocolNewer,
+			healKind: appwire.HostHealKindUpdateController,
 		},
 		{
 			name: "host protocol incompatible",

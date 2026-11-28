@@ -140,7 +140,7 @@ function rowMeta(row: HostRow, connecting: boolean, operationView: HostOperation
     operationView?.unavailable ?? operationView?.diagnostic?.summary ?? operationView?.line ?? null,
     rowDetail(row, connecting),
   ];
-  const meta = parts.filter((part): part is string => part !== null && part !== undefined).join(" · ");
+  const meta = parts.filter((part): part is string => part !== null).join(" · ");
   return meta === "" ? undefined : meta;
 }
 
@@ -158,7 +158,7 @@ function hostTrouble(
   const trouble: { reason: "operation-failed" | "operation-unavailable" | "remnant-open"; text: string }[] = [];
   if (operationView?.tone === "danger") {
     const summary = operationView.diagnostic?.summary ?? operationView.line;
-    const line = summary === null || summary === undefined ? "" : `: ${summary}`;
+    const line = summary === null ? "" : `: ${summary}`;
     trouble.push({ reason: "operation-failed", text: `${row.name}: ${operationView.label}${line}` });
   }
   if (operationView !== null && operationView.unavailable !== null) {
@@ -637,10 +637,14 @@ function HostSheet({
               <Chip tone={operationView.tone}>{operationView.label}</Chip>
             </div>
             {operationView.tone === "danger" ? (
-              <HostDiagnosticNotice
-                diagnostic={operationView.diagnostic}
-                disclosureId={`host-operation-diagnostic:${row.name}`}
-              />
+              operationView.diagnostic !== null ? (
+                <HostDiagnosticNotice
+                  diagnostic={operationView.diagnostic}
+                  disclosureId={`host-operation-diagnostic:${row.name}`}
+                />
+              ) : (
+                operationView.line !== null && <InlineNotice tone="danger">{operationView.line}</InlineNotice>
+              )
             ) : (
               operationView.line !== null && <InlineNotice live="off">{operationView.line}</InlineNotice>
             )}

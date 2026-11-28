@@ -86,5 +86,25 @@ export function normalizeHostDiagnostic(
  * `latest: true` answers a single record; an older hub ignores the flag and
  * answers the ascending page, whose last entry is the newest record. */
 export function latestOperationFromPage(operations: readonly OperationRecord[]): OperationRecord | undefined {
-  return operations.length === 0 ? undefined : operations[operations.length - 1];
+  return operations.at(-1);
+}
+
+/** operationShownInIncarnation applies the directional generation/incarnation
+ * display rule shared by web and native host views: an older generation belongs
+ * to a previous incarnation, at the same generation a differing incarnation id
+ * does too, a newer generation stays while the row catches up, and an omitted
+ * pair (seeded by a call that just ran) renders. */
+export function operationShownInIncarnation(
+  operation: { generation?: number; incarnationId?: string },
+  row: { generation: number; incarnationId: string },
+): boolean {
+  if (operation.generation !== undefined && operation.generation < row.generation) return false;
+  if (
+    operation.generation === row.generation &&
+    operation.incarnationId !== undefined &&
+    operation.incarnationId !== row.incarnationId
+  ) {
+    return false;
+  }
+  return true;
 }

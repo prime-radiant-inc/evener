@@ -190,13 +190,13 @@ func readOperationsLocked(state *snapshot, q OperationsQuery) (OperationsPage, e
 	// comparison the numeric one (formatAllocatorID); createdAt never
 	// participates. The filters are applied exactly as the request names them.
 	records := make([]Record, 0, limit)
+	matches := func(record Record) bool {
+		return pageHosts[record.Host] && matchesOperationsQuery(record, q, windowPairs, detailOnly)
+	}
 	if q.Latest {
 		for i := len(state.Records) - 1; i >= 0; i-- {
 			record := state.Records[i]
-			if !pageHosts[record.Host] {
-				continue
-			}
-			if !matchesOperationsQuery(record, q, windowPairs, detailOnly) {
+			if !matches(record) {
 				continue
 			}
 			records = append(records, cloneRecord(record))
@@ -205,10 +205,7 @@ func readOperationsLocked(state *snapshot, q OperationsQuery) (OperationsPage, e
 	} else {
 		for i := range state.Records {
 			record := state.Records[i]
-			if !pageHosts[record.Host] {
-				continue
-			}
-			if !matchesOperationsQuery(record, q, windowPairs, detailOnly) {
+			if !matches(record) {
 				continue
 			}
 			records = append(records, cloneRecord(record))
