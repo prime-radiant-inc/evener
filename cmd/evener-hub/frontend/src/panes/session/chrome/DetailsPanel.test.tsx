@@ -2,7 +2,7 @@ import type { ThreadModel, TurnModel } from "@evener/appwire-client";
 import { effectiveContextStatus, tokenUnitLabel } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
@@ -15,6 +15,7 @@ import rawMeterStyles from "../../../widgets/meter/meter.module.css";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { DetailsPanelBody } from "./DetailsPanel";
+import { useSessionHost } from "./useSessionHost";
 
 function testModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
   const { jobsTreeRevision = null, ...rest } = overrides;
@@ -409,6 +410,19 @@ test("the status row names the session's current state", () => {
   expect(screen.getByTestId("session-details-state").textContent).toContain("active");
 });
 
+// The State row is About's shared SessionStateValue: the cadence state rides
+// one decorative StatusDot beside the wire's own status word, and no second
+// StatusDot may appear anywhere in the panel.
+test("the details body renders its state through one decorative dot matched to the cadence state", () => {
+  const view = openPanel(testModel({ status: { type: "active" } }));
+  const state = screen.getByTestId("session-details-state");
+  expect(state.textContent).toContain("active");
+  const dots = state.querySelectorAll('[aria-hidden="true"][data-state]');
+  expect(dots).toHaveLength(1);
+  expect(dots[0]?.getAttribute("data-state")).toBe("working");
+  expect(view.container.querySelectorAll('[aria-hidden="true"][data-state]')).toHaveLength(1);
+});
+
 test("session id, cwd, and branch each render when the wire carried them", () => {
   openPanel(testModel({ threadId: "033uaztQj6XPP6eF7pS0OW", cwd: "/Users/jesse/evener", gitBranch: "details-empty" }));
   expect(screen.getByTestId("session-details-id").textContent).toContain("033uaztQj6XPP6eF7pS0OW");
@@ -638,6 +652,24 @@ test("a local session on a hub with other hosts gets a host row too", () => {
   render(<DetailsPanelBody model={testModel()} now={0} />);
   expect(screen.getByTestId("session-details-host").textContent).toContain(LOCAL_SOURCE.label);
   expect(screen.queryByTestId("session-details-host-state")).toBeNull();
+});
+
+// The hover card names its host from the rail summary's explicit host id, so
+// the hook accepts one and resolves it through the same manifest lookup the
+// ref-derived host uses. Here the manifest label, not the id, must come back.
+test("useSessionHost resolves an explicit host id from the manifest over the ref's host", () => {
+  seedHosts([LOCAL_SOURCE, { id: "buildbox", label: "Buildbox", kind: "appwire", online: true }]);
+  const { result } = renderHook(() => useSessionHost("local:a", "buildbox"));
+  expect(result.current?.label).toBe("Buildbox");
+  expect(result.current?.online).toBe(true);
+});
+
+// An explicit local id on a hub with no other host still omits the host row:
+// the single-host rule is about the hub, not about how the id arrived.
+test("useSessionHost omits the local host on a single-host hub for an explicit local id", () => {
+  seedHosts([LOCAL_SOURCE]);
+  const { result } = renderHook(() => useSessionHost("local:a", "local"));
+  expect(result.current).toBeNull();
 });
 
 test("a host the manifest does not list is named by its id, with no claim about its connection", () => {

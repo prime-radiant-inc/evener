@@ -1,23 +1,3 @@
-.root {
-  display: flex;
-  flex-direction: column;
-}
-
-.group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) 0;
-}
-
-.group:first-child {
-  padding-top: var(--space-1);
-}
-
-.group + .group {
-  border-top: 1px solid var(--edge);
-}
-
 /* --- Goal --------------------------------------------------------------- */
 
 .goalHead {
@@ -140,83 +120,8 @@
   margin-left: auto;
 }
 
-.metricGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-2) var(--space-3);
-  margin: 0;
-}
-
-.metricCell {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-half);
-  min-inline-size: 0;
-}
-
-.metricLabel {
-  font-size: var(--font-size-caption);
-  color: var(--ink-low);
-}
-
-.metricLabelCapitalize {
-  composes: metricLabel;
-  text-transform: capitalize;
-}
-
-.metricValue {
-  margin: 0;
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  font-size: var(--font-size-ui);
-  font-weight: var(--font-weight-medium);
-  color: var(--ink-hi);
-  font-variant-numeric: tabular-nums;
-}
-
-/* --- Rows --------------------------------------------------------------- */
-
-.value {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  min-inline-size: 0;
-  gap: var(--space-1) var(--space-2);
-  font-variant-numeric: tabular-nums;
-}
-
-.wrapValue {
-  display: block;
-  min-inline-size: 0;
-  flex: 1 1 auto;
-  overflow-wrap: anywhere;
-}
-
-.copyableValue {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-1);
-  min-inline-size: 0;
-  width: 100%;
-}
-
 .dim {
   color: var(--ink-mid);
-}
-
-.effortInline {
-  font-family: var(--font-sans);
-  font-size: var(--font-size-caption);
-  color: var(--ink-low);
-}
-
-.hostOffline {
-  composes: toneDanger from "../../../styles/tone.module.css";
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-medium);
-  color: var(--tone-ink);
 }
 
 .launchTitle {

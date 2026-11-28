@@ -28,7 +28,6 @@ import {
 } from "@evener/appwire-client";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -46,7 +45,6 @@ import {
   Meter,
   PropertyList,
   type PropertyListRow,
-  StatusDot,
   Textarea,
   useDismissOnOutsidePress,
   useToasts,
@@ -54,6 +52,17 @@ import {
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { formatTimestamp, sessionTokens, tokenUnitLabel } from "./detailsAccounting";
 import styles from "./detailspanel.module.css";
+import {
+  SESSION_ABOUT_GROUP_CLASS,
+  SessionAboutGroup,
+  SessionAboutPropertyGroup,
+  SessionAboutStack,
+  SessionHostValue,
+  SessionMetricGrid,
+  SessionModelValue,
+  SessionStateValue,
+  sessionDetailRow,
+} from "./SessionAboutParts";
 import {
   assumedWindowMark,
   contextTone,
@@ -76,8 +85,6 @@ export interface DetailsPanelBodyProps {
 }
 
 const CLASS = {
-  root: requireClass(styles.root, "detailspanel.module.css", "root"),
-  group: requireClass(styles.group, "detailspanel.module.css", "group"),
   goalHead: requireClass(styles.goalHead, "detailspanel.module.css", "goalHead"),
   goalLabel: requireClass(styles.goalLabel, "detailspanel.module.css", "goalLabel"),
   goalBlocked: requireClass(styles.goalBlocked, "detailspanel.module.css", "goalBlocked"),
@@ -92,17 +99,7 @@ const CLASS = {
   contextGauge: requireClass(styles.contextGauge, "detailspanel.module.css", "contextGauge"),
   contextPercent: requireClass(styles.contextPercent, "detailspanel.module.css", "contextPercent"),
   contextRemaining: requireClass(styles.contextRemaining, "detailspanel.module.css", "contextRemaining"),
-  metricGrid: requireClass(styles.metricGrid, "detailspanel.module.css", "metricGrid"),
-  metricCell: requireClass(styles.metricCell, "detailspanel.module.css", "metricCell"),
-  metricLabel: requireClass(styles.metricLabel, "detailspanel.module.css", "metricLabel"),
-  metricLabelCapitalize: requireClass(styles.metricLabelCapitalize, "detailspanel.module.css", "metricLabelCapitalize"),
-  metricValue: requireClass(styles.metricValue, "detailspanel.module.css", "metricValue"),
-  value: requireClass(styles.value, "detailspanel.module.css", "value"),
-  wrapValue: requireClass(styles.wrapValue, "detailspanel.module.css", "wrapValue"),
-  copyableValue: requireClass(styles.copyableValue, "detailspanel.module.css", "copyableValue"),
   dim: requireClass(styles.dim, "detailspanel.module.css", "dim"),
-  effortInline: requireClass(styles.effortInline, "detailspanel.module.css", "effortInline"),
-  hostOffline: requireClass(styles.hostOffline, "detailspanel.module.css", "hostOffline"),
   launchTitle: requireClass(styles.launchTitle, "detailspanel.module.css", "launchTitle"),
 };
 
@@ -114,32 +111,6 @@ const CLASS = {
 // Matches the TUI drawer's own ContextPressure > 0 guard.
 function isEndedStatus(type: string): boolean {
   return type === "ended" || type === "closed";
-}
-
-function detailRow(
-  label: string,
-  testId: string,
-  value: ReactNode,
-  options: { mono?: boolean; wrap?: boolean; copyAction?: ReactNode; title?: string } = {},
-): PropertyListRow {
-  const { mono = false, wrap = true, copyAction, title } = options;
-  return {
-    label,
-    mono,
-    wrap,
-    value: copyAction ? (
-      <span className={CLASS.copyableValue}>
-        <span className={CLASS.wrapValue} data-testid={testId} title={title}>
-          {value}
-        </span>
-        {copyAction}
-      </span>
-    ) : (
-      <span className={CLASS.value} data-testid={testId} title={title}>
-        {value}
-      </span>
-    ),
-  };
 }
 
 function GoalSection({
@@ -280,7 +251,7 @@ function GoalSection({
   }
 
   return (
-    <section ref={groupRef} className={CLASS.group} aria-label="Goal">
+    <section ref={groupRef} className={SESSION_ABOUT_GROUP_CLASS} aria-label="Goal">
       <div className={CLASS.goalHead}>
         <span className={CLASS.goalLabel}>Goal</span>
         {showExceptionStatus ? (
@@ -417,6 +388,7 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
           label: tokensLabel,
           testId: "session-details-tokens",
           scope: tokens.scope,
+          capitalizeLabel: true,
           value: (
             <>
               <span>↑{formatTokenCount(tokens.inputTokens)}</span>
@@ -447,78 +419,59 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
 
   const workspaceRows = [
     model.cwd
-      ? detailRow("Directory", "session-details-cwd", model.cwd, {
+      ? sessionDetailRow("Directory", model.cwd, {
+          testId: "session-details-cwd",
           mono: true,
           wrap: true,
           title: model.cwd,
           copyAction: <CopyButton text={model.cwd} label="Copy working directory" size="xs" />,
         })
       : null,
-    projectPath ? detailRow("Project", "session-details-project", projectPath, { mono: true, wrap: true }) : null,
-    branch ? detailRow("Branch", "session-details-branch", branch, { mono: true, wrap: true }) : null,
-    host
-      ? detailRow(
-          "Host",
-          "session-details-host",
-          <>
-            <span>{host.label}</span>
-            {host.online === false ? (
-              <span className={CLASS.hostOffline} data-testid="session-details-host-state" data-online="false">
-                offline
-              </span>
-            ) : null}
-          </>,
-        )
+    projectPath
+      ? sessionDetailRow("Project", projectPath, { testId: "session-details-project", mono: true, wrap: true })
       : null,
-  ].filter((row): row is PropertyListRow => row !== null);
+    branch ? sessionDetailRow("Branch", branch, { testId: "session-details-branch", mono: true, wrap: true }) : null,
+    host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
+  ];
 
   const sessionRows = [
-    detailRow(
+    sessionDetailRow(
       "State",
-      "session-details-state",
-      <>
-        <StatusDot state={cadenceStateFor(model.status.type, { askPending: model.askPending })} decorative />
-        <span>{model.status.type}</span>
-      </>,
+      <SessionStateValue
+        state={cadenceStateFor(model.status.type, { askPending: model.askPending })}
+        text={model.status.type}
+      />,
+      { testId: "session-details-state" },
     ),
-    detailRow(
+    sessionDetailRow(
       "Model",
-      "session-details-model",
-      <>
-        <span>{modelLabel(model.modelProvider, model.model)}</span>
-        {effort ? (
-          <span className={CLASS.effortInline} data-testid="session-details-effort">
-            {effort}
-          </span>
-        ) : null}
-      </>,
-      { mono: true, wrap: true },
+      <SessionModelValue label={modelLabel(model.modelProvider, model.model)} effort={effort} />,
+      { testId: "session-details-model", mono: true, wrap: true },
     ),
-    detailRow("Session ID", "session-details-id", model.threadId, {
+    sessionDetailRow("Session ID", model.threadId, {
+      testId: "session-details-id",
       mono: true,
       wrap: true,
       title: model.threadId,
       copyAction: <CopyButton text={model.threadId} label="Copy session ID" size="xs" />,
     }),
-    model.manager ? detailRow("Role", "session-details-manager", "Manager") : null,
-    createdAt ? detailRow("Started", "session-details-created", createdAt) : null,
-    updatedAt ? detailRow("Updated", "session-details-updated", updatedAt) : null,
-  ].filter((row): row is PropertyListRow => row !== null);
+    model.manager ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" }) : null,
+    createdAt ? sessionDetailRow("Started", createdAt, { testId: "session-details-created" }) : null,
+    updatedAt ? sessionDetailRow("Updated", updatedAt, { testId: "session-details-updated" }) : null,
+  ];
 
   const launchRows = [
-    access ? detailRow("Sandbox", "session-details-sandbox", access.mode) : null,
-    access ? detailRow("Network", "session-details-network", access.network) : null,
+    access ? sessionDetailRow("Sandbox", access.mode, { testId: "session-details-sandbox" }) : null,
+    access ? sessionDetailRow("Network", access.network, { testId: "session-details-network" }) : null,
     plugins
-      ? detailRow(
-          "Plugins",
-          "session-details-plugins",
-          plugins.length > 0 ? plugins.join(", ") : <span className={CLASS.dim}>None</span>,
-        )
+      ? sessionDetailRow("Plugins", plugins.length > 0 ? plugins.join(", ") : <span className={CLASS.dim}>None</span>, {
+          testId: "session-details-plugins",
+        })
       : null,
   ].filter((row): row is PropertyListRow => row !== null);
 
   return (
-    <div className={CLASS.root}>
+    <SessionAboutStack>
       <GoalSection
         sessionRef={model.ref}
         objective={objective}
@@ -527,7 +480,7 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
       />
 
       {showUsage ? (
-        <section className={CLASS.group} aria-label="Usage">
+        <SessionAboutGroup label="Usage">
           {showContext ? (
             <div className={CLASS.contextRow} data-testid="session-details-context">
               <div className={CLASS.contextLead}>
@@ -554,35 +507,16 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
             </div>
           ) : null}
 
-          {usageMetrics.length > 0 ? (
-            <dl className={CLASS.metricGrid}>
-              {usageMetrics.map((item) => (
-                <div key={item.key} className={CLASS.metricCell}>
-                  <dt className={item.key === "tokens" ? CLASS.metricLabelCapitalize : CLASS.metricLabel}>
-                    {item.label}
-                  </dt>
-                  <dd className={CLASS.metricValue} data-testid={item.testId} data-scope={item.scope}>
-                    {item.value}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          ) : null}
-        </section>
+          <SessionMetricGrid items={usageMetrics} />
+        </SessionAboutGroup>
       ) : null}
 
-      {workspaceRows.length > 0 ? (
-        <section className={CLASS.group} aria-label="Workspace">
-          <PropertyList layout="inline" rows={workspaceRows} />
-        </section>
-      ) : null}
+      <SessionAboutPropertyGroup label="Workspace" rows={workspaceRows} />
 
-      <section className={CLASS.group} aria-label="Session">
-        <PropertyList layout="inline" rows={sessionRows} />
-      </section>
+      <SessionAboutPropertyGroup label="Session" rows={sessionRows} />
 
       {launchRows.length > 0 ? (
-        <section className={CLASS.group} aria-label="Launch settings">
+        <SessionAboutGroup label="Launch settings">
           <Disclosure
             open={launchOpen}
             onOpenChange={setLaunchOpen}
@@ -592,8 +526,8 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
           >
             <PropertyList layout="inline" rows={launchRows} />
           </Disclosure>
-        </section>
+        </SessionAboutGroup>
       ) : null}
-    </div>
+    </SessionAboutStack>
   );
 }
