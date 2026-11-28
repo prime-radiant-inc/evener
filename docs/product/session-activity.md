@@ -9,18 +9,23 @@ and age context.
 Those context rows remain a navigation-domain read. The card's status line is
 the exception: on a working row it reads that session's pulse from the
 hub-level [`evener/activity/read`](pulse-meter.md) while the card is open.
-While the card is open it also hydrates the session from one lean
-`thread/read` (`includeTurns: false`), which supplies the goal, usage
-(context, cost and tokens), working directory, model reasoning effort,
-Manager role, live session id and refreshed start time. The lean model is
-released when the card closes. A dialog opened from the row's own menu defers
-that read until the dialog closes, so the card revealed behind it spends no
-request underneath the dialog. A session already open in a pane serves those
-facts from its own read without another request, and a session that is
-offline or whose read fails keeps its instant rows and shows no error. On short
+While the card is open it also hydrates the session from one metadata-only
+`thread/read` (`includeTurns: false` with all transcript content categories and
+diagnostics excluded), which supplies the goal, usage (context, cost and
+tokens), working directory, model reasoning effort, Manager role, live session
+id and refreshed start time. That read joins the connection's shared
+subscription lease and releases it as soon as the snapshot lands, keeping the
+snapshot only in local card state while the card is open so hovering does not
+stream transcript updates or grow `threadsStore` watch bookkeeping. A dialog
+opened from the row's own menu defers that read until the dialog closes, so the
+card revealed behind it spends no request underneath the dialog. A session
+already open in a pane or watched by a delegate card serves those facts from
+the existing store model without another request, and a session that is offline
+or whose read fails keeps its instant rows and shows no error. On short
 viewports (`max-height: 860px`), the non-interactive hover card trims secondary
-accounting and identity rows, and on very short viewports (`max-height: 560px`,
-such as a landscape phone) it also trims goal, detail and the activity grid so
+accounting and identity rows and clamps long status intents; on very short
+viewports (`max-height: 560px`, such as a landscape phone) it also trims goal,
+detail and the activity grid and tightens the title and status-intent clamps so
 title, status, context ring and core workspace/session facts stay inside the
 viewport while Overview About retains full details.
 Hovering the title or focusing its tree row reveals that context; on a

@@ -153,6 +153,11 @@
   min-block-size: 1lh;
 }
 
+.stateText {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 .stateAttention {
   composes: toneAttention from "../../../styles/tone.module.css";
   color: var(--tone-ink);
@@ -268,6 +273,13 @@
   .compact .goalReadOnlyClamp {
     -webkit-line-clamp: 1;
   }
+
+  .compact .stateText {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+  }
 }
 
 @media (max-height: 560px) {
@@ -276,5 +288,9 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     overflow: hidden;
+  }
+
+  .compact .stateText {
+    -webkit-line-clamp: 2;
   }
 }

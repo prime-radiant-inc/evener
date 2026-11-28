@@ -35,8 +35,10 @@
 // with no hover to reveal them).
 
 import {
+  acquireThreadSubscription,
   effortReadout,
   humanizeState,
+  hydrateThread,
   LOCAL_HOST,
   SHUT_DOWN_STATUSES,
   sessionEffortLevels,
@@ -89,7 +91,7 @@ import { settingsURLWithQuery } from "../../panes/settings/settingsHost";
 import { useConnectionStore } from "../../stores/connection";
 import { relativeAge, selectPinSectionSummaries, selectSources } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
-import { threadsStore, useThreadsStore } from "../../stores/threads";
+import { useThreadsStore } from "../../stores/threads";
 import {
   Button,
   type CadenceState,
@@ -636,25 +638,59 @@ function subagentContext(session: RailSession): string | undefined {
   return parts.length > 0 ? parts.join(", ") : undefined;
 }
 
-// useHoverThreadModel keeps the hover card fed from the store's model for the
-// ref: a pane's own read when one is open, else the lean watched model this
-// card acquires while it is on screen. The lean read (no turns) still carries
-// every About fact the card shows; its rejection is silent because the rail
-// fields are the card's baseline and an offline, deleted, or unreachable ref
-// must leave them standing rather than surface a transport error.
+const HOVER_METADATA_READ = {
+  includeTurns: false,
+  includeConversation: false,
+  includeThinking: false,
+  includeToolCalls: false,
+  includeToolCallIntents: false,
+  includeSystemMessages: false,
+  includeDiagnostics: false,
+} as const;
+
+// useHoverThreadModel keeps the hover card fed from the store's model when a
+// pane or delegate watcher already holds one. Otherwise it performs one
+// metadata-only read through the shared subscription lease (excluding every
+// transcript content category and diagnostics, and releasing the lease as soon
+// as the snapshot lands) and keeps the hydrated snapshot in local card state
+// only. That prevents live transcript streaming during hover, leaves any other
+// lease holder untouched, and avoids growing per-ref bookkeeping maps in
+// threadsStore. Rejection is silent because the rail fields are the baseline.
 function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undefined {
-  const hydrated = useThreadsStore((state) => state.threads.get(ref) ?? state.watchedThreads.get(ref));
-  const connected = useConnectionStore((state) => state.state === "ready" && state.client !== null);
-  const hasForeground = useThreadsStore((state) => state.threads.has(ref));
+  const storeModel = useThreadsStore((state) => state.threads.get(ref) ?? state.watchedThreads.get(ref));
+  const client = useConnectionStore((state) => (state.state === "ready" ? state.client : null));
+  const [preview, setPreview] = useState<{ ref: string; model: ThreadModel } | undefined>(undefined);
+  const hasStoreModel = storeModel !== undefined;
+
   useEffect(() => {
-    if (!enabled || !connected || hasForeground) return;
-    threadsStore
-      .getState()
-      .watchThread(ref)
-      .catch(() => {});
-    return () => threadsStore.getState().releaseWatchedThread(ref);
-  }, [ref, enabled, connected, hasForeground]);
-  return hydrated;
+    if (!enabled || !client || hasStoreModel) {
+      setPreview(undefined);
+      return;
+    }
+    let cancelled = false;
+    let released = false;
+    const lease = acquireThreadSubscription(client, ref);
+    const release = () => {
+      if (released) return;
+      released = true;
+      lease.release();
+    };
+    lease
+      .read(HOVER_METADATA_READ)
+      .then((response) => {
+        if (cancelled) return;
+        setPreview({ ref, model: hydrateThread(response, ref, Date.now()) });
+      })
+      .catch(() => {})
+      .finally(release);
+    return () => {
+      cancelled = true;
+      release();
+      setPreview(undefined);
+    };
+  }, [ref, enabled, client, hasStoreModel]);
+
+  return storeModel ?? (preview?.ref === ref ? preview.model : undefined);
 }
 
 const HOVER_STATE_TONE: Partial<Record<CadenceState, "attention" | "danger">> = {

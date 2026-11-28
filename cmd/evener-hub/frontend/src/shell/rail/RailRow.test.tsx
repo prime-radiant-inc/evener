@@ -1,5 +1,5 @@
 import type { EvenerWatchInfo, NavigationManifest, ThreadReadResponse } from "@evener/appwire-client";
-import { hydrateThread } from "@evener/appwire-client";
+import { acquireThreadSubscription, hydrateThread } from "@evener/appwire-client";
 import {
   keyID,
   type NormalizedResource,
@@ -1194,10 +1194,11 @@ function threadReadParams(client: FakeClient): unknown[] {
 }
 
 describe("session context card lean hydration", () => {
-  test("hovering an unopened session reads lean, renders the About details, and releases on hover end", async () => {
+  test("hovering an unopened session reads metadata without transcript content, renders About details, and unsubscribes immediately without touching threadsStore", async () => {
     const ref = "local:a";
     const client = new FakeClient();
     client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
+    client.on("thread/unsubscribe", () => ({}));
     connectionStore.setState({ state: "ready", client });
     renderRow({ tasks: { total: 2, done: 1 } });
 
@@ -1219,12 +1220,76 @@ describe("session context card lean hydration", () => {
     expect(within(sessionRegion).getByTestId("session-details-effort").textContent).toBe("high");
     expect(within(sessionRegion).getByTestId("session-details-manager").closest("dd")).toBeTruthy();
 
-    expect(threadReadParams(client)).toEqual([expect.objectContaining({ ref, includeTurns: false })]);
+    expect(threadReadParams(client)).toEqual([
+      expect.objectContaining({
+        ref,
+        includeTurns: false,
+        includeConversation: false,
+        includeThinking: false,
+        includeToolCalls: false,
+        includeToolCallIntents: false,
+        includeSystemMessages: false,
+        includeDiagnostics: false,
+      }),
+    ]);
+    // The preview releases its wire membership as soon as the snapshot lands
+    // and never allocates watched state or entry routes in threadsStore.
+    await waitFor(() =>
+      expect(
+        client.calls.some(
+          (call) => call.method === "thread/unsubscribe" && (call.params as { ref?: string }).ref === ref,
+        ),
+      ).toBe(true),
+    );
+    expect(threadsStore.getState().watchedThreads.has(ref)).toBe(false);
+    expect(existingEntryRoute(ref)).toBeUndefined();
 
     fireEvent.mouseLeave(button);
-    await waitFor(() => expect(threadsStore.getState().watchedThreads.has(ref)).toBe(false));
-    // Previewing an unopened session must not register a retained entry-transcript route.
-    expect(existingEntryRoute(ref)).toBeUndefined();
+  });
+
+  test("a session already watched in threadsStore renders its Goal and Usage without a read", () => {
+    const ref = "local:a";
+    const client = new FakeClient();
+    connectionStore.setState({ state: "ready", client });
+    threadsStore.setState({ watchedThreads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
+    renderRow();
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
+    expect(within(panel).getByRole("region", { name: "Usage" })).toBeTruthy();
+    expect(threadReadParams(client)).toHaveLength(0);
+  });
+
+  test("hovering a ref that another consumer already subscribes to preserves that subscription on close", async () => {
+    const ref = "local:a";
+    const client = new FakeClient();
+    client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
+    client.on("thread/unsubscribe", () => ({}));
+    connectionStore.setState({ state: "ready", client });
+
+    const externalLease = acquireThreadSubscription(client, ref);
+    try {
+      await externalLease.ensure();
+      renderRow({ tasks: { total: 2, done: 1 } });
+
+      const button = screen.getByRole("button", { name: "Fix flaky test" });
+      const panel = hoverForTooltip(button);
+      await waitFor(() =>
+        expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
+      );
+      expect(threadReadParams(client).at(-1)).toMatchObject({
+        ref,
+        includeTurns: false,
+        includeDiagnostics: false,
+        subscribe: false,
+      });
+
+      fireEvent.mouseLeave(button);
+      await Promise.resolve();
+      expect(client.calls.some((call) => call.method === "thread/unsubscribe")).toBe(false);
+    } finally {
+      externalLease.release();
+    }
   });
 
   // A dialog opened from the row's own menu covers the card it reveals

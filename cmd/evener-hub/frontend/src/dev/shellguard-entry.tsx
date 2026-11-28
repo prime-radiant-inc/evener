@@ -132,7 +132,7 @@ function sessionValue(projectKey: string, projectName: string, index: number) {
       branch: "feature/dense-short-viewport",
       updated_at: new Date().toISOString(),
       running_job_count: 1,
-      running_job_intent: "Running short-viewport browser checks across hydrated rail rows",
+      running_job_intent: "横向きスマートフォンの狭い表示領域で背景ジョブとコンテキスト使用量の集計確認中。".repeat(5),
       watch_count: 2,
       armed_watch_count: 1,
       subagents: { running: 1, failed: 1, done: 4 },

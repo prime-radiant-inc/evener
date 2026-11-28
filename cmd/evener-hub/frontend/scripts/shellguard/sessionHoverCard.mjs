@@ -354,18 +354,29 @@ async function landscapeTouchJourney(driver, viewport) {
     driver.send,
     `(() => {
     const card = window.__sessionHoverGuard.card();
+    const status = card.querySelector('[data-testid="rail-context-status"]');
+    const model = card.querySelector('[data-testid="session-details-model"]');
+    const sessionRegion = card.querySelector('[aria-label="Session"]');
+    const lastSessionValue = [...(sessionRegion?.querySelectorAll('dd') ?? [])].at(-1);
     return {
-      hasStatus: Boolean(card.querySelector('[data-testid="rail-context-status"]')),
+      hasStatus: Boolean(status),
       hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
       hasBranch: Boolean(card.querySelector('[data-testid="session-details-branch"]')),
-      hasModel: Boolean(card.querySelector('[data-testid="session-details-model"]')),
+      hasModel: Boolean(model),
+      hasUpdated: Boolean(lastSessionValue?.textContent?.trim()),
+      modelBottom: model?.getBoundingClientRect().bottom ?? Infinity,
+      updatedBottom: lastSessionValue?.getBoundingClientRect().bottom ?? Infinity,
+      statusHeight: status?.getBoundingClientRect().height ?? 0,
       scrollHeight: card.scrollHeight,
       clientHeight: card.clientHeight,
     };
   })()`,
   );
-  if (!facts.hasStatus || !facts.hasContext || !facts.hasBranch || !facts.hasModel) {
+  if (!facts.hasStatus || !facts.hasContext || !facts.hasBranch || !facts.hasModel || !facts.hasUpdated) {
     throw new Error(`landscape phone hover card dropped primary facts: ${JSON.stringify(facts)}`);
+  }
+  if (facts.modelBottom > measured.viewport.height - 7 || facts.updatedBottom > measured.viewport.height - 7) {
+    throw new Error(`landscape phone hover card pushed bottom facts off-screen: ${JSON.stringify(facts)}`);
   }
   if (facts.scrollHeight > facts.clientHeight + 1) {
     throw new Error(`landscape phone hover card clipped content: ${JSON.stringify(facts)}`);

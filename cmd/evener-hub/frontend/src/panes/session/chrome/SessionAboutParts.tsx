@@ -39,6 +39,7 @@ const CLASS = {
   dim: requireClass(styles.dim, "sessionaboutparts.module.css", "dim"),
   stateValue: requireClass(styles.stateValue, "sessionaboutparts.module.css", "stateValue"),
   stateDot: requireClass(styles.stateDot, "sessionaboutparts.module.css", "stateDot"),
+  stateText: requireClass(styles.stateText, "sessionaboutparts.module.css", "stateText"),
   stateAttention: requireClass(styles.stateAttention, "sessionaboutparts.module.css", "stateAttention"),
   stateDanger: requireClass(styles.stateDanger, "sessionaboutparts.module.css", "stateDanger"),
   metricGrid: requireClass(styles.metricGrid, "sessionaboutparts.module.css", "metricGrid"),
@@ -412,7 +413,7 @@ export function SessionStateValue({
       <span className={CLASS.stateDot}>
         <StatusDot state={state} decorative />
       </span>
-      <span>{text}</span>
+      <span className={CLASS.stateText}>{text}</span>
     </span>
   );
 }

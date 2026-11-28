@@ -6101,10 +6101,7 @@ function beginWatchedHydration(
   }
   const { baseModel, requestGeneration } = issuedGenerationFor(model);
   if (baseModel && baseModel !== model) putWatchedThreadModel(ref, baseModel);
-  // Read an already-open route without creating one: lean hover watches release
-  // their model and subscription on close and must not leave orphaned routes in
-  // productionEntryRoutes for unopened sessions.
-  const entryRoute = existingEntryRoute(ref);
+  const entryRoute = entryTranscriptRoute(ref);
   const pending = {
     client,
     epoch,
@@ -7050,10 +7047,7 @@ function handleNotification(n: AnyNotification): void {
       }
     }
     for (const ref of refs) {
-      // Only a foreground-owned thread may allocate an entry route here;
-      // notifications for watched-only refs (such as hover previews) inspect
-      // an existing route without creating an orphaned one.
-      const fixture = canonicalThreadOwnerActive(ref) ? entryTranscriptRoute(ref) : existingEntryRoute(ref);
+      const fixture = entryTranscriptRoute(ref);
       if (fixture && threadsStore.getState().clearInFlight !== undefined && canonicalThreadOwnerActive(ref)) {
         fixture.clearRefreshGeneration = hydrationOwnerGeneration("thread", ref);
       }
