@@ -5,17 +5,32 @@
 // Presentational only: callers own their data and interactions, so the same
 // layout cannot drift between the two surfaces.
 
-import type { SessionHost } from "@evener/appwire-client";
+import { effectiveContextStatus, formatTokenCount, type SessionHost, type ThreadModel } from "@evener/appwire-client";
 import type { ReactNode } from "react";
-import { type CadenceState, PropertyList, type PropertyListRow, StatusDot } from "../../../widgets";
+import { type CadenceState, Meter, PropertyList, type PropertyListRow, StatusDot } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
+import { sessionTokens, tokenUnitLabel } from "./detailsAccounting";
 import styles from "./sessionaboutparts.module.css";
+import { assumedWindowMark, contextTone, formatWorkDuration, totalWorkMillis } from "./statusFormat";
 
 const CLASS = {
   stack: requireClass(styles.stack, "sessionaboutparts.module.css", "stack"),
   compact: requireClass(styles.compact, "sessionaboutparts.module.css", "compact"),
   group: requireClass(styles.group, "sessionaboutparts.module.css", "group"),
   headerTitle: requireClass(styles.headerTitle, "sessionaboutparts.module.css", "headerTitle"),
+  headerDetail: requireClass(styles.headerDetail, "sessionaboutparts.module.css", "headerDetail"),
+  goalHead: requireClass(styles.goalHead, "sessionaboutparts.module.css", "goalHead"),
+  goalLabel: requireClass(styles.goalLabel, "sessionaboutparts.module.css", "goalLabel"),
+  goalBlocked: requireClass(styles.goalBlocked, "sessionaboutparts.module.css", "goalBlocked"),
+  goalNote: requireClass(styles.goalNote, "sessionaboutparts.module.css", "goalNote"),
+  goalReadOnly: requireClass(styles.goalReadOnly, "sessionaboutparts.module.css", "goalReadOnly"),
+  goalReadOnlyClamp: requireClass(styles.goalReadOnlyClamp, "sessionaboutparts.module.css", "goalReadOnlyClamp"),
+  contextRow: requireClass(styles.contextRow, "sessionaboutparts.module.css", "contextRow"),
+  contextLead: requireClass(styles.contextLead, "sessionaboutparts.module.css", "contextLead"),
+  contextGauge: requireClass(styles.contextGauge, "sessionaboutparts.module.css", "contextGauge"),
+  contextPercent: requireClass(styles.contextPercent, "sessionaboutparts.module.css", "contextPercent"),
+  contextRemaining: requireClass(styles.contextRemaining, "sessionaboutparts.module.css", "contextRemaining"),
+  dim: requireClass(styles.dim, "sessionaboutparts.module.css", "dim"),
   stateValue: requireClass(styles.stateValue, "sessionaboutparts.module.css", "stateValue"),
   stateDot: requireClass(styles.stateDot, "sessionaboutparts.module.css", "stateDot"),
   stateMuted: requireClass(styles.stateMuted, "sessionaboutparts.module.css", "stateMuted"),
@@ -32,6 +47,7 @@ const CLASS = {
   metricValue: requireClass(styles.metricValue, "sessionaboutparts.module.css", "metricValue"),
   value: requireClass(styles.value, "sessionaboutparts.module.css", "value"),
   wrapValue: requireClass(styles.wrapValue, "sessionaboutparts.module.css", "wrapValue"),
+  clampTwoLines: requireClass(styles.clampTwoLines, "sessionaboutparts.module.css", "clampTwoLines"),
   copyableValue: requireClass(styles.copyableValue, "sessionaboutparts.module.css", "copyableValue"),
   effortInline: requireClass(styles.effortInline, "sessionaboutparts.module.css", "effortInline"),
   hostOffline: requireClass(styles.hostOffline, "sessionaboutparts.module.css", "hostOffline"),
@@ -41,6 +57,10 @@ const CLASS = {
  * the same hairline-divided stack as the composed groups (DetailsPanel's
  * interactive Goal section). */
 export const SESSION_ABOUT_GROUP_CLASS = CLASS.group;
+
+/** The shared `.dim` ink recipe, for a caller-owned value that qualifies a fact
+ * without standing on its own (DetailsPanel's "None" plugin list). */
+export const SESSION_ABOUT_DIM_CLASS = CLASS.dim;
 
 function present<T>(items: readonly (T | null | undefined | false)[]): T[] {
   return items.filter((item): item is T => Boolean(item));
@@ -75,6 +95,74 @@ export function SessionAboutGroup({ label, children }: { label: string; children
     <section className={CLASS.group} aria-label={label}>
       {children}
     </section>
+  );
+}
+
+/** A quiet caption line under a header or metric group: contextual detail,
+ * current task text. Only a caller that needs the bounded two-line excerpt
+ * asks for the clamp. */
+export function SessionAboutCaption({
+  children,
+  testId,
+  clamp = false,
+}: {
+  children: ReactNode;
+  testId?: string;
+  clamp?: boolean;
+}) {
+  return (
+    <p className={clamp ? classes(CLASS.headerDetail, CLASS.clampTwoLines) : CLASS.headerDetail} data-testid={testId}>
+      {children}
+    </p>
+  );
+}
+
+/** A goal's section head: its label plus one exception or terminal status.
+ * "active" is suppressed because the session's own status line already says
+ * the session is running. */
+export function SessionGoalHeader({ status }: { status?: string }) {
+  const statusText = status?.trim() ?? "";
+  const statusKey = statusText.toLowerCase();
+  const showExceptionStatus = statusKey !== "" && statusKey !== "active";
+  return (
+    <div className={CLASS.goalHead}>
+      <span className={CLASS.goalLabel}>Goal</span>
+      {showExceptionStatus ? (
+        <span
+          className={statusKey === "blocked" ? CLASS.goalBlocked : CLASS.goalNote}
+          data-testid="session-details-goal-status"
+          data-state={statusKey}
+        >
+          {statusText}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/** A goal rendered read-only: omitted entirely when there is no objective, so
+ * a quiet session leaves no empty Goal section and no stray hairline. */
+export function SessionGoalReadOnlyGroup({
+  objective,
+  status,
+  clamp = false,
+}: {
+  objective: string;
+  status?: string;
+  clamp?: boolean;
+}) {
+  const text = objective.trim();
+  if (text === "") return null;
+  return (
+    <SessionAboutGroup label="Goal">
+      <SessionGoalHeader status={status} />
+      <p
+        className={clamp ? classes(CLASS.goalReadOnly, CLASS.goalReadOnlyClamp) : CLASS.goalReadOnly}
+        data-testid="session-details-goal"
+      >
+        {text}
+      </p>
+    </SessionAboutGroup>
   );
 }
 
@@ -124,27 +212,156 @@ export function SessionMetricGrid({ items }: { items: readonly (SessionMetricIte
   );
 }
 
+// A finished session has no live context occupancy to report: the hub builds
+// an exited session's thread from its persisted SessionMeta, which carries
+// work time, cumulative usage, and cost but no context figures at all
+// (cmd/evener-hub/app_threadread.go's pastEntryThread). The wire's zeroes there
+// mean "not measured", so the row is omitted rather than shown reading empty.
+// Matches the TUI drawer's own ContextPressure > 0 guard.
+function isEndedStatus(type: string): boolean {
+  return type === "ended" || type === "closed";
+}
+
+/** About's Usage section: the live context ring and readout above the 2x2
+ * accounting grid, or nothing at all for a session with neither. */
+export function SessionUsageGroup({ model, now }: { model: ThreadModel; now: number }) {
+  const status = effectiveContextStatus(model);
+  const showContext = status.ceiling > 0 && !isEndedStatus(model.status.type);
+  const percent = Math.round(status.pressure * 100);
+  const capacityMark = status.hasCustomThreshold ? "" : assumedWindowMark(model.contextAssumed);
+  const customThresholdWindowNote = model.contextAssumed
+    ? " (window unknown)"
+    : ` (${formatTokenCount(model.contextWindow)} window)`;
+  const windowSuffix = status.hasCustomThreshold ? customThresholdWindowNote : "";
+
+  const workMs = totalWorkMillis(model.workMillis, model.activeTurnStartedAt, now);
+  const tokens = sessionTokens(model);
+  // A derived sum over a windowed transcript covers only the turns in hand
+  // (thread/read's itemLimit), so its label says exactly that rather than
+  // passing a partial figure off as the session's total (tokenUnitLabel,
+  // shared with the native transcript footer).
+  const tokensLabel = tokenUnitLabel(tokens?.scope);
+  // Absent and zero both render nothing: absent is "nobody counted", and a
+  // counted zero is not news (model.ts, failedToolCalls).
+  const failedToolCalls = model.failedToolCalls ?? 0;
+  const queueDepth = model.queue?.depth ?? 0;
+
+  const metrics = [
+    model.cost
+      ? {
+          key: "cost",
+          label: "Cost",
+          testId: "session-details-cost",
+          value: model.cost,
+        }
+      : null,
+    workMs > 0
+      ? {
+          key: "work",
+          label: "Work time",
+          testId: "session-details-work-time",
+          value: formatWorkDuration(workMs),
+        }
+      : null,
+    tokens
+      ? {
+          key: "tokens",
+          label: tokensLabel,
+          testId: "session-details-tokens",
+          scope: tokens.scope,
+          capitalizeLabel: true,
+          value: (
+            <>
+              <span>↑{formatTokenCount(tokens.inputTokens)}</span>
+              <span>↓{formatTokenCount(tokens.outputTokens)}</span>
+            </>
+          ),
+        }
+      : null,
+    failedToolCalls > 0
+      ? {
+          key: "failed",
+          label: "Failed tools",
+          testId: "session-details-failed-tool-calls",
+          value: String(failedToolCalls),
+        }
+      : null,
+    queueDepth > 0
+      ? {
+          key: "queue",
+          label: "Queue",
+          testId: "session-details-queue",
+          value: `${queueDepth} queued`,
+        }
+      : null,
+  ].filter((item): item is NonNullable<typeof item> => item !== null);
+
+  if (!showContext && metrics.length === 0) return null;
+
+  return (
+    <SessionAboutGroup label="Usage">
+      {showContext ? (
+        <div className={CLASS.contextRow} data-testid="session-details-context">
+          <div className={CLASS.contextLead}>
+            <span className={CLASS.contextGauge}>
+              <Meter
+                variant="ring"
+                label={`Context: ${formatTokenCount(model.contextUsed)} of ${capacityMark}${formatTokenCount(status.ceiling)} tokens used, ${percent} percent`}
+                value={model.contextUsed}
+                max={status.ceiling}
+                tone={contextTone(status.pressure)}
+              />
+            </span>
+            <span className={CLASS.contextPercent}>{percent}%</span>
+            <span className={CLASS.dim}>
+              {formatTokenCount(model.contextUsed)} / {capacityMark}
+              {formatTokenCount(status.ceiling)}
+              {windowSuffix}
+            </span>
+          </div>
+          <span className={CLASS.contextRemaining}>
+            {capacityMark}
+            {formatTokenCount(status.remaining)} left
+          </span>
+        </div>
+      ) : null}
+
+      <SessionMetricGrid items={metrics} />
+    </SessionAboutGroup>
+  );
+}
+
 /** A property row whose value wears About's shared value recipe; a copy action
  * sits beside a wrapping value so the whole fact stays readable. */
 export function sessionDetailRow(
   label: string,
   value: ReactNode,
-  options: { testId?: string; mono?: boolean; wrap?: boolean; copyAction?: ReactNode; title?: string } = {},
+  options: {
+    testId?: string;
+    mono?: boolean;
+    wrap?: boolean;
+    copyAction?: ReactNode;
+    title?: string;
+    /** Bound a long machine-shaped value to two lines in a surface that cannot
+     * scroll; ordinary values stay on their usual wrapping path. */
+    clampLines?: 2;
+  } = {},
 ): PropertyListRow {
-  const { testId, mono = false, wrap = true, copyAction, title } = options;
+  const { testId, mono = false, wrap = true, copyAction, title, clampLines } = options;
+  const clamp = clampLines === 2 ? CLASS.clampTwoLines : undefined;
   return {
     label,
     mono,
     wrap,
     value: copyAction ? (
       <span className={CLASS.copyableValue}>
-        <span className={CLASS.wrapValue} data-testid={testId} title={title}>
+        <span className={classes(CLASS.wrapValue, clamp)} data-testid={testId} title={title}>
           {value}
         </span>
         {copyAction}
       </span>
     ) : (
-      <span className={CLASS.value} data-testid={testId} title={title}>
+      <span className={classes(CLASS.value, clamp)} data-testid={testId} title={title}>
         {value}
       </span>
     ),
@@ -153,7 +370,9 @@ export function sessionDetailRow(
 
 /** One session state as About shows it: a single decorative dot and the
  * caller's status text, with the semantic tone carried on `data-hue` so the
- * caller's own words stay the only copy in the row. */
+ * caller's own words stay the only copy in the row. A semantic tone wins over
+ * muted ink: a failed or attention state must not lose its hue while the row
+ * is otherwise quiet. */
 export function SessionStateValue({
   state,
   text,
@@ -172,7 +391,7 @@ export function SessionStateValue({
   const toneClass = tone === "attention" ? CLASS.stateAttention : tone === "danger" ? CLASS.stateDanger : undefined;
   return (
     <span
-      className={classes(CLASS.stateValue, muted && CLASS.stateMuted, toneClass)}
+      className={classes(CLASS.stateValue, muted && !tone && CLASS.stateMuted, toneClass)}
       data-testid={testId}
       data-status-kind={statusKind}
       data-hue={tone}
@@ -215,7 +434,9 @@ export function SessionModelValue({ label, effort }: { label: string; effort?: s
 }
 
 /** The shared card header: the full session title leading, then the one live
- * status line. Both wrap across the card rather than truncating. */
+ * status line, then an optional contextual detail excerpt. The title and
+ * status wrap across the card rather than truncating; the detail is bounded to
+ * two lines so a long question or failure summary cannot run away. */
 export function SessionAboutHeader({
   title,
   state,
@@ -223,6 +444,8 @@ export function SessionAboutHeader({
   statusKind,
   statusTestId,
   statusTone,
+  detail,
+  detailTestId,
 }: {
   title: string;
   state: CadenceState;
@@ -230,9 +453,11 @@ export function SessionAboutHeader({
   statusKind?: string;
   statusTestId?: string;
   statusTone?: "attention" | "danger";
+  detail?: ReactNode;
+  detailTestId?: string;
 }) {
   return (
-    <section className={CLASS.group} aria-label="Summary">
+    <SessionAboutGroup label="Summary">
       <div className={CLASS.headerTitle}>{title}</div>
       <SessionStateValue
         state={state}
@@ -241,6 +466,11 @@ export function SessionAboutHeader({
         statusKind={statusKind}
         tone={statusTone}
       />
-    </section>
+      {detail ? (
+        <SessionAboutCaption testId={detailTestId} clamp>
+          {detail}
+        </SessionAboutCaption>
+      ) : null}
+    </SessionAboutGroup>
   );
 }

@@ -21,7 +21,6 @@ import type { ThreadModel } from "@evener/appwire-client";
 import {
   accessFacts,
   effortReadout,
-  formatTokenCount,
   loadedPluginNames,
   sessionActionError,
   sessionEffortLevels,
@@ -42,7 +41,6 @@ import {
   Chevron,
   CopyButton,
   Disclosure,
-  Meter,
   PropertyList,
   type PropertyListRow,
   Textarea,
@@ -50,27 +48,23 @@ import {
   useToasts,
 } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
-import { formatTimestamp, sessionTokens, tokenUnitLabel } from "./detailsAccounting";
+import { formatTimestamp } from "./detailsAccounting";
 import styles from "./detailspanel.module.css";
 import {
+  SESSION_ABOUT_DIM_CLASS,
   SESSION_ABOUT_GROUP_CLASS,
   SessionAboutGroup,
   SessionAboutPropertyGroup,
   SessionAboutStack,
+  SessionGoalHeader,
+  SessionGoalReadOnlyGroup,
   SessionHostValue,
-  SessionMetricGrid,
   SessionModelValue,
   SessionStateValue,
+  SessionUsageGroup,
   sessionDetailRow,
 } from "./SessionAboutParts";
-import {
-  assumedWindowMark,
-  contextTone,
-  effectiveContextStatus,
-  formatWorkDuration,
-  modelLabel,
-  totalWorkMillis,
-} from "./statusFormat";
+import { modelLabel } from "./statusFormat";
 import { useSessionHost } from "./useSessionHost";
 
 export interface DetailsPanelBodyProps {
@@ -85,33 +79,12 @@ export interface DetailsPanelBodyProps {
 }
 
 const CLASS = {
-  goalHead: requireClass(styles.goalHead, "detailspanel.module.css", "goalHead"),
-  goalLabel: requireClass(styles.goalLabel, "detailspanel.module.css", "goalLabel"),
-  goalBlocked: requireClass(styles.goalBlocked, "detailspanel.module.css", "goalBlocked"),
-  goalNote: requireClass(styles.goalNote, "detailspanel.module.css", "goalNote"),
   goalBody: requireClass(styles.goalBody, "detailspanel.module.css", "goalBody"),
   goalField: requireClass(styles.goalField, "detailspanel.module.css", "goalField"),
-  goalReadOnly: requireClass(styles.goalReadOnly, "detailspanel.module.css", "goalReadOnly"),
   goalActions: requireClass(styles.goalActions, "detailspanel.module.css", "goalActions"),
   goalActionEnd: requireClass(styles.goalActionEnd, "detailspanel.module.css", "goalActionEnd"),
-  contextRow: requireClass(styles.contextRow, "detailspanel.module.css", "contextRow"),
-  contextLead: requireClass(styles.contextLead, "detailspanel.module.css", "contextLead"),
-  contextGauge: requireClass(styles.contextGauge, "detailspanel.module.css", "contextGauge"),
-  contextPercent: requireClass(styles.contextPercent, "detailspanel.module.css", "contextPercent"),
-  contextRemaining: requireClass(styles.contextRemaining, "detailspanel.module.css", "contextRemaining"),
-  dim: requireClass(styles.dim, "detailspanel.module.css", "dim"),
   launchTitle: requireClass(styles.launchTitle, "detailspanel.module.css", "launchTitle"),
 };
-
-// A finished session has no live context occupancy to report: the hub builds
-// an exited session's thread from its persisted SessionMeta, which carries
-// work time, cumulative usage, and cost but no context figures at all
-// (cmd/evener-hub/app_threadread.go's pastEntryThread). The wire's zeroes there
-// mean "not measured", so the row is omitted rather than shown reading empty.
-// Matches the TUI drawer's own ContextPressure > 0 guard.
-function isEndedStatus(type: string): boolean {
-  return type === "ended" || type === "closed";
-}
 
 function GoalSection({
   sessionRef,
@@ -202,11 +175,8 @@ function GoalSection({
 
   const hasGoal = objective.length > 0;
   const statusKey = goalStatus.toLowerCase();
-  // Keep one status indicator in About: suppress the default "active" echo and
-  // show only exception/terminal goal states (blocked, complete, etc.).
-  const showExceptionStatus = Boolean(hasGoal && goalStatus && statusKey !== "active");
 
-  if (!canEdit && !hasGoal) return null;
+  if (!canEdit) return <SessionGoalReadOnlyGroup objective={objective} status={goalStatus} />;
 
   const trimmedDraft = draft.trim();
   const unchangedActive = hasGoal && (statusKey === "active" || statusKey === "") && trimmedDraft === objective;
@@ -252,69 +222,47 @@ function GoalSection({
 
   return (
     <section ref={groupRef} className={SESSION_ABOUT_GROUP_CLASS} aria-label="Goal">
-      <div className={CLASS.goalHead}>
-        <span className={CLASS.goalLabel}>Goal</span>
-        {showExceptionStatus ? (
-          <span
-            className={statusKey === "blocked" ? CLASS.goalBlocked : CLASS.goalNote}
-            data-testid="session-details-goal-status"
-            data-state={statusKey}
-          >
-            {goalStatus}
-          </span>
+      <SessionGoalHeader status={hasGoal ? goalStatus : ""} />
+      <div ref={bodyRef} className={CLASS.goalBody}>
+        <div className={CLASS.goalField} data-testid="session-details-goal" data-editing={editing ? "true" : undefined}>
+          <Textarea
+            ref={textareaRef}
+            seamless
+            fill
+            autoGrow
+            minLines={1}
+            value={editing ? draft : objective}
+            placeholder="Add a goal…"
+            aria-label={hasGoal ? "Session goal" : "Add a session goal"}
+            disabled={saving}
+            onFocus={() => {
+              if (!editing) {
+                setDraft(objective);
+                setEditingWithMotion(true);
+              }
+            }}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={handleKeyDown}
+          />
+        </div>
+        {editing ? (
+          <div className={CLASS.goalActions}>
+            {hasGoal ? (
+              <Button variant="quiet" size="xs" onClick={handleClear} disabled={saving}>
+                Clear
+              </Button>
+            ) : null}
+            <div className={CLASS.goalActionEnd}>
+              <Button variant="quiet" size="xs" onClick={cancelEdit} disabled={saving}>
+                Cancel
+              </Button>
+              <Button variant="primary" size="xs" onClick={handleSave} disabled={saveDisabled}>
+                {hasGoal ? "Save" : "Set goal"}
+              </Button>
+            </div>
+          </div>
         ) : null}
       </div>
-
-      {canEdit ? (
-        <div ref={bodyRef} className={CLASS.goalBody}>
-          <div
-            className={CLASS.goalField}
-            data-testid="session-details-goal"
-            data-editing={editing ? "true" : undefined}
-          >
-            <Textarea
-              ref={textareaRef}
-              seamless
-              fill
-              autoGrow
-              minLines={1}
-              value={editing ? draft : objective}
-              placeholder="Add a goal…"
-              aria-label={hasGoal ? "Session goal" : "Add a session goal"}
-              disabled={saving}
-              onFocus={() => {
-                if (!editing) {
-                  setDraft(objective);
-                  setEditingWithMotion(true);
-                }
-              }}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={handleKeyDown}
-            />
-          </div>
-          {editing ? (
-            <div className={CLASS.goalActions}>
-              {hasGoal ? (
-                <Button variant="quiet" size="xs" onClick={handleClear} disabled={saving}>
-                  Clear
-                </Button>
-              ) : null}
-              <div className={CLASS.goalActionEnd}>
-                <Button variant="quiet" size="xs" onClick={cancelEdit} disabled={saving}>
-                  Cancel
-                </Button>
-                <Button variant="primary" size="xs" onClick={handleSave} disabled={saveDisabled}>
-                  {hasGoal ? "Save" : "Set goal"}
-                </Button>
-              </div>
-            </div>
-          ) : null}
-        </div>
-      ) : (
-        <p className={CLASS.goalReadOnly} data-testid="session-details-goal">
-          {objective}
-        </p>
-      )}
     </section>
   );
 }
@@ -327,34 +275,14 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
   useEffect(() => {
     setLaunchOpen(false);
   }, [model.ref]);
-  const status = effectiveContextStatus(model);
   const objective = model.goal?.objective?.trim() ?? "";
   const goalStatus = model.goal?.status?.trim() ?? "";
-  const showContext = status.ceiling > 0 && !isEndedStatus(model.status.type);
-  const remaining = status.remaining;
-  const percent = Math.round(status.pressure * 100);
-  const capacityMark = status.hasCustomThreshold ? "" : assumedWindowMark(model.contextAssumed);
-  const customThresholdWindowNote = model.contextAssumed
-    ? " (window unknown)"
-    : ` (${formatTokenCount(model.contextWindow)} window)`;
-  const windowSuffix = status.hasCustomThreshold ? customThresholdWindowNote : "";
-
-  const workMs = totalWorkMillis(model.workMillis, model.activeTurnStartedAt, now);
-  const tokens = sessionTokens(model);
-  // A derived sum over a windowed transcript covers only the turns in hand
-  // (thread/read's itemLimit), so its label says exactly that rather than
-  // passing a partial figure off as the session's total (tokenUnitLabel,
-  // shared with the native transcript footer).
-  const tokensLabel = tokenUnitLabel(tokens?.scope);
   const createdAt = formatTimestamp(model.createdAt);
   const updatedAt = formatTimestamp(model.updatedAt);
   // A project path identical to the cwd is the common case (a session in its
   // own project root); repeating it under a second label says nothing.
   const projectPath = model.projectPath && model.projectPath !== model.cwd ? model.projectPath : undefined;
   const branch = model.gitBranch || resolvedBranch;
-  // Absent and zero both render nothing: absent is "nobody counted", and a
-  // counted zero is not news (model.ts, failedToolCalls).
-  const failedToolCalls = model.failedToolCalls ?? 0;
   const access = accessFacts(model);
   const plugins = loadedPluginNames(model);
   const host = useSessionHost(model.ref);
@@ -363,60 +291,6 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
     effortLevels.length > 0
       ? effortReadout(model.reasoningEffort ?? "", effortLevels, model.defaultReasoningEffort)
       : null;
-  const queueDepth = model.queue?.depth ?? 0;
-
-  const usageMetrics = [
-    model.cost
-      ? {
-          key: "cost",
-          label: "Cost",
-          testId: "session-details-cost",
-          value: model.cost,
-        }
-      : null,
-    workMs > 0
-      ? {
-          key: "work",
-          label: "Work time",
-          testId: "session-details-work-time",
-          value: formatWorkDuration(workMs),
-        }
-      : null,
-    tokens
-      ? {
-          key: "tokens",
-          label: tokensLabel,
-          testId: "session-details-tokens",
-          scope: tokens.scope,
-          capitalizeLabel: true,
-          value: (
-            <>
-              <span>↑{formatTokenCount(tokens.inputTokens)}</span>
-              <span>↓{formatTokenCount(tokens.outputTokens)}</span>
-            </>
-          ),
-        }
-      : null,
-    failedToolCalls > 0
-      ? {
-          key: "failed",
-          label: "Failed tools",
-          testId: "session-details-failed-tool-calls",
-          value: String(failedToolCalls),
-        }
-      : null,
-    queueDepth > 0
-      ? {
-          key: "queue",
-          label: "Queue",
-          testId: "session-details-queue",
-          value: `${queueDepth} queued`,
-        }
-      : null,
-  ].filter((item): item is NonNullable<typeof item> => item !== null);
-
-  const showUsage = showContext || usageMetrics.length > 0;
-
   const workspaceRows = [
     model.cwd
       ? sessionDetailRow("Directory", model.cwd, {
@@ -464,9 +338,13 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
     access ? sessionDetailRow("Sandbox", access.mode, { testId: "session-details-sandbox" }) : null,
     access ? sessionDetailRow("Network", access.network, { testId: "session-details-network" }) : null,
     plugins
-      ? sessionDetailRow("Plugins", plugins.length > 0 ? plugins.join(", ") : <span className={CLASS.dim}>None</span>, {
-          testId: "session-details-plugins",
-        })
+      ? sessionDetailRow(
+          "Plugins",
+          plugins.length > 0 ? plugins.join(", ") : <span className={SESSION_ABOUT_DIM_CLASS}>None</span>,
+          {
+            testId: "session-details-plugins",
+          },
+        )
       : null,
   ].filter((row): row is PropertyListRow => row !== null);
 
@@ -479,37 +357,7 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
         canEdit={model.capabilities.goal}
       />
 
-      {showUsage ? (
-        <SessionAboutGroup label="Usage">
-          {showContext ? (
-            <div className={CLASS.contextRow} data-testid="session-details-context">
-              <div className={CLASS.contextLead}>
-                <span className={CLASS.contextGauge}>
-                  <Meter
-                    variant="ring"
-                    label={`Context: ${formatTokenCount(model.contextUsed)} of ${capacityMark}${formatTokenCount(status.ceiling)} tokens used, ${percent} percent`}
-                    value={model.contextUsed}
-                    max={status.ceiling}
-                    tone={contextTone(status.pressure)}
-                  />
-                </span>
-                <span className={CLASS.contextPercent}>{percent}%</span>
-                <span className={CLASS.dim}>
-                  {formatTokenCount(model.contextUsed)} / {capacityMark}
-                  {formatTokenCount(status.ceiling)}
-                  {windowSuffix}
-                </span>
-              </div>
-              <span className={CLASS.contextRemaining}>
-                {capacityMark}
-                {formatTokenCount(remaining)} left
-              </span>
-            </div>
-          ) : null}
-
-          <SessionMetricGrid items={usageMetrics} />
-        </SessionAboutGroup>
-      ) : null}
+      <SessionUsageGroup model={model} now={now} />
 
       <SessionAboutPropertyGroup label="Workspace" rows={workspaceRows} />
 

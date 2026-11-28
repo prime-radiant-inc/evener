@@ -1,5 +1,7 @@
+import type { ThreadModel } from "@evener/appwire-client";
 import { render, screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
+import { ALL_CAPABILITIES } from "../../../threadTestUtils";
 import { PropertyList } from "../../../widgets";
 import {
   SESSION_ABOUT_GROUP_CLASS,
@@ -7,10 +9,12 @@ import {
   SessionAboutHeader,
   SessionAboutPropertyGroup,
   SessionAboutStack,
+  SessionGoalReadOnlyGroup,
   SessionHostValue,
   SessionMetricGrid,
   SessionModelValue,
   SessionStateValue,
+  SessionUsageGroup,
   sessionDetailRow,
 } from "./SessionAboutParts";
 import rawStyles from "./sessionaboutparts.module.css";
@@ -18,6 +22,45 @@ import rawStyles from "./sessionaboutparts.module.css";
 const GROUP_LABEL = "Sentinel group label";
 const ROW_LABEL = "Sentinel row label";
 const ROW_VALUE = "sentinel-row-value";
+
+// A live session carrying every accounting figure SessionUsageGroup reads.
+function usageModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
+  const { jobsTreeRevision = null, ...rest } = overrides;
+  return {
+    ref: "local:033uaztQj6XPP6eF7pS0OW",
+    threadId: "033uaztQj6XPP6eF7pS0OW",
+    name: "",
+    status: { type: "idle" },
+    modelProvider: "anthropic",
+    model: "claude",
+    visionModel: "",
+    askPending: false,
+    pendingEscalations: [],
+    turns: [],
+    queue: null,
+    tasks: null,
+    jobsUpdatedAt: null,
+    lastFrameAt: 0,
+    capabilities: ALL_CAPABILITIES,
+    goal: null,
+    humanNote: "",
+    agentNote: "",
+    sessionUrls: [],
+    contextUsed: 42_000,
+    contextWindow: 100_000,
+    contextPressure: 0.42,
+    contextAssumed: false,
+    compactionThreshold: 0,
+    usage: { inputTokens: 100_000, outputTokens: 20_000 },
+    cost: "~$1.00",
+    workMillis: 4200,
+    reasoningEffortLevels: [],
+    supportsReasoning: false,
+    cwd: "/tmp/project",
+    ...rest,
+    jobsTreeRevision,
+  };
+}
 
 function classesOf(element: Element): string[] {
   return element.className.split(" ").filter(Boolean);
@@ -100,11 +143,18 @@ test("SessionStateValue carries the status text and one decorative state dot", (
   expect(dots[0]?.getAttribute("aria-hidden")).toBe("true");
 });
 
-test("SessionStateValue's danger tone and muted ink follow its props", () => {
-  render(<SessionStateValue state="failed" text="sentinel failure" testId="sentinel-status" tone="danger" muted />);
+test("SessionStateValue's tone wins over muted ink", () => {
+  const { rerender } = render(
+    <SessionStateValue state="failed" text="sentinel failure" testId="sentinel-status" muted />,
+  );
+  expect(classesOf(screen.getByTestId("sentinel-status"))).toContain(rawStyles.stateMuted);
+  expect(classesOf(screen.getByTestId("sentinel-status"))).not.toContain(rawStyles.stateDanger);
+
+  rerender(<SessionStateValue state="failed" text="sentinel failure" testId="sentinel-status" tone="danger" muted />);
   const status = screen.getByTestId("sentinel-status");
   expect(status.getAttribute("data-hue")).toBe("danger");
-  expect(classesOf(status)).toEqual(expect.arrayContaining([rawStyles.stateDanger, rawStyles.stateMuted]));
+  expect(classesOf(status)).toContain(rawStyles.stateDanger);
+  expect(classesOf(status)).not.toContain(rawStyles.stateMuted);
 });
 
 test("SessionHostValue leaves a reachable or unknown host unmarked", () => {
@@ -140,7 +190,7 @@ test("SessionModelValue appends the effort readout when one is present", () => {
 
 test("SessionAboutHeader renders the untruncated title and shared state value in the Summary region", () => {
   const title = "sentinel title that must arrive whole";
-  render(
+  const { rerender } = render(
     <SessionAboutHeader
       title={title}
       state="failed"
@@ -148,6 +198,8 @@ test("SessionAboutHeader renders the untruncated title and shared state value in
       statusKind="failed"
       statusTestId="sentinel-header-status"
       statusTone="danger"
+      detail="sentinel header detail"
+      detailTestId="sentinel-header-detail"
     />,
   );
   const summary = screen.getByRole("region", { name: "Summary" });
@@ -164,6 +216,12 @@ test("SessionAboutHeader renders the untruncated title and shared state value in
   expect(dots[0]?.getAttribute("data-state")).toBe("failed");
   expect(dots[0]?.getAttribute("aria-hidden")).toBe("true");
   expect(classesOf(summary)).toContain(SESSION_ABOUT_GROUP_CLASS);
+  const detail = within(summary).getByTestId("sentinel-header-detail");
+  expect(detail.textContent).toBe("sentinel header detail");
+  expect(classesOf(detail)).toContain(rawStyles.headerDetail);
+
+  rerender(<SessionAboutHeader title={title} state="failed" statusText="sentinel header status" />);
+  expect(screen.queryByTestId("sentinel-header-detail")).toBeNull();
 });
 
 test("SessionAboutStack applies compact width and the caller's state", () => {
@@ -199,7 +257,7 @@ test("SessionAboutGroup is a labelled region carrying the shared group recipe", 
 });
 
 test("sessionDetailRow gives its value the shared value recipe and the caller's title", () => {
-  render(
+  const { rerender } = render(
     <PropertyList
       layout="inline"
       rows={[
@@ -211,6 +269,15 @@ test("sessionDetailRow gives its value the shared value recipe and the caller's 
   expect(value.textContent).toBe(ROW_VALUE);
   expect(value.getAttribute("title")).toBe("sentinel title");
   expect(classesOf(value)).toContain(rawStyles.value);
+
+  rerender(
+    <PropertyList
+      layout="inline"
+      rows={[sessionDetailRow(ROW_LABEL, ROW_VALUE, { testId: "sentinel-detail", clampLines: 2 })]}
+    />,
+  );
+  const clamped = screen.getByTestId("sentinel-detail");
+  expect(classesOf(clamped)).toEqual(expect.arrayContaining([rawStyles.value, rawStyles.clampTwoLines]));
 });
 
 test("sessionDetailRow places a copy action beside a wrapping value", () => {
@@ -228,4 +295,84 @@ test("sessionDetailRow places a copy action beside a wrapping value", () => {
   const value = screen.getByTestId("sentinel-detail");
   expect(classesOf(value)).toContain(rawStyles.wrapValue);
   expect(value.parentElement?.contains(screen.getByTestId("sentinel-copy"))).toBe(true);
+});
+
+test("SessionGoalReadOnlyGroup renders nothing for an empty objective", () => {
+  const { container } = render(<SessionGoalReadOnlyGroup objective="   " status="blocked" />);
+  expect(container.childElementCount).toBe(0);
+  expect(screen.queryByRole("region", { name: "Goal" })).toBeNull();
+});
+
+test("SessionGoalReadOnlyGroup presents the objective and its exception status in the Goal region", () => {
+  const objective = "sentinel objective";
+  render(<SessionGoalReadOnlyGroup objective={objective} status="blocked" />);
+  const region = screen.getByRole("region", { name: "Goal" });
+  const objectiveNode = within(region).getByTestId("session-details-goal");
+  expect(objectiveNode.textContent).toBe(objective);
+  expect(classesOf(objectiveNode)).toContain(rawStyles.goalReadOnly);
+  expect(classesOf(objectiveNode)).not.toContain(rawStyles.goalReadOnlyClamp);
+  const status = within(region).getByTestId("session-details-goal-status");
+  expect(status.getAttribute("data-state")).toBe("blocked");
+  expect(classesOf(status)).toContain(rawStyles.goalBlocked);
+});
+
+test("SessionGoalReadOnlyGroup suppresses the default active status", () => {
+  render(<SessionGoalReadOnlyGroup objective="sentinel objective" status="active" />);
+  expect(screen.getByTestId("session-details-goal")).toBeTruthy();
+  expect(screen.queryByTestId("session-details-goal-status")).toBeNull();
+});
+
+test("SessionGoalReadOnlyGroup clamps a long objective only when asked", () => {
+  const { rerender } = render(<SessionGoalReadOnlyGroup objective="sentinel objective" status="complete" clamp />);
+  expect(classesOf(screen.getByTestId("session-details-goal"))).toEqual(
+    expect.arrayContaining([rawStyles.goalReadOnly, rawStyles.goalReadOnlyClamp]),
+  );
+  rerender(<SessionGoalReadOnlyGroup objective="sentinel objective" status="complete" />);
+  expect(classesOf(screen.getByTestId("session-details-goal"))).not.toContain(rawStyles.goalReadOnlyClamp);
+});
+
+test("SessionUsageGroup renders the live context ring and the persisted metric grid", () => {
+  render(<SessionUsageGroup model={usageModel({ queue: { revision: 1, depth: 2 }, failedToolCalls: 3 })} now={0} />);
+  const region = screen.getByRole("region", { name: "Usage" });
+  const context = within(region).getByTestId("session-details-context");
+  expect(context.textContent).toContain("42%");
+  const meter = within(region).getByRole("meter", { name: /Context/ });
+  expect(meter.dataset.variant).toBe("ring");
+  expect(meter.getAttribute("aria-valuenow")).toBe("42000");
+  expect(meter.getAttribute("aria-valuemax")).toBe("100000");
+  expect(within(region).getByTestId("session-details-cost").textContent).toBe("~$1.00");
+  expect(within(region).getByTestId("session-details-work-time").textContent).toContain("4s");
+  const tokens = within(region).getByTestId("session-details-tokens");
+  expect(tokens.getAttribute("data-scope")).toBe("session");
+  expect(within(region).getByTestId("session-details-failed-tool-calls").textContent).toBe("3");
+  expect(within(region).getByTestId("session-details-queue").textContent).toContain("2");
+});
+
+test("SessionUsageGroup omits live context for an ended session while keeping persisted metrics", () => {
+  render(<SessionUsageGroup model={usageModel({ status: { type: "ended" } })} now={0} />);
+  expect(screen.getByRole("region", { name: "Usage" })).toBeTruthy();
+  expect(screen.queryByTestId("session-details-context")).toBeNull();
+  expect(screen.getByTestId("session-details-cost")).toBeTruthy();
+  expect(screen.getByTestId("session-details-work-time")).toBeTruthy();
+  expect(screen.getByTestId("session-details-tokens")).toBeTruthy();
+});
+
+test("SessionUsageGroup renders nothing when a session has neither context nor metrics", () => {
+  const { container } = render(
+    <SessionUsageGroup
+      model={usageModel({
+        status: { type: "ended" },
+        contextWindow: 0,
+        contextUsed: 0,
+        contextPressure: 0,
+        usage: null,
+        cost: null,
+        workMillis: 0,
+        turns: [],
+      })}
+      now={0}
+    />,
+  );
+  expect(container.childElementCount).toBe(0);
+  expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
 });

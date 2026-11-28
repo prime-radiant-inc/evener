@@ -1,32 +1,5 @@
 /* --- Goal --------------------------------------------------------------- */
 
-.goalHead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.goalLabel {
-  font-size: var(--font-size-caption);
-  color: var(--ink-low);
-}
-
-.goalBlocked {
-  composes: toneAttention from "../../../styles/tone.module.css";
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-medium);
-  color: var(--tone-ink);
-  text-transform: capitalize;
-}
-
-.goalNote {
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-medium);
-  color: var(--ink-mid);
-  text-transform: capitalize;
-}
-
 .goalBody {
   display: flex;
   flex-direction: column;
@@ -59,15 +32,6 @@
   box-shadow: var(--focus-halo);
 }
 
-.goalReadOnly {
-  margin: 0;
-  font-size: var(--font-size-body);
-  line-height: var(--line-height-body);
-  color: var(--ink-hi);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .goalActions {
   composes: bodyReveal from "../../../styles/motion.module.css";
   display: flex;
@@ -83,46 +47,7 @@
   margin-left: auto;
 }
 
-/* --- Usage -------------------------------------------------------------- */
-
-.contextRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
-  font-size: var(--font-size-ui);
-  font-variant-numeric: tabular-nums;
-}
-
-.contextLead {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  min-inline-size: 0;
-}
-
-.contextGauge {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-}
-
-.contextPercent {
-  font-weight: var(--font-weight-semibold);
-  color: var(--ink-hi);
-}
-
-.contextRemaining {
-  font-size: var(--font-size-caption);
-  color: var(--ink-low);
-  margin-left: auto;
-}
-
-.dim {
-  color: var(--ink-mid);
-}
+/* --- Launch settings ---------------------------------------------------- */
 
 .launchTitle {
   font-size: var(--font-size-ui);
