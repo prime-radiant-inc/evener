@@ -224,6 +224,35 @@ func TestProtocolCompletionFinalizesOutputBudgetAfterTransportOverlay(t *testing
 	}
 }
 
+func TestProtocolComplete_RequireNoToolsRejectsInjectedWireTools(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(interactionsJSON))
+	}))
+	defer srv.Close()
+	req := llm.Request{Model: "gemini-3.8-flash", Messages: []llm.Message{llm.User("hi")}}
+	req.RequireNoTools = true
+	res := protoLive(srv)
+	res.Transport.Body = map[string]any{
+		"tools": []any{map[string]any{"type": "google_search"}},
+	}
+
+	_, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), req, res)
+	cfgErr, ok := errors.AsType[*llm.ConfigurationError](err)
+	if !ok {
+		t.Fatalf("Complete err = %T (%v), want *llm.ConfigurationError", err, err)
+	}
+	if cfgErr.Provider() != res.Instance {
+		t.Fatalf("Provider() = %q, want %q", cfgErr.Provider(), res.Instance)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("HTTP hits = %d, want 0", hits.Load())
+	}
+}
+
 func TestProtocolCompleteStorePolicyBlocks2xxFailedSignatureRetry(t *testing.T) {
 	t.Parallel()
 	legacyReq := llm.Request{

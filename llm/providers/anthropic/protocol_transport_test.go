@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"primeradiant.com/evener/llm"
@@ -396,5 +397,32 @@ func TestProtocolIncompleteStreamNamesTheInstance(t *testing.T) {
 	}
 	if streamErr == nil || !strings.Contains(streamErr.Error(), res.Instance+" stream ended without completion") {
 		t.Fatalf("incomplete stream error = %v, want it to name %q", streamErr, res.Instance)
+	}
+}
+
+func TestProtocolComplete_RequireNoToolsRejectsInjectedWireTools(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv, _ := protoServer(t, func(*http.Request) (int, string) {
+		hits.Add(1)
+		return http.StatusOK, messagesJSON
+	})
+	req := protoReq("")
+	req.RequireNoTools = true
+	res := protoLive(srv)
+	res.Transport.Body = map[string]any{
+		"tools": []any{map[string]any{"type": "web_search_20250305", "name": "web_search"}},
+	}
+
+	_, err := (&Protocol{Client: srv.Client()}).Complete(context.Background(), req, res)
+	cfgErr, ok := errors.AsType[*llm.ConfigurationError](err)
+	if !ok {
+		t.Fatalf("Complete err = %T (%v), want *llm.ConfigurationError", err, err)
+	}
+	if cfgErr.Provider() != res.Instance {
+		t.Fatalf("Provider() = %q, want %q", cfgErr.Provider(), res.Instance)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("HTTP hits = %d, want 0", hits.Load())
 	}
 }

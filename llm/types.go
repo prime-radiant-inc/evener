@@ -624,6 +624,11 @@ type ResponseFormat struct {
 	Type       string         `json:"type"`                  // "text", "json", "json_schema"
 	JSONSchema map[string]any `json:"json_schema,omitempty"` // when type=json_schema
 	Strict     bool           `json:"strict,omitempty"`
+	// NegotiateStrict asks OpenAI-family adapters to determine wire strictness
+	// from JSONSchema via openaichat.StrictExpressible: strict=true with a
+	// StrictifyJSONSchema copy when expressible, else strict=false with the
+	// original schema.
+	NegotiateStrict bool `json:"negotiate_strict,omitempty"`
 }
 
 // Request is a provider-agnostic chat-completion request.
@@ -660,6 +665,9 @@ type Request struct {
 	ProviderOptions map[string]any `json:"provider_options,omitempty"`
 
 	WebSearch bool `json:"web_search,omitempty"`
+	// RequireNoTools enforces that the final wire body carries no tool
+	// definitions, tool-choice controls, or native search fields before send.
+	RequireNoTools bool `json:"require_no_tools,omitempty"`
 
 	HistoryMode                    HistoryMode           `json:"-"`
 	Continuation                   *ContinuationMetadata `json:"-"`

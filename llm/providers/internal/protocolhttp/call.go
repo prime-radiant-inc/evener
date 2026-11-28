@@ -8,11 +8,13 @@ package protocolhttp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 
 	"primeradiant.com/evener/llm"
@@ -52,6 +54,10 @@ type Call struct {
 	// preparer, immediately before the final body is marshaled. Its context
 	// carries the active attempt's deadline and cancellation.
 	FinalizeBody func(ctx context.Context, body map[string]any) error
+	// ForbidTools rejects the request before HTTP send if the wire body
+	// contains non-empty tool definitions, tool-choice controls, or native
+	// search fields after pruning, body constants, and finalization.
+	ForbidTools bool
 }
 
 // Prepared is a Call after prune → constants → auth → prepare.
@@ -72,6 +78,11 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 	if c.Body != nil {
 		pruned = registry.Prune(c.Body, c.Res.Caps, c.Res.Protocol)
 		registry.ApplyBodyConstants(c.Body, c.Res.Transport.Body)
+		if c.ForbidTools {
+			if err := checkNoToolsInBody(c.Body, c.Res.Instance); err != nil {
+				return nil, err
+			}
+		}
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, c.Method, c.URL, nil)
 	if err != nil {
@@ -106,6 +117,11 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 			return nil, err
 		}
 	}
+	if c.ForbidTools && c.Body != nil {
+		if err := checkNoToolsInBody(c.Body, c.Res.Instance); err != nil {
+			return nil, err
+		}
+	}
 	p := &Prepared{Request: httpReq, PrunedFields: pruned}
 	if c.Body != nil {
 		b, err := MarshalBody(c.Body)
@@ -119,6 +135,100 @@ func Prepare(ctx context.Context, c *Call) (*Prepared, error) {
 	}
 	p.material = credentialMaterial(c.Res, httpReq)
 	return p, nil
+}
+
+var (
+	forbiddenToolKeys       = []string{"tools", "tool_choice", "tool_config", "toolConfig", "functions", "function_call"}
+	forbiddenSearchKeys     = []string{"web_search_options", "google_search"}
+	forbiddenGenCfgToolKeys = []string{"tools", "tool_choice", "tool_config", "toolConfig"}
+)
+
+func checkNoToolsInBody(body map[string]any, instance string) error {
+	for _, k := range forbiddenToolKeys {
+		if v, exists := body[k]; exists && isActiveWireField(v, false) {
+			return forbidToolsError(instance, k)
+		}
+	}
+	for _, k := range forbiddenSearchKeys {
+		if v, exists := body[k]; exists && isActiveWireField(v, true) {
+			return forbidToolsError(instance, k)
+		}
+	}
+	if genCfg, ok := body["generation_config"].(map[string]any); ok {
+		for _, k := range forbiddenGenCfgToolKeys {
+			if v, exists := genCfg[k]; exists && isActiveWireField(v, false) {
+				return forbidToolsError(instance, "generation_config."+k)
+			}
+		}
+		if v, exists := genCfg["google_search"]; exists && isActiveWireField(v, true) {
+			return forbidToolsError(instance, "generation_config.google_search")
+		}
+	}
+	switch inputItems := body["input"].(type) {
+	case []any:
+		for _, item := range inputItems {
+			m, ok := item.(map[string]any)
+			if ok && m["type"] == "additional_tools" && isActiveWireField(m["tools"], false) {
+				return forbidToolsError(instance, "input.additional_tools.tools")
+			}
+		}
+	case []map[string]any:
+		for _, m := range inputItems {
+			if m["type"] == "additional_tools" && isActiveWireField(m["tools"], false) {
+				return forbidToolsError(instance, "input.additional_tools.tools")
+			}
+		}
+	}
+	return nil
+}
+
+func forbidToolsError(instance, field string) error {
+	return &llm.ConfigurationError{
+		ProviderInstance: instance,
+		Message:          fmt.Sprintf("request forbids tools, but wire body carries %q", field),
+	}
+}
+
+// isActiveWireField reports whether v carries an active tool or search field.
+// When emptyObjectActive is true (native search keys like web_search_options
+// and google_search), an empty object ({}) counts as active because both APIs
+// enable default search for {}.
+func isActiveWireField(v any, emptyObjectActive bool) bool {
+	if v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x) != ""
+	case bool:
+		return x
+	case json.RawMessage:
+		trimmed := bytes.TrimSpace(x)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("false")) || bytes.Equal(trimmed, []byte(`""`)) {
+			return false
+		}
+		if !emptyObjectActive && (bytes.Equal(trimmed, []byte("[]")) || bytes.Equal(trimmed, []byte("{}"))) {
+			return false
+		}
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return false
+		}
+		return isActiveWireField(rv.Elem().Interface(), emptyObjectActive)
+	case reflect.Map:
+		if rv.IsNil() {
+			return false
+		}
+		return emptyObjectActive || rv.Len() > 0
+	case reflect.Slice, reflect.Array:
+		return rv.Len() > 0
+	default:
+		return true
+	}
 }
 
 // URL joins the resolved base URL with an endpoint template, substituting
