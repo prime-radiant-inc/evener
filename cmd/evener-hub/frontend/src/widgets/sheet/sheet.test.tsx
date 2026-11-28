@@ -443,6 +443,19 @@ test("retains a sheet's header action until its inert exit ends", async () => {
   }
 });
 
+test("hideHeader omits the visible header and Close button while keeping the dialog labelled by title", () => {
+  render(
+    <Sheet open side="left" onClose={vi.fn()} title="Sessions" hideHeader>
+      <p>List</p>
+    </Sheet>,
+  );
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  expect(dialog.getAttribute("aria-modal")).toBe("true");
+  expect(dialog.getAttribute("aria-label")).toBe("Sessions");
+  expect(dialog.querySelector("header")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+});
+
 test("slow downward drag past threshold writes live transform/opacity, preserves them for exit continuation, restores focus, and calls onClose once", async () => {
   vi.useFakeTimers();
   const exit = withRunningExit();

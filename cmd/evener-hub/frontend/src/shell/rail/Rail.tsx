@@ -75,7 +75,7 @@ import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "./RailResizeHandle";
 import { RailFlatContext, RailRow, type RailRowActions } from "./RailRow";
 import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY, TEST_RUNS_SECTION_KEY } from "./railExpansion";
 import { countSessionNodes, createRailFilterContext, filterRailNodes } from "./railFilter";
-import { useRailHeaderAction } from "./railHeaderAction";
+import { useHideRailCreateAction, useRailHeaderAction } from "./railHeaderAction";
 import { MoreIcon, PlusIcon, SidebarIcon, TuneIcon } from "./railIcons";
 import {
   archivedCount,
@@ -566,7 +566,8 @@ function NavigationRail({
   const [pending, setPending] = useState<readonly PendingOp[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
-  const createButton = useIPhoneCreateButton(railRef);
+  const hideCreateAction = useHideRailCreateAction();
+  const createButton = useIPhoneCreateButton(railRef, hideCreateAction);
   const overflowPagesInFlight = useRef(new Set<string>());
   const state = { ...navigationStore.getState(), resources: resourcesState, expanded };
   const archivedLists = useArchivedLists();
@@ -1324,20 +1325,22 @@ function NavigationRail({
               scroll body across desktop, tablet, and mobile so its sticky row
               pins to whichever box owns scrolling while rows scroll beneath it
               and clear it at maximum scroll. */}
-          <div className={CLASS.newSessionRow}>
-            <IconButton
-              variant="primary"
-              size="md"
-              data-testid="rail-new-session"
-              ref={createButton.ref}
-              aria-hidden={createButton.shown || undefined}
-              tabIndex={createButton.shown ? -1 : undefined}
-              style={createButton.shown ? { opacity: 0 } : undefined}
-              label="New session"
-              icon={<PlusIcon />}
-              onClick={() => navigate("/new")}
-            />
-          </div>
+          {!hideCreateAction && (
+            <div className={CLASS.newSessionRow}>
+              <IconButton
+                variant="primary"
+                size="md"
+                data-testid="rail-new-session"
+                ref={createButton.ref}
+                aria-hidden={createButton.shown || undefined}
+                tabIndex={createButton.shown ? -1 : undefined}
+                style={createButton.shown ? { opacity: 0 } : undefined}
+                label="New session"
+                icon={<PlusIcon />}
+                onClick={() => navigate("/new")}
+              />
+            </div>
+          )}
         </div>
       </RailTickProvider>
       {pinSectionDialogs.dialogs}

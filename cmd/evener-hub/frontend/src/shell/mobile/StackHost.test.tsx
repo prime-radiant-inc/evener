@@ -49,6 +49,7 @@ import { chromeStore, resetChromeStoreForTests } from "../chromeStore";
 import { ClientProvider } from "../clientContext";
 import { type PaneProps, registerPaneForTests } from "../paneRegistry";
 import { usePaneVisible } from "../paneVisibility";
+import { Rail } from "../rail/Rail";
 import { useRailHeaderAction } from "../rail/railHeaderAction";
 import { openSessionByRef, openTopLevelSession } from "../sessionPlacement";
 import {
@@ -58,7 +59,6 @@ import {
   resetWorkspaceStoreForTests,
   workspaceStore,
 } from "../workspace";
-import mobilePanelStyles from "./MobilePanel.module.css";
 import { StackHost, scrollOffsetsForTests, setLastPopstateWasTrustedForTests } from "./StackHost";
 import stackStyles from "./StackHost.module.css";
 
@@ -595,7 +595,9 @@ test.each([
         expect(bar.hasAttribute("data-drawer-leads")).toBe(pane === "welcome");
       }
       await openSessionsPanel(user);
-      expect(screen.getByRole("dialog").classList.contains(mobilePanelStyles.right ?? "")).toBe(installed);
+      expect(within(screen.getByRole("dialog")).queryByRole("toolbar")?.getAttribute("data-home-toolbar") ?? null).toBe(
+        installed ? "right" : null,
+      );
       await user.keyboard("{Escape}");
       expect(document.activeElement).toBe(opener);
     } finally {
@@ -2725,6 +2727,166 @@ test("floating top bar compensates scroll, ignores content height shifts, and re
     host.unmount();
   } finally {
     restoreSession();
+  }
+});
+
+test("Duo PWA right gutter keeps Sessions drawer and Overview rails inside their modal FocusScopes without duplicate chrome", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = installMobileViewport();
+  const client = activityClient();
+  const ref = "remote:duo-gutter-focus";
+  client.on("thread/read", ({ ref: requested }) => activityDetailsThread(requested, { name: "Duo session" }));
+  client.on("evener/thread/activity/read", ({ ref: requested, scope }) => ({
+    ...activitySummary(requested, scope),
+    context: activityContext(requested),
+  }));
+  connectionStore.getState().connect(client);
+  Object.defineProperty(navigator, "standalone", { configurable: true, value: true });
+  document.documentElement.style.setProperty("--home-safe-right", "84px");
+  try {
+    workspaceStore.getState().openPane("session", { ref });
+    render(
+      <ClientProvider client={client}>
+        <MotionProvider>
+          <StackHost railSlot={<Rail />} />
+        </MotionProvider>
+      </ClientProvider>,
+    );
+    const workspaceToolbar = await screen.findByRole("toolbar");
+    expect(workspaceToolbar.getAttribute("data-home-toolbar")).toBe("right");
+    expect(
+      within(workspaceToolbar)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Find in session", "Overview", "Sessions"]);
+    const workspaceSessionsTrigger = within(workspaceToolbar).getByRole("button", { name: "Sessions" });
+
+    await user.click(workspaceSessionsTrigger);
+    const drawer = screen.getByRole("dialog", { name: "Sessions" });
+    expect(drawer.getAttribute("aria-modal")).toBe("true");
+    expect(screen.getAllByRole("toolbar")).toHaveLength(1);
+    const drawerToolbar = within(drawer).getByRole("toolbar");
+    expect(drawerToolbar.getAttribute("data-home-toolbar")).toBe("right");
+    const drawerButtons = within(drawerToolbar).getAllByRole("button");
+    expect(drawerButtons.map((b) => b.getAttribute("aria-label"))).toEqual(["New session", "Settings", "Sessions"]);
+    expect(drawerButtons[2]?.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByTestId("rail-new-session")).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: "Close" })).toBeNull();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Sessions" })).toBeNull();
+    expect(document.activeElement).toBe(workspaceSessionsTrigger);
+
+    await user.click(within(workspaceToolbar).getByRole("button", { name: "Overview" }));
+    const overview = await screen.findByTestId("activity-sidebar");
+    expect(overview.getAttribute("role")).toBe("dialog");
+    expect(overview.getAttribute("aria-modal")).toBe("true");
+    expect(within(overview).queryByRole("button", { name: "Hide Overview" })).toBeNull();
+    expect(screen.getAllByRole("toolbar")).toHaveLength(1);
+    const overviewToolbar = within(overview).getByRole("toolbar");
+    const overviewButtons = within(overviewToolbar).getAllByRole("button");
+    expect(overviewButtons.map((b) => b.getAttribute("aria-label"))).toEqual(["Overview", "Sessions"]);
+    expect(overviewButtons[0]?.getAttribute("aria-pressed")).toBe("true");
+
+    const overviewSessions = overviewButtons[1];
+    if (!overviewSessions) throw new Error("missing Sessions button in Overview gutter");
+    await user.click(overviewSessions);
+    await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Sessions" })).toBeTruthy();
+  } finally {
+    cleanup();
+    document.documentElement.style.removeProperty("--home-safe-right");
+    Reflect.deleteProperty(navigator, "standalone");
+    restoreViewport();
+  }
+});
+
+test("Duo inner landscape PWA (tabletSplit + right gutter) owns the Board toggle in the right gutter without jumping to rail-header", async () => {
+  const user = userEvent.setup();
+  const originalMedia = window.matchMedia;
+  const originalWidth = window.innerWidth;
+  const client = activityClient();
+  const ref = "remote:duo-landscape-split";
+  client.on("thread/read", ({ ref: requested }) => activityDetailsThread(requested, { name: "Landscape session" }));
+  client.on("evener/thread/activity/read", ({ ref: requested, scope }) => ({
+    ...activitySummary(requested, scope),
+    context: activityContext(requested),
+  }));
+  connectionStore.getState().connect(client);
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 951 });
+  Object.defineProperty(navigator, "standalone", { configurable: true, value: true });
+  document.documentElement.style.setProperty("--home-safe-right", "84px");
+  window.matchMedia = (query) =>
+    ({ matches: query === TABLET_QUERY || query.includes("min-height: 600px"), media: query }) as MediaQueryList;
+  try {
+    workspaceStore.getState().openPane("session", { ref });
+    render(
+      <ClientProvider client={client}>
+        <MotionProvider>
+          <StackHost railSlot={<Rail />} />
+        </MotionProvider>
+      </ClientProvider>,
+    );
+    const board = await screen.findByTestId("board-column");
+    const railHeader = within(board).getByTestId("rail-header");
+    expect(within(railHeader).queryByRole("button", { name: /Board/ })).toBeNull();
+    expect(within(board).queryByTestId("board-toggle")).toBeNull();
+
+    const toolbar = screen.getByRole("toolbar");
+    expect(toolbar.getAttribute("data-home-toolbar")).toBe("right");
+    const buttons = within(toolbar).getAllByRole("button");
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Find in session", "Overview", "Board"]);
+    expect(buttons[2]?.getAttribute("aria-pressed")).toBe("true");
+
+    const boardButton = buttons[2];
+    if (!boardButton) throw new Error("missing Board button in workspace gutter");
+    await user.click(boardButton);
+    expect(screen.getByTestId("board-split").getAttribute("data-board")).toBe("collapsed");
+    await waitFor(() => expect(screen.queryByTestId("board-column")).toBeNull());
+    const collapsedButtons = within(screen.getByRole("toolbar")).getAllByRole("button");
+    expect(collapsedButtons.map((b) => b.getAttribute("aria-label"))).toEqual(["Find in session", "Overview", "Board"]);
+    expect(collapsedButtons[2]?.getAttribute("aria-pressed")).toBe("false");
+
+    const overviewButton = collapsedButtons[1];
+    if (!overviewButton) throw new Error("missing Overview button in workspace gutter");
+    await user.click(overviewButton);
+    const overview = await screen.findByTestId("activity-sidebar");
+    const overviewButtons = within(overview).getByRole("toolbar");
+    await user.click(within(overviewButtons).getByRole("button", { name: "Board" }));
+    await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+    expect(screen.getByTestId("board-split").getAttribute("data-board")).toBe("visible");
+    expect(screen.getByTestId("board-column")).toBeTruthy();
+    expect(
+      within(screen.getByRole("toolbar")).getByRole("button", { name: "Board" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+  } finally {
+    cleanup();
+    window.matchMedia = originalMedia;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    document.documentElement.style.removeProperty("--home-safe-right");
+    Reflect.deleteProperty(navigator, "standalone");
+  }
+});
+
+test("non-gutter Duo inner portrait XL PWA does not apply the phantom .inside drawer edge strip", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = installMobileViewport();
+  Object.defineProperty(navigator, "standalone", { configurable: true, value: true });
+  try {
+    workspaceStore.getState().openPane("session", { ref: "local:duo-portrait-no-gutter" });
+    render(<StackHost />);
+    await screen.findByTestId("topbar-title");
+    await openSessionsPanel(user);
+    const dialog = screen.getByRole("dialog", { name: "Sessions" });
+    const panelCss = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "MobilePanel.module.css"), "utf8");
+    expect(panelCss).not.toMatch(/\.inside\b/);
+    expect(dialog.className).not.toMatch(/inside/);
+    expect(within(dialog).queryByRole("toolbar")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Close" })).toBeTruthy();
+  } finally {
+    cleanup();
+    Reflect.deleteProperty(navigator, "standalone");
+    restoreViewport();
   }
 });
 

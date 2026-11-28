@@ -147,7 +147,15 @@ function ActivitySidebarFrame({
   );
 }
 
-export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
+export function ActivitySidebar({
+  mobile = false,
+  edgeGutter,
+  hideHeaderClose = false,
+}: {
+  mobile?: boolean;
+  edgeGutter?: ReactNode;
+  hideHeaderClose?: boolean;
+}) {
   const open = useActivitySidebarStore((state) => state.open);
   const tab = useActivitySidebarStore((state) => state.tab);
   const overviewWidth = usePrefsStore((state) => state.overviewWidth);
@@ -321,7 +329,7 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [open, close]);
   const hideControl =
-    open && scope !== null ? (
+    open && scope !== null && !hideHeaderClose ? (
       <IconButton
         ref={hideButton}
         label="Hide Overview"
@@ -405,6 +413,7 @@ export function ActivitySidebar({ mobile = false }: { mobile?: boolean }) {
                   )}
                 </ActivityBodyClock>
               </DisclosurePersistenceContext.Provider>
+              {edgeGutter}
             </FocusScope>
             {!mobile ? (
               <EdgeResizeHandle

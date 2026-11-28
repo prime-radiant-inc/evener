@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { lazy } from "react";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { registerPaneForTests } from "../paneRegistry";
@@ -66,4 +66,35 @@ test("calls onClose when focusedPaneId changes while open", () => {
     workspaceStore.getState().openPane("doc", { ref: "ref_b" });
   });
   expect(onClose).toHaveBeenCalled();
+});
+
+test("renders edgeGutter inside the modal dialog FocusScope and omits header/Close when compactHeader is set", () => {
+  render(
+    <MobilePanel
+      rail={
+        <div>
+          <input type="search" aria-label="Filter sessions" />
+          <RailFixture />
+        </div>
+      }
+      open
+      onClose={vi.fn()}
+      compactHeader
+      edgeGutter={
+        <div role="toolbar" aria-label="Sessions actions" data-home-toolbar="right">
+          <button type="button">New session</button>
+          <button type="button">Settings</button>
+          <button type="button" aria-pressed="true">
+            Sessions
+          </button>
+        </div>
+      }
+    />,
+  );
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+  expect(dialog.querySelector("header")).toBeNull();
+  expect(within(dialog).getByRole("toolbar", { name: "Sessions actions" })).toBeTruthy();
+  // Compact header keeps initial focus on the dialog container rather than jumping into the filter input.
+  expect(document.activeElement).toBe(dialog);
 });

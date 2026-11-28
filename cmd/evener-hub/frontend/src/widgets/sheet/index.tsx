@@ -16,6 +16,9 @@ export interface SheetProps {
   title: string;
   /** Actions beside the title, before the sheet's Close control. */
   headerActions?: ReactNode;
+  /** Omits the visible header and Close button when an external edge gutter
+   * owns the sheet's dismiss and navigation controls; title becomes aria-label. */
+  hideHeader?: boolean;
   children: ReactNode;
   footer?: ReactNode;
   /** Optional extra class appended to the panel element after the side and
@@ -65,6 +68,7 @@ export function Sheet({
   onClose,
   title,
   headerActions,
+  hideHeader,
   children,
   footer,
   panelClassName,
@@ -97,6 +101,7 @@ export function Sheet({
       onClose={onClose}
       title={title}
       headerActions={headerActions}
+      hideHeader={hideHeader}
       footer={footer}
       panelClassName={composedPanelClassName}
       handle={
