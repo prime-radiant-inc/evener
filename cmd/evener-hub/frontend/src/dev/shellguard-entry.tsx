@@ -47,6 +47,7 @@ import {
   activityThread,
   activityWatch,
 } from "../stores/sessionActivityTestUtils";
+import { putThreadModel } from "../stores/threads";
 import buttonStyles from "../widgets/button/button.module.css";
 import { PaneScaffold } from "../widgets/panescaffold";
 import { harnessRoot, mountHarness } from "./mountHarness";
@@ -119,6 +120,33 @@ let visibleRowIDs: string[] = [];
 let changedObserverRowID: string | null = null;
 
 function sessionValue(projectKey: string, projectName: string, index: number) {
+  if (projectKey === "p0" && index === 2) {
+    return {
+      ref: `local:${projectKey}-s${index}`,
+      host_id: "local",
+      session_id: `${projectKey}-s${index}`,
+      title:
+        "Investigate landscape phone hover card layout so long saved session titles stay completely readable on hold",
+      project: projectName,
+      state: "active",
+      kind: "session",
+      live: true,
+      branch: "feature/dense-short-viewport",
+      updated_at: new Date().toISOString(),
+      running_job_count: 1,
+      running_job_intent: "横向きスマートフォンの狭い表示領域で背景ジョブとコンテキスト使用量の集計確認中。".repeat(5),
+      watch_count: 2,
+      armed_watch_count: 1,
+      subagents: { running: 1, failed: 1, done: 4 },
+      tasks: {
+        total: 7,
+        done: 3,
+        current_id: 4,
+        current: "Verify short viewport hover card bounds on dense hydrated sessions",
+      },
+      children: [],
+    };
+  }
   return {
     ref: `local:${projectKey}-s${index}`,
     host_id: "local",
@@ -404,55 +432,79 @@ async function navigationRead(params: NavigationReadParams): Promise<NavigationR
 // navigation, just the pathname AppShell's router reads at first render.
 window.history.replaceState({}, "", "/");
 
+function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: boolean | undefined) {
+  const turns =
+    includeTurns && ref === "local:p0-s1"
+      ? Array.from({ length: 24 }, (_, i) => ({
+          id: `tablet-turn-${i + 1}`,
+          status: "completed" as const,
+          itemsView: "full" as const,
+          items: [
+            {
+              id: `tablet-item-${i + 1}`,
+              turnId: `tablet-turn-${i + 1}`,
+              type: "agentMessage" as const,
+              text: `Tablet reading paragraph ${i + 1}. Keep the conversation mounted and preserve its reading position while the board toggles or resizes.`,
+            },
+          ],
+        }))
+      : undefined;
+  const response = activityDetailsThread(ref, {
+    id: "sessionidentifier".repeat(12),
+    ...(ref === "local:p0-s1" ? { name: "Tablet session" } : {}),
+    modelProvider: ref === "local:p0-s2" ? "anthropic/claude-sonnet-4-5" : `anthropic/${"modelidentifier".repeat(12)}`,
+    cwd: `/work/${"directorysegment".repeat(12)}/session`,
+    projectPath: "/work",
+    gitInfo: {
+      branch: ref === "local:p0-s2" ? "feature/session-hover-card-about" : `feature/${"branchidentifier".repeat(12)}`,
+    },
+    ...(turns ? { turns } : {}),
+  });
+  return {
+    ...response,
+    thread: {
+      ...response.thread,
+      tasks: { total: 100, done: 100 },
+      evener: {
+        ...response.thread.evener,
+        goal:
+          ref === "local:p0-s0" || ref === "local:p0-s2"
+            ? {
+                objective:
+                  "Keep the hydrated hover card inside a short viewport while keeping title, status, and primary facts visible.\nConfirm bottom rows never clip off-screen.",
+                status: "active",
+                iterations: 1,
+              }
+            : response.thread.evener.goal,
+        ...(ref === "local:p0-s2"
+          ? {
+              failedToolCalls: 2,
+              queue: { revision: 1, depth: 2 },
+              workMillis: 45_000,
+              reasoningEffort: "high",
+              reasoningEffortLevels: ["low", "medium", "high"],
+              supportsReasoning: true,
+              manager: true,
+            }
+          : {}),
+        capabilities: { ...response.thread.evener.capabilities, sharedNotes: ref === "local:p0-s1" },
+        sessionUrls: [
+          {
+            id: "guard-web-link",
+            label: "Saved review gallery",
+            url: `https://artifacts.example.test/p/${"linksegment".repeat(8)}/final-suffix`,
+          },
+        ],
+      },
+    },
+  };
+}
+
 async function boot(): Promise<void> {
   const { AppShell } = await import("../shell/AppShell");
   const fake = new FakeClient("ready");
   fake.on("evener/navigation/read", navigationRead);
-  fake.on("thread/read", ({ ref, includeTurns }) => {
-    const turns =
-      includeTurns && ref === "local:p0-s1"
-        ? Array.from({ length: 24 }, (_, i) => ({
-            id: `tablet-turn-${i + 1}`,
-            status: "completed" as const,
-            itemsView: "full" as const,
-            items: [
-              {
-                id: `tablet-item-${i + 1}`,
-                turnId: `tablet-turn-${i + 1}`,
-                type: "agentMessage" as const,
-                text: `Tablet reading paragraph ${i + 1}. Keep the conversation mounted and preserve its reading position while the board toggles or resizes.`,
-              },
-            ],
-          }))
-        : undefined;
-    const response = activityDetailsThread(ref, {
-      id: "sessionidentifier".repeat(12),
-      ...(ref === "local:p0-s1" ? { name: "Tablet session" } : {}),
-      modelProvider: `anthropic/${"modelidentifier".repeat(12)}`,
-      cwd: `/work/${"directorysegment".repeat(12)}/session`,
-      projectPath: "/work",
-      gitInfo: { branch: `feature/${"branchidentifier".repeat(12)}` },
-      ...(turns ? { turns } : {}),
-    });
-    return {
-      ...response,
-      thread: {
-        ...response.thread,
-        tasks: { total: 100, done: 100 },
-        evener: {
-          ...response.thread.evener,
-          capabilities: { ...response.thread.evener.capabilities, sharedNotes: ref === "local:p0-s1" },
-          sessionUrls: [
-            {
-              id: "guard-web-link",
-              label: "Saved review gallery",
-              url: `https://artifacts.example.test/p/${"linksegment".repeat(8)}/final-suffix`,
-            },
-          ],
-        },
-      },
-    };
-  });
+  fake.on("thread/read", ({ ref, includeTurns }) => buildShellGuardThreadResponse(ref, includeTurns));
   fake.on("thread/unsubscribe", () => ({}));
   fake.on("evener/thread/activity/read", ({ ref, scope }) => ({
     ...activitySummary(ref, scope),
@@ -873,6 +925,7 @@ function measureTapTargets() {
 const target = window as typeof window & {
   settledShell: Promise<unknown>;
   shellGuardCalls: () => string[] | undefined;
+  seedShellHoverThread: (ref: string) => void;
   activityRowFixture: (open: boolean) => void;
   configureOverview: (theme: ThemePref, fontSize?: FontSizePref) => void;
   overviewGuardState: () => unknown;
@@ -1179,6 +1232,10 @@ target.focusScrollFixture = {
       triggerHidden: trigger.getBoundingClientRect().top >= after.bottom,
     };
   },
+};
+
+target.seedShellHoverThread = (ref: string) => {
+  putThreadModel(ref, hydrateThread(buildShellGuardThreadResponse(ref, false), ref, Date.now()));
 };
 
 target.applyShellNavigationDelta = async (title = "project-0 session 0 changed") => {

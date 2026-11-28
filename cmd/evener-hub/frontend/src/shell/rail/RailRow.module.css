@@ -314,34 +314,6 @@
   text-align: left;
 }
 
-.contextCard {
-  display: flex;
-  min-width: 220px;
-  max-width: 296px;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.contextHead {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-}
-
-.contextStatus {
-  color: var(--ink-mid);
-  /* A working row's status may be the session's latest tool intent (up to
-     the wire's 200 code points), so it wraps inside the card head instead of
-     pushing the eyebrow or overflowing the bubble. */
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.contextSummary {
-  color: var(--ink-hi);
-  overflow-wrap: anywhere;
-}
-
 /* The drawn host glyph a host group row leads with (RailRow's HostGlyph):
  * a fixed-size inline mark, neutral by design - a host
  * is infrastructure, not triage, so the glyph takes the signal dot's slot
@@ -373,14 +345,12 @@
   font-size: var(--font-size-caption);
 }
 
-/* The one attention/danger ink pair: the row's why word and the session
- * context status both name their hue on data-hue. */
-.contextStatus[data-hue="attention"],
+/* The row's why word takes the one attention/danger ink pair, naming its hue
+ * on data-hue. */
 .whyReason[data-hue="attention"] {
   color: var(--attention-ink);
 }
 
-.contextStatus[data-hue="danger"],
 .whyReason[data-hue="danger"] {
   color: var(--danger-ink);
 }
