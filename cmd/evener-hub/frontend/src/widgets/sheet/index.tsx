@@ -17,7 +17,8 @@ export interface SheetProps {
   /** Actions beside the title, before the sheet's Close control. */
   headerActions?: ReactNode;
   /** Omits the visible header and Close button when an external edge gutter
-   * owns the sheet's dismiss and navigation controls; title becomes aria-label. */
+   * owns the sheet's dismiss and navigation controls, keeping a visually-hidden
+   * `<h2>` title wired to `aria-labelledby`. */
   hideHeader?: boolean;
   children: ReactNode;
   footer?: ReactNode;

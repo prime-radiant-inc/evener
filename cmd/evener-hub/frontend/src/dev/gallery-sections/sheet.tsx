@@ -5,11 +5,12 @@ import styles from "./sheet.module.css";
 
 // Same open-by-default, contained-frame approach as dialog.tsx (Sheet
 // shares Dialog's exact contract) - see this task's report.
-function SheetDemo({ side }: { side: SheetSide }) {
+function SheetDemo({ side, hideHeader = false }: { side: SheetSide; hideHeader?: boolean }) {
   const [open, setOpen] = useState(true);
   const [showDetails, setShowDetails] = useState(false);
-  const description =
-    side === "bottom"
+  const description = hideHeader
+    ? "Omits the visible header and Close button when an external edge gutter owns navigation and dismiss controls, keeping a visually-hidden h2 heading for aria-labelledby."
+    : side === "bottom"
       ? "Slides up from the bottom edge. On a coarse pointer, swipe down from the grab pill, the header, or an unscrolled body to dismiss; the pill itself is decorative. Escape, scrim click, and the close button all close it."
       : `Slides in from the ${side} edge. Escape, scrim click, and the close button all close it.`;
 
@@ -24,9 +25,10 @@ function SheetDemo({ side }: { side: SheetSide }) {
         side={side}
         open={open}
         onClose={() => setOpen(false)}
-        title={`Side: ${side}`}
+        title={hideHeader ? `Side: ${side} (hidden header)` : `Side: ${side}`}
+        hideHeader={hideHeader}
         headerActions={
-          side === "left" ? (
+          side === "left" && !hideHeader ? (
             <IconButton
               label="Sheet details"
               icon={<ToolIcon kind="info" />}
@@ -43,7 +45,7 @@ function SheetDemo({ side }: { side: SheetSide }) {
         }
       >
         <p>{description}</p>
-        {side === "left" && showDetails && <p>Header actions share the title row with Close.</p>}
+        {side === "left" && !hideHeader && showDetails && <p>Header actions share the title row with Close.</p>}
       </Sheet>
     </div>
   );
@@ -57,6 +59,7 @@ export default function SheetGallerySection() {
         <SheetDemo key="right" side="right" />,
         <SheetDemo key="bottom" side="bottom" />,
         <SheetDemo key="left" side="left" />,
+        <SheetDemo key="left-hidden-header" side="left" hideHeader />,
       ]}
     />
   );

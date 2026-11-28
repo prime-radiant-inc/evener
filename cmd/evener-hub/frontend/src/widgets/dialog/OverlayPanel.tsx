@@ -12,6 +12,7 @@ import { LayerFocusScope } from "../focusscope";
 import { IconButton } from "../iconbutton";
 import { requireClass } from "../internal/requireClass";
 import { usePresence, useShownWhileClosing } from "../internal/usePresence";
+import visuallyHiddenStyles from "../visuallyhidden/visuallyhidden.module.css";
 import { CloseIcon } from "./CloseIcon";
 import styles from "./dialog.module.css";
 
@@ -21,7 +22,8 @@ export interface OverlayPanelProps {
   title: string;
   /** Internal seam: Sheet actions and Close share a row with the title. */
   headerActions?: ReactNode;
-  /** Omits the visible header and Close button while keeping title as aria-label. */
+  /** Omits the visible header and Close button while keeping the dialog's
+   * `<h2>` title visually hidden and wired to `aria-labelledby`. */
   hideHeader?: boolean;
   children: ReactNode;
   footer?: ReactNode;
@@ -73,6 +75,7 @@ const CLASS = {
   body: requireClass(styles.body, "dialog.module.css", "body"),
   footer: requireClass(styles.footer, "dialog.module.css", "footer"),
   closeSeat: requireClass(styles.closeSeat, "dialog.module.css", "closeSeat"),
+  visuallyHidden: requireClass(visuallyHiddenStyles.visuallyHidden, "visuallyhidden.module.css", "visuallyHidden"),
 };
 
 /**
@@ -203,15 +206,18 @@ export function OverlayPanel({
           role={closing ? undefined : "dialog"}
           tabIndex={-1}
           aria-modal={closing ? undefined : "true"}
-          aria-labelledby={shown.hideHeader ? undefined : titleId}
-          aria-label={shown.hideHeader ? shown.title : undefined}
+          aria-labelledby={titleId}
           className={panelClassName}
           ref={panelRef}
           data-motion={phase}
           onKeyDown={handleKeyDown}
         >
           {shown.handle}
-          {!shown.hideHeader && (
+          {shown.hideHeader ? (
+            <h2 id={titleId} className={CLASS.visuallyHidden}>
+              {shown.title}
+            </h2>
+          ) : (
             <header className={headerClass} {...headerProps}>
               <h2 id={titleId} className={CLASS.title}>
                 {shown.title}

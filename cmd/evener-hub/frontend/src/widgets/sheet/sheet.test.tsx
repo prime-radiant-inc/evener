@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { createPortal } from "react-dom";
@@ -7,6 +7,7 @@ import { mediaBlock, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { ownerWindowOf } from "../internal/documentRealm";
 import { appendPopout } from "../internal/popoutTestUtils";
 import { requireClass } from "../internal/requireClass";
+import visuallyHiddenStyles from "../visuallyhidden/visuallyhidden.module.css";
 import { Sheet } from "./index";
 import sheetStyles from "./sheet.module.css";
 
@@ -443,7 +444,13 @@ test("retains a sheet's header action until its inert exit ends", async () => {
   }
 });
 
-test("hideHeader omits the visible header and Close button while keeping the dialog labelled by title", () => {
+const VISUALLY_HIDDEN_CLASS = requireClass(
+  visuallyHiddenStyles.visuallyHidden,
+  "visuallyhidden.module.css",
+  "visuallyHidden",
+);
+
+test("hideHeader omits the visible header and Close button while keeping aria-labelledby on a visually-hidden h2 heading", () => {
   render(
     <Sheet open side="left" onClose={vi.fn()} title="Sessions" hideHeader>
       <p>List</p>
@@ -451,7 +458,12 @@ test("hideHeader omits the visible header and Close button while keeping the dia
   );
   const dialog = screen.getByRole("dialog", { name: "Sessions" });
   expect(dialog.getAttribute("aria-modal")).toBe("true");
-  expect(dialog.getAttribute("aria-label")).toBe("Sessions");
+  expect(dialog.getAttribute("aria-label")).toBeNull();
+  const labelledBy = dialog.getAttribute("aria-labelledby");
+  expect(labelledBy).toBeTruthy();
+  const heading = within(dialog).getByRole("heading", { level: 2, name: "Sessions" });
+  expect(heading.id).toBe(labelledBy);
+  expect(heading.className.split(/\s+/)).toContain(VISUALLY_HIDDEN_CLASS);
   expect(dialog.querySelector("header")).toBeNull();
   expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
 });
