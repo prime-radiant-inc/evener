@@ -89,7 +89,9 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 	const system = systemLabel(row);
 	const roots = row.roots ?? [];
 	const connectError = state.connectErrors.get(name);
-	const attachDiagnostic = normalizeHostDiagnostic(row.lastAttachError, row.lastAttachDiagnostic);
+	// The last attach's failure explains why the host is detached; once it is
+	// attached, that error is stale and the page drops it (same rule as web).
+	const attachDiagnostic = row.attached ? null : normalizeHostDiagnostic(row.lastAttachError, row.lastAttachDiagnostic);
 	const failedOperation =
 		lastOperation !== null && (lastOperation.state === "failed" || lastOperation.state === "interrupted")
 			? lastOperation

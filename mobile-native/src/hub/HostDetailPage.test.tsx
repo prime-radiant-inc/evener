@@ -200,6 +200,41 @@ it("hides an attach diagnostic's raw detail until Technical details is tapped", 
 	expect(Object.assign({}, ...[detail.props.style].flat()).fontFamily).toBe(fonts.mono);
 });
 
+it("suppresses a stale attach error on an attached host while still showing its failed operation", async () => {
+	const stale = {
+		code: "ssh-unreachable",
+		summary: 'host "m5max" could not be reached',
+		detail: "sshconn: run failed: exit status 255: no route to host",
+	};
+	const current = {
+		code: "deploy-failed",
+		summary: 'deploying to "m5max" failed',
+		detail: "sshconn: deploy failed: exit status 1: push failed",
+	};
+	const fleet = scriptedFleet([
+		hostRow("m5max", {
+			attached: true,
+			generation: 2,
+			incarnationId: "m5max-2",
+			lastAttachError: stale.summary,
+			lastAttachDiagnostic: stale,
+		}),
+	]);
+	fleet.client.on("evener/host/operations", () => ({
+		operations: [
+			operationRecord({
+				state: "failed",
+				result: { ok: false, message: current.summary, diagnostic: current },
+			}),
+		],
+	}));
+	const page = await mount(fleet, "m5max");
+
+	expect(page.lastError()).toHaveLength(0);
+	expect(renderedText(page.tree)).not.toContain(stale.summary);
+	expect(textOf(page.tree.root.findByProps({ testID: "host-last-operation" }))).toBe(current.summary);
+});
+
 it("reads the newest operation for an online host and shows its failure behind Technical details", async () => {
 	const diagnostic = {
 		code: "evener-path-mismatch",
