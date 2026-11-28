@@ -89,6 +89,18 @@ describe("normalizeHostDiagnostic", () => {
     });
   });
 
+  test("a legacy pre-endpoint rejection strips transport wrappers without cutting meaningful colons in the cause", () => {
+    const raw =
+      'sshconn: run failed: host "paradise-park" endpoint inspection: exit status 2: [hub] unexpected arguments: endpoint --json';
+
+    expect(normalizeHostDiagnostic(raw)).toEqual({
+      code: "unknown",
+      summary: "[hub] unexpected arguments: endpoint --json",
+      detail: raw,
+      heal: null,
+    });
+  });
+
   test("a clean short message is already the summary and needs no disclosure", () => {
     const message = "deploy failed: the remote evener service exited with status 1 after the swap";
 

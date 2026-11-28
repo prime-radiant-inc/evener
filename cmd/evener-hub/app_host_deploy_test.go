@@ -1346,9 +1346,8 @@ func TestHostRestartReattachReportsAnExhaustedRefreshWindow(t *testing.T) {
 	if record.Result == nil || record.Result.OK {
 		t.Fatalf("exhausted-window restart record result = %+v, want a failure", record.Result)
 	}
-	msg := record.Result.Message
-	if !strings.Contains(msg, "connection refused") {
-		t.Fatalf("the last cause did not travel with the failure:\n%s", msg)
+	if record.Result.Diagnostic == nil || !strings.Contains(record.Result.Diagnostic.Detail, "connection refused") {
+		t.Fatalf("the last cause did not travel with the failure diagnostic:\n%+v", record.Result)
 	}
 	if progress := progressText(record); strings.Count(progress, "reattaching the host under the held host gate") != 1 {
 		t.Fatalf("the record does not show the reattach path exactly once:\n%s", progress)

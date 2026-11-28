@@ -16,7 +16,8 @@ export interface NormalizedHostDiagnostic {
 /** Prefixes an internal error picks up crossing Go package and shell
  * boundaries. They are transport jargon, never prose a reader needs. */
 const TRANSPORT_MARKER = /sshconn:|run failed:|exit status \d+/i;
-const TRANSPORT_PREFIX = /^(?:sshconn:|run failed:|exit status \d+:)\s*/i;
+const WRAPPER_PREFIX =
+  /^(?:sshconn:|run failed:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|preflight|launch-check|deploy|restart|attach):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|preflight exited:)\s*/i;
 
 /** leadingPrefixSegments counts how many `scope: ` wrappers lead the text.
  * Two or more is the stacked-prefix shape of a raw internal error, distinct
@@ -37,19 +38,24 @@ function looksLikeRawError(message: string): boolean {
   return TRANSPORT_MARKER.test(message) || leadingPrefixSegments(message) >= 2;
 }
 
-/** legacySummary derives a one-line summary from a raw error: strip the
- * transport prefixes, then keep the final clause, which is where the actual
- * cause sits once the wrappers are gone. */
+/** legacySummary derives a one-line summary from a raw error: keep the first
+ * line and strip recognized transport wrappers while retaining the full cause
+ * (including meaningful colons such as `[hub] unexpected arguments: ...`). */
 function legacySummary(message: string): string {
-  let text = message.replace(/\s+/g, " ").trim();
+  const firstLine = message.split(/\r?\n/, 1)[0] ?? "";
+  let text = firstLine.replace(/\s+/g, " ").trim();
+  let stripped = false;
   for (;;) {
-    const next = text.replace(TRANSPORT_PREFIX, "");
+    const next = text.replace(WRAPPER_PREFIX, "");
     if (next === text) break;
+    stripped = true;
     text = next.trimStart();
   }
-  const clauses = text.split(/:\s+/);
-  const tail = clauses[clauses.length - 1]?.trim() ?? "";
-  if (tail !== "") text = tail;
+  if (!stripped) {
+    const clauses = text.split(/:\s+/);
+    const tail = clauses[clauses.length - 1]?.trim() ?? "";
+    if (tail !== "") text = tail;
+  }
   return text === "" ? "Host operation failed." : text;
 }
 
