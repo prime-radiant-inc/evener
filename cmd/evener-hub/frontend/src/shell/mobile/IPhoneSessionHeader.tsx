@@ -10,15 +10,11 @@ import {
   tellIPhoneHost,
 } from "../iPhoneHost";
 
-/** Dispatch a document-level outside press so open non-modal Menus, Popovers,
- * and HoverCards close before an accepted native side-toolbar action opens
- * another surface beneath --z-menu. */
+/** Dispatch the document-level mousedown outside-press that Menu and Popover
+ * already listen to, closing non-modal popups before an accepted native
+ * side-toolbar action opens another surface beneath --z-menu. */
 function dismissWebFloatingLayers(): void {
   document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-  document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-  if (typeof PointerEvent === "function") {
-    document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-  }
 }
 
 type Props = Pick<IPhoneHeader, "id" | "sessionRef" | "title" | "leading" | "collapsed" | "needsYou"> & {

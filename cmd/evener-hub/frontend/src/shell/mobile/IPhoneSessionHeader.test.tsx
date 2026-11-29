@@ -100,15 +100,26 @@ test("keeps native sessionHeader mounted across non-modal menus and listboxes an
   await user.click(screen.getByRole("button", { name: "Session actions" }));
   expect(await screen.findByRole("menu")).toBeTruthy();
   expect(headerPayloads()).not.toContain(null);
-  act(() => {
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: JSON.stringify({ type: "headerAction", id: "pane-1", action: "overview" }),
-      }),
-    );
-  });
+  const syntheticSpuriousEvents: string[] = [];
+  const recordClick = () => syntheticSpuriousEvents.push("click");
+  const recordPointerDown = () => syntheticSpuriousEvents.push("pointerdown");
+  document.body.addEventListener("click", recordClick);
+  document.body.addEventListener("pointerdown", recordPointerDown);
+  try {
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: JSON.stringify({ type: "headerAction", id: "pane-1", action: "overview" }),
+        }),
+      );
+    });
+  } finally {
+    document.body.removeEventListener("click", recordClick);
+    document.body.removeEventListener("pointerdown", recordPointerDown);
+  }
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(onAction).toHaveBeenCalledWith("overview");
+  expect(syntheticSpuriousEvents).toEqual([]);
 
   await user.click(screen.getByRole("button", { name: "Session actions" }));
   expect(await screen.findByRole("menu")).toBeTruthy();
