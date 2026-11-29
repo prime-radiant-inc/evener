@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { OverlayPortalContext } from "../widgets/dialog/OverlayPanel";
 import { ThemeFlip } from "./ThemeFlip";
 
 /**
@@ -28,10 +29,12 @@ export function GallerySection({
     <section data-testid={testId}>
       <h2>{title}</h2>
       {note}
-      {(flips ?? [children]).map((block, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: caller-authored fixed blocks, order never changes
-        <ThemeFlip key={index}>{block}</ThemeFlip>
-      ))}
+      <OverlayPortalContext.Provider value={false}>
+        {(flips ?? [children]).map((block, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: caller-authored fixed blocks, order never changes
+          <ThemeFlip key={index}>{block}</ThemeFlip>
+        ))}
+      </OverlayPortalContext.Provider>
     </section>
   );
 }

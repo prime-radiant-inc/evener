@@ -534,3 +534,47 @@ test("empty state survives background polls instead of blanking", async () => {
   });
   expect(screen.getByTestId("empty-state")).toBeTruthy();
 });
+
+test("activating Retire now from the keyboard keeps focus inside the open detail sheet and preserves Escape close restoration", async () => {
+  const user = userEvent.setup();
+  let resolveRetire!: (resp: DaemonRetireResponse) => void;
+  const fake = connectReadyFakeClient();
+  fake.on("evener/daemon/list", () => ({
+    defaultTimeoutMillis: 3600000,
+    daemons: [makeDaemon({ name: "Retireable daemon" })],
+  }));
+  fake.on(
+    "evener/daemon/retire",
+    () =>
+      new Promise<DaemonRetireResponse>((resolve) => {
+        resolveRetire = resolve;
+      }),
+  );
+
+  renderResidents();
+  const trigger = await screen.findByRole("button", { name: /Retireable daemon/ });
+  await user.click(trigger);
+
+  const sheet = await screen.findByRole("dialog");
+  const retireBtn = within(sheet).getByRole("button", { name: "Retire now" });
+  retireBtn.focus();
+  expect(document.activeElement).toBe(retireBtn);
+
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(isDisabled(retireBtn)).toBe(true));
+
+  expect(sheet.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).not.toBe(retireBtn);
+  expect(isDisabled(document.activeElement as HTMLElement)).toBe(false);
+
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(document.activeElement).toBe(trigger);
+
+  await act(async () => {
+    resolveRetire({
+      accepted: true,
+      lifecycle: { phase: "retiring", timeoutMillis: 3600000, blockers: [] },
+    });
+  });
+});

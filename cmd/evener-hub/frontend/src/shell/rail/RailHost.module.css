@@ -5,6 +5,7 @@
 .chipBar {
   composes: chip from "../../styles/dockedEdge.module.css";
   left: 0;
+  gap: var(--space-2);
 }
 
 /* Desktop slide frame: inherits the rail's own width so RailResizeHandle's

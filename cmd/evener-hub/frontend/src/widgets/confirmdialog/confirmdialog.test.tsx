@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { ConfirmDialog } from "./index";
@@ -165,4 +165,61 @@ test("pendingLabel replaces the confirm label only while busy", () => {
     </ConfirmDialog>,
   );
   expect(screen.getByRole("button", { name: "Rename section" })).toBeTruthy();
+});
+
+test("pending busy state keeps keyboard focus inside the portaled confirmation and restores trigger focus on close", () => {
+  render(<button type="button">Open confirm</button>);
+  const trigger = screen.getByRole("button", { name: "Open confirm" });
+  trigger.focus();
+
+  const onConfirm = vi.fn();
+  const { rerender } = render(
+    <ConfirmDialog
+      open
+      title="Remove plugin"
+      confirmLabel="Remove"
+      pendingLabel="Removing…"
+      onConfirm={onConfirm}
+      onCancel={vi.fn()}
+    >
+      Confirm removal
+    </ConfirmDialog>,
+  );
+
+  const dialog = screen.getByRole("dialog");
+  const removeBtn = screen.getByRole("button", { name: "Remove" });
+  act(() => removeBtn.focus());
+  expect(document.activeElement).toBe(removeBtn);
+
+  rerender(
+    <ConfirmDialog
+      open
+      title="Remove plugin"
+      confirmLabel="Remove"
+      pendingLabel="Removing…"
+      busy
+      onConfirm={onConfirm}
+      onCancel={vi.fn()}
+    >
+      Confirm removal
+    </ConfirmDialog>,
+  );
+
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect((document.activeElement as HTMLButtonElement | null)?.disabled).not.toBe(true);
+  expect((screen.getByRole("button", { name: "Removing…" }) as HTMLButtonElement).disabled).toBe(true);
+
+  rerender(
+    <ConfirmDialog
+      open={false}
+      title="Remove plugin"
+      confirmLabel="Remove"
+      pendingLabel="Removing…"
+      onConfirm={onConfirm}
+      onCancel={vi.fn()}
+    >
+      Confirm removal
+    </ConfirmDialog>,
+  );
+  expect(document.activeElement).toBe(trigger);
 });

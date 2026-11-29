@@ -215,7 +215,10 @@
   .dockview-theme-evener
   .dv-groupview:has(> .dv-tabs-and-actions-container:not([style*="display: none"]))
   > .dv-tabs-and-actions-container {
-  min-height: max(var(--collapsed-rail-inset, 0px), var(--collapsed-overview-inset, 0px));
+  min-height: min(
+    var(--collapsed-chip-inset, 0px),
+    max(var(--collapsed-rail-inset, 0px), var(--collapsed-overview-inset, 0px))
+  );
   padding-left: var(--collapsed-rail-inset, 0px);
   padding-right: var(--collapsed-overview-inset, 0px);
 }

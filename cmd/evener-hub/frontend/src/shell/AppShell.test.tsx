@@ -90,7 +90,7 @@ test("anchors collapsed sidebar chips in top chrome without squeezing workspace 
   expect(appShellCss).toMatch(/\.content\s*\{[^}]*--collapsed-rail-inset:\s*0px;/);
   expect(appShellCss).toMatch(/\.content\s*\{[^}]*--collapsed-overview-inset:\s*0px;/);
   expect(appShellCss).toMatch(
-    /\.content:has\(>\s*\[data-rail-chip\]\)\s*\{[^}]*--collapsed-rail-inset:\s*var\(--collapsed-chip-inset\);/,
+    /\.content:has\(>\s*\[data-rail-chip\]\)\s*\{[^}]*--collapsed-rail-inset:\s*calc\(var\(--collapsed-chip-inset\)\s*\+\s*var\(--speaker-avatar-size\)\s*\+\s*var\(--space-2\)\);/,
   );
   expect(appShellCss).toMatch(
     /\.content:has\(>\s*\[data-overview-chip\]\)\s*\{[^}]*--collapsed-overview-inset:\s*var\(--collapsed-chip-inset\);/,
@@ -111,7 +111,7 @@ test("anchors collapsed sidebar chips in top chrome without squeezing workspace 
   // Headerless panes (such as New session / Spawn) inherit a top chrome band
   // from the collapsed corner insets so Show sidebar never floats over the form.
   expect(paneScaffoldCss).toMatch(
-    /\.pane:not\(:has\(>\s*\.header\)\)::before\s*\{[^}]*height:\s*max\(var\(--collapsed-rail-inset,\s*0px\),\s*var\(--collapsed-overview-inset,\s*0px\)\);/,
+    /\.pane:not\(:has\(>\s*\.header\)\)::before\s*\{[^}]*height:\s*min\(\s*var\(--collapsed-chip-inset,\s*0px\),\s*max\(var\(--collapsed-rail-inset,\s*0px\),\s*var\(--collapsed-overview-inset,\s*0px\)\)\s*\);/,
   );
 
   expect(dockviewThemeCss).toMatch(

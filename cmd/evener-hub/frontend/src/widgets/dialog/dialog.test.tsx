@@ -12,10 +12,17 @@ import rawStyles from "./dialog.module.css";
 import { Dialog } from "./index";
 
 const dialogClass = {
+  scrim: requireClass(rawStyles.scrim, "dialog.module.css", "scrim"),
   panel: requireClass(rawStyles.panel, "dialog.module.css", "panel"),
   body: requireClass(rawStyles.body, "dialog.module.css", "body"),
   dialogVariant: requireClass(rawStyles.dialogVariant, "dialog.module.css", "dialogVariant"),
 };
+
+function scrimOf(dialog: HTMLElement): HTMLElement {
+  const scrim = dialog.closest<HTMLElement>(`.${dialogClass.scrim}`);
+  if (!scrim) throw new Error("expected dialog inside scrim");
+  return scrim;
+}
 
 test("its close glyph is exported from the widget barrel", () => {
   expect(FromBarrel).toBe(CloseIcon);
@@ -118,16 +125,16 @@ test("Escape marks the keydown as handled, so an ancestor sees defaultPrevented 
 test("clicking the scrim (outside the panel) calls onClose", async () => {
   const user = userEvent.setup();
   const onClose = vi.fn();
-  const { container } = render(
+  render(
     <Dialog open onClose={onClose} title="t">
       Body
     </Dialog>,
   );
-  // The scrim is the outermost element Dialog renders (dialog role sits
-  // two levels down: scrim > FocusScope's wrapper > the panel itself), so
-  // a click that lands directly on it - not bubbled from a descendant -
+  // The scrim is the outermost element Dialog portals to document.body (dialog
+  // role sits two levels down: scrim > FocusScope's wrapper > the panel itself),
+  // so a click that lands directly on it - not bubbled from a descendant -
   // simulates a click on the backdrop, outside the panel.
-  const scrim = container.firstElementChild!;
+  const scrim = scrimOf(screen.getByRole("dialog"));
   await user.click(scrim);
   expect(onClose).toHaveBeenCalledOnce();
 });
@@ -166,12 +173,12 @@ test("clicking inside the panel does not call onClose", async () => {
 
 test("a mousedown inside the panel followed by a click landing on the scrim (a drag out) does not close it", () => {
   const onClose = vi.fn();
-  const { container } = render(
+  render(
     <Dialog open onClose={onClose} title="t">
       <p>Body text</p>
     </Dialog>,
   );
-  const scrim = container.firstElementChild!;
+  const scrim = scrimOf(screen.getByRole("dialog"));
   fireEvent.mouseDown(screen.getByText("Body text"));
   fireEvent.click(scrim);
   expect(onClose).not.toHaveBeenCalled();
@@ -179,12 +186,12 @@ test("a mousedown inside the panel followed by a click landing on the scrim (a d
 
 test("a mousedown and click both landing on the scrim closes it (this is also what a reverse drag - press on the scrim, release inside the panel - produces, per the block comment above)", () => {
   const onClose = vi.fn();
-  const { container } = render(
+  render(
     <Dialog open onClose={onClose} title="t">
       Body
     </Dialog>,
   );
-  const scrim = container.firstElementChild!;
+  const scrim = scrimOf(screen.getByRole("dialog"));
   fireEvent.mouseDown(scrim);
   fireEvent.click(scrim);
   expect(onClose).toHaveBeenCalledOnce();
@@ -288,6 +295,7 @@ test("a closing dialog stays while it leaves, already inert, unmodal and handing
         <button type="button">Inside</button>
       </Dialog>,
     );
+    const scrim = scrimOf(screen.getByRole("dialog"));
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Inside" }));
 
     rerender(
@@ -295,7 +303,6 @@ test("a closing dialog stays while it leaves, already inert, unmodal and handing
         <button type="button">Inside</button>
       </Dialog>,
     );
-    const scrim = container.firstElementChild as HTMLElement;
     expect(scrim.getAttribute("data-motion")).toBe("closing");
     expect(scrim.hasAttribute("inert")).toBe(true);
     // Nothing that asks whether a modal is open still finds one, and focus is
@@ -305,6 +312,7 @@ test("a closing dialog stays while it leaves, already inert, unmodal and handing
     expect(document.activeElement).toBe(trigger);
 
     await exit.finish();
+    expect(scrim.isConnected).toBe(false);
     expect(container.firstElementChild).toBeNull();
     expect(document.activeElement).toBe(trigger);
   } finally {
@@ -315,11 +323,12 @@ test("a closing dialog stays while it leaves, already inert, unmodal and handing
 test("reopening a dialog during its exit restores it whole: modal, trapped and focused inside", async () => {
   const exit = withRunningExit();
   try {
-    const { rerender, container } = render(
+    const { rerender } = render(
       <Dialog open onClose={vi.fn()} title="t">
         <button type="button">Inside</button>
       </Dialog>,
     );
+    const scrim = scrimOf(screen.getByRole("dialog"));
     rerender(
       <Dialog open={false} onClose={vi.fn()} title="t">
         <button type="button">Inside</button>
@@ -332,7 +341,7 @@ test("reopening a dialog during its exit restores it whole: modal, trapped and f
     );
     await exit.finish();
     expect(screen.getByRole("dialog").getAttribute("aria-modal")).toBe("true");
-    expect((container.firstElementChild as HTMLElement).hasAttribute("inert")).toBe(false);
+    expect(scrim.hasAttribute("inert")).toBe(false);
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Inside" }));
   } finally {
     exit.restore();

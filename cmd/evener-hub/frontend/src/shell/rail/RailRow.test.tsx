@@ -1856,7 +1856,8 @@ describe("session row", () => {
     await user.click(screen.getByRole("menuitem", { name: "Rename" }));
 
     const dialog = screen.getByRole("dialog");
-    expect(row.contains(dialog)).toBe(true);
+    expect(row.contains(dialog)).toBe(false);
+    expect(document.body.contains(dialog)).toBe(true);
     expect(dialog.contains(document.activeElement)).toBe(true);
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(row.getAttribute("aria-describedby")).toBeNull();
@@ -3260,5 +3261,12 @@ describe("band row counts", () => {
     expect(why.closest(`.${railStyles.belowRow}`)?.parentElement).toBe(row);
     fireEvent.click(row?.firstElementChild as HTMLElement);
     expect(rowInfo.activate).toHaveBeenCalledTimes(1);
+  });
+
+  test("mobile row action visibility rules match portaled drawers outside [data-mobile]", () => {
+    const css = readModuleCss(import.meta.url, "RailRow.module.css");
+    expect(topRuleBlock(css, ":global(:root):has(:global([data-mobile])) .rightSlot")).toContain("display: flex");
+    expect(topRuleBlock(css, ":global(:root):has(:global([data-mobile])) .actions")).toContain("visibility: visible");
+    expect(css).not.toMatch(/(?<!:has\():global\(\[data-mobile\]\)\s+\.(rightSlot|actions)\b/);
   });
 });

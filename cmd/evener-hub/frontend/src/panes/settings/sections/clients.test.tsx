@@ -4,6 +4,7 @@ import { cleanup, fireEvent, type RenderOptions, render, screen, waitFor } from 
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../../shell/clientContext";
 import { captureInstallPrompt, resetInstallOfferForTests } from "../../../shell/installPrompt";
+import { PaneDocumentContext } from "../../../shell/paneDocument";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { emptyStateReasons } from "../../../widgets/emptystate/emptyStateTestUtils";
 import { ClientsSection } from "./clients";
@@ -195,6 +196,40 @@ test("offers the browser's install prompt when one was captured", async () => {
 
     renderClientsSection();
 
+    await screen.findByRole("img", { name: "Pairing QR code" });
+    fireEvent.click(screen.getByRole("button", { name: "Install app" }));
+    await waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+  } finally {
+    stop();
+  }
+});
+
+test("falls back to the platform steps in a popped-out pane without discarding the captured offer", async () => {
+  const authURL = "https://hub.example.test/auth/mobile-secret";
+  client.on("evener/mobile/pairing", () => ({ authUrl: authURL }));
+  const stop = captureInstallPrompt(window);
+  const poppedOut = document.implementation.createHTMLDocument("popped-out settings");
+  try {
+    const { event, prompt } = installableEvent();
+    window.dispatchEvent(event);
+
+    render(
+      <ClientProvider client={client}>
+        <PaneDocumentContext.Provider value={poppedOut}>
+          <ClientsSection />
+        </PaneDocumentContext.Provider>
+      </ClientProvider>,
+    );
+
+    await screen.findByRole("img", { name: "Pairing QR code" });
+    expect(screen.queryByRole("button", { name: "Install app" })).toBeNull();
+    expect(screen.getByTestId("clients-install-steps")).toBeTruthy();
+    expect(prompt).not.toHaveBeenCalled();
+
+    // The offer belongs to the opener window and was not spent by the popout:
+    // the same page still offers the browser's prompt where it can be shown.
+    cleanup();
+    renderClientsSection();
     await screen.findByRole("img", { name: "Pairing QR code" });
     fireEvent.click(screen.getByRole("button", { name: "Install app" }));
     await waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));

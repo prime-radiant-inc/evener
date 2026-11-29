@@ -133,7 +133,12 @@ describe("hide / show", () => {
     expect(screen.queryByTestId("rail-search")).toBeNull();
 
     const show = screen.getByRole("button", { name: /show sidebar/i });
-    expect(show.closest("[data-rail-chip]")).toBe(show.parentElement);
+    const chipBar = show.closest("[data-rail-chip]");
+    expect(chipBar).toBe(show.parentElement);
+    const collapsedMark = screen.getByTestId("collapsed-rail-mark");
+    expect(chipBar?.contains(collapsedMark)).toBe(true);
+    expect(collapsedMark.getAttribute("aria-hidden")).toBe("true");
+    expect(collapsedMark.compareDocumentPosition(show) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(show.classList.contains(requireClass(buttonStyles.quiet, "button.module.css", "quiet"))).toBe(true);
     expect(show.classList.contains(requireClass(buttonStyles.secondary, "button.module.css", "secondary"))).toBe(false);
     expect(show.classList.contains(requireClass(iconButtonStyles.squareMd, "iconbutton.module.css", "squareMd"))).toBe(

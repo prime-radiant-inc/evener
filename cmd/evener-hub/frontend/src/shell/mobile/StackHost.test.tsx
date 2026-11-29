@@ -4007,3 +4007,39 @@ test("floating top bar ignores bottom and top elastic overscroll rebounds", asyn
     restoreSession();
   }
 });
+
+test("topBar shows topbar-mark whenever the docked board is absent or collapsed, and hides it when the docked board is visible", async () => {
+  const user = userEvent.setup();
+  // Phone viewport (no docked board): mark appears in Welcome topBar.
+  workspaceStore.getState().openPane("welcome", {});
+  const phone = render(<StackHost />);
+  const welcomeBar = screen.getByTestId("topbar");
+  const welcomeMark = within(welcomeBar).getByTestId("topbar-mark");
+  expect(welcomeMark.getAttribute("aria-hidden")).toBe("true");
+  phone.unmount();
+
+  // Tablet split viewport: absent while Board is visible, shown once collapsed.
+  const originalMedia = window.matchMedia;
+  window.matchMedia = (query) =>
+    ({ matches: query === MOBILE_QUERY || query === TABLET_QUERY, media: query }) as MediaQueryList;
+  try {
+    workspaceStore.getState().openPane("doc", { ref: "ref_a" });
+    chromeStore.getState().setPaneTitle("Spec");
+    render(<StackHost railSlot={<TabletRailActionSlot />} />);
+    await screen.findByText(/doc pane: ref_a/);
+    expect(screen.getByTestId("board-split").getAttribute("data-board")).toBe("visible");
+    expect(within(screen.getByTestId("topbar")).queryByTestId("topbar-mark")).toBeNull();
+
+    await user.click(within(screen.getByTestId("board-column")).getByTestId("board-toggle"));
+    expect(screen.getByTestId("board-split").getAttribute("data-board")).toBe("collapsed");
+    const collapsedBar = screen.getByTestId("topbar");
+    const mark = within(collapsedBar).getByTestId("topbar-mark");
+    const toggle = within(collapsedBar).getByTestId("board-toggle");
+    const title = within(collapsedBar).getByTestId("topbar-title");
+    expect(mark.getAttribute("aria-hidden")).toBe("true");
+    expect(toggle.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(mark.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  } finally {
+    window.matchMedia = originalMedia;
+  }
+});

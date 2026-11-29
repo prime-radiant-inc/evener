@@ -39,6 +39,39 @@ function DrawerEdgeGutter({ children }: { children: ReactNode }) {
   return drawerOpen ? children : null;
 }
 
+// With compactHeader, the first tabbable child is the filter searchbox; park
+// initial focus on the labelled dialog once the portaled sheet mounts so
+// opening on iOS does not summon the virtual keyboard while keeping Escape/Tab
+// restoration intact.
+function CompactHeaderFocus({
+  active,
+  anchorRef,
+}: {
+  active: boolean;
+  anchorRef: { current: HTMLSpanElement | null };
+}) {
+  useLayoutEffect(() => {
+    if (!active) return;
+    const panel = anchorRef.current?.closest<HTMLElement>('[role="dialog"]');
+    if (panel && !panel.contains(document.activeElement)) {
+      panel.focus({ preventScroll: true });
+    }
+  }, [active, anchorRef]);
+  return null;
+}
+
+function DrawerSystemToolbar({
+  panelAnchor,
+  onClose,
+}: {
+  panelAnchor: { current: HTMLSpanElement | null };
+  onClose: () => void;
+}) {
+  const drawerOpen = useContext(DrawerOpenContext);
+  if (!drawerOpen) return null;
+  return <IPhoneSessionsToolbar mode="list" panelAnchor={panelAnchor} onToggle={onClose} />;
+}
+
 export interface MobilePanelProps {
   rail: ReactNode;
   open: boolean;
@@ -72,17 +105,6 @@ export function MobilePanel({
     if (open && prevFocusedIdRef.current !== focusedPaneId) onClose();
     prevFocusedIdRef.current = focusedPaneId;
   }, [focusedPaneId, open, onClose]);
-
-  // With compactHeader, the first tabbable child is the filter searchbox; park
-  // initial focus on the labelled dialog so opening on iOS does not summon the
-  // virtual keyboard while keeping Escape/Tab restoration intact.
-  useLayoutEffect(() => {
-    if (!open || !compactHeader) return;
-    const panel = panelAnchor.current?.closest<HTMLElement>('[role="dialog"]');
-    if (panel && !panel.contains(document.activeElement)) {
-      panel.focus({ preventScroll: true });
-    }
-  }, [open, compactHeader]);
 
   const hasEdgeGutter = edgeGutter !== undefined;
   const suppressRailCreate = hasEdgeGutter || compactHeader;
@@ -118,6 +140,8 @@ export function MobilePanel({
           bodyClassName={styles.flushBody}
         >
           <span ref={panelAnchor} hidden />
+          <CompactHeaderFocus active={open && compactHeader} anchorRef={panelAnchor} />
+          {toolbarEdge === "system" && <DrawerSystemToolbar panelAnchor={panelAnchor} onClose={onClose} />}
           {hasEdgeGutter ? (
             <>
               <DrawerSlideSurface>{railContent}</DrawerSlideSurface>
@@ -128,13 +152,8 @@ export function MobilePanel({
           )}
         </Sheet>
       </DrawerOpenContext.Provider>
-      {toolbarEdge === "system" && (open || onOpen) && (
-        <IPhoneSessionsToolbar
-          key={open ? "list" : "launcher"}
-          mode={open ? "list" : "launcher"}
-          panelAnchor={panelAnchor}
-          onToggle={open ? onClose : (onOpen ?? onClose)}
-        />
+      {toolbarEdge === "system" && !open && onOpen && (
+        <IPhoneSessionsToolbar key="launcher" mode="launcher" panelAnchor={panelAnchor} onToggle={onOpen} />
       )}
     </NavigationChromeProvider>
   );
