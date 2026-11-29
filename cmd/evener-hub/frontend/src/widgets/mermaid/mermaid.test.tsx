@@ -194,6 +194,68 @@ describe("MermaidDiagram size reservation", () => {
     mount();
     expect(placeholderHeight()).toBe("180px");
   });
+
+  it("keys the reservation by the capped reading column, not the scroll host", async () => {
+    // The reading measure caps the column without resizing the scroller, so a
+    // remount after switching Reading to Wide must not reuse Reading's height.
+    const previousMeasure = document.body.dataset.transcriptMeasure;
+    let diagramHeight = 300;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-reading-scroll-host")) return new DOMRect(0, 0, 1400, 800);
+      if (this.hasAttribute("data-mermaid-diagram")) return new DOMRect(0, 0, 32, diagramHeight);
+      if (this.getAttribute("aria-hidden") === "true") return new DOMRect(0, 0, 32, diagramHeight);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    const source = "graph TD; measure-->column";
+    const mount = () =>
+      render(
+        <div data-reading-scroll-host="">
+          <MermaidDiagram source={source} />
+        </div>,
+      );
+    const placeholderHeight = () =>
+      document.querySelector<HTMLElement>('[data-mermaid-diagram] [aria-busy="true"]')?.style.minHeight;
+    try {
+      renderPort.impl = async () => '<svg role="graphics-document document"><text>hi</text></svg>';
+      document.body.dataset.transcriptMeasure = "reading";
+      const reading = mount();
+      await waitFor(() => expect(document.querySelector('[data-mermaid-diagram] [aria-hidden="true"]')).not.toBeNull());
+      reading.unmount();
+
+      renderPort.impl = () => new Promise<string>(() => {});
+      document.body.dataset.transcriptMeasure = "wide";
+      const widePending = mount();
+      // Reading's height belongs to the reading measure; Wide has nothing yet.
+      expect(placeholderHeight()).toBe("180px");
+      await act(async () => {
+        document.body.dataset.transcriptMeasure = "reading";
+      });
+      await waitFor(() => expect(placeholderHeight()).toBe("300px"));
+      await act(async () => {
+        document.body.dataset.transcriptMeasure = "wide";
+      });
+      await waitFor(() => expect(placeholderHeight()).toBe("180px"));
+      widePending.unmount();
+
+      diagramHeight = 220;
+      renderPort.impl = async () => '<svg role="graphics-document document"><text>hi</text></svg>';
+      const wide = mount();
+      await waitFor(() => expect(document.querySelector('[data-mermaid-diagram] [aria-hidden="true"]')).not.toBeNull());
+      wide.unmount();
+
+      renderPort.impl = () => new Promise<string>(() => {});
+      const wideAgain = mount();
+      expect(placeholderHeight()).toBe("220px");
+      wideAgain.unmount();
+      document.body.dataset.transcriptMeasure = "reading";
+      const readingAgain = mount();
+      expect(placeholderHeight()).toBe("300px");
+      readingAgain.unmount();
+    } finally {
+      if (previousMeasure === undefined) delete document.body.dataset.transcriptMeasure;
+      else document.body.dataset.transcriptMeasure = previousMeasure;
+    }
+  });
 });
 
 describe("MermaidDiagram", () => {

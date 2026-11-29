@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { useResolvedScheme } from "../../stores/prefs";
 import { CODEBLOCK_CLASS, CodeBlockHeader, CodeBlockPre } from "../codeblock";
 import { requireClass } from "../internal/requireClass";
-import { readingColumnWidth, widthBucketFor } from "../internal/widthBucket";
+import { readingColumnElement, readingColumnWidth, widthBucketFor } from "../internal/widthBucket";
 import { ZoomableMedia } from "../zoomablemedia";
 import { DiagramViewer } from "./DiagramViewer";
 import { MERMAID_DIAGRAM_ATTR, MERMAID_FENCE_LANGUAGE } from "./markers";
@@ -101,10 +101,25 @@ export function MermaidDiagram({ source, renderTimeoutMs = 10000 }: MermaidDiagr
       setWidthBucket((current) => (current === next ? current : next));
     };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(root);
-    return () => observer.disconnect();
+    // The measure preference caps the column without resizing the scroller, so
+    // the body attribute is the signal that a remount in this column would lay
+    // the diagram out differently.
+    const body = root.ownerDocument.body;
+    let mutations: MutationObserver | undefined;
+    if (
+      root.closest("[data-reading-scroll-host]") !== null &&
+      body !== null &&
+      typeof MutationObserver !== "undefined"
+    ) {
+      mutations = new MutationObserver(measure);
+      mutations.observe(body, { attributes: true, attributeFilter: ["data-transcript-measure"] });
+    }
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(readingColumnElement(root));
+    return () => {
+      observer?.disconnect();
+      mutations?.disconnect();
+    };
   }, [state.status]);
 
   // Record the height the rendered SVG occupies in this reading column so a
