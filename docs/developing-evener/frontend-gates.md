@@ -14,12 +14,19 @@ Biome's enforced web scope is `cmd/evener-hub/frontend/src` and `appwire-client/
 
 Never run `npx biome` from the repository root. No `biome` binary is installed at the root (the frontend's pinned `@biomejs/biome` lives in `cmd/evener-hub/frontend/node_modules`, and `mobile-native` carries its own copy for the native tree). A root `npx biome` downloads an unrelated `biome@0.3.3` package that ignores its arguments and exits 0, checking nothing while reporting success.
 
-Run Biome from `cmd/evener-hub/frontend` whenever you invoke it directly:
+Run Biome from `cmd/evener-hub/frontend` for web (`cmd/evener-hub/frontend/src`) and AppWire (`appwire-client/typescript`) files:
 
 ```sh
 cd cmd/evener-hub/frontend && npm run lint
 cd cmd/evener-hub/frontend && npm run check
 cd cmd/evener-hub/frontend && npx biome check --write <touched paths>
+```
+
+For `mobile-native/src`, run Biome inside `mobile-native` using its own config (`npm run lint` runs `biome ci src` and `npm run format` runs `biome format --write src`; `make test-native` runs `npm run lint`):
+
+```sh
+cd mobile-native && npm run lint
+cd mobile-native && npm run format
 ```
 
 Before running `make test-web`, run `npx biome check --write` from `cmd/evener-hub/frontend` on every touched file under `src/` and `appwire-client/typescript`. CI enforces Biome formatting; avoid `noNonNullAssertion` and array-index-key violations.

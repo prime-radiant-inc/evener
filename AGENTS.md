@@ -37,7 +37,7 @@ Before adding or changing UI in `cmd/evener-hub/frontend/src`, read [docs/develo
 
 Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobile-native`, read [docs/developing-evener/frontend-gates.md](docs/developing-evener/frontend-gates.md) (covers Biome, `make test-web`, `npm run typecheck`, preflights, JS toolchain pinning, and `@evener/appwire-client` package imports).
 
-- **Never run `npx biome` from the repository root.** Root `npx biome` resolves an unrelated `biome@0.3.3` package that ignores arguments and exits 0 while checking nothing. Run Biome from `cmd/evener-hub/frontend`, and run `make test-web` from the repository root.
+- **Never run `npx biome` from the repository root.** Root `npx biome` resolves an unrelated `biome@0.3.3` package that ignores arguments and exits 0 while checking nothing. Run Biome from `cmd/evener-hub/frontend` for web and AppWire files, from `mobile-native` (`npm run lint` or `npm run format`) for native files, and run `make` gates from the repository root.
 - **Never run `npm ci` through a symlinked `node_modules`** in `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobile-native`. It wipes the shared install used by other worktrees; check `[ -L node_modules ]` first or rely on the Make preflights.
 
 ## Code conventions
@@ -65,4 +65,4 @@ Before submitting, pushing, shepherding, or enqueuing a PR, read [docs/developin
 
 - Run `/simplify-code` before opening a PR and use `/shepherd-pr` while shepherding it.
 - Batch each review round into one push and one background settle wait, inspect both RoboRev's combined review comment and `roborev list --open`, triage findings red-test-first with evidence, and file real unfixed non-blocking findings as issues.
-- Merge through `scripts/ops/merge-enqueue.sh` (never `gh pr merge --squash`), and branch post-squash follow-ups from `origin/main`.
+- Use the merge queue (`scripts/ops/merge-enqueue.sh`) for ordinary merges rather than bare `gh pr merge --squash`, follow [docs/developing-evener/pr-shepherding.md](docs/developing-evener/pr-shepherding.md) for the two documented `--admin` squash-merge exceptions (repeated ambient base-flake drops and conclusively refuted findings), and branch post-squash follow-ups from `origin/main`.
