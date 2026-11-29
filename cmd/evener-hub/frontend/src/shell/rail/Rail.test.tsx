@@ -48,7 +48,7 @@ import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../acti
 import { ClientProvider } from "../clientContext";
 import { MobilePanel } from "../mobile/MobilePanel";
 import { registerPaneForTests } from "../paneRegistry";
-import { MOBILE_QUERY, resetMobileViewportForTests, TABLET_QUERY } from "../useIsMobile";
+import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, resetMobileViewportForTests, TABLET_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { archiveSessionIdentity, Rail } from "./Rail";
 import railStyles from "./Rail.module.css";
@@ -4233,6 +4233,29 @@ describe("archived rows come from evener/archived/list", () => {
         expect(within(drawer).getByRole("searchbox")).toBeTruthy();
       } finally {
         restorePhone();
+      }
+    });
+
+    test("retains rail-search and compact rows on narrowed fine-pointer desktop windows below 900px", () => {
+      const restoreNarrowDesktop = installMobileViewport([MOBILE_QUERY, TABLET_QUERY, FINE_HOVER_POINTER_QUERY]);
+      resetMobileViewportForTests();
+      try {
+        installState([
+          sectionResource("live", [
+            summary({ ref: "local:s1", session_id: "s1", title: "Alpha", updated_at: new Date().toISOString() }),
+          ]),
+        ]);
+        render(<Rail />);
+        expect(screen.getByTestId("rail-search")).toBeTruthy();
+        expect(screen.getByTestId("rail-settings")).toBeTruthy();
+        expect(within(screen.getByTestId("rail-header")).getByRole("searchbox")).toBeTruthy();
+        const row = document.querySelector<HTMLElement>('[data-session-ref="local:s1"]');
+        expect(row).not.toBeNull();
+        expect(within(row!).getByTestId("rail-row-time")).toBeTruthy();
+        const title = within(row!).getByTestId("rail-row-title");
+        expect(within(title).queryByTestId("rail-row-time")).toBeNull();
+      } finally {
+        restoreNarrowDesktop();
       }
     });
 

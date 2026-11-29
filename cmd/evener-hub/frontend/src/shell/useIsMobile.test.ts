@@ -9,11 +9,14 @@ import {
   FINE_HOVER_POINTER_QUERY,
   hasFineHoverPointer,
   isMobileViewport,
+  LANDSCAPE_PHONE_QUERY,
   MOBILE_QUERY,
   resetMobileViewportForTests,
   subscribeMobileViewport,
+  TABLET_QUERY,
   useHomeScreenEdge,
   useIsMobile,
+  useWebLayout,
 } from "./useIsMobile";
 
 // jsdom does not implement window.matchMedia at all (verified directly:
@@ -67,7 +70,11 @@ function installMatchMediaStub(initialMatches: boolean | Record<string, boolean>
     if (!list) {
       list = new FakeMediaQueryList(
         query,
-        typeof initialMatches === "boolean" ? initialMatches : (initialMatches[query] ?? false),
+        typeof initialMatches === "boolean"
+          ? query === MOBILE_QUERY
+            ? initialMatches
+            : false
+          : (initialMatches[query] ?? false),
       );
       lists.set(query, list);
     }
@@ -195,7 +202,9 @@ test("uses one shared live media query for direct readers and React subscribers"
   const { lists, matchMedia } = installMatchMediaStub(false);
   const { result } = renderHook(() => useIsMobile());
   expect(isMobileViewport()).toBe(false);
-  expect(matchMedia).toHaveBeenCalledTimes(1);
+  expect(matchMedia).toHaveBeenCalledTimes(2);
+  expect(matchMedia).toHaveBeenCalledWith(MOBILE_QUERY);
+  expect(matchMedia).toHaveBeenCalledWith(LANDSCAPE_PHONE_QUERY);
 
   act(() => lists.get(MOBILE_QUERY)!.emit(true));
   expect(result.current).toBe(true);
@@ -222,7 +231,7 @@ test.each([
     expect(secondary.result.current).toBe(initial);
     expect(transcriptDisplayStore.getState().viewport).toBe(before);
     expect(list.listenerCount).toBe(1);
-    expect(matchMedia).toHaveBeenCalledTimes(1);
+    expect(matchMedia).toHaveBeenCalledTimes(2);
 
     // A MediaQueryList is live before its asynchronous change event arrives.
     // Change only that external live value, then make one existing React
@@ -244,7 +253,7 @@ test.each([
     expect(firstDirectListener).toHaveBeenCalledTimes(1);
     expect(secondDirectListener).toHaveBeenCalledTimes(1);
     expect(list.listenerCount).toBe(1);
-    expect(matchMedia).toHaveBeenCalledTimes(1);
+    expect(matchMedia).toHaveBeenCalledTimes(2);
 
     stopFirst();
     stopSecond();
@@ -279,7 +288,7 @@ test("ordinary events publish both directions once without duplicate notificatio
   expect(transcriptDisplayStore.getState().viewport).toBe("desktop");
   expect(directListener).toHaveBeenCalledTimes(2);
   expect(list.listenerCount).toBe(1);
-  expect(matchMedia).toHaveBeenCalledTimes(1);
+  expect(matchMedia).toHaveBeenCalledTimes(2);
 
   stop();
   unmount();
@@ -300,7 +309,7 @@ test("preserves a viewport change across the snapshot-to-subscribe gap", () => {
   act(() => list.emit(true));
   expect(directListener).toHaveBeenCalledTimes(1);
   expect(list.listenerCount).toBe(1);
-  expect(matchMedia).toHaveBeenCalledTimes(1);
+  expect(matchMedia).toHaveBeenCalledTimes(2);
 
   stop();
   expect(list.listenerCount).toBe(0);
@@ -327,8 +336,8 @@ test("replaces the shared media source without losing existing subscribers", () 
   act(() => replacementList.emit(true));
   expect(primary.result.current).toBe(true);
   expect(secondary.result.current).toBe(true);
-  expect(first.matchMedia).toHaveBeenCalledTimes(1);
-  expect(replacement.matchMedia).toHaveBeenCalledTimes(1);
+  expect(first.matchMedia).toHaveBeenCalledTimes(2);
+  expect(replacement.matchMedia).toHaveBeenCalledTimes(2);
 
   primary.unmount();
   secondary.unmount();
@@ -379,4 +388,51 @@ test("hasFineHoverPointer treats a matchMedia-less environment as capable", () =
   // @ts-expect-error simulates jsdom's honest no-matchMedia baseline.
   delete window.matchMedia;
   expect(hasFineHoverPointer()).toBe(true);
+});
+
+test("TABLET_QUERY requires both 768px width and 600px height so landscape phones stay single-pane", () => {
+  expect(TABLET_QUERY).toBe("(min-width: 768px) and (min-height: 600px)");
+
+  // 844x390 landscape phone: MOBILE_QUERY matches, TABLET_QUERY does not (height < 600px).
+  installMatchMediaStub({ [MOBILE_QUERY]: true, [TABLET_QUERY]: false });
+  const phoneLandscape = renderHook(() => useWebLayout());
+  expect(phoneLandscape.result.current).toBe("phone");
+  phoneLandscape.unmount();
+
+  // 951x669 Duo inner landscape: LANDSCAPE_PHONE_QUERY and TABLET_QUERY both match.
+  resetMobileViewportForTests();
+  installMatchMediaStub({ [LANDSCAPE_PHONE_QUERY]: true, [TABLET_QUERY]: true });
+  const duoLandscape = renderHook(() => useWebLayout());
+  expect(duoLandscape.result.current).toBe("tablet");
+});
+
+test("routes LANDSCAPE_PHONE_QUERY to mobile and notifies subscribers on change", () => {
+  const { lists } = installMatchMediaStub({ [MOBILE_QUERY]: false, [LANDSCAPE_PHONE_QUERY]: false });
+  initTranscriptDisplay();
+  const { result, unmount } = renderHook(() => useIsMobile());
+  const directListener = vi.fn();
+  const stop = subscribeMobileViewport(directListener);
+  const landscapeList = lists.get(LANDSCAPE_PHONE_QUERY)!;
+
+  expect(isMobileViewport()).toBe(false);
+  expect(result.current).toBe(false);
+  expect(transcriptDisplayStore.getState().viewport).toBe("desktop");
+  expect(landscapeList.listenerCount).toBe(1);
+
+  act(() => landscapeList.emit(true));
+  expect(isMobileViewport()).toBe(true);
+  expect(result.current).toBe(true);
+  expect(transcriptDisplayStore.getState().viewport).toBe("mobile");
+  expect(directListener).toHaveBeenCalledTimes(1);
+
+  act(() => landscapeList.emit(false));
+  expect(isMobileViewport()).toBe(false);
+  expect(result.current).toBe(false);
+  expect(transcriptDisplayStore.getState().viewport).toBe("desktop");
+  expect(directListener).toHaveBeenCalledTimes(2);
+
+  stop();
+  unmount();
+  resetTranscriptDisplayStoreForTests();
+  expect(landscapeList.listenerCount).toBe(0);
 });

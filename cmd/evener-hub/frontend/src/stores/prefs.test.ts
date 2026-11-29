@@ -1,10 +1,13 @@
 import { decodeLocalConfig } from "@evener/appwire-client";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { FINE_HOVER_POINTER_QUERY } from "../shell/useIsMobile";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
 import {
   clampOverviewWidth,
   clampSidebarWidth,
+  DESKTOP_DUAL_SIDEBAR_CENTER_MIN,
+  defaultSessionListStyle,
   hasTranscriptDisplayLocal,
   initPrefs,
   migrateLegacyTranscriptDisplay,
@@ -598,6 +601,39 @@ describe("overviewWidth", () => {
     localStorage.removeItem(KEY("overviewWidth"));
     resetPrefsStoreForTests();
     expect(prefsStore.getState().overviewWidth).toBe(OVERVIEW_WIDTH_MIN_TOUCH);
+  });
+
+  test("overviewWidthMax and clampOverviewWidth reserve DESKTOP_DUAL_SIDEBAR_CENTER_MIN beside an open rail", () => {
+    expect(DESKTOP_DUAL_SIDEBAR_CENTER_MIN).toBe(460);
+    // At 1024px with default 280px rail: 1024 - 280 - 460 = 284.
+    expect(overviewWidthMax(1024, OVERVIEW_WIDTH_MIN, SIDEBAR_WIDTH_DEFAULT)).toBe(284);
+    expect(clampOverviewWidth(OVERVIEW_WIDTH_DEFAULT, 1024, OVERVIEW_WIDTH_MIN, SIDEBAR_WIDTH_DEFAULT)).toBe(284);
+    expect(clampOverviewWidth(OVERVIEW_WIDTH_MIN, 1024, OVERVIEW_WIDTH_MIN, SIDEBAR_WIDTH_DEFAULT)).toBe(280);
+    // Once rail is hidden or yielded (railWidth = 0), Overview keeps its un-yielded desktop ceiling.
+    expect(overviewWidthMax(1024, OVERVIEW_WIDTH_MIN, 0)).toBe(464);
+    expect(clampOverviewWidth(OVERVIEW_WIDTH_DEFAULT, 1024, OVERVIEW_WIDTH_MIN, 0)).toBe(OVERVIEW_WIDTH_DEFAULT);
+    // Never drops below min even on narrow viewports with a wide rail.
+    expect(overviewWidthMax(1024, OVERVIEW_WIDTH_MIN, 360)).toBe(OVERVIEW_WIDTH_MIN);
+  });
+});
+
+describe("defaultSessionListStyle", () => {
+  test("returns compact on desktop and on narrowed fine-pointer windows, and flat on coarse touch", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => fakeMatchMedia(query === FINE_HOVER_POINTER_QUERY).mql),
+    );
+    expect(defaultSessionListStyle("desktop")).toBe("compact");
+    expect(defaultSessionListStyle("tablet")).toBe("compact");
+    expect(defaultSessionListStyle("phone")).toBe("compact");
+
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => fakeMatchMedia(false).mql),
+    );
+    expect(defaultSessionListStyle("desktop")).toBe("compact");
+    expect(defaultSessionListStyle("tablet")).toBe("flat");
+    expect(defaultSessionListStyle("phone")).toBe("flat");
   });
 });
 

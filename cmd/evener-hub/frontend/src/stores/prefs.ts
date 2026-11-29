@@ -77,7 +77,7 @@ import {
 import { useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import type { WebLayout } from "../shell/useIsMobile";
+import { hasFineHoverPointer, type WebLayout } from "../shell/useIsMobile";
 
 export type ThemePref = "system" | "light" | "dark";
 export type PhoneDensityPref = "compact" | "comfortable";
@@ -100,7 +100,7 @@ export type SidebarGroupingPref = "host-project" | "project-host";
 export type SessionListStylePref = "auto" | "flat" | "compact";
 
 export function defaultSessionListStyle(layout: WebLayout): Exclude<SessionListStylePref, "auto"> {
-  return layout === "desktop" ? "compact" : "flat";
+  return layout === "desktop" || hasFineHoverPointer() ? "compact" : "flat";
 }
 
 export interface PrefsStoreState {
@@ -336,19 +336,26 @@ export const OVERVIEW_WIDTH_MIN = 280;
 export const OVERVIEW_WIDTH_MIN_TOUCH = 340;
 export const OVERVIEW_WIDTH_MAX = 640;
 export const OVERVIEW_WIDTH_DEFAULT = 320;
+export const DESKTOP_DUAL_SIDEBAR_CENTER_MIN = 460;
 const OVERVIEW_VIEWPORT_RESERVE = 560;
 
 export function overviewWidthMin(): number {
   return pointerWidthFloor(OVERVIEW_WIDTH_MIN, OVERVIEW_WIDTH_MIN_TOUCH);
 }
 
-export function overviewWidthMax(viewportWidth?: number, min = overviewWidthMin()): number {
+export function overviewWidthMax(viewportWidth?: number, min = overviewWidthMin(), railWidth = 0): number {
   if (viewportWidth === undefined || !Number.isFinite(viewportWidth)) return OVERVIEW_WIDTH_MAX;
-  return Math.min(OVERVIEW_WIDTH_MAX, Math.max(min, Math.round(viewportWidth - OVERVIEW_VIEWPORT_RESERVE)));
+  const reserve = railWidth > 0 ? railWidth + DESKTOP_DUAL_SIDEBAR_CENTER_MIN : OVERVIEW_VIEWPORT_RESERVE;
+  return Math.min(OVERVIEW_WIDTH_MAX, Math.max(min, Math.round(viewportWidth - reserve)));
 }
 
-export function clampOverviewWidth(value: number, viewportWidth?: number, min = overviewWidthMin()): number {
-  const max = overviewWidthMax(viewportWidth, min);
+export function clampOverviewWidth(
+  value: number,
+  viewportWidth?: number,
+  min = overviewWidthMin(),
+  railWidth = 0,
+): number {
+  const max = overviewWidthMax(viewportWidth, min, railWidth);
   if (!Number.isFinite(value)) return Math.min(max, Math.max(min, OVERVIEW_WIDTH_DEFAULT));
   return Math.round(Math.min(max, Math.max(min, value)));
 }

@@ -128,6 +128,7 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
         return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
       };
       const brand = document.querySelector('[data-testid="rail-brand"]');
+      const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
       if (window.innerWidth < 768) {
         const dialog = document.querySelector('[role="dialog"]');
         const sheetHeader = dialog?.querySelector("header");
@@ -147,8 +148,15 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
           filterRight: filter?.getBoundingClientRect().right,
           newSessionRight: newSession?.getBoundingClientRect().right,
           isDesktop: false,
+          finePointer,
           containerRight: dialog ? dialog.getBoundingClientRect().right : null,
-          items: [title, ...(${hosted} ? [hubs] : []), settings, close].map((el) => box(el, sheetHeader)),
+          items: [
+            title,
+            ...(${hosted} ? [hubs] : []),
+            settings,
+            ...(finePointer ? [search] : []),
+            close,
+          ].map((el) => box(el, sheetHeader)),
         };
       }
       const settings = document.querySelector('[data-testid="rail-settings"]');
@@ -156,15 +164,25 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
       const hide = brand?.querySelector('[aria-label="Hide sidebar"]');
       const wordmark = document.querySelector('[data-testid="rail-wordmark"]');
       const filter = document.querySelector('[data-testid="rail-filter"]');
-      const isDesktop = window.innerWidth > 899;
+      const isDesktop =
+        window.innerWidth > 899 &&
+        !window.matchMedia(
+          "(pointer: coarse) and (hover: none) and (orientation: landscape) and (max-width: 1000px) and (max-height: 700px)",
+        ).matches;
       return {
         mode: "brand",
         hasBrand: brand !== null,
         hasSearch: search !== null,
         hasFilter: filter !== null,
         isDesktop,
+        finePointer,
         containerRight: null,
-        items: (isDesktop ? [wordmark, settings, search, hide] : [wordmark, settings]).map((el) => box(el, brand)),
+        items: (isDesktop
+          ? [wordmark, settings, search, hide]
+          : finePointer
+            ? [wordmark, settings, search]
+            : [wordmark, settings]
+        ).map((el) => box(el, brand)),
       };
     })())`,
       ),
@@ -197,8 +215,11 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
       throw new Error(`rail header at ${viewport.width}px: unexpected rail-brand inside phone drawer`);
     }
     if (header.mode === "sheet" || !header.isDesktop) {
-      if (header.hasSearch) {
+      if (header.hasSearch && !header.finePointer) {
         throw new Error(`rail header at ${viewport.width}px: unexpected duplicate rail-search button below 900px`);
+      }
+      if (!header.hasSearch && header.finePointer && !hosted) {
+        throw new Error(`rail header at ${viewport.width}px: missing rail-search button on fine-pointer viewport`);
       }
       if (!header.hasFilter) {
         throw new Error(`rail header at ${viewport.width}px: missing inline rail-filter input below 900px`);
@@ -208,10 +229,18 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
     }
     const labels =
       header.mode === "sheet"
-        ? ["title", ...(hosted ? ["Hubs"] : []), "Settings", "Close"]
+        ? [
+            "title",
+            ...(hosted ? ["Hubs"] : []),
+            "Settings",
+            ...(header.finePointer ? ["Search"] : []),
+            "Close",
+          ]
         : header.isDesktop
           ? ["wordmark", "Settings", "Search", "Hide sidebar"]
-          : ["wordmark", "Settings"];
+          : header.finePointer
+            ? ["wordmark", "Settings", "Search"]
+            : ["wordmark", "Settings"];
     const containerRight = header.mode === "sheet" ? header.containerRight : (railBox?.right ?? null);
     for (let i = 0; i < header.items.length; i++) {
       const box = header.items[i];
@@ -859,12 +888,17 @@ async function measurePhoneSearchPalette(page) {
   await applyViewport(send, { ...MOBILE_VIEWPORT, width: 951, height: 669 });
   await waitForDom(
     send,
-    'Boolean(document.querySelector("[data-desktop-workspace]"))',
-    "Duo landscape workspace mounted",
+    'Boolean(document.querySelector("[data-mobile] [data-testid=\\"board-split\\"]"))',
+    "Duo landscape tablet split mounted",
   );
   const landscape = await measureToast();
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await applyViewport(send, { width: 951, height: 669 });
+  await waitForDom(
+    send,
+    'Boolean(document.querySelector("[data-desktop-workspace]"))',
+    "desktop workspace mounted",
+  );
   const desktop = await measureToast();
   return { ...beforeToast, toast: withToast.toast, afterEscape, landscape, desktop };
 }
@@ -1252,6 +1286,7 @@ async function measureTabletSplit(page) {
       settings: box(settings),
       settingsHit: hit(settings),
       search: box(search),
+      searchHit: hit(search),
       filter: box(filter),
       filterHit: hit(filter),
       toggleCount: toggles.length,
@@ -1511,7 +1546,7 @@ async function measureTabletSplit(page) {
   );
   const pointer = await evaluate(
     send,
-    `({ fine: matchMedia('(pointer: fine)').matches, coarse: matchMedia('(any-pointer: coarse)').matches })`,
+    `({ fine: matchMedia('(pointer: fine)').matches, hoverFine: matchMedia('(hover: hover) and (pointer: fine)').matches, coarse: matchMedia('(any-pointer: coarse)').matches })`,
   );
   const narrowest = await dragDivider(1);
   const wideDrag = await dragDivider(700);
@@ -1835,14 +1870,14 @@ function assertTabletSplit(result) {
   }
   if (
     pointer.coarse ||
-    narrowest.search !== null ||
+    (pointer.hoverFine ? narrowest.search === null || !narrowest.searchHit : narrowest.search !== null) ||
     !narrowest.settingsHit ||
     !narrowest.filterHit ||
     !narrowest.toggleHit ||
     narrowest.toggle?.right > narrowest.board.right
   ) {
     failures.push(
-      `tablet minimum divider hides a header control: ${JSON.stringify({ pointer, board: narrowest.board, toggle: narrowest.toggle, toggleHit: narrowest.toggleHit, filterHit: narrowest.filterHit })}`,
+      `tablet minimum divider hides a header control: ${JSON.stringify({ pointer, board: narrowest.board, search: narrowest.search, searchHit: narrowest.searchHit, toggle: narrowest.toggle, toggleHit: narrowest.toggleHit, filterHit: narrowest.filterHit })}`,
     );
   }
   for (const [font, sample] of [["m", widest], ...result.largerText]) {

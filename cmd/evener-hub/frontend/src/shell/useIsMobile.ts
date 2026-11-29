@@ -9,12 +9,12 @@ export const SHORT_VIEWPORT_QUERY = "(max-height: 860px)";
  * compact sections can exceed available height, so the hover card keeps only
  * title, status, context ring, and core workspace/session facts. */
 export const TIGHT_VIEWPORT_QUERY = "(max-height: 560px)";
-// The Duo inner display can use the desktop workspace in landscape. Its touch
-// controls and notices still belong to a phone-sized window.
+// Primary-touch landscape phones (including the Duo's 951x669pt inner display)
+// route to StackHost rather than the 3-column desktop dock.
 export const LANDSCAPE_PHONE_QUERY =
   "(pointer: coarse) and (hover: none) and (orientation: landscape) and (max-width: 1000px) and (max-height: 700px)";
-// StackHost already owns the mobile ceiling, so this query only adds the floor.
-export const TABLET_QUERY = "(min-width: 768px)";
+// StackHost already owns the mobile ceiling; the 600px height floor keeps landscape phones single-pane.
+export const TABLET_QUERY = "(min-width: 768px) and (min-height: 600px)";
 /** The primary pointer's capability query: fine precision and hover. */
 export const FINE_HOVER_POINTER_QUERY = "(hover: hover) and (pointer: fine)";
 type ViewportListener = () => void;
@@ -159,7 +159,11 @@ export function useHomeScreenEdge(): "left" | "right" | null {
 
 /** The exact layout query shared by the shell and transcript-display state. */
 export function isMobileViewport(): boolean {
-  return snapshot(MOBILE_QUERY) || (isHomeScreenWindow() && workspaceViewportWidth() < 900);
+  return (
+    snapshot(MOBILE_QUERY) ||
+    snapshot(LANDSCAPE_PHONE_QUERY) ||
+    (isHomeScreenWindow() && workspaceViewportWidth() < 900)
+  );
 }
 
 /** Whether the primary pointer hovers with fine precision, the input a pane
@@ -170,12 +174,14 @@ export function hasFineHoverPointer(): boolean {
   return window.matchMedia(FINE_HOVER_POINTER_QUERY).matches;
 }
 
-/** Subscribe to the one shared MediaQueryList listener. */
+/** Subscribe to the shared mobile MediaQueryList and Home Screen inset listeners. */
 export function subscribeMobileViewport(listener: ViewportListener): () => void {
-  const stopQuery = subscribe(MOBILE_QUERY, listener);
+  const stopMobile = subscribe(MOBILE_QUERY, listener);
+  const stopLandscape = subscribe(LANDSCAPE_PHONE_QUERY, listener);
   const stopResize = subscribeHomeScreenSize(listener);
   return () => {
-    stopQuery();
+    stopMobile();
+    stopLandscape();
     stopResize();
   };
 }

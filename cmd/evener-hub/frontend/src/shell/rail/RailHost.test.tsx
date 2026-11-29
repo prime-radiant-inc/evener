@@ -6,10 +6,16 @@ import type { ReactElement } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { MotionProvider } from "../../motion";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
+import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { prefsStore, resetPrefsStoreForTests, SIDEBAR_WIDTH_MAX } from "../../stores/prefs";
+import { activityClient } from "../../stores/sessionActivityTestUtils";
+import { ActivitySidebar, OVERVIEW_WIDTH_PROPERTY } from "../activitybar/ActivitySidebar";
+import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
+import { chromeStore, resetChromeStoreForTests } from "../chromeStore";
 import { ClientProvider } from "../clientContext";
 import { NavigationChromeProvider } from "../navigationChrome";
+import { installFocusedScope } from "../statusbar/scopeTestUtils";
 import { MOBILE_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import railStyles from "./Rail.module.css";
@@ -75,6 +81,9 @@ beforeAll(() => {
 beforeEach(() => {
   localStorage.clear();
   resetPrefsStoreForTests();
+  resetChromeStoreForTests();
+  resetActivitySidebarStoreForTests();
+  resetConnectionStoreForTests();
   resetNavigationStoreForTests();
   resetNavigationStoreForTests();
   navigationStore.setState({ mode: "v3" });
@@ -88,6 +97,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetChromeStoreForTests();
+  resetActivitySidebarStoreForTests();
+  resetConnectionStoreForTests();
   setRailRevealHandler(null);
   setReducedMotionPreference(false);
   vi.unstubAllGlobals();
@@ -415,5 +427,119 @@ describe("slide transition", () => {
     );
     expect(screen.getByTestId("rail")).toBeTruthy();
     expect(screen.queryByRole("complementary", { name: "Sessions" })).toBeNull();
+  });
+});
+
+describe("transient dual-sidebar yield for Overview", () => {
+  test("transiently yields a 360px rail at 1024px without mutating persisted sidebarHidden, restores on close, and closes Overview on Show sidebar or ⌘B", async () => {
+    const user = userEvent.setup();
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+    try {
+      setReducedMotionPreference(true);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      prefsStore.getState().setSidebarWidth(360);
+      expect(prefsStore.getState().sidebarHidden).toBe(false);
+      expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
+
+      const client = activityClient();
+      connectionStore.getState().connect(client);
+      installFocusedScope("remote:owner");
+
+      render(
+        <MotionProvider>
+          <RailHost />
+          <ActivitySidebar />
+        </MotionProvider>,
+        client,
+      );
+
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+      expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+
+      // Opening Overview yields the 360px rail transiently while leaving persisted sidebarHidden untouched.
+      act(() => activitySidebarStore.getState().openWith("about"));
+      const overview = await screen.findByTestId("activity-sidebar");
+      expect(chromeStore.getState().railYieldedForOverview).toBe(true);
+      expect(screen.queryByRole("complementary", { name: "Sessions" })).toBeNull();
+      expect(screen.getByRole("button", { name: /show sidebar/i })).toBeTruthy();
+      expect(prefsStore.getState().sidebarHidden).toBe(false);
+      expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
+      expect(overview.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("320px");
+
+      // Closing Overview clears railYieldedForOverview and remounts the 360px rail automatically.
+      act(() => activitySidebarStore.getState().close());
+      await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+      expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+      expect(screen.getByTestId("rail-resize-handle").getAttribute("aria-valuenow")).toBe("360");
+      expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
+
+      // Clicking Show sidebar while yielded closes Overview and clears railYieldedForOverview.
+      act(() => activitySidebarStore.getState().openWith("about"));
+      await screen.findByTestId("activity-sidebar");
+      expect(chromeStore.getState().railYieldedForOverview).toBe(true);
+      await user.click(screen.getByRole("button", { name: /show sidebar/i }));
+      expect(activitySidebarStore.getState().open).toBe(false);
+      expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+      expect(prefsStore.getState().sidebarHidden).toBe(false);
+      expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
+      await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+
+      // Firing ⌘B (ACTIONS.railToggle) while yielded also closes Overview and restores the rail.
+      act(() => activitySidebarStore.getState().openWith("about"));
+      await screen.findByTestId("activity-sidebar");
+      expect(chromeStore.getState().railYieldedForOverview).toBe(true);
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(activitySidebarStore.getState().open).toBe(false);
+      expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+      expect(prefsStore.getState().sidebarHidden).toBe(false);
+      expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
+      await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
+    }
+  });
+
+  test("keeps both sidebars open at 1024px with default sidebarWidth = 280 and clamps Overview to preserve the 460px center floor", async () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+    try {
+      setReducedMotionPreference(true);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(prefsStore.getState().sidebarWidth).toBe(280);
+      expect(prefsStore.getState().sidebarHidden).toBe(false);
+
+      const client = activityClient();
+      connectionStore.getState().connect(client);
+      installFocusedScope("remote:owner");
+
+      render(
+        <MotionProvider>
+          <RailHost />
+          <ActivitySidebar />
+        </MotionProvider>,
+        client,
+      );
+
+      act(() => activitySidebarStore.getState().openWith("about"));
+      const overview = await screen.findByTestId("activity-sidebar");
+      expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+      expect(screen.getByTestId(" overview-resize-handle".trim()).getAttribute("aria-valuemax")).toBe("284");
+      expect(overview.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("284px");
+
+      act(() => prefsStore.getState().setOverviewWidth(280));
+      expect(overview.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("280px");
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
+    }
   });
 });
