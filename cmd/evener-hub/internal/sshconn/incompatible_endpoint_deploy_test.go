@@ -37,7 +37,7 @@ func TestIncompatibleDeployRequiresRealEndpointEvidence(t *testing.T) {
 					reads++
 					switch mode {
 					case "missing-command":
-						return []byte("unknown command: endpoint"), &RunError{Err: exitStatus(t, 127)}
+						return []byte("[hub] unexpected arguments: endpoint --json\n"), &RunError{Err: exitStatus(t, 1)}
 					case "command-failed":
 						return nil, &RunError{Err: exitStatus(t, 2)}
 					case "malformed":

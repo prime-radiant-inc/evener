@@ -67,9 +67,10 @@ func (m *Manager) readHostEndpoint(ctx context.Context, host hostreg.Host, facts
 		return hubendpoint.Report{}, ctx.Err()
 	}
 	if err != nil {
-		if unsupportedEndpointCommand(out) {
-			// The binary predates `hub endpoint`; it will refuse the same
-			// subcommand on every retry, so this is migration, not SSH start.
+		if bytes.Contains(out, []byte("unexpected arguments: endpoint")) {
+			// Pre-endpoint builds route `hub endpoint --json` through
+			// parseHubOptions and reject it on every retry, so this is
+			// endpoint migration rather than a transient SSH failure.
 			return hubendpoint.Report{}, fmt.Errorf("%w: host %q endpoint inspection: %w: %s",
 				ErrEndpointMigration, host.Name, err, tail(out))
 		}
@@ -109,17 +110,6 @@ func (m *Manager) readHostEndpoint(ctx context.Context, host hostreg.Host, facts
 		}
 	}
 	return report, nil
-}
-
-// unsupportedEndpointCommand reports whether the remote binary rejected the
-// endpoint subcommand itself, which no retry can change. Matches the real CLI
-// refusals from pre-endpoint builds (`parseHubOptions` emits "unexpected
-// arguments: endpoint ..." and `unknownSubcommandError` emits `unknown hub
-// command "endpoint"`), plus the legacy "unknown command: endpoint" fixture.
-func unsupportedEndpointCommand(out []byte) bool {
-	return bytes.Contains(out, []byte("unexpected arguments: endpoint")) ||
-		bytes.Contains(out, []byte(`unknown hub command "endpoint"`)) ||
-		bytes.Contains(out, []byte("unknown command: endpoint"))
 }
 
 // canonical is a resolver report, not an invocation spelling. Resolve aliases
