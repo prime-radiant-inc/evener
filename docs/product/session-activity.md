@@ -264,7 +264,13 @@ existing delegate controller and journals. The
 carry that contract across local and remote boundaries. A remote reference
 cannot borrow a coincidentally named local session when its source is unavailable.
 Remote adapters qualify structural session refs and preserve opaque job transcript
-anchors such as `job:<id>`. A job's qualified `ownerRef` scopes its output actions;
+anchors such as `job:<id>`. A delegate launch or status result carries a
+structural child ref, so that `transcript_ref` is qualified and the payload is
+re-encoded with every field preserved. A send result prints the delegate's own
+reply ahead of its footer, so that reply text stays byte-for-byte; only a
+complete legacy `job_send_message` JSON receipt is translated, and in every
+send the qualified handle lives in the structured state. A job's qualified
+`ownerRef` scopes its output actions;
 the anchor is not a session routing ref.
 
 Jobs pages and summary job counts share one domain-owned eligibility rule:

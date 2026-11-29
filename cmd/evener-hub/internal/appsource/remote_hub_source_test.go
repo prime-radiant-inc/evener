@@ -637,6 +637,65 @@ func TestRemoteHubSourceReadThreadTranslatesNestedDiagnostics(t *testing.T) {
 	}
 }
 
+// TestRemoteHubSourceReadThreadTranslatesDelegateResultRefs pins the third
+// place a remote hub's child-session handle travels: the delegate launch tool
+// result. Agent code stamps it with encodeRef("", childID), so it is a
+// "local:<child>" ref in the remote hub's namespace exactly like the delegate's
+// diagnostic TranscriptRef. The web transcript reads that handle straight from
+// the item JSON to watch the child and to match it against the translated
+// delegate projection; left untranslated, the child is read from the
+// controller's own local source and the delegate card falls back to "Status
+// unavailable". An opaque handle stays byte-for-byte, and a payload that is not
+// a delegate result is not rewritten at all.
+func TestRemoteHubSourceReadThreadTranslatesDelegateResultRefs(t *testing.T) {
+	delegateOutput := `{"delegate_id":"dlg_1","child_session_id":"child","status":"running","transcript_ref":"local:child"}`
+	source, _ := newScriptedRemote(t, "host", func(method string, _ json.RawMessage) scriptedReply {
+		if method != appwire.MethodThreadRead {
+			t.Errorf("method = %q, want %q", method, appwire.MethodThreadRead)
+		}
+		return scriptedReply{result: appwire.ThreadReadResponse{Thread: appwire.Thread{
+			ID:     "t6",
+			Source: "local",
+			Evener: appwire.EvenerThread{Ref: "local:t6"},
+			Turns: []appwire.Turn{{ID: "turn_1", Status: "completed", Items: []appwire.ThreadItem{
+				{ID: "delegate_item", TurnID: "turn_1", Type: "commandExecution", ToolName: "delegate", Output: delegateOutput},
+				{ID: "shell_item", TurnID: "turn_1", Type: "commandExecution", ToolName: "shell", Output: delegateOutput},
+				{ID: "job_item", TurnID: "turn_1", Type: "commandExecution", ToolName: "delegate", Output: `{"delegate_id":"dlg_2","status":"running","transcript_ref":"job:job_1"}`},
+				{ID: "not_json", TurnID: "turn_1", Type: "commandExecution", ToolName: "delegate", Output: `not json`},
+			}}},
+		}}}
+	})
+
+	resp, err := source.ReadThread(context.Background(), appwire.ThreadReadParams{Ref: "host:t6"})
+	if err != nil {
+		t.Fatalf("ReadThread: %v", err)
+	}
+	items := resp.Thread.Turns[0].Items
+	if got := delegateResultRef(t, items[0].Output); got != "host:child" {
+		t.Fatalf("delegate result transcript_ref = %q, want host:child", got)
+	}
+	if got := delegateResultRef(t, items[1].Output); got != "local:child" {
+		t.Fatalf("non-delegate tool output transcript_ref = %q, want it untouched", got)
+	}
+	if got := delegateResultRef(t, items[2].Output); got != "job:job_1" {
+		t.Fatalf("opaque job transcript_ref = %q, want job:job_1", got)
+	}
+	if got := items[3].Output; got != "not json" {
+		t.Fatalf("non-JSON delegate output = %q, want it byte-for-byte", got)
+	}
+}
+
+func delegateResultRef(t *testing.T, output string) string {
+	t.Helper()
+	var parsed struct {
+		TranscriptRef string `json:"transcript_ref"` //nolint:tagliatelle // the wire field is snake_case
+	}
+	if err := json.Unmarshal([]byte(output), &parsed); err != nil {
+		t.Fatalf("decode delegate result %q: %v", output, err)
+	}
+	return parsed.TranscriptRef
+}
+
 // TestRemoteHubSourceReadThreadTranslatesPendingEscalationRefs pins the
 // escalation-card half of the read path: a thread snapshot's
 // Evener.PendingEscalations entries carry the ref a client routes the card by
