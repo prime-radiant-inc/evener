@@ -316,9 +316,13 @@ func TestHubRPCThreadStartWithFileDeliversInitialTurnAndServesScratchDoc(t *test
 			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
 		}}}, nil
 	})
-	var receivedInput []appwire.InputItem
+	receivedInputCh := make(chan []appwire.InputItem, 1)
 	appserver.HandleTyped(daemon.Router(), appwire.MethodTurnStart, func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
-		receivedInput = append([]appwire.InputItem(nil), params.Input...)
+		copied := append([]appwire.InputItem(nil), params.Input...)
+		select {
+		case receivedInputCh <- copied:
+		default:
+		}
 		// Simulate the daemon eagerly provisioning session scratch and materializing
 		// the uploaded file under <scratch>/uploads/<name> during turn 1.
 		uploadsDir := filepath.Join(wantScratch, "uploads")
@@ -387,6 +391,12 @@ func TestHubRPCThreadStartWithFileDeliversInitialTurnAndServesScratchDoc(t *test
 		t.Fatalf("ThreadStart with file: %v", err)
 	}
 
+	var receivedInput []appwire.InputItem
+	select {
+	case receivedInput = <-receivedInputCh:
+	default:
+		t.Fatal("initial turn handler was never invoked")
+	}
 	var gotFile *appwire.InputItem
 	for i := range receivedInput {
 		if receivedInput[i].Type == "file" {
