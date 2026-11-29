@@ -5,7 +5,6 @@ package hub
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1032,8 +1031,7 @@ func cascadeMixedAttachmentNoteValid(input skillGuardMessage) bool {
 		parts[2].Kind != "image_url" || parts[3].Kind != "text" || parts[4].Kind != "text" {
 		return false
 	}
-	const prefix = "<system-notification>The images attached to this message were saved to disk and can be read again later with the read_file tool:\n"
-	note, ok := strings.CutPrefix(parts[3].Text, prefix)
+	note, ok := strings.CutPrefix(parts[3].Text, "<system-notification>")
 	if !ok {
 		return false
 	}
@@ -1041,32 +1039,30 @@ func cascadeMixedAttachmentNoteValid(input skillGuardMessage) bool {
 	if !ok {
 		return false
 	}
-	paths := strings.Split(note, "\n")
-	if len(paths) != 2 {
+	lines := strings.Split(note, "\n")
+	if len(lines) != 3 {
 		return false
 	}
-	dir := filepath.Dir(paths[0])
-	if filepath.Base(dir) != "attachments" || filepath.Base(filepath.Dir(filepath.Dir(dir))) != "sessions" {
-		return false
-	}
-	var digest string
+	manifestLines := lines[1:]
+	var dir string
 	for i, name := range []string{"mixed-first.png", "mixed-last.png"} {
-		path := paths[i]
-		if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Dir(path) != dir {
+		idx := strings.LastIndex(manifestLines[i], " at ")
+		if idx < 0 || !strings.Contains(manifestLines[i][:idx], name) {
 			return false
 		}
-		storedDigest, ok := strings.CutSuffix(filepath.Base(path), "-"+name)
-		if !ok || len(storedDigest) != 16 || strings.ToLower(storedDigest) != storedDigest {
+		path := manifestLines[i][idx+len(" at "):]
+		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 			return false
 		}
-		if _, err := hex.DecodeString(storedDigest); err != nil {
+		if filepath.Base(filepath.Dir(path)) != "uploads" {
 			return false
 		}
-		// These fixture PNGs have identical pixels/bytes. The failed middle
-		// image must not appear, and surviving names must keep input order.
 		if i == 0 {
-			digest = storedDigest
-		} else if storedDigest != digest {
+			dir = filepath.Dir(path)
+		} else if filepath.Dir(path) != dir {
+			return false
+		}
+		if filepath.Base(path) != name {
 			return false
 		}
 	}

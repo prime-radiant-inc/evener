@@ -12,6 +12,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,11 +95,11 @@ func firstSteeringInjectedEvent(t *testing.T, seen []events.SessionEvent) (event
 // user message: the manifest the model actually reads.
 func attachmentManifestOf(t *testing.T, req llm.Request) string {
 	t.Helper()
-	for i := len(req.Messages) - 1; i >= 0; i-- {
-		if req.Messages[i].Role != llm.RoleUser {
+	for _, msg := range slices.Backward(req.Messages) {
+		if msg.Role != llm.RoleUser {
 			continue
 		}
-		if note, ok := findSystemNotificationPart(req.Messages[i]); ok {
+		if note, ok := findSystemNotificationPart(msg); ok {
 			return note
 		}
 	}
@@ -122,7 +123,7 @@ func manifestLineFor(t *testing.T, note, name string, marker int, want ...string
 // the label before it. Reading the marker from the label segment keeps a digit
 // inside the byte size or the stored path from standing in for it.
 func manifestLinePaired(note, name string, marker int, want ...string) bool {
-	for _, line := range strings.Split(note, "\n") {
+	for line := range strings.SplitSeq(note, "\n") {
 		idx := strings.Index(line, name)
 		if idx < 0 {
 			continue

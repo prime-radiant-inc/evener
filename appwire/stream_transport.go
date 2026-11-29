@@ -171,7 +171,7 @@ func NewStreamTransportWithLimit(rw io.ReadWriteCloser, limit int) *StreamTransp
 // afterwards.
 //
 // channelCtx must not be nil and writeTimeout must be positive.
-func NewSharedStreamTransport(rw io.ReadWriteCloser, channelCtx context.Context, writeTimeout time.Duration) *StreamTransport {
+func NewSharedStreamTransport(channelCtx context.Context, rw io.ReadWriteCloser, writeTimeout time.Duration) *StreamTransport {
 	tr := NewStreamTransport(rw)
 	tr.sharedChannelCtx = channelCtx
 	tr.sharedWriteTimeout = writeTimeout

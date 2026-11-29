@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf16"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -3144,14 +3146,38 @@ func TestClientMutationFileDrainAndPromoteCarryFiles(t *testing.T) {
 		t.Fatalf("promote receipt turn = %q, record turn = %q", promoted.Receipt.TurnID, promoteRecord.StableTurnID)
 	}
 
-	live := s.ClientMutationStatus([]string{"cm-file-promote", "cm-not-journaled"})
-	if len(live) != 1 || live[0].ClientMutationID != "cm-file-promote" {
-		t.Fatalf("ClientMutationStatus = %+v, want one receipt for cm-file-promote", live)
+	queuedCancel, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-file-queued-cancel",
+		Input:            fileInputMutation("cancel me", "cancel.csv", []byte("cancel bytes"), "3"),
+	})
+	if err != nil {
+		t.Fatalf("AcceptClientMutationQueue(cancel): %v", err)
 	}
-	if live[0].TurnID != promoteRecord.StableTurnID || live[0].ProjectionState != promoteRecord.ProjectionState {
-		t.Fatalf("live receipt = %+v, want turn %q projection %q", live[0], promoteRecord.StableTurnID, promoteRecord.ProjectionState)
+	if _, err := s.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{
+		ClientMutationID: "cm-file-cancel",
+		Index:            0,
+		ExpectedEntryID:  queuedCancel.Receipt.QueueEntryIDs[0],
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationCancelQueued: %v", err)
 	}
-	durable, err := ReadPersistedClientMutationStatus(s.stateDir, s.ID(), []string{"cm-file-promote", "cm-not-journaled"})
+
+	live := s.ClientMutationStatus([]string{"cm-file-promote", "cm-file-drain", "cm-file-cancel", "cm-not-journaled"})
+	if len(live) != 3 {
+		t.Fatalf("ClientMutationStatus = %+v, want 3 receipts (promote, drain, cancel)", live)
+	}
+	if live[0].ClientMutationID != "cm-file-promote" || live[0].TurnID != promoteRecord.StableTurnID || live[0].ProjectionState != promoteRecord.ProjectionState {
+		t.Fatalf("promote status receipt = %+v, want turn %q projection %q", live[0], promoteRecord.StableTurnID, promoteRecord.ProjectionState)
+	}
+	if !reflect.DeepEqual(live[0].ConsumedClientMutationIDs, []string{"cm-file-queued-promote"}) {
+		t.Fatalf("promote status ConsumedClientMutationIDs = %+v, want [cm-file-queued-promote]", live[0].ConsumedClientMutationIDs)
+	}
+	if live[1].ClientMutationID != "cm-file-drain" || !reflect.DeepEqual(live[1].ConsumedClientMutationIDs, []string{"cm-file-queued-drain"}) {
+		t.Fatalf("drain status receipt = %+v, want ConsumedClientMutationIDs [cm-file-queued-drain]", live[1])
+	}
+	if live[2].ClientMutationID != "cm-file-cancel" || !reflect.DeepEqual(live[2].ConsumedClientMutationIDs, []string{"cm-file-queued-cancel"}) {
+		t.Fatalf("cancel status receipt = %+v, want ConsumedClientMutationIDs [cm-file-queued-cancel]", live[2])
+	}
+	durable, err := ReadPersistedClientMutationStatus(s.stateDir, s.ID(), []string{"cm-file-promote", "cm-file-drain", "cm-file-cancel", "cm-not-journaled"})
 	if err != nil {
 		t.Fatalf("ReadPersistedClientMutationStatus: %v", err)
 	}
@@ -3548,6 +3574,100 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 			t.Errorf("file item %d carries bytes or a path: %+v", i, item)
 		}
 	}
+
+	// Colliding markers across a queued entry and the draining draft must be
+	// renumbered distinctly across prose references, file items, and durable
+	// record.Files while preserving FIFO order and UTF-16 mention offsets
+	// (including when a marker grows from 1 digit to 2 digits: 9 -> 10).
+	t.Run("colliding markers renumber distinctly and preserve mention offsets", func(t *testing.T) {
+		t.Parallel()
+		s2 := newTestSessionForEnvctx(t)
+		defer s2.Close()
+		serveSessionWithMutationStore(t, s2)
+
+		firstText := "Check (attached file 9: report.csv)"
+		if _, err := s2.AcceptClientMutationQueue(appwire.TurnQueueParams{
+			ClientMutationID: "cm-collide-queued",
+			Input: []appwire.InputItem{
+				{Type: "text", Text: firstText},
+				{Type: "file", Name: "report.csv", MediaType: "text/csv", Data: []byte("first report"), Metadata: map[string]string{"marker": "9"}},
+			},
+		}); err != nil {
+			t.Fatalf("AcceptClientMutationQueue: %v", err)
+		}
+		secondText := "Compare (attached file 9: report.csv) via /deploy"
+		deployOffset := len(utf16.Encode([]rune("Compare (attached file 9: report.csv) via ")))
+		if _, err := s2.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+			ClientMutationID:      "cm-collide-drain",
+			ExpectedQueueRevision: s2.clientMutations.snapshot().QueueRevision,
+			Input: []appwire.InputItem{
+				{
+					Type:     "text",
+					Text:     secondText,
+					Mentions: []appwire.InputMention{{Kind: "command", Name: "deploy", Offset: deployOffset}},
+				},
+				{Type: "command", Name: "deploy"},
+				{Type: "file", Name: "report.csv", MediaType: "text/csv", Data: []byte("second report"), Metadata: map[string]string{"marker": "9"}},
+			},
+		}); err != nil {
+			t.Fatalf("AcceptClientMutationDrainAsSteer: %v", err)
+		}
+
+		snap := s2.clientMutations.snapshot()
+		rec := snap.Journal["cm-collide-drain"]
+		if len(rec.Files) != 2 {
+			t.Fatalf("drain record.Files = %+v, want 2 files", rec.Files)
+		}
+		if rec.Files[0].Marker != 9 || rec.Files[1].Marker == 9 || rec.Files[1].Marker <= 0 {
+			t.Fatalf("drain record.Files markers = [%d, %d], want [9, distinct > 0]", rec.Files[0].Marker, rec.Files[1].Marker)
+		}
+		if rec.Files[0].SHA != sha256Hex([]byte("first report")) || rec.Files[1].SHA != sha256Hex([]byte("second report")) {
+			t.Fatalf("drain record.Files order/SHA mismatch: %+v", rec.Files)
+		}
+		secondMarker := rec.Files[1].Marker
+		wantCombinedText := fmt.Sprintf("Check (attached file 9: report.csv)\n\nCompare (attached file %d: report.csv) via /deploy", secondMarker)
+		_, pending2 := s2.ClientMutationProjection()
+		var drainPending *appwire.PendingMutation
+		for i := range pending2 {
+			if pending2[i].ClientMutationID == "cm-collide-drain" {
+				drainPending = &pending2[i]
+			}
+		}
+		if drainPending == nil {
+			t.Fatal("missing cm-collide-drain in projection")
+		}
+		var gotText string
+		var gotMentions []appwire.InputMention
+		var gotFileMarkers []string
+		for _, item := range drainPending.Input {
+			switch item.Type {
+			case "text":
+				gotText = item.Text
+				gotMentions = item.Mentions
+			case "file":
+				gotFileMarkers = append(gotFileMarkers, item.Metadata["marker"])
+			}
+		}
+		if gotText != wantCombinedText {
+			t.Fatalf("combined text =\n  %q\nwant:\n  %q", gotText, wantCombinedText)
+		}
+		wantFileMarkers := []string{"9", strconv.Itoa(secondMarker)}
+		if !reflect.DeepEqual(gotFileMarkers, wantFileMarkers) {
+			t.Fatalf("pending file markers = %v, want %v", gotFileMarkers, wantFileMarkers)
+		}
+		if len(gotMentions) != 1 {
+			t.Fatalf("mentions = %+v, want 1", gotMentions)
+		}
+		u16 := utf16.Encode([]rune(gotText))
+		m := gotMentions[0]
+		deployLen := len(utf16.Encode([]rune("/deploy")))
+		if m.Offset < 0 || m.Offset+deployLen > len(u16) {
+			t.Fatalf("mention %+v out of bounds for utf16 len %d", m, len(u16))
+		}
+		if slice := string(utf16.Decode(u16[m.Offset : m.Offset+deployLen])); slice != "/deploy" {
+			t.Fatalf("mention slice = %q (offset %d), want %q", slice, m.Offset, "/deploy")
+		}
+	})
 }
 
 // TestClientMutationPushQueueHeadKeepsFileItems pins the requeue half: a

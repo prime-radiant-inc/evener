@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -959,7 +960,7 @@ func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsS
 			removeQueuedMutationSource(snapshot, entry, "transformed")
 		}
 		consumedClientMutationIDs = clientMutationQueueClientMutationIDs(entries)
-		steeringInput := combineClientMutationInputs(entries, params.Input)
+		steeringInput, combinedFiles := combineClientMutationInputsWithFiles(entries, params.Input, record.Files)
 		snapshot.InputQueue = remaining
 		snapshot.QueueRevision++
 		response = appwire.TurnDrainAsSteerResponse{Receipt: mutationReceipt(s.ID(), *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method))}
@@ -973,8 +974,9 @@ func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsS
 		}
 		// Drain combines entries from potentially different authors into one message, so attribute it to the draining actor.
 		// The drained entries' attachments keep their original order ahead of
-		// any files the drain itself carried in params.Input.
-		record.Files = append(clientMutationEntryFiles(entries), record.Files...)
+		// any files the drain itself carried in params.Input, with colliding
+		// markers renumbered consistently across prose, pending items, and Files.
+		record.Files = combinedFiles
 		addPendingSteering(snapshot, record, steeringInput)
 		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
 		return nil
@@ -1007,14 +1009,108 @@ func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsS
 }
 
 func combineClientMutationInputs(entries []clientMutationQueueEntry, extra []appwire.InputItem) []appwire.InputItem {
+	input, _ := combineClientMutationInputsWithFiles(entries, extra, nil)
+	return input
+}
+
+var attachedRefPattern = regexp.MustCompile(`\(attached (image|file) ([1-9][0-9]*)([:)])`)
+
+type markerKey struct {
+	kind   string
+	marker int
+}
+
+// combineClientMutationInputsWithFiles folds FIFO-ordered queued entries and an
+// optional extra draft into one steering input and attachment list. When two
+// folded drafts used the same attachment marker number, the later draft's
+// colliding markers are renumbered to distinct monotonic numbers across its
+// prose references, pending input items, and durable schema.AttachedFile
+// descriptors while preserving UTF-16 mention offsets.
+func combineClientMutationInputsWithFiles(entries []clientMutationQueueEntry, extra []appwire.InputItem, extraFiles []schema.AttachedFile) ([]appwire.InputItem, []schema.AttachedFile) {
 	texts := make([]string, 0, len(entries)+1)
 	var images []ImageAttachment
 	var skillNames []string
 	var commandNames []string
 	var mentions []appwire.InputMention
 	var fileItems []appwire.InputItem
+	var combinedFiles []schema.AttachedFile
 	var textOffset int
-	appendInput := func(queued queuedInput) {
+	usedMarkers := make(map[int]bool)
+	maxMarker := 0
+
+	allocMarker := func(current int) int {
+		if current <= 0 {
+			return 0
+		}
+		if !usedMarkers[current] {
+			usedMarkers[current] = true
+			if current > maxMarker {
+				maxMarker = current
+			}
+			return current
+		}
+		next := maxMarker + 1
+		for usedMarkers[next] {
+			next++
+		}
+		usedMarkers[next] = true
+		maxMarker = next
+		return next
+	}
+
+	appendSegment := func(queued queuedInput, segmentFiles []schema.AttachedFile, segmentFileItems []appwire.InputItem) {
+		remap := make(map[markerKey]int)
+
+		// Assign distinct markers to this segment's images first.
+		for i := range queued.Images {
+			oldM := queued.Images[i].Marker
+			if oldM > 0 {
+				newM := allocMarker(oldM)
+				if newM != oldM {
+					remap[markerKey{kind: "image", marker: oldM}] = newM
+					queued.Images[i].Marker = newM
+				}
+			}
+		}
+
+		// Assign distinct markers to this segment's files, keeping durable
+		// schema.AttachedFile descriptors and pending {type:"file"} items paired.
+		filesOut := cloneAttachedFiles(segmentFiles)
+		itemsOut := make([]appwire.InputItem, len(segmentFileItems))
+		copy(itemsOut, segmentFileItems)
+		count := max(len(filesOut), len(itemsOut))
+		for i := range count {
+			oldM := 0
+			if i < len(filesOut) {
+				oldM = filesOut[i].Marker
+			}
+			if oldM == 0 && i < len(itemsOut) {
+				oldM = attachmentMarker(itemsOut[i].Metadata)
+			}
+			if oldM <= 0 {
+				continue
+			}
+			newM := allocMarker(oldM)
+			if newM != oldM {
+				remap[markerKey{kind: "file", marker: oldM}] = newM
+				if i < len(filesOut) {
+					filesOut[i].Marker = newM
+				}
+				if i < len(itemsOut) {
+					meta := maps.Clone(itemsOut[i].Metadata)
+					if meta == nil {
+						meta = make(map[string]string, 1)
+					}
+					meta["marker"] = strconv.Itoa(newM)
+					itemsOut[i].Metadata = meta
+				}
+			}
+		}
+
+		if len(remap) > 0 && queued.Text != "" {
+			queued.Text, queued.Mentions = rewriteAttachedMarkersInText(queued.Text, queued.Mentions, remap)
+		}
+
 		if strings.TrimSpace(queued.Text) != "" {
 			if len(texts) > 0 {
 				textOffset += 2 // The retained text entries are joined by "\n\n".
@@ -1029,17 +1125,68 @@ func combineClientMutationInputs(entries []clientMutationQueueEntry, extra []app
 		images = append(images, queued.Images...)
 		skillNames = append(skillNames, queued.SkillNames...)
 		commandNames = append(commandNames, queued.CommandNames...)
+		combinedFiles = append(combinedFiles, filesOut...)
+		fileItems = append(fileItems, itemsOut...)
 	}
+
 	for _, entry := range entries {
-		appendInput(queuedInputFromClientMutation(entry))
-		fileItems = append(fileItems, clientMutationFileInputItems(entry.Files)...)
+		appendSegment(queuedInputFromClientMutation(entry), entry.Files, clientMutationFileInputItems(entry.Files))
 	}
 	if len(extra) > 0 {
-		appendInput(queuedInputFromClientMutation(clientMutationQueueEntry{Input: extra}))
-		fileItems = append(fileItems, sanitizedFileInputItems(extra)...)
+		appendSegment(queuedInputFromClientMutation(clientMutationQueueEntry{Input: extra}), extraFiles, sanitizedFileInputItems(extra))
 	}
 	input := clientMutationInputWithMentions(strings.Join(texts, "\n\n"), images, skillNames, mentions, commandNames)
-	return append(input, fileItems...)
+	return append(input, fileItems...), combinedFiles
+}
+
+// rewriteAttachedMarkersInText rewrites every "(attached <kind> <old>:" or
+// "(attached <kind> <old>)" span whose (kind, old) is in remap in one left-to-
+// right pass and shifts UTF-16 mention offsets past each changed span.
+func rewriteAttachedMarkersInText(text string, mentions []appwire.InputMention, remap map[markerKey]int) (string, []appwire.InputMention) {
+	matches := attachedRefPattern.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text, mentions
+	}
+	outMentions := slices.Clone(mentions)
+	var b strings.Builder
+	b.Grow(len(text))
+	lastByte := 0
+	deltaUTF16 := 0
+	for _, loc := range matches {
+		kind := text[loc[2]:loc[3]]
+		oldStr := text[loc[4]:loc[5]]
+		oldNum, err := strconv.Atoi(oldStr)
+		if err != nil {
+			continue
+		}
+		newNum, ok := remap[markerKey{kind: kind, marker: oldNum}]
+		if !ok {
+			continue
+		}
+		newStr := strconv.Itoa(newNum)
+		b.WriteString(text[lastByte:loc[4]])
+		b.WriteString(newStr)
+		lastByte = loc[5]
+
+		diff := len(utf16.Encode([]rune(newStr))) - len(utf16.Encode([]rune(oldStr)))
+		if diff != 0 && len(outMentions) > 0 {
+			// Mentions sit in original UTF-16 coordinates; compare against the
+			// end of the original marker digits before accumulating deltaUTF16.
+			spanEndOrigUTF16 := len(utf16.Encode([]rune(text[:loc[5]])))
+			for i := range outMentions {
+				if mentions[i].Offset >= spanEndOrigUTF16 {
+					outMentions[i].Offset += diff
+				}
+			}
+			deltaUTF16 += diff
+		}
+	}
+	_ = deltaUTF16
+	if lastByte == 0 {
+		return text, mentions
+	}
+	b.WriteString(text[lastByte:])
+	return b.String(), outMentions
 }
 
 // clientMutationFileInputItems describes the given attachments as the
@@ -1074,16 +1221,6 @@ func sanitizedFileInputItems(input []appwire.InputItem) []appwire.InputItem {
 		items = append(items, item)
 	}
 	return items
-}
-
-// clientMutationEntryFiles collects the attachments the given queue entries
-// materialized, in queue order.
-func clientMutationEntryFiles(entries []clientMutationQueueEntry) []schema.AttachedFile {
-	var files []schema.AttachedFile
-	for _, entry := range entries {
-		files = append(files, entry.Files...)
-	}
-	return files
 }
 
 // userInputFilesFromAttachments converts recorded attachments into the

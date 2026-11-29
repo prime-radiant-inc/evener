@@ -650,10 +650,30 @@ func clientMutationReceipts(threadID string, snapshot clientMutationSnapshot, id
 		}
 		switch record.OperationState {
 		case clientMutationOperationApplied, clientMutationOperationTerminal:
-			receipts = append(receipts, mutationReceipt(threadID, record, appwire.MutationDispositionApplied, record.ProjectionState))
+			receipt := mutationReceipt(threadID, record, appwire.MutationDispositionApplied, record.ProjectionState)
+			if consumed := consumedMutationIDsFromResult(record.Result); len(consumed) > 0 {
+				receipt.ConsumedClientMutationIDs = consumed
+			}
+			receipts = append(receipts, receipt)
 		}
 	}
 	return receipts
+}
+
+// consumedMutationIDsFromResult recovers receipt.consumedClientMutationIds from
+// a journaled drain, promote, or cancel response so ID-only reconnect status
+// checks preserve the evidence clients use to settle consumed queued entries.
+func consumedMutationIDsFromResult(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var envelope struct {
+		Receipt appwire.MutationReceipt `json:"receipt"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil || len(envelope.Receipt.ConsumedClientMutationIDs) == 0 {
+		return nil
+	}
+	return slices.Clone(envelope.Receipt.ConsumedClientMutationIDs)
 }
 
 // AcceptClientMutationStart durably owns a complete start intent before
@@ -2545,6 +2565,7 @@ func cloneClientMutationSnapshot(src clientMutationSnapshot) clientMutationSnaps
 	for i, entry := range src.InputQueue {
 		dst.InputQueue[i] = entry
 		dst.InputQueue[i].Input = cloneClientMutationInput(entry.Input)
+		dst.InputQueue[i].Files = cloneAttachedFiles(entry.Files)
 	}
 	dst.BudgetReservations = make(map[string]clientMutationBudgetReservation, len(src.BudgetReservations))
 	maps.Copy(dst.BudgetReservations, src.BudgetReservations)
@@ -2570,6 +2591,7 @@ func cloneClientMutationRecord(src clientMutationRecord) clientMutationRecord {
 	dst.StableQueueEntryIDs = append([]string(nil), src.StableQueueEntryIDs...)
 	dst.ConversationInputIDs = slices.Clone(src.ConversationInputIDs)
 	dst.CommandPreparations = slices.Clone(src.CommandPreparations)
+	dst.Files = cloneAttachedFiles(src.Files)
 	dst.Result = append(json.RawMessage(nil), src.Result...)
 	if src.Rejection != nil {
 		rejection := *src.Rejection

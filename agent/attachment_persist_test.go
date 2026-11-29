@@ -491,6 +491,8 @@ func TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging(t *testing.T) {
 	}()
 	select {
 	case <-sweepStarted:
+	// TRIPWIRE: ensureUploadsDir reaches the one-time sweep immediately on an
+	// empty test directory; 5s bounds only a wedged goroutine.
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first ensureUploadsDir never reached the one-time sweep")
 	}
@@ -520,6 +522,8 @@ func TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging(t *testing.T) {
 		close(allowSweep)
 		<-initDone
 		t.Fatalf("racing caller: %v", err)
+	// TRIPWIRE: the racing caller must stay blocked behind uploadsInitMu while
+	// allowSweep is held; 250ms is a negative wait proving serialization.
 	case <-time.After(250 * time.Millisecond):
 		// Expected: the racing caller is blocked until the sweep completes.
 	}
@@ -532,6 +536,8 @@ func TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging(t *testing.T) {
 		case path = <-stagedPath:
 		case err := <-stageErr:
 			t.Fatalf("racing caller: %v", err)
+		// TRIPWIRE: after allowSweep closes, staging completes in microseconds;
+		// 5s bounds only a deadlocked caller.
 		case <-time.After(5 * time.Second):
 			t.Fatal("the racing ensureUploadsDir never returned after the sweep")
 		}
@@ -549,7 +555,6 @@ func TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging(t *testing.T) {
 func TestFileToolsCanReadScratchUploads(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []sandbox.Mode{sandbox.ModeRestricted, sandbox.ModeReadOnly} {
-		mode := mode
 		t.Run(mode.String(), func(t *testing.T) {
 			t.Parallel()
 			sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: mode})

@@ -456,12 +456,6 @@ func (s *Server) turnInputSeamsWiredLocked() bool {
 		s.retrySafeTurns.Queue != nil && s.retrySafeTurns.Drain != nil
 }
 
-// skillInputSupportedLocked computes ThreadCapabilities.SkillInput's
-// advertisement. Caller holds s.mu.
-func (s *Server) skillInputSupportedLocked() bool {
-	return s.turnInputSeamsWiredLocked()
-}
-
 func (s *Server) appCapabilitiesLocked(state string, processing bool) appwire.ThreadCapabilities {
 	// Status-dependent capabilities derive from the status this thread PUBLISHES,
 	// not assembled again from the fields behind it. Clear additionally requires

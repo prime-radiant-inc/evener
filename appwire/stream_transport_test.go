@@ -1152,7 +1152,7 @@ func TestSharedStreamTransportCallerCancelDoesNotPoisonChannel(t *testing.T) {
 	stream := newSharedWriteStream()
 	channelCtx, cancelChannel := context.WithCancel(context.Background())
 	t.Cleanup(cancelChannel)
-	tr := NewSharedStreamTransport(stream, channelCtx, time.Minute)
+	tr := NewSharedStreamTransport(channelCtx, stream, time.Minute)
 	t.Cleanup(func() { _ = tr.Close() })
 
 	// A caller canceled before its write was admitted is refused without
@@ -1224,7 +1224,7 @@ func TestSharedStreamTransportInternalTimeoutLatchesNonContextError(t *testing.T
 
 	t.Run("write timeout", func(t *testing.T) {
 		stream := newSharedWriteStream()
-		tr := NewSharedStreamTransport(stream, context.Background(), 30*time.Millisecond)
+		tr := NewSharedStreamTransport(context.Background(), stream, 30*time.Millisecond)
 		t.Cleanup(func() { _ = tr.Close() })
 
 		done := make(chan error, 1)
@@ -1248,7 +1248,7 @@ func TestSharedStreamTransportInternalTimeoutLatchesNonContextError(t *testing.T
 	t.Run("channel ended", func(t *testing.T) {
 		stream := newSharedWriteStream()
 		channelCtx, cancelChannel := context.WithCancel(context.Background())
-		tr := NewSharedStreamTransport(stream, channelCtx, time.Minute)
+		tr := NewSharedStreamTransport(channelCtx, stream, time.Minute)
 		t.Cleanup(func() { _ = tr.Close() })
 
 		done := make(chan error, 1)
@@ -1305,7 +1305,7 @@ func TestSharedStreamTransportRecvChannelEndLatchesErrStreamClosed(t *testing.T)
 	t.Run("mid-read channel end", func(t *testing.T) {
 		stream := newBlockingReadStream()
 		channelCtx, cancelChannel := context.WithCancel(context.Background())
-		tr := NewSharedStreamTransport(stream, channelCtx, time.Minute)
+		tr := NewSharedStreamTransport(channelCtx, stream, time.Minute)
 		t.Cleanup(func() { _ = tr.Close() })
 
 		done := make(chan error, 1)
@@ -1338,7 +1338,7 @@ func TestSharedStreamTransportRecvChannelEndLatchesErrStreamClosed(t *testing.T)
 		stream := newBlockingReadStream()
 		channelCtx, cancelChannel := context.WithCancel(context.Background())
 		cancelChannel()
-		tr := NewSharedStreamTransport(stream, channelCtx, time.Minute)
+		tr := NewSharedStreamTransport(channelCtx, stream, time.Minute)
 		t.Cleanup(func() { _ = tr.Close() })
 
 		_, err := tr.Recv(channelCtx)
@@ -1395,7 +1395,7 @@ func TestSharedStreamTransportSlowProgressingLargeFrameCompletes(t *testing.T) {
 	// (> 100ms writeTimeout), whereas 256 KiB chunks take <= 64ms each and
 	// restart the idle write deadline on every chunk.
 	stream := newPacedWriteStream(4 * 1024)
-	tr := NewSharedStreamTransport(stream, context.Background(), 100*time.Millisecond)
+	tr := NewSharedStreamTransport(context.Background(), stream, 100*time.Millisecond)
 	t.Cleanup(func() { _ = tr.Close() })
 
 	payload := string(bytes.Repeat([]byte{'a'}, 600*1024))
@@ -1426,7 +1426,7 @@ func TestSharedStreamTransportSlowProgressingLargeFrameCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal decoded result: %v", err)
 	}
-	if string(gotResult) != string(raw) {
+	if !bytes.Equal(gotResult, raw) {
 		t.Fatalf("decoded result length = %d, want %d", len(gotResult), len(raw))
 	}
 }
