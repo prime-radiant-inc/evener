@@ -40,7 +40,7 @@ import {
 } from "../../stores/sessionActivityTestUtils";
 import { topNotesStore } from "../../stores/topNotes";
 import { initTranscriptDisplay, resetTranscriptDisplayStoreForTests } from "../../stores/transcriptDisplay";
-import { readModuleCss } from "../../styles/cssBlock";
+import { readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { Badge, Dialog, Input } from "../../widgets";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { openAttentionSession } from "../attentionHistory";
@@ -2103,6 +2103,12 @@ test("the top bar reserves the device's top safe-area inset", () => {
   const css = readFileSync(join(here, "StackHost.module.css"), "utf8");
   const topBarRule = css.match(/\.topBar \{([^}]*)\}/)?.[1] ?? "";
   expect(topBarRule).toContain("env(safe-area-inset-top)");
+});
+
+test("the top bar leading and trailing action clusters do not flex-shrink under long titles", () => {
+  const css = readModuleCss(import.meta.url, "StackHost.module.css");
+  const clusterRule = topRuleBlock(css, ".leading,\n.trailing");
+  expect(clusterRule).toMatch(/flex:\s*none\b|flex-shrink:\s*0\b/);
 });
 
 // The top-bar title channel (2026-07-30-mobile-session-layout-design.md,

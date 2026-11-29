@@ -1862,6 +1862,36 @@ async function measureTabletSplit(page) {
     };
   })()`;
   const sessionOpen = await evaluate(send, snapState);
+  const longTitleSession = await evaluate(
+    send,
+    `(() => {
+      const title = document.querySelector('[data-testid="topbar-title"]');
+      const pane = document.querySelector('[data-testid="pane-column"]');
+      const overview = document.querySelector('[data-session-overview-ref]')?.closest('button') ?? null;
+      const trailing = overview?.parentElement ?? null;
+      if (!title || !pane || !overview || !trailing) return null;
+      const previous = title.textContent;
+      title.textContent = "Long conversation title that exceeds a narrow tablet split header column by hundreds of pixels";
+      try {
+        const pr = pane.getBoundingClientRect();
+        const tr = trailing.getBoundingClientRect();
+        const or = overview.getBoundingClientRect();
+        const cx = or.left + or.width / 2;
+        const cy = or.top + or.height / 2;
+        const top = document.elementFromPoint(cx, cy);
+        return {
+          paneRight: pr.right,
+          trailingRight: tr.right,
+          trailingWidth: tr.width,
+          overviewRight: or.right,
+          overviewWidth: or.width,
+          overviewHit: Boolean(top && (top === overview || overview.contains(top))),
+        };
+      } finally {
+        title.textContent = previous;
+      }
+    })()`,
+  );
   await assertTabletActionGeometry(send);
   await evaluate(send, `document.querySelector('[data-testid="board-toggle"]').focus({ preventScroll: true })`);
   await pressKey(send, "Enter", "Enter", 13);
@@ -1983,6 +2013,7 @@ async function measureTabletSplit(page) {
     collapsed,
     reopened,
     sessionOpen,
+    longTitleSession,
     paneScrollCapture,
     paneScrollCollapsed,
     paneScrollReopened,
@@ -2180,6 +2211,16 @@ function assertTabletSplit(result) {
     result.sessionOpen.topbar.left < result.sessionOpen.board.right - 1
   ) {
     failures.push(`tablet session pane topbar/overview geometry failed: ${JSON.stringify(result.sessionOpen)}`);
+  }
+  if (
+    !result.longTitleSession ||
+    !result.longTitleSession.overviewHit ||
+    result.longTitleSession.overviewRight > result.longTitleSession.paneRight + 0.5 ||
+    result.longTitleSession.overviewRight > result.longTitleSession.trailingRight + 0.5
+  ) {
+    failures.push(
+      `tablet long-title topbar clipped or shrank trailing Overview control: ${JSON.stringify(result.longTitleSession)}`,
+    );
   }
   const { paneScrollCapture, paneScrollCollapsed, paneScrollReopened, paneScrollPhone } = result;
   if (!paneScrollCapture || paneScrollCapture.scrollTop <= 0) {
