@@ -14,7 +14,7 @@ import { flushSync } from "react-dom";
 import { requireClass } from "../internal/requireClass";
 import { widthBucketFor } from "../internal/widthBucket";
 import { MERMAID_DIAGRAM_ATTR } from "../mermaid/markers";
-import { pruneKeyedBookkeeping } from "./keyedBookkeeping";
+import { pruneMeasuredKeys } from "./measuredKeys";
 import styles from "./virtuallist.module.css";
 
 export interface CommittedVirtualListLayout {
@@ -330,8 +330,7 @@ export function VirtualList({
   const selfWriteRef = useRef<{ target: number } | null>(null);
   const iosTouchingRef = useRef(false);
   const iosJustTouchEndedRef = useRef(false);
-  const estimateSnapshotRef = useRef(new Map<ItemKey, number>());
-  const layoutContextRef = useRef<{ widthBucket: number; estimateSize: (index: number) => number } | null>(null);
+  const layoutContextRef = useRef<{ widthBucket: number } | null>(null);
   const flushDeferredPartialRef = useRef<() => void>(() => {});
   const recordReadingPointRef = useRef<() => void>(() => {});
 
@@ -359,7 +358,13 @@ export function VirtualList({
     readingRowIndexRef.current = point.row;
     const rowElement = port.querySelector<HTMLElement>(`[data-index="${point.row}"]`);
     if (!rowElement) return;
-    const visible = findVisibleLeafBlock(rowElement, port.getBoundingClientRect().top);
+    // The reading point names one entry. A later reply in the same turn sits
+    // below the reader, so its movement must not be read as growth above them.
+    const entry = Array.from(rowElement.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).find(
+      (node) => node.dataset.viewAnchorId === point.id,
+    );
+    if (!entry) return;
+    const visible = findVisibleLeafBlock(entry, port.getBoundingClientRect().top);
     if (!visible) return;
     const rowTop = rowElement.getBoundingClientRect().top;
     readingBlockRef.current = {
@@ -507,7 +512,6 @@ export function VirtualList({
                 key,
                 wasMeasured: measuredKeysRef.current.has(key) || instance.itemSizeCache.has(key),
               };
-              estimateSnapshotRef.current.set(key, estimateSize(index));
               measuredKeysRef.current.add(key);
             }
             return height;
@@ -954,9 +958,6 @@ export function VirtualList({
             const index = virtualizer.indexFromElement(row);
             if (index >= 0) {
               const key = virtualizer.options.getItemKey(index);
-              if (!estimateSnapshotRef.current.has(key)) {
-                estimateSnapshotRef.current.set(key, virtualizer.options.estimateSize(index));
-              }
               measuredKeysRef.current.add(key);
             }
             row.setAttribute("data-measured", "");
@@ -1009,25 +1010,20 @@ export function VirtualList({
     };
   }, [dynamic]);
 
-  // The core keeps a row's measured size across estimateSize changes and
-  // viewport widths. A stale offscreen size would remount that row at the old
-  // layout, so re-seed it from the current estimate when the context really
-  // changed: the width bucket moved, or the estimator now yields a different
-  // size for a cached row. Mounted rows are left alone — the ResizeObserver
+  // The core keeps a row's measured size across viewport widths. A stale
+  // offscreen size would remount that row at the old layout, so re-seed every
+  // measured row outside the rendered window from the current estimate when
+  // the width bucket changes. Mounted rows are left alone: the ResizeObserver
   // owns their present height, and discarding it would undo the compensation
-  // for a row that grew in the same commit. An inline estimator that still
-  // yields the same numbers is not a change, so it cannot re-measure in a loop.
+  // for a row that grew in the same commit.
   useLayoutEffect(() => {
     if (!dynamic) return;
     const port = scrollRef.current;
     if (!port) return;
     const widthBucket = widthBucketFor(port.clientWidth);
     const previous = layoutContextRef.current;
-    layoutContextRef.current = { widthBucket, estimateSize };
-    if (previous === null) return;
-    const bucketChanged = previous.widthBucket !== widthBucket;
-    const estimateChanged = previous.estimateSize !== estimateSize;
-    if (!bucketChanged && !estimateChanged) return;
+    layoutContextRef.current = { widthBucket };
+    if (previous === null || previous.widthBucket === widthBucket) return;
     // A prepend shifts every index, so each row is resolved by its key at its
     // current index: resizeItem writes through getItemKey(index), and a
     // remembered index would land the estimate on a different row.
@@ -1064,7 +1060,7 @@ export function VirtualList({
     const rawMeasurements = virtualizer.measurementsCache;
     const snapshot = Array.from({ length: count }, (_, index) => {
       const measurement = rawMeasurements[index];
-      return measurement ? { end: measurement.end, size: measurement.size } : undefined;
+      return measurement ? { end: measurement.end } : undefined;
     });
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = anchorsTail
       ? () => false
@@ -1073,23 +1069,9 @@ export function VirtualList({
       for (let index = count - 1; index >= 0; index -= 1) {
         const key = virtualizer.options.getItemKey(index);
         if (virtualizer.elementsCache.get(key)?.isConnected) continue;
-        const estimate = estimateSize(index);
-        if (virtualizer.itemSizeCache.has(key)) {
-          if (!bucketChanged && estimateSnapshotRef.current.get(key) === estimate) continue;
-          virtualizer.resizeItem(index, estimate);
-          estimateSnapshotRef.current.set(key, estimate);
-          measuredKeysRef.current.delete(key);
-          continue;
-        }
-        // A row this widget never measured is absent from itemSizeCache, but
-        // its stale size still sits in the pre-reseed layout. Re-estimate it
-        // too, then drop the cache entry resizeItem wrote, so the row stays a
-        // first measurement when it later mounts.
-        const currentSize = snapshot[index]?.size;
-        if (currentSize === undefined || currentSize === estimate) continue;
-        virtualizer.resizeItem(index, estimate);
-        virtualizer.itemSizeCache.delete(key);
-        estimateSnapshotRef.current.set(key, estimate);
+        if (!virtualizer.itemSizeCache.has(key)) continue;
+        virtualizer.resizeItem(index, estimateSize(index));
+        measuredKeysRef.current.delete(key);
       }
     } finally {
       virtualizer.shouldAdjustScrollPositionOnItemSizeChange = sizeChangeRule;
@@ -1101,11 +1083,7 @@ export function VirtualList({
   // Rows that remain in the list keep their entries, even off-window.
   useLayoutEffect(() => {
     if (!(dynamic || onLayout)) return;
-    pruneKeyedBookkeeping(
-      { estimates: estimateSnapshotRef.current, measured: measuredKeysRef.current },
-      (index) => virtualizer.options.getItemKey(index),
-      count,
-    );
+    pruneMeasuredKeys(measuredKeysRef.current, (index) => virtualizer.options.getItemKey(index), count);
   });
 
   return (

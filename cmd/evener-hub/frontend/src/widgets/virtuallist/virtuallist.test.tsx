@@ -1776,6 +1776,131 @@ describe("anchorToEnd", () => {
     },
   );
 
+  // A turn row can hold several entries. The reading point names the entry
+  // the reader is looking at, and a later entry's movement is content below
+  // them, not growth above their reading line.
+  async function renderSplitEntryRow() {
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 1000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-tool-summary]": { top: 20, height: 0 },
+        "[data-reply]": { top: 100, height: 40 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      return {
+        row: 1,
+        id: "entry-1-a",
+        offset: rowElement.getBoundingClientRect().top - element.getBoundingClientRect().top,
+        offsetInRow: 0,
+        height: rowElement.getBoundingClientRect().height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <>
+            <div data-view-anchor-id={`entry-${index}-a`}>
+              <div data-message-body="">
+                <div data-tool-summary="">tool {index}</div>
+              </div>
+            </div>
+            <div data-view-anchor-id={`entry-${index}-b`}>
+              <div data-message-body="">
+                <div>
+                  <p data-reply="">reply {index}</p>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    try {
+      await act(async () => external.notify());
+    } catch (error) {
+      cleanup();
+      external.restore();
+      frames.restore();
+      throw error;
+    }
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    const expandTool = async (heightDelta: number) => {
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) + heightDelta;
+      geometry.entryBoxes["[data-reply]"].top += heightDelta;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+    };
+    return {
+      geometry,
+      external,
+      frames,
+      root,
+      current,
+      scroll,
+      expandTool,
+      restore: () => {
+        cleanup();
+        external.restore();
+        frames.restore();
+      },
+    };
+  }
+
+  test("expanding a collapsed tool above the reader does not follow a later entry's movement", async () => {
+    const scene = await renderSplitEntryRow();
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      expect(scene.root.scrollTop).toBe(6100);
+      await scene.expandTool(100);
+      // The tool call the reader is looking at sits above the viewport; its
+      // expansion belongs above them, and the reply later in the turn moves
+      // down without carrying the reader with it.
+      expect(scene.root.scrollTop).toBe(6100);
+      expect(scene.root.querySelector('[data-index="1"] [data-reply]')?.getBoundingClientRect().top).toBe(100);
+    } finally {
+      scene.restore();
+    }
+  });
+
   // TanStack keeps its own itemSizeCache across estimateSize callback changes.
   // A cached size from another width bucket or estimator must not survive, or
   // an offscreen row remounts at a stale estimate.
@@ -1784,7 +1909,6 @@ describe("anchorToEnd", () => {
     estimate: () => number;
     count: number;
     anchorToEnd?: boolean;
-    onMeasurements?: (value: Virtualizer<HTMLDivElement, HTMLDivElement>) => void;
   }) {
     const geometry = { width: 500, viewportHeight: CONTAINER_HEIGHT, rowHeights: options.rowHeights };
     const keyOf = (index: number) => `row-${index}`;
@@ -1795,7 +1919,7 @@ describe("anchorToEnd", () => {
     const ref = createRef<VirtualListHandle>();
     let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
     try {
-      const view = render(
+      render(
         <VirtualList
           ref={ref}
           dynamic
@@ -1805,7 +1929,6 @@ describe("anchorToEnd", () => {
           getItemKey={keyOf}
           onChange={(value) => {
             instance = value;
-            options.onMeasurements?.(value);
           }}
           renderRow={(index) => <div>row {index}</div>}
         />,
@@ -1822,27 +1945,10 @@ describe("anchorToEnd", () => {
         return instance;
       };
       return {
-        view,
         root,
         current,
         geometry,
         external,
-        rerender: (estimate: () => number) =>
-          view.rerender(
-            <VirtualList
-              ref={ref}
-              dynamic
-              anchorToEnd={options.anchorToEnd}
-              count={options.count}
-              estimateSize={estimate}
-              getItemKey={keyOf}
-              onChange={(value) => {
-                instance = value;
-                options.onMeasurements?.(value);
-              }}
-              renderRow={(index) => <div>row {index}</div>}
-            />,
-          ),
       };
     } catch (error) {
       cleanup();
@@ -1851,24 +1957,7 @@ describe("anchorToEnd", () => {
     }
   }
 
-  test("an offscreen row measured under an earlier estimate adopts the new estimate", async () => {
-    const scene = await renderInvalidationList({
-      rowHeights: Array.from({ length: 200 }, () => 120),
-      estimate: () => 50,
-      count: 200,
-    });
-    try {
-      expect(scene.current().itemSizeCache.get("row-0")).toBe(120);
-      scene.rerender(() => 80);
-      await act(async () => scene.external.notify());
-      expect(scene.current().measurementsCache[0]?.size).toBe(80);
-    } finally {
-      cleanup();
-      scene.external.restore();
-    }
-  });
-
-  test("an offscreen row re-estimates when the viewport width bucket changes, even with an inline estimator", async () => {
+  test("an offscreen row re-estimates when the viewport width bucket changes", async () => {
     const scene = await renderInvalidationList({
       rowHeights: Array.from({ length: 200 }, () => 120),
       estimate: () => 96,
@@ -1940,7 +2029,7 @@ describe("anchorToEnd", () => {
     try {
       expect(scene.root.scrollTop).toBe(scene.root.scrollHeight - scene.root.clientHeight);
       scene.geometry.width = 700;
-      await act(async () => scene.rerender(() => 96));
+      await act(async () => scene.external.notify());
       // Every offscreen row took the new estimate, and the end anchor carried
       // the reader with the extent as it shrank: they are still at the end,
       // not stranded short of it by a per-row compensation chain.
@@ -1949,187 +2038,6 @@ describe("anchorToEnd", () => {
     } finally {
       cleanup();
       scene.external.restore();
-    }
-  });
-
-  // A row that has never mounted under a narrower width has no measured size:
-  // its only recorded size is the pre-reflow layout. A later measurement rebuild
-  // from index 0 would replace it with the new estimate without moving the
-  // reader, stranding them by exactly the row's delta.
-  test("a width change re-estimates never-measured rows above the reader and moves the port by their exact delta", async () => {
-    const HEIGHT = 200;
-    const COUNT = 400;
-    const scene = await renderInvalidationList({
-      rowHeights: Array.from({ length: COUNT }, () => HEIGHT),
-      estimate: () => HEIGHT,
-      count: COUNT,
-    });
-    try {
-      await act(async () => {
-        scene.root.scrollTop = 40_000;
-        fireEvent.scroll(scene.root);
-      });
-      const offsetBefore = scene.root.scrollTop;
-      const instance = scene.current();
-      // measurementsCache is a sparse lazy view: filter skips indexes it has
-      // not materialized, so walk the whole range by index.
-      const above = [];
-      for (let index = 0; index < COUNT; index += 1) {
-        const item = instance.measurementsCache[index];
-        if (item && item.end <= offsetBefore && instance.elementsCache.get(item.key)?.isConnected !== true) {
-          above.push(item);
-        }
-      }
-      const unmeasured = above.filter((item) => !instance.itemSizeCache.has(item.key));
-      expect(unmeasured.length).toBeGreaterThan(0);
-
-      scene.geometry.rowHeights = Array.from({ length: COUNT }, () => HEIGHT / 2);
-      scene.geometry.width = 700;
-      await act(async () => scene.rerender(() => HEIGHT / 2));
-
-      const delta = above.reduce((sum, item) => sum + (HEIGHT / 2 - item.size), 0);
-      expect(delta).toBeLessThan(0);
-      expect(scene.root.scrollTop).toBe(offsetBefore + delta);
-      // The re-seed applied the estimate itself, so these rows stay first
-      // measurements and the port does not move a second time when the next
-      // commit rebuilds the layout from index 0.
-      for (const item of unmeasured) {
-        expect(scene.current().itemSizeCache.has(item.key)).toBe(false);
-      }
-      const settled = scene.root.scrollTop;
-      await act(async () => scene.external.notify());
-      expect(scene.root.scrollTop).toBe(settled);
-      for (const item of unmeasured) {
-        expect(scene.current().measurementsCache[item.index]?.size).toBe(HEIGHT / 2);
-      }
-    } finally {
-      cleanup();
-      scene.external.restore();
-    }
-  });
-
-  // The re-seed sizes rows against the layout as it stood before the loop.
-  // A consumer that reads the layout from its change handler (the transcript's
-  // measurement restore does) makes the core recompute every row from the
-  // first resized index onward in place, so a row's delta must not be derived
-  // from a measurement the loop has already rewritten.
-  test("a width change moves the port by every re-estimated offscreen row's delta while the consumer reads the layout", async () => {
-    const BEFORE = 400;
-    const AFTER = 200;
-    const COUNT = 200;
-    let armed = false;
-    const readings: number[] = [];
-    const scene = await renderInvalidationList({
-      rowHeights: Array.from({ length: COUNT }, () => BEFORE),
-      estimate: () => BEFORE,
-      count: COUNT,
-      onMeasurements: (value) => {
-        if (!armed) return;
-        readings.push(value.getTotalSize());
-      },
-    });
-    try {
-      await act(async () => {
-        scene.root.scrollTop = 30_000;
-        fireEvent.scroll(scene.root);
-      });
-      const offsetBefore = scene.root.scrollTop;
-      const instance = scene.current();
-      const above = [];
-      for (let index = 0; index < COUNT; index += 1) {
-        const item = instance.measurementsCache[index];
-        if (!item || item.end > offsetBefore) continue;
-        if (instance.elementsCache.get(item.key)?.isConnected === true) continue;
-        if (item.size === AFTER) continue;
-        above.push(item);
-      }
-      expect(above.length).toBeGreaterThanOrEqual(2);
-      const delta = above.reduce((sum, item) => sum + (AFTER - item.size), 0);
-      expect(delta).toBe(-(BEFORE - AFTER) * above.length);
-
-      armed = true;
-      scene.geometry.rowHeights = Array.from({ length: COUNT }, () => AFTER);
-      scene.geometry.width = 700;
-      await act(async () => scene.rerender(() => AFTER));
-      armed = false;
-
-      expect(readings.length).toBeGreaterThan(0);
-      expect(scene.root.scrollTop).toBe(offsetBefore + delta);
-    } finally {
-      cleanup();
-      scene.external.restore();
-    }
-  });
-
-  // A count change runs the offscreen re-seed in the same commit that hands
-  // the consumer a fresh estimator identity. The list handle must already be
-  // populated when that re-seed runs, or an estimator that reads the live
-  // port (the transcript's viewportWidth) re-seeds cached rows at its
-  // no-port fallback width.
-  test("a count change keeps the list handle populated so cached offscreen rows re-seed at the live width", async () => {
-    const WIDTH = 500;
-    const FALLBACK_WIDTH = 720;
-    const MEASURED_HEIGHT = 300;
-    const geometry = {
-      width: WIDTH,
-      viewportHeight: CONTAINER_HEIGHT,
-      rowHeights: Array.from({ length: 400 }, () => MEASURED_HEIGHT),
-    };
-    const external = installTranscriptGeometry(
-      () => geometry,
-      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
-    );
-    const ref = createRef<VirtualListHandle>();
-    let count = 200;
-    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
-    // Inline, so each render hands the widget a new estimator identity, as the
-    // transcript's memoized estimator does when its synthetic rows change.
-    // The estimate follows the live port width, with the widget's own
-    // no-port fallback in the test's hands.
-    const tree = () => (
-      <VirtualList
-        ref={ref}
-        dynamic
-        count={count}
-        estimateSize={() => (ref.current?.getScrollElement()?.clientWidth ?? FALLBACK_WIDTH) / 2}
-        getItemKey={(index) => `row-${index}`}
-        onChange={(value) => {
-          instance = value;
-        }}
-        renderRow={(index) => <div>row {index}</div>}
-      />
-    );
-    try {
-      const view = render(tree());
-      const port = ref.current?.getScrollElement();
-      if (!port) throw new Error("the list port did not mount");
-      await act(async () => external.notify());
-      const current = () => {
-        if (!instance) throw new Error("the virtualizer did not mount");
-        return instance;
-      };
-      await act(async () => {
-        port.scrollTop = 6000;
-        fireEvent.scroll(port);
-      });
-      const cached = current().measurementsCache.filter(
-        (item) => current().itemSizeCache.has(item.key) && current().elementsCache.get(item.key)?.isConnected !== true,
-      );
-      expect(cached.length).toBeGreaterThan(0);
-      for (const item of cached) expect(current().itemSizeCache.get(item.key)).toBe(MEASURED_HEIGHT);
-
-      count += 1;
-      await act(async () => view.rerender(tree()));
-
-      const stillOffscreen = cached.filter((item) => current().elementsCache.get(item.key)?.isConnected !== true);
-      expect(stillOffscreen.length).toBe(cached.length);
-      for (const item of stillOffscreen) {
-        // The live width hands the estimator 250px; the fallback hands it 360px.
-        expect(current().itemSizeCache.get(item.key)).toBe(MEASURED_HEIGHT);
-      }
-    } finally {
-      cleanup();
-      external.restore();
     }
   });
 
