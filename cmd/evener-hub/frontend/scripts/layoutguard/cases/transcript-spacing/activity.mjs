@@ -128,7 +128,7 @@ export async function checkActivity({ send }, check) {
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   await evaluate(
     send,
-    `import('/src/dev/surface-sections/transcript-spacing-guard.tsx').then(m => m.mountActivity()).then(a => { window.activity = a; return true })`,
+    `import('/src/dev/transcript-spacing-guard.tsx').then(m => m.mountActivity()).then(a => { window.activity = a; return true })`,
   );
   try {
     await read(

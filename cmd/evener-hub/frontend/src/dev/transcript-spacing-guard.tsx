@@ -1,13 +1,13 @@
 import { type ItemModel, makeTranscriptDisplayConfig } from "@evener/appwire-client";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { TranscriptBody } from "../../panes/session/transcript/TranscriptBody";
-import { workspaceStore } from "../../shell/workspace";
-import "../../styles/global.css";
-import { makeTranscriptPreviewModel } from "../../transcriptDisplay/previewFixture";
-import { requireClass } from "../../widgets/internal/requireClass";
-import TypeSpecimen from "../TypeSpecimen";
-import specimenStyles from "../typespecimen.module.css";
+import { TranscriptBody } from "../panes/session/transcript/TranscriptBody";
+import { workspaceStore } from "../shell/workspace";
+import "../styles/global.css";
+import { makeTranscriptPreviewModel } from "../transcriptDisplay/previewFixture";
+import { requireClass } from "../widgets/internal/requireClass";
+import TypeSpecimen from "./TypeSpecimen";
+import specimenStyles from "./typespecimen.module.css";
 
 const config = makeTranscriptDisplayConfig({ kind: "preset", level: "intent" });
 const messageIds = ["opener", "reply", "continuation", "next-exchange"];
