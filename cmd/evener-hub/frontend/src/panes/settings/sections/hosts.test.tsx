@@ -2718,6 +2718,38 @@ test("DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic an
   expect(alert.textContent).not.toContain("stale network timeout");
 });
 
+test("DeployDialog refresh-failed with Go %q-escaped preflight command keeps the SSH failure inline and Retry plan visible", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawRefusal = `refreshing host "beta"'s facts failed: sshconn: ssh channel start failed: host "beta" command "case \\"\${HOME-}\${XDG_STATE_HOME-}\${XDG_CONFIG_HOME-}\\" in *'\\n'*) exit 1 ;; esac; printf '%s\\\\n' \\"HOME=\${HOME-}\\" \\"XDG_STATE_HOME=\${XDG_STATE_HOME-}\\" \\"XDG_CONFIG_HOME=\${XDG_CONFIG_HOME-}\\"": run failed: exit status 255: Connection closed by remote host`;
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: {
+      message: rawRefusal,
+      attached: true,
+      reason: "refresh-failed",
+    },
+    terminal: false,
+  }));
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("beta");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert.textContent).toBe("Connection closed by remote host");
+  expect(dialog.textContent).not.toContain("XDG_STATE_HOME");
+  expect(within(dialog).getByRole("button", { name: "Retry plan" })).toBeTruthy();
+
+  const disclosure = dialog.querySelector('[data-testid="deploy-no-token-diagnostic:beta"]') as HTMLDetailsElement;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawRefusal));
+});
+
 test("HostSheet shows a retryable Connect SSH refusal behind Technical details and clears it on retry and attach", async () => {
   resetToastStoreForTests();
   const user = userEvent.setup();

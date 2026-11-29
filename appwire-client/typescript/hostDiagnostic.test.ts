@@ -119,6 +119,16 @@ describe("normalizeHostDiagnostic", () => {
     expect(normalized?.summary).toBe("Host key verification failed.");
   });
 
+  test("a Go %q-escaped shell command wrapper with escaped quotes strips cleanly to the SSH failure reason", () => {
+    const raw = `refreshing host "beta"'s facts failed: sshconn: ssh channel start failed: host "beta" command "case \\"\${HOME-}\${XDG_STATE_HOME-}\${XDG_CONFIG_HOME-}\\" in *'\\n'*) exit 1 ;; esac; printf '%s\\\\n' \\"HOME=\${HOME-}\\" \\"XDG_STATE_HOME=\${XDG_STATE_HOME-}\\" \\"XDG_CONFIG_HOME=\${XDG_CONFIG_HOME-}\\"": run failed: exit status 255: Connection closed by remote host`;
+
+    expect(normalizeHostDiagnostic(raw)).toEqual({
+      code: "unknown",
+      summary: "Connection closed by remote host",
+      detail: raw,
+    });
+  });
+
   test("a remoteHubUnavailable-wrapped SSH host-key refusal keeps the host-key cause inline", () => {
     const raw =
       'remote hub unavailable: flower-garden: sshconn: ssh channel start failed: host "flower-garden" preflight: exit status 255: Host key verification failed.';
