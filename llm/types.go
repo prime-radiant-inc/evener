@@ -840,6 +840,9 @@ type Warning struct {
 // WarningCodeImageColorUnmanaged marks successful image recovery without color management.
 const WarningCodeImageColorUnmanaged = "image_color_unmanaged"
 
+// WarningCodeModelFallback marks a provider-side model fallback or substitution.
+const WarningCodeModelFallback = "model_fallback"
+
 // RateLimitInfo reports provider rate-limit state parsed from response headers.
 type RateLimitInfo struct {
 	RequestsRemaining *int       `json:"requests_remaining,omitempty"`

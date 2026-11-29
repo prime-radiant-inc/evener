@@ -1,7 +1,13 @@
 package anthropic
 
 import (
+	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/llm"
@@ -103,6 +109,8 @@ func fromAnthropicResponse(raw map[string]any, requestedModel string, body []byt
 						Raw: raw,
 					},
 				})
+			case "fallback":
+				r.Warnings = append(r.Warnings, (&modelFallback{}).merge(it).warning())
 			default:
 				// ignore
 			}
@@ -161,6 +169,52 @@ func refusalWarning(details map[string]any) *llm.Warning {
 		msg += ": " + expl
 	}
 	return &llm.Warning{Code: "refusal", Message: msg}
+}
+
+type modelFallback struct{ from, to string }
+
+func (f *modelFallback) merge(block map[string]any) modelFallback {
+	read := func(key string) string {
+		sub, _ := block[key].(map[string]any)
+		m, _ := sub["model"].(string)
+		return strings.TrimSpace(m)
+	}
+	f.from, f.to = cmp.Or(read("from"), f.from), cmp.Or(read("to"), f.to)
+	return *f
+}
+
+func (f modelFallback) warning() llm.Warning {
+	msg := "provider fell back"
+	if f.from != "" {
+		msg += " from " + f.from
+	}
+	if f.to != "" {
+		msg += " to " + f.to
+	}
+	return llm.Warning{Code: llm.WarningCodeModelFallback, Message: msg}
+}
+
+// HasRecordedFallback reports whether a stored Anthropic JSON or SSE body carries a fallback block.
+func HasRecordedFallback(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if !bytes.Contains(trimmed, []byte("fallback")) {
+		return false
+	}
+	type typed struct{ Type string }
+	if trimmed[0] == '{' {
+		var doc struct{ Content []typed }
+		return json.Unmarshal(trimmed, &doc) == nil && slices.Contains(doc.Content, typed{"fallback"})
+	}
+	return errors.Is(llm.ParseSSE(context.Background(), bytes.NewReader(trimmed), func(ev llm.SSEEvent) error {
+		var p struct {
+			ContentBlock typed `json:"content_block"`
+			Delta        typed
+		}
+		if json.Unmarshal(ev.Data, &p) == nil && (p.ContentBlock.Type == "fallback" || p.Delta.Type == "fallback_delta") {
+			return io.EOF
+		}
+		return nil
+	}), io.EOF)
 }
 
 // inbandStreamError decodes an SSE error event payload

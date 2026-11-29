@@ -1,7 +1,9 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,9 +15,11 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
+	"primeradiant.com/evener/llm/providers/anthropic"
 	"primeradiant.com/evener/llm/providers/chatcompletions"
 	"primeradiant.com/evener/llm/providers/google"
 	"primeradiant.com/evener/llm/providers/responses"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // APILogOpts selects which calls to display. Filters narrow the rows shown; the
@@ -316,6 +320,9 @@ type APIHealthResult struct {
 	// handling of the same condition for the row-level analogue.
 	UnsettledGroups int `json:"unsettled_groups"`
 
+	// ModelFallbacks counts attempts with an Anthropic fallback block or model-family shift.
+	ModelFallbacks int `json:"model_fallbacks"`
+
 	// ErrorsByClass buckets every non-success attempt into one of three
 	// retry-disposition classes -- see classifyAPIErrorClass's doc comment
 	// for the recorded-field mapping and its judgment calls. Always carries
@@ -410,6 +417,9 @@ func APIHealth(ctx context.Context, stateBase, selector string) (APIHealthResult
 				}
 				if row.Outcome != apilog.AttemptSuccess {
 					res.ErrorsByClass[classifyAPIErrorClass(row.Outcome, row.StatusCode, row.ErrorClass)]++
+				}
+				if attemptHasModelFallback(record) {
+					res.ModelFallbacks++
 				}
 			case apilog.APIAttemptGroupSettlement:
 				groupFor(record.AttemptGroupID).settled = true
@@ -538,18 +548,34 @@ func classifyAPIErrorClass(outcome apilog.AttemptOutcomeClass, statusCode *int, 
 // "quota=0" for "no quota errors occurred" rather than the narrower "no quota
 // the provider surfaced as a rejection, in a log new enough to record it."
 func RenderAPIHealth(r APIHealthResult) string {
-	var b strings.Builder
+	apiLogPrefix := ""
 	if (r.Unrecorded || r.Status == "not_recorded") && r.Attempts == 0 {
-		fmt.Fprintf(&b, "session %s: api_log=not_recorded attempts=%d recorded_empty=%d retry_storm_groups=%d unsettled_groups=%d errors_by_class(quota=%d* permanent=%d retryable=%d)\n",
-			r.SessionID, r.Attempts, r.RecordedEmpty, r.RetryStormGroups, r.UnsettledGroups,
-			r.ErrorsByClass[apiErrorClassQuota], r.ErrorsByClass[apiErrorClassPermanent], r.ErrorsByClass[apiErrorClassRetryable])
-	} else {
-		fmt.Fprintf(&b, "session %s: attempts=%d recorded_empty=%d retry_storm_groups=%d unsettled_groups=%d errors_by_class(quota=%d* permanent=%d retryable=%d)\n",
-			r.SessionID, r.Attempts, r.RecordedEmpty, r.RetryStormGroups, r.UnsettledGroups,
-			r.ErrorsByClass[apiErrorClassQuota], r.ErrorsByClass[apiErrorClassPermanent], r.ErrorsByClass[apiErrorClassRetryable])
+		apiLogPrefix = "api_log=not_recorded "
 	}
-	fmt.Fprintf(&b, "* %s\n", r.ErrorsByClassQuotaCaveat)
-	return b.String()
+	return fmt.Sprintf("session %s: %sattempts=%d recorded_empty=%d retry_storm_groups=%d unsettled_groups=%d model_fallbacks=%d errors_by_class(quota=%d* permanent=%d retryable=%d)\n* %s\n",
+		r.SessionID, apiLogPrefix, r.Attempts, r.RecordedEmpty, r.RetryStormGroups, r.UnsettledGroups, r.ModelFallbacks,
+		r.ErrorsByClass[apiErrorClassQuota], r.ErrorsByClass[apiErrorClassPermanent], r.ErrorsByClass[apiErrorClassRetryable],
+		r.ErrorsByClassQuotaCaveat)
+}
+
+func attemptHasModelFallback(record apilog.APIAttemptRecord) bool {
+	if record.Response == nil {
+		return false
+	}
+	if (record.Request.Protocol == registry.ProtocolAnthropic || record.Request.EndpointFamily == "anthropic_messages") &&
+		(record.Response.Body.Encoding != apilog.BodyUTF8 || strings.Contains(record.Response.Body.Data, "fallback")) {
+		if body, err := apilog.DecodeBody(record.Response.Body); err == nil && anthropic.HasRecordedFallback(body) {
+			return true
+		}
+	}
+	if !registry.ModelFamilyShifted(cmp.Or(strings.TrimSpace(record.RequestModel), strings.TrimSpace(record.Request.Model)), record.Response.Model) {
+		return false
+	}
+	var wire struct{ Model string }
+	if body, err := apilog.DecodeBody(record.Request.Body); err == nil && json.Unmarshal(body, &wire) == nil && wire.Model != "" {
+		return registry.ModelFamilyShifted(wire.Model, record.Response.Model)
+	}
+	return true
 }
 
 // doctorAPILogValidationMaxProblems bounds retained validation problems, like

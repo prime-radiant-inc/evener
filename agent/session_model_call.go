@@ -2294,16 +2294,33 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	attempt.conversation = modelResp.conversation
 	attempt.Protocol = group.Protocol()
 	group.SettleResult(callCtx, nil)
-	for _, warning := range modelResp.Response.Warnings {
-		if warning.Code == llm.WarningCodeImageColorUnmanaged {
-			s.emit(events.WarningData{
-				Code:    warning.Code,
-				Source:  string(diagnostic.SourceProvider),
-				Message: warning.Message,
-				Title:   "Image recovered with reduced color fidelity",
-				Hint:    "The turn continued automatically. Exact colors may be inaccurate; the original attachment is unchanged.",
-			})
+	warnings := modelResp.Response.Warnings
+	if !slices.ContainsFunc(warnings, func(w llm.Warning) bool { return w.Code == llm.WarningCodeModelFallback }) &&
+		responseModelShifted(usedProfile, req.Model, modelResp.Response.Model) {
+		warnings = append(slices.Clone(warnings), llm.Warning{
+			Code:    llm.WarningCodeModelFallback,
+			Message: fmt.Sprintf("provider served %s instead of requested %s", strings.TrimSpace(modelResp.Response.Model), strings.TrimSpace(req.Model)),
+		})
+	}
+	for _, warning := range warnings {
+		var title, hint string
+		switch warning.Code {
+		case llm.WarningCodeImageColorUnmanaged:
+			title = "Image recovered with reduced color fidelity"
+			hint = "The turn continued automatically. Exact colors may be inaccurate; the original attachment is unchanged."
+		case llm.WarningCodeModelFallback:
+			title = "Provider fell back to another model"
+			hint = "The provider substituted a different model for this response. Review the output if model capabilities matter."
+		default:
+			continue
 		}
+		s.emit(events.WarningData{
+			Code:    warning.Code,
+			Source:  string(diagnostic.SourceProvider),
+			Message: warning.Message,
+			Title:   title,
+			Hint:    hint,
+		})
 	}
 	return withPreviews(modelResp), req, attempt, usedProfile, nil
 }
@@ -3141,4 +3158,17 @@ func (s *Session) canonicalModelID(instance, model string) string {
 		}
 	}
 	return id
+}
+
+// responseModelShifted reports whether served shifted model family from requested or profile's resolved WireID/AliasOf.
+func responseModelShifted(profile *provider.Profile, requested, served string) bool {
+	if !registry.ModelFamilyShifted(requested, served) {
+		return false
+	}
+	if profile != nil {
+		res := profile.Resolved()
+		return (res.WireID == "" || registry.ModelFamilyShifted(res.WireID, served)) &&
+			(res.Model.AliasOf == "" || registry.ModelFamilyShifted(res.Model.AliasOf, served))
+	}
+	return true
 }

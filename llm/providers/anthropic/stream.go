@@ -47,6 +47,7 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 		thinking        strings.Builder
 		signature       strings.Builder
 		redacted        bool
+		fallback        modelFallback
 	}
 	blocks := map[int]*blockState{}
 	maxIdx := -1
@@ -178,12 +179,18 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 						st.toolName, _ = cb["name"].(string)
 					case "web_search_tool_result":
 						// raw payload stored in st.rawStart above
+					case "fallback":
+						st.fallback.merge(cb)
 					}
 				}
 			case "content_block_delta":
 				idx := llm.IntFromAny(payload["index"])
 				st := getBlock(idx)
 				if d, ok := payload["delta"].(map[string]any); ok {
+					if st.typ == "fallback" || d["type"] == "fallback_delta" {
+						st.typ = "fallback"
+						st.fallback.merge(d)
+					}
 					switch typ, _ := d["type"].(string); typ {
 					case "text_delta":
 						if delta, _ := d["text"].(string); delta != "" {
@@ -306,6 +313,7 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 				}
 			case "message_stop":
 				var parts []llm.ContentPart
+				var warnings []llm.Warning
 				for i := 0; i <= maxIdx; i++ {
 					st := blocks[i]
 					if st == nil {
@@ -380,6 +388,8 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 								},
 							})
 						}
+					case "fallback":
+						warnings = append(warnings, st.fallback.warning())
 					}
 				}
 
@@ -395,6 +405,7 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 					Message:  msg,
 					Finish:   finish,
 					Usage:    usage,
+					Warnings: warnings,
 					Raw:      rawMessage,
 				}
 				if refusalWarn != nil {

@@ -1056,6 +1056,97 @@ func TestAPIHealthRecordedEmptyCountsCompactZeroResponses(t *testing.T) {
 	}
 }
 
+func TestAPIHealth_ModelFallbacks(t *testing.T) {
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+
+	mkAttempt := func(group, protocol, family, reqModel, reqBody, respModel, respBody string) apilog.APIAttemptRecord {
+		a := apiHealthAttempt(group, 1, apilog.AttemptSuccess)
+		a.RequestModel = reqModel
+		a.Request.Model = reqModel
+		a.Request.Protocol = protocol
+		a.Request.EndpointFamily = family
+		a.Request.Body = apilog.EncodeBody([]byte(reqBody))
+		a.Response = &apilog.APIAttemptResponse{
+			StatusCode:    new(200),
+			Model:         respModel,
+			Body:          apilog.EncodeBody([]byte(respBody)),
+			TextLength:    new(2),
+			ToolCallCount: new(0),
+		}
+		return a
+	}
+
+	attempts := []apilog.APIAttemptRecord{
+		// 1. Anthropic non-streaming fallback block with unchanged response.model -> counted.
+		mkAttempt("ag_fb_json", "anthropic", "anthropic_messages",
+			"claude-fable-5", `{"model":"claude-fable-5"}`,
+			"claude-fable-5", `{"id":"m1","model":"claude-fable-5","content":[{"type":"fallback","from":{"model":"claude-fable-5"},"to":{"model":"claude-sonnet-5"}},{"type":"text","text":"hi"}]}`),
+		// 2. Anthropic streaming SSE fallback block with unchanged response.model -> counted.
+		mkAttempt("ag_fb_sse", "anthropic", "anthropic_messages",
+			"claude-fable-5", `{"model":"claude-fable-5"}`,
+			"claude-fable-5", "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"fallback\",\"from\":{\"model\":\"claude-fable-5\"},\"to\":{\"model\":\"claude-sonnet-5\"}}}\n\n"),
+		// 3. Both fallback block AND shifted response.model -> counted once, not twice.
+		mkAttempt("ag_fb_both", "anthropic", "anthropic_messages",
+			"claude-opus-5-5", `{"model":"claude-opus-5-5"}`,
+			"claude-opus-5", `{"id":"m3","model":"claude-opus-5","content":[{"type":"fallback","from":{"model":"claude-opus-5-5"},"to":{"model":"claude-opus-5"}}]}`),
+		// 4. Silent served-vs-requested model-family shift -> counted.
+		mkAttempt("ag_fb_shift", "anthropic", "anthropic_messages",
+			"claude-opus-5-5", `{"model":"claude-opus-5-5"}`,
+			"claude-opus-5-20260801", `{"id":"m4","model":"claude-opus-5-20260801","content":[{"type":"text","text":"ok"}]}`),
+		// 5. Anthropic dated snapshot of same model -> not a fallback.
+		mkAttempt("ag_ok_anth_date", "anthropic", "anthropic_messages",
+			"claude-opus-5-5", `{"model":"claude-opus-5-5"}`,
+			"claude-opus-5-5-20260901", `{"id":"m5","model":"claude-opus-5-5-20260901","content":[{"type":"text","text":"ok"}]}`),
+		// 6. OpenAI dated snapshot of same model -> not a fallback.
+		mkAttempt("ag_ok_oai_date", "openai-responses", "openai_public",
+			"gpt-5", `{"model":"gpt-5"}`,
+			"gpt-5-2026-08-01", `{}`),
+		// 7. Intentional wire-ID alias (Codex gpt-5.6 -> gpt-5.6-sol) -> not a fallback.
+		mkAttempt("ag_ok_wire_alias", "openai-responses", "openai_codex",
+			"gpt-5.6", `{"model":"gpt-5.6-sol"}`,
+			"gpt-5.6-sol-2026-08-01", `{}`),
+		// 8. Assistant prose mentioning "fallback" -> not a fallback.
+		mkAttempt("ag_ok_prose", "anthropic", "anthropic_messages",
+			"claude-opus-5", `{"model":"claude-opus-5"}`,
+			"claude-opus-5", `{"id":"m8","model":"claude-opus-5","content":[{"type":"text","text":"{\"type\":\"fallback\"}"}]}`),
+	}
+
+	var records []apilog.APILogRecord
+	for _, a := range attempts {
+		records = append(records, a, doctorSettlement(a, 1))
+	}
+	writeRichSession(t, bucket, sidA, nil, records, schema.SessionMeta{})
+
+	res, err := APIHealth(context.Background(), base, sidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ModelFallbacks != 4 {
+		t.Fatalf("model_fallbacks = %d, want 4", res.ModelFallbacks)
+	}
+
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(encoded, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := doc["model_fallbacks"].(float64); !ok || int(got) != 4 {
+		t.Fatalf("JSON model_fallbacks = %v, want 4 (%s)", doc["model_fallbacks"], encoded)
+	}
+
+	human := RenderAPIHealth(res)
+	if !strings.Contains(human, "model_fallbacks=4") {
+		t.Fatalf("RenderAPIHealth missing model_fallbacks=4:\n%s", human)
+	}
+	if strings.Count(human, "\n") != 2 {
+		t.Fatalf("verdict must stay one summary line plus one footnote line, got:\n%s", human)
+	}
+}
+
 // TestAPIHealthQuotaClassCountsExplicitQuotaExceeded proves the quota bucket
 // is reached by an explicit error_class=="quota_exceeded", overriding the 429
 // status that would otherwise read as retryable. That is the value the
