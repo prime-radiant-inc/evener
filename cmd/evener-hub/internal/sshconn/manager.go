@@ -506,6 +506,10 @@ type pendingRestartState struct {
 	// dispatched for this intent. Until verification settles it, ensureOnce may
 	// attach to the restarted hub without running a second SSH restart leg.
 	inPlaceDispatched bool
+	// skipOwnerProbe records that this deployment intentionally skipped SSH
+	// owner-process scraping because the serving hub's launch path matched the
+	// install target, so later repair uses the recorded target directly.
+	skipOwnerProbe bool
 	// start records that this command STARTS a hub where none was serving (the
 	// bootstrap path, which refuses to run while a listener holds the address)
 	// rather than replacing a process. A recovered start has no predecessor to
@@ -1700,6 +1704,7 @@ func (m *Manager) recordDeploymentWithSpec(name string, intent pendingRestartSta
 	if skipOwnerProbe {
 		intent.selected = nil
 		intent.command = ""
+		intent.skipOwnerProbe = true
 	} else {
 		intent.selected = previous.selected
 		if intent.replaced.startedAt.IsZero() && previous.selected != nil && previous.command != "" {

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -459,10 +460,10 @@ func isEphemeralAddr(addr string) bool {
 // so they reconnect to the same URL.
 func hubRestartArgsForOrigin(ctx context.Context, args []string) []string {
 	if hostRoutingOrigin(ctx) == hostRoutingOriginBridge {
-		if len(args) == 0 {
+		if len(args) <= 1 {
 			return nil
 		}
-		return append([]string(nil), args[1:]...)
+		return slices.Clone(args[1:])
 	}
 	return hubRestartArgs(args)
 }

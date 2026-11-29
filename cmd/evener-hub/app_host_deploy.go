@@ -901,10 +901,12 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if err := beforeMutation(); err != nil {
 		return err
 	}
-	if dispatched, err := m.hubAssistedRestart(r.ctx, id, r.work, plan, entry, targetPath, beforeMutation); err != nil {
-		return err
-	} else if dispatched {
-		return nil
+	if skipOwnerProbe {
+		if dispatched, err := m.hubAssistedRestart(r.ctx, id, r.work, plan, entry, beforeMutation); err != nil {
+			return err
+		} else if dispatched {
+			return nil
+		}
 	}
 	_, err = m.runRestartStep(r.ctx, id, entry, afterDeploy, beforeMutation)
 	return err
@@ -981,14 +983,46 @@ func (m *hubHostManager) awaitChannelLoss(ctx context.Context, lost <-chan struc
 	}
 }
 
+func operationHolder(id string) hostops.Holder {
+	return hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}
+}
+
+// reconcileTimedOutRestart determines whether a timed-out evener/hub/restart
+// RPC already replaced the serving hub (proceed=true), left the original
+// process serving so SSH fallback is safe (proceed=false, err=nil), or left
+// the host unreconciled (err!=nil).
+func (m *hubHostManager) reconcileTimedOutRestart(ctx context.Context, entry hostreg.Host, work opWork, plan *opPlan, client *appwire.Client, lost <-chan struct{}, rpcTimeout time.Duration, rpcErr error) (reconciledVersion string, proceed bool, err error) {
+	if channelClosed(lost) {
+		return "", true, nil
+	}
+	if m.cfg.planProbe != nil && plan.beforeProbe.ProcessStartTime != nil {
+		probeCtx, cancelProbe := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+		probe, probeErr := m.probeForOperation(probeCtx, entry, client, hostops.ProbeEpoch{BootID: work.epoch.BootID, OpSeq: work.epoch.OpSeq})
+		cancelProbe()
+		if probeErr == nil && probe.ProcessStartTime != nil {
+			if !probe.ProcessStartTime.Equal(*plan.beforeProbe.ProcessStartTime) {
+				return probe.Version, true, nil
+			}
+			if channelClosed(lost) {
+				return "", true, nil
+			}
+			return "", false, nil
+		}
+	}
+	if channelClosed(lost) {
+		return "", true, nil
+	}
+	return "", false, fmt.Errorf("%w: host %q's in-place restart request timed out after %s: %w", sshconn.ErrRestart, entry.Name, rpcTimeout, rpcErr)
+}
+
 // hubAssistedRestart asks an attached remote hub to exec its replacement
 // binary in place, waits for the channel to drop, and marks any active pending
-// deployment intent dispatched before reattach. Unsupported refusals, missing
-// launch-path match, and a channel that fails to drop leave the SSH fallback
-// intact; a concurrent remote update fails without stomping it, and a timed-out
-// RPC reconciles the serving process before deciding whether SSH fallback is
-// safe.
-func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work opWork, plan *opPlan, entry hostreg.Host, targetPath string, beforeMutation func() error) (bool, error) {
+// deployment intent dispatched before reattach. Callers have already verified
+// that the install target matches the serving hub's launch path. Unsupported
+// refusals and a channel that fails to drop leave the SSH fallback intact; a
+// concurrent remote update fails without stomping it, and a timed-out RPC
+// reconciles the serving process before deciding whether SSH fallback is safe.
+func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work opWork, plan *opPlan, entry hostreg.Host, beforeMutation func() error) (bool, error) {
 	if m.cfg.restartHub == nil {
 		return false, nil
 	}
@@ -997,9 +1031,6 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work
 		return false, nil
 	}
 	if !plan.beforeProbe.RestartSupported {
-		return false, nil
-	}
-	if !m.inPlaceTargetMatches(ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath) {
 		return false, nil
 	}
 	lost, ok := m.liveChannelLost(entry)
@@ -1018,28 +1049,11 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work
 	var reconciledVersion string
 	switch {
 	case timedOut:
-		if channelClosed(lost) {
-			break
+		var proceed bool
+		reconciledVersion, proceed, err = m.reconcileTimedOutRestart(ctx, entry, work, plan, client, lost, rpcTimeout, err)
+		if err != nil || !proceed {
+			return false, err
 		}
-		if m.cfg.planProbe != nil && plan.beforeProbe.ProcessStartTime != nil {
-			probeCtx, cancelProbe := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-			probe, probeErr := m.probeForOperation(probeCtx, entry, client, hostops.ProbeEpoch{BootID: work.epoch.BootID, OpSeq: work.epoch.OpSeq})
-			cancelProbe()
-			if probeErr == nil && probe.ProcessStartTime != nil {
-				if !probe.ProcessStartTime.Equal(*plan.beforeProbe.ProcessStartTime) {
-					reconciledVersion = probe.Version
-					break
-				}
-				if channelClosed(lost) {
-					break
-				}
-				return false, nil
-			}
-		}
-		if channelClosed(lost) {
-			break
-		}
-		return false, fmt.Errorf("%w: host %q's in-place restart request timed out after %s: %w", sshconn.ErrRestart, entry.Name, rpcTimeout, err)
 	case err != nil && appwire.IsTransportFailure(err):
 		// The request may have reached the host before the transport ended;
 		// the drop wait decides, and its timeout falls back.
@@ -1076,14 +1090,14 @@ func (m *hubHostManager) markInPlaceDispatched(entry hostreg.Host, id string) er
 	if m.cfg.markInPlaceDispatched == nil {
 		return nil
 	}
-	return m.cfg.markInPlaceDispatched(entry.Name, hostops.Holder{Kind: hostops.HolderOperation, OperationID: id})
+	return m.cfg.markInPlaceDispatched(entry.Name, operationHolder(id))
 }
 
 func (m *hubHostManager) clearPendingRestart(entry hostreg.Host, id string) {
 	if m.cfg.clearPendingRestart == nil {
 		return
 	}
-	if err := m.cfg.clearPendingRestart(entry.Name, hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}); err != nil {
+	if err := m.cfg.clearPendingRestart(entry.Name, operationHolder(id)); err != nil {
 		m.logf("operation %s: the verified operation's pending restart could not be cleared: %v", id, err)
 	}
 }
@@ -1092,7 +1106,7 @@ func (m *hubHostManager) retainStartupRecovery(entry hostreg.Host, id, expectedV
 	if m.cfg.retainStartupRecovery == nil {
 		return
 	}
-	if err := m.cfg.retainStartupRecovery(entry, hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}, expectedVersion, beforeMutation); err != nil {
+	if err := m.cfg.retainStartupRecovery(entry, operationHolder(id), expectedVersion, beforeMutation); err != nil {
 		m.logf("operation %s: the unverified in-place restart could not be converted to startup recovery: %v", id, err)
 	}
 }
@@ -1106,7 +1120,7 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 		return err
 	}
 	if m.cfg.recoverDeployment != nil {
-		result, err := m.cfg.recoverDeployment(r.ctx, entry, hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}, beforeMutation)
+		result, err := m.cfg.recoverDeployment(r.ctx, entry, operationHolder(id), beforeMutation)
 		if err != nil {
 			return err
 		}
@@ -1156,7 +1170,7 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 					}
 				}
 			}
-			if dispatched, err := m.hubAssistedRestart(r.ctx, id, r.work, plan, entry, inPlaceTarget, beforeMutation); err != nil {
+			if dispatched, err := m.hubAssistedRestart(r.ctx, id, r.work, plan, entry, beforeMutation); err != nil {
 				return err
 			} else if dispatched {
 				return nil
@@ -1250,13 +1264,7 @@ func (r *opRun) verify(plan opPlan) {
 			r.handoff = h
 		}
 		if err != nil {
-			if plan.inPlaceDispatched {
-				retainVersion := plan.targetVersion
-				if retainVersion == "" {
-					retainVersion = plan.beforeProbe.Version
-				}
-				m.retainStartupRecovery(r.work.entry, id, retainVersion, r.beforeMutation)
-			}
+			r.retainAfterInPlaceFailure(plan)
 			r.fail(err)
 			return
 		}
@@ -1279,13 +1287,7 @@ func (r *opRun) verify(plan opPlan) {
 		return
 	}
 	if refreshErr != nil || handoffErr != nil {
-		if plan.inPlaceDispatched {
-			retainVersion := plan.targetVersion
-			if retainVersion == "" {
-				retainVersion = plan.beforeProbe.Version
-			}
-			m.retainStartupRecovery(r.work.entry, id, retainVersion, r.beforeMutation)
-		}
+		r.retainAfterInPlaceFailure(plan)
 		err := errors.Join(refreshErr, handoffErr)
 		if plan.restartFollows && !errors.Is(err, sshconn.ErrRestart) {
 			err = fmt.Errorf("%w: %w", sshconn.ErrRestart, err)
@@ -1297,6 +1299,17 @@ func (r *opRun) verify(plan opPlan) {
 		m.clearPendingRestart(r.work.entry, id)
 	}
 	m.recordTerminal(id, hostops.StateComplete, true, "operation complete")
+}
+
+func (r *opRun) retainAfterInPlaceFailure(plan opPlan) {
+	if !plan.inPlaceDispatched {
+		return
+	}
+	retainVersion := plan.targetVersion
+	if retainVersion == "" {
+		retainVersion = plan.beforeProbe.Version
+	}
+	r.m.retainStartupRecovery(r.work.entry, r.id, retainVersion, r.beforeMutation)
 }
 
 // probeBeforeRestart runs the pre-restart running probe under the worker's held
@@ -1446,7 +1459,7 @@ func (m *hubHostManager) attachOperationChannel(ctx context.Context, id string, 
 // not publish must not turn into a failed operation, and a retry must present
 // the same holder the first try did.
 func (m *hubHostManager) attachUnderGateOnce(ctx context.Context, id string, entry hostreg.Host, explicit bool) (func() bool, error) {
-	holder := hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}
+	holder := operationHolder(id)
 	if err := m.cfg.gate.HoldAs(entry.Name, holder); err != nil {
 		return nil, fmt.Errorf("the operation holder could not be published on host %q's gate, so the attach under it cannot run: %w", entry.Name, err)
 	}

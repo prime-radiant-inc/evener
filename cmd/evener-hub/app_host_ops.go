@@ -443,17 +443,19 @@ func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg
 	resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
 	defer cancel()
 	wantCanonical, err := m.cfg.resolveRemotePath(resolveCtx, entry, want)
-	if err != nil || strings.TrimSpace(wantCanonical) == "" {
+	wantCanonical = strings.TrimSpace(wantCanonical)
+	if err != nil || wantCanonical == "" {
 		return false
 	}
 	servingCanonical := resolved
 	if servingCanonical == "" {
 		servingCanonical, err = m.cfg.resolveRemotePath(resolveCtx, entry, launch)
-		if err != nil || strings.TrimSpace(servingCanonical) == "" {
+		servingCanonical = strings.TrimSpace(servingCanonical)
+		if err != nil || servingCanonical == "" {
 			return false
 		}
 	}
-	return strings.TrimSpace(wantCanonical) == strings.TrimSpace(servingCanonical)
+	return wantCanonical == servingCanonical
 }
 
 // planMintInputs is everything the fenced final block needs: the resolution,

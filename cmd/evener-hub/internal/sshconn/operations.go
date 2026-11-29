@@ -407,7 +407,7 @@ func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, fa
 		// deployForOperation validates both the installed contract and exact build.
 		cancel()
 		repair := DeployTargetSpec{}
-		if pending.selected == nil {
+		if pending.skipOwnerProbe {
 			// A SkipOwnerProbe deployment never resolved a live owner; its
 			// recorded target is the whole binding. Re-resolving the endpoint
 			// would require a launch contract the repair exists to replace.
