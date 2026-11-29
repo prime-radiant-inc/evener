@@ -71,9 +71,7 @@ function installMatchMediaStub(initialMatches: boolean | Record<string, boolean>
       list = new FakeMediaQueryList(
         query,
         typeof initialMatches === "boolean"
-          ? query === MOBILE_QUERY
-            ? initialMatches
-            : false
+          ? initialMatches && query === MOBILE_QUERY
           : (initialMatches[query] ?? false),
       );
       lists.set(query, list);

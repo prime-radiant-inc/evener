@@ -19,13 +19,7 @@ import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { AnimatePresence, m, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
 import { selectNeedsYouCount } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
-import {
-  clampSidebarWidth,
-  DESKTOP_DUAL_SIDEBAR_CENTER_MIN,
-  overviewWidthMin,
-  prefsStore,
-  usePrefsStore,
-} from "../../stores/prefs";
+import { clampSidebarWidth, overviewYieldsRail, prefsStore, usePrefsStore } from "../../stores/prefs";
 import { IconButton } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { activitySidebarStore } from "../activitybar/activitySidebarStore";
@@ -93,14 +87,13 @@ function DesktopRailFrame({
 function showDesktopSidebar(): void {
   const prefs = prefsStore.getState();
   const yielded = chromeStore.getState().railYieldedForOverview;
+  const viewportWidth = typeof window === "undefined" ? undefined : window.innerWidth;
   const overviewBlocksRail =
     yielded ||
-    (activitySidebarStore.getState().open &&
-      typeof window !== "undefined" &&
-      Number.isFinite(window.innerWidth) &&
-      window.innerWidth - clampSidebarWidth(prefs.sidebarWidth) - overviewWidthMin() < DESKTOP_DUAL_SIDEBAR_CENTER_MIN);
+    (activitySidebarStore.getState().open && overviewYieldsRail(viewportWidth, clampSidebarWidth(prefs.sidebarWidth)));
   if (overviewBlocksRail) {
     activitySidebarStore.getState().close();
+    // Clear synchronously for imperative callers like revealSessionInRail before passive effects flush.
     chromeStore.getState().setRailYieldedForOverview(false);
   }
   if (prefs.sidebarHidden) {

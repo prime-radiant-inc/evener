@@ -97,9 +97,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  resetChromeStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetConnectionStoreForTests();
   setRailRevealHandler(null);
   setReducedMotionPreference(false);
   vi.unstubAllGlobals();
@@ -532,7 +529,7 @@ describe("transient dual-sidebar yield for Overview", () => {
       const overview = await screen.findByTestId("activity-sidebar");
       expect(chromeStore.getState().railYieldedForOverview).toBe(false);
       expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
-      expect(screen.getByTestId(" overview-resize-handle".trim()).getAttribute("aria-valuemax")).toBe("284");
+      expect(screen.getByTestId("overview-resize-handle").getAttribute("aria-valuemax")).toBe("284");
       expect(overview.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("284px");
 
       act(() => prefsStore.getState().setOverviewWidth(280));

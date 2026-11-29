@@ -2,7 +2,7 @@ import { IconButton } from "../../widgets";
 import { iPhoneHost, tellIPhoneHost } from "../iPhoneHost";
 import { useDismissNavigationChrome } from "../navigationChrome";
 import { navigate } from "../routing";
-import { FINE_HOVER_POINTER_QUERY, hasFineHoverPointer, useIsMobile, useMediaQuery } from "../useIsMobile";
+import { FINE_HOVER_POINTER_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
 import { GearIcon, HostGlyph, SearchIcon } from "./railIcons";
 
 export function useOpenRailDestination() {
@@ -20,7 +20,7 @@ export function RailNavigationActions() {
   const isMobile = useIsMobile();
   const fineHover = useMediaQuery(FINE_HOVER_POINTER_QUERY);
   const openRailDestination = useOpenRailDestination();
-  const showSearch = !isMobile || fineHover || hasFineHoverPointer();
+  const showSearch = !isMobile || fineHover;
   return (
     <>
       {iPhoneHost() && (

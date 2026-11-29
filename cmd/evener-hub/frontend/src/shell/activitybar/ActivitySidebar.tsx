@@ -27,10 +27,10 @@ import { navigationStore, useNavigationStore } from "../../stores/navigation/sto
 import {
   clampOverviewWidth,
   clampSidebarWidth,
-  DESKTOP_DUAL_SIDEBAR_CENTER_MIN,
   OVERVIEW_WIDTH_DEFAULT,
   overviewWidthMax,
   overviewWidthMin,
+  overviewYieldsRail,
   usePrefsStore,
 } from "../../stores/prefs";
 import { useSessionActivity, useSubagentCounts } from "../../stores/sessionActivity";
@@ -343,19 +343,11 @@ export function ActivitySidebar({
   const desktopVisible = !mobile && open && scope !== null;
   const minWidth = desktopVisible ? overviewWidthMin() : OVERVIEW_WIDTH_DEFAULT;
   const desiredRailWidth = desktopVisible && !sidebarHidden ? clampSidebarWidth(sidebarWidth) : 0;
-  const shouldYieldRail =
-    desktopVisible &&
-    desiredRailWidth > 0 &&
-    viewportWidth !== undefined &&
-    Number.isFinite(viewportWidth) &&
-    viewportWidth - desiredRailWidth - minWidth < DESKTOP_DUAL_SIDEBAR_CENTER_MIN;
+  const shouldYieldRail = overviewYieldsRail(viewportWidth, desiredRailWidth, minWidth);
   const activeRailWidth = shouldYieldRail ? 0 : desiredRailWidth;
   const maxWidth = desktopVisible ? overviewWidthMax(viewportWidth, minWidth, activeRailWidth) : OVERVIEW_WIDTH_DEFAULT;
   const displayWidth = desktopVisible
     ? clampOverviewWidth(overviewWidth, viewportWidth, minWidth, activeRailWidth)
-    : OVERVIEW_WIDTH_DEFAULT;
-  const defaultWidth = desktopVisible
-    ? clampOverviewWidth(OVERVIEW_WIDTH_DEFAULT, viewportWidth, minWidth, activeRailWidth)
     : OVERVIEW_WIDTH_DEFAULT;
   useEffect(() => {
     chromeStore.getState().setRailYieldedForOverview(shouldYieldRail);

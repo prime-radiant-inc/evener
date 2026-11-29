@@ -157,12 +157,12 @@ export function useHomeScreenEdge(): "left" | "right" | null {
   return useSyncExternalStore(subscribeHomeScreenSize, homeScreenEdge, () => null);
 }
 
+const MOBILE_ROUTING_QUERIES = [MOBILE_QUERY, LANDSCAPE_PHONE_QUERY] as const;
+
 /** The exact layout query shared by the shell and transcript-display state. */
 export function isMobileViewport(): boolean {
   return (
-    snapshot(MOBILE_QUERY) ||
-    snapshot(LANDSCAPE_PHONE_QUERY) ||
-    (isHomeScreenWindow() && workspaceViewportWidth() < 900)
+    MOBILE_ROUTING_QUERIES.some((query) => snapshot(query)) || (isHomeScreenWindow() && workspaceViewportWidth() < 900)
   );
 }
 
@@ -171,17 +171,15 @@ export function isMobileViewport(): boolean {
  * counts as capable, keeping the desktop default those environments render. */
 export function hasFineHoverPointer(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
-  return window.matchMedia(FINE_HOVER_POINTER_QUERY).matches;
+  return snapshot(FINE_HOVER_POINTER_QUERY);
 }
 
 /** Subscribe to the shared mobile MediaQueryList and Home Screen inset listeners. */
 export function subscribeMobileViewport(listener: ViewportListener): () => void {
-  const stopMobile = subscribe(MOBILE_QUERY, listener);
-  const stopLandscape = subscribe(LANDSCAPE_PHONE_QUERY, listener);
+  const stops = MOBILE_ROUTING_QUERIES.map((query) => subscribe(query, listener));
   const stopResize = subscribeHomeScreenSize(listener);
   return () => {
-    stopMobile();
-    stopLandscape();
+    for (const stop of stops) stop();
     stopResize();
   };
 }

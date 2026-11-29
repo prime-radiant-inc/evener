@@ -177,12 +177,12 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
         isDesktop,
         finePointer,
         containerRight: null,
-        items: (isDesktop
-          ? [wordmark, settings, search, hide]
-          : finePointer
-            ? [wordmark, settings, search]
-            : [wordmark, settings]
-        ).map((el) => box(el, brand)),
+        items: [
+          wordmark,
+          settings,
+          ...(isDesktop || finePointer ? [search] : []),
+          ...(isDesktop ? [hide] : []),
+        ].map((el) => box(el, brand)),
       };
     })())`,
       ),
@@ -236,11 +236,12 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
             ...(header.finePointer ? ["Search"] : []),
             "Close",
           ]
-        : header.isDesktop
-          ? ["wordmark", "Settings", "Search", "Hide sidebar"]
-          : header.finePointer
-            ? ["wordmark", "Settings", "Search"]
-            : ["wordmark", "Settings"];
+        : [
+            "wordmark",
+            "Settings",
+            ...(header.isDesktop || header.finePointer ? ["Search"] : []),
+            ...(header.isDesktop ? ["Hide sidebar"] : []),
+          ];
     const containerRight = header.mode === "sheet" ? header.containerRight : (railBox?.right ?? null);
     for (let i = 0; i < header.items.length; i++) {
       const box = header.items[i];

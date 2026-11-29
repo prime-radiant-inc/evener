@@ -343,6 +343,21 @@ export function overviewWidthMin(): number {
   return pointerWidthFloor(OVERVIEW_WIDTH_MIN, OVERVIEW_WIDTH_MIN_TOUCH);
 }
 
+/** Whether opening both the Sessions rail and Overview leaves less than the
+ * desktop center reading floor (`DESKTOP_DUAL_SIDEBAR_CENTER_MIN`). */
+export function overviewYieldsRail(
+  viewportWidth: number | undefined,
+  railWidth: number,
+  min = overviewWidthMin(),
+): boolean {
+  return (
+    railWidth > 0 &&
+    viewportWidth !== undefined &&
+    Number.isFinite(viewportWidth) &&
+    viewportWidth - railWidth - min < DESKTOP_DUAL_SIDEBAR_CENTER_MIN
+  );
+}
+
 export function overviewWidthMax(viewportWidth?: number, min = overviewWidthMin(), railWidth = 0): number {
   if (viewportWidth === undefined || !Number.isFinite(viewportWidth)) return OVERVIEW_WIDTH_MAX;
   const reserve = railWidth > 0 ? railWidth + DESKTOP_DUAL_SIDEBAR_CENTER_MIN : OVERVIEW_VIEWPORT_RESERVE;
