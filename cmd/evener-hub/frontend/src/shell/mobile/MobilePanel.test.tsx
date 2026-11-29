@@ -117,30 +117,12 @@ test("places Hide Sessions at the trailing end after Settings when dismissPlacem
   expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
 });
 
-test("renders rail-new-session inside Sheet footer outside scrollable body on non-gutter phone, suppresses rail create action, and navigates to /new on click", async () => {
-  const user = userEvent.setup();
-  const onClose = vi.fn();
-  try {
-    render(<MobilePanel rail={<RailFixture />} open onClose={onClose} />);
+test("omits Sheet footer on non-gutter phone so Rail floats its New-session FAB over the scrollable list", () => {
+  render(<MobilePanel rail={<RailFixture />} open onClose={vi.fn()} />);
 
-    const dialog = screen.getByRole("dialog", { name: "Sessions" });
-    const body = dialog.querySelector(`.${dialogStyles.body}`);
-    const footer = dialog.querySelector(`.${dialogStyles.footer}`);
-    const createButton = within(dialog).getByTestId("rail-new-session");
-
-    expect(body).not.toBeNull();
-    expect(footer).not.toBeNull();
-    expect(body?.contains(createButton)).toBe(false);
-    expect(footer?.contains(createButton)).toBe(true);
-    expect(body!.compareDocumentPosition(footer!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(screen.getByTestId("rail-fixture").getAttribute("data-hide-create")).toBe("true");
-
-    await user.click(createButton);
-    expect(onClose).toHaveBeenCalledOnce();
-    expect(window.location.pathname).toBe("/new");
-  } finally {
-    window.history.pushState({}, "", "/");
-  }
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  expect(dialog.querySelector(`.${dialogStyles.footer}`)).toBeNull();
+  expect(screen.getByTestId("rail-fixture").getAttribute("data-hide-create")).toBe("false");
 });
 
 test("renders edgeGutter inside the modal dialog FocusScope and omits header/Close when compactHeader is set", () => {
@@ -170,6 +152,7 @@ test("renders edgeGutter inside the modal dialog FocusScope and omits header/Clo
   expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
   expect(dialog.querySelector("header")).toBeNull();
   expect(within(dialog).queryByTestId("rail-new-session")).toBeNull();
+  expect(screen.getByTestId("rail-fixture").getAttribute("data-hide-create")).toBe("true");
   const toolbar = within(dialog).getByRole("toolbar", { name: "Sessions actions" });
   expect(toolbar).toBeTruthy();
   // The slide transform lives on the inner reading surface beside the gutter so
@@ -203,6 +186,7 @@ test("system edge toolbar with compactHeader handles newSession by closing and n
     expect(dialog.querySelector("header")).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
     expect(within(dialog).queryByTestId("rail-new-session")).toBeNull();
+    expect(screen.getByTestId("rail-fixture").getAttribute("data-hide-create")).toBe("true");
     expect(toolbarId).toBeDefined();
 
     act(() => {

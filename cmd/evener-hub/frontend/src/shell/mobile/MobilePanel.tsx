@@ -1,11 +1,9 @@
 import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { Sheet, type SheetDismissControl } from "../../widgets";
 import { NavigationChromeProvider } from "../navigationChrome";
-import { RailCreateButton } from "../rail/RailCreateButton";
 import { RailNavigationActions } from "../rail/RailNavigationActions";
 import { RailCreateActionProvider } from "../rail/railHeaderAction";
 import { SidebarIcon } from "../rail/railIcons";
-import { navigate } from "../routing";
 import { useWorkspaceStore } from "../workspace";
 import { IPhoneSessionsToolbar } from "./IPhoneSessionsToolbar";
 import styles from "./MobilePanel.module.css";
@@ -64,7 +62,7 @@ export function MobilePanel({
 }: MobilePanelProps) {
   const panelAnchor = useRef<HTMLSpanElement>(null);
   const focusedPaneId = useWorkspaceStore((s) => s.focusedPaneId);
-  const showFooterCreate = !edgeGutter && !compactHeader;
+  const showHeaderDismiss = !edgeGutter && !compactHeader;
 
   const prevFocusedIdRef = useRef(focusedPaneId);
   const prevOpenRef = useRef(open);
@@ -87,6 +85,8 @@ export function MobilePanel({
   }, [open, compactHeader]);
 
   const hasEdgeGutter = edgeGutter !== undefined;
+  const suppressRailCreate = hasEdgeGutter || compactHeader;
+  const railContent = <RailCreateActionProvider value={suppressRailCreate}>{rail}</RailCreateActionProvider>;
   const panelClassName = [
     styles.singleScrollPanel,
     toolbarEdge === "system" && styles.system,
@@ -106,25 +106,13 @@ export function MobilePanel({
           title="Sessions"
           hideHeader={compactHeader}
           dismissControl={
-            showFooterCreate
+            showHeaderDismiss
               ? dismissPlacement === "trailing"
                 ? TRAILING_SESSIONS_DISMISS
                 : LEADING_SESSIONS_DISMISS
               : undefined
           }
           headerActions={compactHeader ? undefined : <RailNavigationActions />}
-          footer={
-            showFooterCreate ? (
-              <div className={styles.drawerFooter}>
-                <RailCreateButton
-                  onCreate={() => {
-                    onClose();
-                    navigate("/new");
-                  }}
-                />
-              </div>
-            ) : undefined
-          }
           size="wide"
           panelClassName={panelClassName}
           bodyClassName={styles.flushBody}
@@ -132,13 +120,11 @@ export function MobilePanel({
           <span ref={panelAnchor} hidden />
           {hasEdgeGutter ? (
             <>
-              <DrawerSlideSurface>
-                <RailCreateActionProvider value={true}>{rail}</RailCreateActionProvider>
-              </DrawerSlideSurface>
+              <DrawerSlideSurface>{railContent}</DrawerSlideSurface>
               <DrawerEdgeGutter>{edgeGutter}</DrawerEdgeGutter>
             </>
           ) : (
-            <RailCreateActionProvider value={true}>{rail}</RailCreateActionProvider>
+            railContent
           )}
         </Sheet>
       </DrawerOpenContext.Provider>

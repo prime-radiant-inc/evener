@@ -59,15 +59,9 @@
 .flushBody {
   padding: 0;
   /* Stretch the drawer body to the full sheet height (keeping min-height: 0 so
-   * long lists scroll cleanly above the Sheet footer while short lists fill the
-   * drawer down to the footer edge). */
+   * long lists still scroll here) so the rail's min-height: 100% fills the
+   * drawer and glues the floating New-session action to the bottom edge on
+   * short lists. */
   flex: 1 1 auto;
   min-height: 0;
-}
-
-.drawerFooter {
-  display: flex;
-  flex: 1 1 auto;
-  justify-content: flex-end;
-  padding-bottom: var(--dock-clearance);
 }

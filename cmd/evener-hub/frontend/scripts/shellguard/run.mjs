@@ -3872,55 +3872,39 @@ async function measureCreateButtonRowClearance(send, label) {
       return { label: ${JSON.stringify(label)}, missingScroller: true };
     }
     const insideScroller = scroller.contains(createButton);
+    const hasDialogFooter = Boolean(dialog && dialog.querySelector('footer'));
     const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const originalScrollTop = scroller.scrollTop;
-    const createRect = createButton.getBoundingClientRect();
-    const markers = [...scroller.querySelectorAll('[data-session-actions-ref]')];
-    const overlaps = [];
+    const scrollerRect = scroller.getBoundingClientRect();
+    const initialCreateRect = createButton.getBoundingClientRect();
+    const floatsInsideScroller =
+      initialCreateRect.bottom <= scrollerRect.bottom + 1 &&
+      initialCreateRect.top >= scrollerRect.top - 1 &&
+      initialCreateRect.right <= scrollerRect.right + 1;
+    const centerHit = document.elementFromPoint(
+      initialCreateRect.left + initialCreateRect.width / 2,
+      initialCreateRect.top + initialCreateRect.height / 2,
+    );
+    scroller.scrollTop = maxScroll;
+    const endCreateRect = createButton.getBoundingClientRect();
     let checkedTriggers = 0;
-    const intersects = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-    for (const targetScroll of [0, Math.floor(maxScroll / 2), maxScroll]) {
-      scroller.scrollTop = targetScroll;
-      const scrollerRect = scroller.getBoundingClientRect();
-      for (const marker of markers) {
-        const button = marker.closest('button');
-        if (!button) continue;
-        const buttonRect = button.getBoundingClientRect();
-        if (buttonRect.width <= 0 || buttonRect.height <= 0) continue;
-        const visibleRect = {
-          left: Math.max(buttonRect.left, scrollerRect.left),
-          right: Math.min(buttonRect.right, scrollerRect.right),
-          top: Math.max(buttonRect.top, scrollerRect.top),
-          bottom: Math.min(buttonRect.bottom, scrollerRect.bottom),
-        };
-        if (visibleRect.right <= visibleRect.left || visibleRect.bottom <= visibleRect.top) continue;
-        checkedTriggers++;
-        if (intersects(createRect, visibleRect)) {
-          overlaps.push({
-            ref: marker.getAttribute('data-session-actions-ref'),
-            scrollTop: scroller.scrollTop,
-            createRect: createRect.toJSON(),
-            visibleRect,
-          });
-        }
-      }
+    let lastTriggerBottom = null;
+    for (const marker of scroller.querySelectorAll('[data-session-actions-ref]')) {
+      const r = marker.closest('button')?.getBoundingClientRect();
+      if (!r || r.width <= 0 || r.height <= 0) continue;
+      checkedTriggers++;
+      if (lastTriggerBottom === null || r.bottom > lastTriggerBottom) lastTriggerBottom = r.bottom;
     }
     scroller.scrollTop = originalScrollTop;
-    const finalScrollerRect = scroller.getBoundingClientRect();
-    const finalCreateRect = createButton.getBoundingClientRect();
-    const centerHit = document.elementFromPoint(
-      finalCreateRect.left + finalCreateRect.width / 2,
-      finalCreateRect.top + finalCreateRect.height / 2,
-    );
     return {
       label: ${JSON.stringify(label)},
       insideScroller,
-      footerBelowScroller: finalCreateRect.top >= finalScrollerRect.bottom - 1,
+      hasDialogFooter,
+      floatsInsideScroller,
       createHitTestable: Boolean(centerHit && createButton.contains(centerHit)),
       checkedTriggers,
-      overlaps,
-      scrollerBottom: finalScrollerRect.bottom,
-      createTop: finalCreateRect.top,
+      lastTriggerBottom,
+      endCreateTop: endCreateRect.top,
     };
   })()`,
   );
@@ -3932,13 +3916,14 @@ function assertCreateButtonRowClearance(sample) {
     failures.push(`${sample.label}: missing create button or rail scroller: ${JSON.stringify(sample)}`);
     return failures;
   }
-  if (sample.insideScroller) {
-    failures.push(`${sample.label}: rail-new-session is still rendered inside the scrollable container`);
+  if (!sample.insideScroller) {
+    failures.push(`${sample.label}: rail-new-session must float inside the scrollable list, not in an external footer`);
   }
-  if (!sample.footerBelowScroller) {
-    failures.push(
-      `${sample.label}: rail-new-session (top=${sample.createTop.toFixed(1)}) overlaps scroller (bottom=${sample.scrollerBottom.toFixed(1)})`,
-    );
+  if (sample.hasDialogFooter) {
+    failures.push(`${sample.label}: non-gutter mobile drawer rendered an external Sheet footer below the list`);
+  }
+  if (!sample.floatsInsideScroller) {
+    failures.push(`${sample.label}: floating rail-new-session escaped its scroller bounds: ${JSON.stringify(sample)}`);
   }
   if (!sample.createHitTestable) {
     failures.push(`${sample.label}: rail-new-session center failed hit-test`);
@@ -3946,9 +3931,9 @@ function assertCreateButtonRowClearance(sample) {
   if (sample.checkedTriggers === 0) {
     failures.push(`${sample.label}: zero visible session row '...' triggers measured`);
   }
-  if (sample.overlaps.length > 0) {
+  if (sample.lastTriggerBottom === null || sample.lastTriggerBottom > sample.endCreateTop + 1) {
     failures.push(
-      `${sample.label}: rail-new-session overlaps ${sample.overlaps.length} visible row '...' trigger(s): ${JSON.stringify(sample.overlaps[0])}`,
+      `${sample.label}: final row trigger (bottom=${sample.lastTriggerBottom}) did not clear floating rail-new-session (top=${sample.endCreateTop}) at max scroll`,
     );
   }
   return failures;
