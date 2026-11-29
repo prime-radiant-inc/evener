@@ -1045,6 +1045,9 @@ function planNoTokenDiagnostic(
 
 function DeployDialog({ row, onClose }: HostOpDialogProps) {
   const name = row.name;
+  const liveRow = useHostsStore((s) =>
+    s.load.phase === "ready" ? (s.load.hosts.find((candidate) => candidate.name === name) ?? row) : row,
+  );
   const state = useHostOpsStore((s) => s.plans[name]);
   const [busy, setBusy] = useState(false);
   const toasts = useToasts();
@@ -1196,7 +1199,11 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
       ) : state.phase === "error" ? (
         <div className={CLASS.planFields}>
           <HostDiagnosticNotice
-            diagnostic={normalizeHostDiagnostic(state.refusal.message)}
+            diagnostic={
+              state.connectBaseline !== undefined && !liveRow.attached
+                ? resolveAttachDiagnostic(liveRow, state.refusal.message, state.connectBaseline)
+                : normalizeHostDiagnostic(state.refusal.message)
+            }
             disclosureId={`deploy-error-diagnostic:${name}`}
             reason={state.refusal.kind}
           />

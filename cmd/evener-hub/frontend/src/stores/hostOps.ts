@@ -25,6 +25,7 @@
 import {
   type AppwireClientLike,
   friendlyErrorMessage,
+  type HostDiagnostic,
   type HostPlan,
   type HostPlanStaleFacts,
   type HostRow,
@@ -426,7 +427,16 @@ export type HostPlanPhase =
       refusal: HostOpRefusal | null;
     }
   | { phase: "no-token"; staleFacts: HostPlanStaleFacts; terminal: boolean; remnantId: string | null }
-  | { phase: "error"; refusal: HostOpRefusal; recovery: HostOpRecovery }
+  | {
+      phase: "error";
+      refusal: HostOpRefusal;
+      recovery: HostOpRecovery;
+      /** Set when this refusal came from connectAndPlan: the host row's
+       * attach diagnostic before Connect started, so DeployDialog resolves the
+       * refreshed row's structured diagnostic with the same click-time baseline
+       * rule direct Connect uses. */
+      connectBaseline?: HostDiagnostic | null;
+    }
   | { phase: "started" };
 
 export interface HostRestartAttempt {
@@ -1215,6 +1225,10 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
   connectAndPlan: async (name) => {
     const sequence = planSequence(name);
     const client = connectionStore.getState().client;
+    const beforeLoad = hostsStore.getState().load;
+    const beforeRow =
+      beforeLoad.phase === "ready" ? beforeLoad.hosts.find((candidate) => candidate.name === name) : undefined;
+    const connectBaseline = beforeRow?.lastAttachDiagnostic ?? null;
     try {
       await hostsStore.getState().connect(name);
     } catch (error) {
@@ -1224,7 +1238,7 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
       set((previous) => ({
         plans: {
           ...previous.plans,
-          [name]: { phase: "error", refusal: hostOpRefusal(error, "connect"), recovery: "connect" },
+          [name]: { phase: "error", refusal: hostOpRefusal(error, "connect"), recovery: "connect", connectBaseline },
         },
       }));
       return;

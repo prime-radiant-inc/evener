@@ -2628,6 +2628,96 @@ test("DeployDialog Connect-and-plan folds raw sshconn deploy push failures behin
   await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawPushFailure));
 });
 
+test("DeployDialog Connect-and-plan surfaces the refreshed row's structured ssh-host-key diagnostic inline", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawHostKeyErr =
+    'remote hub unavailable: m5max: sshconn: ssh channel start failed: host "m5max" preflight: exit status 255: Host key verification failed.';
+  const structuredSummary =
+    'SSH host key for "m5max" could not be verified; verify the server key and update the controller account\'s known_hosts.';
+  const structuredDiag = {
+    code: "ssh-host-key",
+    summary: structuredSummary,
+    detail: rawHostKeyErr,
+  };
+  let attachFailed = false;
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5.example",
+        attached: false,
+        ...(attachFailed ? { lastAttachError: rawHostKeyErr, lastAttachDiagnostic: structuredDiag } : {}),
+      }),
+    ],
+  }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
+    terminal: false,
+  }));
+  fake.on("evener/host/attach", () => {
+    attachFailed = true;
+    throw new WireError(rawHostKeyErr, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert.textContent).toBe(structuredSummary);
+  expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
+
+  const disclosure = dialog.querySelector('[data-testid="deploy-error-diagnostic:m5max"]') as HTMLDetailsElement;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawHostKeyErr));
+});
+
+test("DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic and falls back to the fresh refusal", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const staleDiag = {
+    code: "ssh-unreachable",
+    summary: "stale network timeout from an earlier attempt",
+    detail: "sshconn: dial timeout",
+  };
+  const freshRefusal = "sshconn: ssh channel start failed: exit status 255: Permission denied (publickey).";
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5.example",
+        attached: false,
+        lastAttachError: staleDiag.detail,
+        lastAttachDiagnostic: staleDiag,
+      }),
+    ],
+  }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
+    terminal: false,
+  }));
+  fake.on("evener/host/attach", () => {
+    throw new WireError(freshRefusal, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert.textContent).toBe("Permission denied (publickey).");
+  expect(alert.textContent).not.toContain("stale network timeout");
+});
+
 test("HostSheet shows a retryable Connect SSH refusal behind Technical details and clears it on retry and attach", async () => {
   resetToastStoreForTests();
   const user = userEvent.setup();
