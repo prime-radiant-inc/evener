@@ -16,6 +16,12 @@ import visuallyHiddenStyles from "../visuallyhidden/visuallyhidden.module.css";
 import { CloseIcon } from "./CloseIcon";
 import styles from "./dialog.module.css";
 
+export interface SheetDismissControl {
+  placement?: "trailing" | "leading";
+  icon?: ReactNode;
+  label?: string;
+}
+
 export interface OverlayPanelProps {
   open: boolean;
   onClose: () => void;
@@ -25,6 +31,9 @@ export interface OverlayPanelProps {
   /** Omits the visible header and Close button while keeping the dialog's
    * `<h2>` title visually hidden and wired to `aria-labelledby`. */
   hideHeader?: boolean;
+  /** Customizes the header dismiss button. Defaults to a trailing `CloseIcon`
+   * named `"Close"`. */
+  dismissControl?: SheetDismissControl;
   children: ReactNode;
   footer?: ReactNode;
   /** Caller-composed class for the panel element: a shared base class plus
@@ -70,6 +79,9 @@ const SCRIM_CLASS: Record<OverlayPanelProps["motion"], string> = {
 const CLASS = {
   header: requireClass(styles.header, "dialog.module.css", "header"),
   headerWithActions: requireClass(styles.headerWithActions, "dialog.module.css", "headerWithActions"),
+  headerTrailingDismiss: requireClass(styles.headerTrailingDismiss, "dialog.module.css", "headerTrailingDismiss"),
+  headerLeadingDismiss: requireClass(styles.headerLeadingDismiss, "dialog.module.css", "headerLeadingDismiss"),
+  leadingDismiss: requireClass(styles.leadingDismiss, "dialog.module.css", "leadingDismiss"),
   headerActions: requireClass(styles.headerActions, "dialog.module.css", "headerActions"),
   title: requireClass(styles.title, "dialog.module.css", "title"),
   body: requireClass(styles.body, "dialog.module.css", "body"),
@@ -93,6 +105,7 @@ export function OverlayPanel({
   title,
   headerActions,
   hideHeader = false,
+  dismissControl,
   children,
   footer,
   panelClassName,
@@ -123,7 +136,15 @@ export function OverlayPanel({
   // While the layer leaves it renders what it showed when it closed: a caller
   // that clears its own state on close must not see its dialog empty out
   // mid-exit.
-  const shown = useShownWhileClosing(open, { title, headerActions, hideHeader, children, footer, handle });
+  const shown = useShownWhileClosing(open, {
+    title,
+    headerActions,
+    hideHeader,
+    dismissControl,
+    children,
+    footer,
+    handle,
+  });
   // Radix-style pointer-down-outside semantics: the gesture that decides
   // whether this counts as "outside the panel" is where the PRESS
   // started, not where it ends. scrimPressStartedOnScrimRef records that
@@ -147,15 +168,30 @@ export function OverlayPanel({
   if (!mounted) return null;
   const closing = phase === "closing";
   const hasHeaderActions = Boolean(shown.headerActions);
-  const headerClass = [CLASS.header, headerClassName, hasHeaderActions && CLASS.headerWithActions]
-    .filter(Boolean)
-    .join(" ");
+  const leadingDismiss = shown.dismissControl?.placement === "leading";
+  const customDismiss = shown.dismissControl !== undefined;
+  const headerLayoutClass = leadingDismiss
+    ? CLASS.headerLeadingDismiss
+    : customDismiss
+      ? CLASS.headerTrailingDismiss
+      : hasHeaderActions
+        ? CLASS.headerWithActions
+        : undefined;
+  const headerClass = [CLASS.header, headerClassName, headerLayoutClass].filter(Boolean).join(" ");
   const heading = (
     <h2 id={titleId} className={shown.hideHeader ? CLASS.visuallyHidden : CLASS.title}>
       {shown.title}
     </h2>
   );
-  const closeButton = <IconButton label="Close" icon={<CloseIcon />} variant="quiet" size="xs" onClick={onClose} />;
+  const closeButton = (
+    <IconButton
+      label={shown.dismissControl?.label ?? "Close"}
+      icon={shown.dismissControl?.icon ?? <CloseIcon />}
+      variant="quiet"
+      size={customDismiss ? "md" : "xs"}
+      onClick={onClose}
+    />
+  );
 
   function handleScrimMouseDown(event: MouseEvent<HTMLDivElement>) {
     scrimPressStartedOnScrimRef.current = event.target === event.currentTarget;
@@ -222,11 +258,12 @@ export function OverlayPanel({
             heading
           ) : (
             <header className={headerClass} {...headerProps}>
+              {leadingDismiss && <span className={CLASS.leadingDismiss}>{closeButton}</span>}
               {heading}
-              {hasHeaderActions && (
+              {(hasHeaderActions || (!leadingDismiss && customDismiss)) && (
                 <div className={CLASS.headerActions}>
                   {shown.headerActions}
-                  {closeButton}
+                  {!leadingDismiss && closeButton}
                 </div>
               )}
             </header>
@@ -235,7 +272,9 @@ export function OverlayPanel({
             {shown.children}
           </div>
           {shown.footer !== undefined && <div className={CLASS.footer}>{shown.footer}</div>}
-          {!shown.hideHeader && !hasHeaderActions && <span className={CLASS.closeSeat}>{closeButton}</span>}
+          {!shown.hideHeader && !leadingDismiss && !hasHeaderActions && !customDismiss && (
+            <span className={CLASS.closeSeat}>{closeButton}</span>
+          )}
         </div>
       </LayerFocusScope>
     </div>

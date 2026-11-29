@@ -1,4 +1,5 @@
 import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { lazy } from "react";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { readModuleCss } from "../../styles/cssBlock";
@@ -67,6 +68,44 @@ test("calls onClose when focusedPaneId changes while open", () => {
     workspaceStore.getState().openPane("doc", { ref: "ref_b" });
   });
   expect(onClose).toHaveBeenCalled();
+});
+
+test("renders leading Hide Sessions button before Sessions heading and Settings after it when edgeGutter is absent", async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  render(<MobilePanel rail={<RailFixture />} open onClose={onClose} />);
+
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  const header = dialog.querySelector("header");
+  expect(header).not.toBeNull();
+
+  const hide = within(header!).getByRole("button", { name: "Hide Sessions" });
+  const heading = within(header!).getByRole("heading", { level: 2, name: "Sessions" });
+  const settings = within(header!).getByRole("button", { name: "Settings" });
+
+  expect(hide.querySelector("svg")).not.toBeNull();
+  expect(hide.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(heading.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+
+  await user.click(hide);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+test("places Hide Sessions at the trailing end after Settings when dismissPlacement is trailing", () => {
+  render(<MobilePanel rail={<RailFixture />} open onClose={vi.fn()} dismissPlacement="trailing" />);
+
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  const header = dialog.querySelector("header");
+  expect(header).not.toBeNull();
+
+  const heading = within(header!).getByRole("heading", { level: 2, name: "Sessions" });
+  const settings = within(header!).getByRole("button", { name: "Settings" });
+  const hide = within(header!).getByRole("button", { name: "Hide Sessions" });
+
+  expect(heading.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(settings.compareDocumentPosition(hide) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
 });
 
 test("renders edgeGutter inside the modal dialog FocusScope and omits header/Close when compactHeader is set", () => {

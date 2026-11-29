@@ -2330,9 +2330,15 @@ describe("resource-backed Rail", () => {
       const drawer = screen.getByRole("dialog");
       const title = document.getElementById(drawer.getAttribute("aria-labelledby") ?? "");
       const header = title?.closest("header");
-      expect(header?.contains(within(drawer).getByTestId("rail-settings"))).toBe(true);
+      const hide = within(drawer).getByRole("button", { name: "Hide Sessions" });
+      const settings = within(drawer).getByTestId("rail-settings");
+      expect(title).not.toBeNull();
+      expect(header?.contains(hide)).toBe(true);
+      expect(header?.contains(settings)).toBe(true);
+      expect(hide.compareDocumentPosition(title!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(title!.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
       expect(within(drawer).queryByTestId("rail-search")).toBeNull();
-      expect(header?.contains(within(drawer).getByRole("button", { name: "Close" }))).toBe(true);
+      expect(within(drawer).queryByRole("button", { name: "Close" })).toBeNull();
       expect(within(drawer).getByRole("searchbox")).toBeTruthy();
       expect(within(drawer).queryByTestId("rail-brand")).toBeNull();
 

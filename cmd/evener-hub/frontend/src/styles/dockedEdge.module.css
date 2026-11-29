@@ -3,12 +3,22 @@
  * its own edge offset, so the closed-state Show chip and the exiting frame
  * cannot drift between the two sides. */
 
-/* The closed-state Show chip: a quiet control docked at the top edge of the
- * sidebar's former lane, carrying its own offset from the window corner. */
+/* The closed-state Show chip: a quiet control anchored at the top corner of
+ * .content so it sits inside the workspace's top header/tab chrome row without
+ * reserving an outer flex column that squeezes the pane. */
 .chip {
-  flex: none;
-  align-self: flex-start;
-  margin: var(--space-2);
+  position: absolute;
+  top: 0;
+  z-index: var(--z-raised);
+  display: flex;
+  align-items: center;
+  padding: var(--space-3);
+}
+
+@media (any-pointer: coarse) {
+  .chip {
+    padding: var(--space-2);
+  }
 }
 
 /* Lift a leaving pane out of the content row on its first exit frame so the

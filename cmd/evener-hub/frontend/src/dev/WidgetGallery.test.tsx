@@ -1,7 +1,9 @@
 import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { render, screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
+import SheetGallerySection from "./gallery-sections/sheet";
 
 // node:fs, not import.meta.glob: this project has no @types/node, and under
 // vitest's default test.css: false a raw-content glob returns "" for CSS
@@ -43,4 +45,15 @@ test("every src/widgets/* directory (excluding internal/) has a matching gallery
   const orphanSections = sections.filter((name) => !widgets.includes(name));
 
   expect({ missingSections, orphanSections }).toEqual({ missingSections: [], orphanSections: [] });
+});
+
+test("Sheet gallery section renders leading-dismiss and hidden-header states in both themes", () => {
+  render(<SheetGallerySection />);
+  const leadingDialogs = screen.getAllByRole("dialog", { name: "Side: left (leading dismiss)" });
+  expect(leadingDialogs).toHaveLength(2);
+  for (const dialog of leadingDialogs) {
+    const hide = within(dialog).getByRole("button", { name: "Hide Sessions" });
+    const heading = within(dialog).getByRole("heading", { level: 2, name: "Side: left (leading dismiss)" });
+    expect(hide.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  }
 });

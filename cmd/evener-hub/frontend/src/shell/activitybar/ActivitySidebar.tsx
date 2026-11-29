@@ -481,7 +481,8 @@ export function ActivitySidebar({
             data-overview-toggle=""
             label="Show Overview"
             icon={<OverviewIcon />}
-            variant="secondary"
+            variant="quiet"
+            size="md"
             onClick={() => {
               focusOnOpen.current = true;
               activitySidebarStore.getState().toggle();

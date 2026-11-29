@@ -1350,6 +1350,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
           onClose={closePanel}
           toolbarEdge={sessionsEdge ? "system" : null}
           compactHeader={chromeAtEdge}
+          dismissPlacement={showBack ? "trailing" : "leading"}
           edgeGutter={
             homeEdge ? (
               <EdgeGutterRail

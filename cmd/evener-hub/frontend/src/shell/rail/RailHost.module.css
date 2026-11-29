@@ -4,6 +4,7 @@
  * visible while the tree is hidden. */
 .chipBar {
   composes: chip from "../../styles/dockedEdge.module.css";
+  left: 0;
 }
 
 /* Desktop slide frame: inherits the rail's own width so RailResizeHandle's

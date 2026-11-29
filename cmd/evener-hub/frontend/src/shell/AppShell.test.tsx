@@ -51,10 +51,10 @@ const ALL_FEATURES_OFF = {
   auth: false,
 };
 
-const appShellCss = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "AppShell.module.css"), "utf8").replace(
-  /\/\*[\s\S]*?\*\//g,
-  "",
-);
+const shellDir = dirname(fileURLToPath(import.meta.url));
+const readStrippedCss = (relPath: string): string =>
+  readFileSync(join(shellDir, relPath), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const appShellCss = readStrippedCss("AppShell.module.css");
 
 test("keeps the desktop shell full-bleed contract in AppShell.module.css", () => {
   expect(appShellCss).not.toContain("padding: var(--space-4);");
@@ -63,6 +63,64 @@ test("keeps the desktop shell full-bleed contract in AppShell.module.css", () =>
   // reintroduced gap: on any .content rule is exactly the regression to catch.
   expect(appShellCss).not.toMatch(/\.content[^{]*\{[^}]*\bgap:/);
   expect(appShellCss).toContain("padding: 0;");
+});
+
+test("anchors collapsed sidebar chips in top chrome without squeezing workspace bodies", () => {
+  const dockedEdgeCss = readStrippedCss("../styles/dockedEdge.module.css");
+  const railHostCss = readStrippedCss("./rail/RailHost.module.css");
+  const activityBarCss = readStrippedCss("./activitybar/activitybar.module.css");
+  const paneScaffoldCss = readStrippedCss("../widgets/panescaffold/panescaffold.module.css");
+  const dockviewThemeCss = readStrippedCss("./dockview-theme.css");
+
+  expect(dockedEdgeCss).toMatch(/\.chip\s*\{[^}]*position:\s*absolute;/);
+  expect(dockedEdgeCss).toMatch(/\.chip\s*\{[^}]*top:\s*0;/);
+  expect(dockedEdgeCss).toMatch(/\.chip\s*\{[^}]*z-index:\s*var\(--z-raised\);/);
+  expect(dockedEdgeCss).toMatch(/\.chip\s*\{[^}]*padding:\s*var\(--space-3\);/);
+  expect(dockedEdgeCss).not.toMatch(/\.chip\s*\{[^}]*\bmargin:/);
+  expect(dockedEdgeCss).toMatch(
+    /@media\s*\(any-pointer:\s*coarse\)\s*\{\s*\.chip\s*\{[^}]*padding:\s*var\(--space-2\);/,
+  );
+
+  expect(railHostCss).toMatch(/\.chipBar\s*\{[^}]*left:\s*0;/);
+  expect(activityBarCss).toMatch(/\.chipBar\s*\{[^}]*right:\s*0;/);
+
+  expect(appShellCss).toMatch(
+    /\.content\s*\{[^}]*--collapsed-chip-inset:\s*calc\(var\(--space-3\)\s*\*\s*2\s*\+\s*var\(--space-6\)\);/,
+  );
+  expect(appShellCss).toMatch(/\.content\s*\{[^}]*--collapsed-rail-inset:\s*0px;/);
+  expect(appShellCss).toMatch(/\.content\s*\{[^}]*--collapsed-overview-inset:\s*0px;/);
+  expect(appShellCss).toMatch(
+    /\.content:has\(>\s*\[data-rail-chip\]\)\s*\{[^}]*--collapsed-rail-inset:\s*var\(--collapsed-chip-inset\);/,
+  );
+  expect(appShellCss).toMatch(
+    /\.content:has\(>\s*\[data-overview-chip\]\)\s*\{[^}]*--collapsed-overview-inset:\s*var\(--collapsed-chip-inset\);/,
+  );
+  expect(appShellCss).toMatch(
+    /@media\s*\(any-pointer:\s*coarse\)\s*\{[\s\S]*?--collapsed-chip-inset:\s*calc\(var\(--space-2\)\s*\*\s*2\s*\+\s*var\(--tap-min\)\);/,
+  );
+
+  expect(paneScaffoldCss).toMatch(
+    /\.header\s*\{[^}]*padding-left:\s*max\(var\(--space-5\),\s*var\(--collapsed-rail-inset,\s*0px\)\);/,
+  );
+  expect(paneScaffoldCss).toMatch(
+    /\.header\s*\{[^}]*padding-right:\s*max\(var\(--space-5\),\s*var\(--collapsed-overview-inset,\s*0px\)\);/,
+  );
+  expect(paneScaffoldCss).not.toMatch(/\.body\s*\{[^}]*--collapsed-(?:rail|overview)-inset/);
+  expect(paneScaffoldCss).not.toMatch(/\.footer\s*\{[^}]*--collapsed-(?:rail|overview)-inset/);
+  expect(paneScaffoldCss).not.toMatch(/\.edgeFooter\s*\{[^}]*--collapsed-(?:rail|overview)-inset/);
+  // Headerless panes (such as New session / Spawn) inherit a top chrome band
+  // from the collapsed corner insets so Show sidebar never floats over the form.
+  expect(paneScaffoldCss).toMatch(
+    /\.pane:not\(:has\(>\s*\.header\)\)::before\s*\{[^}]*height:\s*max\(var\(--collapsed-rail-inset,\s*0px\),\s*var\(--collapsed-overview-inset,\s*0px\)\);/,
+  );
+
+  expect(dockviewThemeCss).toMatch(
+    /\.dv-split-view-container\.dv-horizontal\s*>\s*\.dv-view-container\s*>\s*\.dv-view:not\(:first-child\)\s*\{[^}]*--collapsed-rail-inset:\s*0px;/,
+  );
+  expect(dockviewThemeCss).toMatch(
+    /\.dv-split-view-container\.dv-horizontal\s*>\s*\.dv-view-container\s*>\s*\.dv-view:not\(:last-child\)\s*\{[^}]*--collapsed-overview-inset:\s*0px;/,
+  );
+  expect(dockviewThemeCss).toContain("--tap-min");
 });
 
 // Await the welcome/session panes' lazy-loaded modules ONCE up front so
