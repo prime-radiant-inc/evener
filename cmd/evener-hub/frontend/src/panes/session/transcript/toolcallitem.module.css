@@ -21,19 +21,14 @@
  * further down; without an intent it stays on one.
  *
  * row-gap vs column-gap, split deliberately: the column gap separates the
- * glyph/status/text on one line; the row gap is the rationale-to-call
- * coupling and must read TIGHTER than the .call padding that separates
- * separate calls (see there). */
+ * glyph/status/text on one line; the rationale and its summary share a row
+ * without a separate gap between their lines. */
 .row {
   position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   column-gap: var(--space-2);
-  /* No row gap at all: the rationale-to-call coupling comes from the two
-   * lines' own tightened line-height (see .intent/.demoted) alone, so the
-   * gap between a description and its call reads clearly tighter than the
-   * 2x8px .call padding between separate calls. */
   row-gap: 0;
   list-style: none; /* no native disclosure triangle (was the <summary> marker) */
   cursor: default;
@@ -284,9 +279,8 @@
  * block: forcing it to a 44px min-height overflows a short summary line
  * downward, so the invisible button escapes into the rows and gaps below and
  * captures taps/focus there (roborev). The overlay keeps the line's own height
- * as its hit target - which is what it always had - and only the standalone
- * intent-line trigger, which has no line box of its own, takes the floor. */
-@media (max-width: 899px) {
+ * as its hit target. Its containing line reserves the floor instead. */
+@media (max-width: 899px), (any-pointer: coarse) {
   .row[data-intent-trailing="true"] > .bodyTrigger {
     min-width: var(--tap-min);
     min-height: var(--tap-min);
@@ -547,6 +541,12 @@
   margin-left: var(--space-2);
 }
 
+/* Open's inline shell takes only one line of leading. Give it the rest
+ * of its target above and below, including on the last wrapped line. */
+.summary:has(.summaryTrailing) {
+  padding-block: max(0px, calc((var(--tap-min, 28px) - 1lh) / 2));
+}
+
 /* The disclosure-line trailing slot (an intent-only row's affordance - see
  * the [data-intent-trailing] rule above): a plain flex-none item of the row,
  * baseline-aligned with the rationale like every other line-mate; the row's
@@ -556,6 +556,8 @@
   z-index: var(--z-raised);
   display: inline-flex;
   flex: none;
+  min-height: var(--tap-min, 28px);
+  align-items: center;
 }
 
 /* The meta segment trailing an INLINE affordance (ToolRow's trailingAfter -
@@ -685,6 +687,26 @@
   border-top: 1px solid var(--edge);
   background: var(--surface-inset);
   min-width: 0;
+}
+
+@media (max-width: 899px), (any-pointer: coarse) {
+  /* The target supplies the call's vertical space on touch. Evidence begins
+   * at that row's edge instead of cancelling a desktop padding inset. */
+  .call {
+    padding-block: 0;
+  }
+
+  .body {
+    margin-block: 0;
+  }
+
+  /* The intent button is in flow. The intent-less row and second summary
+   * line own their absolute overlays, which fill but never outgrow them. */
+  .row:has(.trigger, .bodyTrigger),
+  .row[data-intent="true"] > .trigger:not(.intentOverlayTrigger),
+  .summaryLine[data-body-trigger="true"] {
+    min-height: var(--tap-min);
+  }
 }
 
 

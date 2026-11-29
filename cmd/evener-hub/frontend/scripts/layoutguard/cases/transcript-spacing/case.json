@@ -1,5 +1,5 @@
 {
-  "description": "Real TranscriptBody message spacing and TypeSpecimen rhythm bars",
+  "description": "Real transcript message and activity spacing, independent touch targets, and type specimen rhythm bars",
   "cssFiles": ["styles/global.css"],
   "viewport": { "width": 1200, "height": 900, "mobile": false, "deviceScaleFactor": 1 },
   "mutation": {

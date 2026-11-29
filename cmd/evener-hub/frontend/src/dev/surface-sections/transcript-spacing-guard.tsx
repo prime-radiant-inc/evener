@@ -2,6 +2,7 @@ import { type ItemModel, makeTranscriptDisplayConfig } from "@evener/appwire-cli
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { TranscriptBody } from "../../panes/session/transcript/TranscriptBody";
+import { workspaceStore } from "../../shell/workspace";
 import "../../styles/global.css";
 import { makeTranscriptPreviewModel } from "../../transcriptDisplay/previewFixture";
 import { requireClass } from "../../widgets/internal/requireClass";
@@ -15,7 +16,7 @@ function fixtureItem(turnId: string, id: string, type: string, text: string, fie
   return { id, turnId, type, text, status: "completed", ...fields };
 }
 
-function Fixture() {
+function Fixture({ activityOnly = false }: { activityOnly?: boolean }) {
   const conversation = makeTranscriptPreviewModel();
   conversation.turns = [
     {
@@ -34,6 +35,7 @@ function Fixture() {
     },
   ];
   const mixed = makeTranscriptPreviewModel();
+  mixed.cwd = "/repo";
   mixed.turns = [
     {
       id: "mixed",
@@ -56,18 +58,59 @@ function Fixture() {
           argumentsJSON: '{"command":"rg one-shot src"}',
           exitCode: 0,
         }),
+        fixtureItem("mixed", "after-next", "reasoning", "Check the results.", {
+          reasoningSummaries: [["Check the results."]],
+        }),
+      ],
+    },
+    {
+      id: "adjacent",
+      status: "completed",
+      items: [
+        fixtureItem("adjacent", "short-call", "commandExecution", "", {
+          toolName: "shell",
+          callId: "short",
+          description: "Inspect the headers",
+          argumentsJSON: '{"command":"ls"}',
+          output: "src",
+        }),
+        fixtureItem("adjacent", "failed-call", "commandExecution", "", {
+          toolName: "read_file",
+          callId: "failed",
+          description: "Reading the declarations before reporting a failure",
+          argumentsJSON: JSON.stringify({
+            file_path: "/repo/src/headers/declarations/with-a-very-long-filename-for-the-wrapped-open-control.hpp",
+          }),
+          error: "EACCES: cannot read fixture file",
+          status: "failed",
+        }),
+        fixtureItem("adjacent", "following-thought", "reasoning", "Inspect the permissions.", {
+          reasoningSummaries: [["Inspect the permissions."]],
+        }),
       ],
     },
   ];
+
+  const activity = (
+    <div id="mixed" style={{ maxWidth: 350, marginInline: "auto" }}>
+      <TranscriptBody
+        model={mixed}
+        config={config}
+        surface="preview"
+        sessionRef={mixed.ref}
+        sourcePaneId="spacing"
+        disclosureScope="spacing:mixed"
+      />
+    </div>
+  );
+  if (activityOnly) return activity;
 
   return (
     <>
       <div id="conversation">
         <TranscriptBody model={conversation} config={config} surface="preview" disclosureScope="spacing:conversation" />
       </div>
-      <div id="mixed" style={{ maxWidth: 350, marginInline: "auto" }}>
-        <TranscriptBody model={mixed} config={config} surface="preview" disclosureScope="spacing:mixed" />
-      </div>
+      {activity}
       <div id="specimen">
         <TypeSpecimen />
       </div>
@@ -138,6 +181,22 @@ function measureActivity() {
     }),
     callHeights: calls.map((row) => row.getBoundingClientRect().height),
     firstInset: firstCall.getBoundingClientRect().top - firstSummary.bottom,
+  };
+}
+
+export async function mountActivity() {
+  const root = createRoot(element("#root"));
+  flushSync(() => root.render(<Fixture activityOnly />));
+  await document.fonts.ready;
+  return {
+    openedFile() {
+      const state = workspaceStore.getState();
+      const doc = state.panes.find((pane) => pane.type === "doc");
+      if (!doc) return null;
+      state.closePane(doc.id);
+      return doc.params;
+    },
+    unmount: () => root.unmount(),
   };
 }
 

@@ -353,8 +353,11 @@ renderer rather than becoming a second prose summary.
 
 **Group routine work by spacing and alignment.** Leave the page visible between calls,
 with no card or vertical line around the run. A prose or notification row breaks the
-run. Intent groups and calls inside a turn share their [row insets](../../cmd/evener-hub/frontend/src/styles/surface.module.css)
-on desktop and phone.
+run. Keep the action divider even for a single call. Its hairline header has 2px of
+vertical padding per edge, and its open body starts at the header's bottom. A collapsed
+Thought takes only the space its disclosure needs. On narrow screens and coarse pointers,
+each disclosure and separate Open control owns at least 44px in the layout, including Open
+on a wrapped summary's last line. Let larger text and expanded evidence grow the row.
 
 Keep each kind icon at the head of its row. A failed call gets a quiet `--surface-1`
 band and its failure glyph even while collapsed. Opening evidence reveals it directly

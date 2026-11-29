@@ -1,5 +1,6 @@
 import { applyViewport, clearViewportOverride, evaluate } from "../../../browserGuardCdp.mjs";
 import { readFileSync } from "node:fs";
+import { checkActivity } from "./activity.mjs";
 
 const { viewport: desktopViewport } = JSON.parse(readFileSync(new URL("./case.json", import.meta.url), "utf8"));
 const phoneViewport = { width: 466, height: 678, mobile: true, touch: true, deviceScaleFactor: 3 };
@@ -46,8 +47,9 @@ export default async function assert(desktop, { page }) {
     "expected two open 1-action dividers at a 350px column width");
   check(activity.thoughtBetween && !activity.thoughtOpen && activity.exitMark, "expected collapsed Thought between the groups and the first call's exit mark");
   check(activity.lines.join("/") === "2/2", `expected 2/2 lines, got ${activity.lines.join("/")}`);
-  // Task 1 reports this interval for Task 2 without enforcing its activity target.
   const interval = activity.centers[1] - activity.centers[0];
-  const measurements = JSON.stringify({ desktop, phone, interval });
+  check(interval >= 132 && interval <= 136 && 165.953125 - interval >= 30, `reference interval ${interval}px`);
+  const interactions = await checkActivity(page, check);
+  const measurements = JSON.stringify({ desktop, phone, interval, interactions });
   return { pass: failures.length === 0, reason: [...failures, measurements].join("; ") };
 }
