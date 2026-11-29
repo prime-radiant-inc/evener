@@ -81,7 +81,7 @@ func TestDarwinUnavailableRootEvidence(t *testing.T) {
 				inventory = fmt.Sprintf("p4242\nf3\ntREG\nD0x%x\ni%d\n", device, inode)
 			}
 			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if remote == identityRestartCommand("darwin").command {
 					effects++
 					return nil, errors.New("unexpected restart")

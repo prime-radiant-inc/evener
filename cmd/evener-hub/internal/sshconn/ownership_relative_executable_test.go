@@ -63,7 +63,7 @@ func TestOwnerRelativeExecutableDeployOnly(t *testing.T) {
 					cwd = login
 				}
 				fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					switch remote {
 					case hubArgvRemote("4242"):
 						return []byte("./evener\x00hub\x00"), nil
@@ -74,8 +74,7 @@ func TestOwnerRelativeExecutableDeployOnly(t *testing.T) {
 						cwdReads++
 						return []byte("p4242\nfcwd\nn" + cwd + "\n"), nil
 					case ownerContext(cwd, []string{"HOME=/home/dev"}) + "./evener hub endpoint --json":
-						forward := append([]string(nil), argv[:12]...)
-						return base(ctx, append(forward, shellquote.RemoteWord(target)+" hub endpoint --json"), in)
+						return base(ctx, sshWithRemoteCommand(argv, shellquote.RemoteWord(target)+" hub endpoint --json"), in)
 					case pushBinaryRemote(target, int64(len("staged-binary"))):
 						writes++
 					case resolveDeployCommand("./evener"), resolveDeployCommand(project + "/./evener"), resolveDeployCommand(login + "/./evener"), resolveDeployCommand(target), createTargetCommand(target), "test -d " + shellquote.RemoteWord(project):

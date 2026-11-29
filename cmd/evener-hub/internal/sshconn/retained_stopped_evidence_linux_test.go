@@ -43,7 +43,7 @@ func TestRetainedAdhocReinstallStoppedEvidence(t *testing.T) {
 			selected.adhoc = true
 			base := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				switch {
 				case remote == selectedLockRemote(root):
 					if !repair {
@@ -159,7 +159,7 @@ func TestCrashedRetainedRepairStartsWithoutHealth(t *testing.T) {
 	selected.adhoc, selected.observe = true, nil
 	base := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		switch {
 		case repair && selected.executableAbsent && remote == host.EvenerPath+" launch-check --protocol evener-appwire-v7 --json":
 			return nil, exitStatus(t, 127)

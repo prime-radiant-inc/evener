@@ -56,7 +56,7 @@ func TestBootstrapRelativeRootServiceContext(t *testing.T) {
 				}
 				env := []string{"HOME=" + root}
 				fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					switch remote {
 					case supervisorShowRemote(supervisor{kind: supervisorSystemd, label: "evener-hub.service"}):
 						return fmt.Appendf(nil, "Id=evener-hub.service\nMainPID=%s\nUser=dev\nExecStart={ path=%s ; argv[]=%s hub --config %s ; ignore_errors=no ; }\nWorkingDirectory=%s\n", pid, resolver, resolver, config, service), nil

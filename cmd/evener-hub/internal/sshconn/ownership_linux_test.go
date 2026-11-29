@@ -109,7 +109,7 @@ func main(){
 	report.State, report.Reason, report.Running = "unavailable", "unreachable", nil
 	endpoint := binary + " hub endpoint --json --config " + config
 	fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		if remote == endpoint {
 			return json.Marshal(report)
 		}

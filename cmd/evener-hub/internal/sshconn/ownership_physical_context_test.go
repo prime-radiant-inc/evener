@@ -84,7 +84,7 @@ func TestOwnerPhysicalContext(t *testing.T) {
 				serviceStarts, adHocStarts, contextReads := 0, 0, 0
 				stop := errors.New("intercepted selected service start")
 				fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					switch {
 					case remote == "systemctl start evener-hub.service":
 						serviceStarts++
