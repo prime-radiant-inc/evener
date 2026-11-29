@@ -82,6 +82,8 @@ export function useTranscriptViewRegistration(
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const latestCaptureRef = useRef<CapturedTranscriptView | undefined>(undefined);
+  const previousAnchorEntriesRef = useRef(options.anchorEntries);
+  const foldedRunCaptureRef = useRef<CapturedTranscriptView | undefined>(undefined);
   const committedLayoutRef = useRef<CommittedVirtualListLayout | undefined>(undefined);
   const pendingRef = useRef<PendingTranscriptViewRestore | null>(
     options.initialViewCapture && captureIsCurrent(options.initialViewCapture, readView)
@@ -109,6 +111,27 @@ export function useTranscriptViewRegistration(
     const el = options.listRef?.current?.getScrollElement();
     if (el) retainedPlacements.delete(el);
     placementIdentityRef.current = { id, logicalRef };
+  }
+  // A live turn's completed calls render as standalone rows until the turn
+  // settles and its calls fold into one run row (toolRuns.ts). The coalesced
+  // row has a new virtual key, so the list's same-row measurement correction
+  // does not apply, and no viewport size changed to trip the reflow path:
+  // without a restore, the reader's place in the call they were reading is
+  // lost. The capture that holds that place is still current when this render
+  // starts, and a child's layout effect replaces it before this hook's effects
+  // run, so the transition is detected here and carried to the arming effect
+  // below.
+  if (options.anchorEntries !== previousAnchorEntriesRef.current) {
+    const previousEntries = previousAnchorEntriesRef.current;
+    previousAnchorEntriesRef.current = options.anchorEntries;
+    const held = pendingRef.current?.captured ?? latestCaptureRef.current;
+    const heldId = held?.anchorId;
+    if (held && heldId !== undefined && !held.followingBottom && previousEntries !== undefined) {
+      const heldIds = new Set([heldId, options.settlement?.resolveAnchorId(heldId)]);
+      const wasStandalone = previousEntries.some((entry) => heldIds.has(entry.id) && entry.members === undefined);
+      const movedIntoRun = options.anchorEntries?.some((entry) => entry.members?.some((member) => heldIds.has(member)));
+      if (wasStandalone && movedIntoRun) foldedRunCaptureRef.current = held;
+    }
   }
 
   const restoreAfterMeasurement = useCallback(() => {
@@ -173,8 +196,25 @@ export function useTranscriptViewRegistration(
         pending.target = undefined;
         pending.scrollRequested = false;
       }
+      // The capture can name a member call inside an expanded run: item-level
+      // rows mount each call with its own anchor, while the static inventory
+      // holds only the run row. Resolve the mounted member first, so the call's
+      // captured offset lands on the call rather than on the whole run's top.
+      // A run outside the rendered window still restores through its own row,
+      // and a closed run falls back to its summary because only that anchor is
+      // mounted.
+      const capturedAnchorId =
+        anchor === undefined ? undefined : (currentOptions.settlement?.resolveAnchorId(anchor.id) ?? anchor.id);
+      const mountedMember =
+        capturedAnchorId === undefined ? undefined : measured.find((position) => position.id === capturedAnchorId);
       const restored =
-        pending.target ?? (anchor ? restoreTopAnchor(anchor, candidates, currentOptions.settlement) : undefined);
+        mountedMember !== undefined
+          ? {
+              id: mountedMember.id,
+              index: mountedMember.index,
+              offset: anchor?.offset ?? pending.captured.anchorOffset,
+            }
+          : (pending.target ?? (anchor ? restoreTopAnchor(anchor, candidates, currentOptions.settlement) : undefined));
       if (!restored) {
         const metrics = measure(el);
         const scrollable = Math.max(0, metrics.scrollHeight - metrics.clientHeight);
@@ -190,7 +230,8 @@ export function useTranscriptViewRegistration(
         if (current) {
           if (!current.height || current.height <= 0) return;
           const sameSource =
-            anchor && positionForAnchor(anchor, candidates, currentOptions.settlement)?.id === restored.id;
+            mountedMember !== undefined ||
+            (anchor && positionForAnchor(anchor, candidates, currentOptions.settlement)?.id === restored.id);
           let desired: number;
           if (!pending.viewportReflow) {
             desired = restored.offset;
@@ -402,6 +443,31 @@ export function useTranscriptViewRegistration(
       if (state.localOpenings.has(logicalRef) !== previous.localOpenings.has(logicalRef)) retryOpeningPlacement();
     });
   }, [enabled, logicalRef]);
+
+  // A coalesced run that swallowed the held reading point arms the ordinary
+  // captured-view restore: once the run mounts, the mounted member lands at
+  // its prior viewport offset, and a closed run falls back to its summary. A
+  // reader following the live end stays pinned to the end instead.
+  useLayoutEffect(() => {
+    const captured = foldedRunCaptureRef.current;
+    if (captured === undefined) return;
+    foldedRunCaptureRef.current = undefined;
+    const currentOptions = optionsRef.current;
+    if (!currentOptions.enabled || currentOptions.readView?.alive === false) return;
+    if (currentOptions.followingBottom?.() === true) return;
+    if (!captureIsCurrent(captured, currentOptions.readView)) return;
+    pendingRef.current = {
+      captured,
+      readView: currentOptions.readView,
+      positioningRevision: currentOptions.readView?.positioningRevision,
+      restoreFocus: false,
+      scrollRequested: false,
+      anchorRestored: false,
+      focusScrollRequested: false,
+      viewportReflow: false,
+    };
+    restoreAfterMeasurement();
+  });
 
   // A virtualizer notification can precede its sizer's DOM commit. Retry
   // after each commit as well as from the actual measurement callback.

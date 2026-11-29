@@ -22,6 +22,7 @@ export function mountReaderScene(
   id: string,
   rowHeights = [1600, 1000],
   widget?: { estimate: number; viewportHeight: number },
+  loadOlder?: () => Promise<void>,
 ) {
   const pane: OpenPaneRecord = { id, type: "transcript", params: { ref: id }, slot: "main" };
   workspaceStore.setState((state) => ({ panes: [...state.panes, pane], focusedPaneId: id }));
@@ -52,6 +53,7 @@ export function mountReaderScene(
   let layout: CommittedVirtualListLayout | undefined;
   let scrollFlow: ReturnType<typeof useTranscriptScroll> | undefined;
   const tools = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
+  const requestOlder = loadOlder ?? (async () => {});
   function Reader({ initial }: { initial?: CapturedTranscriptView }) {
     const config = useStore(transcriptDisplayStore, (state) => state.local.desktop ?? tools);
     const flow = useTranscriptScroll({
@@ -59,7 +61,7 @@ export function mountReaderScene(
       model,
       listRef,
       initialViewCapture: initial,
-      loadOlder: async () => {},
+      loadOlder: requestOlder,
       renderedRowCount: model.turns.length,
       anchorEntries,
       onReaderIntent: view.supersedePositioning,
@@ -71,6 +73,7 @@ export function mountReaderScene(
       listRef,
       jumpToBottom: flow.jumpToBottom,
       markGesture: flow.markGesture,
+      requestOlder: flow.requestOlderAtTop,
       onPositioningCommand: view.supersedePositioning,
     });
     const registration = useTranscriptViewRegistration({

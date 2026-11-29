@@ -287,6 +287,10 @@ export interface UseTranscriptScrollResult {
   /** Whether the reader is up in history (see markReaderScrolledUp). The paging
    * row re-checks its own geometry against this. */
   isReaderScrolledUp: () => boolean;
+  /** The guarded older-page request an upward input at an already-at-top port
+   * makes. The chord itself cannot move the port, so useTranscriptScrollKeys
+   * forwards its top-boundary chords through this demand. */
+  requestOlderAtTop: () => void;
   /** Capture the top stable row immediately before changing view mode. */
   captureViewAnchor: () => void;
   /** Finish a pending restore after VirtualList reports new measurements. */
@@ -1819,6 +1823,10 @@ export function useTranscriptScroll({
     markGesture,
     markReaderScrolledUp,
     isReaderScrolledUp,
+    // The request an upward input at an already-at-top port makes: the port
+    // cannot move, so no scroll event carries the demand. useTranscriptScrollKeys
+    // forwards its own top-boundary chords through this same guarded request.
+    requestOlderAtTop: () => requestOlderAtTopRef.current?.(),
     pillVisible,
     // needs-you is gated on VISIBILITY, not on a nonzero count: an awaiting
     // flip that lands after the reader scrolled away (no new items at all)

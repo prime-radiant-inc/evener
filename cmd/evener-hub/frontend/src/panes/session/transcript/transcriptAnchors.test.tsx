@@ -654,7 +654,7 @@ test("an expanded tool run keeps the reading call in place when an older page pr
   } = {
     width: 500,
     viewportHeight: 400,
-    rowHeights: [640, 0],
+    rowHeights: [640, 1000, 0],
     entryBoxes: {
       '[data-view-anchor-id="b"]': { top: 100, height: 40 },
       '[data-view-anchor-id="c"]': { top: 200, height: 40 },
@@ -786,6 +786,187 @@ test("an expanded tool run keeps the reading call when the prepend also inserts 
     // displacement the reading point has to pay.
     expect(port.scrollTop).toBe(258);
     expect(port.querySelector<HTMLElement>('[data-view-anchor-id="b"]')?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+// A width reflow must restore the call the reader is looking at, not the
+// expanded run's summary above it. The run's static anchor is the only one the
+// inventory knows, so the mounted member anchor has to win.
+test("an expanded tool run restores the reading call through a width reflow", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 0],
+    entryBoxes: {
+      '[data-view-anchor-id="a"]': { top: 0, height: 40 },
+      '[data-view-anchor-id="b"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="c"]': { top: 80, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const items = [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")];
+  const model = { ...makeTranscriptPreviewModel(), turns: [{ id: "t1", status: "completed", items }] };
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(
+      <TranscriptBody
+        model={model}
+        config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+        surface="readOnly"
+        disclosureScope="run-width-reflow"
+        viewId="run-width-reflow"
+        listRef={listRef}
+      />,
+    );
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    // Full renders the run open, so every member has its own mounted anchor.
+    expect(port.querySelector('[data-view-anchor-id="c"]')).not.toBeNull();
+    await act(async () => {
+      port.scrollTop = 100;
+      fireEvent.scroll(port);
+    });
+    const readingCall = () => port.querySelector<HTMLElement>('[data-view-anchor-id="c"]');
+    expect(readingCall()?.getBoundingClientRect().top).toBe(-20);
+
+    geometry.width = 352;
+    geometry.rowHeights[0] = 700;
+    geometry.entryBoxes['[data-view-anchor-id="c"]'] = { top: 80, height: 60 };
+    await act(async () => external.notify());
+    await waitFor(() => expect(port.scrollTop).toBe(120));
+    expect(readingCall()?.getBoundingClientRect().top).toBe(-40);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+// A live turn renders its completed calls as standalone rows, then folds them
+// into one run row with a new virtual key when it settles. Nothing changes the
+// viewport size, so the reflow path never runs; the reading call must still
+// keep its place once the run mounts.
+test("a live turn's coalesced run keeps the reading call where it was", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes?: Record<string, { top: number; height: number }>;
+  } = { width: 500, viewportHeight: 400, rowHeights: [300, 200, 200, 200, 1000, 0] };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const opener = { id: "u", turnId: "t1", type: "userMessage", text: "look around", status: "completed" } as ItemModel;
+  const items = [opener, toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "read_file")];
+  const tail = readingRow("tail");
+  const live = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "inProgress", items }, tail],
+  } as unknown as ThreadModel;
+  const settled = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "completed", items }, tail],
+  } as unknown as ThreadModel;
+  const body = (model: ThreadModel) => (
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+      surface="readOnly"
+      disclosureScope="live-fold"
+      viewId="live-fold"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(live));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = 720;
+      fireEvent.scroll(port);
+    });
+    const readingCall = () => port.querySelector<HTMLElement>('[data-view-anchor-id="c"]');
+    expect(readingCall()?.getBoundingClientRect().top).toBe(-20);
+
+    geometry.rowHeights = [300, 700, 1000, 0];
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="run:a"]': { top: 0, height: 700 },
+      '[data-view-anchor-id="a"]': { top: 0, height: 200 },
+      '[data-view-anchor-id="b"]': { top: 240, height: 200 },
+      '[data-view-anchor-id="c"]': { top: 480, height: 200 },
+    };
+    mounted.rerender(body(settled));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await waitFor(() => expect(port.scrollTop).toBe(800));
+    expect(readingCall()?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("a live turn's coalesced run keeps a following reader on the live end", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+  } = { width: 500, viewportHeight: 400, rowHeights: [300, 200, 200, 200, 1000, 0] };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const opener = { id: "u", turnId: "t1", type: "userMessage", text: "look around", status: "completed" } as ItemModel;
+  const items = [opener, toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "read_file")];
+  const tail = readingRow("tail");
+  const live = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "inProgress", items }, tail],
+  } as unknown as ThreadModel;
+  const settled = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "completed", items }, tail],
+  } as unknown as ThreadModel;
+  const body = (model: ThreadModel) => (
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+      surface="readOnly"
+      disclosureScope="live-fold-bottom"
+      viewId="live-fold-bottom"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(live));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = Number.MAX_SAFE_INTEGER;
+      fireEvent.scroll(port);
+    });
+    expect(captureTranscriptView("live-fold-bottom")).toMatchObject({ followingBottom: true });
+
+    geometry.rowHeights = [300, 700, 1000, 0];
+    mounted.rerender(body(settled));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await waitFor(() => expect(port.scrollTop + port.clientHeight).toBeGreaterThanOrEqual(port.scrollHeight - 1.5));
   } finally {
     mounted?.unmount();
     external.restore();

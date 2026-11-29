@@ -29,7 +29,10 @@ function keydown(init: KeyboardEventInit): KeyboardEvent {
 // A VirtualListHandle double whose scroll element is a real (layout-free)
 // jsdom div: scrollTop assignment sticks in jsdom, and clientHeight is
 // defined explicitly (500px) so the page-scroll step has geometry to read.
-function renderPaneKeys(paneId: string, { mounted = true }: { mounted?: boolean } = {}) {
+function renderPaneKeys(
+  paneId: string,
+  { mounted = true, requestOlder }: { mounted?: boolean; requestOlder?: () => void } = {},
+) {
   const el = document.createElement("div");
   Object.defineProperty(el, "clientHeight", { value: 500, configurable: true });
   document.body.appendChild(el);
@@ -54,7 +57,7 @@ function renderPaneKeys(paneId: string, { mounted = true }: { mounted?: boolean 
   });
   const markReaderScrolledUp = vi.fn();
   const hook = renderHook(() =>
-    useTranscriptScrollKeys({ paneId, listRef, jumpToBottom, markGesture, markReaderScrolledUp }),
+    useTranscriptScrollKeys({ paneId, listRef, jumpToBottom, markGesture, markReaderScrolledUp, requestOlder }),
   );
   return { el, scrollToIndex, jumpToBottom, markGesture, markReaderScrolledUp, markedAt, unmount: hook.unmount };
 }
@@ -403,4 +406,59 @@ test("an unfocused pane's up-chord reports nothing", () => {
 
   expect(a.markReaderScrolledUp).not.toHaveBeenCalled();
   expect(b.markReaderScrolledUp).toHaveBeenCalledTimes(1);
+});
+
+// A port already at its top cannot move, so the chord's write is clamped away
+// and no scroll event can carry the reader's demand for history. The chord
+// forwards that demand through the same guarded older-page request wheel and
+// touch input use.
+test.each([
+  ["Alt+ArrowUp", { key: "ArrowUp", code: "ArrowUp", altKey: true }],
+  ["Alt+Shift+ArrowUp", { key: "ArrowUp", code: "ArrowUp", altKey: true, shiftKey: true }],
+  ["Alt+Home", { key: "Home", code: "Home", altKey: true }],
+])("%s at the top requests the older page", (_label, chord) => {
+  const requestOlder = vi.fn();
+  const a = renderPaneKeys("pane_a", { requestOlder });
+  workspaceStore.setState({ focusedPaneId: "pane_a" });
+  clampScrollTop(a.el, 2000);
+  a.el.scrollTop = 0;
+
+  document.body.dispatchEvent(keydown(chord));
+
+  expect(requestOlder).toHaveBeenCalledOnce();
+  expect(a.el.scrollTop).toBe(0);
+});
+
+test("up-chords below the top scroll without requesting the older page", () => {
+  const requestOlder = vi.fn();
+  const a = renderPaneKeys("pane_a", { requestOlder });
+  workspaceStore.setState({ focusedPaneId: "pane_a" });
+  a.el.scrollTop = 1000;
+
+  document.body.dispatchEvent(keydown({ key: "ArrowUp", code: "ArrowUp", altKey: true }));
+  document.body.dispatchEvent(keydown({ key: "ArrowUp", code: "ArrowUp", altKey: true, shiftKey: true }));
+  document.body.dispatchEvent(keydown({ key: "Home", code: "Home", altKey: true }));
+
+  expect(requestOlder).not.toHaveBeenCalled();
+});
+
+test("a Find landing at the top does not page, and Alt+ArrowUp there does", async () => {
+  const loadOlder = vi.fn(async () => {});
+  const scene = mountReaderScene("find-landing-top", undefined, undefined, loadOlder);
+  try {
+    // The reader's own upward wheel at 900 is not a top-boundary request.
+    await scene.start();
+    const requestedBeforeLanding = loadOlder.mock.calls.length;
+    await act(async () => scene.flow().jumpToRow(0));
+    await act(async () => scene.external.notify());
+    expect(scene.port().scrollTop).toBe(0);
+    expect(loadOlder).toHaveBeenCalledTimes(requestedBeforeLanding);
+
+    await act(async () => {
+      document.body.dispatchEvent(keydown({ key: "ArrowUp", code: "ArrowUp", altKey: true }));
+    });
+    expect(loadOlder).toHaveBeenCalledTimes(requestedBeforeLanding + 1);
+  } finally {
+    scene.dispose();
+  }
 });

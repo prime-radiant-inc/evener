@@ -322,6 +322,17 @@ func TestAgentCascadeBrowser(t *testing.T) {
 			text := cascadeRoleToken(role)
 			if role <= 6 {
 				text += "\n\n" + strings.Repeat(fmt.Sprintf("Scope %d retained transcript paragraph.\n\n", role), 100)
+				// The interruption measurement holds a reading point across a
+				// transcript column change and needs the selected tall entry to
+				// re-measure. Paragraphs of varied length cross the line-wrap
+				// boundary when the column narrows; the uniform short lines above
+				// keep their height at every width, which leaves the row untouched.
+				var reflow strings.Builder
+				for width := 60; width <= 140; width += 2 {
+					reflow.WriteString(strings.TrimSpace(strings.Repeat("kept ", width/5) + strings.Repeat("k", width%5)))
+					reflow.WriteString("\n\n")
+				}
+				text += reflow.String()
 			}
 			toolOwners[call.ToolCallID()] = role
 			call.RespondToolCall("communicate", communicateArgs(text))
