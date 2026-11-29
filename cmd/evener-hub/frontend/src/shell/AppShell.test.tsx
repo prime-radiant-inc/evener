@@ -51,13 +51,10 @@ const ALL_FEATURES_OFF = {
   auth: false,
 };
 
-const appShellCss = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "AppShell.module.css"), "utf8").replace(
-  /\/\*[\s\S]*?\*\//g,
-  "",
-);
 const shellDir = dirname(fileURLToPath(import.meta.url));
 const readStrippedCss = (relPath: string): string =>
   readFileSync(join(shellDir, relPath), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const appShellCss = readStrippedCss("AppShell.module.css");
 
 test("keeps the desktop shell full-bleed contract in AppShell.module.css", () => {
   expect(appShellCss).not.toContain("padding: var(--space-4);");
@@ -87,16 +84,19 @@ test("anchors collapsed sidebar chips in top chrome without squeezing workspace 
   expect(railHostCss).toMatch(/\.chipBar\s*\{[^}]*left:\s*0;/);
   expect(activityBarCss).toMatch(/\.chipBar\s*\{[^}]*right:\s*0;/);
 
+  expect(appShellCss).toMatch(
+    /\.content\s*\{[^}]*--collapsed-chip-inset:\s*calc\(var\(--space-3\)\s*\*\s*2\s*\+\s*var\(--space-6\)\);/,
+  );
   expect(appShellCss).toMatch(/\.content\s*\{[^}]*--collapsed-rail-inset:\s*0px;/);
   expect(appShellCss).toMatch(/\.content\s*\{[^}]*--collapsed-overview-inset:\s*0px;/);
   expect(appShellCss).toMatch(
-    /\.content:has\(>\s*\[data-rail-chip\]\)\s*\{[^}]*--collapsed-rail-inset:\s*calc\(var\(--space-3\)\s*\*\s*2\s*\+\s*var\(--space-6\)\);/,
+    /\.content:has\(>\s*\[data-rail-chip\]\)\s*\{[^}]*--collapsed-rail-inset:\s*var\(--collapsed-chip-inset\);/,
   );
   expect(appShellCss).toMatch(
-    /\.content:has\(>\s*\[data-overview-chip\]\)\s*\{[^}]*--collapsed-overview-inset:\s*calc\(var\(--space-3\)\s*\*\s*2\s*\+\s*var\(--space-6\)\);/,
+    /\.content:has\(>\s*\[data-overview-chip\]\)\s*\{[^}]*--collapsed-overview-inset:\s*var\(--collapsed-chip-inset\);/,
   );
   expect(appShellCss).toMatch(
-    /@media\s*\(any-pointer:\s*coarse\)\s*\{[\s\S]*?--collapsed-rail-inset:\s*calc\(var\(--space-2\)\s*\*\s*2\s*\+\s*var\(--tap-min\)\);/,
+    /@media\s*\(any-pointer:\s*coarse\)\s*\{[\s\S]*?--collapsed-chip-inset:\s*calc\(var\(--space-2\)\s*\*\s*2\s*\+\s*var\(--tap-min\)\);/,
   );
 
   expect(paneScaffoldCss).toMatch(
@@ -117,6 +117,7 @@ test("anchors collapsed sidebar chips in top chrome without squeezing workspace 
   );
   expect(dockviewThemeCss).toContain("--tap-min");
 });
+
 // Await the welcome/session panes' lazy-loaded modules ONCE up front so
 // React.lazy resolves from a warm module cache - mirrors App.test.tsx's own
 // beforeAll pattern for the same reason: the slow part of lazy-loading is

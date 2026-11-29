@@ -14,8 +14,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  min-height: calc(var(--space-3) * 2 + var(--space-6));
-  padding: var(--space-3) var(--space-5);
+  min-height: var(--collapsed-chip-inset, calc(var(--space-3) * 2 + var(--space-6)));
+  padding-block: var(--space-3);
   padding-left: max(var(--space-5), var(--collapsed-rail-inset, 0px));
   padding-right: max(var(--space-5), var(--collapsed-overview-inset, 0px));
   background: transparent;
@@ -24,7 +24,7 @@
 
 @media (any-pointer: coarse) {
   .header {
-    min-height: calc(var(--space-2) * 2 + var(--tap-min));
+    min-height: var(--collapsed-chip-inset, calc(var(--space-2) * 2 + var(--tap-min)));
     padding-block: var(--space-2);
   }
 }
