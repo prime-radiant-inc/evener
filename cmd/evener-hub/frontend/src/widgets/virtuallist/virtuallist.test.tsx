@@ -2404,6 +2404,97 @@ describe("anchorToEnd", () => {
     }
   });
 
+  // A long reply ends in a Mermaid diagram inside the same entry, so the
+  // entry's own height changes with the diagram. The prose paragraph the
+  // reader is on does not move, which is what the leaf check measures.
+  test("a diagram shrinking below the prose of the reply being read leaves a forward reader where they are", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 6000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-prose]": { top: 900, height: 40 },
+        "[data-diagram]": { top: 1100, height: 180 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      const entry = rowElement?.querySelector<HTMLElement>('[data-view-anchor-id="entry-1"]');
+      if (!rowElement || !entry) return undefined;
+      const rect = entry.getBoundingClientRect();
+      return {
+        row: 1,
+        id: "entry-1",
+        offset: rect.top - element.getBoundingClientRect().top,
+        offsetInRow: rect.top - rowElement.getBoundingClientRect().top,
+        height: rect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <div data-view-anchor-id={`entry-${index}`}>
+            <p data-prose="">prose {index}</p>
+            <p data-diagram="">diagram {index}</p>
+          </div>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      await scroll(6800);
+      await scroll(6900);
+      expect(current().scrollDirection).toBe("forward");
+      // The placeholder settles from 180px to 20px, below the prose.
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) - 160;
+      geometry.entryBoxes["[data-diagram]"].height = 20;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6900);
+      expect(current().scrollOffset).toBe(6900);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      vi.useRealTimers();
+    }
+  });
+
   test("expanding a collapsed tool above the reader does not follow a later entry's movement", async () => {
     const scene = await renderSplitEntryRow();
     try {

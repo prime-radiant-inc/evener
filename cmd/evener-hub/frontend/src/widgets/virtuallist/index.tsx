@@ -901,7 +901,10 @@ export function VirtualList({
         if (snapshot) measuredKeySnapshotRef.current = null;
         const wasMeasured =
           snapshot?.wasMeasured ?? (instance.itemSizeCache.has(item.key) || measuredKeysRef.current.has(item.key));
-        if (wasMeasured && backward && item.start < offset && item.end > offset) {
+        // A shrink moved content inside this row, in either scroll direction,
+        // and the leaf's own displacement is the only thing that separates a
+        // resize below the reading line from one that moved the reader's entry.
+        if (wasMeasured && (backward || _delta < 0) && item.start < offset && item.end > offset) {
           const decision = crossingDecision(item, instance, offset);
           if (decision !== undefined) return decision;
         }
