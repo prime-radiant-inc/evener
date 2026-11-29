@@ -2,6 +2,7 @@ import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, 
 import { Sheet } from "../../widgets";
 import { NavigationChromeProvider } from "../navigationChrome";
 import { RailNavigationActions } from "../rail/RailNavigationActions";
+import { SidebarIcon } from "../rail/railIcons";
 import { useWorkspaceStore } from "../workspace";
 import { IPhoneSessionsToolbar } from "./IPhoneSessionsToolbar";
 import styles from "./MobilePanel.module.css";
@@ -86,6 +87,11 @@ export function MobilePanel({
           onClose={onClose}
           title="Sessions"
           hideHeader={compactHeader}
+          dismissControl={
+            !edgeGutter && !compactHeader
+              ? { placement: "leading", icon: <SidebarIcon />, label: "Hide Sessions" }
+              : undefined
+          }
           headerActions={compactHeader ? undefined : <RailNavigationActions />}
           size="wide"
           panelClassName={panelClassName}
