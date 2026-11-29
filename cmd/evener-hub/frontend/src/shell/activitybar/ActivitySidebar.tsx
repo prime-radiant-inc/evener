@@ -42,6 +42,7 @@ import { DisclosurePersistenceContext } from "../../widgets/disclosure/disclosur
 import { requireClass } from "../../widgets/internal/requireClass";
 import { chromeStore } from "../chromeStore";
 import { EdgeResizeHandle } from "../EdgeResizeHandle";
+import { useMobileOverlayPortalHost } from "../mobileOverlayPortal";
 import { OverviewIcon } from "../rail/railIcons";
 import { ScopeCrumbs } from "../statusbar/ScopeCrumbs";
 import { type ActivityTab, deriveScope } from "../statusbar/statusScope";
@@ -138,6 +139,7 @@ function ActivitySidebarFrame({
   // Show control and the workspace settle immediately (RailHost's
   // DesktopRailFrame does the same for the rail).
   const open = useActivitySidebarStore((state) => state.open);
+  const portalHost = useMobileOverlayPortalHost();
   if (mobile && edgeGutter !== undefined) {
     return createPortal(
       <FocusScope className={CLASS.mobilePortal} trap={open} autoFocus={false}>
@@ -164,7 +166,7 @@ function ActivitySidebarFrame({
           <ActivityEdgeGutter edgeGutter={edgeGutter} />
         </aside>
       </FocusScope>,
-      document.body,
+      portalHost ?? document.body,
     );
   }
   const exiting = !mobile && !open;

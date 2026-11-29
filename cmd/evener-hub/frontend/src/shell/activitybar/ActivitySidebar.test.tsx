@@ -42,6 +42,7 @@ import { requireClass } from "../../widgets/internal/requireClass";
 import { installSwitchableViewport } from "../appShellTestUtils";
 import { chromeStore, resetChromeStoreForTests } from "../chromeStore";
 import { ClientProvider } from "../clientContext";
+import { MobileOverlayPortalProvider } from "../mobileOverlayPortal";
 import { conversationPaneLifetime } from "../paneLifetime";
 import { installFocusedScope } from "../statusbar/scopeTestUtils";
 import { resetMobileViewportForTests } from "../useIsMobile";
@@ -938,44 +939,56 @@ test("mobile Overview renders edgeGutter inside its dialog FocusScope and omits 
   connectionStore.getState().connect(activityClient());
   installFocusedScope(ref);
   activitySidebarStore.getState().openWith("about");
-  render(
-    <MotionProvider>
-      <div data-testid="clipped-shell" style={{ overflowX: "clip" }}>
-        <ActivitySidebarUnderTest
-          mobile
-          hideHeaderClose
-          edgeGutter={
-            <div role="toolbar" aria-label="Overview actions" data-home-toolbar="right">
-              <button type="button" aria-pressed="true">
-                Overview
-              </button>
-              <button type="button">Sessions</button>
-            </div>
-          }
-        />
-      </div>
-    </MotionProvider>,
-  );
-  const clippedShell = screen.getByTestId("clipped-shell");
-  const sidebar = await screen.findByTestId("activity-sidebar");
-  expect(sidebar.getAttribute("role")).toBe("dialog");
-  expect(within(sidebar).queryByRole("button", { name: "Hide Overview" })).toBeNull();
-  const toolbar = within(sidebar).getByRole("toolbar", { name: "Overview actions" });
-  expect(toolbar).toBeTruthy();
-  // Portaling the mobile Overview + gutter to document.body keeps WebKit from
-  // clipping the fixed gutter rail against .content's overflow-x: clip boundary.
-  expect(clippedShell.contains(sidebar)).toBe(false);
-  expect(clippedShell.contains(toolbar)).toBe(false);
-  expect(document.body.contains(sidebar)).toBe(true);
-  // The gutter stays outside the sliding/glass .sidebarMobile surface and its
-  // clipped reading host so fixed controls neither slide with the transform nor
-  // inherit an overflow-x: clip ancestor.
-  const tablist = within(sidebar).getByRole("tablist");
-  expect(tablist.closest(`.${styles.sidebarMobile}`)).toBeTruthy();
-  expect(tablist.closest(`.${styles.mobileSurface}`)).toBeTruthy();
-  expect(toolbar.closest(`.${styles.sidebarMobile}`)).toBeNull();
-  expect(toolbar.closest(`.${styles.mobileSurface}`)).toBeNull();
-  expect(sidebar.className.split(/\s+/)).not.toContain(styles.sidebarMobile);
+  const overlayHost = document.createElement("div");
+  const paletteSibling = document.createElement("div");
+  document.body.append(overlayHost, paletteSibling);
+  try {
+    render(
+      <MotionProvider>
+        <MobileOverlayPortalProvider value={overlayHost}>
+          <div data-testid="clipped-shell" style={{ overflowX: "clip" }}>
+            <ActivitySidebarUnderTest
+              mobile
+              hideHeaderClose
+              edgeGutter={
+                <div role="toolbar" aria-label="Overview actions" data-home-toolbar="right">
+                  <button type="button" aria-pressed="true">
+                    Overview
+                  </button>
+                  <button type="button">Sessions</button>
+                </div>
+              }
+            />
+          </div>
+        </MobileOverlayPortalProvider>
+      </MotionProvider>,
+    );
+    const clippedShell = screen.getByTestId("clipped-shell");
+    const sidebar = await screen.findByTestId("activity-sidebar");
+    expect(sidebar.getAttribute("role")).toBe("dialog");
+    expect(within(sidebar).queryByRole("button", { name: "Hide Overview" })).toBeNull();
+    const toolbar = within(sidebar).getByRole("toolbar", { name: "Overview actions" });
+    expect(toolbar).toBeTruthy();
+    // Portaling the mobile Overview + gutter into the unclipped shell overlay
+    // host keeps WebKit from clipping the fixed gutter rail against .content's
+    // overflow-x: clip while keeping Overview ordered before CommandPalette.
+    expect(clippedShell.contains(sidebar)).toBe(false);
+    expect(clippedShell.contains(toolbar)).toBe(false);
+    expect(overlayHost.contains(sidebar)).toBe(true);
+    expect(Boolean(sidebar.compareDocumentPosition(paletteSibling) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    // The gutter stays outside the sliding/glass .sidebarMobile surface and its
+    // clipped reading host so fixed controls neither slide with the transform nor
+    // inherit an overflow-x: clip ancestor.
+    const tablist = within(sidebar).getByRole("tablist");
+    expect(tablist.closest(`.${styles.sidebarMobile}`)).toBeTruthy();
+    expect(tablist.closest(`.${styles.mobileSurface}`)).toBeTruthy();
+    expect(toolbar.closest(`.${styles.sidebarMobile}`)).toBeNull();
+    expect(toolbar.closest(`.${styles.mobileSurface}`)).toBeNull();
+    expect(sidebar.className.split(/\s+/)).not.toContain(styles.sidebarMobile);
+  } finally {
+    overlayHost.remove();
+    paletteSibling.remove();
+  }
 });
 
 test("the held column's origin crumb routes to the retained origin pane", async () => {

@@ -3828,6 +3828,47 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
         throw new Error(`Duo ${edge} Overview modal pressed/header contract failed: ${JSON.stringify(overviewSettled)}`);
       }
 
+      // Opening Command palette (Cmd+K) while Duo Overview is open must paint
+      // and hit-test the palette input and results above Overview.
+      await evaluate(send, "import('/src/shell/palette/paletteController.ts').then(({ openPalette }) => openPalette())");
+      await waitForDom(
+        send,
+        `Boolean(document.querySelector('[role="dialog"][aria-label="Command palette"] input, [role="dialog"] input[aria-label*="Search"], [role="dialog"] [role="combobox"]'))`,
+        `Duo ${edge} Command palette over Overview`,
+      );
+      await settleFiniteAnimations(send);
+      const paletteOverOverview = await evaluate(
+        send,
+        `(() => {
+          const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+          const palette = dialogs.find((d) => d.getAttribute('data-testid') !== 'activity-sidebar') ?? null;
+          const input = palette?.querySelector('input') ?? null;
+          const option = palette?.querySelector('[role="option"]') ?? null;
+          const hit = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return Boolean(top && (top === el || el.contains(top) || (palette && palette.contains(top))));
+          };
+          return {
+            hasPalette: Boolean(palette),
+            inputHit: hit(input),
+            optionHit: hit(option),
+          };
+        })()`,
+      );
+      if (!paletteOverOverview.hasPalette || !paletteOverOverview.inputHit || !paletteOverOverview.optionHit) {
+        throw new Error(`Duo ${edge} Command palette occluded by Overview: ${JSON.stringify(paletteOverOverview)}`);
+      }
+      await pressKey(send, "Escape", "Escape", 27);
+      await waitForDom(
+        send,
+        `[...document.querySelectorAll('[role="dialog"]')].every((d) => d.getAttribute('data-testid') === 'activity-sidebar')`,
+        `Duo ${edge} Command palette closed over Overview`,
+      );
+      await settleFiniteAnimations(send);
+
       await clickControl(send, overviewModalSessionsSel);
       await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(drawerSessionsSel)}))`, `Duo ${edge} reopened drawer Sessions`);
       const reopenedImmediate = await evaluate(send, readCenter(drawerSessionsSel));
