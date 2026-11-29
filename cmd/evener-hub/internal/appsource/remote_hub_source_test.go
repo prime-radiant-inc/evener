@@ -688,7 +688,7 @@ func TestRemoteHubSourceReadThreadTranslatesDelegateResultRefs(t *testing.T) {
 func delegateResultRef(t *testing.T, output string) string {
 	t.Helper()
 	var parsed struct {
-		TranscriptRef string `json:"transcript_ref"`
+		TranscriptRef string `json:"transcript_ref"` //nolint:tagliatelle // the wire field is snake_case
 	}
 	if err := json.Unmarshal([]byte(output), &parsed); err != nil {
 		t.Fatalf("decode delegate result %q: %v", output, err)
