@@ -48,14 +48,17 @@ async function measureTopBar(send) {
     `(() => {
     const bar = document.querySelector('[data-testid="topbar"]');
     const sessions = bar?.querySelector('button[aria-label^="Sessions"]');
+    const mark = bar?.querySelector('[data-testid="topbar-mark"]');
     const title = bar?.querySelector('[data-testid="topbar-title"]');
     if (bar === null || sessions === null || title === null) return null;
     const sessionsRect = sessions.getBoundingClientRect();
+    const markRect = mark?.getBoundingClientRect() ?? null;
     const titleRect = title.getBoundingClientRect();
     return {
       drawerLeads: bar.hasAttribute('data-drawer-leads'),
       isSession: bar.getAttribute('data-session') === 'true',
       sessions: { left: sessionsRect.left, right: sessionsRect.right, top: sessionsRect.top, bottom: sessionsRect.bottom },
+      mark: markRect ? { left: markRect.left, right: markRect.right, top: markRect.top, bottom: markRect.bottom } : null,
       title: { left: titleRect.left, right: titleRect.right },
       barWidth: bar.getBoundingClientRect().width,
     };
@@ -69,8 +72,27 @@ async function measureHideSessions(send) {
     `(() => {
       const btn = document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]');
       const r = btn?.getBoundingClientRect();
-      return r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, hasSvg: Boolean(btn.querySelector('svg')) } : null;
+      const drawerMark = document.querySelector('[role="dialog"] [data-testid="drawer-mark"]')?.getBoundingClientRect();
+      return r
+        ? {
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+            hasSvg: Boolean(btn.querySelector('svg')),
+            hasDrawerMark: Boolean(drawerMark && drawerMark.width > 0 && drawerMark.height > 0),
+          }
+        : null;
     })()`,
+  );
+}
+
+function assertMarkBetweenSessionsAndTitle(result, label) {
+  assert.ok(
+    result.mark !== null &&
+      result.sessions.right <= result.mark.left + 0.5 &&
+      result.mark.right <= result.title.left + 0.5,
+    `the ${label} topbar mark sits between Sessions and title (${JSON.stringify(result)})`,
   );
 }
 
@@ -106,6 +128,7 @@ export async function checkTopBarDrawerPlacement(endpoint, vitePort) {
         welcome.sessions.right <= welcome.title.left + 0.5,
         `the Sessions trigger sits left of the title (${welcome.sessions.right} > ${welcome.title.left})`,
       );
+      assertMarkBetweenSessionsAndTitle(welcome, "Welcome");
       const titleCenter = (welcome.title.left + welcome.title.right) / 2;
       assert.ok(
         Math.abs(titleCenter - welcome.barWidth / 2) <= 0.5,
@@ -117,6 +140,7 @@ export async function checkTopBarDrawerPlacement(endpoint, vitePort) {
       const welcomeHide = await measureHideSessions(send);
       assert.ok(
         welcomeHide?.hasSvg &&
+          welcomeHide.hasDrawerMark &&
           Math.abs(welcomeHide.left - welcome.sessions.left) <= 1 &&
           Math.abs(welcomeHide.top - welcome.sessions.top) <= 1,
         `Welcome Hide Sessions (${JSON.stringify(welcomeHide)}) must align with top-left opener (${JSON.stringify(welcome.sessions)})`,
@@ -141,6 +165,10 @@ export async function checkTopBarDrawerPlacement(endpoint, vitePort) {
       assert.notEqual(settings, null, "the settings top bar renders its title and trigger");
       if (settings === null) throw new Error("unreachable");
       assert.equal(settings.drawerLeads, false, "a Back-owning pane keeps the bar in normal order");
+      assert.ok(
+        settings.mark !== null && settings.mark.right <= settings.title.left + 0.5,
+        `the Settings topbar mark sits left of the title (${JSON.stringify(settings)})`,
+      );
       assert.ok(
         settings.sessions.left >= settings.title.right - 0.5,
         `the Sessions trigger stays right of the title behind Back (${settings.sessions.left} < ${settings.title.right})`,
@@ -174,6 +202,7 @@ export async function checkTopBarDrawerPlacement(endpoint, vitePort) {
         session.sessions.right <= session.title.left + 0.5,
         `the session Sessions trigger sits left of the title (${session.sessions.right} > ${session.title.left})`,
       );
+      assertMarkBetweenSessionsAndTitle(session, "session");
       await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label^="Sessions"]').click()`);
       await wait(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
       await settle(send);

@@ -84,6 +84,7 @@ import {
 import { attentionEntryOwnsReader, goBackInAttentionHistory, publishFocusedPaneURL } from "../attentionHistory";
 import { ConversationHandoffBoundary } from "../ConversationHandoffBoundary";
 import { ReaderHeaderPinContext, useChromeStore } from "../chromeStore";
+import { EvenerMark } from "../EvenerMark";
 import {
   hasIPhonePaneNavigation,
   hasIPhoneSessionHeader,
@@ -1185,6 +1186,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     workspaceStore.getState().openPane("session", { ref });
   }
 
+  const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && focusedSessionRef === undefined;
   return (
     <div
       className={styles.host}
@@ -1232,9 +1234,10 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
             data-testid="topbar"
             data-collapsed={topBarCollapsed ? "true" : undefined}
             data-session={focusedSessionRef === undefined ? undefined : "true"}
-            data-drawer-leads={drawer !== null && !showBack && focusedSessionRef === undefined ? "" : undefined}
+            data-drawer-leads={drawerLeads ? "" : undefined}
           >
             {!actionsAtEdge && leading}
+            {!boardVisible && <EvenerMark className={styles.topBarMark} testId="topbar-mark" />}
             <Title className={styles.stackTitle} data-testid="topbar-title">
               {paneTitle}
             </Title>

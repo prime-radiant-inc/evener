@@ -575,6 +575,7 @@ async function measureCollapsedChips(page) {
       const footer = workspace?.querySelector('[data-testid="pane-footer"]') ?? null;
       const statusbar = workspace?.querySelector('[data-testid="statusbar"]') ?? null;
       const showSidebar = document.querySelector('[data-rail-chip] [data-rail-toggle]')?.closest('button') ?? null;
+      const collapsedMark = document.querySelector('[data-rail-chip] [data-testid="collapsed-rail-mark"]') ?? null;
       const showOverview = document.querySelector('[data-overview-chip] [data-overview-toggle]')?.closest('button') ?? null;
       const headerStyle = header ? getComputedStyle(header) : null;
       const bodyStyle = body ? getComputedStyle(body) : null;
@@ -593,6 +594,7 @@ async function measureCollapsedChips(page) {
         footer: box(footer),
         footerPadding: footerStyle ? [parseFloat(footerStyle.paddingLeft), parseFloat(footerStyle.paddingRight)] : null,
         statusbar: box(statusbar),
+        collapsedMark: box(collapsedMark),
         showSidebar: box(showSidebar),
         showOverview: box(showOverview),
         showSidebarHit: hit(showSidebar),
@@ -681,6 +683,9 @@ function assertCollapsedChips(result, label) {
   const { single, split, spawn } = result;
   const w = single.viewport.width;
   const expectedInset = single.viewport.coarse ? 60 : 56;
+  // --speaker-avatar-size (24px) + --space-2 (8px), matching AppShell.module.css --collapsed-rail-inset.
+  const COLLAPSED_MARK_RESERVE = 32;
+  const expectedRailInset = expectedInset + COLLAPSED_MARK_RESERVE;
   if (!single.content || !single.workspace || Math.abs(single.workspace.width - single.content.width) > 1) {
     failures.push(`${label}: workspaceColumn does not span .content: ${JSON.stringify({ content: single.content, workspace: single.workspace })}`);
   }
@@ -704,12 +709,13 @@ function assertCollapsedChips(result, label) {
   if (JSON.stringify(single.footerPadding) !== JSON.stringify([24, 24])) {
     failures.push(`${label}: pane footer inline padding squeezed: ${JSON.stringify(single.footerPadding)}`);
   }
-  if (!single.showSidebar || !single.showOverview || !single.header || !single.title || !single.actions || !single.find) {
+  if (!single.collapsedMark || !single.showSidebar || !single.showOverview || !single.header || !single.title || !single.actions || !single.find) {
     failures.push(`${label}: missing collapsed header controls: ${JSON.stringify(single)}`);
     return failures;
   }
   const dividerTop = single.header.bottom - single.headerBorderBottomWidth;
   for (const [name, button] of [
+    ["Evener mark", single.collapsedMark],
     ["Show sidebar", single.showSidebar],
     ["Show Overview", single.showOverview],
   ]) {
@@ -721,6 +727,9 @@ function assertCollapsedChips(result, label) {
     if (Math.abs(buttonCenter - headerCenter) > 1.5) {
       failures.push(`${label}: ${name} center y=${buttonCenter.toFixed(1)} misaligned with header center y=${headerCenter.toFixed(1)}`);
     }
+  }
+  if (single.collapsedMark.right > single.showSidebar.left + 0.5) {
+    failures.push(`${label}: collapsed Evener mark overlaps Show sidebar: ${JSON.stringify({ collapsedMark: single.collapsedMark, showSidebar: single.showSidebar })}`);
   }
   if (single.showSidebar.right > single.title.left + 0.5) {
     failures.push(`${label}: Show sidebar overlaps header title: ${JSON.stringify({ showSidebar: single.showSidebar, title: single.title })}`);
@@ -735,8 +744,8 @@ function assertCollapsedChips(result, label) {
     failures.push(`${label}: split fixture incomplete: ${JSON.stringify(split)}`);
     return failures;
   }
-  if (split.showSidebar.right > split.leftTitle.left + 0.5 || Math.abs(split.leftHeaderPadding[0] - expectedInset) > 1) {
-    failures.push(`${label}: left split header failed to reserve ${expectedInset}px rail inset: ${JSON.stringify(split)}`);
+  if (split.showSidebar.right > split.leftTitle.left + 0.5 || Math.abs(split.leftHeaderPadding[0] - expectedRailInset) > 1) {
+    failures.push(`${label}: left split header failed to reserve ${expectedRailInset}px rail inset: ${JSON.stringify(split)}`);
   }
   if (Math.abs(split.leftHeaderPadding[1] - 24) > 1) {
     failures.push(`${label}: non-right-edge split column retained overview inset: ${JSON.stringify(split.leftHeaderPadding)}`);

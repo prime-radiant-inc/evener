@@ -1,0 +1,13 @@
+/* The mark: the accent tile holding the two level bars. Its glyph is
+ * currentColor, so the tile's own ink colors it without a literal here. */
+.mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--speaker-avatar-size);
+  height: var(--speaker-avatar-size);
+  border-radius: var(--radius-control);
+  background: var(--accent);
+  color: var(--on-accent);
+}
