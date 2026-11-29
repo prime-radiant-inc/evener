@@ -2322,8 +2322,13 @@ try {
     const grew = Math.abs(${leafPort}.getBoundingClientRect().height - window.__cascadeNudge.height);
     return grew >= 0.5 && grew <= 4;
   })()`, "leaf port takes the forced port resize");
+  // Hold the shrunken height across rendering updates: a ResizeObserver that
+  // only ever sees the restored height delivers no entry, and the correction
+  // this check is about would never run at all.
+  await read("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   await read(`(() => { const port = ${leafPort}; port.style.height = window.__cascadeNudge.style; })()`);
   await wait(`Math.abs(${leafPort}.getBoundingClientRect().height - window.__cascadeNudge.height) <= 0.5`, "leaf port restored after the forced port resize");
+  await read("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   const heldLeaf = await read(`${leafPort}.scrollTop`);
   assert.ok(Math.abs(heldLeaf - 320) <= 2, `leaf holds its own offset across a correction (wrote 320, read ${heldLeaf})`);
   assert.equal(await read(`${parentPort}.scrollTop`), 200);
