@@ -1,10 +1,29 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { Sheet } from "../../widgets";
 import { NavigationChromeProvider } from "../navigationChrome";
 import { RailNavigationActions } from "../rail/RailNavigationActions";
 import { useWorkspaceStore } from "../workspace";
 import { IPhoneSessionsToolbar } from "./IPhoneSessionsToolbar";
 import styles from "./MobilePanel.module.css";
+
+// Live open state read inside OverlayPanel's frozen exit subtree so the inner
+// reading surface plays slideLeft's closing animation and the modal gutter
+// hands back to the workspace gutter on frame 0 of closing.
+const DrawerOpenContext = createContext(true);
+
+function DrawerSlideSurface({ children }: { children: ReactNode }) {
+  const drawerOpen = useContext(DrawerOpenContext);
+  return (
+    <div className={styles.drawerSurface} data-motion={drawerOpen ? "open" : "closing"}>
+      {children}
+    </div>
+  );
+}
+
+function DrawerEdgeGutter({ children }: { children: ReactNode }) {
+  const drawerOpen = useContext(DrawerOpenContext);
+  return drawerOpen ? children : null;
+}
 
 export interface MobilePanelProps {
   rail: ReactNode;
@@ -48,31 +67,41 @@ export function MobilePanel({
     }
   }, [open, compactHeader]);
 
+  const hasEdgeGutter = edgeGutter !== undefined;
   const panelClassName = [
     styles.singleScrollPanel,
     toolbarEdge === "system" && styles.system,
     compactHeader && styles.compactHeader,
+    hasEdgeGutter && styles.gutterHost,
   ]
     .filter(Boolean)
     .join(" ");
 
   return (
     <NavigationChromeProvider value={onClose}>
-      <Sheet
-        side="left"
-        open={open}
-        onClose={onClose}
-        title="Sessions"
-        hideHeader={compactHeader}
-        headerActions={compactHeader ? undefined : <RailNavigationActions />}
-        size="wide"
-        panelClassName={panelClassName}
-        bodyClassName={styles.flushBody}
-      >
-        <span ref={panelAnchor} hidden />
-        {rail}
-        {edgeGutter}
-      </Sheet>
+      <DrawerOpenContext.Provider value={open}>
+        <Sheet
+          side="left"
+          open={open}
+          onClose={onClose}
+          title="Sessions"
+          hideHeader={compactHeader}
+          headerActions={compactHeader ? undefined : <RailNavigationActions />}
+          size="wide"
+          panelClassName={panelClassName}
+          bodyClassName={styles.flushBody}
+        >
+          <span ref={panelAnchor} hidden />
+          {hasEdgeGutter ? (
+            <>
+              <DrawerSlideSurface>{rail}</DrawerSlideSurface>
+              <DrawerEdgeGutter>{edgeGutter}</DrawerEdgeGutter>
+            </>
+          ) : (
+            rail
+          )}
+        </Sheet>
+      </DrawerOpenContext.Provider>
       {toolbarEdge === "system" && (open || onOpen) && (
         <IPhoneSessionsToolbar
           key={open ? "list" : "launcher"}

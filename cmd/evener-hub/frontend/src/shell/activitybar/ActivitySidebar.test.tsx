@@ -892,7 +892,14 @@ test("mobile Overview renders edgeGutter inside its dialog FocusScope and omits 
   const sidebar = await screen.findByTestId("activity-sidebar");
   expect(sidebar.getAttribute("role")).toBe("dialog");
   expect(within(sidebar).queryByRole("button", { name: "Hide Overview" })).toBeNull();
-  expect(within(sidebar).getByRole("toolbar", { name: "Overview actions" })).toBeTruthy();
+  const toolbar = within(sidebar).getByRole("toolbar", { name: "Overview actions" });
+  expect(toolbar).toBeTruthy();
+  // The gutter stays outside the sliding/glass .sidebarMobile surface so fixed
+  // controls neither slide with the transform nor lose viewport anchoring.
+  const tablist = within(sidebar).getByRole("tablist");
+  expect(tablist.closest(`.${styles.sidebarMobile}`)).toBeTruthy();
+  expect(toolbar.closest(`.${styles.sidebarMobile}`)).toBeNull();
+  expect(sidebar.className.split(/\s+/)).not.toContain(styles.sidebarMobile);
 });
 
 test("the held column's origin crumb routes to the retained origin pane", async () => {

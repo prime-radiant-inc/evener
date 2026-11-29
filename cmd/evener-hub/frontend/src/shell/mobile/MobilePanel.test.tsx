@@ -1,6 +1,7 @@
 import { act, render, screen, within } from "@testing-library/react";
 import { lazy } from "react";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { readModuleCss } from "../../styles/cssBlock";
 import { registerPaneForTests } from "../paneRegistry";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { MobilePanel } from "./MobilePanel";
@@ -94,7 +95,17 @@ test("renders edgeGutter inside the modal dialog FocusScope and omits header/Clo
   const dialog = screen.getByRole("dialog", { name: "Sessions" });
   expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
   expect(dialog.querySelector("header")).toBeNull();
-  expect(within(dialog).getByRole("toolbar", { name: "Sessions actions" })).toBeTruthy();
+  const toolbar = within(dialog).getByRole("toolbar", { name: "Sessions actions" });
+  expect(toolbar).toBeTruthy();
+  // The slide transform lives on the inner reading surface beside the gutter so
+  // fixed gutter buttons stay anchored to the viewport during enter/exit motion.
+  const css = readModuleCss(import.meta.url, "MobilePanel.module.css");
+  expect(css).toMatch(/\.gutterHost\s*\{[^}]*animation:\s*none;/);
+  expect(css).toMatch(/\.drawerSurface\s*\{[^}]*composes:\s*slideLeft\b/);
+  expect(dialog.className.split(/\s+/)).toContain(styles.gutterHost);
+  const surface = screen.getByTestId("rail-fixture").closest(`.${styles.drawerSurface}`);
+  expect(surface).toBeTruthy();
+  expect(toolbar.closest(`.${styles.drawerSurface}`)).toBeNull();
   // Compact header keeps initial focus on the dialog container rather than jumping into the filter input.
   expect(document.activeElement).toBe(dialog);
 });

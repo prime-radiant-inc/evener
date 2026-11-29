@@ -451,6 +451,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const boardWidth = clampSidebarWidth(sidebarWidth, BOARD_MIN_WIDTH, boardMaxWidth);
   const boardRef = useRef<HTMLElement>(null);
   const boardToggleRef = useRef<HTMLButtonElement>(null);
+  const workspaceSessionsRef = useRef<HTMLButtonElement>(null);
+  const returnToWorkspaceSessionsRef = useRef(false);
   const restoreToggleFocusRef = useRef(false);
   const boardTransition = useMemo(() => spatialTransition(), []);
   const boardExitTransition = useMemo(() => spatialExitTransition(), []);
@@ -1125,10 +1127,22 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     activitySidebarStore.getState().close();
     scheduleActivitySidebarReturnFocus(overviewReturnFrameRef);
   };
+  useEffect(() => {
+    if (panelOpen || !returnToWorkspaceSessionsRef.current) return;
+    returnToWorkspaceSessionsRef.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body || active.closest('[inert], [data-motion="closing"]')) {
+      workspaceSessionsRef.current?.focus({ preventScroll: true });
+    }
+  }, [panelOpen]);
+
   const openSessionsFromOverviewGutter = () => {
     activitySidebarStore.getState().close();
     if (tabletSplit) setBoardCollapsed(false);
-    else setPanelOpen(true);
+    else {
+      returnToWorkspaceSessionsRef.current = true;
+      setPanelOpen(true);
+    }
   };
   const openNewSessionFromDrawerGutter = () => {
     closePanel();
@@ -1278,7 +1292,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
           sessionsActive={tabletSplit ? boardVisible : false}
           sessionsLabel={tabletSplit ? "Board" : "Sessions"}
           sessionsTestId={tabletSplit ? "board-toggle" : undefined}
-          sessionsRef={tabletSplit ? boardToggleRef : undefined}
+          sessionsRef={tabletSplit ? boardToggleRef : workspaceSessionsRef}
           needsYou={needsYou}
           onToggleSessions={tabletSplit ? toggleBoard : () => setPanelOpen((v) => !v)}
           onToggleOverview={

@@ -70,6 +70,7 @@ const CLASS = {
   sidebarExiting: requireClass(styles.sidebarExiting, "activitybar.module.css", "sidebarExiting"),
   body: requireClass(styles.body, "activitybar.module.css", "body"),
   focusBody: requireClass(styles.focusBody, "activitybar.module.css", "focusBody"),
+  mobileModal: requireClass(styles.mobileModal, "activitybar.module.css", "mobileModal"),
 };
 
 // AnimatePresence renders the exiting aside from the element captured while
@@ -103,12 +104,20 @@ function OverviewTabs({
   );
 }
 
+function ActivityEdgeGutter({ edgeGutter }: { edgeGutter: ReactNode }) {
+  // Hide the modal gutter on the first exit frame so StackHost's workspace
+  // gutter takes over seamlessly while the reading surface slides out.
+  const open = useActivitySidebarStore((state) => state.open);
+  return open ? edgeGutter : null;
+}
+
 function ActivitySidebarFrame({
   mobile,
   sidebarRef,
   width,
   transition,
   exitTransition,
+  edgeGutter,
   children,
 }: {
   mobile: boolean;
@@ -116,6 +125,7 @@ function ActivitySidebarFrame({
   width: number;
   transition: ReturnType<typeof spatialTransition>;
   exitTransition: ReturnType<typeof spatialExitTransition>;
+  edgeGutter?: ReactNode;
   children: ReactNode;
 }) {
   // AnimatePresence replays the captured element while exiting; subscribing
@@ -123,6 +133,33 @@ function ActivitySidebarFrame({
   // Show control and the workspace settle immediately (RailHost's
   // DesktopRailFrame does the same for the rail).
   const open = useActivitySidebarStore((state) => state.open);
+  if (mobile && edgeGutter !== undefined) {
+    return (
+      <FocusScope className={CLASS.mobileModal} trap autoFocus={false}>
+        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the dialog role and aria-modal drop together only while the layer leaves, inert */}
+        <aside
+          ref={sidebarRef}
+          className={CLASS.mobileModal}
+          inert={!open || undefined}
+          data-testid="activity-sidebar"
+          aria-label="Overview"
+          role={open ? "dialog" : undefined}
+          aria-modal={open ? true : undefined}
+        >
+          <m.div
+            className={CLASS.sidebarMobile}
+            initial={{ x: "100%" }}
+            animate={{ x: 0 }}
+            exit={{ x: "100%", transition: exitTransition }}
+            transition={transition}
+          >
+            <div className={CLASS.focusBody}>{children}</div>
+          </m.div>
+          <ActivityEdgeGutter edgeGutter={edgeGutter} />
+        </aside>
+      </FocusScope>
+    );
+  }
   const exiting = !mobile && !open;
   const baseClass = mobile ? CLASS.sidebarMobile : CLASS.sidebar;
   return (
@@ -144,7 +181,9 @@ function ActivitySidebarFrame({
       role={mobile ? "dialog" : undefined}
       aria-modal={mobile ? true : undefined}
     >
-      {children}
+      <FocusScope className={CLASS.focusBody} trap={mobile} autoFocus={false}>
+        {children}
+      </FocusScope>
     </m.aside>
   );
 }
@@ -377,46 +416,44 @@ export function ActivitySidebar({
             width={displayWidth}
             transition={transition}
             exitTransition={exitTransition}
+            edgeGutter={edgeGutter}
           >
-            <FocusScope className={CLASS.focusBody} trap={mobile} autoFocus={false}>
-              {!mobile ? (
-                <>
-                  <div className={CLASS.head}>{hideControl}</div>
-                  <div className={CLASS.scopeBar}>{scopeContent}</div>
-                </>
-              ) : (
-                <div className={CLASS.head}>
-                  {scopeContent}
-                  {hideControl}
-                </div>
-              )}
-              <OverviewTabs
-                key={scope.leaf.ref}
-                value={tab}
-                options={tabOptions}
-                panelId={tabPanelId}
-                tabDomId={tabDomId}
-                entryFocus={mobile}
-              />
-              <DisclosurePersistenceContext.Provider value={JSON.stringify([scope.leaf.ref, tab])}>
-                <ActivityBodyClock>
-                  {(now) => (
-                    <EntityViewsProvider entities={entities} ownerRef={ref ?? undefined}>
-                      <ActivityViewport
-                        key={JSON.stringify([scope.leaf.ref, tab])}
-                        sessionRef={scope.leaf.ref}
-                        tab={tab}
-                        className={CLASS.body}
-                        panel={{ id: tabPanelId, labelledBy: tabDomId(tab) }}
-                      >
-                        {Body === null ? null : <Body scope={scope} now={now} />}
-                      </ActivityViewport>
-                    </EntityViewsProvider>
-                  )}
-                </ActivityBodyClock>
-              </DisclosurePersistenceContext.Provider>
-              {edgeGutter}
-            </FocusScope>
+            {!mobile ? (
+              <>
+                <div className={CLASS.head}>{hideControl}</div>
+                <div className={CLASS.scopeBar}>{scopeContent}</div>
+              </>
+            ) : (
+              <div className={CLASS.head}>
+                {scopeContent}
+                {hideControl}
+              </div>
+            )}
+            <OverviewTabs
+              key={scope.leaf.ref}
+              value={tab}
+              options={tabOptions}
+              panelId={tabPanelId}
+              tabDomId={tabDomId}
+              entryFocus={mobile}
+            />
+            <DisclosurePersistenceContext.Provider value={JSON.stringify([scope.leaf.ref, tab])}>
+              <ActivityBodyClock>
+                {(now) => (
+                  <EntityViewsProvider entities={entities} ownerRef={ref ?? undefined}>
+                    <ActivityViewport
+                      key={JSON.stringify([scope.leaf.ref, tab])}
+                      sessionRef={scope.leaf.ref}
+                      tab={tab}
+                      className={CLASS.body}
+                      panel={{ id: tabPanelId, labelledBy: tabDomId(tab) }}
+                    >
+                      {Body === null ? null : <Body scope={scope} now={now} />}
+                    </ActivityViewport>
+                  </EntityViewsProvider>
+                )}
+              </ActivityBodyClock>
+            </DisclosurePersistenceContext.Provider>
             {!mobile ? (
               <EdgeResizeHandle
                 edge="left"

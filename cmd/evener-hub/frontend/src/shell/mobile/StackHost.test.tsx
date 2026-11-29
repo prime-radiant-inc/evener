@@ -2793,6 +2793,10 @@ test("Duo PWA right gutter keeps Sessions drawer and Overview rails inside their
     await user.click(overviewSessions);
     await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
     expect(screen.getByRole("dialog", { name: "Sessions" })).toBeTruthy();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Sessions" })).toBeNull();
+    expect(document.activeElement).toBe(workspaceSessionsTrigger);
   } finally {
     cleanup();
     document.documentElement.style.removeProperty("--home-safe-right");
@@ -2880,6 +2884,7 @@ test("non-gutter Duo inner portrait XL PWA does not apply the phantom .inside dr
     const dialog = screen.getByRole("dialog", { name: "Sessions" });
     const panelCss = readModuleCss(import.meta.url, "MobilePanel.module.css");
     expect(panelCss).not.toMatch(/\.inside\b/);
+    expect(panelCss).toMatch(/\.singleScrollPanel\s*\{[^}]*padding-top:\s*env\(safe-area-inset-top,\s*0px\);/);
     expect(dialog.className).not.toMatch(/inside/);
     expect(within(dialog).queryByRole("toolbar")).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Close" })).toBeTruthy();
