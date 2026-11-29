@@ -53,6 +53,7 @@ import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { archiveSessionIdentity, Rail } from "./Rail";
 import railStyles from "./Rail.module.css";
 import { EXPANSION_STORAGE_KEY, loadExpansion } from "./railExpansion";
+import { RailCreateActionProvider } from "./railHeaderAction";
 import * as railNodeExports from "./railNodes";
 import { projectNodes } from "./railNodes";
 import { RailRenderObserver } from "./railRenderObserver";
@@ -4559,6 +4560,26 @@ describe("archived rows come from evener/archived/list", () => {
         expect(document.querySelector('[data-session-ref="local:a"]')).not.toBeNull();
       } finally {
         window.matchMedia = original;
+      }
+    });
+
+    test("RailCreateActionProvider suppresses the in-list New session row and native createButton messages", () => {
+      const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1 EvenerWorkspaceControls/1");
+      const postMessage = vi.fn<(message: string) => void>();
+      vi.stubGlobal("ReactNativeWebView", { postMessage });
+      try {
+        installState([sectionResource("live", [summary()])]);
+        render(
+          <RailCreateActionProvider value={true}>
+            <Rail />
+          </RailCreateActionProvider>,
+        );
+        expect(screen.queryByTestId("rail-new-session")).toBeNull();
+        const createMessages = postMessage.mock.calls.filter(([json]) => JSON.parse(json).type === "createButton");
+        expect(createMessages).toEqual([]);
+      } finally {
+        ua.mockRestore();
+        vi.unstubAllGlobals();
       }
     });
   });

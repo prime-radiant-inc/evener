@@ -23,6 +23,7 @@ import { prefsStore, usePrefsStore } from "../../stores/prefs";
 import { IconButton } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { installKeybindings } from "../installKeybindings";
+import { useDismissNavigationChrome } from "../navigationChrome";
 import { useIsMobile } from "../useIsMobile";
 import { Rail } from "./Rail";
 import styles from "./RailHost.module.css";
@@ -81,6 +82,7 @@ function DesktopRailFrame({
 
 export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
   const isMobile = useIsMobile();
+  const inDrawer = useDismissNavigationChrome() !== null;
   const hidden = usePrefsStore((s) => s.sidebarHidden);
   const sidebarWidth = usePrefsStore((s) => s.sidebarWidth);
   const navigation = useNavigationStore();
@@ -120,9 +122,12 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
   }, [hostHidden]);
 
   // Width/handle/slide are the desktop docked rail's alone: mobile's Rail fills
-  // TreeDrawer's sheet or StackHost's board column without an extra landmark.
+  // TreeDrawer's sheet (where the Sheet body owns scrolling) or StackHost's
+  // docked tablet board (where the rail scrolls its own session list).
   if (isMobile) {
-    return <Rail revealTarget={revealTarget} onRevealConsumed={clearReveal} scrollOwner="parent" />;
+    return (
+      <Rail revealTarget={revealTarget} onRevealConsumed={clearReveal} scrollOwner={inDrawer ? "parent" : "rail"} />
+    );
   }
 
   const label = needsYou > 0 ? `Show sidebar (${needsYou} need attention)` : "Show sidebar";

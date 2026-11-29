@@ -869,6 +869,39 @@ test("an embedded column's Overview describes that column, then the sidebar foll
   }
 });
 
+test("mobile Overview renders edgeGutter inside its dialog FocusScope and omits in-header Hide Overview when hideHeaderClose is set", async () => {
+  connectionStore.getState().connect(activityClient());
+  installFocusedScope(ref);
+  activitySidebarStore.getState().openWith("about");
+  render(
+    <MotionProvider>
+      <ActivitySidebarUnderTest
+        mobile
+        hideHeaderClose
+        edgeGutter={
+          <div role="toolbar" aria-label="Overview actions" data-home-toolbar="right">
+            <button type="button" aria-pressed="true">
+              Overview
+            </button>
+            <button type="button">Sessions</button>
+          </div>
+        }
+      />
+    </MotionProvider>,
+  );
+  const sidebar = await screen.findByTestId("activity-sidebar");
+  expect(sidebar.getAttribute("role")).toBe("dialog");
+  expect(within(sidebar).queryByRole("button", { name: "Hide Overview" })).toBeNull();
+  const toolbar = within(sidebar).getByRole("toolbar", { name: "Overview actions" });
+  expect(toolbar).toBeTruthy();
+  // The gutter stays outside the sliding/glass .sidebarMobile surface so fixed
+  // controls neither slide with the transform nor lose viewport anchoring.
+  const tablist = within(sidebar).getByRole("tablist");
+  expect(tablist.closest(`.${styles.sidebarMobile}`)).toBeTruthy();
+  expect(toolbar.closest(`.${styles.sidebarMobile}`)).toBeNull();
+  expect(sidebar.className.split(/\s+/)).not.toContain(styles.sidebarMobile);
+});
+
 test("the held column's origin crumb routes to the retained origin pane", async () => {
   // A separated inspector: the origin conversation lives in its own pane,
   // and popAgentCascade refuses to select the origin inside the cascade

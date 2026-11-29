@@ -1,0 +1,39 @@
+/* Bottom-anchored Duo safe-gutter action rail. Shared across the unobscured
+ * workspace, open Sessions drawer, and open Overview modal so Sessions/Board
+ * stays at one fixed baseline (dy=0) and Overview stays at slot 2 (dy=0). */
+.rail {
+  position: fixed;
+  bottom: calc(var(--dock-clearance) + var(--keyboard-inset, 0px) + var(--space-3));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  z-index: var(--z-sticky-bar);
+}
+
+.rail[hidden] {
+  display: none;
+}
+
+.rail[data-home-toolbar="left"] {
+  left: 0;
+  width: var(--home-safe-left);
+}
+
+.rail[data-home-toolbar="right"] {
+  right: 0;
+  width: var(--home-safe-right);
+}
+
+.cluster {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--glass-fill, var(--surface-1));
+  background-image: var(--glass-sheen, none);
+  -webkit-backdrop-filter: var(--glass-filter, none);
+  backdrop-filter: var(--glass-filter, none);
+  box-shadow: var(--glass-shadow, var(--shadow-overlay));
+}

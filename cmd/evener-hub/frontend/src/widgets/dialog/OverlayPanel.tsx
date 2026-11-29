@@ -12,6 +12,7 @@ import { LayerFocusScope } from "../focusscope";
 import { IconButton } from "../iconbutton";
 import { requireClass } from "../internal/requireClass";
 import { usePresence, useShownWhileClosing } from "../internal/usePresence";
+import visuallyHiddenStyles from "../visuallyhidden/visuallyhidden.module.css";
 import { CloseIcon } from "./CloseIcon";
 import styles from "./dialog.module.css";
 
@@ -21,6 +22,9 @@ export interface OverlayPanelProps {
   title: string;
   /** Internal seam: Sheet actions and Close share a row with the title. */
   headerActions?: ReactNode;
+  /** Omits the visible header and Close button while keeping the dialog's
+   * `<h2>` title visually hidden and wired to `aria-labelledby`. */
+  hideHeader?: boolean;
   children: ReactNode;
   footer?: ReactNode;
   /** Caller-composed class for the panel element: a shared base class plus
@@ -71,6 +75,7 @@ const CLASS = {
   body: requireClass(styles.body, "dialog.module.css", "body"),
   footer: requireClass(styles.footer, "dialog.module.css", "footer"),
   closeSeat: requireClass(styles.closeSeat, "dialog.module.css", "closeSeat"),
+  visuallyHidden: requireClass(visuallyHiddenStyles.visuallyHidden, "visuallyhidden.module.css", "visuallyHidden"),
 };
 
 /**
@@ -87,6 +92,7 @@ export function OverlayPanel({
   onClose,
   title,
   headerActions,
+  hideHeader = false,
   children,
   footer,
   panelClassName,
@@ -117,7 +123,7 @@ export function OverlayPanel({
   // While the layer leaves it renders what it showed when it closed: a caller
   // that clears its own state on close must not see its dialog empty out
   // mid-exit.
-  const shown = useShownWhileClosing(open, { title, headerActions, children, footer, handle });
+  const shown = useShownWhileClosing(open, { title, headerActions, hideHeader, children, footer, handle });
   // Radix-style pointer-down-outside semantics: the gesture that decides
   // whether this counts as "outside the panel" is where the PRESS
   // started, not where it ends. scrimPressStartedOnScrimRef records that
@@ -144,6 +150,11 @@ export function OverlayPanel({
   const headerClass = [CLASS.header, headerClassName, hasHeaderActions && CLASS.headerWithActions]
     .filter(Boolean)
     .join(" ");
+  const heading = (
+    <h2 id={titleId} className={shown.hideHeader ? CLASS.visuallyHidden : CLASS.title}>
+      {shown.title}
+    </h2>
+  );
   const closeButton = <IconButton label="Close" icon={<CloseIcon />} variant="quiet" size="xs" onClick={onClose} />;
 
   function handleScrimMouseDown(event: MouseEvent<HTMLDivElement>) {
@@ -207,22 +218,24 @@ export function OverlayPanel({
           onKeyDown={handleKeyDown}
         >
           {shown.handle}
-          <header className={headerClass} {...headerProps}>
-            <h2 id={titleId} className={CLASS.title}>
-              {shown.title}
-            </h2>
-            {hasHeaderActions && (
-              <div className={CLASS.headerActions}>
-                {shown.headerActions}
-                {closeButton}
-              </div>
-            )}
-          </header>
+          {shown.hideHeader ? (
+            heading
+          ) : (
+            <header className={headerClass} {...headerProps}>
+              {heading}
+              {hasHeaderActions && (
+                <div className={CLASS.headerActions}>
+                  {shown.headerActions}
+                  {closeButton}
+                </div>
+              )}
+            </header>
+          )}
           <div ref={bodyRef} className={bodyClassName ? `${CLASS.body} ${bodyClassName}` : CLASS.body}>
             {shown.children}
           </div>
           {shown.footer !== undefined && <div className={CLASS.footer}>{shown.footer}</div>}
-          {!hasHeaderActions && <span className={CLASS.closeSeat}>{closeButton}</span>}
+          {!shown.hideHeader && !hasHeaderActions && <span className={CLASS.closeSeat}>{closeButton}</span>}
         </div>
       </LayerFocusScope>
     </div>

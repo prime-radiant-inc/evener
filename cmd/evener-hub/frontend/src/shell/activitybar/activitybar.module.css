@@ -44,6 +44,17 @@
   position: absolute;
 }
 
+/* Unstyled untransformed modal container for mobile Overview so fixed
+ * edge-gutter controls inside FocusScope stay anchored to the viewport while
+ * the reading surface beside them slides in and carries glass backdrop-filter. */
+.mobileModal {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 /* The FocusScope root: it fills the aside and stacks the head, tabs and
  * scrolling body. */
 .focusBody {
@@ -97,7 +108,7 @@
 /* The header and tab strip look through to the workspace. Each activity tab
  * gets a solid reading surface for its rows and any open detail. The tab strip
  * is the Tabs widget's own element, so the glass sits on the mobile sidebar
- * itself rather than on a class inside the widget. */
+ * itself (beside the untransformed edge gutter in .mobileModal). */
 :global([data-iphone-glass]) .sidebarMobile {
   background: var(--glass-panel);
   background-image: var(--glass-sheen);
