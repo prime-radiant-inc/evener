@@ -1491,6 +1491,9 @@ type Session struct {
 
 	// Cached tool definitions.
 	cachedToolDefs []llm.ToolDefinition
+	// Provider-facing full schemas for deferred stubs (by canonical name),
+	// rebuilt alongside cachedToolDefs and guarded by mu.
+	cachedDeferredFullDefs map[string]llm.ToolDefinition
 	// cachedToolDefsJSONBytes is cachedToolDefs' serialized length, measured
 	// where the defs are built so the token estimator can price them without
 	// re-serializing the list every round (#6406). It is written only where
@@ -1501,6 +1504,10 @@ type Session struct {
 	// reads this to notice a list that changed while the reply streamed.
 	// Guarded by mu.
 	toolDefsGen int
+
+	// Per-session idempotent schema disclosure tracking for deferred tools.
+	// Guarded by mu.
+	disclosedToolSchemas map[string]bool
 
 	systemPromptOverride string
 	cachedSystemPrompt   string

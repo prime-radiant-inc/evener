@@ -286,6 +286,7 @@ func mainWithDeps(deps mainDeps) {
 		sandboxNet:                  *flags.sandboxNet,
 		commitProvenance:            *flags.commitProvenance,
 		apiLog:                      *flags.apiLog,
+		preloadTools:                []string(flags.preloadTools),
 		runTimeout:                  *flags.runTimeout,
 		askResponder:                *flags.askResponder,
 		stdout:                      deps.stdout,

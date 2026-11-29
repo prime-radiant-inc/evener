@@ -306,6 +306,104 @@ func (s *Session) profileWireToolDefs() []llm.ToolDefinition {
 	return defs
 }
 
+// defaultPreloadedTools is the set of built-in tools sent with full schemas
+// upfront by default. Any other built-in tool in s.coreToolNames is deferred
+// to a minimal stub until loaded via tool_search or reactive schema disclosure,
+// unless preloaded by session role or SessionConfig.PreloadTools. Non-built-in
+// tools (MCP, plugin, Manager-only session_control, and custom caller tools)
+// are always sent in full.
+var defaultPreloadedTools = map[string]bool{
+	"read_file":       true,
+	"write_file":      true,
+	"edit_file":       true,
+	"apply_patch":     true,
+	"grep":            true,
+	"glob":            true,
+	"list_dir":        true,
+	"shell":           true,
+	"web_fetch":       true,
+	"use_skill":       true,
+	"task_list":       true,
+	"delegate":        true,
+	"delegate_send":   true,
+	"ask_user":        true,
+	"communicate":     true,
+	"update_goal":     true,
+	"tool_search":     true,
+	"session_control": true,
+}
+
+func (s *Session) isConfiguredPreloadToolLocked(canonicalName string, nameMap map[string]string) bool {
+	if s == nil || len(s.cfg.PreloadTools) == 0 {
+		return false
+	}
+	for _, raw := range s.cfg.PreloadTools {
+		if canonicalToolName(raw, nameMap) == canonicalName {
+			return true
+		}
+	}
+	return false
+}
+
+// isPreloadedToolLocked reports whether canonicalName is sent with its full
+// schema upfront rather than deferred as a minimal stub. Built-in tools in
+// defaultPreloadedTools, non-built-in tools (MCP, plugin, custom), configured
+// PreloadTools, the configured result tool, and role-required tools for Manager
+// and parent-observer sessions are preloaded in full.
+func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string]string) bool {
+	if s == nil || s.resultToolOwnsToolSearch() || canonicalName == s.resultToolName() {
+		return true
+	}
+	if !s.coreToolNames[canonicalName] {
+		return true
+	}
+	if defaultPreloadedTools[canonicalName] || s.isConfiguredPreloadToolLocked(canonicalName, nameMap) {
+		return true
+	}
+	if s.hubEnabled || s.cfg.spawn.parentWatchGranted {
+		switch canonicalName {
+		case "job_list", "job_status", "job_stop", "job_watch", "read_transcript":
+			return true
+		}
+	}
+	if s.hubEnabled && canonicalName == "model_list" {
+		return true
+	}
+	return false
+}
+
+// isDeferredToolLocked reports whether canonicalName is deferred to a minimal
+// stub in req.Tools (with full schemas discoverable via tool_search and
+// reactive disclosures) rather than preloaded upfront.
+func (s *Session) isDeferredToolLocked(canonicalName string) bool {
+	if s == nil {
+		return false
+	}
+	return !s.isPreloadedToolLocked(canonicalName, s.toolNameMap())
+}
+
+func (s *Session) hasDeferredToolsLocked() bool {
+	if s == nil {
+		return false
+	}
+	return len(s.cachedDeferredFullDefs) > 0
+}
+
+// deferredToolStub returns the minimal static open-object stub for a deferred tool.
+func deferredToolStub(canonicalName string, nameMap map[string]string) llm.ToolDefinition {
+	strictFalse := false
+	return llm.ToolDefinition{
+		Name:        providerToolName(canonicalName, nameMap),
+		Description: "",
+		Strict:      &strictFalse,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"properties":           map[string]any{},
+			"additionalProperties": true,
+		},
+	}
+}
+
 // rebuildToolDefsCache builds the cached tool definition lists from the
 // current profile, MCP tools, and registry state. Called once at session init
 // and again if tools are added at runtime (e.g. MCP or custom tools).
@@ -313,6 +411,7 @@ func (s *Session) rebuildToolDefsCache() {
 	if s == nil || s.reg == nil {
 		if s != nil {
 			s.cachedToolDefs = nil
+			s.cachedDeferredFullDefs = nil
 			s.cachedToolDefsJSONBytes = 0
 			s.toolDefsGen++
 		}
@@ -415,6 +514,9 @@ func (s *Session) rebuildToolDefsCache() {
 		if included[td.Name] {
 			continue
 		}
+		if td.Name == "tool_search" && !s.resultToolOwnsToolSearch() {
+			continue
+		}
 		// Never expose both apply_patch and edit_file in the same session; both
 		// stay registered in s.reg for mid-session model switching.
 		if (td.Name == "apply_patch" && included["edit_file"]) || (td.Name == "edit_file" && included["apply_patch"]) {
@@ -444,8 +546,17 @@ func (s *Session) rebuildToolDefsCache() {
 	}
 	// The registry holds what this session can call, by canonical name.
 	canMessageDelegates := s.reg.Get("delegate_send") != nil
+	deferredFull := make(map[string]llm.ToolDefinition)
 	for i := range defs {
-		if isResultToolDefinition(defs[i].Name, defs[i].Name, s.resultToolName()) {
+		canonical := canonicalToolName(defs[i].Name, nameMap)
+		if !s.isPreloadedToolLocked(canonical, nameMap) {
+			full := defs[i]
+			full.Name = canonical
+			deferredFull[canonical] = wireDeferredToolDef(full, nameMap)
+			defs[i] = deferredToolStub(canonical, nameMap)
+			continue
+		}
+		if isResultToolDefinition(canonical, defs[i].Name, s.resultToolName()) {
 			defs[i] = tool.WithoutIntentParameter(defs[i])
 			if s.reportsToParent() {
 				defs[i] = tool.WithCommunicateDelegateUpdates(defs[i])
@@ -459,8 +570,18 @@ func (s *Session) rebuildToolDefsCache() {
 			defs[i] = tool.WithIntentParameterRequired(defs[i])
 		}
 	}
+	if !s.resultToolOwnsToolSearch() {
+		if len(deferredFull) == 0 {
+			s.reg.Remove("tool_search")
+		} else if s.ensureToolSearchRegisteredLocked() {
+			if rt := s.reg.Get("tool_search"); rt != nil {
+				defs = append(defs, tool.WithIntentParameterRequired(normalizeRegistryToolDefinition(rt.Definition)))
+			}
+		}
+	}
 
 	s.cachedToolDefs = defs
+	s.cachedDeferredFullDefs = deferredFull
 	s.cachedToolDefsJSONBytes = llm.ToolsJSONBytes(defs)
 	s.toolDefsGen++
 }

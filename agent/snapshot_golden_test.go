@@ -190,3 +190,19 @@ func TestConfigSnapshot_VisionModelRoundTrip(t *testing.T) {
 		t.Fatalf("snapshot JSON missing vision_model field: %s", snapJSON)
 	}
 }
+
+func TestConfigSnapshot_PreloadToolsRoundTrip(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{PreloadTools: []string{"manage_worktree", "task_list"}}
+	out := configFromSnapshot(cfg.toSnapshot())
+	if len(out.PreloadTools) != 2 || out.PreloadTools[0] != "manage_worktree" || out.PreloadTools[1] != "task_list" {
+		t.Fatalf("PreloadTools did not round-trip: got %v, want %v", out.PreloadTools, cfg.PreloadTools)
+	}
+	snapJSON, err := json.Marshal(cfg.toSnapshot())
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	if !strings.Contains(string(snapJSON), `"preload_tools"`) {
+		t.Fatalf("snapshot JSON missing preload_tools field: %s", snapJSON)
+	}
+}
