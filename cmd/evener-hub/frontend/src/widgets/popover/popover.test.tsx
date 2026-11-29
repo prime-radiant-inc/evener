@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
+import { readModuleCss } from "../../styles/cssBlock";
 import { Dialog } from "../dialog";
 import { appendPopout } from "../internal/popoutTestUtils";
 import { Popover } from "./index";
@@ -396,4 +397,78 @@ test("Escape closes the popover and stops there", () => {
   expect(onClose).toHaveBeenCalledOnce();
   expect(onAncestorKeyDown).not.toHaveBeenCalled();
   expect(onDialogClose).not.toHaveBeenCalled();
+});
+
+test("picker panel width cap subtracts Duo safe-area gutters while keeping desktop 380px width and in-bounds Popover placement", () => {
+  const pickerCss = readModuleCss(import.meta.url, "../internal/pickerPanel.module.css");
+  expect(pickerCss).toMatch(/\.popoverPanel\s*\{[^}]*width:\s*380px;/);
+  expect(pickerCss).toMatch(
+    /\.popoverPanel\s*\{[^}]*max-width:\s*calc\(100dvw\s*-\s*var\(--home-safe-left,\s*0px\)\s*-\s*var\(--home-safe-right,\s*0px\)\s*-\s*var\(--space-4\)\);/,
+  );
+
+  vi.stubGlobal("innerWidth", 466);
+  vi.stubGlobal("innerHeight", 678);
+  const style = document.documentElement.style;
+  try {
+    // Right 84px gutter: usable column [0, 382], capped width 466 - 84 - 16 = 366.
+    style.setProperty("--home-safe-right", "84px");
+    const rightMount = render(
+      <Popover open onClose={() => {}} trigger={<button type="button">model</button>} data-testid="picker">
+        <div>catalog</div>
+      </Popover>,
+    );
+    const rightPanel = screen.getByTestId("picker");
+    const rightTrigger = screen.getByRole("button", { name: "model" }).parentElement as HTMLElement;
+    vi.spyOn(rightTrigger, "getBoundingClientRect").mockReturnValue(new DOMRect(300, 120, 80, 32));
+    Object.defineProperty(rightPanel, "offsetWidth", { configurable: true, value: 366 });
+    Object.defineProperty(rightPanel, "offsetHeight", { configurable: true, value: 240 });
+    rightMount.rerender(
+      <Popover
+        open
+        closeOnScroll={false}
+        onClose={() => {}}
+        trigger={<button type="button">model</button>}
+        data-testid="picker"
+      >
+        <div>catalog</div>
+      </Popover>,
+    );
+    const rightLeft = Number.parseFloat(rightPanel.style.left);
+    expect(rightLeft).toBeGreaterThanOrEqual(8);
+    expect(rightLeft + 366).toBeLessThanOrEqual(382);
+    rightMount.unmount();
+
+    // Left 84px gutter: usable column [84, 466], capped width 366.
+    style.removeProperty("--home-safe-right");
+    style.setProperty("--home-safe-left", "84px");
+    const leftMount = render(
+      <Popover open onClose={() => {}} trigger={<button type="button">model</button>} data-testid="picker-left">
+        <div>catalog</div>
+      </Popover>,
+    );
+    const leftPanel = screen.getByTestId("picker-left");
+    const leftTrigger = screen.getByRole("button", { name: "model" }).parentElement as HTMLElement;
+    vi.spyOn(leftTrigger, "getBoundingClientRect").mockReturnValue(new DOMRect(90, 120, 80, 32));
+    Object.defineProperty(leftPanel, "offsetWidth", { configurable: true, value: 366 });
+    Object.defineProperty(leftPanel, "offsetHeight", { configurable: true, value: 240 });
+    leftMount.rerender(
+      <Popover
+        open
+        closeOnScroll={false}
+        onClose={() => {}}
+        trigger={<button type="button">model</button>}
+        data-testid="picker-left"
+      >
+        <div>catalog</div>
+      </Popover>,
+    );
+    const leftLeft = Number.parseFloat(leftPanel.style.left);
+    expect(leftLeft).toBeGreaterThanOrEqual(84 + 8);
+    expect(leftLeft + 366).toBeLessThanOrEqual(466);
+    leftMount.unmount();
+  } finally {
+    style.removeProperty("--home-safe-left");
+    style.removeProperty("--home-safe-right");
+    vi.unstubAllGlobals();
+  }
 });

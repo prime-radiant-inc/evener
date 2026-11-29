@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { StubResizeObserver } from "../../resizeObserverTestUtils";
 import { Button, Dialog, Menu } from "../../widgets";
+import { connectIPhoneHost } from "../iPhoneHost";
 import { IPhoneSessionHeader } from "./IPhoneSessionHeader";
 
 afterEach(() => {
@@ -109,4 +110,36 @@ test("keeps native sessionHeader mounted across non-modal menus and listboxes an
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Rename session" })).toBeNull());
   await waitFor(() => expect(headerPayloads().at(-1)).toMatchObject({ id: "pane-1" }));
+});
+
+test("connectIPhoneHost and IPhoneSessionHeader share active-modal semantics for directly-inert modals", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1 EvenerSessionHeader/1");
+  const messages: Array<{ type: string; active?: boolean }> = [];
+  vi.stubGlobal("ReactNativeWebView", {
+    postMessage: (json: string) => {
+      messages.push(JSON.parse(json));
+    },
+  });
+  const disconnect = connectIPhoneHost(() => {});
+  const modal = document.createElement("div");
+  modal.setAttribute("aria-modal", "true");
+  modal.setAttribute("inert", "");
+  try {
+    document.body.appendChild(modal);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(messages.filter((m) => m.type === "covered")).toEqual([]);
+
+    modal.removeAttribute("inert");
+    await waitFor(() =>
+      expect(messages.filter((m) => m.type === "covered").at(-1)).toEqual({ type: "covered", active: true }),
+    );
+
+    modal.setAttribute("inert", "");
+    await waitFor(() =>
+      expect(messages.filter((m) => m.type === "covered").at(-1)).toEqual({ type: "covered", active: false }),
+    );
+  } finally {
+    modal.remove();
+    disconnect?.();
+  }
 });

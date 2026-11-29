@@ -9,7 +9,7 @@ export interface VisibleViewportBounds {
   height: number;
 }
 
-function homeSafeInsets(ownerWindow: Window): { left: number; right: number } {
+export function homeSafeInsets(ownerWindow: Window = window): { left: number; right: number } {
   const root = ownerWindow.document?.documentElement;
   if (!root) return { left: 0, right: 0 };
   const style = ownerWindow.getComputedStyle(root);

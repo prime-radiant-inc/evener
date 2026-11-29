@@ -1,12 +1,12 @@
 import { type RefObject, useEffectEvent, useLayoutEffect, useState } from "react";
-import { type IPhoneHeader, type IPhoneHeaderAction, iPhoneCommand, tellIPhoneHost } from "../iPhoneHost";
-
-const MODAL_SELECTOR = '[aria-modal="true"]';
-const ACTIVE_MODAL_SELECTOR = `${MODAL_SELECTOR}:not([inert], [inert] *)`;
-
-function containsModal(node: Node): boolean {
-  return node instanceof Element && (node.matches(MODAL_SELECTOR) || node.querySelector(MODAL_SELECTOR) !== null);
-}
+import {
+  activeModalElement,
+  type IPhoneHeader,
+  type IPhoneHeaderAction,
+  iPhoneCommand,
+  observeActiveModalChanges,
+  tellIPhoneHost,
+} from "../iPhoneHost";
 
 type Props = Pick<IPhoneHeader, "id" | "sessionRef" | "title" | "leading" | "collapsed" | "needsYou"> & {
   bar: RefObject<HTMLDivElement | null>;
@@ -34,30 +34,15 @@ export function IPhoneSessionHeader({
     const element = bar.current;
     if (!element) return;
     const measure = () => {
-      setHeight(document.querySelector(ACTIVE_MODAL_SELECTOR) ? 0 : element.offsetHeight);
+      setHeight(activeModalElement(document) ? 0 : element.offsetHeight);
     };
     measure();
     const resize = new ResizeObserver(measure);
     resize.observe(element);
-    const layers = new MutationObserver((records) => {
-      if (
-        records.some((record) =>
-          record.type === "attributes"
-            ? record.attributeName === "aria-modal" || containsModal(record.target)
-            : [...record.addedNodes, ...record.removedNodes].some(containsModal),
-        )
-      )
-        measure();
-    });
-    layers.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["aria-modal", "inert"],
-    });
+    const stopModalObserver = observeActiveModalChanges(measure);
     return () => {
       resize.disconnect();
-      layers.disconnect();
+      stopModalObserver();
     };
   }, [bar]);
 

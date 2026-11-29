@@ -4,7 +4,42 @@ import { navigate, refParam, urlToPane } from "./routing";
 import { openSessionByRef } from "./sessionPlacement";
 
 export const FLOATING_WEB_LAYER = ':is([data-focus-layer], [aria-modal="true"], [role="listbox"])';
+const MODAL_SELECTOR = '[aria-modal="true"]';
+const ACTIVE_MODAL_SELECTOR = `${MODAL_SELECTOR}:not([inert], [inert] *)`;
 const NEEDS_YOU_PATH = "/?attention=needs-you";
+
+function containsModal(node: Node): boolean {
+  return node instanceof Element && (node.matches(MODAL_SELECTOR) || node.querySelector(MODAL_SELECTOR) !== null);
+}
+
+/** The active non-inert modal dialog or sheet currently covering the page, if any. */
+export function activeModalElement(root: ParentNode = document): Element | null {
+  return root.querySelector(ACTIVE_MODAL_SELECTOR);
+}
+
+/** Observe document.body for mount, removal, aria-modal, or inert transitions
+ * that can change activeModalElement(). Returns a disconnect callback. */
+export function observeActiveModalChanges(onChange: () => void, isDisconnected?: () => boolean): () => void {
+  const observer = new MutationObserver((records) => {
+    if (
+      isDisconnected?.() ||
+      records.some((record) =>
+        record.type === "attributes"
+          ? record.attributeName === "aria-modal" || containsModal(record.target)
+          : [...record.addedNodes, ...record.removedNodes].some(containsModal),
+      )
+    ) {
+      onChange();
+    }
+  });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["aria-modal", "inert"],
+  });
+  return () => observer.disconnect();
+}
 
 export interface IPhoneHeader {
   id: string;
@@ -208,32 +243,13 @@ export function connectIPhoneHost(openNeedsYou: () => void): (() => void) | unde
   };
   const onFocus = (event: FocusEvent) => trackEditor(event.target);
   const onBlur = (event: FocusEvent) => trackEditor(event.relatedTarget);
-  const modalSelector = '[aria-modal="true"]';
   let modal: Element | null = null;
   const reportModal = () => {
-    const next = document.querySelector(`${modalSelector}:not([inert] *)`);
+    const next = activeModalElement(document);
     if (Boolean(next) !== Boolean(modal)) tellIPhoneHost({ type: "covered", active: !!next });
     modal = next;
   };
-  const modalChanges = new MutationObserver((records) => {
-    if (
-      (modal && !modal.isConnected) ||
-      records.some(
-        (record) =>
-          record.type === "attributes" ||
-          [...record.addedNodes].some(
-            (node) => node instanceof Element && (node.matches(modalSelector) || node.querySelector(modalSelector)),
-          ),
-      )
-    )
-      reportModal();
-  });
-  modalChanges.observe(document.body, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ["aria-modal", "inert"],
-  });
+  const stopModalObserver = observeActiveModalChanges(reportModal, () => Boolean(modal && !modal.isConnected));
   document.addEventListener("focusin", onFocus);
   document.addEventListener("focusout", onBlur);
   document.addEventListener("input", onInput);
@@ -248,7 +264,7 @@ export function connectIPhoneHost(openNeedsYou: () => void): (() => void) | unde
     document.removeEventListener("input", onInput);
     window.removeEventListener("message", onMessage);
     editorChanges.disconnect();
-    modalChanges.disconnect();
+    stopModalObserver();
     if (modal) tellIPhoneHost({ type: "covered", active: false });
     delete document.body.dataset.iphoneGlass;
     delete (window as HostWindow).evenerEdgeToolbar;

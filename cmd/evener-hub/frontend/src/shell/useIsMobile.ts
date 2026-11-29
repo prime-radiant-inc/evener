@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { homeSafeInsets } from "../widgets/internal/visibleViewport";
 
 export const MOBILE_QUERY = "(max-width: 899px)";
 /** Viewports up to 860px tall where a full hydrated hover card can exceed
@@ -93,11 +94,7 @@ let homeInsets: { left: number; right: number } | null = null;
 
 function homeScreenInsets() {
   if (homeInsets) return homeInsets;
-  const style = getComputedStyle(document.documentElement);
-  const insets = {
-    left: Number.parseFloat(style.getPropertyValue("--home-safe-left")) || 0,
-    right: Number.parseFloat(style.getPropertyValue("--home-safe-right")) || 0,
-  };
+  const insets = homeSafeInsets(window);
   if (homeSizeListeners.size) homeInsets = insets;
   return insets;
 }
