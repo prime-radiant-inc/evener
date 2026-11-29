@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -30,33 +29,10 @@ import (
 
 // newFileAttachmentSession builds a session over a resolved restricted-sandbox
 // environment, with the scripted adapter returned so a test can inspect the
-// model requests. It mirrors newSandboxedImagePersistenceSession, which hides
-// the adapter.
+// model requests.
 func newFileAttachmentSession(t *testing.T, stateDir string, policy sandbox.SandboxPolicy, steps ...func(req llm.Request) llm.Response) (*Session, *fakeAdapter) {
 	t.Helper()
-	adapter := newFakeAdapter("openai", steps...)
-	c := llm.NewClient()
-	c.Register(adapter)
-	worktree := t.TempDir()
-	net := true
-	policy.Network = &net
-	rp, err := sandbox.Resolve(policy, sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}, worktree)
-	if err != nil {
-		t.Fatalf("sandbox.Resolve: %v", err)
-	}
-	env := execenv.NewLocalExecutionEnvironment(worktree)
-	env.Sandbox = &rp
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), env, SessionConfig{StateDir: stateDir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	t.Cleanup(func() { sess.Close() })
-	namerClient := llm.NewClient()
-	namerClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant(`{"name":""}`)}
-	}})
-	updateSessionTestConfig(sess, func(cfg *testConfig) { cfg.namerClient = namerClient })
-	return sess, adapter
+	return newSandboxedImagePersistenceSessionWithAdapter(t, stateDir, policy, steps...)
 }
 
 // collectEvents registers the session's lossless consumer, returning the

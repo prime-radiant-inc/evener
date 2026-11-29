@@ -760,7 +760,6 @@ func (s *Session) queueChangedDataLocked() events.QueueChangedData {
 		data.Mentions = make([][]appwire.InputMention, len(s.inputQueue))
 		data.ImageCounts = make([]int, len(s.inputQueue))
 		data.FileCounts = make([]int, len(s.inputQueue))
-		haveFiles := false
 		for i, entry := range s.inputQueue {
 			data.Preview[i] = queuedEntryPreviewLine(entry)
 			data.IDs[i] = entry.ID
@@ -770,13 +769,20 @@ func (s *Session) queueChangedDataLocked() events.QueueChangedData {
 			data.Mentions[i] = slices.Clone(entry.Mentions)
 			data.ImageCounts[i] = len(entry.Images)
 			data.FileCounts[i] = len(entry.Files)
-			haveFiles = haveFiles || len(entry.Files) > 0
 		}
-		if !haveFiles {
-			data.FileCounts = nil
-		}
+		data.FileCounts = nonZeroFileCounts(data.FileCounts)
 	}
 	return data
+}
+
+// nonZeroFileCounts preserves counts when any queued entry carries files and
+// omits the slice (nil) when all counts are zero so fileless queues stay
+// wire-compatible with older clients running strict queue validators.
+func nonZeroFileCounts(counts []int) []int {
+	if slices.ContainsFunc(counts, func(n int) bool { return n > 0 }) {
+		return counts
+	}
+	return nil
 }
 
 // interruptDrainConfig reports whether an interrupted turn may consume the

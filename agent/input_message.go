@@ -121,21 +121,18 @@ func persistedAttachmentNote(images []ImageAttachment, files []schema.AttachedFi
 // type and exact byte size, and its path only when the session may promise
 // a read of that path.
 func attachmentManifestLine(kind string, marker int, name, mediaType string, size int64, path string) string {
-	var b strings.Builder
+	prefix := ""
 	if marker > 0 {
-		fmt.Fprintf(&b, "attached %s %d: ", kind, marker)
+		prefix = fmt.Sprintf("attached %s %d: ", kind, marker)
 	}
-	b.WriteString(name)
+	details := fmt.Sprintf("(%d bytes)", size)
 	if mediaType != "" {
-		fmt.Fprintf(&b, " (%s, %d bytes)", mediaType, size)
-	} else {
-		fmt.Fprintf(&b, " (%d bytes)", size)
+		details = fmt.Sprintf("(%s, %d bytes)", mediaType, size)
 	}
 	if path != "" {
-		b.WriteString(" at ")
-		b.WriteString(path)
+		return fmt.Sprintf("%s%s %s at %s", prefix, name, details, path)
 	}
-	return b.String()
+	return fmt.Sprintf("%s%s %s", prefix, name, details)
 }
 
 // modelFacingFiles returns the attachments as the model manifest should see

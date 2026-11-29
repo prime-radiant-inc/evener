@@ -418,9 +418,8 @@ func (t *StreamTransport) recvBound(ctx context.Context, bind frameBinder) (Mess
 	if watchErr := watch.Err(); watchErr != nil {
 		if t.sharedChannelCtx != nil {
 			t.poison(recvCause())
-			return Message{}, nil, t.writeWatchErr(watchErr)
 		}
-		return Message{}, nil, watchErr
+		return Message{}, nil, t.writeWatchErr(watchErr)
 	}
 	if t.sharedChannelCtx != nil && ctx != t.sharedChannelCtx {
 		if err := ctx.Err(); err != nil {

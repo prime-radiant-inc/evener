@@ -48,8 +48,15 @@ func newImagePersistenceSession(t *testing.T, stateDir string, steps ...func(req
 // behavior under a sandboxed env.
 func newImagePersistenceSessionWithEnv(t *testing.T, stateDir string, env execenv.ExecutionEnvironment, steps ...func(req llm.Request) llm.Response) *Session {
 	t.Helper()
+	sess, _ := newImagePersistenceSessionWithEnvAndAdapter(t, stateDir, env, steps...)
+	return sess
+}
+
+func newImagePersistenceSessionWithEnvAndAdapter(t *testing.T, stateDir string, env execenv.ExecutionEnvironment, steps ...func(req llm.Request) llm.Response) (*Session, *fakeAdapter) {
+	t.Helper()
+	adapter := newFakeAdapter("openai", steps...)
 	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", steps...))
+	c.Register(adapter)
 	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), env, SessionConfig{StateDir: stateDir})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
@@ -64,7 +71,7 @@ func newImagePersistenceSessionWithEnv(t *testing.T, stateDir string, env execen
 		return llm.Response{Message: llm.Assistant(`{"name":""}`)}
 	}})
 	updateSessionTestConfig(sess, func(cfg *testConfig) { cfg.namerClient = namerClient })
-	return sess
+	return sess, adapter
 }
 
 // newSandboxedImagePersistenceSession builds the session with a sandboxed
@@ -72,6 +79,12 @@ func newImagePersistenceSessionWithEnv(t *testing.T, stateDir string, env execen
 // the daemon resolves a session policy at startup, so the file-tool scope the
 // tests pin is the real resolved policy, not a hand-built approximation.
 func newSandboxedImagePersistenceSession(t *testing.T, stateDir string, policy sandbox.SandboxPolicy, steps ...func(req llm.Request) llm.Response) *Session {
+	t.Helper()
+	sess, _ := newSandboxedImagePersistenceSessionWithAdapter(t, stateDir, policy, steps...)
+	return sess
+}
+
+func newSandboxedImagePersistenceSessionWithAdapter(t *testing.T, stateDir string, policy sandbox.SandboxPolicy, steps ...func(req llm.Request) llm.Response) (*Session, *fakeAdapter) {
 	t.Helper()
 	worktree := t.TempDir()
 	net := true
@@ -82,7 +95,7 @@ func newSandboxedImagePersistenceSession(t *testing.T, stateDir string, policy s
 	}
 	env := execenv.NewLocalExecutionEnvironment(worktree)
 	env.Sandbox = &rp
-	return newImagePersistenceSessionWithEnv(t, stateDir, env, steps...)
+	return newImagePersistenceSessionWithEnvAndAdapter(t, stateDir, env, steps...)
 }
 
 // sessionScratchDir returns the session's scratch directory, provisioning it

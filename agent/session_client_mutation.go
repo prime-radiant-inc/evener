@@ -365,12 +365,9 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 	// is never held across a disk write; the canonical payload describes each
 	// file by name, media type, marker, size, and content hash.
 	var canonicalFiles []clientMutationCanonicalFile
-	if spec.input != nil {
-		canonicalFiles = canonicalClientMutationFiles(*spec.input)
-	}
 	var uploadsDir string
 	var staged []stagedAttachmentFile
-	if len(canonicalFiles) > 0 {
+	if spec.input != nil && inputHasFileItems(*spec.input) {
 		// A settled record is answered by replay and will never run its
 		// effect, so staging for it would leave bytes nobody promotes.
 		settled := false
@@ -384,9 +381,10 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 				return clientMutationLookup{}, err
 			}
 			defer removeStagedAttachmentFiles(staged)
+			canonicalFiles = canonicalFilesFromStaged(staged)
+		} else {
+			canonicalFiles = canonicalClientMutationFiles(*spec.input)
 		}
-	}
-	if len(canonicalFiles) > 0 {
 		spec.payload, err = canonicalClientMutationPayload(spec.payload, spec.input, canonicalFiles)
 		if err != nil {
 			return clientMutationLookup{}, err
@@ -469,8 +467,35 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 	return lookup, nil
 }
 
+func inputHasFileItems(input []appwire.InputItem) bool {
+	return slices.ContainsFunc(input, func(item appwire.InputItem) bool {
+		return item.Type == "file"
+	})
+}
+
+func attachmentMarker(metadata map[string]string) int {
+	marker, _ := strconv.Atoi(metadata["marker"])
+	return marker
+}
+
+// canonicalFilesFromStaged builds the journal's hash-matched file descriptors
+// from already-staged files so accepted mutations hash and sniff bytes once.
+func canonicalFilesFromStaged(staged []stagedAttachmentFile) []clientMutationCanonicalFile {
+	files := make([]clientMutationCanonicalFile, len(staged))
+	for i, file := range staged {
+		files[i] = clientMutationCanonicalFile{
+			Name:      file.OrigName,
+			MediaType: file.MediaType,
+			Marker:    file.Marker,
+			SHA:       file.SHA,
+			Size:      file.Size,
+		}
+	}
+	return files
+}
+
 // canonicalClientMutationFiles describes every file item in input without
-// carrying its bytes. The order matches the file items' order.
+// carrying its bytes. Used for settled-record replays that skip staging.
 func canonicalClientMutationFiles(input []appwire.InputItem) []clientMutationCanonicalFile {
 	var files []clientMutationCanonicalFile
 	for _, item := range input {
@@ -478,11 +503,10 @@ func canonicalClientMutationFiles(input []appwire.InputItem) []clientMutationCan
 			continue
 		}
 		sum := sha256.Sum256(item.Data)
-		marker, _ := strconv.Atoi(item.Metadata["marker"])
 		files = append(files, clientMutationCanonicalFile{
 			Name:      item.Name,
 			MediaType: detectAttachmentMediaType(item.Name, item.MediaType, item.Data),
-			Marker:    marker,
+			Marker:    attachmentMarker(item.Metadata),
 			SHA:       hex.EncodeToString(sum[:]),
 			Size:      int64(len(item.Data)),
 		})
@@ -512,8 +536,7 @@ func (s *Session) stageClientMutationFiles(input []appwire.InputItem) (string, [
 		if item.Type != "file" {
 			continue
 		}
-		marker, _ := strconv.Atoi(item.Metadata["marker"])
-		file, err := stageAttachmentBytes(uploadsDir, item.Data, item.Name, item.MediaType, marker)
+		file, err := stageAttachmentBytes(uploadsDir, item.Data, item.Name, item.MediaType, attachmentMarker(item.Metadata))
 		if err != nil {
 			removeStagedAttachmentFiles(staged)
 			return "", nil, err

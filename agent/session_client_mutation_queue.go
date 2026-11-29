@@ -58,7 +58,6 @@ func (s *Session) ClientMutationProjection() (appwire.QueueState, []appwire.Pend
 		queue.ImageCounts = make([]int, len(snapshot.InputQueue))
 		queue.FileCounts = make([]int, len(snapshot.InputQueue))
 	}
-	haveFiles := false
 	pendingByID := make(map[string]appwire.PendingMutation, len(snapshot.PendingExecutions)+len(snapshot.InputQueue))
 	for id, pending := range snapshot.PendingExecutions {
 		if pending.ExecutionState == "incorporated" &&
@@ -80,7 +79,6 @@ func (s *Session) ClientMutationProjection() (appwire.QueueState, []appwire.Pend
 		queue.Mentions[i] = slices.Clone(queued.Mentions)
 		queue.ImageCounts[i] = len(queued.Images)
 		queue.FileCounts[i] = len(queued.Files)
-		haveFiles = haveFiles || len(queued.Files) > 0
 		if _, exists := pendingByID[entry.ClientMutationID]; exists {
 			continue
 		}
@@ -95,9 +93,7 @@ func (s *Session) ClientMutationProjection() (appwire.QueueState, []appwire.Pend
 			ProjectionState:  record.ProjectionState,
 		}
 	}
-	if !haveFiles {
-		queue.FileCounts = nil
-	}
+	queue.FileCounts = nonZeroFileCounts(queue.FileCounts)
 	pending := make([]appwire.PendingMutation, 0, len(pendingByID))
 	for _, mutation := range pendingByID {
 		pending = append(pending, mutation)
@@ -745,8 +741,7 @@ func queuedInputFromClientMutation(entry clientMutationQueueEntry) queuedInput {
 			}
 			queued.Text += item.Text
 		case "image":
-			marker, _ := strconv.Atoi(item.Metadata["marker"])
-			queued.Images = append(queued.Images, ImageAttachment{MediaType: item.MediaType, Data: append([]byte(nil), item.Data...), Name: item.Name, Marker: marker})
+			queued.Images = append(queued.Images, ImageAttachment{MediaType: item.MediaType, Data: append([]byte(nil), item.Data...), Name: item.Name, Marker: attachmentMarker(item.Metadata)})
 		case "skill":
 			// Canonical identities only: bodies load from the recorded sources
 			// at actual consumption, never from the input wire.
