@@ -3759,6 +3759,37 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
   // drawer; New session lives in the gutter without a dialog header or in-list
   // duplicate; Overview stays fixed across workspace and Overview modal with no
   // header Hide Overview duplicate.
+  // Unlike overflowguard/run.mjs's clipping walker, this intentionally does NOT
+  // stop at `position: fixed`: iOS WebKit visually clips a fixed gutter rail
+  // inside a stacking context under an `overflow-x: clip` ancestor even when
+  // Chromium still paints it.
+  const assertUnclippedByAncestors = async (send, label, selector) => {
+    const result = await evaluate(
+      send,
+      `(() => {
+        const bar = document.querySelector(${JSON.stringify(selector)});
+        if (!bar) return { found: false, hits: [] };
+        const r = bar.getBoundingClientRect();
+        const hits = [];
+        for (let el = bar.parentElement; el && el !== document.documentElement; el = el.parentElement) {
+          const ox = getComputedStyle(el).overflowX;
+          if (ox !== "clip" && ox !== "hidden") continue;
+          const er = el.getBoundingClientRect();
+          if (r.left < er.left - 1 || r.right > er.right + 1) {
+            hits.push({ tag: el.tagName, className: el.className, overflowX: ox, elRect: { left: er.left, right: er.right }, barRect: { left: r.left, right: r.right } });
+          }
+        }
+        return { found: true, hits };
+      })()`,
+    );
+    if (!result.found) {
+      throw new Error(`${label} gutter toolbar not found for selector: ${selector}`);
+    }
+    if (result.hits.length > 0) {
+      throw new Error(`${label} gutter toolbar is clipped by an ancestor: ${JSON.stringify(result.hits)}`);
+    }
+  };
+
   const outerByEdge = {};
   for (const edge of ["right", "left"]) {
     outerByEdge[edge] = await runViewport(DUO_OUTER_HOME_SCREEN, edge, async (send, minLeft, maxRight) => {
@@ -3822,6 +3853,7 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
       assertGutterCenter(`outer ${edge} Overview modal Overview (immediate)`, overviewImmediate.overview, workspaceOverview, minLeft, maxRight);
       assertGutterCenter(`outer ${edge} Overview modal Sessions (immediate)`, overviewImmediate.sessions, drawerSessions, minLeft, maxRight);
       await settleFiniteAnimations(send);
+      await assertUnclippedByAncestors(send, `Duo ${edge} Overview`, overviewToolbarSel);
       const overviewSettled = {
         overview: await evaluate(send, readCenter(overviewModalOverviewSel)),
         sessions: await evaluate(send, readCenter(overviewModalSessionsSel)),
@@ -3832,6 +3864,47 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
       if (overviewSettled.overview.pressed !== "true" || overviewSettled.inHeaderClose) {
         throw new Error(`Duo ${edge} Overview modal pressed/header contract failed: ${JSON.stringify(overviewSettled)}`);
       }
+
+      // Opening Command palette (Cmd+K) while Duo Overview is open must paint
+      // and hit-test the palette input and results above Overview.
+      await evaluate(send, "import('/src/shell/palette/paletteController.ts').then(({ openPalette }) => openPalette())");
+      await waitForDom(
+        send,
+        `Boolean(document.querySelector('[role="dialog"][aria-label="Command palette"] input, [role="dialog"] input[aria-label*="Search"], [role="dialog"] [role="combobox"]'))`,
+        `Duo ${edge} Command palette over Overview`,
+      );
+      await settleFiniteAnimations(send);
+      const paletteOverOverview = await evaluate(
+        send,
+        `(() => {
+          const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+          const palette = dialogs.find((d) => d.getAttribute('data-testid') !== 'activity-sidebar') ?? null;
+          const input = palette?.querySelector('input') ?? null;
+          const option = palette?.querySelector('[role="option"]') ?? null;
+          const hit = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return Boolean(top && (top === el || el.contains(top) || (palette && palette.contains(top))));
+          };
+          return {
+            hasPalette: Boolean(palette),
+            inputHit: hit(input),
+            optionHit: hit(option),
+          };
+        })()`,
+      );
+      if (!paletteOverOverview.hasPalette || !paletteOverOverview.inputHit || !paletteOverOverview.optionHit) {
+        throw new Error(`Duo ${edge} Command palette occluded by Overview: ${JSON.stringify(paletteOverOverview)}`);
+      }
+      await pressKey(send, "Escape", "Escape", 27);
+      await waitForDom(
+        send,
+        `[...document.querySelectorAll('[role="dialog"]')].every((d) => d.getAttribute('data-testid') === 'activity-sidebar')`,
+        `Duo ${edge} Command palette closed over Overview`,
+      );
+      await settleFiniteAnimations(send);
 
       await clickControl(send, overviewModalSessionsSel);
       await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(drawerSessionsSel)}))`, `Duo ${edge} reopened drawer Sessions`);
@@ -3881,6 +3954,7 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
     await clickControl(send, workspaceOverviewSel);
     await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(overviewOverviewSel)}))`, "Duo landscape Overview gutter");
     await settleFiniteAnimations(send);
+    await assertUnclippedByAncestors(send, "Duo landscape Overview", overviewToolbarSel);
     const overviewBoard = await evaluate(send, readCenter(overviewBoardSel));
     const overviewOverview = await evaluate(send, readCenter(overviewOverviewSel));
     assertGutterCenter("landscape Overview modal Board", overviewBoard, boardOpen, minLeft, maxRight);
