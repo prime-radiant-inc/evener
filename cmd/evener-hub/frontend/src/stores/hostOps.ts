@@ -22,25 +22,23 @@
 // `evener/host/teardown-recover` with the audited operator attestation
 // (registry spec 08 §6/§11).
 
-import type {
-  AppwireClientLike,
-  HostPlan,
-  HostPlanStaleFacts,
-  HostRow,
-  HostTeardownAttestation,
-  HostTeardownRecoverResult,
-  MethodTypes,
-  NormalizedHostDiagnostic,
-  OperationProgressEntry,
-  OperationRecord,
-  OperationResult,
-} from "@evener/appwire-client";
 import {
+  type AppwireClientLike,
   friendlyErrorMessage,
+  type HostPlan,
+  type HostPlanStaleFacts,
+  type HostRow,
+  type HostTeardownAttestation,
+  type HostTeardownRecoverResult,
   latestOperationFromPage,
   lifecycleStateClass,
   lifecycleStateIsTerminal,
+  type MethodTypes,
+  type NormalizedHostDiagnostic,
   normalizeHostDiagnostic,
+  type OperationProgressEntry,
+  type OperationRecord,
+  type OperationResult,
   operationShownInIncarnation,
   RequestTimeoutError,
   WireError,

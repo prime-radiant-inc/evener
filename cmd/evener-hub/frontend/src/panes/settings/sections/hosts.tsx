@@ -372,11 +372,10 @@ export function HostsSection(_props: HostsSectionProps) {
       // a retryable SSH failure leaves the refreshed row without a diagnostic.
       const raw = friendlyErrorMessage(err);
       const latestRow = latestLoadedRow();
-      const diag =
-        latestRow !== undefined && !latestRow.attached
-          ? resolveAttachDiagnostic(latestRow, raw, baseline)
-          : normalizeHostDiagnostic(raw);
       const targetRow = latestRow ?? row;
+      const diag = !targetRow.attached
+        ? resolveAttachDiagnostic(targetRow, raw, baseline)
+        : normalizeHostDiagnostic(raw);
       if (!targetRow.attached) {
         setConnectRefusals((current) => ({
           ...current,

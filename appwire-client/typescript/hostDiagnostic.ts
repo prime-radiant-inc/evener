@@ -4,6 +4,7 @@
 // every host surface renders.
 // A summary never carries transport or shell prefixes; the verbatim raw text
 // survives as detail, folded behind the surface's Technical details control.
+import { parseTimestampMs } from "./displayFormat";
 import { lifecycleStateClass } from "./lifecycle";
 import type { HostDiagnostic, OperationRecord } from "./types.gen";
 
@@ -52,13 +53,9 @@ function legacySummary(message: string): string {
   // Hub-side RPC wrappers (such as `remote hub unavailable: <host>: ` or
   // `host "<name>": `) sit outside `sshconn:`; jump past the last `sshconn:`
   // marker so the wrapper never eclipses the real SSH or config cause.
-  const sshconnMatch = /sshconn:\s*/gi;
-  let lastSshconnEnd = -1;
-  for (let m = sshconnMatch.exec(text); m !== null; m = sshconnMatch.exec(text)) {
-    lastSshconnEnd = m.index + m[0].length;
-  }
-  if (lastSshconnEnd > 0) {
-    text = text.slice(lastSshconnEnd).trimStart();
+  const lastSshconn = [...text.matchAll(/sshconn:\s*/gi)].at(-1);
+  if (lastSshconn !== undefined) {
+    text = text.slice(lastSshconn.index + lastSshconn[0].length).trimStart();
     stripped = true;
   }
   for (;;) {
@@ -92,13 +89,14 @@ export function normalizeHostDiagnostic(
   diagnostic?: HostDiagnostic | null,
 ): NormalizedHostDiagnostic | null {
   if (diagnostic !== undefined && diagnostic !== null) {
+    const detail =
+      diagnostic.detail !== undefined && diagnostic.detail !== "" && diagnostic.detail !== diagnostic.summary
+        ? diagnostic.detail
+        : null;
     return {
       code: diagnostic.code,
       summary: diagnostic.summary,
-      detail:
-        diagnostic.detail !== undefined && diagnostic.detail !== "" && diagnostic.detail !== diagnostic.summary
-          ? diagnostic.detail
-          : null,
+      detail,
     };
   }
   const raw = message?.trim() ?? "";
@@ -139,35 +137,28 @@ export function resolveAttachDiagnostic(
   return normalizeHostDiagnostic(connectError ?? undefined);
 }
 
-function parseOperationTimestamp(value: string | undefined): number {
-  if (value === undefined || value === "") return Number.NEGATIVE_INFINITY;
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
-}
-
 function operationNewerForLegacyPage(candidate: OperationRecord, best: OperationRecord): boolean {
   const candActive = lifecycleStateClass("hostOperation", candidate.state) === "active";
   const bestActive = lifecycleStateClass("hostOperation", best.state) === "active";
   if (candActive !== bestActive) return candActive;
-  const candUpdated = parseOperationTimestamp(candidate.updatedAt);
-  const bestUpdated = parseOperationTimestamp(best.updatedAt);
+  const candUpdated = parseTimestampMs(candidate.updatedAt) ?? Number.NEGATIVE_INFINITY;
+  const bestUpdated = parseTimestampMs(best.updatedAt) ?? Number.NEGATIVE_INFINITY;
   if (candUpdated !== bestUpdated) return candUpdated > bestUpdated;
   return candidate.id > best.id;
 }
 
 /** latestOperationFromPage reads the newest record off an operations page.
  * A single-record page (the response to `latest: true` on a current hub) is
- * authoritative and returned as-is. On an older hub that ignores `latest` and
- * returns an ascending multi-record page up to the 200-record cap, genuinely
- * active (`pending`/`running`) records take priority over non-active ones, and
+ * returned as-is. On an older hub that ignores `latest` and returns an
+ * ascending multi-record page up to the 200-record cap, genuinely active
+ * (`pending`/`running`) records take priority over non-active ones, and
  * otherwise the newest `updatedAt` wins with `id` breaking ties. */
 export function latestOperationFromPage(operations: readonly OperationRecord[]): OperationRecord | undefined {
-  if (operations.length === 0) return undefined;
-  if (operations.length === 1) return operations[0];
   let best = operations[0];
+  if (best === undefined) return undefined;
   for (let i = 1; i < operations.length; i += 1) {
     const candidate = operations[i];
-    if (candidate !== undefined && best !== undefined && operationNewerForLegacyPage(candidate, best)) {
+    if (candidate !== undefined && operationNewerForLegacyPage(candidate, best)) {
       best = candidate;
     }
   }
