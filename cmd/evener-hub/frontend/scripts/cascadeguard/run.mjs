@@ -14,6 +14,7 @@ import {
 import { revealControlStep, revealReadyExpr } from "./revealControl.mjs";
 import { pressRowExpr } from "./pressRow.mjs";
 import { retainsNewerReadingPoint } from "./releaseRetained.mjs";
+import { committedGeometryChanged, COMMITTED_GEOMETRY_TOLERANCE } from "./committedGeometry.mjs";
 import { attentionJourney } from "./attention.mjs";
 import { isHistoryReadMethod } from "../lib/historyMethods.mjs";
 import { readerWheelDelta, repositionReader } from "./nativeWheel.mjs";
@@ -540,15 +541,38 @@ async function nativePositioningInterruption(input) {
       const row = state?.row, bounds = row?.getBoundingClientRect();
       const entries = state?.queued.flatMap(pending => pending.entries) ?? [];
       const point = ${sourceReadingPointExpr};
-      if (state?.port !== port || !row?.isConnected || !port.contains(row) || !entries.length ||
-        !entries.every(entry => entry.target === row && entry instanceof ResizeObserverEntry) ||
+      const queued = entries.every(entry => entry instanceof ResizeObserverEntry &&
+        (entry.target === row || entry.target === port));
+      // A row whose content does not rewrap keeps its measured height; the
+      // scrollport's own width measurement is then the commit its input
+      // supersedes, and it has to still be queued here.
+      const viewportQueued = entries.some(entry => entry.target === port &&
+        Math.abs(entry.contentRect.width - ${before.width}) > 1.5);
+      const rowEntry = entries.find(entry => entry.target === row);
+      const rowHeight = rowEntry ? rowEntry.contentRect.height : ${before.rowBox.height};
+      const reflowed = Math.abs(rowHeight - ${before.rowBox.height}) > ${COMMITTED_GEOMETRY_TOLERANCE};
+      if (state?.port !== port || !row?.isConnected || !port.contains(row) || !entries.length || !queued ||
+        !(reflowed || viewportQueued) ||
         bounds.width <= 0 || bounds.height <= 0 || !point?.useful || point.width === ${before.width}) return null;
       return { point, connected:true, index:row.dataset.index, rowWidth:bounds.width, rowHeight:bounds.height,
-        entries:entries.map(entry => ({ native:entry instanceof ResizeObserverEntry, connected:entry.target.isConnected,
+        entries:entries.map(entry => ({ target:entry.target === port ? "port" : "row",
+          native:entry instanceof ResizeObserverEntry, connected:entry.target.isConnected,
           index:entry.target.dataset.index, width:entry.contentRect.width, height:entry.contentRect.height })) };
     })()`, "native input checkpoint has a connected selected row and genuine queued target measurements");
-    assert.ok(Math.abs(observation.prepared.rowHeight - before.rowBox.height) > 1.5,
-      "the prepared virtual row differs from the stable pre-hold measurement beyond committed-geometry tolerance");
+    assert.ok(
+      committedGeometryChanged(before.rowBox, {
+        width: observation.prepared.rowWidth,
+        height: observation.prepared.rowHeight,
+      }),
+      "the prepared virtual row differs from the stable pre-hold measurement beyond committed-geometry tolerance",
+    );
+    if (Math.abs(observation.prepared.rowHeight - before.rowBox.height) <= COMMITTED_GEOMETRY_TOLERANCE) {
+      assert.ok(
+        observation.prepared.entries.some(entry => entry.target === "port" &&
+          Math.abs(entry.width - before.width) > COMMITTED_GEOMETRY_TOLERANCE),
+        "a width-only preparation keeps the scrollport's changed width measurement queued until native input",
+      );
+    }
     await capture(`${input}-interruption-prepared`);
     if (input === "wheel") {
       await nativeReaderWheel(sourcePortExpr, -900);
@@ -1957,7 +1981,8 @@ try {
       constructor(callback) {
         super((entries, observer) => {
           const held = entries.filter(entry => state.port && state.row &&
-            state.row.isConnected && state.port.contains(state.row) && entry.target === state.row);
+            state.row.isConnected && state.port.contains(state.row) &&
+            (entry.target === state.row || entry.target === state.port));
           const immediate = entries.filter(entry => !held.includes(entry));
           if (immediate.length) callback(immediate, observer);
           if (held.length) state.queued.push({ callback, entries: held, observer });
