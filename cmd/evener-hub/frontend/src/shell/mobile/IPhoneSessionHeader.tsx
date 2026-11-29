@@ -10,6 +10,17 @@ import {
   tellIPhoneHost,
 } from "../iPhoneHost";
 
+/** Dispatch a document-level outside press so open non-modal Menus, Popovers,
+ * and HoverCards close before an accepted native side-toolbar action opens
+ * another surface beneath --z-menu. */
+function dismissWebFloatingLayers(): void {
+  document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  if (typeof PointerEvent === "function") {
+    document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  }
+}
+
 type Props = Pick<IPhoneHeader, "id" | "sessionRef" | "title" | "leading" | "collapsed" | "needsYou"> & {
   bar: RefObject<HTMLDivElement | null>;
   edgeToolbar: boolean;
@@ -56,8 +67,12 @@ export function IPhoneSessionHeader({
     const command = iPhoneCommand(event);
     if (command?.type !== "headerAction" || command.id !== id) return;
     const action = command.action;
-    if (leading && action === leading) onAction(leading);
-    else if (action === "find" || action === "overview") onAction(action);
+    let accepted: IPhoneHeaderAction | null = null;
+    if (leading && action === leading) accepted = leading;
+    else if (action === "find" || action === "overview") accepted = action;
+    if (!accepted) return;
+    dismissWebFloatingLayers();
+    onAction(accepted);
   });
   const shown = height > 0;
   useLayoutEffect(() => {

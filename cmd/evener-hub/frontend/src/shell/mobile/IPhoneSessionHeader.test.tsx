@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
@@ -13,7 +13,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function HeaderHarness({ edgeToolbar = true }: { edgeToolbar?: boolean }) {
+function HeaderHarness({
+  edgeToolbar = true,
+  onAction = () => {},
+}: {
+  edgeToolbar?: boolean;
+  onAction?: (action: "back" | "sessions" | "find" | "overview") => void;
+}) {
   const barRef = useRef<HTMLDivElement>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [listboxOpen, setListboxOpen] = useState(false);
@@ -32,7 +38,7 @@ function HeaderHarness({ edgeToolbar = true }: { edgeToolbar?: boolean }) {
         collapsed={false}
         edgeToolbar={edgeToolbar}
         split={false}
-        onAction={() => {}}
+        onAction={onAction}
       />
       <Menu
         trigger="Session actions"
@@ -84,12 +90,37 @@ test("keeps native sessionHeader mounted across non-modal menus and listboxes an
   await waitFor(() => expect(headerPayloads().at(-1)).toMatchObject({ id: "pane-1" }));
   expect(headerPayloads()).not.toContain(null);
 
-  // Opening a non-modal [role="menu"] (which mounts a [data-focus-layer] portal) must not clear sessionHeader.
+  // Opening a non-modal [role="menu"] (which mounts a [data-focus-layer] portal) must not clear sessionHeader,
+  // and tapping Overview or Sessions on the native side toolbar must dismiss the menu before forwarding the action.
+  const onAction = vi.fn();
+  cleanup();
+  messages.length = 0;
+  render(<HeaderHarness edgeToolbar={true} onAction={onAction} />);
+  await waitFor(() => expect(headerPayloads().at(-1)).toMatchObject({ id: "pane-1" }));
   await user.click(screen.getByRole("button", { name: "Session actions" }));
   expect(await screen.findByRole("menu")).toBeTruthy();
   expect(headerPayloads()).not.toContain(null);
-  await user.keyboard("{Escape}");
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: JSON.stringify({ type: "headerAction", id: "pane-1", action: "overview" }),
+      }),
+    );
+  });
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(onAction).toHaveBeenCalledWith("overview");
+
+  await user.click(screen.getByRole("button", { name: "Session actions" }));
+  expect(await screen.findByRole("menu")).toBeTruthy();
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: JSON.stringify({ type: "headerAction", id: "pane-1", action: "sessions" }),
+      }),
+    );
+  });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(onAction).toHaveBeenCalledWith("sessions");
 
   // Opening a non-modal [role="listbox"] popup must not clear sessionHeader either.
   await user.click(screen.getByRole("button", { name: "Toggle listbox" }));
