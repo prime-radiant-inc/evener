@@ -18,9 +18,14 @@ export interface InstallOffer {
   /** The browser's single-use install event, or null when there is none. */
   readonly event: InstallPromptEvent | null;
   readonly installed: boolean;
+  /** The window that received the event. Chromium shows its prompt only for a
+   * prompt() call in that window, so a pane popped out into its own window has
+   * to fall back to the platform steps rather than spend the offer on a
+   * rejection. */
+  readonly ownerWindow: Window | null;
 }
 
-const NO_OFFER: InstallOffer = { event: null, installed: false };
+const NO_OFFER: InstallOffer = { event: null, installed: false, ownerWindow: null };
 
 let offer: InstallOffer = NO_OFFER;
 const listeners = new Set<() => void>();
@@ -54,17 +59,17 @@ export function captureInstallPrompt(target: Window): () => void {
     // Chrome only hands the event to prompt() when the page prevents its own
     // mini-infobar. Without this the button below can never show a prompt.
     event.preventDefault();
-    publish({ event: event as InstallPromptEvent, installed: offer.installed });
+    publish({ event: event as InstallPromptEvent, installed: offer.installed, ownerWindow: target });
   };
   const onInstalled = () => {
     // The event is single-use: once the app is installed there is nothing
     // left for this page load's offer to do.
     target.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
-    publish({ event: null, installed: true });
+    publish({ event: null, installed: true, ownerWindow: null });
   };
   target.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
   target.addEventListener("appinstalled", onInstalled);
-  if (runsInstalled()) publish({ event: offer.event, installed: true });
+  if (runsInstalled()) publish({ event: offer.event, installed: true, ownerWindow: offer.ownerWindow });
   return () => {
     target.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
     target.removeEventListener("appinstalled", onInstalled);
@@ -118,10 +123,10 @@ export async function showInstallPrompt(): Promise<InstallOutcome> {
   try {
     await prompt.prompt();
     const choice = await prompt.userChoice;
-    publish({ event: null, installed: choice.outcome === "accepted" });
+    publish({ event: null, installed: choice.outcome === "accepted", ownerWindow: null });
     return choice.outcome;
   } catch {
-    publish({ event: null, installed: offer.installed });
+    publish({ event: null, installed: offer.installed, ownerWindow: null });
     return "unavailable";
   }
 }
