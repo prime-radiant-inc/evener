@@ -112,7 +112,9 @@ export interface ToolRendererDescriptor {
   // descriptor's body formats the call's fields (and may render the result's
   // producer state) where the generic body showed the arguments. When present
   // it replaces the default output text, so Find searches exactly what the
-  // body paints; an empty array marks a body that paints no output.
+  // body paints; an empty array marks a body that paints no output. Each text
+  // is painted whole: a body that folds or clips a text away must not declare
+  // it, and an open body needs no Find excerpt for a declared text.
   bodyTexts?(item: ItemModel): readonly string[];
   // outputImageSize sizes the generic output-images gallery ToolCallItem
   // renders after the body: undefined keeps the default 96px thumbnails,

@@ -69,9 +69,11 @@ One new tool-renderer descriptor in the web frontend:
   (the compact-context label idiom).
 - Find in session: the body's painted text is searchable through the
   descriptor's `bodyTexts` hook (the note, a differing intent, and the argument
-  blocks), so the visible whiteboard is not invisible to Find. Once the body is
-  open and paints the matching words, `ToolCallItem` skips its excerpt so Find
-  lands on the note rather than on a duplicate copy above it.
+  blocks), so the visible whiteboard is not invisible to Find. Those texts are
+  painted whole; once the body is open, `ToolCallItem` skips its Find excerpt
+  for them so Find lands on the note rather than on a duplicate copy above it.
+  Bodies without `bodyTexts` keep the excerpt, since they may fold or clamp
+  what they mount.
 
 ## Non-goals
 
