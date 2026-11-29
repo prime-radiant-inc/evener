@@ -50,6 +50,12 @@
   composes: stack1 from "../../../styles/surface.module.css";
 }
 
+/* A diagnostic's summary and its Technical details disclosure read as one
+ * block inside the surface's own stack. */
+.diagnostic {
+  composes: stack1 from "../../../styles/surface.module.css";
+}
+
 .sheetActions {
   composes: stack1 from "../../../styles/surface.module.css";
 }
