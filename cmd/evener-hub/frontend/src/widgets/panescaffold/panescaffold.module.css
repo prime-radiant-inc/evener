@@ -34,7 +34,7 @@
   border-bottom: 1px solid var(--edge);
 }
 
-@media (any-pointer: coarse) {
+@media (max-width: 899px), (any-pointer: coarse) {
   .header {
     min-height: var(--collapsed-chip-inset, calc(var(--space-2) * 2 + var(--tap-min)));
     padding-block: var(--space-2);
