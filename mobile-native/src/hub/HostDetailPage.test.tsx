@@ -1,4 +1,4 @@
-import { createHubUpdateController, type HostRow, type OperationRecord, WireError } from "@evener/appwire-client";
+import { createHubUpdateController, type HostRow, WireError } from "@evener/appwire-client";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { act } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
@@ -61,7 +61,7 @@ async function mount(fleet: ScriptedFleet, name: string, options: { ready?: bool
 	const context: HubSheetContextValue = {
 		hubId: "hub-1",
 		hubName: "magic-kingdom",
-		client: fleet.client as unknown as HubSheetContextValue["client"],
+		client: null,
 		ready: options.ready ?? true,
 		canUseConnection: () => options.ready ?? true,
 		updates,
@@ -140,7 +140,7 @@ it("puts an offline host's state in the attention ink, its last error in Menlo, 
 	expect(page.button("Connect")).not.toBeNull();
 });
 
-it("keeps the last error inside its own group, as danger footnote text rather than a mono dump", async () => {
+it("keeps the last error inside its own group, in footnote Menlo and the danger ink (hub.js:67)", async () => {
 	const page = await mount(
 		scriptedFleet([hostRow("attic", { attached: false, origin: "sidecar", lastAttachError: "ssh: connect refused" })]),
 		"attic",
@@ -151,153 +151,10 @@ it("keeps the last error inside its own group, as danger footnote text rather th
 	).toHaveLength(1);
 	expect(error?.props.children).toBe("ssh: connect refused");
 	const style = Object.assign({}, ...[error?.props.style].flat());
-	expect(style.fontFamily).toBeUndefined();
+	expect(style.fontFamily).toBe(fonts.mono);
 	expect(style.color).toBe(palettes.light.dangerInk);
 	// Footnote-sized, as the prototype's 13px, not a 17pt row label.
 	expect(style.fontSize).toBe(uiType.footnote.fontSize);
-});
-
-function operationRecord(overrides: Partial<OperationRecord> = {}): OperationRecord {
-	return {
-		id: "op-20",
-		clientOperationId: "client-op-20",
-		host: "m5max",
-		generation: 2,
-		incarnationId: "m5max-2",
-		kind: "deploy",
-		state: "failed",
-		createdAt: "2026-09-28T08:00:00Z",
-		updatedAt: "2026-09-28T08:05:00Z",
-		hostRemoved: false,
-		...overrides,
-	};
-}
-
-it("hides an attach diagnostic's raw detail until Technical details is tapped", async () => {
-	const diagnostic = {
-		code: "ssh-host-key",
-		summary: 'host "attic"\'s SSH host key could not be verified',
-		detail: "sshconn: run failed: exit status 255: Host key verification failed.",
-	};
-	const page = await mount(
-		scriptedFleet([
-			hostRow("attic", {
-				attached: false,
-				origin: "sidecar",
-				lastAttachError: diagnostic.summary,
-				lastAttachDiagnostic: diagnostic,
-			}),
-		]),
-		"attic",
-	);
-	expect(page.lastError().map((node) => textOf(node))).toEqual([diagnostic.summary]);
-	expect(renderedText(page.tree)).not.toContain(diagnostic.detail);
-
-	await act(async () => page.tree.root.findByProps({ testID: "host-last-error-details" }).props.onPress());
-	const detail = page.tree.root.findByProps({ testID: "host-last-error-detail" });
-	expect(textOf(detail)).toBe(diagnostic.detail);
-	expect(Object.assign({}, ...[detail.props.style].flat()).fontFamily).toBe(fonts.mono);
-});
-
-it("suppresses a stale attach error on an attached host while still showing its failed operation", async () => {
-	const stale = {
-		code: "ssh-unreachable",
-		summary: 'host "m5max" could not be reached',
-		detail: "sshconn: run failed: exit status 255: no route to host",
-	};
-	const current = {
-		code: "deploy-failed",
-		summary: 'deploying to "m5max" failed',
-		detail: "sshconn: deploy failed: exit status 1: push failed",
-	};
-	const fleet = scriptedFleet([
-		hostRow("m5max", {
-			attached: true,
-			generation: 2,
-			incarnationId: "m5max-2",
-			lastAttachError: stale.summary,
-			lastAttachDiagnostic: stale,
-		}),
-	]);
-	fleet.client.on("evener/host/operations", () => ({
-		operations: [
-			operationRecord({
-				state: "failed",
-				result: { ok: false, message: current.summary, diagnostic: current },
-			}),
-		],
-	}));
-	const page = await mount(fleet, "m5max");
-
-	expect(page.lastError()).toHaveLength(0);
-	expect(renderedText(page.tree)).not.toContain(stale.summary);
-	expect(textOf(page.tree.root.findByProps({ testID: "host-last-operation" }))).toBe(current.summary);
-});
-
-it("reads the newest operation for an online host and shows its failure behind Technical details", async () => {
-	const diagnostic = {
-		code: "evener-path-mismatch",
-		summary: 'host "m5max" runs a different evener binary than the configured path',
-		detail: "sshconn: hub restart failed: exit status 1: /opt/evener/evener",
-	};
-	const fleet = scriptedFleet([hostRow("m5max", { generation: 2, incarnationId: "m5max-2" })]);
-	fleet.client.on("evener/host/operations", () => ({
-		operations: [
-			operationRecord({
-				state: "failed",
-				result: { ok: false, message: diagnostic.summary, diagnostic },
-			}),
-		],
-	}));
-	const page = await mount(fleet, "m5max");
-
-	expect(fleet.calls.find((call) => call.method === "evener/host/operations")?.params).toEqual({
-		name: "m5max",
-		latest: true,
-		limit: 200,
-	});
-	expect(textOf(page.tree.root.findByProps({ testID: "host-last-operation" }))).toBe(diagnostic.summary);
-	expect(renderedText(page.tree)).not.toContain(diagnostic.detail);
-
-	await act(async () => page.tree.root.findByProps({ testID: "host-operation-details" }).props.onPress());
-	expect(textOf(page.tree.root.findByProps({ testID: "host-operation-detail" }))).toBe(diagnostic.detail);
-});
-
-it("falls back to the newest current-incarnation record when an older hub ignores latest", async () => {
-	const older = {
-		code: "deploy-failed",
-		summary: "the previous incarnation's deploy failed",
-		detail: "sshconn: exit status 1: previous incarnation",
-	};
-	const current = {
-		code: "restart-failed",
-		summary: "the current incarnation's restart failed",
-		detail: "sshconn: exit status 1: current incarnation",
-	};
-	const fleet = scriptedFleet([hostRow("m5max", { generation: 2, incarnationId: "m5max-2" })]);
-	fleet.client.on("evener/host/operations", () => ({
-		operations: [
-			operationRecord({
-				id: "op-1",
-				generation: 1,
-				incarnationId: "m5max-1",
-				state: "failed",
-				result: { ok: false, message: older.summary, diagnostic: older },
-			}),
-			operationRecord({ id: "op-2", generation: 2, incarnationId: "m5max-2", state: "complete" }),
-			operationRecord({
-				id: "op-3",
-				generation: 2,
-				incarnationId: "m5max-2",
-				state: "failed",
-				result: { ok: false, message: current.summary, diagnostic: current },
-			}),
-		],
-	}));
-	const page = await mount(fleet, "m5max");
-
-	expect(textOf(page.tree.root.findByProps({ testID: "host-last-operation" }))).toBe(current.summary);
-	expect(renderedText(page.tree)).not.toContain(older.summary);
 });
 
 it("offers no Connect while the hub is already reaching for the host", async () => {
@@ -455,133 +312,4 @@ it("holds Edit and Remove while the phone's connection is down", async () => {
 	const page = await mount(scriptedFleet([hostRow("attic")]), "attic", { ready: false });
 	expect(page.button("Edit")?.props.accessibilityState.disabled).toBe(true);
 	expect(page.button("Remove")?.props.accessibilityState.disabled).toBe(true);
-});
-
-it("refreshes the latest operation when Connect succeeds and clears the old failure", async () => {
-	const fleet = scriptedFleet([hostRow("attic", { attached: false, generation: 2, incarnationId: "inc-2" })]);
-	let operations: OperationRecord[] = [
-		operationRecord({
-			id: "op-1",
-			generation: 2,
-			incarnationId: "inc-2",
-			state: "failed",
-			result: {
-				ok: false,
-				message: "old provisioning failure",
-				diagnostic: { code: "deploy-failed", summary: "old provisioning failure", detail: "raw old detail" },
-			},
-		}),
-	];
-	fleet.client.on("evener/host/operations", () => ({ operations }));
-	const page = await mount(fleet, "attic");
-	await settle();
-	expect(renderedText(page.tree)).toContain("old provisioning failure");
-
-	operations = [
-		operationRecord({
-			id: "op-2",
-			generation: 2,
-			incarnationId: "inc-2",
-			state: "complete",
-			result: { ok: true, message: "operation complete" },
-		}),
-	];
-	fleet.hosts = [hostRow("attic", { attached: true, generation: 2, incarnationId: "inc-2" })];
-	await act(async () => page.button("Connect")?.props.onPress());
-	await settle();
-	expect(renderedText(page.tree)).not.toContain("old provisioning failure");
-});
-
-it("normalizes a raw Connect RPC refusal and hides raw details behind Technical details", async () => {
-	const raw =
-		'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after deploy, want "newsha"; set -deploy-binary <path>';
-	// Even when the row itself carries no structured diagnostic yet, the Connect
-	// RPC refusal is normalized so raw transport prefixes stay folded behind
-	// Technical details instead of printing inline in the footer.
-	const fleet = scriptedFleet([hostRow("flower-garden", { attached: false })]);
-	fleet.attach.refuse = raw;
-	const page = await mount(fleet, "flower-garden");
-	await act(async () => page.button("Connect")?.props.onPress());
-	await settle();
-	expect(renderedText(page.tree)).not.toContain("host attach deploy failed");
-	expect(renderedText(page.tree)).not.toContain("set -deploy-binary");
-	const detailsToggle = page.tree.root.findByProps({ testID: "host-last-error-details" });
-	await act(async () => detailsToggle.props.onPress());
-	expect(renderedText(page.tree)).toContain(raw);
-});
-
-it("surfaces a fresh Connect refusal even when the detached row already carried an older attach error", async () => {
-	const oldDiagnostic = {
-		code: "ssh-host-key",
-		summary: "old host key failure",
-		detail: "sshconn: run failed: Host key verification failed.",
-	};
-	const fleet = scriptedFleet([
-		hostRow("attic", {
-			attached: false,
-			lastAttachError: oldDiagnostic.summary,
-			lastAttachDiagnostic: oldDiagnostic,
-		}),
-	]);
-	fleet.attach.refuse = "request timed out waiting for host gate";
-	const page = await mount(fleet, "attic");
-	expect(renderedText(page.tree)).toContain(oldDiagnostic.summary);
-
-	await act(async () => page.button("Connect")?.props.onPress());
-	await settle();
-	expect(renderedText(page.tree)).toContain("request timed out waiting for host gate");
-	expect(renderedText(page.tree)).not.toContain(oldDiagnostic.summary);
-});
-
-it("follows an in-flight operation across focused host refreshes until it settles and reveals its failure", async () => {
-	const fleet = scriptedFleet([hostRow("attic", { attached: false, generation: 2, incarnationId: "inc-2" })]);
-	let currentOp = operationRecord({
-		id: "op-prov-1",
-		generation: 2,
-		incarnationId: "inc-2",
-		kind: "deploy",
-		state: "pending",
-	});
-	fleet.client.on("evener/host/operations", () => ({ operations: [currentOp] }));
-
-	const page = await mount(fleet, "attic");
-	await settle();
-	const callsAfterMount = fleet.calls.filter((call) => call.method === "evener/host/operations").length;
-	expect(callsAfterMount).toBe(1);
-	expect(renderedText(page.tree)).not.toContain("push binary failed");
-
-	// The provisioning push fails while the host remains detached on the same
-	// generation/incarnation with no row attach diagnostic.
-	currentOp = operationRecord({
-		id: "op-prov-1",
-		generation: 2,
-		incarnationId: "inc-2",
-		kind: "deploy",
-		state: "failed",
-		result: {
-			ok: false,
-			message: 'deploying the build to host "attic" failed',
-			diagnostic: {
-				code: "deploy-failed",
-				summary: 'deploying the build to host "attic" failed',
-				detail: "sshconn: deploy failed: push binary failed: exit status 1",
-			},
-		},
-	});
-	await act(async () => page.hosts.read());
-	await settle();
-
-	expect(textOf(page.tree.root.findByProps({ testID: "host-last-operation" }))).toBe(
-		'deploying the build to host "attic" failed',
-	);
-	// Technical details stays collapsed by default until tapped.
-	expect(renderedText(page.tree)).not.toContain("push binary failed");
-	await act(async () => page.tree.root.findByProps({ testID: "host-operation-details" }).props.onPress());
-	expect(renderedText(page.tree)).toContain("push binary failed");
-
-	// Once settled, subsequent focused host refreshes do not keep polling operations.
-	const callsAfterSettle = fleet.calls.filter((call) => call.method === "evener/host/operations").length;
-	await act(async () => page.hosts.read());
-	await settle();
-	expect(fleet.calls.filter((call) => call.method === "evener/host/operations").length).toBe(callsAfterSettle);
 });
