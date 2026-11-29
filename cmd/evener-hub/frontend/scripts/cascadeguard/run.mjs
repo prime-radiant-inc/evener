@@ -2304,13 +2304,47 @@ try {
     return ports.every(port => port && port.clientHeight > 0 && port.scrollHeight > port.clientHeight
       && Math.abs(port.scrollHeight - port.clientHeight - port.scrollTop) <= 1);
   })()`, "settled readable geometry and retained bottom before independent scrolling");
-  const beforeScroll = await read(`[${q(scroll(fixture.refs[5]))},${q(scroll(fixture.refs[6]))}].map(s => document.querySelector(s).scrollTop)`);
-  await read(`document.querySelector(${q(scroll(fixture.refs[5]))}).scrollTop = 200`);
-  await wait(`document.querySelector(${q(scroll(fixture.refs[5]))}).scrollTop === 200`, "parent scrolled independently");
-  assert.equal(await read(`document.querySelector(${q(scroll(fixture.refs[6]))}).scrollTop`), beforeScroll[1]);
-  await read(`document.querySelector(${q(scroll(fixture.refs[6]))}).scrollTop = 320`);
-  await wait(`document.querySelector(${q(scroll(fixture.refs[6]))}).scrollTop === 320`, "leaf scrolled independently");
-  assert.equal(await read(`document.querySelector(${q(scroll(fixture.refs[5]))}).scrollTop`), 200);
+  const parentPort = `document.querySelector(${q(scroll(fixture.refs[5]))})`;
+  const leafPort = `document.querySelector(${q(scroll(fixture.refs[6]))})`;
+  // A programmatic scrollTop is not a reader gesture: a column still following
+  // the end stays following, and the next row-height correction re-anchors it
+  // to the end (useTranscriptScroll's re-anchor, which the bare-click case
+  // pins). So the leaf leaves its end through its own native wheel first - the
+  // gesture the reader takes the position over with. The parent column has no
+  // point to wheel: the narrow stack parks it at a negative offset behind the
+  // source pane - so the parent keeps its programmatic offset, which is what
+  // the leaf's movement is checked against.
+  await nativeReaderWheel(leafPort, -160);
+  const leafLeftEnd = await read(`${leafPort}.scrollTop`);
+  await read(`${parentPort}.scrollTop = 200`);
+  await wait(`${parentPort}.scrollTop === 200`, "parent scrolled independently");
+  assert.ok(Math.abs(await read(`${leafPort}.scrollTop`) - leafLeftEnd) <= 2, "leaf keeps its own offset while the parent scrolls");
+  await read(`${leafPort}.scrollTop = 320`);
+  await wait(`Math.abs(${leafPort}.scrollTop - 320) <= 2`, "leaf scrolled independently");
+  assert.equal(await read(`${parentPort}.scrollTop`), 200);
+  // Force the port resize entry the field failure re-anchored from, then restore
+  // it: a leaf that kept following jumps back to its end here, hundreds of
+  // pixels from the offset it was given; one that took the position over holds
+  // it (its own reflow may preserve the reading point by a pixel or two).
+  await read(`(() => {
+    const port = ${leafPort};
+    window.__cascadeNudge = { height:port.getBoundingClientRect().height, style:port.style.height };
+    port.style.height = (port.getBoundingClientRect().height - 1) + 'px';
+  })()`);
+  await wait(`(() => {
+    const grew = Math.abs(${leafPort}.getBoundingClientRect().height - window.__cascadeNudge.height);
+    return grew >= 0.5 && grew <= 4;
+  })()`, "leaf port takes the forced port resize");
+  // Hold the shrunken height across rendering updates: a ResizeObserver that
+  // only ever sees the restored height delivers no entry, and the correction
+  // this check is about would never run at all.
+  await read("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  await read(`(() => { const port = ${leafPort}; port.style.height = window.__cascadeNudge.style; })()`);
+  await wait(`Math.abs(${leafPort}.getBoundingClientRect().height - window.__cascadeNudge.height) <= 0.5`, "leaf port restored after the forced port resize");
+  await read("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  const heldLeaf = await read(`${leafPort}.scrollTop`);
+  assert.ok(Math.abs(heldLeaf - 320) <= 2, `leaf holds its own offset across a correction (wrote 320, read ${heldLeaf})`);
+  assert.equal(await read(`${parentPort}.scrollTop`), 200);
   driver.milestone("narrow-independent-scroll", narrow);
 
   const leafChrome = await read(`({ footer: document.querySelector(${q(inspectorFooter)}).textContent, sidebar: document.querySelector('[data-testid="activity-sidebar"]').textContent })`);
