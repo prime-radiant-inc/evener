@@ -247,7 +247,7 @@ export async function measureComposerPlacement(endpoint, url, { viewportWidth, c
       // menu carries it to drain the queued work. A draft, and the focused
       // clear that keeps the card expanded, hold Steer in the row at every
       // width; the menu then names it nowhere.
-      const folded = primary === "stop" && results.length === 0;
+      const folded = results.length === 0;
       const inlineSteer = steer && !folded;
       const menuSteer = steer && folded;
       if (results.length > 0) {

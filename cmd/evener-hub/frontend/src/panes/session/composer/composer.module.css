@@ -7,7 +7,7 @@
   flex-direction: column;
   justify-content: flex-end;
   gap: var(--space-2);
-  /* The query container for the shared Send/Stop word collapse
+  /* The query container for the shared verb-word collapse
    * (styles/sendbutton.module.css): a docked pane must compact like the phone,
    * and this box's width comes from PaneScaffold, never its content. */
   container-type: inline-size;
@@ -196,22 +196,17 @@
   }
 }
 
-/* Button owns no caller className API, so select the buttons that hold the
- * Send word, Stop's word stack and Steer's word; only those take this floor,
- * whose coarse arm covers the Duo past the phone breakpoint. */
+/* Button owns no caller className API, so select the buttons that hold a verb
+ * word or Stop's word stack; only those take this floor, whose coarse arm
+ * covers the Duo past the phone breakpoint. */
 @media (max-width: 899px), (any-pointer: coarse) {
-  .composer :global(button):has(> .submitLabel),
-  .composer :global(button):has(> .stopLabelStack),
-  .composer :global(button):has(> .steerLabel) {
+  .composer :global(button):has(> .wordLabel),
+  .composer :global(button):has(> .stopLabelStack) {
     min-width: var(--tap-min);
   }
 }
 
-.submitLabel {
-  composes: sendWord from "../../../styles/sendbutton.module.css";
-}
-
-.steerLabel {
+.wordLabel {
   composes: sendWord from "../../../styles/sendbutton.module.css";
 }
 

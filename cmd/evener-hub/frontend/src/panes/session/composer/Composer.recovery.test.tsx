@@ -153,9 +153,6 @@ afterEach(() => {
   vi.useRealTimers();
   resetActivitySidebarStoreForTests();
   resetWorkspaceStoreForTests();
-  // A stubbed ResizeObserver outlives its test; jsdom ships none of its own,
-  // so the honest baseline for the next test is none at all.
-  delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
 });
 
 test.each(["automatic", "Edit message"] as const)(

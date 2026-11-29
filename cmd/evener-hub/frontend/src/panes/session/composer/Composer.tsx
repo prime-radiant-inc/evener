@@ -150,9 +150,8 @@ const CLASS = {
   menuSlot: requireClass(styles.menuSlot, "composer.module.css", "menuSlot"),
   chromeSlot: requireClass(styles.chromeSlot, "composer.module.css", "chromeSlot"),
   formAnchor: requireClass(styles.formAnchor, "composer.module.css", "formAnchor"),
-  submitLabel: requireClass(styles.submitLabel, "composer.module.css", "submitLabel"),
+  wordLabel: requireClass(styles.wordLabel, "composer.module.css", "wordLabel"),
   stopLabelStack: requireClass(styles.stopLabelStack, "composer.module.css", "stopLabelStack"),
-  steerLabel: requireClass(styles.steerLabel, "composer.module.css", "steerLabel"),
   stopMeasure: requireClass(styles.stopMeasure, "composer.module.css", "stopMeasure"),
 };
 
@@ -944,12 +943,20 @@ function ComposerWithSubmission({
     }
     reconcileContentEngagement();
   }, [hasContent, reconcileContentEngagement]);
+  // Whether this session offers Steer right now: one derivation for every
+  // control surface (stores/liveControls.ts; the rationale - status alone,
+  // never activeTurnId - lives in @evener/appwire-client's submitRouting
+  // module). Read before the model's own guard because the session menu's
+  // verbs are built above it.
+  const showSteer = model !== undefined && controlsFor(model).steer;
   const resting = !contentEngaged && !hasContent && !mutationWriteStalled;
   const folded = !askPending && resting;
   const queueDepth = model?.queue?.depth ?? 0;
-  // Inline Steer rides in the row at every width, so the menu carries Steer
-  // only to drain a queue while the empty row is folded and has no Steer.
-  const menuSteer = folded && queueDepth > 0;
+  // Steer has one home: the row's own button whenever the card is expanded.
+  // A folded resting row has none, so the menu carries Steer there to drain
+  // the queued work; nothing puts it in both places at once.
+  const steerInline = showSteer && !folded;
+  const menuSteer = showSteer && !steerInline && queueDepth > 0;
   const turnVerbs = useMemo<SessionMenuTurnVerbs>(() => {
     if (!model) return NO_TURN_VERBS;
     const available = controlsFor(model);
@@ -990,6 +997,12 @@ function ComposerWithSubmission({
 
   if (!model) return null; // Session.tsx only mounts this once its own model is hydrated; defensive only.
 
+  // What this session may be asked to do now, for the row's own controls. The
+  // press handlers re-derive it from the store at the press (pressRefusal),
+  // not from this render.
+  const controls = controlsFor(model);
+  const canSendWhenEnded = controls.send;
+
   // Captured as plain consts (not read as `model.xyz` again below): a
   // closure that references `model` directly cannot inherit the `if
   // (!model) return null` narrowing above through a nested function
@@ -1017,14 +1030,6 @@ function ComposerWithSubmission({
     mutationStateAuthoritative: mutationAuthoritative,
   };
   const fence = recoveryFence(model, recoveryRequired, resumeOnlySignals);
-  // What this session may be asked to do now: one derivation for every control
-  // surface (stores/liveControls.ts), with the rationale (status alone, never
-  // activeTurnId; capability is the harness's) in @evener/appwire-client's
-  // submitRouting module. The press handlers below re-derive it from the store
-  // at the press (pressRefusal), not from this render.
-  const controls = controlsFor(model);
-  const canSendWhenEnded = controls.send;
-  const showSteer = controls.steer;
   // The Steer control's own reading of the recovery fence (see
   // the send/queue gate's fence above): the hub refuses turn/steer for the
   // obligation's whole window, so the control must not offer a press that
@@ -1604,7 +1609,7 @@ function ComposerWithSubmission({
                         primary action's right edge fixed while leaving no blank gap beside
                         Stop on an empty folded row. It is a wheel at every width; the
                         word drops at the same pane rung as Send's and Stop's. */}
-                    {showSteer && !folded && (
+                    {steerInline && (
                       <Tooltip
                         label={steerTooltipLabel({
                           recoveryFenced: steerRecoveryFenced,
@@ -1619,6 +1624,7 @@ function ComposerWithSubmission({
                           data-testid="composer-steer"
                           aria-label="Steer"
                           icon={<SteerIcon />}
+                          data-compact-action=""
                           onClick={handleSteerClick}
                           // Same as Stop above: busy + the steer capability
                           // already gate this control's existence. The recovery
@@ -1631,7 +1637,7 @@ function ComposerWithSubmission({
                           aria-disabled={steerRecoveryFenced || hasUnbackedImage || undefined}
                           disabled={actionPending}
                         >
-                          <span className={CLASS.steerLabel}>Steer</span>
+                          <span className={CLASS.wordLabel}>Steer</span>
                         </Button>
                       </Tooltip>
                     )}
@@ -1702,7 +1708,7 @@ function ComposerWithSubmission({
                               : canCompose)
                           }
                         >
-                          <span className={CLASS.submitLabel}>Send</span>
+                          <span className={CLASS.wordLabel}>Send</span>
                         </Button>
                       </Tooltip>
                     )}

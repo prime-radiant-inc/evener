@@ -87,9 +87,6 @@ afterEach(() => {
   vi.useRealTimers();
   resetActivitySidebarStoreForTests();
   resetWorkspaceStoreForTests();
-  // A stubbed ResizeObserver outlives its test; jsdom ships none of its own,
-  // so the honest baseline for the next test is none at all.
-  delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
 });
 
 // A merely-resumable session that also holds delivery-uncertain messages is not

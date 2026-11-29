@@ -149,9 +149,6 @@ afterEach(() => {
   vi.useRealTimers();
   resetActivitySidebarStoreForTests();
   resetWorkspaceStoreForTests();
-  // A stubbed ResizeObserver outlives its test; jsdom ships none of its own,
-  // so the honest baseline for the next test is none at all.
-  delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
 });
 
 test("the unchanged submitted payload clears as soon as its local outbox commit succeeds", async () => {
@@ -776,15 +773,15 @@ const queuedMenuFollowUp = {
 };
 
 test.each([
-  { name: "without queued work", queue: { revision: 0 }, menu: false },
-  { name: "with queued work", queue: queuedMenuFollowUp, menu: true },
+  { name: "without queued work", queue: { revision: 0 }, home: "none" },
+  { name: "with queued work", queue: queuedMenuFollowUp, home: "menu" },
   {
     name: "with queued work after a focused clear",
     queue: queuedMenuFollowUp,
-    menu: false,
+    home: "inline",
     focusedClear: true,
   },
-])("an empty composer $name exposes Steer only when it can act", async ({ queue, menu, focusedClear }) => {
+])("an empty composer $name exposes Steer only when it can act", async ({ queue, home, focusedClear }) => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
     status: { type: "active" },
@@ -802,28 +799,23 @@ test.each([
     act(() => replaceEditorText(textarea(), ""));
   }
 
-  // An expanded empty row keeps its own Steer, and that press drains the
-  // queue. Only the folded row hands Steer to the session menu.
-  const inlineSteer = screen.queryByTestId("composer-steer");
-  if (inlineSteer !== null) {
-    await user.click(inlineSteer);
-    await flushPendingTurnsProjectionForTests();
-    expect(fake.calls.filter((c) => c.method === "turn/steer")).toHaveLength(0);
-    expect(fake.calls.filter((c) => c.method === "turn/drainAsSteer")).toHaveLength(1);
-    return;
-  }
+  // Steer has one home. The folded row hands it to the session menu; the row
+  // a focused clear keeps expanded keeps its own button.
   await user.click(screen.getByRole("button", { name: "Session actions" }));
+  const menuSteer = screen.queryByRole("menuitem", { name: "Steer" });
+  expect(menuSteer !== null).toBe(home === "menu");
+  const inlineSteer = screen.queryByTestId("composer-steer");
+  expect(inlineSteer !== null).toBe(home === "inline");
 
-  const steer = screen.queryByRole("menuitem", { name: "Steer" });
-  expect(steer !== null).toBe(menu);
-  if (!menu || !steer) {
-    expect(fake.calls.filter((c) => c.method === "turn/steer" || c.method === "turn/drainAsSteer")).toHaveLength(0);
-    return;
+  if (home === "menu" && menuSteer) {
+    await user.click(menuSteer);
+  } else {
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    if (home === "inline" && inlineSteer) await user.click(inlineSteer);
   }
-  await user.click(steer);
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.filter((c) => c.method === "turn/steer")).toHaveLength(0);
-  expect(fake.calls.filter((c) => c.method === "turn/drainAsSteer")).toHaveLength(1);
+  expect(fake.calls.filter((c) => c.method === "turn/drainAsSteer")).toHaveLength(home === "none" ? 0 : 1);
 });
 
 test("a successful classic steer also clears the textarea and its draft (contracts §Drafts)", async () => {
@@ -912,13 +904,13 @@ test("stop and steer both render and both work during the window after status fl
   expect(fake.calls.some((c) => c.method === "turn/interrupt")).toBe(true);
 });
 
-// --- narrow (phone-width) verb layout ---------------------------------------
+// --- the draft row's verbs ---------------------------------------------------
 //
-// The verbs a phone cannot fit beside the status row answer from the session
-// menu instead of wrapping below it: Stop moves there for a draft, while Steer
-// stays in the row as its wheel (Jesse's 2026-11-29 mockup review).
+// A draft keeps Send and Steer in the row and leaves Stop to the session menu,
+// at every width: a phone reads the same row a wide pane does. Steer is a wheel
+// there (Jesse's 2026-11-29 mockup review).
 
-test("a phone-width draft keeps Steer inline as a wheel and Stop in the session menu", async () => {
+test("a draft steers from the row's wheel and interrupts from the session menu", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
     status: { type: "active" },

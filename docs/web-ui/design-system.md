@@ -209,7 +209,7 @@ losing the conversation that made the evidence relevant.
   “Overview kind” label. About is the first category and has no footer counter.
   At the narrow shell breakpoint (899px and below), phones keep one bottom surface:
   the pane renders no separate footer strip below the composer. The control row carries
-  Attach, the session menu and Send or Stop, plus Steer once the draft has content. Overview holds the activity tabs and
+  Attach, the session menu and Send or Stop, plus Steer whenever the card is expanded. Overview holds the activity tabs and
   session facts, so their arrival never moves the card's persistent controls. The card remains the
   lowest interactive surface. The composer dock owns the home-indicator band, and that band is one
   token: `--dock-clearance` in `tokens.css` (`max(0px, env(safe-area-inset-bottom) -

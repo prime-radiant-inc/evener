@@ -1,9 +1,9 @@
 import styles from "../../../styles/actionSymbol.module.css";
 
-// The composer's Steer verb, drawn in the app's stroke grammar (14-unit grid,
-// currentColor, 1.3 stroke) so it reads as a peer of the attach clip and the
-// Send arrow beside it. The rim, the filled hub and three spokes keep the
-// wheel legible at the 20px touch size; the actionSymbol class owns the size.
+// The composer's Steer verb, drawn in the app's 14-unit stroke grid and
+// currentColor like the clip and the Send arrow beside it. The rim, the filled
+// hub and three spokes keep the wheel legible at the 20px touch size; the
+// actionSymbol class owns the size.
 export function SteerIcon() {
   return (
     <svg
