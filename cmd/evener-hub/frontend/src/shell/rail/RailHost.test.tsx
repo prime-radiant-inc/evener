@@ -1,18 +1,24 @@
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
-import { act, cleanup, fireEvent, render as renderUI, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as renderUI, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { MotionProvider } from "../../motion";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
+import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { prefsStore, resetPrefsStoreForTests, SIDEBAR_WIDTH_MAX } from "../../stores/prefs";
+import { activityClient } from "../../stores/sessionActivityTestUtils";
 import buttonStyles from "../../widgets/button/button.module.css";
 import iconButtonStyles from "../../widgets/iconbutton/iconbutton.module.css";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { ActivitySidebar, OVERVIEW_WIDTH_PROPERTY } from "../activitybar/ActivitySidebar";
+import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
+import { chromeStore, resetChromeStoreForTests } from "../chromeStore";
 import { ClientProvider } from "../clientContext";
 import { NavigationChromeProvider } from "../navigationChrome";
+import { installFocusedScope } from "../statusbar/scopeTestUtils";
 import { MOBILE_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import railStyles from "./Rail.module.css";
@@ -78,6 +84,9 @@ beforeAll(() => {
 beforeEach(() => {
   localStorage.clear();
   resetPrefsStoreForTests();
+  resetChromeStoreForTests();
+  resetActivitySidebarStoreForTests();
+  resetConnectionStoreForTests();
   resetNavigationStoreForTests();
   resetNavigationStoreForTests();
   navigationStore.setState({ mode: "v3" });
@@ -426,5 +435,164 @@ describe("slide transition", () => {
     );
     expect(screen.getByTestId("rail")).toBeTruthy();
     expect(screen.queryByRole("complementary", { name: "Sessions" })).toBeNull();
+  });
+});
+
+describe("transient dual-sidebar yield for Overview", () => {
+  test("transiently yields a 360px rail at 1024px without mutating persisted sidebarHidden, restores on close, and closes Overview on Show sidebar or ⌘B", async () => {
+    const user = userEvent.setup();
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+    try {
+      setReducedMotionPreference(true);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      prefsStore.getState().setSidebarWidth(360);
+      expect(prefsStore.getState().sidebarHidden).toBe(false);
+      expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
+
+      const client = activityClient();
+      connectionStore.getState().connect(client);
+      installFocusedScope("remote:owner");
+
+      render(
+        <MotionProvider>
+          <RailHost />
+          <ActivitySidebar />
+        </MotionProvider>,
+        client,
+      );
+
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+      expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+      const railBody = document.querySelector<HTMLElement>(`.${railStyles.body}`);
+      if (!railBody) throw new Error("missing rail scroll body");
+      railBody.scrollTop = 240;
+
+      // Opening Overview while focus sits inside the yielding rail (e.g. row actions menu)
+      // hands focus to Hide Overview instead of leaving it inside the inert rail.
+      const hideSidebarBtn = screen.getByRole("button", { name: "Hide sidebar" });
+      hideSidebarBtn.focus();
+      expect(document.activeElement).toBe(hideSidebarBtn);
+      act(() => activitySidebarStore.getState().openWith("about"));
+      const overview = await screen.findByTestId("activity-sidebar");
+      expect(chromeStore.getState().railYieldedForOverview).toBe(true);
+      expect(document.activeElement).toBe(within(overview).getByRole("button", { name: "Hide Overview" }));
+      expect(screen.queryByRole("complementary", { name: "Sessions" })).toBeNull();
+      expect(screen.getByRole("button", { name: /show sidebar/i })).toBeTruthy();
+      expect(prefsStore.getState().sidebarHidden).toBe(false);
+      expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
+      expect(overview.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("320px");
+      expect(railBody.isConnected).toBe(true);
+
+      // Closing Overview clears railYieldedForOverview and restores the same 360px rail container and scrollTop.
+      act(() => activitySidebarStore.getState().close());
+      await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+      expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+      expect(document.querySelector(`.${railStyles.body}`)).toBe(railBody);
+      expect(railBody.scrollTop).toBe(240);
+      expect(screen.getByTestId("rail-resize-handle").getAttribute("aria-valuenow")).toBe("360");
+      expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
+
+      // Activating Show sidebar via keyboard while yielded closes Overview, clears
+      // railYieldedForOverview, and hands focus to Hide sidebar instead of body.
+      act(() => activitySidebarStore.getState().openWith("about"));
+      await screen.findByTestId("activity-sidebar");
+      expect(chromeStore.getState().railYieldedForOverview).toBe(true);
+      const showSidebarBtn = screen.getByRole("button", { name: /show sidebar/i });
+      showSidebarBtn.focus();
+      expect(document.activeElement).toBe(showSidebarBtn);
+      await user.keyboard("{Enter}");
+      expect(activitySidebarStore.getState().open).toBe(false);
+      expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+      const restoredHideSidebar = screen.getByRole("button", { name: "Hide sidebar" });
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+      expect(prefsStore.getState().sidebarHidden).toBe(false);
+      expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
+      await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(restoredHideSidebar));
+
+      // Firing ⌘B (ACTIONS.railToggle) while focus sits on Hide Overview restores focus instead of dropping to body.
+      act(() => activitySidebarStore.getState().openWith("about"));
+      const focusedOverview = await screen.findByTestId("activity-sidebar");
+      expect(chromeStore.getState().railYieldedForOverview).toBe(true);
+      const hideOverview = within(focusedOverview).getByRole("button", { name: "Hide Overview" });
+      hideOverview.focus();
+      expect(document.activeElement).toBe(hideOverview);
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+      expect(activitySidebarStore.getState().open).toBe(false);
+      expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+      expect(prefsStore.getState().sidebarHidden).toBe(false);
+      expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
+      await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+      await waitFor(() => {
+        expect(document.activeElement).not.toBe(document.body);
+        expect(document.activeElement?.closest("[inert]")).toBeNull();
+      });
+
+      // Firing ⌘B while focus is outside Overview preserves that focused control,
+      // and opening Overview while focus sits outside the rail preserves that opener too.
+      const externalButton = document.createElement("button");
+      externalButton.textContent = "Outside";
+      document.body.appendChild(externalButton);
+      try {
+        externalButton.focus();
+        act(() => activitySidebarStore.getState().openWith("about"));
+        await screen.findByTestId("activity-sidebar");
+        expect(document.activeElement).toBe(externalButton);
+        act(() => {
+          window.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true }),
+          );
+        });
+        await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+        expect(document.activeElement).toBe(externalButton);
+      } finally {
+        externalButton.remove();
+      }
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
+    }
+  });
+
+  test("keeps both sidebars open at 1024px with default sidebarWidth = 280 and clamps Overview to preserve the 460px center floor", async () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+    try {
+      setReducedMotionPreference(true);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(prefsStore.getState().sidebarWidth).toBe(280);
+      expect(prefsStore.getState().sidebarHidden).toBe(false);
+
+      const client = activityClient();
+      connectionStore.getState().connect(client);
+      installFocusedScope("remote:owner");
+
+      render(
+        <MotionProvider>
+          <RailHost />
+          <ActivitySidebar />
+        </MotionProvider>,
+        client,
+      );
+
+      act(() => activitySidebarStore.getState().openWith("about"));
+      const overview = await screen.findByTestId("activity-sidebar");
+      expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+      expect(screen.getByTestId("overview-resize-handle").getAttribute("aria-valuemax")).toBe("284");
+      expect(overview.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("284px");
+
+      act(() => prefsStore.getState().setOverviewWidth(280));
+      expect(overview.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("280px");
+      expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
+    }
   });
 });

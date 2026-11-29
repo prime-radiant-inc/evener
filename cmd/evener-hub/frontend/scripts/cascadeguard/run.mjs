@@ -387,7 +387,10 @@ async function viewportReflow(portExpr, width, height, label, changed) {
 
 async function sharedWidthJourney() {
   await readInsideTallEntry(sourcePortExpr, "ordinary source");
-  await widthOnlyReflow(sourcePortExpr, 1280, 900, "ordinary-reader-width-reflow");
+  // At 1000px with Overview open (320px) the 280px rail yields (workspace 680px);
+  // widening to 1360px restores the rail and still widens the reader (760px),
+  // avoiding the exact 1000 + 280 = 1280px cancellation.
+  await widthOnlyReflow(sourcePortExpr, 1360, 900, "ordinary-reader-width-reflow");
   await widthOnlyReflow(sourcePortExpr, 1000, 900, "ordinary-reader-width-return");
   await heightOnlyChange(sourcePortExpr, 760, "ordinary-reader-height-only");
   await heightOnlyChange(sourcePortExpr, 900, "ordinary-reader-height-return");

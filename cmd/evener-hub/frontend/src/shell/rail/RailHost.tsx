@@ -19,9 +19,11 @@ import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { AnimatePresence, m, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
 import { selectNeedsYouCount } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
-import { prefsStore, usePrefsStore } from "../../stores/prefs";
+import { clampSidebarWidth, overviewYieldsRail, prefsStore, usePrefsStore } from "../../stores/prefs";
 import { IconButton } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { activitySidebarStore } from "../activitybar/activitySidebarStore";
+import { chromeStore, useChromeStore } from "../chromeStore";
 import { installKeybindings } from "../installKeybindings";
 import { useDismissNavigationChrome } from "../navigationChrome";
 import { useIsMobile } from "../useIsMobile";
@@ -54,19 +56,22 @@ function DesktopRailFrame({
   transition,
   exitTransition,
 }: DesktopRailFrameProps): JSX.Element {
-  const exiting = usePrefsStore((s) => s.sidebarHidden);
+  const hidden = usePrefsStore((s) => s.sidebarHidden);
+  const yielded = useChromeStore((s) => s.railYieldedForOverview);
+  const offscreen = hidden || yielded;
   const reducedMotion = useReducedMotion() === true;
   return (
     <m.aside
-      className={exiting ? `${CLASS.railFrame} ${CLASS.railFrameExiting}` : CLASS.railFrame}
+      className={offscreen ? `${CLASS.railFrame} ${CLASS.railFrameExiting}` : CLASS.railFrame}
       aria-label="Sessions"
-      inert={exiting || undefined}
+      aria-hidden={yielded || undefined}
+      inert={offscreen || undefined}
       // The Slide recipe: in from the left edge it lives on and back out to it,
       // by the rail's own width (docs/web-ui/motion.md, recipe 4).
       initial={reducedMotion ? false : { x: "-100%" }}
-      animate={{ x: 0 }}
+      animate={{ x: yielded ? "-100%" : 0 }}
       exit={reducedMotion ? undefined : { x: "-100%", transition: exitTransition }}
-      transition={transition}
+      transition={reducedMotion ? { duration: 0 } : yielded ? exitTransition : transition}
     >
       <Rail
         onHide={() => prefsStore.getState().setSidebarHidden(true)}
@@ -80,10 +85,47 @@ function DesktopRailFrame({
   );
 }
 
+function showDesktopSidebar(): void {
+  const prefs = prefsStore.getState();
+  const yielded = chromeStore.getState().railYieldedForOverview;
+  const viewportWidth = typeof window === "undefined" ? undefined : window.innerWidth;
+  const overviewBlocksRail =
+    yielded ||
+    (activitySidebarStore.getState().open && overviewYieldsRail(viewportWidth, clampSidebarWidth(prefs.sidebarWidth)));
+  const activeBefore = typeof document === "undefined" ? null : document.activeElement;
+  const focusWasOnShowSidebar = Boolean(
+    activeBefore instanceof HTMLElement && activeBefore.matches('button[aria-label^="Show sidebar"]'),
+  );
+  const overviewEl =
+    typeof document === "undefined" ? null : document.querySelector('[data-testid="activity-sidebar"]');
+  const focusWasInOverview = overviewBlocksRail && Boolean(overviewEl?.contains(activeBefore));
+  if (overviewBlocksRail) {
+    activitySidebarStore.getState().close();
+    // Clear synchronously for imperative callers like revealSessionInRail before passive effects flush.
+    chromeStore.getState().setRailYieldedForOverview(false);
+  }
+  if (prefs.sidebarHidden) {
+    prefs.setSidebarHidden(false);
+  }
+  if ((focusWasOnShowSidebar || focusWasInOverview) && typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body && active.closest("[inert]") === null) return;
+      const target = focusWasOnShowSidebar
+        ? document.querySelector<HTMLElement>('[data-sidebar-rail] [aria-label="Hide sidebar"]')
+        : (document.querySelector<HTMLElement>("[data-overview-toggle]") ??
+          document.querySelector<HTMLElement>('[data-sidebar-rail] [aria-label="Hide sidebar"]'));
+      target?.focus({ preventScroll: true });
+    });
+  }
+}
+
 export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
   const isMobile = useIsMobile();
   const inDrawer = useDismissNavigationChrome() !== null;
   const hidden = usePrefsStore((s) => s.sidebarHidden);
+  const railYieldedForOverview = useChromeStore((s) => s.railYieldedForOverview);
+  const effectiveHidden = hidden || railYieldedForOverview;
   const sidebarWidth = usePrefsStore((s) => s.sidebarWidth);
   const navigation = useNavigationStore();
   const needsYou = selectNeedsYouCount(navigation);
@@ -104,18 +146,21 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
     if (isMobile) return undefined;
     installKeybindings();
     return keybindingsRegistry.getState().registerAction(ACTIONS.railToggle, () => {
-      const prefs = prefsStore.getState();
-      prefs.setSidebarHidden(!prefs.sidebarHidden);
+      if (prefsStore.getState().sidebarHidden || chromeStore.getState().railYieldedForOverview) {
+        showDesktopSidebar();
+      } else {
+        prefsStore.getState().setSidebarHidden(true);
+      }
     });
   }, [isMobile]);
 
   // Reveal seam (railController /project, PIN-A). Reveal-first when hidden:
   // dock the rail so a <Rail/> is mounted to expand + scroll, then hand it
   // the ref.
-  const hostHidden = !isMobile && hidden;
+  const hostHidden = !isMobile && effectiveHidden;
   useEffect(() => {
     setRailRevealHandler((ref) => {
-      if (hostHidden) prefsStore.getState().setSidebarHidden(false);
+      if (hostHidden) showDesktopSidebar();
       setRevealTarget(ref);
     });
     return () => setRailRevealHandler(null);
@@ -145,7 +190,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
           />
         ) : null}
       </AnimatePresence>
-      {hidden ? (
+      {effectiveHidden ? (
         <div className={CLASS.chipBar} data-rail-chip="">
           <IconButton
             data-rail-toggle=""
@@ -154,7 +199,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
             variant="quiet"
             size="md"
             badge={needsYou > 0 ? { count: needsYou, tone: "attention" } : undefined}
-            onClick={() => prefsStore.getState().setSidebarHidden(false)}
+            onClick={showDesktopSidebar}
           />
         </div>
       ) : null}

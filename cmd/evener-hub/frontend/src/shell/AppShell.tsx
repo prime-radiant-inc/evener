@@ -990,7 +990,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
             {/* Desktop: the activity sidebar is the zoom system's triage surface,
               a right shell region scoped to the session being read. Mobile
               StackHost mounts the same surface as its full-screen overlay. */}
-            {viewportReady && !isMobile && route !== null && <ActivitySidebar />}
+            {viewportReady && !isMobile && route !== null && <ActivitySidebar hasRail={!singlePane} />}
           </div>
           {/* Render after CheatsheetOverlay and .content so the palette's
             --z-dialog scrim paints above open drawers and modals while staying

@@ -16,7 +16,7 @@ import {
   useId,
   useMemo,
   useRef,
-  useState,
+  useSyncExternalStore,
 } from "react";
 import { AnimatePresence, m, spatialExitTransition, spatialTransition } from "../../motion";
 import { ActivityBodyClock } from "../../panes/session/chrome/activityTime";
@@ -26,9 +26,11 @@ import { deriveCascadePath, parseZoomParams } from "../../panes/zoom/intent";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
 import {
   clampOverviewWidth,
+  clampSidebarWidth,
   OVERVIEW_WIDTH_DEFAULT,
   overviewWidthMax,
   overviewWidthMin,
+  overviewYieldsRail,
   usePrefsStore,
 } from "../../stores/prefs";
 import { useSessionActivity, useSubagentCounts } from "../../stores/sessionActivity";
@@ -37,6 +39,7 @@ import { EntityViewsProvider, sessionEntityViews } from "../../transcriptDisplay
 import { FocusScope, IconButton, type TabOption, Tabs } from "../../widgets";
 import { DisclosurePersistenceContext } from "../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { chromeStore } from "../chromeStore";
 import { EdgeResizeHandle } from "../EdgeResizeHandle";
 import { OverviewIcon } from "../rail/railIcons";
 import { ScopeCrumbs } from "../statusbar/ScopeCrumbs";
@@ -190,11 +193,13 @@ function ActivitySidebarFrame({
 
 export function ActivitySidebar({
   mobile = false,
+  hasRail = true,
   edgeGutter,
   anchorRef,
   hideHeaderClose = false,
 }: {
   mobile?: boolean;
+  hasRail?: boolean;
   edgeGutter?: ReactNode;
   anchorRef?: RefObject<HTMLSpanElement | null>;
   hideHeaderClose?: boolean;
@@ -203,8 +208,20 @@ export function ActivitySidebar({
   const tab = useActivitySidebarStore((state) => state.tab);
   const overviewWidth = usePrefsStore((state) => state.overviewWidth);
   const setOverviewWidth = usePrefsStore((state) => state.setOverviewWidth);
-  const [viewportWidth, setViewportWidth] = useState<number | undefined>(() =>
-    typeof window === "undefined" ? undefined : window.innerWidth,
+  const sidebarHidden = usePrefsStore((state) => state.sidebarHidden);
+  const sidebarWidth = usePrefsStore((state) => state.sidebarWidth);
+  const subscribeResize = useCallback(
+    (onStoreChange: () => void) => {
+      if (mobile || !open || typeof window === "undefined") return () => {};
+      window.addEventListener("resize", onStoreChange);
+      return () => window.removeEventListener("resize", onStoreChange);
+    },
+    [mobile, open],
+  );
+  const viewportWidth = useSyncExternalStore(
+    subscribeResize,
+    () => (typeof window === "undefined" ? undefined : window.innerWidth),
+    () => undefined,
   );
   const idPrefix = useId();
   const tabPanelId = `${idPrefix}-panel`;
@@ -241,21 +258,9 @@ export function ActivitySidebar({
     else activitySidebarReturnFocusTarget(activitySidebarStore.getState().tab)?.focus();
   }, [open]);
   const returnFrame = useRef<number | null>(null);
-  useEffect(() => {
-    if (mobile || !open) return;
-    const measure = () => setViewportWidth(window.innerWidth);
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [mobile, open]);
-  const desktopOpen = open && !mobile;
-  const minWidth = desktopOpen ? overviewWidthMin() : OVERVIEW_WIDTH_DEFAULT;
-  const maxWidth = desktopOpen ? overviewWidthMax(viewportWidth, minWidth) : OVERVIEW_WIDTH_DEFAULT;
-  const displayWidth = desktopOpen
-    ? clampOverviewWidth(overviewWidth, viewportWidth, minWidth)
-    : OVERVIEW_WIDTH_DEFAULT;
   useEffect(
     () => () => {
+      chromeStore.getState().setRailYieldedForOverview(false);
       if (returnFrame.current !== null) cancelAnimationFrame(returnFrame.current);
       // The dock is desktop-only: a teardown that lands in the phone host ends
       // the inspection rather than reopening it as the phone's blocking Overview.
@@ -339,6 +344,24 @@ export function ActivitySidebar({
     // to the retained origin pane instead.
     return { ...derived, path: leaf ? path.filter((crumb) => crumb.ref !== originRef) : path };
   }, [open, resources, ref, snapshot, subagents, linksCount, focusedPane]);
+  const desktopVisible = !mobile && open && scope !== null;
+  const minWidth = desktopVisible ? overviewWidthMin() : OVERVIEW_WIDTH_DEFAULT;
+  const desiredRailWidth = desktopVisible && hasRail && !sidebarHidden ? clampSidebarWidth(sidebarWidth) : 0;
+  const shouldYieldRail = overviewYieldsRail(viewportWidth, desiredRailWidth, minWidth);
+  const activeRailWidth = shouldYieldRail ? 0 : desiredRailWidth;
+  const maxWidth = desktopVisible ? overviewWidthMax(viewportWidth, minWidth, activeRailWidth) : OVERVIEW_WIDTH_DEFAULT;
+  const displayWidth = desktopVisible
+    ? clampOverviewWidth(overviewWidth, viewportWidth, minWidth, activeRailWidth)
+    : OVERVIEW_WIDTH_DEFAULT;
+  useEffect(() => {
+    const active = typeof document === "undefined" ? null : document.activeElement;
+    const focusInYieldingRail =
+      shouldYieldRail && active instanceof HTMLElement && active.closest("[data-sidebar-rail]") !== null;
+    chromeStore.getState().setRailYieldedForOverview(shouldYieldRail);
+    if (focusInYieldingRail) {
+      hideButton.current?.focus();
+    }
+  }, [shouldYieldRail]);
   const Body = scope === null ? null : activityTabSpec(tab).Body;
   const tabOptions =
     scope === null

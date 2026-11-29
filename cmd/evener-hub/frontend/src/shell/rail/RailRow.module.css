@@ -185,6 +185,17 @@
   }
 }
 
+:global([data-mobile]) .rightSlot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+:global([data-mobile]) .actions {
+  opacity: 1;
+  visibility: visible;
+}
+
 /* Desktop Compact two-line rows (a title row plus a full-width reason or
  * quota line below): a two-column grid keeps .textCol (still the row's first
  * child) and .rightSlot aligned on row 1, while .belowRow spans both columns

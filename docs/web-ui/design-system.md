@@ -214,7 +214,9 @@ losing the conversation that made the evidence relevant.
   counts. A count click focuses the owning pane before opening the matching Overview category.
   The shared sidebar retains its scope breadcrumb and an accessible, visually hidden
   “Overview kind” label. About is the first category and has no footer counter.
-  At the narrow shell breakpoint (899px and below), phones keep one bottom surface:
+  On the mobile and tablet shell (`899px` and below, Home Screen safe-area windows with
+  under `900px` of workspace width, and primary-touch landscape phones up to `1000×700px`
+  including the Duo's `951×669pt` inner display), phones keep one bottom surface:
   the pane renders no separate footer strip below the composer. The control row carries
   Attach, the session menu and Send or Stop, plus Steer whenever the card is expanded. Overview holds the activity tabs and
   session facts, so their arrival never moves the card's persistent controls. The card remains the
@@ -222,9 +224,8 @@ losing the conversation that made the evidence relevant.
   token: `--dock-clearance` in `tokens.css` (`max(0px, env(safe-area-inset-bottom) -
   var(--keyboard-inset, 0px))`). Every dock reads that one value, and it yields when the
   on-screen keyboard covers the band. The working-directory strip follows that shell breakpoint:
-  the narrow phone reads the session's working directory and branch through the top bar's
-  Overview (About), while a primary-touch phone whose wider landscape viewport uses the desktop
-  shell retains the separate status footer. An empty composer
+  mobile and tablet shells read the session's working directory and branch through the top bar's
+  Overview (About), while desktop shells retain the separate status footer. An empty composer
   with room folds to one row: Attach keeps its leading utility slot, the message field
   keeps a readable floor left of the status chrome and absorbs all leftover width, and
   the session menu sits flush beside Send or Stop with no hidden-Steer gap. When content
@@ -248,7 +249,8 @@ losing the conversation that made the evidence relevant.
   A phone's resting composer is one line too. Content expands the editor without adding
   model, effort, status or activity controls. This phone treatment also holds
   on a primary-touch landscape viewport up to 1000px wide and 700px tall, including the
-  Duo's 951×669pt inner display, even though that width uses the desktop shell. A
+  Duo's 951×669pt inner display, which routes to the same Tablet Split shell in Safari
+  and Home Screen PWA. A
   fine-pointer desktop card stays one line at every width: below 620px the resting row
   drops its effort readout before the model label yields, and at the narrowest cards
   the folded field's 14rem floor yields so the row still holds. Editor focus returns
@@ -288,10 +290,16 @@ losing the conversation that made the evidence relevant.
 - **Keep inspection readable at larger text sizes.** Desktop Overview defaults to 320px
   wide and is user-resizable (`280–640px` on fine pointers, `340–640px` on coarse pointers
   so all six 44px-tap-floor tabs fit without clipping, clamped against narrow desktop
-  viewports) from its left edge using the same edge-resize separator contract as the
-  Sessions rail. Its desktop top chrome row places Hide Overview on the leading inner
-  seam with its bottom rule aligned with `PaneScaffold`'s header rule, and places the
-  wrapping scope breadcrumb directly below that row.
+  viewports and reserving a `460px` center workspace floor beside an open Sessions rail)
+  from its left edge using the same edge-resize separator contract as the Sessions rail.
+  When the viewport cannot fit both sidebars beside that `460px` center floor (for example
+  a widened rail at `1024px` or a `920px` desktop window), the left Sessions rail yields
+  transiently in memory without mutating the persisted `sidebarHidden` preference, returning
+  automatically when Overview closes or the window widens; explicitly showing the sidebar
+  (`Show sidebar` or `⌘B`) while yielded closes Overview and restores the rail. Its desktop
+  top chrome row places Hide Overview on the leading inner seam with its bottom rule aligned
+  with `PaneScaffold`'s header rule, and places the wrapping scope breadcrumb directly below
+  that row.
   Both desktop and mobile use one shared `Tabs` underline tablist with six
   two-level headings (About, Links, Agents, Jobs, Watches, Tasks: label on top,
   count underneath; About stays a single centered label) without wrapping onto
@@ -1625,8 +1633,11 @@ motion exception, the Reasoning placeholder's `Loader` grid, is recorded in
 
 ### Tablet session board
 
-At 768–899px, the Sessions rail replaces the drawer with a full-height board
+At 768–899px when at least 600px tall (and on primary-touch landscape phones up to
+1000×700px that meet that 768×600 floor, such as the Duo's 951×669pt inner display in
+Safari and Home Screen PWA), the Sessions rail replaces the drawer with a full-height board
 beside the conversation. The list scrolls below the header so focused rows stay visible.
+Shorter landscape phones such as 844×390 stay single-pane.
 The board shares the desktop sidebar's saved width, 280px by default, and its
 drag, keyboard and double-click reset controls. The displayed board width is
 at least 256px to fit the header. It leaves at least 392px for the reader, or
@@ -1635,7 +1646,7 @@ and its clear button. The desktop maximum still applies.
 Crossing a viewport boundary does not rewrite the saved width.
 The Board toggle moves from the board header to the conversation header when
 collapsed and keeps keyboard focus. The active conversation stays mounted
-when crossing the tablet floor. At 900px and above the desktop shell owns
+when crossing the tablet floor. At 900px and above (outside primary-touch landscape phones) the desktop shell owns
 the layout, including at 1024px.
 
 Below 700px both speaker rows become a grid rather than a flex row: the avatar
@@ -1702,12 +1713,14 @@ card and any floating reading controls. Those controls sit one gutter above the
 card, whether a draft grows or the keyboard closes and exposes the home
 indicator.
 
-**One search field per Sessions surface.** Below 900px (both the phone Sessions
-drawer and the persistent tablet Sessions board), the rail header omits the
-duplicate Search magnifier button (`rail-search`) and renders an inline filter
+**One search field per Sessions surface.** On mobile and tablet surfaces, the
+Sessions drawer and persistent tablet Sessions board render an inline filter
 field (`Input type="text" role="searchbox"` with a quiet clear control when
 non-empty, avoiding a duplicate browser-native search cancel glyph) directly
-below the header. Typing filters sessions in place (case-insensitive substring
+below the header; coarse-pointer surfaces omit the header Search magnifier
+button (`rail-search`), while narrowed fine-pointer desktop windows below 900px
+retain both the header `Search` (`⌘K`) palette trigger and compact session rows
+by default. Typing filters sessions in place (case-insensitive substring
 match across titles, status/subtitle text, project names, and remote host names),
 hides empty sections and groups, auto-expands matching ancestor groups (keeping
 matched unloaded projects collapsed and loadable on expand) without mutating

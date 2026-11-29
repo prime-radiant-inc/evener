@@ -40,6 +40,7 @@ import { resetDisclosureStoreForTests } from "../../widgets/disclosure/disclosur
 import iconButtonStyles from "../../widgets/iconbutton/iconbutton.module.css";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { installSwitchableViewport } from "../appShellTestUtils";
+import { chromeStore, resetChromeStoreForTests } from "../chromeStore";
 import { ClientProvider } from "../clientContext";
 import { conversationPaneLifetime } from "../paneLifetime";
 import { installFocusedScope } from "../statusbar/scopeTestUtils";
@@ -96,6 +97,7 @@ afterEach(() => {
   resetDisclosureStoreForTests();
   resetWorkspaceStoreForTests();
   resetActivitySidebarStoreForTests();
+  resetChromeStoreForTests();
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
   ActivityBoundaryObserver.reset();
@@ -874,6 +876,61 @@ test("an embedded column's Overview describes that column, then the sidebar foll
     await sidebar.findByRole("button", { name: /delegate owned by remote:other/ });
   } finally {
     mounted.unmount();
+  }
+});
+
+test("compact desktop Overview clamps beside a 280px rail at 1024px, transiently yields a 360px rail without oscillating, and un-yields when widened", async () => {
+  const originalInnerWidth = window.innerWidth;
+  try {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+    connectionStore.getState().connect(activityClient());
+    installFocusedScope(ref);
+    activitySidebarStore.getState().openWith("about");
+    const mounted = mount(false);
+
+    const sidebar = await screen.findByTestId("activity-sidebar");
+    const separator = screen.getByTestId("overview-resize-handle");
+    // 1024 - 280 (rail) - 280 (min) = 464 >= 460: both stay open, max = 1024 - 280 - 460 = 284.
+    expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+    expect(separator.getAttribute("aria-valuemax")).toBe("284");
+    expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("284px");
+
+    // Widening rail to 360 leaves 1024 - 360 - 280 = 384 < 460: rail yields transiently, Overview takes full 320px.
+    act(() => prefsStore.getState().setSidebarWidth(360));
+    expect(chromeStore.getState().railYieldedForOverview).toBe(true);
+    expect(prefsStore.getState().sidebarHidden).toBe(false);
+    expect(separator.getAttribute("aria-valuemax")).toBe("464");
+    expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("320px");
+
+    // Widening viewport to 1200 restores room (1200 - 360 - 280 = 560 >= 460): rail un-yields automatically.
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+    expect(separator.getAttribute("aria-valuemax")).toBe("380");
+    expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("320px");
+
+    // Unmounting while yielded clears railYieldedForOverview.
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(chromeStore.getState().railYieldedForOverview).toBe(true);
+    mounted.unmount();
+    expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+
+    // Single-pane routes omit RailHost (hasRail={false}): Overview must not subtract sidebarWidth.
+    prefsStore.getState().setSidebarWidth(280);
+    const singlePaneMount = render(
+      <MotionProvider>
+        <ActivitySidebarUnderTest hasRail={false} />
+      </MotionProvider>,
+    );
+    const singlePaneSidebar = await screen.findByTestId("activity-sidebar");
+    const singlePaneSeparator = screen.getByTestId("overview-resize-handle");
+    expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+    expect(singlePaneSidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("320px");
+    expect(singlePaneSeparator.getAttribute("aria-valuemax")).toBe("464");
+    singlePaneMount.unmount();
+  } finally {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
   }
 });
 
