@@ -4,6 +4,7 @@
 // Settings, and does not fire again for a page load, so main.tsx captures it
 // at startup and the Clients section reads what was captured.
 import { useSyncExternalStore } from "react";
+import { isHomeScreenWindow } from "./useIsMobile";
 
 /** The install event as Chromium defines it. Not in lib.dom, because it is
  * still an origin-trial-shaped API in TypeScript's copy of the DOM. */
@@ -29,6 +30,20 @@ function publish(next: InstallOffer): void {
   for (const listener of listeners) listener();
 }
 
+const NATIVE_APP_UA = /EvenerNative\//;
+
+/** True when this page already runs as an installed app: an iOS Home Screen
+ * window, a standalone display-mode window, or the native shell. The events
+ * cover the install moment; this covers every later load, when Chromium offers
+ * no prompt event and WebKit never fires one. */
+function runsInstalled(nav: Navigator = navigator): boolean {
+  return (
+    isHomeScreenWindow() ||
+    NATIVE_APP_UA.test(nav.userAgent) ||
+    window.matchMedia?.("(display-mode: standalone)").matches === true
+  );
+}
+
 /**
  * Start capturing the browser's install offer. Call once at app startup:
  * a listener mounted with the Clients section would miss an event that fired
@@ -41,9 +56,15 @@ export function captureInstallPrompt(target: Window): () => void {
     event.preventDefault();
     publish({ event: event as InstallPromptEvent, installed: offer.installed });
   };
-  const onInstalled = () => publish({ event: null, installed: true });
+  const onInstalled = () => {
+    // The event is single-use: once the app is installed there is nothing
+    // left for this page load's offer to do.
+    target.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+    publish({ event: null, installed: true });
+  };
   target.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
   target.addEventListener("appinstalled", onInstalled);
+  if (runsInstalled()) publish({ event: offer.event, installed: true });
   return () => {
     target.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
     target.removeEventListener("appinstalled", onInstalled);
@@ -75,11 +96,11 @@ export type InstallOutcome = "accepted" | "dismissed" | "unavailable";
 export type InstallPlatform = "ios" | "ipados" | "android" | "macos-safari" | "chromium" | "other";
 
 export function detectInstallPlatform(nav: Navigator = navigator): InstallPlatform {
-  const ua = String(nav.userAgent ?? "");
+  const ua = nav.userAgent;
   if (/iPhone|iPad|iPod/.test(ua)) return "ios";
   // iPadOS reports a desktop Macintosh user agent; the touch-point count is
   // what separates it from a real Mac running Safari.
-  if (/Macintosh/.test(ua) && (nav.maxTouchPoints ?? 0) > 1) return "ipados";
+  if (/Macintosh/.test(ua) && nav.maxTouchPoints > 1) return "ipados";
   if (/Android/.test(ua)) return "android";
   if (/Edg\//.test(ua) || /Chrome\//.test(ua)) return "chromium";
   if (/Safari\//.test(ua)) return "macos-safari";

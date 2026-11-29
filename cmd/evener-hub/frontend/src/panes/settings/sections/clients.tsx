@@ -2,7 +2,12 @@ import type { AppwireClientLike } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import { Component, lazy, type ReactNode, Suspense, useState } from "react";
 import { useClient } from "../../../shell/clientContext";
-import { detectInstallPlatform, showInstallPrompt, useInstallOffer } from "../../../shell/installPrompt";
+import {
+  detectInstallPlatform,
+  type InstallOffer,
+  showInstallPrompt,
+  useInstallOffer,
+} from "../../../shell/installPrompt";
 import surfaceStyles from "../../../styles/surface.module.css";
 import { Button, Card, CopyButton, EmptyState, InlineNotice, PropertyList, Skeleton } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
@@ -107,6 +112,12 @@ export function ClientsSection() {
     );
   }
 
+  const enterHubAddress = (
+    <Button size="sm" variant="secondary" onClick={() => setSetup("qr")}>
+      Enter Hub address
+    </Button>
+  );
+
   if (state.kind === "unreachable") {
     return (
       <PairingFallback
@@ -115,11 +126,7 @@ export function ClientsSection() {
             title="Choose an address your phone can reach"
             reason="needs-configuration"
             hint="Enter the Hub address to create a QR invitation. A Hub listening only on localhost needs a network listener or a reachable reverse proxy."
-            action={
-              <Button size="sm" variant="secondary" onClick={() => setSetup("qr")}>
-                Enter Hub address
-              </Button>
-            }
+            action={enterHubAddress}
           />
         }
         onSoundSetup={() => setSetup("sound")}
@@ -136,11 +143,7 @@ export function ClientsSection() {
             live="status"
             data-reason="unavailable"
             title="Couldn't create a mobile pairing link"
-            action={
-              <Button size="sm" variant="secondary" onClick={() => setSetup("qr")}>
-                Enter Hub address
-              </Button>
-            }
+            action={enterHubAddress}
           >
             Enter the Hub address to create a QR invitation, or reload to try again.
           </InlineNotice>
@@ -149,7 +152,6 @@ export function ClientsSection() {
       />
     );
   }
-
   return (
     <div className={CLASS.root}>
       <ThisHubCard authURL={state.authURL} origin={state.origin} />
@@ -211,33 +213,35 @@ function ThisHubCard({ authURL, origin }: { authURL: string; origin: string }) {
  * not served over HTTPS. */
 function InstallCard() {
   const offer = useInstallOffer();
-  if (offer.installed) {
-    return (
-      <Card>
-        <h3 className={HEADING}>Install Evener</h3>
-        <p className={CLASS.intro} data-testid="clients-installed">
-          Evener is installed on this device. Open it from its own icon.
-        </p>
-      </Card>
-    );
-  }
   return (
     <Card>
       <h3 className={HEADING}>Install Evener</h3>
-      {offer.event !== null ? (
-        <>
-          <p className={CLASS.intro}>Open Evener in its own window with its own icon, signed in to this hub.</p>
-          <div className={CLASS.controls}>
-            <Button size="sm" variant="primary" onClick={() => void showInstallPrompt()}>
-              Install app
-            </Button>
-          </div>
-        </>
-      ) : (
-        <InstallSteps />
-      )}
+      <InstallOfferBody offer={offer} />
     </Card>
   );
+}
+
+function InstallOfferBody({ offer }: { offer: InstallOffer }) {
+  if (offer.installed) {
+    return (
+      <p className={CLASS.intro} data-testid="clients-installed">
+        Evener is installed on this device. Open it from its own icon.
+      </p>
+    );
+  }
+  if (offer.event !== null) {
+    return (
+      <>
+        <p className={CLASS.intro}>Open Evener in its own window with its own icon, signed in to this hub.</p>
+        <div className={CLASS.controls}>
+          <Button size="sm" variant="primary" onClick={() => void showInstallPrompt()}>
+            Install app
+          </Button>
+        </div>
+      </>
+    );
+  }
+  return <InstallSteps />;
 }
 
 function InstallSteps() {
@@ -307,28 +311,31 @@ function PairPhoneCard({
           </Button>
         </div>
       </section>
-      <section className={CLASS.soundOption} aria-label="Sound pairing">
-        <Button size="sm" onClick={onSoundSetup}>
-          Pair using sound
-        </Button>
-        <p>For devices that listen for setup through a microphone.</p>
-      </section>
+      <SoundPairing onSetup={onSoundSetup} />
     </Card>
   );
 }
 
+function SoundPairing({ onSetup }: { onSetup: () => void }) {
+  return (
+    <section className={CLASS.soundOption} aria-label="Sound pairing">
+      <Button size="sm" onClick={onSetup}>
+        Pair using sound
+      </Button>
+      <p>For devices that listen for setup through a microphone.</p>
+    </section>
+  );
+}
+
 /** Sound pairing stays reachable while the link cannot be created: it is the
- * path for a phone whose hub address still needs entering. */
+ * path for a phone whose hub address still needs entering. The install action
+ * needs no hub data, so it stays too. */
 function PairingFallback({ notice, onSoundSetup }: { notice: ReactNode; onSoundSetup: () => void }) {
   return (
     <div className={CLASS.root}>
       {notice}
-      <section className={CLASS.soundOption} aria-label="Sound pairing">
-        <Button size="sm" onClick={onSoundSetup}>
-          Pair using sound
-        </Button>
-        <p>For devices that listen for setup through a microphone.</p>
-      </section>
+      <InstallCard />
+      <SoundPairing onSetup={onSoundSetup} />
     </div>
   );
 }

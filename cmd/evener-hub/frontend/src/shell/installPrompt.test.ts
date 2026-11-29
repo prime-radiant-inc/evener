@@ -60,6 +60,26 @@ test("the browser's appinstalled event marks the app installed", () => {
   expect(currentInstallOffer().installed).toBe(true);
 });
 
+test("reports the app installed when the page runs from an iOS Home Screen window", () => {
+  Object.defineProperty(navigator, "standalone", { value: true, configurable: true });
+  try {
+    stop = captureInstallPrompt(window);
+    expect(currentInstallOffer().installed).toBe(true);
+  } finally {
+    Reflect.deleteProperty(navigator, "standalone");
+  }
+});
+
+test("reports the app installed inside the native shell", () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  try {
+    stop = captureInstallPrompt(window);
+    expect(currentInstallOffer().installed).toBe(true);
+  } finally {
+    agent.mockRestore();
+  }
+});
+
 function mockNavigator(userAgent: string, maxTouchPoints = 0): Navigator {
   return { userAgent, maxTouchPoints } as Navigator;
 }

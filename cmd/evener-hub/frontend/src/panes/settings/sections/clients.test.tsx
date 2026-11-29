@@ -206,3 +206,34 @@ test("shows install steps when the browser offers no install prompt", async () =
   expect(screen.queryByRole("button", { name: "Install app" })).toBeNull();
   expect(screen.getByTestId("clients-install-steps")).toBeTruthy();
 });
+
+test("keeps the install action when the hub has no reachable pairing address", async () => {
+  client.on("evener/mobile/pairing", () => {
+    throw new WireError("mobile pairing requires a reachable non-loopback Hub origin", -32013, {
+      evenerErrorInfo: "conflict",
+    });
+  });
+
+  renderClientsSection();
+
+  await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["needs-configuration"]));
+  expect(screen.getByTestId("clients-install-steps")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Sound pairing" })).toBeTruthy();
+});
+
+test("tells an already-installed app that it is installed", async () => {
+  const authURL = "https://hub.example.test/auth/mobile-secret";
+  client.on("evener/mobile/pairing", () => ({ authUrl: authURL }));
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const stop = captureInstallPrompt(window);
+  try {
+    renderClientsSection();
+
+    expect(await screen.findByTestId("clients-installed")).toBeTruthy();
+    expect(screen.queryByTestId("clients-install-steps")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Install app" })).toBeNull();
+  } finally {
+    stop();
+    agent.mockRestore();
+  }
+});
