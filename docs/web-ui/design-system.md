@@ -80,7 +80,7 @@ symbols with SVG. Native iOS controls use the corresponding SF Symbols.
 | Action | Shape | iOS symbol |
 | --- | --- | --- |
 | New session, including within a project | Plus | `plus` |
-| Send a message or start a session | Upright arrow | `arrow.up` |
+| Send a message or start a session | Paper airplane | `paperplane.fill` |
 | Attach an image | Paperclip | `paperclip` |
 | More actions | Three horizontal dots | `ellipsis` |
 | Back | Backward chevron | `chevron.backward` |
@@ -92,10 +92,10 @@ symbols with SVG. Native iOS controls use the corresponding SF Symbols.
 | Close a sheet | Cross | `xmark` |
 | Share through the system share sheet | Up arrow emerging from a square | `square.and.arrow.up` |
 
-The plus opens a new-session form. The arrow submits it. A compact composer
-shows the arrow alone in a circle. A wider composer
-can also show **Send** or **Start**. Keep the action name on an icon-only button
-for people using a screen reader. Include a count in that name when its badge
+The plus opens a new-session form. The paper airplane submits it. A compact
+composer shows the plane alone in a circle. A wider composer can also show
+**Send** or **Start**. Keep the action name on an icon-only button for people
+using a screen reader. Include a count in that name when its badge
 conveys information, as with sessions that need attention.
 
 Shared web action glyphs use an 18 px canvas on a roomy desktop and a 24 px
@@ -230,7 +230,7 @@ losing the conversation that made the evidence relevant.
   the session menu sits flush beside Send or Stop with no hidden-Steer gap. When content
   arrives, Attach and the primary action keep their slots while Steer enters to the
   primary action's left (shifting the menu left only when inline Steer appears). Steer
-  draws as a steering wheel at the attach clip's and Send arrow's own size, so the row
+  draws as a steering wheel at the attach clip's and Send plane's own size, so the row
   reads as one set of glyphs; its word follows them at the same rung.
   Focus, including session-opening
   autofocus, never grows the empty card; typing or another content contribution expands
@@ -994,7 +994,7 @@ during implementation (noted inline); this table is the one to trust.
 | **Chevron** | `{direction?: "right"\|"down"\|"left"\|"up" ("right"); size?: number (14)}` | The app's one chevron: every disclosure triangle, tree twisty and dropdown caret draws from it. A square block-level SVG box, so rotating it in CSS cannot overhang its layout box; a fixed direction draws a different path rather than transforming. Decorative, stroke in currentColor. |
 | **ToolIcon** | `{kind: ToolIconKind; size?: number (14); tone?: "alive"\|"attention"\|"danger"}` | The transcript row-kind glyph: one line-art icon per tool family (terminal, file, edit, search, …, with `wrench` for every unregistered or MCP tool), plus `person`/`thought`, the status shapes `check`/`cross`/`alert`/`info`, and two chrome glyphs: `mark`, the evener mark (two level bars) that the rail's brand tile and the agent's SpeakerAvatar both draw, and `shield`, effective access (the New session access tile). They are kinds here so the product mark and the tile glyphs share the family's grid and stroke weight. Same 16-grid stroke grammar and square box as Chevron; single-colour, currentColor. `tone` is for a glyph whose hue IS the state (the activity sidebar's agent and job rows: working, needs you, failed); it is reported as `data-tone` on the `<svg>`. Omitted, the icon inherits the surrounding ink, so a settled row stays in its caller's quiet ink. On the semantic allowlist for its tones. |
 | **SpeakerAvatar** | `{speaker: "user"\|"agent"; size?: number (24)}` | The transcript's round speaker tile at exchange-boundary headers, glyph scaled with the tile. The user wears ToolIcon `person` in `--ink-mid` on a hairline-edged tile. The agent wears ToolIcon `mark`, the evener mark (two level bars, an equals sign), in `--on-accent` on a solid `--accent` tile: the product's own sign, the same glyph the rail header leads with. Decorative (`aria-hidden`) because the header beside it names the speaker in words. |
-| **SendIcon** | none | Send and Start share the upright submit arrow across platforms. The decorative stroke inherits the button's text colour. When the card hides its label, the arrow sits in a round button. |
+| **SendIcon** | none | Send and Start share the paper airplane across platforms. The decorative stroke inherits the button's text colour, and the glyph's shared action-symbol size matches the Steer wheel and the Stop sign beside it. When the card hides its label, the plane sits in a round button. |
 | **VisuallyHidden** | `{children: ReactNode}` | Text for assistive tech only: the accessible name of an icon-only control, or a live-region announcement with no visible twin. Use it instead of a local `.srOnly` recipe. |
 | **InlineNotice** | `{tone?: "neutral"\|"danger"; live?: "status"\|"alert"\|"off"; title?: ReactNode; action?: ReactNode; children: ReactNode} & Omit<HTMLAttributes<HTMLDivElement>, "className"\|"role"\|"title"\|"children">` | In-flow status/hint/error message with no box of its own: message wraps, `action` (Retry, Connect, a dismiss IconButton) holds the trailing edge and drops below on narrow rows; `title` heads a list body (Warnings, plugin errors). Ink follows §2: neutral `--ink-mid` (title `--ink-hi`), danger `--danger-ink` — never the bare hue, never `--ink-hi` for an error. `live` defaults by tone (danger → `role="alert"`, neutral → `role="status"`); `"off"` for a notice inside a region that already announces. `forwardRef` + rest-spread like Button (aria-label, data-testid, `tabIndex={-1}` for focus-on-error). No attention tone: no inline site expresses "a human is needed". On the semantic allowlist for its danger tone. Banner stays the overlay strip for connection state. |
 | **Eyebrow** | `{as?: "div"\|"span"\|"h3"; children: ReactNode}` | The one eyebrow recipe (§2): `--font-size-caption`, `--font-weight-medium`, `--ink-mid`, uppercase, `--tracking-eyebrow`, at most two words, copy sentence-case in source. Titles a group inside a page, never a pane title. `as="h3"` when the label heads a section readers navigate by heading (cheatsheet groups, rail sections); `"span"` inline beside other text (a hover card's kind label). Layout around it (rules, margins, padding in a list) stays the caller's. |
