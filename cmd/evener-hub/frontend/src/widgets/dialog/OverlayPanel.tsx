@@ -168,13 +168,12 @@ export function OverlayPanel({
   const closing = phase === "closing";
   const hasHeaderActions = Boolean(shown.headerActions);
   const leadingDismiss = shown.dismissControl?.placement === "leading";
-  const headerClass = [
-    CLASS.header,
-    headerClassName,
-    leadingDismiss ? CLASS.headerLeadingDismiss : hasHeaderActions && CLASS.headerWithActions,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const headerLayoutClass = leadingDismiss
+    ? CLASS.headerLeadingDismiss
+    : hasHeaderActions
+      ? CLASS.headerWithActions
+      : undefined;
+  const headerClass = [CLASS.header, headerClassName, headerLayoutClass].filter(Boolean).join(" ");
   const heading = (
     <h2 id={titleId} className={shown.hideHeader ? CLASS.visuallyHidden : CLASS.title}>
       {shown.title}
