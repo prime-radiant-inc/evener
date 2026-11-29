@@ -47,8 +47,6 @@ func classifyHostError(hostName string, err error) appwire.HostDiagnostic {
 
 // classifyHostErrorParts answers one failure's code, summary, and heal action.
 func classifyHostErrorParts(hostName, raw string, err error) (string, string, *appwire.HostHealAction) {
-	editHost := &appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
-
 	if mismatch, ok := errors.AsType[*sshconn.ExecutableMismatchError](err); ok {
 		summary := fmt.Sprintf("host %q is running a hub from an executable other than its configured evener_path, so the hub was not restarted", hostName)
 		// RunningPath is absolute in production; a relative or empty value
@@ -90,7 +88,8 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string, *a
 			fmt.Sprintf("no Evener executable was found on host %q and no deploy source is configured", hostName), nil
 	case errors.Is(err, sshconn.ErrHostAddr), errors.Is(err, sshconn.ErrRunTargetUnservable):
 		return appwire.HostDiagnosticCodeInvalidHostConfig,
-			fmt.Sprintf("host %q's registration carries an unusable address or evener_path; correct the host's configuration", hostName), editHost
+			fmt.Sprintf("host %q's registration carries an unusable address or evener_path; correct the host's configuration", hostName),
+			&appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
 	case errors.Is(err, sshconn.ErrPreflightDecode):
 		return appwire.HostDiagnosticCodePreflightFailed,
 			fmt.Sprintf("host %q's preflight or launch-check output could not be decoded", hostName), nil
@@ -126,18 +125,21 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string, *a
 				fmt.Sprintf("host %q's SSH host key is not trusted; verify the server key and update the controller account's SSH known_hosts", hostName), nil
 		case strings.Contains(raw, "Permission denied ("), strings.Contains(raw, "Too many authentication failures"):
 			return appwire.HostDiagnosticCodeSSHAuth,
-				fmt.Sprintf("SSH authentication to host %q was refused; edit the host's credentials and retry", hostName), editHost
+				fmt.Sprintf("SSH authentication to host %q was refused; edit the host's credentials and retry", hostName),
+				&appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
 		case strings.Contains(raw, "No route to host"),
 			strings.Contains(raw, "Connection refused"),
 			strings.Contains(raw, "Operation timed out"),
 			strings.Contains(raw, "Connection timed out"),
 			strings.Contains(raw, "Could not resolve hostname"):
 			return appwire.HostDiagnosticCodeSSHUnreachable,
-				fmt.Sprintf("host %q could not be reached over SSH; check the host's address and network", hostName), editHost
+				fmt.Sprintf("host %q could not be reached over SSH; check the host's address and network", hostName),
+				&appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
 		}
 		if errors.Is(err, sshconn.ErrSSHAuth) {
 			return appwire.HostDiagnosticCodeSSHAuth,
-				fmt.Sprintf("SSH authentication to host %q failed; edit the host's credentials and retry", hostName), editHost
+				fmt.Sprintf("SSH authentication to host %q failed; edit the host's credentials and retry", hostName),
+				&appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
 		}
 		return appwire.HostDiagnosticCodeUnknown, sshStartStepSummary(hostName, raw), nil
 	}

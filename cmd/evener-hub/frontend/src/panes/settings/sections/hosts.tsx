@@ -309,6 +309,10 @@ export function HostsSection(_props: HostsSectionProps) {
 
   async function handleConnect(row: HostRow): Promise<void> {
     if (connecting.has(row.name)) return;
+    const latestLoadedRow = (): HostRow | undefined => {
+      const load = hostsStore.getState().load;
+      return load.phase === "ready" ? load.hosts.find((candidate) => candidate.name === row.name) : undefined;
+    };
     setConnecting((current) => new Set(current).add(row.name));
     try {
       await hostsStore.getState().connect(row.name);
@@ -319,9 +323,7 @@ export function HostsSection(_props: HostsSectionProps) {
       // Prefer the refreshed row's structured diagnostic when it describes this
       // failure, and fall back to normalizing the raw RPC refusal.
       const raw = friendlyErrorMessage(err);
-      const currentLoad = hostsStore.getState().load;
-      const latestRow =
-        currentLoad.phase === "ready" ? currentLoad.hosts.find((candidate) => candidate.name === row.name) : undefined;
+      const latestRow = latestLoadedRow();
       const diag =
         latestRow !== undefined && !latestRow.attached
           ? resolveAttachDiagnostic(latestRow, raw, row.lastAttachDiagnostic ?? null)
@@ -334,11 +336,7 @@ export function HostsSection(_props: HostsSectionProps) {
         next.delete(row.name);
         return next;
       });
-      const currentLoad = hostsStore.getState().load;
-      const latestRow =
-        currentLoad.phase === "ready"
-          ? (currentLoad.hosts.find((candidate) => candidate.name === row.name) ?? row)
-          : row;
+      const latestRow = latestLoadedRow() ?? row;
       void hostOpsStore.getState().loadLatestOperation({
         name: latestRow.name,
         generation: latestRow.generation,
@@ -644,6 +642,26 @@ function HostSheet({
   // teardown-recover past the bound).
   const repairable = remnantOpen(row);
   const attachDiagnostic = shownAttachDiagnostic(row, connecting);
+  let operationNotice = null;
+  if (operationView !== null) {
+    if (operationView.tone === "danger" && operationView.diagnostic !== null) {
+      operationNotice = (
+        <HostDiagnosticNotice
+          diagnostic={operationView.diagnostic}
+          disclosureId={`host-operation-diagnostic:${row.name}`}
+        />
+      );
+    } else if (operationView.line !== null) {
+      operationNotice = (
+        <InlineNotice
+          tone={operationView.tone === "danger" ? "danger" : undefined}
+          live={operationView.tone === "danger" ? undefined : "off"}
+        >
+          {operationView.line}
+        </InlineNotice>
+      );
+    }
+  }
   return (
     <Sheet open onClose={onClose} title={row.name} side={isMobile ? "bottom" : "right"}>
       <div ref={focusRoot} className={CLASS.sheetBody}>
@@ -663,18 +681,7 @@ function HostSheet({
             <div className={CLASS.chipRow}>
               <Chip tone={operationView.tone}>{operationView.label}</Chip>
             </div>
-            {operationView.tone === "danger" ? (
-              operationView.diagnostic !== null ? (
-                <HostDiagnosticNotice
-                  diagnostic={operationView.diagnostic}
-                  disclosureId={`host-operation-diagnostic:${row.name}`}
-                />
-              ) : (
-                operationView.line !== null && <InlineNotice tone="danger">{operationView.line}</InlineNotice>
-              )
-            ) : (
-              operationView.line !== null && <InlineNotice live="off">{operationView.line}</InlineNotice>
-            )}
+            {operationNotice}
             {operationView.replay !== null && (
               <InlineNotice live="off" data-testid="host-operation-replay">
                 {operationView.replay}
