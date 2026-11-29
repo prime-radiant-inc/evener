@@ -2187,6 +2187,223 @@ describe("anchorToEnd", () => {
     };
   }
 
+  // A reader who flicked past the turn's start is reading the content before
+  // it. A growth inside the turn must not pull them back in, even when their
+  // line is still within one leaf height of the leaf they were reading.
+  test("a flick that carries the reader just above a growing turn drops the deferred correction", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 1000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-diagram-entry]": { top: 0, height: 20 },
+        "[data-diagram]": { top: 0, height: 20 },
+        "[data-paragraph-entry]": { top: 20, height: 40 },
+        "[data-paragraph]": { top: 20, height: 40 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      const viewportTop = element.getBoundingClientRect().top;
+      const entries = Array.from(rowElement.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.bottom > viewportTop;
+      });
+      const crossing = entries.filter((node) => node.getBoundingClientRect().top <= viewportTop);
+      const entry = crossing[0] ?? entries[0];
+      if (!entry) return undefined;
+      const rect = entry.getBoundingClientRect();
+      return {
+        row: 1,
+        id: entry.dataset.viewAnchorId ?? "",
+        offset: rect.top - viewportTop,
+        offsetInRow: rect.top - rowElement.getBoundingClientRect().top,
+        height: rect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <>
+            <div data-view-anchor-id={`diagram-${index}`} data-diagram-entry="">
+              <p data-diagram="">diagram {index}</p>
+            </div>
+            <div data-view-anchor-id={`paragraph-${index}`} data-paragraph-entry="">
+              <p data-paragraph="">text {index}</p>
+            </div>
+          </>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      await scroll(6040);
+      fireEvent.touchStart(root);
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) + 120;
+      geometry.entryBoxes["[data-diagram-entry]"].height += 120;
+      geometry.entryBoxes["[data-diagram]"].height += 120;
+      geometry.entryBoxes["[data-paragraph-entry]"].top += 120;
+      geometry.entryBoxes["[data-paragraph]"].top += 120;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6040);
+      // The flick carries the reader five pixels above the turn's start.
+      await scroll(5995);
+      fireEvent.touchEnd(root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(root.scrollTop).toBe(5995);
+      expect(current().scrollOffset).toBe(5995);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  // A diagram in a later entry settles shorter while the reader is inside an
+  // earlier entry of the same long turn. The reading entry did not move, so the
+  // row's shrink must not scroll the reader.
+  test("a later entry shrinking below the reading line leaves a forward reader where they are", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 6000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-paragraph-entry]": { top: 900, height: 40 },
+        "[data-paragraph]": { top: 900, height: 40 },
+        "[data-diagram-entry]": { top: 1100, height: 180 },
+        "[data-diagram]": { top: 1100, height: 180 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      const viewportTop = element.getBoundingClientRect().top;
+      const entries = Array.from(rowElement.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.bottom > viewportTop;
+      });
+      const crossing = entries.filter((node) => node.getBoundingClientRect().top <= viewportTop);
+      const entry = crossing[0] ?? entries[0];
+      if (!entry) return undefined;
+      const rect = entry.getBoundingClientRect();
+      return {
+        row: 1,
+        id: entry.dataset.viewAnchorId ?? "",
+        offset: rect.top - viewportTop,
+        offsetInRow: rect.top - rowElement.getBoundingClientRect().top,
+        height: rect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <>
+            <div data-view-anchor-id={`paragraph-${index}`} data-paragraph-entry="">
+              <p data-paragraph="">text {index}</p>
+            </div>
+            <div data-view-anchor-id={`diagram-${index}`} data-diagram-entry="">
+              <p data-diagram="">diagram {index}</p>
+            </div>
+          </>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      await scroll(6800);
+      await scroll(6900);
+      expect(current().scrollDirection).toBe("forward");
+      // The placeholder settles from 180px to 20px, below the reading line.
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) - 160;
+      geometry.entryBoxes["[data-diagram-entry]"].height = 20;
+      geometry.entryBoxes["[data-diagram]"].height = 20;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6900);
+      expect(current().scrollOffset).toBe(6900);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      vi.useRealTimers();
+    }
+  });
+
   test("expanding a collapsed tool above the reader does not follow a later entry's movement", async () => {
     const scene = await renderSplitEntryRow();
     try {

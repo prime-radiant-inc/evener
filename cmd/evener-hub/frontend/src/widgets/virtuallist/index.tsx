@@ -428,6 +428,9 @@ export function VirtualList({
     const leaf = deferred.element.getBoundingClientRect();
     const rowTop = rowElement.getBoundingClientRect().top;
     const line = port.getBoundingClientRect().top - rowTop;
+    // A line at or above the row's start reads the content before this turn.
+    // Compensating a growth inside the row would pull the reader back into it.
+    if (line <= 0) return null;
     if (Math.abs(line - deferred.offsetInRow) > leaf.height) return null;
     return leaf.top - rowTop - deferred.offsetInRow;
   };
@@ -812,10 +815,12 @@ export function VirtualList({
     }
   });
 
-  // Growth that left the reader's own entry exactly where it was inside its row
-  // arrived below their reading line. A reflow (different width or viewport)
-  // has its own rule for where the reading point belongs, and a reader at the
-  // end is following new content, so neither is held here.
+  // A resize that left the reader's own entry exactly where it was inside its
+  // row happened below their reading line, whether the entry grew or shrank. A
+  // shrink that can reach the row's own top edge keeps the top-edge rule below,
+  // which is what a reader near that edge follows. A reflow (different width or
+  // viewport) has its own rule for where the reading point belongs, and a
+  // reader at the end is following new content, so neither is held here.
   const keepsReadingEntry = (
     item: { index: number },
     instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
@@ -889,7 +894,9 @@ export function VirtualList({
         // even before the DOM sizer grows enough to accept those writes.
         const offset = instance.scrollOffset ?? instance.scrollElement?.scrollTop ?? 0;
         const backward = instance.scrollDirection === "backward" || backwardMovementRef.current;
-        if (_delta > 0 && keepsReadingEntry(item, instance, offset)) return false;
+        if (keepsReadingEntry(item, instance, offset) && (_delta > 0 || offset + _delta > item.start)) {
+          return false;
+        }
         const snapshot = measuredKeySnapshotRef.current?.key === item.key ? measuredKeySnapshotRef.current : null;
         if (snapshot) measuredKeySnapshotRef.current = null;
         const wasMeasured =
