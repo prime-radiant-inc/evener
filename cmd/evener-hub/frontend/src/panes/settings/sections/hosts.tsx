@@ -1027,6 +1027,22 @@ const RECOVERY_LABEL: Record<Exclude<HostOpRecovery, "none">, string> = {
  * confirmation). A token/stale refusal re-plans in the store, so the dialog
  * re-renders the fresh confirmation with the refusal's own sentence.
  */
+function planNoTokenDiagnostic(
+  name: string,
+  staleFacts: { reason?: string; message?: string },
+): NormalizedHostDiagnostic | null {
+  if (staleFacts.reason === "handler-absent") {
+    const raw = staleFacts.message?.trim() ?? "";
+    const summary = `Host "${name}" runs an older evener hub that predates the deploy probe; upgrade the host's build before planning.`;
+    return {
+      code: "handler-absent",
+      summary,
+      detail: raw !== "" && raw !== summary ? raw : null,
+    };
+  }
+  return normalizeHostDiagnostic(staleFacts.message);
+}
+
 function DeployDialog({ row, onClose }: HostOpDialogProps) {
   const name = row.name;
   const state = useHostOpsStore((s) => s.plans[name]);
@@ -1078,7 +1094,7 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
   if (state?.phase === "error") recovery = state.recovery;
   else if (planned !== null && planned.refusal !== null) recovery = deployRefusalAction(planned.refusal.kind);
   const noTokenRecovery = noToken !== null ? planNoTokenAction(noToken.staleFacts.reason, noToken.terminal) : "none";
-  const noTokenDiagnostic = noToken === null ? null : normalizeHostDiagnostic(noToken.staleFacts.message);
+  const noTokenDiagnostic = noToken === null ? null : planNoTokenDiagnostic(name, noToken.staleFacts);
 
   return (
     <Dialog

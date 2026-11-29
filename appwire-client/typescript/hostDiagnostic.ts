@@ -21,23 +21,23 @@ const WRAPPER_PREFIX =
   /^(?:host attach refused:|host attach deploy failed:|sshconn:|run failed:|ssh channel start failed:|ssh authentication failed:|deployed build is not stamped by this controller:|remote hub endpoint migration required:|run target cannot serve a hub:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|start bridge|initialize|preflight|launch-check|deploy|restart|attach|command\s+"[^"]*"):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|deploy failed:|preflight exited:)\s*/i;
 const EMBEDDED_TRANSPORT_SUFFIX = /:\s*(?:run failed:|exit status \d+|command\s+"[^"]*":)/i;
 
-/** leadingPrefixSegments counts how many `scope: ` wrappers lead the text.
- * Two or more is the stacked-prefix shape of a raw internal error, distinct
- * from a sentence that happens to carry one colon. */
-function leadingPrefixSegments(text: string): number {
+/** leadingWrapperPrefixes counts consecutive recognized transport/wrapper
+ * prefixes leading the text. Two or more is the stacked-prefix shape of a raw
+ * internal error, distinct from prose or RPC messages that carry meaningful colons. */
+function leadingWrapperPrefixes(text: string): number {
   let rest = text.trimStart();
   let count = 0;
   while (count < 8) {
-    const match = /^[^\s:][^:]{0,80}:\s+/.exec(rest);
-    if (match === null) break;
-    rest = rest.slice(match[0].length);
+    const next = rest.replace(WRAPPER_PREFIX, "");
+    if (next === rest) break;
+    rest = next.trimStart();
     count += 1;
   }
   return count;
 }
 
 function looksLikeRawError(message: string): boolean {
-  return TRANSPORT_MARKER.test(message) || leadingPrefixSegments(message) >= 2;
+  return TRANSPORT_MARKER.test(message) || leadingWrapperPrefixes(message) >= 2;
 }
 
 /** legacySummary derives a one-line summary from a raw error: keep the first
@@ -49,19 +49,16 @@ function legacySummary(message: string): string {
     return "The deployed build did not match the expected controller revision.";
   }
   let text = firstLine.replace(/\s+/g, " ").trim();
-  let stripped = false;
   // Hub-side RPC wrappers (such as `remote hub unavailable: <host>: ` or
   // `host "<name>": `) sit outside `sshconn:`; jump past the last `sshconn:`
   // marker so the wrapper never eclipses the real SSH or config cause.
   const lastSshconn = [...text.matchAll(/sshconn:\s*/gi)].at(-1);
   if (lastSshconn !== undefined) {
     text = text.slice(lastSshconn.index + lastSshconn[0].length).trimStart();
-    stripped = true;
   }
   for (;;) {
     const next = text.replace(WRAPPER_PREFIX, "");
     if (next === text) break;
-    stripped = true;
     text = next.trimStart();
   }
   const embedded = EMBEDDED_TRANSPORT_SUFFIX.exec(text);
@@ -70,10 +67,6 @@ function legacySummary(message: string): string {
     if (step !== "") {
       text = /\bfailed\b|does not exist|cannot\b/i.test(step) ? step : `${step} failed`;
     }
-  } else if (!stripped) {
-    const clauses = text.split(/:\s+/);
-    const tail = clauses[clauses.length - 1]?.trim() ?? "";
-    if (tail !== "") text = tail;
   }
   return text === "" ? "Host operation failed." : text;
 }

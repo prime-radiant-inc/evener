@@ -849,6 +849,35 @@ test("handler-absent surfaces the one-time migration step, never Connect", async
   expect(within(dialog).getByRole("button", { name: "Retry plan" })).toBeTruthy();
 });
 
+test("handler-absent with nested RPC method-not-found keeps the upgrade explanation inline and folds raw RPC detail", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawRefusal =
+    "host \"beta\"'s hub predates the deploy pipeline's running probe: remote host does not implement evener/host/running (evener/host/running answered: rpc error -32601: method not found: evener/host/running)";
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: {
+      message: rawRefusal,
+      attached: true,
+      reason: "handler-absent",
+    },
+    terminal: false,
+  }));
+  render(<HostsSection sectionId="hosts" />);
+  const betaSheet = await openHost("beta");
+  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  await waitFor(() => expect(within(dialog).getByText(/upgrade the host's build before planning/i)).toBeTruthy());
+  expect(dialog.textContent).not.toContain("rpc error -32601");
+  expect(within(dialog).queryByText("evener/host/running)")).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: /Connect/ })).toBeNull();
+  expect(within(dialog).getByRole("button", { name: "Retry plan" })).toBeTruthy();
+
+  await user.click(within(dialog).getByText("Technical details"));
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawRefusal));
+});
+
 test("remnant-open names the blocking remnant and offers teardown-retry, never Connect or re-plan", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();

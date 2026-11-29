@@ -181,6 +181,26 @@ describe("normalizeHostDiagnostic", () => {
     });
   });
 
+  test("colon-delimited messages without recognized transport prefixes keep their meaningful colons intact", () => {
+    const raw =
+      "host \"beta\"'s hub predates the deploy pipeline's running probe: remote host does not implement evener/host/running (evener/host/running answered: rpc error -32601: method not found: evener/host/running)";
+
+    const normalized = normalizeHostDiagnostic(raw);
+    expect(normalized).not.toBeNull();
+    expect(normalized?.summary).not.toBe("evener/host/running)");
+    expect(normalized?.summary).toContain("predates the deploy pipeline's running probe");
+  });
+
+  test("stacked recognized wrapper prefixes without sshconn still strip cleanly and preserve raw detail", () => {
+    const raw = "host attach refused: ssh authentication failed: Permission denied (publickey)";
+
+    expect(normalizeHostDiagnostic(raw)).toEqual({
+      code: "unknown",
+      summary: "Permission denied (publickey)",
+      detail: raw,
+    });
+  });
+
   test("no message and no diagnostic normalize to nothing", () => {
     expect(normalizeHostDiagnostic(undefined)).toBeNull();
     expect(normalizeHostDiagnostic(undefined, null)).toBeNull();
