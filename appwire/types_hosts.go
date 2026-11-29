@@ -218,6 +218,9 @@ const (
 	// HostDiagnosticCodeEvenerPathMismatch: the configured evener_path resolves
 	// to a different binary than the running hub.
 	HostDiagnosticCodeEvenerPathMismatch = "evener-path-mismatch"
+	// HostDiagnosticCodeControllerRestartRequired: the controller's own on-disk
+	// binary differs from its running version.
+	HostDiagnosticCodeControllerRestartRequired = "controller-restart-required"
 	// HostDiagnosticCodeControllerDirty: the controller was built from a dirty
 	// source tree.
 	HostDiagnosticCodeControllerDirty = "controller-dirty"

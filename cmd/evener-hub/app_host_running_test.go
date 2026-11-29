@@ -89,6 +89,17 @@ func TestHostRunningServesItsOwnRevisionHealthAndStartTime(t *testing.T) {
 	}
 }
 
+// TestHubProcessStartMatchesHealthAndEndpointStartTime pins that the process
+// start instant wired into evener/host/running (hubProcessStart) is identical
+// to hubProcessStartedAt (published in hub-endpoint.json and /api/health), so
+// post-start equality checks compare the exact same nanosecond timestamp.
+func TestHubProcessStartMatchesHealthAndEndpointStartTime(t *testing.T) {
+	if !hubProcessStart.Equal(hubProcessStartedAt) {
+		t.Fatalf("hubProcessStart (%s) != hubProcessStartedAt (%s)",
+			hubProcessStart.Format(time.RFC3339Nano), hubProcessStartedAt.Format(time.RFC3339Nano))
+	}
+}
+
 // TestHostRunningRefusesBrowserAndForwardedOrigins pins the direction-scoped
 // admission: only the attached session the probe arrived on is admitted — a
 // browser or local request and any other forwarded origin are refused with the

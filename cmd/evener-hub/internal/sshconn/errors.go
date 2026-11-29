@@ -72,6 +72,13 @@ var (
 	// installer's moved-channel refusal.
 	ErrPendingLaunchDrift = errors.New("sshconn: pending launch executable drifted")
 
+	// ErrControllerRestartRequired marks a controller whose own on-disk
+	// executable no longer matches the build it is running. Deploying those
+	// bytes would install a build this controller cannot vouch for, and no
+	// retry can make the file match again: the controller must restart onto
+	// the file on disk first.
+	ErrControllerRestartRequired = errors.New("sshconn: controller binary on disk changed since startup; restart controller before deploying")
+
 	// ErrPreflightDecode marks preflight output (launch-check JSON or the
 	// environment probe) that could not be parsed. Treated as an incompatible
 	// host: terminal.

@@ -514,6 +514,9 @@ func nextBackoff(delay, limit time.Duration) time.Duration {
 // a remote command's stderr and exit status, so the refusal cannot be attributed
 // to ssh, and retrying is the safe side of that ambiguity (see ErrSSHAuth).
 func isTerminal(err error) bool {
+	if _, ok := errors.AsType[*ExecutableMismatchError](err); ok {
+		return true
+	}
 	switch {
 	case errors.Is(err, ErrProtocolIncompatible),
 		errors.Is(err, ErrHostProtocolNewer),
@@ -531,6 +534,7 @@ func isTerminal(err error) bool {
 		errors.Is(err, ErrOwnExecutableCannotServe),
 		errors.Is(err, ErrDeployUnstamped),
 		errors.Is(err, ErrDeployDisabled),
+		errors.Is(err, ErrControllerRestartRequired),
 		errors.Is(err, errRetainedInstaller),
 		errors.Is(err, errEntryBinding),
 		errors.Is(err, ErrManagerClosed):

@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/internal/hubendpoint"
 )
 
 func TestRefreshLaunchContractUpdatesAbsenceOnlyOnSuccessfulProbe(t *testing.T) {
@@ -308,5 +309,68 @@ func TestOperationRestartReconcilesDeployment(t *testing.T) {
 				t.Fatalf("recovery: err=%v channel=%v writes=%d restarts=%d requestedRunning=%v pending=%+v", err, ch, writes, restarts, requestedRunning, m.pendingRestart(host.Name))
 			}
 		})
+	}
+}
+
+func TestReadHostEndpointReadsWhenLaunchContractOmitsSchema(t *testing.T) {
+	// An absent schema is how launch contracts predating the field report. The
+	// live-incompatible upgrade authority reads the endpoint through this path,
+	// so absence must not pre-empt the command that can still answer.
+	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+	called := false
+	fr := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+		called = true
+		return []byte(`{"schema_version":1,"state":"running","config_path":"/home/dev/.config/evener/hub.toml","hub_state_root":"/home/dev/.local/state/evener","configured_listen_addr":"127.0.0.1:9180","listen_source":"default","running":{"schema_version":1,"boot_id":"canned-boot","pid":4242,"started_at":"2026-10-15T00:00:00Z","config_path":"/home/dev/.config/evener/hub.toml","hub_state_root":"/home/dev/.local/state/evener","requested_listen_addr":"127.0.0.1:9180","listen_source":"default","bound_addr":"127.0.0.1:9180","local_url":"http://127.0.0.1:9180","loopback_url":"http://127.0.0.1:9180","version":"dev"}}`), nil
+	}}
+	m := newTestManager(t, testRegistry(t, host), fr, Options{})
+	report, err := m.readHostEndpoint(t.Context(), host, Preflight{LaunchCheckKnown: true, HubEndpointSchema: 0})
+	if err != nil {
+		t.Fatalf("readHostEndpoint with an absent schema = %v, want the command's report", err)
+	}
+	if !called || report.SchemaVersion != hubendpoint.SchemaVersion || report.Running == nil {
+		t.Fatalf("readHostEndpoint called=%v report schema=%d running=%v, want a read endpoint report", called, report.SchemaVersion, report.Running)
+	}
+}
+
+func TestReadHostEndpointClassifiesUnsupportedSubcommandAsMigration(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stderr string
+		want   error
+	}{
+		{name: "unexpected arguments endpoint", stderr: "[hub] unexpected arguments: endpoint --json\n", want: ErrEndpointMigration},
+		{name: "unknown hub command endpoint", stderr: "[hub] unknown hub command \"endpoint\"\n", want: ErrEndpointMigration},
+		{name: "unknown command endpoint", stderr: "unknown command: endpoint\n", want: ErrEndpointMigration},
+		{name: "generic transport exit remains retryable", stderr: "Connection closed by remote host\n", want: ErrSSHStart},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+			fr := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+				return []byte(tc.stderr), &RunError{Err: exitStatus(t, 2)}
+			}}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{})
+			_, err := m.readHostEndpoint(t.Context(), host, Preflight{LaunchCheckKnown: true, HubEndpointSchema: 0})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("readHostEndpoint err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsTerminalDrift(t *testing.T) {
+	mismatch := &ExecutableMismatchError{Host: "alpha"}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "typed executable mismatch", err: fmt.Errorf("%w: %w", ErrRestart, mismatch), want: true},
+		{name: "controller restart required", err: ErrControllerRestartRequired, want: true},
+		{name: "controller restart required wrapped in a restart", err: fmt.Errorf("%w: %w", ErrRestart, ErrControllerRestartRequired), want: true},
+		{name: "plain restart", err: ErrRestart, want: false},
+	} {
+		if got := isTerminal(tc.err); got != tc.want {
+			t.Fatalf("%s: isTerminal(%v) = %t, want %t", tc.name, tc.err, got, tc.want)
+		}
 	}
 }

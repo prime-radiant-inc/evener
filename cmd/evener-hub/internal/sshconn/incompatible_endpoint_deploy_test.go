@@ -82,7 +82,7 @@ func TestIncompatibleDeployRequiresRealEndpointEvidence(t *testing.T) {
 			} else {
 				want, terminal := ErrEndpointMigration, true
 				switch mode {
-				case "missing-command", "command-failed":
+				case "command-failed":
 					want, terminal = ErrSSHStart, false
 				case "malformed":
 					want = ErrPreflightDecode

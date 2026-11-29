@@ -69,6 +69,11 @@ func TestClassifyHostError(t *testing.T) {
 			code: appwire.HostDiagnosticCodeSnapshotChannelMoved,
 		},
 		{
+			name: "controller binary changed on disk",
+			err:  fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrControllerRestartRequired),
+			code: appwire.HostDiagnosticCodeControllerRestartRequired,
+		},
+		{
 			name: "endpoint migration",
 			err:  fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrEndpointMigration),
 			code: appwire.HostDiagnosticCodeOldRemoteBinary,
