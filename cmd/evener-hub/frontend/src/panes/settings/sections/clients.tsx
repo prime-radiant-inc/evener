@@ -242,9 +242,10 @@ function InstallCard() {
 }
 
 function InstallOfferBody({ offer }: { offer: InstallOffer }) {
-  // The browser's prompt only works in the window that received the event, so
-  // a pane popped out into its own window shows the platform steps instead of
-  // a button whose prompt() would reject and spend the offer.
+  // The offer belongs to the app window that captured it at startup (main.tsx),
+  // and Chromium only shows the prompt for a prompt() call in that window. A
+  // pane popped out into its own window shows the platform steps instead of a
+  // button whose prompt() would reject and spend the offer.
   const paneWindow = usePaneDocument().defaultView;
   if (offer.installed) {
     return (
@@ -253,7 +254,7 @@ function InstallOfferBody({ offer }: { offer: InstallOffer }) {
       </p>
     );
   }
-  if (offer.event !== null && offer.ownerWindow === paneWindow) {
+  if (offer.event !== null && paneWindow === window) {
     return (
       <>
         <p className={CLASS.intro}>Open Evener in its own window with its own icon, signed in to this hub.</p>
