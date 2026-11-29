@@ -371,14 +371,22 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		// A settled record is answered by replay and will never run its
 		// effect, so staging for it would leave bytes nobody promotes.
 		settled := false
+		inFlight := false
 		s.clientMutations.read(func(snapshot *clientMutationSnapshot) {
 			record, ok := snapshot.Journal[spec.id]
-			settled = ok && record.OperationState != clientMutationOperationInFlight
+			if !ok {
+				return
+			}
+			inFlight = record.OperationState == clientMutationOperationInFlight
+			settled = !inFlight
 		})
 		if !settled {
 			uploadsDir, staged, err = s.stageClientMutationFiles(*spec.input)
 			if err != nil {
-				return clientMutationLookup{}, err
+				if inFlight {
+					return clientMutationLookup{}, err
+				}
+				return clientMutationLookup{}, appwire.InternalError("stage attached files: " + err.Error()).NotAccepted(spec.id)
 			}
 			defer removeStagedAttachmentFiles(staged)
 			canonicalFiles = canonicalFilesFromStaged(staged)

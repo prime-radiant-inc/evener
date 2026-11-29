@@ -3182,6 +3182,66 @@ func TestClientMutationFilePromotionFailureRejectsAndReleasesReservations(t *tes
 	}
 }
 
+// TestClientMutationFileStagingFailureReturnsNotAcceptedAndAllowsSameIDRetry
+// pins that when staging fails before journal admission, the error normalizes
+// to pre-admission notAccepted (not unknown outcome and not journaled
+// rejection), leaves the journal untouched, and allows retrying the same ID
+// once the scratch filesystem recovers.
+func TestClientMutationFileStagingFailureReturnsNotAcceptedAndAllowsSameIDRetry(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	scratch := sessionScratchDir(t, s)
+	uploadsBlocker := filepath.Join(scratch, uploadsSubdir)
+	if err := os.WriteFile(uploadsBlocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("plant uploads blocker: %v", err)
+	}
+
+	params := appwire.TurnStartParams{
+		ClientMutationID: "cm-stage-fail-retry",
+		Input:            fileInputMutation("retry after scratch recovers", "data.csv", []byte("x,y\n1,2\n"), "1"),
+	}
+	_, err := s.AcceptClientMutationStart(params)
+	if err == nil {
+		t.Fatal("AcceptClientMutationStart succeeded despite uploads blocker, want staging error")
+	}
+	normalized := NormalizeClientMutationError(params.ClientMutationID, err)
+	var wireErr appwire.WireError
+	if !errors.As(normalized, &wireErr) {
+		t.Fatalf("normalized staging error = %T (%v), want WireError", normalized, normalized)
+	}
+	errData, ok := appwire.ErrorDataOf(wireErr.Data)
+	if !ok {
+		t.Fatalf("normalized staging error data = %#v, want ErrorData", wireErr.Data)
+	}
+	if errData.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("staging failure outcome = %q, want %q", errData.MutationOutcome, appwire.MutationOutcomeNotAccepted)
+	}
+	if errData.ClientMutationID != params.ClientMutationID {
+		t.Fatalf("staging failure clientMutationId = %q, want %q", errData.ClientMutationID, params.ClientMutationID)
+	}
+	if errData.Cause == appwire.JournaledRejectionCause {
+		t.Fatalf("pre-admission staging failure should not carry %q", appwire.JournaledRejectionCause)
+	}
+	if _, exists := s.clientMutations.snapshot().Journal[params.ClientMutationID]; exists {
+		t.Fatalf("pre-admission staging failure wrote a journal record for %q", params.ClientMutationID)
+	}
+
+	// Recover the scratch uploads path and retry with the exact same ID.
+	if err := os.Remove(uploadsBlocker); err != nil {
+		t.Fatalf("remove uploads blocker: %v", err)
+	}
+	resp, err := s.AcceptClientMutationStart(params)
+	if err != nil {
+		t.Fatalf("retry same ID after scratch recovered: %v", err)
+	}
+	if resp.Turn.ID == "" {
+		t.Fatal("retry produced empty turn id")
+	}
+}
+
 // TestClientMutationFileDrainAndPromoteCarryFiles pins that attachments follow
 // queued input into steering, and that both status readers report the same
 // durable receipt for an ID-only reconnect.
