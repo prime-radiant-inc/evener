@@ -2306,7 +2306,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 				Hint:    "The turn continued automatically. Exact colors may be inaccurate; the original attachment is unchanged.",
 			})
 		case llm.WarningCodeRefusal:
-			s.emit(events.WarningData{
+			s.emitDiagnosticWarning(events.WarningData{
 				Code:    warning.Code,
 				Source:  string(diagnostic.SourceProvider),
 				Message: cmp.Or(sanitizeWarningText(warning.Message), "model refused to continue"),

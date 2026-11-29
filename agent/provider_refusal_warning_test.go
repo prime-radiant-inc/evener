@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -235,5 +237,68 @@ func TestSession_ProviderRefusalWarning_StreamingAnthropicWire(t *testing.T) {
 	}
 	if !strings.Contains(w.Message, "bio-sentinel") || !strings.Contains(w.Message, "bio-detail-sentinel") {
 		t.Errorf("Message missing category/explanation: %q", w.Message)
+	}
+}
+
+func TestSession_ProviderRefusalWarning_DoesNotLeakToNotificationHook(t *testing.T) {
+	t.Parallel()
+	hookLog := filepath.Join(t.TempDir(), "notifications.log")
+	pluginDir := writePluginHooks(t, "refusal-notif-plugin", fmt.Sprintf(`{
+		"hooks": {
+			"Notification": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "cat >> '%s'; printf '\\n' >> '%s'"}]}
+			]
+		}
+	}`, hookLog, hookLog))
+
+	const (
+		categorySentinel    = "cyber-hook-sentinel"
+		explanationSentinel = "refusal-explanation-hook-canary"
+	)
+	fa := newFakeAdapter("anthropic",
+		func(req llm.Request) llm.Response {
+			return llm.Response{
+				ID:       "msg_refusal_hook",
+				Provider: "anthropic",
+				Model:    req.Model,
+				Message:  llm.Assistant("declined"),
+				Finish:   llm.FinishReason{Reason: llm.FinishReasonContentFilter, Raw: "refusal"},
+				Warnings: []llm.Warning{{
+					Code:    llm.WarningCodeRefusal,
+					Message: "model refused to continue (category: " + categorySentinel + "): " + explanationSentinel,
+				}},
+			}
+		},
+		func(req llm.Request) llm.Response {
+			return agenttest.CommunicateResponse(true, "recovered")
+		},
+	)
+	client := llm.NewClient()
+	client.Register(fa)
+	sess, err := NewSession(client, withTestSessionNamer(client, newAnthropicProfile("claude-sonnet-5")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		StateDir:   t.TempDir(),
+		PluginDirs: []string{pluginDir},
+		testOnly:   testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	eventsDone := captureSessionEvents(sess)
+	if _, err := sess.ProcessInput(context.Background(), "trigger refusal with hook", nil); err != nil {
+		sess.Close()
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	sess.Close()
+	got := refusalWarnings(<-eventsDone)
+	if len(got) != 1 || got[0].Code != llm.WarningCodeRefusal || got[0].Source != string(diagnostic.SourceProvider) ||
+		!strings.Contains(got[0].Message, categorySentinel) || !strings.Contains(got[0].Message, explanationSentinel) {
+		t.Fatalf("subscriber refusal warnings = %+v, want 1 warning carrying category and explanation", got)
+	}
+	logged, err := os.ReadFile(hookLog)
+	if err != nil || strings.TrimSpace(string(logged)) == "" {
+		t.Fatalf("expected Notification hook to run for ordinary turn warning (proving hook wiring); err=%v body=%q", err, logged)
+	}
+	if strings.Contains(string(logged), explanationSentinel) || strings.Contains(string(logged), categorySentinel) {
+		t.Fatalf("Notification hook received provider refusal details:\n%s", logged)
 	}
 }
