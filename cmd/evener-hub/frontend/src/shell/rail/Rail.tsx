@@ -567,7 +567,7 @@ function NavigationRail({
   const bodyRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const hideCreateAction = useHideRailCreateAction();
-  const createButton = useIPhoneCreateButton(railRef, hideCreateAction);
+  const createButton = useIPhoneCreateButton(railRef);
   const overflowPagesInFlight = useRef(new Set<string>());
   const state = { ...navigationStore.getState(), resources: resourcesState, expanded };
   const archivedLists = useArchivedLists();

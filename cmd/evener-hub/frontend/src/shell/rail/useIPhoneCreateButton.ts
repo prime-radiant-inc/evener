@@ -2,14 +2,14 @@ import { type RefObject, useId, useLayoutEffect, useRef, useState } from "react"
 import { hasIPhoneWorkspaceControls, iPhoneCommand, tellIPhoneHost } from "../iPhoneHost";
 
 /** Keep the web control and its normal click action until iOS has mounted the native button. */
-export function useIPhoneCreateButton(rail: RefObject<HTMLDivElement | null>, disabled = false) {
+export function useIPhoneCreateButton(rail: RefObject<HTMLDivElement | null>) {
   const ref = useRef<HTMLButtonElement>(null);
   const id = useId();
   const [shown, setShown] = useState(false);
   useLayoutEffect(() => {
     const button = ref.current;
     const board = rail.current;
-    if (disabled || !button || !board || !hasIPhoneWorkspaceControls()) return;
+    if (!button || !board || !hasIPhoneWorkspaceControls()) return;
     const viewport = window.visualViewport;
     const drawer = button.closest('[role="dialog"]');
     function frame() {
@@ -86,6 +86,6 @@ export function useIPhoneCreateButton(rail: RefObject<HTMLDivElement | null>, di
       viewport?.removeEventListener("scroll", measure);
       tellIPhoneHost({ type: "createButton", id, frame: null });
     };
-  }, [id, rail, disabled]);
-  return { ref, shown: disabled ? false : shown };
+  }, [id, rail]);
+  return { ref, shown };
 }
