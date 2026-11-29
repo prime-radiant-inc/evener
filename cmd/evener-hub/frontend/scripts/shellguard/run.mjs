@@ -601,12 +601,46 @@ async function measureCollapsedChips(page) {
       };
     })()`,
   );
-  return { single, split };
+  await evaluate(
+    send,
+    `(async () => {
+      const { navigate } = await import('/src/shell/routing.ts');
+      navigate('/new');
+    })()`,
+  );
+  await waitForDom(
+    send,
+    'Boolean(document.querySelector(\'[data-testid="workspace-column"] [data-pane-scaffold="spawn"]\'))',
+    "headerless spawn launcher beside collapsed rail control",
+  );
+  await settleFiniteAnimations(send);
+  const spawn = await evaluate(
+    send,
+    `(() => {
+      const box = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      const workspace = document.querySelector('[data-testid="workspace-column"]');
+      const body = workspace?.querySelector('[data-pane-scaffold="spawn"]') ?? null;
+      const pane = body?.closest('[data-pane-scaffold-root]') ?? null;
+      const showSidebar = document.querySelector('[data-rail-chip] [data-rail-toggle]')?.closest('button') ?? null;
+      const beforeStyle = pane ? getComputedStyle(pane, '::before') : null;
+      return {
+        body: box(body),
+        showSidebar: box(showSidebar),
+        beforeHeight: beforeStyle ? parseFloat(beforeStyle.height) : 0,
+        headings: pane ? pane.querySelectorAll('h1, h2').length : 0,
+      };
+    })()`,
+  );
+  return { single, split, spawn };
 }
 
 function assertCollapsedChips(result, label) {
   const failures = [];
-  const { single, split } = result;
+  const { single, split, spawn } = result;
   const w = single.viewport.width;
   const expectedInset = single.viewport.coarse ? 60 : 56;
   if (!single.content || !single.workspace || Math.abs(single.workspace.width - single.content.width) > 1) {
@@ -674,6 +708,22 @@ function assertCollapsedChips(result, label) {
   }
   if (JSON.stringify(split.rightHeaderPadding) !== JSON.stringify([24, 24])) {
     failures.push(`${label}: pane header beneath visible tab strip double-padded: ${JSON.stringify(split.rightHeaderPadding)}`);
+  }
+  if (!spawn?.body || !spawn.showSidebar) {
+    failures.push(`${label}: headerless spawn launcher missing under collapsed sidebar: ${JSON.stringify(spawn)}`);
+  } else {
+    if (Math.abs(spawn.beforeHeight - expectedInset) > 1 || spawn.body.top < expectedInset - 0.5) {
+      failures.push(`${label}: headerless spawn launcher lacks ${expectedInset}px top chrome band: ${JSON.stringify(spawn)}`);
+    }
+    if (spawn.showSidebar.bottom > spawn.body.top + 0.5) {
+      failures.push(`${label}: Show sidebar overlaps headerless spawn body: ${JSON.stringify(spawn)}`);
+    }
+    if (Math.abs(spawn.body.left) > 1 || Math.abs(spawn.body.right - w) > 1) {
+      failures.push(`${label}: headerless spawn body does not span full ${w}px width: ${JSON.stringify(spawn.body)}`);
+    }
+    if (spawn.headings > 1) {
+      failures.push(`${label}: headerless spawn rendered ${spawn.headings} headings (want <= 1)`);
+    }
   }
   return failures;
 }

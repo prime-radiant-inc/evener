@@ -9,6 +9,18 @@
   overflow: hidden;
 }
 
+/* Headerless panes (such as New session / Spawn) inherit a top chrome band
+ * whenever a collapsed corner control occupies their top row; outside desktop
+ * collapsed states or beneath visible Dockview tabs both insets are 0px and the
+ * zero-height pseudo-element paints nothing. */
+.pane:not(:has(> .header))::before {
+  content: "";
+  display: block;
+  flex: none;
+  height: max(var(--collapsed-rail-inset, 0px), var(--collapsed-overview-inset, 0px));
+  box-shadow: inset 0 -1px 0 var(--edge);
+}
+
 .header {
   flex: none;
   display: flex;
