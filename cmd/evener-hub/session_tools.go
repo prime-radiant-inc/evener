@@ -1153,12 +1153,13 @@ func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.Thr
 	if _, err := appwire.ParseRef(ref); err != nil {
 		return appwire.ThreadReadResponse{}, appwire.InvalidParams(err.Error())
 	}
-	no := false
+	// Omit ThreadContentParams (such as includeDiagnostics) from the wire read:
+	// older daemons decode ThreadReadParams strictly and reject unknown fields,
+	// while the response filter below strips turns, overlays, and diagnostics.
 	readParams := appwire.ThreadReadParams{
-		Ref:                ref,
-		IncludeTurns:       false,
-		Subscribe:          false,
-		IncludeDiagnostics: &no,
+		Ref:          ref,
+		IncludeTurns: false,
+		Subscribe:    false,
 	}
 	resp, err := o.readCore(ctx, readParams, false, true)
 	if err != nil {

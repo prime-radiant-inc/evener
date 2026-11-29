@@ -575,15 +575,28 @@ func (s *RemoteHubSource) ReadThread(ctx context.Context, params appwire.ThreadR
 
 // ReadThreadMetadata forwards evener/thread/metadata/read to a remote peer so
 // the peer takes its own non-relaying direct snapshot path without acquiring or
-// mutating relay state. Older peers that do not implement the method return
-// MethodNotFound, falling back cleanly to a non-subscribing thread/read.
+// mutating relay state. When a peer does not implement the method, it falls
+// back to a non-subscribing thread/read only when that same peer negotiated
+// SessionTools (the capability floor that honors bridge-origin snapshot reads);
+// earlier peers force a daemon subscription on thread/read, so we propagate
+// MethodNotFound and leave the shared peer connection unsubscribed.
 func (s *RemoteHubSource) ReadThreadMetadata(ctx context.Context, rawRef string) (appwire.ThreadReadResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return appwire.ThreadReadResponse{}, err
+	}
 	ref, err := s.toRemoteRef(rawRef, "")
 	if err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
+	client, err := s.resolveClient(ctx)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return appwire.ThreadReadResponse{}, cerr
+		}
+		return appwire.ThreadReadResponse{}, s.mapConnectError(err)
+	}
 	var out appwire.ThreadReadResponse
-	err = s.call(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: ref.String()}, &out)
+	err = s.callOn(ctx, client, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: ref.String()}, &out)
 	if err == nil {
 		return out, nil
 	}
@@ -591,14 +604,19 @@ func (s *RemoteHubSource) ReadThreadMetadata(ctx context.Context, rawRef string)
 	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeMethodNotFound {
 		return appwire.ThreadReadResponse{}, err
 	}
-	no := false
-	fallback := appwire.ThreadReadParams{
-		Ref:                rawRef,
-		IncludeTurns:       false,
-		Subscribe:          false,
-		IncludeDiagnostics: &no,
+	if !client.Features().SessionTools {
+		return appwire.ThreadReadResponse{}, err
 	}
-	return s.ReadThread(ctx, fallback)
+	fallback := stripRemoteSubscription(appwire.ThreadReadParams{
+		Ref:          ref.String(),
+		IncludeTurns: false,
+		Subscribe:    false,
+	})
+	var fallbackOut appwire.ThreadReadResponse
+	if err := s.callOn(ctx, client, appwire.MethodThreadRead, fallback, &fallbackOut); err != nil {
+		return appwire.ThreadReadResponse{}, err
+	}
+	return fallbackOut, nil
 }
 
 // stripRemoteSubscription removes the controller's subscription intent from a

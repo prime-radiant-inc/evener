@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
@@ -162,6 +164,106 @@ func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
 	if got := hub.SubscriberCount(ref); got != 1 {
 		t.Fatalf("hub subscribers after metadata read = %d, want 1", got)
 	}
+
+	t.Run("strict-older-daemon-rejects-includeDiagnostics", func(t *testing.T) {
+		const legacyID = "02wMz5Txv5aIxgf9yMeta4"
+		const legacyRef = "local:" + legacyID
+		legacyCfg, _ := seedPastMetadataSession(t, legacyID)
+
+		// Mirror the v0.3.7 daemon's strict ThreadReadParams decoder, which had
+		// no ThreadContentParams / includeDiagnostics field.
+		v037AllowedFields := map[string]bool{
+			"threadId":            true,
+			"ref":                 true,
+			"includeTurns":        true,
+			"itemsView":           true,
+			"subscribe":           true,
+			"replaceSubscription": true,
+			"itemLimit":           true,
+			"requestGeneration":   true,
+			"heldSnapshot":        true,
+		}
+		var sawSubscribe atomic.Bool
+		legacyDaemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
+		legacyDaemon.Router().Handle(appwire.MethodThreadRead, func(_ context.Context, raw json.RawMessage) (any, error) {
+			var wireFields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &wireFields); err != nil {
+				return nil, appwire.InvalidParams(err.Error())
+			}
+			for key := range wireFields {
+				if !v037AllowedFields[key] {
+					return nil, appwire.InvalidParams("json: unknown field " + key)
+				}
+			}
+			var params appwire.ThreadReadParams
+			if err := json.Unmarshal(raw, &params); err != nil {
+				return nil, appwire.InvalidParams(err.Error())
+			}
+			if params.Subscribe {
+				sawSubscribe.Store(true)
+			}
+			return appwire.ThreadReadResponse{
+				Thread: appwire.Thread{
+					ID:        legacyID,
+					SessionID: legacyID,
+					Source:    "local",
+					CWD:       "/work/live-legacy",
+					Turns:     []appwire.Turn{{ID: "turn_live", Status: appwire.TurnStatusCompleted}},
+					Evener: appwire.EvenerThread{
+						Ref:           legacyRef,
+						ContextWindow: 200000,
+						Usage:         &appwire.EvenerUsage{InputTokens: 12345},
+						Diagnostics:   &appwire.EvenerDiagnostics{Plugins: []appwire.EvenerPluginInfo{{Name: "superpowers"}}},
+					},
+				},
+			}, nil
+		})
+		legacyHTTP := httptest.NewServer(http.HandlerFunc(legacyDaemon.ServeWebSocket))
+		defer legacyHTTP.Close()
+		legacySource := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+			return []appsource.LocalDaemonEntry{{
+				Entry: rendezvous.Entry{
+					Protocol:     appwire.ProtocolVersion,
+					Endpoint:     "ws" + strings.TrimPrefix(legacyHTTP.URL, "http"),
+					SourceID:     "local",
+					SessionID:    legacyID,
+					ThreadID:     legacyID,
+					WorkspaceRef: legacyRef,
+					InstanceID:   legacyID,
+				},
+				SessionID: legacyID,
+			}}
+		}, legacyHTTP.Client())
+		legacySources := appsource.NewRegistry()
+		legacySources.Add(legacySource)
+
+		legacyHub := newHubAppServer(legacyCfg, legacySources)
+		defer legacyHub.Shutdown(ctx)
+		tr, err := legacyHub.NewInProcessTransport(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rpc := appwire.NewClient(tr)
+		rpc.Start(ctx)
+		defer rpc.Close()
+		if _, err := rpc.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+			t.Fatal(err)
+		}
+
+		var legacyResp appwire.ThreadReadResponse
+		if err := rpc.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: legacyRef}, &legacyResp); err != nil {
+			t.Fatalf("evener/thread/metadata/read against strict older daemon: %v", err)
+		}
+		if legacyResp.Thread.Evener.Usage == nil || legacyResp.Thread.Evener.Usage.InputTokens != 12345 {
+			t.Fatalf("live usage = %+v, want InputTokens=12345 (must not degrade to saved history on strict older daemon)", legacyResp.Thread.Evener.Usage)
+		}
+		if len(legacyResp.Thread.Turns) != 0 || legacyResp.Thread.Evener.Diagnostics != nil {
+			t.Fatalf("legacy daemon metadata read leaked turns (%d) or diagnostics (%+v)", len(legacyResp.Thread.Turns), legacyResp.Thread.Evener.Diagnostics)
+		}
+		if sawSubscribe.Load() || legacyHub.SubscriberCount(legacyRef) != 0 {
+			t.Fatalf("legacy daemon read subscribed: daemon=%v hubSubs=%d", sawSubscribe.Load(), legacyHub.SubscriberCount(legacyRef))
+		}
+	})
 }
 
 func TestHubRPCThreadMetadataReadSavedAndValidation(t *testing.T) {
@@ -248,8 +350,6 @@ func TestHubRPCThreadMetadataReadRemoteSourceFallbackOnOlderPeer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	var sawMetadataCall atomic.Bool
-	var capturedParams appwire.ThreadReadParams
 	remoteThread := appwire.Thread{
 		ID:            "t1",
 		CWD:           "/remote/work",
@@ -265,45 +365,97 @@ func TestHubRPCThreadMetadataReadRemoteSourceFallbackOnOlderPeer(t *testing.T) {
 			Diagnostics:     &appwire.EvenerDiagnostics{Plugins: []appwire.EvenerPluginInfo{{Name: "superpowers"}}},
 		},
 	}
-	remoteClient, _ := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
-		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodEvenerThreadMetadataRead:
-			sawMetadataCall.Store(true)
-			return appwire.MethodNotFound(method)
-		case appwire.MethodThreadRead:
-			_ = json.Unmarshal(raw, &capturedParams)
-			return appwire.ThreadReadResponse{Thread: remoteThread}
-		default:
-			return appwire.EmptyResponse{}
+
+	t.Run("session-tools-peer-falls-back-without-diagnostics-flag", func(t *testing.T) {
+		var sawMetadataCall atomic.Bool
+		var capturedRaw json.RawMessage
+		var capturedParams appwire.ThreadReadParams
+		remoteClient, _ := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+			switch method {
+			case appwire.MethodInitialize:
+				return appwire.InitializeResponse{
+					ProtocolVersion: appwire.ProtocolVersion,
+					SourceID:        "local",
+					Features:        appwire.FeatureSet{SessionTools: true},
+				}
+			case appwire.MethodEvenerThreadMetadataRead:
+				sawMetadataCall.Store(true)
+				return appwire.MethodNotFound(method)
+			case appwire.MethodThreadRead:
+				capturedRaw = append([]byte(nil), raw...)
+				_ = json.Unmarshal(raw, &capturedParams)
+				return appwire.ThreadReadResponse{Thread: remoteThread}
+			default:
+				return appwire.EmptyResponse{}
+			}
+		})
+		source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
+			return remoteClient, nil
+		})
+		srv := newWebSourceTestServer(t, source)
+		rpc := dialHubRPCInitialized(t, srv)
+
+		var resp appwire.ThreadReadResponse
+		if err := rpc.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: "h1:t1"}, &resp); err != nil {
+			t.Fatalf("remote metadata read: %v", err)
+		}
+		if !sawMetadataCall.Load() {
+			t.Fatal("controller did not attempt evener/thread/metadata/read on peer before falling back")
+		}
+		if capturedParams.Subscribe || capturedParams.IncludeTurns {
+			t.Fatalf("remote fallback ThreadRead params = %+v, want Subscribe=false IncludeTurns=false", capturedParams)
+		}
+		if capturedParams.IncludeDiagnostics != nil || strings.Contains(string(capturedRaw), "includeDiagnostics") {
+			t.Fatalf("remote fallback ThreadRead sent includeDiagnostics (%s), want omitted", string(capturedRaw))
+		}
+		if resp.Thread.Evener.Goal == nil || resp.Thread.Evener.Goal.Objective != "Remote hover goal" {
+			t.Fatalf("remote goal = %+v, want Remote hover goal", resp.Thread.Evener.Goal)
+		}
+		if len(resp.Thread.Turns) != 0 || resp.Thread.Evener.Diagnostics != nil {
+			t.Fatalf("remote metadata read leaked turns (%d) or diagnostics (%+v)", len(resp.Thread.Turns), resp.Thread.Evener.Diagnostics)
 		}
 	})
-	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
-		return remoteClient, nil
-	})
-	srv := newWebSourceTestServer(t, source)
-	rpc := dialHubRPCInitialized(t, srv)
 
-	var resp appwire.ThreadReadResponse
-	if err := rpc.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: "h1:t1"}, &resp); err != nil {
-		t.Fatalf("remote metadata read: %v", err)
-	}
-	if !sawMetadataCall.Load() {
-		t.Fatal("controller did not attempt evener/thread/metadata/read on peer before falling back")
-	}
-	if capturedParams.Subscribe || capturedParams.IncludeTurns {
-		t.Fatalf("remote fallback ThreadRead params = %+v, want Subscribe=false IncludeTurns=false", capturedParams)
-	}
-	if capturedParams.IncludeDiagnostics == nil || *capturedParams.IncludeDiagnostics {
-		t.Fatalf("remote fallback IncludeDiagnostics = %v, want false", capturedParams.IncludeDiagnostics)
-	}
-	if resp.Thread.Evener.Goal == nil || resp.Thread.Evener.Goal.Objective != "Remote hover goal" {
-		t.Fatalf("remote goal = %+v, want Remote hover goal", resp.Thread.Evener.Goal)
-	}
-	if len(resp.Thread.Turns) != 0 || resp.Thread.Evener.Diagnostics != nil {
-		t.Fatalf("remote metadata read leaked turns (%d) or diagnostics (%+v)", len(resp.Thread.Turns), resp.Thread.Evener.Diagnostics)
-	}
+	t.Run("legacy-peer-without-session-tools-skips-thread-read", func(t *testing.T) {
+		var sawMetadataCall atomic.Bool
+		var threadReadCalls atomic.Int32
+		remoteClient, _ := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
+			switch method {
+			case appwire.MethodInitialize:
+				return appwire.InitializeResponse{
+					ProtocolVersion: appwire.ProtocolVersion,
+					SourceID:        "local",
+					Features:        appwire.FeatureSet{},
+				}
+			case appwire.MethodEvenerThreadMetadataRead:
+				sawMetadataCall.Store(true)
+				return appwire.MethodNotFound(method)
+			case appwire.MethodThreadRead:
+				threadReadCalls.Add(1)
+				return appwire.ThreadReadResponse{Thread: remoteThread}
+			default:
+				return appwire.EmptyResponse{}
+			}
+		})
+		source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
+			return remoteClient, nil
+		})
+		srv := newWebSourceTestServer(t, source)
+		rpc := dialHubRPCInitialized(t, srv)
+
+		var resp appwire.ThreadReadResponse
+		err := rpc.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: "h1:t1"}, &resp)
+		var wireErr appwire.WireError
+		if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeMethodNotFound {
+			t.Fatalf("legacy peer metadata read error = %v, want MethodNotFound", err)
+		}
+		if !sawMetadataCall.Load() {
+			t.Fatal("controller did not attempt evener/thread/metadata/read on legacy peer")
+		}
+		if got := threadReadCalls.Load(); got != 0 {
+			t.Fatalf("legacy peer thread/read fallback calls = %d, want 0 (pre-SessionTools peers force daemon subscription on thread/read)", got)
+		}
+	})
 }
 
 func TestHubRPCThreadMetadataReadRemotePeerSkipsRelay(t *testing.T) {
