@@ -144,6 +144,7 @@ var apiHealthMetricNames = map[string]bool{
 	"apilog.recorded_empty":     true,
 	"apilog.retry_storm_groups": true,
 	"apilog.unsettled_groups":   true,
+	"apilog.refusals":           true,
 }
 
 // needsAPILog reports whether any check references one of APILogTotals'
@@ -495,6 +496,8 @@ func (m metricSource) resolve(path string) (any, error) {
 				return m.apiHealth.RetryStormGroups, nil
 			case rest == "unsettled_groups":
 				return m.apiHealth.UnsettledGroups, nil
+			case rest == "refusals":
+				return m.apiHealth.Refusals, nil
 			case strings.HasPrefix(rest, "errors_by_class."):
 				class := strings.TrimPrefix(rest, "errors_by_class.")
 				if class == "" {

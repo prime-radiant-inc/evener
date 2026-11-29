@@ -176,7 +176,7 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 					case "server_tool_use":
 						st.toolID, _ = cb["id"].(string)
 						st.toolName, _ = cb["name"].(string)
-					case "web_search_tool_result":
+					case "web_search_tool_result", "fallback":
 						// raw payload stored in st.rawStart above
 					}
 				}
@@ -290,7 +290,7 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 					// Claude 5+ attaches stop_details to a "refusal" stop
 					// reason; capture it for the final Response's warnings.
 					if details, ok := delta["stop_details"].(map[string]any); ok {
-						if w := refusalWarning(details); w != nil {
+						if w := refusalWarning("", details); w != nil {
 							refusalWarn = w
 						}
 					}
@@ -306,6 +306,7 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 				}
 			case "message_stop":
 				var parts []llm.ContentPart
+				var warnings []llm.Warning
 				for i := 0; i <= maxIdx; i++ {
 					st := blocks[i]
 					if st == nil {
@@ -380,6 +381,8 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 								},
 							})
 						}
+					case "fallback":
+						warnings = append(warnings, fallbackWarning(st.rawStart))
 					}
 				}
 
@@ -395,7 +398,11 @@ func decodeMessagesStream(sctx context.Context, cancel context.CancelFunc, resp 
 					Message:  msg,
 					Finish:   finish,
 					Usage:    usage,
+					Warnings: warnings,
 					Raw:      rawMessage,
+				}
+				if refusalWarn == nil {
+					refusalWarn = refusalWarning(finish.Raw, nil)
 				}
 				if refusalWarn != nil {
 					r.Warnings = append(r.Warnings, *refusalWarn)

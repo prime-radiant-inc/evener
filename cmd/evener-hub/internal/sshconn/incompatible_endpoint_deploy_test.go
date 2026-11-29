@@ -26,7 +26,7 @@ func TestIncompatibleDeployRequiresRealEndpointEvidence(t *testing.T) {
 			base := fr.runFn
 			reads, writes, lifecycle := 0, 0, 0
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if strings.Contains(remote, "cat >") {
 					writes++
 				}

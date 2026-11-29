@@ -141,6 +141,7 @@ test("leading receives the widget's open state and summaryClassName lands on the
   if (summary === null) throw new Error("the disclosure rendered no summary");
   const leading = screen.getByTestId("leading-slot");
   expect(summary.firstElementChild).toBe(leading);
+  expect(summary.lastElementChild).toBe(screen.getByTestId("summary-slot"));
   expect(summary.querySelectorAll("svg")).toHaveLength(1);
   expect(leading.getAttribute("data-open")).toBe("false");
   expect(summary.className.split(" ")).toContain("caller-summary");
@@ -305,7 +306,7 @@ test("controlled native Enter and Space activation each request exactly one stat
       Body
     </Disclosure>,
   );
-  const summary = screen.getByText("Head");
+  const summary = screen.getByText("Head").closest("summary")!;
   summary.focus();
   // jsdom/user-event dispatches the key events but does not implement the
   // browser's native <summary> default action, which is a follow-up click.
@@ -344,7 +345,7 @@ test("disabled controlled disclosure preserves open state and is inert until ree
     </Disclosure>,
   );
   const details = screen.getByTestId("controlled-disabled");
-  const summary = screen.getByText("Head");
+  const summary = details.querySelector("summary")!;
   expect(screen.getByText("Body")).toBeTruthy();
   expect(summary.getAttribute("aria-disabled")).toBe("true");
   expect(summary.getAttribute("tabindex")).toBe("-1");
@@ -397,7 +398,7 @@ test("disabled store-backed disclosure does not mutate a collapsed or open state
       Open body
     </Disclosure>,
   );
-  const summary = screen.getByText("Open");
+  const summary = screen.getByText("Open").closest("summary")!;
   expect(summary.getAttribute("aria-disabled")).toBe("true");
   expect(summary.getAttribute("tabindex")).toBe("-1");
   fireEvent.keyDown(summary, { key: "Enter" });

@@ -63,6 +63,20 @@
   flex: none;
 }
 
+/* Desktop Overview keeps Hide Overview in a dedicated single chrome row whose
+ * padding matches PaneScaffold's header, so the top divider stays aligned even
+ * when the breadcrumb row below wraps to multiple lines. */
+.sidebar:not(.sidebarMobile) .head {
+  align-items: center;
+  padding: var(--space-3);
+}
+
+.scopeBar {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--edge);
+}
+
 .body {
   flex: 1;
   overflow-y: auto;

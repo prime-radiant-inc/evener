@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +23,7 @@ func TestEnsureRetainedStoppedAdhocStart(t *testing.T) {
 			base := cannedRun(nil)
 			var f *selectedProcessFixture
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				if strings.Join(argv[12:], " ") == launch {
+				if sshRemoteCommand(argv) == launch {
 					launches++
 					if launches > 1 && recorded != 1 {
 						t.Fatal("background mutation preceded recorder")

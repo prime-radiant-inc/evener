@@ -476,3 +476,46 @@ test("a label moved into a popout observes through that window's ResizeObserver"
     host.remove();
   }
 });
+
+test("a nested modal inside a popout focusTarget suppresses and dismisses the label across realms", () => {
+  const { frame, doc } = appendPopout();
+  function PopoutHarness() {
+    const observe = useRef<HTMLSpanElement>(null);
+    const rowRef = useRef<HTMLDivElement>(null);
+    const { visible, wrapperRef, triggerProps } = useFloatingLabel({
+      measure: () => {},
+      observe,
+      focusTarget: () => rowRef.current,
+    });
+    return (
+      <div ref={rowRef} role="treeitem" tabIndex={0} data-testid="popout-row">
+        <span ref={wrapperRef} {...triggerProps}>
+          <button type="button">Trigger</button>
+        </span>
+        <div role="dialog" aria-modal="true">
+          <input type="text" aria-label="Popout modal field" />
+        </div>
+        {visible && (
+          <span ref={observe} data-testid="observed-label">
+            Label
+          </span>
+        )}
+      </div>
+    );
+  }
+  const view = render(createPortal(<PopoutHarness />, doc.body));
+  try {
+    const row = doc.querySelector<HTMLElement>('[data-testid="popout-row"]');
+    const modalInput = doc.querySelector<HTMLElement>("input");
+    if (!row || !modalInput) throw new Error("popout elements missing");
+
+    act(() => row.focus());
+    expect(doc.querySelector('[data-testid="observed-label"]')).not.toBeNull();
+
+    act(() => modalInput.focus());
+    expect(doc.querySelector('[data-testid="observed-label"]')).toBeNull();
+  } finally {
+    view.unmount();
+    frame.remove();
+  }
+});

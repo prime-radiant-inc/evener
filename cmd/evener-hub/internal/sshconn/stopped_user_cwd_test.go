@@ -128,7 +128,7 @@ func TestStoppedServiceDefaultWorkingDirectory(t *testing.T) {
 			var selected selectedOwner
 			started := false
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if retry && (remote == "CDPATH='' cd -P -- "+shellquote.RemoteWord(tc.cwd)+" && pwd -P" || remote == "CDPATH='' cd -P -- "+shellquote.RemoteWord(physical)+" && pwd -P") {
 					return exec.CommandContext(ctx, "/bin/sh", "-c", remote).Output()
 				}
@@ -206,7 +206,7 @@ func TestStoppedLaunchDirectoryIdentity(t *testing.T) {
 			}
 			reads := 0
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if remote != "CDPATH='' cd -P -- "+shellquote.RemoteWord(alias)+" && pwd -P" {
 					t.Fatalf("changed cwd reached launch inspection or dispatch: %s", remote)
 				}

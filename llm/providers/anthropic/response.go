@@ -1,7 +1,12 @@
 package anthropic
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/llm"
@@ -103,6 +108,8 @@ func fromAnthropicResponse(raw map[string]any, requestedModel string, body []byt
 						Raw: raw,
 					},
 				})
+			case "fallback":
+				r.Warnings = append(r.Warnings, fallbackWarning(it))
 			default:
 				// ignore
 			}
@@ -126,10 +133,9 @@ func fromAnthropicResponse(raw map[string]any, requestedModel string, body []byt
 	// Claude 5+ attaches a stop_details object to a "refusal" stop reason
 	// (null for other stop reasons). Surface its category/explanation as a
 	// warning so the agent layer can show why generation stopped.
-	if details, ok := raw["stop_details"].(map[string]any); ok {
-		if w := refusalWarning(details); w != nil {
-			r.Warnings = append(r.Warnings, *w)
-		}
+	details, _ := raw["stop_details"].(map[string]any)
+	if w := refusalWarning(sr, details); w != nil {
+		r.Warnings = append(r.Warnings, *w)
 	}
 
 	if u, ok := raw["usage"].(map[string]any); ok {
@@ -146,21 +152,103 @@ func fromAnthropicResponse(raw map[string]any, requestedModel string, body []byt
 	return r
 }
 
-// refusalWarning converts an Anthropic stop_details object (Claude 5+
-// "refusal" stop reason) into a human-readable warning. Returns nil when the
-// details describe no refusal.
-func refusalWarning(details map[string]any) *llm.Warning {
-	if typ, _ := details["type"].(string); typ != "refusal" {
+// ParseRefusalBody inspects a recorded Anthropic Messages response body (JSON
+// or SSE stream) for a refusal stop reason and optional stop_details category.
+func ParseRefusalBody(body []byte) (category string, ok bool) {
+	trimmed := bytes.TrimSpace(body)
+	type stopPayload struct {
+		StopReason  string `json:"stop_reason"`
+		StopDetails any    `json:"stop_details"`
+	}
+	check := func(p stopPayload) {
+		details, _ := p.StopDetails.(map[string]any)
+		if cat, _, matched := parseRefusalStop(p.StopReason, details); matched && (!ok || cat != "") {
+			category, ok = cat, true
+		}
+	}
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var p stopPayload
+		if json.Unmarshal(trimmed, &p) == nil {
+			check(p)
+		}
+		return category, ok
+	}
+	_ = llm.ParseSSE(context.Background(), bytes.NewReader(trimmed), func(ev llm.SSEEvent) error {
+		var p struct {
+			Type  string      `json:"type"`
+			Delta stopPayload `json:"delta"`
+		}
+		if len(ev.Data) > 0 && (ev.Event == "" || ev.Event == "message_delta") &&
+			json.Unmarshal(ev.Data, &p) == nil && (ev.Event == "message_delta" || p.Type == "message_delta") {
+			check(p.Delta)
+		}
+		return nil
+	})
+	return category, ok
+}
+
+func parseRefusalStop(stopReason string, details map[string]any) (category, explanation string, ok bool) {
+	if typ, _ := details["type"].(string); typ == llm.WarningCodeRefusal {
+		cat, _ := details["category"].(string)
+		expl, _ := details["explanation"].(string)
+		return strings.TrimSpace(cat), strings.TrimSpace(expl), true
+	}
+	return "", "", stopReason == llm.WarningCodeRefusal
+}
+
+// refusalWarning converts an Anthropic refusal stop reason or stop_details
+// object into a human-readable warning. Returns nil when neither is a refusal.
+func refusalWarning(stopReason string, details map[string]any) *llm.Warning {
+	cat, expl, ok := parseRefusalStop(stopReason, details)
+	if !ok {
 		return nil
 	}
 	msg := "model refused to continue"
-	if cat, _ := details["category"].(string); cat != "" {
+	if cat != "" {
 		msg += " (category: " + cat + ")"
 	}
-	if expl, _ := details["explanation"].(string); expl != "" {
+	if expl != "" {
 		msg += ": " + expl
 	}
-	return &llm.Warning{Code: "refusal", Message: msg}
+	return &llm.Warning{Code: llm.WarningCodeRefusal, Message: msg}
+}
+
+func fallbackWarning(block map[string]any) llm.Warning {
+	read := func(key string) string {
+		sub, _ := block[key].(map[string]any)
+		m, _ := sub["model"].(string)
+		return strings.TrimSpace(m)
+	}
+	msg := "provider fell back"
+	if from := read("from"); from != "" {
+		msg += " from " + from
+	}
+	if to := read("to"); to != "" {
+		msg += " to " + to
+	}
+	return llm.Warning{Code: llm.WarningCodeModelFallback, Message: msg}
+}
+
+// HasRecordedFallback reports whether a stored Anthropic JSON or SSE body carries a fallback block.
+func HasRecordedFallback(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if !bytes.Contains(trimmed, []byte("fallback")) {
+		return false
+	}
+	type typed struct{ Type string }
+	if trimmed[0] == '{' {
+		var doc struct{ Content []typed }
+		return json.Unmarshal(trimmed, &doc) == nil && slices.Contains(doc.Content, typed{"fallback"})
+	}
+	return errors.Is(llm.ParseSSE(context.Background(), bytes.NewReader(trimmed), func(ev llm.SSEEvent) error {
+		var p struct {
+			ContentBlock typed `json:"content_block"`
+		}
+		if (ev.Event == "" || ev.Event == "content_block_start") && json.Unmarshal(ev.Data, &p) == nil && p.ContentBlock.Type == "fallback" {
+			return io.EOF
+		}
+		return nil
+	}), io.EOF)
 }
 
 // inbandStreamError decodes an SSE error event payload

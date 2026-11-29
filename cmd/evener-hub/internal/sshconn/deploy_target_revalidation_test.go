@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/buildinfo"
@@ -40,7 +39,7 @@ func freshTargetShell(t *testing.T) (string, string, *fakeRunner, *freshDeployEf
 	}
 	effects := &freshDeployEffects{}
 	fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		if in != nil {
 			data, err := io.ReadAll(in)
 			if err != nil {
@@ -145,7 +144,7 @@ func TestFreshDeployResolvedTargetFailuresAreNotAbsence(t *testing.T) {
 			host := hostreg.Host{Name: "alpha", SSH: "fixture.invalid"}
 			originalRun := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				if failure == "transport" && strings.Join(argv[12:], " ") == target+" launch-check --json" {
+				if failure == "transport" && sshRemoteCommand(argv) == target+" launch-check --json" {
 					return nil, errReplacementFixture
 				}
 				return originalRun(ctx, argv, in)

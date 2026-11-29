@@ -30,7 +30,7 @@ func TestSelectedRestartRetriesUnhealthySuccessor(t *testing.T) {
 				effects, imageReads := 0, 0
 				var m *Manager
 				fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					if strings.Contains(remote, "cat >") || strings.Contains(remote, "nohup ") || strings.HasPrefix(remote, "kill -- ") || remote == "systemctl start evener-hub.service" || remote == "launchctl kickstart gui/1000/com.example.evener-hub" {
 						t.Fatalf("unexpected write, signal or cold start: %s", remote)
 					}

@@ -17,7 +17,7 @@ func TestRemoteRestartDrainFailure(t *testing.T) {
 			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener"}
 			killed, probes := 0, 0
 			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				switch remote := strings.Join(argv[12:], " "); remote {
+				switch remote := sshRemoteCommand(argv); remote {
 				case "/opt/evener launch-check --protocol evener-appwire-v7 --json":
 					return launchContract("release-selected"), nil
 				case "lsof -p 4242 -a -d 1,2":
@@ -136,7 +136,7 @@ func TestRemoteRestartPreservesBinding(t *testing.T) {
 			run := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
 				out, err := run(ctx, argv, in)
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if remote == systemctlListUnits || remote == systemctlListUnitsUser {
 					return []byte("systemctl: not found\n"), errReplacementFixture
 				}
@@ -222,7 +222,7 @@ func TestRemoteRestartStoppedReplayInvalidatesChangedSelection(t *testing.T) {
 			run := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
 				out, err := run(ctx, argv, in)
-				if *index == failAt && !strings.Contains(strings.Join(argv[12:], " "), " launch-check ") {
+				if *index == failAt && !strings.Contains(sshRemoteCommand(argv), " launch-check ") {
 					return out, errReplacementFixture
 				}
 				return out, err

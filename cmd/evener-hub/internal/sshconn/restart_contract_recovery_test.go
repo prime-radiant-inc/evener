@@ -193,12 +193,13 @@ func TestRestartRecoverySupervisedProcessProof(t *testing.T) {
 					run := fr.runFn
 					fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 						command := strings.Join(argv, " ")
+						remote := sshRemoteCommand(argv)
 						switch {
-						case supervisor == "launchd" && strings.Join(argv[12:], " ") == "test ! -L /home/dev/.local/state/evener/hub.lock && test -f /home/dev/.local/state/evener/hub.lock && stat -f '%d %i' /home/dev/.local/state/evener/hub.lock":
+						case supervisor == "launchd" && remote == "test ! -L /home/dev/.local/state/evener/hub.lock && test -f /home/dev/.local/state/evener/hub.lock && stat -f '%d %i' /home/dev/.local/state/evener/hub.lock":
 							return []byte("16777234 777\n"), nil
-						case supervisor == "launchd" && strings.Join(argv[12:], " ") == "lsof -a -p 4242 -F pftDi":
+						case supervisor == "launchd" && remote == "lsof -a -p 4242 -F pftDi":
 							return []byte("p4242\nf3\ntREG\nD0x1000012\ni777\n"), nil
-						case mode == "occupied" && strings.Join(argv[12:], " ") == selectedLockRemote("/home/dev/.local/state/evener"):
+						case mode == "occupied" && remote == selectedLockRemote("/home/dev/.local/state/evener"):
 							// The selected lock, not the legacy listener, has an unknown owner.
 							return []byte("9999\n"), nil
 						case mode == "occupied" && supervisor == "launchd" && strings.Contains(command, "-d txt -F Di"):
