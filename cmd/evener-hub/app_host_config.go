@@ -196,8 +196,9 @@ type hostManagerConfig struct {
 	deployHostWithSpec func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error)
 	// checkInstalledProtocol verifies the on-disk remote executable's launch
 	// contract before a standalone in-place Restart replaces a compatible
-	// running process. Nil skips the pre-check for embedders/tests without SSH.
-	checkInstalledProtocol func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) error
+	// running process, returning its staged build version. Nil skips the
+	// pre-check for embedders/tests without SSH.
+	checkInstalledProtocol func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) (string, error)
 	// resolveRemotePath canonicalizes a path on the remote host so aliased
 	// executables (symlinks) match while distinct installations stay distinct.
 	resolveRemotePath func(ctx context.Context, host hostreg.Host, p string) (string, error)
@@ -207,7 +208,7 @@ type hostManagerConfig struct {
 	// an unverified replacement. Nil is a no-op for hubs without a manager.
 	markInPlaceDispatched func(name string, holder hostops.Holder) error
 	clearPendingRestart   func(name string, holder hostops.Holder) error
-	retainStartupRecovery func(name string, holder hostops.Holder) error
+	retainStartupRecovery func(host hostreg.Host, holder hostops.Holder, expectedVersion string, beforeMutation func() error) error
 	// channelLost returns the attached channel's lost signal: closed once the
 	// process behind the channel is gone. Nil refuses the hub-assisted restart
 	// and leaves the SSH restart path.

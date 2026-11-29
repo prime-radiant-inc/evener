@@ -748,6 +748,7 @@ func (m *hubHostManager) runOperationWorker(ctx context.Context, work opWork) {
 
 	plan := planOperationRun(work)
 	beforeMutation := m.operationEntryValidator(work.entry, plan.fingerprint)
+	run.beforeMutation = beforeMutation
 
 	if m.interruptIfShuttingDown(ctx, run.id) {
 		return
@@ -783,8 +784,9 @@ type opRun struct {
 	// deferred finish in runOperationWorker on any earlier exit — so a restart
 	// that fails after an attach-first can never strand an attached channel
 	// without a supervisor.
-	handoff   func() bool
-	handedOff bool
+	handoff        func() bool
+	handedOff      bool
+	beforeMutation func() error
 }
 
 // opPlan is the state the deploy and restart flows hand to the verification.
@@ -1013,6 +1015,7 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work
 	response, err := m.cfg.restartHub(rpcCtx, client)
 	timedOut := errors.Is(rpcCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancelRPC()
+	var reconciledVersion string
 	switch {
 	case timedOut:
 		if channelClosed(lost) {
@@ -1024,6 +1027,7 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work
 			cancelProbe()
 			if probeErr == nil && probe.ProcessStartTime != nil {
 				if !probe.ProcessStartTime.Equal(*plan.beforeProbe.ProcessStartTime) {
+					reconciledVersion = probe.Version
 					break
 				}
 				if channelClosed(lost) {
@@ -1059,6 +1063,9 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work
 	if plan.targetVersion == "" && response.TargetVersion != "" {
 		plan.targetVersion = response.TargetVersion
 	}
+	if plan.targetVersion == "" && reconciledVersion != "" {
+		plan.targetVersion = reconciledVersion
+	}
 	plan.inPlaceDispatched = true
 	plan.restartFollows = true
 	m.recordProgress(id, "the in-place restart dropped the channel; verifying")
@@ -1081,11 +1088,11 @@ func (m *hubHostManager) clearPendingRestart(entry hostreg.Host, id string) {
 	}
 }
 
-func (m *hubHostManager) retainStartupRecovery(entry hostreg.Host, id string) {
+func (m *hubHostManager) retainStartupRecovery(entry hostreg.Host, id, expectedVersion string, beforeMutation func() error) {
 	if m.cfg.retainStartupRecovery == nil {
 		return
 	}
-	if err := m.cfg.retainStartupRecovery(entry.Name, hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}); err != nil {
+	if err := m.cfg.retainStartupRecovery(entry, hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}, expectedVersion, beforeMutation); err != nil {
 		m.logf("operation %s: the unverified in-place restart could not be converted to startup recovery: %v", id, err)
 	}
 }
@@ -1140,8 +1147,12 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 				if facts, ok := m.attachedFactsFor(entry.Name); ok {
 					checkHost := entry
 					checkHost.EvenerPath = inPlaceTarget
-					if err := m.cfg.checkInstalledProtocol(r.ctx, checkHost, facts); err != nil {
+					stagedVersion, err := m.cfg.checkInstalledProtocol(r.ctx, checkHost, facts)
+					if err != nil {
 						return err
+					}
+					if plan.targetVersion == "" && stagedVersion != "" {
+						plan.targetVersion = stagedVersion
 					}
 				}
 			}
@@ -1240,7 +1251,11 @@ func (r *opRun) verify(plan opPlan) {
 		}
 		if err != nil {
 			if plan.inPlaceDispatched {
-				m.retainStartupRecovery(r.work.entry, id)
+				retainVersion := plan.targetVersion
+				if retainVersion == "" {
+					retainVersion = plan.beforeProbe.Version
+				}
+				m.retainStartupRecovery(r.work.entry, id, retainVersion, r.beforeMutation)
 			}
 			r.fail(err)
 			return
@@ -1265,7 +1280,11 @@ func (r *opRun) verify(plan opPlan) {
 	}
 	if refreshErr != nil || handoffErr != nil {
 		if plan.inPlaceDispatched {
-			m.retainStartupRecovery(r.work.entry, id)
+			retainVersion := plan.targetVersion
+			if retainVersion == "" {
+				retainVersion = plan.beforeProbe.Version
+			}
+			m.retainStartupRecovery(r.work.entry, id, retainVersion, r.beforeMutation)
 		}
 		err := errors.Join(refreshErr, handoffErr)
 		if plan.restartFollows && !errors.Is(err, sshconn.ErrRestart) {

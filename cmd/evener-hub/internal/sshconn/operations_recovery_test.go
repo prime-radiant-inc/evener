@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/internal/hubendpoint"
 )
 
 func TestRefreshLaunchContractUpdatesAbsenceOnlyOnSuccessfulProbe(t *testing.T) {
@@ -352,7 +353,9 @@ func TestChannelLost(t *testing.T) {
 
 func TestInPlaceRestartLifecycle(t *testing.T) {
 	host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: "/opt/evener/bin/evener"}
-	m := newTestManager(t, testRegistry(t, host), &fakeRunner{startFn: goodStartFn(t)}, Options{})
+	registry := testRegistry(t, host)
+	host, _ = registry.Get(host.Name)
+	m := newTestManager(t, registry, &fakeRunner{startFn: goodStartFn(t)}, Options{})
 	holder := attachUnderGateCaller()
 	if err := m.MarkInPlaceRestartDispatched(host.Name, holder); !errors.Is(err, hostops.ErrGateNotHeld) {
 		t.Fatalf("MarkInPlaceRestartDispatched without the gate = %v, want ErrGateNotHeld", err)
@@ -360,7 +363,7 @@ func TestInPlaceRestartLifecycle(t *testing.T) {
 	if err := m.ClearPendingRestartForOperation(host.Name, holder); !errors.Is(err, hostops.ErrGateNotHeld) {
 		t.Fatalf("ClearPendingRestartForOperation without the gate = %v, want ErrGateNotHeld", err)
 	}
-	if err := m.RetainStartupRecoveryForOperation(host.Name, holder); !errors.Is(err, hostops.ErrGateNotHeld) {
+	if err := m.RetainStartupRecoveryForOperation(host, holder, "tipsha1234", nil); !errors.Is(err, hostops.ErrGateNotHeld) {
 		t.Fatalf("RetainStartupRecoveryForOperation without the gate = %v, want ErrGateNotHeld", err)
 	}
 	release, err := m.TryAcquire(host.Name, holder)
@@ -408,7 +411,7 @@ func TestInPlaceRestartLifecycle(t *testing.T) {
 	}
 
 	seed()
-	if err := m.RetainStartupRecoveryForOperation(host.Name, holder); err != nil {
+	if err := m.RetainStartupRecoveryForOperation(host, holder, "tipsha1234", nil); err != nil {
 		t.Fatal(err)
 	}
 	if pending := m.pendingRestart(host.Name); !pending.start || pending.deployment || pending.inPlaceDispatched || !pending.active() {
@@ -423,11 +426,25 @@ func TestInPlaceRestartLifecycle(t *testing.T) {
 	if pending := m.pendingRestart(host.Name); pending.active() || pending.inPlaceDispatched {
 		t.Fatalf("MarkInPlaceRestartDispatched without prior intent fabricated %+v", pending)
 	}
-	if err := m.RetainStartupRecoveryForOperation(host.Name, holder); err != nil {
+	if err := m.RetainStartupRecoveryForOperation(host, holder, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if pending := m.pendingRestart(host.Name); pending.active() {
-		t.Fatalf("RetainStartupRecoveryForOperation without prior intent fabricated %+v", pending)
+		t.Fatalf("RetainStartupRecoveryForOperation without prior intent or version fabricated %+v", pending)
+	}
+	validateCalls := 0
+	if err := m.RetainStartupRecoveryForOperation(host, holder, "v1.2.3", func() error {
+		validateCalls++
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pending := m.pendingRestart(host.Name)
+	if !pending.active() || !pending.start || pending.deployment || pending.expectedVersion != "v1.2.3" || pending.binding == nil {
+		t.Fatalf("standalone RetainStartupRecoveryForOperation = %+v, want entry-bound start intent for v1.2.3", pending)
+	}
+	if err := m.checkEffectBinding(pending.binding); err != nil || validateCalls != 1 {
+		t.Fatalf("checkEffectBinding = %v (calls=%d), want nil with 1 call", err, validateCalls)
 	}
 }
 
@@ -527,7 +544,7 @@ func TestCheckInstalledProtocolRefusesNewerProtocol(t *testing.T) {
 			return []byte(`{"protocol":"evener-appwire-v999","version":"v9.9.9","hub_endpoint_schema":1}`), nil
 		}}
 		m := newTestManager(t, testRegistry(t, host), fr, Options{})
-		if err := m.CheckInstalledProtocol(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}); !errors.Is(err, ErrHostProtocolNewer) {
+		if _, err := m.CheckInstalledProtocol(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}); !errors.Is(err, ErrHostProtocolNewer) {
 			t.Fatalf("CheckInstalledProtocol = %v, want ErrHostProtocolNewer", err)
 		}
 	})
@@ -536,8 +553,9 @@ func TestCheckInstalledProtocolRefusesNewerProtocol(t *testing.T) {
 			return launchContract("v1.0.0"), nil
 		}}
 		m := newTestManager(t, testRegistry(t, host), fr, Options{})
-		if err := m.CheckInstalledProtocol(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}); err != nil {
-			t.Fatalf("CheckInstalledProtocol = %v, want nil", err)
+		version, err := m.CheckInstalledProtocol(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"})
+		if err != nil || version != "v1.0.0" {
+			t.Fatalf("CheckInstalledProtocol = (%q, %v), want (\"v1.0.0\", nil)", version, err)
 		}
 	})
 }

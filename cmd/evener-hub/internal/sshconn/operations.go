@@ -272,16 +272,20 @@ func (m *Manager) RestartForOperation(ctx context.Context, host hostreg.Host, fa
 }
 
 // CheckInstalledProtocol re-reads the launch contract of the selected remote
-// executable and refuses before mutation when it speaks a newer AppWire
-// protocol than this controller.
-func (m *Manager) CheckInstalledProtocol(ctx context.Context, host hostreg.Host, facts Preflight) error {
+// executable, refuses before mutation when it speaks a newer AppWire protocol
+// than this controller, and returns the staged executable's build version so
+// standalone in-place restarts bind their expected target before exec.
+func (m *Manager) CheckInstalledProtocol(ctx context.Context, host hostreg.Host, facts Preflight) (string, error) {
 	m.applyResolvedTarget(&host)
 	fresh, err := m.reReadLaunchContract(ctx, host, facts)
 	if fresh.LaunchCheckKnown && appwire.NewerProtocolVersion(fresh.Protocol) {
-		return fmt.Errorf("%w: host %q's installed executable speaks %q, newer than this controller's %q; update the controller instead of downgrading the host",
+		return "", fmt.Errorf("%w: host %q's installed executable speaks %q, newer than this controller's %q; update the controller instead of downgrading the host",
 			ErrHostProtocolNewer, host.Name, fresh.Protocol, appwire.ProtocolVersion)
 	}
-	return err
+	if err != nil {
+		return "", err
+	}
+	return fresh.Version, nil
 }
 
 // ResolveRemotePath canonicalizes target on host through the same remote link
@@ -325,21 +329,35 @@ func (m *Manager) ClearPendingRestartForOperation(name string, holder hostops.Ho
 
 // RetainStartupRecoveryForOperation converts an unverified in-place restart
 // into a start intent, so the supervisor's reconnect loop recovers an ad-hoc
-// hub that crashed instead of stranding it.
-func (m *Manager) RetainStartupRecoveryForOperation(name string, holder hostops.Holder) error {
-	if !m.hostGateHeldBy(name, holder) {
-		return fmt.Errorf("%w: host %q; retaining startup recovery requires the caller's hold", hostops.ErrGateNotHeld, name)
+// hub that crashed instead of stranding it. For a standalone in-place restart
+// with no prior deployment intent, it records an entry-bound start intent when
+// expectedVersion is known, and remains a no-op when expectedVersion is empty
+// so reconnect never wedges on an unprovable build label.
+func (m *Manager) RetainStartupRecoveryForOperation(host hostreg.Host, holder hostops.Holder, expectedVersion string, beforeMutation func() error) error {
+	if !m.hostGateHeldBy(host.Name, holder) {
+		return fmt.Errorf("%w: host %q; retaining startup recovery requires the caller's hold", hostops.ErrGateNotHeld, host.Name)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	pending := m.pendingRestarts[name]
+	pending := m.pendingRestarts[host.Name]
 	if !pending.active() {
+		if expectedVersion == "" {
+			return nil
+		}
+		m.pendingRestarts[host.Name] = pendingRestartState{
+			start:           true,
+			expectedVersion: expectedVersion,
+			binding:         newEffectBinding(host, beforeMutation),
+		}
 		return nil
 	}
 	pending.start = true
 	pending.deployment = false
 	pending.inPlaceDispatched = false
-	m.pendingRestarts[name] = pending
+	if pending.expectedVersion == "" && expectedVersion != "" {
+		pending.expectedVersion = expectedVersion
+	}
+	m.pendingRestarts[host.Name] = pending
 	return nil
 }
 

@@ -2382,7 +2382,7 @@ func TestHubAssistedPushRestartCompletesWithoutSSHProbes(t *testing.T) {
 	m.cfg.restartHub = hubRestartWireRequest
 	m.cfg.markInPlaceDispatched = func(string, hostops.Holder) error { marked.Add(1); return nil }
 	m.cfg.clearPendingRestart = func(string, hostops.Holder) error { cleared.Add(1); return nil }
-	m.cfg.retainStartupRecovery = func(string, hostops.Holder) error { retained.Add(1); return nil }
+	m.cfg.retainStartupRecovery = func(hostreg.Host, hostops.Holder, string, func() error) error { retained.Add(1); return nil }
 
 	token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
 	response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
@@ -2532,7 +2532,7 @@ func TestHubAssistedRestartTransportDropAndUnsupportedAndNoStompAndRetain(t *tes
 		m.cfg.restartHub = hubRestartWireRequest
 		m.cfg.markInPlaceDispatched = func(string, hostops.Holder) error { marked.Add(1); return nil }
 		m.cfg.clearPendingRestart = func(string, hostops.Holder) error { cleared.Add(1); return nil }
-		m.cfg.retainStartupRecovery = func(string, hostops.Holder) error { retained.Add(1); return nil }
+		m.cfg.retainStartupRecovery = func(hostreg.Host, hostops.Holder, string, func() error) error { retained.Add(1); return nil }
 		token := mintDeployToken(t, store, m, entry, "v0.9.0", true, "v1.2.3")
 		response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
 			Name: entry.Name, Token: token.Value, OperationID: "op-retain",
@@ -2778,9 +2778,9 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
 		m.cfg.restartHub = hubRestartWireRequest
 		var checkedPath string
-		m.cfg.checkInstalledProtocol = func(_ context.Context, host hostreg.Host, _ sshconn.Preflight) error {
+		m.cfg.checkInstalledProtocol = func(_ context.Context, host hostreg.Host, _ sshconn.Preflight) (string, error) {
 			checkedPath = host.EvenerPath
-			return fmt.Errorf("%w: %s speaks newer protocol", sshconn.ErrHostProtocolNewer, host.EvenerPath)
+			return "", fmt.Errorf("%w: %s speaks newer protocol", sshconn.ErrHostProtocolNewer, host.EvenerPath)
 		}
 		live, _ := registry.Get(entry.Name)
 		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
@@ -2841,20 +2841,70 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 			t.Fatalf("SSH restarts = %d, want 1", counters.restarts.Load())
 		}
 	})
+	t.Run("verification failure after channel drop retains startup recovery with captured version", func(t *testing.T) {
+		entry := deployTestHost()
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		script := &hubRPCScript{
+			lost: make(chan struct{}),
+			respond: func(string, json.RawMessage) (any, error) {
+				return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v1.0.0", TargetVersion: "v2.0.0"}, nil
+			},
+		}
+		client := newScriptedHubClient(t, script)
+		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
+				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+		})
+		var retainedVersion string
+		var retainedHasValidator bool
+		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+		m.cfg.restartHub = hubRestartWireRequest
+		m.cfg.checkInstalledProtocol = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) (string, error) {
+			return "v2.0.0", nil
+		}
+		m.cfg.retainStartupRecovery = func(_ hostreg.Host, _ hostops.Holder, expectedVersion string, validate func() error) error {
+			retainedVersion = expectedVersion
+			retainedHasValidator = validate != nil
+			return nil
+		}
+		live, _ := registry.Get(entry.Name)
+		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
+			Name: entry.Name, OperationID: "op-standalone-retain", Generation: live.Generation, IncarnationID: live.IncarnationID,
+		})
+		if err != nil {
+			t.Fatalf("Restart: %v", err)
+		}
+		waitOperationState(t, store, response.ID, hostops.StateFailed)
+		if retainedVersion != "v2.0.0" || !retainedHasValidator {
+			t.Fatalf("retainStartupRecovery got version=%q hasValidator=%v, want \"v2.0.0\" and true", retainedVersion, retainedHasValidator)
+		}
+	})
 }
 
 func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		reconcileAnswers bool
-		wantState        hostops.State
-		wantSSHRestarts  int64
+		name            string
+		reconcileMode   string
+		wantState       hostops.State
+		wantSSHRestarts int64
 	}{
-		{name: "predecessor proven still serving falls back safely to SSH", reconcileAnswers: true, wantState: hostops.StateComplete, wantSSHRestarts: 1},
-		{name: "unreconciled stalled remote fails cleanly without blind SSH restart", reconcileAnswers: false, wantState: hostops.StateFailed, wantSSHRestarts: 0},
+		{name: "predecessor proven still serving falls back safely to SSH", reconcileMode: "same-start", wantState: hostops.StateComplete, wantSSHRestarts: 1},
+		{name: "unreconciled stalled remote fails cleanly without blind SSH restart", reconcileMode: "timeout", wantState: hostops.StateFailed, wantSSHRestarts: 0},
+		{name: "replaced process completes against staged launch version instead of PATH preflight", reconcileMode: "new-start", wantState: hostops.StateComplete, wantSSHRestarts: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := deployTestHost()
+			launchPath := entry.EvenerPath
+			if tc.reconcileMode == "new-start" {
+				// Simulate an ad-hoc hub launched from an explicit path while
+				// evener_path is unset and PATH preflight reports an older build.
+				entry.EvenerPath = ""
+				launchPath = "/opt/custom/evener"
+			}
 			configPath := deployTestConfigPath(t, entry)
 			before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 			after := before.Add(time.Minute)
@@ -2866,20 +2916,36 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 				probe: func(ctx context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
 					n := probes.Add(1)
 					if n == 1 {
-						return hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true}, nil
+						return hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: launchPath, RestartSupported: true}, nil
 					}
 					if n == 2 {
-						if !tc.reconcileAnswers {
+						switch tc.reconcileMode {
+						case "timeout":
 							<-ctx.Done()
 							return hubcore.HostRuntimeProbe{}, ctx.Err()
+						case "new-start":
+							return hubcore.HostRuntimeProbe{Version: "v2.0.0", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: launchPath, RestartSupported: true}, nil
+						default:
+							return hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: launchPath, RestartSupported: true}, nil
 						}
-						return hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true}, nil
 					}
-					return hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: entry.EvenerPath, RestartSupported: true}, nil
+					version := "v1.0.0"
+					if tc.reconcileMode == "new-start" {
+						version = "v2.0.0"
+					}
+					return hubcore.HostRuntimeProbe{Version: version, RunningHealthy: true, ProcessStartTime: &after, LaunchPath: launchPath, RestartSupported: true}, nil
 				},
 				clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
 				counters:       counters,
 			})
+			if tc.reconcileMode == "new-start" {
+				m.cfg.planFacts = func(_ context.Context, _ hostreg.Host) (hubcore.HostPlanFacts, error) {
+					return hubcore.HostPlanFacts{OS: "linux", Arch: "amd64", Protocol: appwire.ProtocolVersion, Version: "v0.1.0", CapturedAt: time.Now().UTC()}, nil
+				}
+				m.cfg.checkInstalledProtocol = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) (string, error) {
+					return "v2.0.0", nil
+				}
+			}
 			m.cfg.restartDropTimeout = 40 * time.Millisecond
 			m.cfg.probeTimeout = 40 * time.Millisecond
 			m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return lost, true }
@@ -2889,7 +2955,7 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 			}
 			live, _ := registry.Get(entry.Name)
 			response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-				Name: entry.Name, OperationID: "op-timeout-" + tc.name, Generation: live.Generation, IncarnationID: live.IncarnationID,
+				Name: entry.Name, OperationID: "op-timeout-" + tc.reconcileMode, Generation: live.Generation, IncarnationID: live.IncarnationID,
 			})
 			if err != nil {
 				t.Fatalf("Restart: %v", err)
