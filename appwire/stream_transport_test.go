@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1223,48 +1224,53 @@ func TestSharedStreamTransportInternalTimeoutLatchesNonContextError(t *testing.T
 	msg := ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`))
 
 	t.Run("write timeout", func(t *testing.T) {
-		stream := newSharedWriteStream()
-		tr := NewSharedStreamTransport(context.Background(), stream, 30*time.Millisecond)
-		t.Cleanup(func() { _ = tr.Close() })
+		synctest.Test(t, func(t *testing.T) {
+			stream := newSharedWriteStream()
+			tr := NewSharedStreamTransport(context.Background(), stream, 30*time.Millisecond)
+			defer func() { _ = tr.Close() }()
 
-		done := make(chan error, 1)
-		go func() { done <- tr.Send(context.Background(), msg) }()
-		stream.awaitWrite(t)
+			done := make(chan error, 1)
+			go func() { done <- tr.Send(context.Background(), msg) }()
+			stream.awaitWrite(t)
 
-		select {
-		case err := <-done:
-			if !errors.Is(err, ErrStreamWriteTimeout) {
-				t.Fatalf("Send err = %v, want ErrStreamWriteTimeout", err)
+			select {
+			case err := <-done:
+				if !errors.Is(err, ErrStreamWriteTimeout) {
+					t.Fatalf("Send err = %v, want ErrStreamWriteTimeout", err)
+				}
+				requireNotContextErr(t, err)
+				if err := tr.Send(context.Background(), msg); !errors.Is(err, ErrStreamWriteTimeout) {
+					t.Fatalf("Send after the write timed out = %v, want the latched ErrStreamWriteTimeout", err)
+				}
+			case <-time.After(streamCloseTestBound):
+				t.Fatal("Send did not return after the internal write timeout")
 			}
-			requireNotContextErr(t, err)
-			if err := tr.Send(context.Background(), msg); !errors.Is(err, ErrStreamWriteTimeout) {
-				t.Fatalf("Send after the write timed out = %v, want the latched ErrStreamWriteTimeout", err)
-			}
-		case <-time.After(streamCloseTestBound):
-			t.Fatal("Send did not return after the internal write timeout")
-		}
+		})
 	})
 
 	t.Run("channel ended", func(t *testing.T) {
-		stream := newSharedWriteStream()
-		channelCtx, cancelChannel := context.WithCancel(context.Background())
-		tr := NewSharedStreamTransport(channelCtx, stream, time.Minute)
-		t.Cleanup(func() { _ = tr.Close() })
+		synctest.Test(t, func(t *testing.T) {
+			stream := newSharedWriteStream()
+			channelCtx, cancelChannel := context.WithCancel(context.Background())
+			defer cancelChannel()
+			tr := NewSharedStreamTransport(channelCtx, stream, time.Minute)
+			defer func() { _ = tr.Close() }()
 
-		done := make(chan error, 1)
-		go func() { done <- tr.Send(context.Background(), msg) }()
-		stream.awaitWrite(t)
+			done := make(chan error, 1)
+			go func() { done <- tr.Send(context.Background(), msg) }()
+			stream.awaitWrite(t)
 
-		cancelChannel()
-		select {
-		case err := <-done:
-			if !errors.Is(err, ErrStreamClosed) {
-				t.Fatalf("Send err = %v, want ErrStreamClosed", err)
+			cancelChannel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, ErrStreamClosed) {
+					t.Fatalf("Send err = %v, want ErrStreamClosed", err)
+				}
+				requireNotContextErr(t, err)
+			case <-time.After(streamCloseTestBound):
+				t.Fatal("Send did not return after the shared channel ended")
 			}
-			requireNotContextErr(t, err)
-		case <-time.After(streamCloseTestBound):
-			t.Fatal("Send did not return after the shared channel ended")
-		}
+		})
 	})
 }
 
@@ -1391,42 +1397,44 @@ func (s *pacedWriteStream) Close() error {
 // when each 256 KiB chunk makes progress within writeTimeout, even when the
 // cumulative frame duration exceeds writeTimeout.
 func TestSharedStreamTransportSlowProgressingLargeFrameCompletes(t *testing.T) {
-	// Rate-limited at 4 KiB/ms: a single unchunked 600 KiB write takes ~150ms
-	// (> 100ms writeTimeout), whereas 256 KiB chunks take <= 64ms each and
-	// restart the idle write deadline on every chunk.
-	stream := newPacedWriteStream(4 * 1024)
-	tr := NewSharedStreamTransport(context.Background(), stream, 100*time.Millisecond)
-	t.Cleanup(func() { _ = tr.Close() })
+	synctest.Test(t, func(t *testing.T) {
+		// Rate-limited at 4 KiB/ms on the synctest fake clock: a single unchunked
+		// 600 KiB write takes ~150ms (> 100ms writeTimeout), whereas 256 KiB chunks
+		// take <= 64ms each and restart the idle write deadline on every chunk.
+		stream := newPacedWriteStream(4 * 1024)
+		tr := NewSharedStreamTransport(context.Background(), stream, 100*time.Millisecond)
+		defer func() { _ = tr.Close() }()
 
-	payload := string(bytes.Repeat([]byte{'a'}, 600*1024))
-	raw, err := json.Marshal(map[string]string{"payload": payload})
-	if err != nil {
-		t.Fatalf("marshal payload: %v", err)
-	}
-	msg := ResponseMessage(NewIntID(7), json.RawMessage(raw))
+		payload := string(bytes.Repeat([]byte{'a'}, 600*1024))
+		raw, err := json.Marshal(map[string]string{"payload": payload})
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		msg := ResponseMessage(NewIntID(7), json.RawMessage(raw))
 
-	if err := tr.Send(context.Background(), msg); err != nil {
-		t.Fatalf("Send slow-progressing large frame = %v, want nil", err)
-	}
-	stream.mu.Lock()
-	writes := stream.writes
-	written := append([]byte(nil), stream.buf.Bytes()...)
-	stream.mu.Unlock()
-	if writes < 3 {
-		t.Fatalf("Write call count = %d, want >= 3 chunked writes for 600 KiB frame", writes)
-	}
-	var got Message
-	if err := decodeFrame(&got, bytes.TrimSuffix(written, []byte{'\n'})); err != nil {
-		t.Fatalf("decodeFrame concatenated chunks: %v", err)
-	}
-	if got.Response == nil {
-		t.Fatalf("decoded message has nil Response")
-	}
-	gotResult, err := json.Marshal(got.Response.Result)
-	if err != nil {
-		t.Fatalf("marshal decoded result: %v", err)
-	}
-	if !bytes.Equal(gotResult, raw) {
-		t.Fatalf("decoded result length = %d, want %d", len(gotResult), len(raw))
-	}
+		if err := tr.Send(context.Background(), msg); err != nil {
+			t.Fatalf("Send slow-progressing large frame = %v, want nil", err)
+		}
+		stream.mu.Lock()
+		writes := stream.writes
+		written := append([]byte(nil), stream.buf.Bytes()...)
+		stream.mu.Unlock()
+		if writes < 3 {
+			t.Fatalf("Write call count = %d, want >= 3 chunked writes for 600 KiB frame", writes)
+		}
+		var got Message
+		if err := decodeFrame(&got, bytes.TrimSuffix(written, []byte{'\n'})); err != nil {
+			t.Fatalf("decodeFrame concatenated chunks: %v", err)
+		}
+		if got.Response == nil {
+			t.Fatalf("decoded message has nil Response")
+		}
+		gotResult, err := json.Marshal(got.Response.Result)
+		if err != nil {
+			t.Fatalf("marshal decoded result: %v", err)
+		}
+		if !bytes.Equal(gotResult, raw) {
+			t.Fatalf("decoded result length = %d, want %d", len(gotResult), len(raw))
+		}
+	})
 }

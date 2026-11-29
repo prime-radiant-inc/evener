@@ -95,6 +95,43 @@ func buildUserInputMessage(input string, images []ImageAttachment, files []schem
 	return llm.Message{Role: llm.RoleUser, Content: parts}
 }
 
+// projectFileOnlyUserInput supplies a non-machinery user-authored reference
+// part in the outgoing provider request when a user turn or user steer carries
+// only materialized files and no prose. The stored turn keeps only the
+// machinery manifest so transcript prose stays empty, while providers such as
+// Copilot still classify the user's file-only steer as user-initiated rather
+// than a machinery-only agent continuation.
+func projectFileOnlyUserInput(t schema.Turn, msg llm.Message) llm.Message {
+	if len(t.Files) == 0 || msg.Role != llm.RoleUser {
+		return msg
+	}
+	if t.Kind != schema.TurnUserInput && (t.Kind != schema.TurnSteering || t.SteeringKind != "") {
+		return msg
+	}
+	for _, part := range msg.Content {
+		if !part.Machinery {
+			return msg
+		}
+	}
+	parts := make([]llm.ContentPart, 0, 1+len(msg.Content))
+	parts = append(parts, llm.ContentPart{Kind: llm.ContentText, Text: attachedFileUserReference(t.Files)})
+	parts = append(parts, msg.Content...)
+	msg.Content = parts
+	return msg
+}
+
+func attachedFileUserReference(files []schema.AttachedFile) string {
+	refs := make([]string, 0, len(files))
+	for _, file := range files {
+		if file.Marker > 0 {
+			refs = append(refs, fmt.Sprintf("(attached file %d: %s)", file.Marker, file.Name))
+		} else {
+			refs = append(refs, fmt.Sprintf("(attached file: %s)", file.Name))
+		}
+	}
+	return strings.Join(refs, ", ")
+}
+
 // persistedAttachmentNote renders the system-notification manifest naming the
 // input's materialized attachments. Every file is listed; an image is listed
 // once it is materialized or carries a marker, so a stateless session's

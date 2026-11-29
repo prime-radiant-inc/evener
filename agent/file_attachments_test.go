@@ -10,6 +10,8 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,7 +27,10 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/tokenauth"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // newFileAttachmentSession builds a session over a resolved restricted-sandbox
@@ -493,5 +498,83 @@ func TestFileAttachmentsManifestDropsUnreadablePath(t *testing.T) {
 	files = sess.modelFacingFiles([]schema.AttachedFile{{Name: "inside.csv", Path: inside}})
 	if len(files) != 1 || files[0].Path != inside {
 		t.Fatalf("model-facing files = %+v, want the scratch upload path kept", files)
+	}
+}
+
+// TestFileOnlySteerIsUserInitiatedForCopilot pins the Copilot initiator
+// contract: steering a tool-using turn with a file and no prose must send
+// X-Initiator: user (carrying a user-authored part beside the machinery
+// manifest), while keeping file-only transcript prose empty and preserving
+// X-Initiator: agent for pure tool continuations.
+func TestFileOnlySteerIsUserInitiatedForCopilot(t *testing.T) {
+	t.Parallel()
+	file := schema.AttachedFile{
+		Name:      "report.csv",
+		MediaType: "text/csv",
+		Size:      12,
+		Path:      "/tmp/evener-scratch-a/s1/uploads/report.csv",
+		Marker:    1,
+	}
+	toolCall := schema.NewTurn(schema.TurnAssistant, llm.Message{
+		Role: llm.RoleAssistant,
+		Content: []llm.ContentPart{{
+			Kind:     llm.ContentToolCall,
+			ToolCall: &llm.ToolCallData{ID: "call_1", Name: "read_file", Arguments: json.RawMessage(`{}`)},
+		}},
+	})
+	toolResult := schema.NewTurn(schema.TurnToolResults, llm.Message{
+		Role: llm.RoleTool,
+		Content: []llm.ContentPart{{
+			Kind:       llm.ContentToolResult,
+			ToolResult: &llm.ToolResultData{ToolCallID: "call_1", Name: "read_file", Content: "ok"},
+		}},
+	})
+	fileSteer := schema.NewTurn(schema.TurnSteering, buildUserInputMessage("", nil, []schema.AttachedFile{file}))
+	fileSteer.Files = []schema.AttachedFile{file}
+
+	// Stored transcript prose stays empty for a file-only turn.
+	if got := apptranscript.UserFacingTextForTurn(fileSteer.Message, true); got != "" {
+		t.Fatalf("UserFacingTextForTurn(file-only steer) = %q, want empty", got)
+	}
+
+	copilot := &tokenauth.Copilot{}
+	checkInitiator := func(turns []schema.Turn, want string) {
+		t.Helper()
+		msgs := expandHistory(turns, replayScope{})
+		httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://api.githubcopilot.com/chat/completions", nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		if err := copilot.PrepareRequest(context.Background(), httpReq, nil, llm.Request{Messages: msgs}, registry.Resolved{}); err != nil {
+			t.Fatalf("PrepareRequest: %v", err)
+		}
+		if got := httpReq.Header.Get("X-Initiator"); got != want {
+			t.Fatalf("X-Initiator = %q, want %q (messages=%+v)", got, want, msgs)
+		}
+	}
+
+	baseTurns := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("inspect the repo")),
+		toolCall,
+		toolResult,
+	}
+	checkInitiator(baseTurns, "agent")
+	checkInitiator(append(slices.Clone(baseTurns), fileSteer), "user")
+
+	// The projected provider message must keep the manifest flagged as machinery
+	// while adding a user-authored non-machinery part.
+	projected := expandHistory(append(slices.Clone(baseTurns), fileSteer), replayScope{})
+	last := projected[len(projected)-1]
+	var hasUserPart, hasMachineryManifest bool
+	for _, part := range last.Content {
+		if part.Kind == llm.ContentText && !part.Machinery && strings.TrimSpace(part.Text) != "" {
+			hasUserPart = true
+		}
+		if part.Kind == llm.ContentText && part.Machinery && strings.Contains(part.Text, "report.csv") {
+			hasMachineryManifest = true
+		}
+	}
+	if !hasUserPart || !hasMachineryManifest {
+		t.Fatalf("projected file-only steer parts = %+v, want both non-machinery user part and machinery manifest", last.Content)
 	}
 }
