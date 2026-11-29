@@ -84,7 +84,7 @@ func TestDarwinOwnerDirectoryIdentity(t *testing.T) {
 				base := fr.runFn
 				probes := 0
 				fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					if strings.HasPrefix(remote, "CDPATH='' cd -P -- ") && strings.HasSuffix(remote, " && pwd -P") {
 						probes++
 						return exec.CommandContext(ctx, "/bin/sh", "-c", remote).Output()

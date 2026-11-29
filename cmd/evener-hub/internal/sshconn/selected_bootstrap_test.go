@@ -28,7 +28,7 @@ func TestEnsureSelectedBootstrapRecovery(t *testing.T) {
 					var f *selectedProcessFixture
 					fr := &fakeRunner{startFn: goodStartFn(t)}
 					fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-						remote := strings.Join(argv[12:], " ")
+						remote := sshRemoteCommand(argv)
 						switch remote {
 						case "uname -s":
 							return []byte("Linux\n"), nil
@@ -89,7 +89,7 @@ func TestEnsureSelectedBootstrapSnapshotPin(t *testing.T) {
 		t.Run("sha="+sha, func(t *testing.T) {
 			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
 			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				switch remote := strings.Join(argv[12:], " "); remote {
+				switch remote := sshRemoteCommand(argv); remote {
 				case "uname -s":
 					return []byte("Linux\n"), nil
 				case "uname -m":
@@ -167,7 +167,7 @@ func TestEnsureFreshBootstrapListener(t *testing.T) {
 			preflight := cannedRun(nil)
 			launched := 0
 			fr := &fakeRunner{startFn: goodStartFn(t), runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				if strings.Join(argv[12:], " ") == launch {
+				if sshRemoteCommand(argv) == launch {
 					launched++
 					return nil, nil
 				}
@@ -193,7 +193,7 @@ func TestEnsureStoppedInspectionFailureIsNotAbsence(t *testing.T) {
 			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
 			preflight := cannedRun(nil)
 			fr := &fakeRunner{startFn: goodStartFn(t), runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				if strings.Join(argv[12:], " ") == "CDPATH='' cd -P -- /home/dev || exit; unset HOME XDG_CONFIG_HOME XDG_STATE_HOME EVENER_HUB_LISTEN_ADDR; export HOME=/home/dev; nohup /opt/evener/bin/evener hub </dev/null >/dev/null 2>&1 &" {
+				if sshRemoteCommand(argv) == "CDPATH='' cd -P -- /home/dev || exit; unset HOME XDG_CONFIG_HOME XDG_STATE_HOME EVENER_HUB_LISTEN_ADDR; export HOME=/home/dev; nohup /opt/evener/bin/evener hub </dev/null >/dev/null 2>&1 &" {
 					return nil, nil
 				}
 				return preflight(ctx, argv, in)
@@ -202,7 +202,7 @@ func TestEnsureStoppedInspectionFailureIsNotAbsence(t *testing.T) {
 			f.stopped, f.adhoc = true, true
 			run := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				if strings.Join(argv[12:], " ") == systemctlListUnitsUser {
+				if sshRemoteCommand(argv) == systemctlListUnitsUser {
 					return []byte(output), errReplacementFixture
 				}
 				return run(ctx, argv, in)
@@ -248,7 +248,7 @@ func TestEnsureStoppedCandidateInspectionFailure(t *testing.T) {
 			f.stopped = true
 			run := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				if strings.Join(argv[12:], " ") == "CDPATH='' cd -P -- /home/dev || exit; unset HOME XDG_CONFIG_HOME XDG_STATE_HOME EVENER_HUB_LISTEN_ADDR; export HOME=/home/dev; /opt/evener/bin/evener hub endpoint --json" {
+				if sshRemoteCommand(argv) == "CDPATH='' cd -P -- /home/dev || exit; unset HOME XDG_CONFIG_HOME XDG_STATE_HOME EVENER_HUB_LISTEN_ADDR; export HOME=/home/dev; /opt/evener/bin/evener hub endpoint --json" {
 					if malformed {
 						return []byte("not json"), nil
 					}

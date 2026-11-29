@@ -16,10 +16,15 @@ import {
 import { witnessFailure } from "../browserGuardWitness.mjs";
 import { Driver } from "../skillguard/run.mjs";
 
-const TITLE = '[data-session-ref="local:p0-s0"] [data-testid="rail-row-title"]';
+const DEFAULT_REF = "local:p0-s0";
+const titleSelector = (ref = DEFAULT_REF) => `[data-session-ref="${ref}"] [data-testid="rail-row-title"]`;
 const CASES = [
   { width: 1400, height: 900, sidebar: 200, theme: "dark" },
   { width: 1400, height: 900, sidebar: 560, theme: "light" },
+  { width: 1400, height: 900, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
+  { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true, tightViewport: true },
+  { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
+  { width: 844, height: 390, mobile: true, touch: true, tightViewport: true, theme: "dark", ref: "local:p0-s2" },
   { width: 390, height: 844, mobile: true, touch: true, theme: "dark" },
 ];
 
@@ -27,13 +32,21 @@ async function settleCard(driver) {
   await driver.waitPage("window.__sessionHoverGuard.card() !== null", { label: "session context card revealed" });
   await evaluate(
     driver.send,
-    `Promise.all(document.getAnimations().filter(a =>
-    a.effect.getTiming().iterations !== Infinity).map(a => a.finished))`,
+    `(async () => {
+    const results = await Promise.allSettled(
+      document.getAnimations()
+        .filter(a => a.effect.getTiming().iterations !== Infinity)
+        .map(a => a.finished),
+    );
+    for (const result of results) {
+      if (result.status === 'rejected' && result.reason?.name !== 'AbortError') throw result.reason;
+    }
+  })()`,
   );
 }
 
-async function moveToTitle(driver) {
-  const point = await driver.elementBox(TITLE);
+async function moveToTitle(driver, selector = titleSelector()) {
+  const point = await driver.elementBox(selector);
   if (!point) throw new Error("session title is not visible");
   await driver.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y });
 }
@@ -169,12 +182,39 @@ async function resizeSidebarWithCard(driver, width) {
 
 async function desktopJourney(driver, viewport) {
   const beforePanes = await evaluate(driver.send, "window.overviewGuardState().panes");
+  const readsBeforeHover = await evaluate(
+    driver.send,
+    "(window.shellGuardCalls() ?? []).filter((m) => m === 'thread/read').length",
+  );
+  const metadataReadsBeforeHover = await evaluate(
+    driver.send,
+    "(window.shellGuardCalls() ?? []).filter((m) => m === 'evener/thread/metadata/read').length",
+  );
   await moveToTitle(driver);
+  await settleCard(driver);
+  await driver.waitPage(
+    `Boolean(window.__sessionHoverGuard.card()?.querySelector('[data-testid="session-details-context"]'))`,
+    { label: "desktop unopened hover card hydrates via evener/thread/metadata/read" },
+  );
   await settleCard(driver);
   const initial = await measureCard(driver);
   assertCard(initial, true);
   if (!initial.focusUnchanged || JSON.stringify(initial.panes) !== JSON.stringify(beforePanes))
     throw new Error("hover reveal took focus or activated a session");
+  const readsAfterHover = await evaluate(
+    driver.send,
+    "(window.shellGuardCalls() ?? []).filter((m) => m === 'thread/read').length",
+  );
+  const metadataReadsAfterHover = await evaluate(
+    driver.send,
+    "(window.shellGuardCalls() ?? []).filter((m) => m === 'evener/thread/metadata/read').length",
+  );
+  if (readsAfterHover !== readsBeforeHover) {
+    throw new Error(`hovering an unopened session issued ${readsAfterHover - readsBeforeHover} thread/read call(s)`);
+  }
+  if (metadataReadsAfterHover <= metadataReadsBeforeHover) {
+    throw new Error("hovering an unopened session did not hydrate via evener/thread/metadata/read");
+  }
   await saveCard(driver, `${viewport.sidebar}-${viewport.theme}`);
   const longTitle = "Session context with a longer title that wraps onto several lines. ".repeat(2);
   await evaluate(driver.send, `window.applyShellNavigationDelta(${JSON.stringify(longTitle)})`);
@@ -280,8 +320,166 @@ async function desktopJourney(driver, viewport) {
   return { gap: initial.card.left - initial.sidebar.right, initial, changed, resized, bottom };
 }
 
+async function shortViewportJourney(driver, viewport) {
+  await moveToTitle(driver, titleSelector(viewport.ref));
+  await settleCard(driver);
+  const hydratedCheck = viewport.tightViewport
+    ? `Boolean(card?.querySelector('[data-testid="session-details-context"]'))`
+    : `Boolean(card?.querySelector('[data-testid="session-details-goal"]') && card?.querySelector('[data-testid="session-details-context"]'))`;
+  await driver.waitPage(
+    `(() => {
+    const card = window.__sessionHoverGuard.card();
+    return ${hydratedCheck};
+  })()`,
+    { label: "populated hover card hydrates in short viewport" },
+  );
+  await settleCard(driver);
+  const measured = await measureCard(driver);
+  assertCard(measured, true);
+  const facts = await evaluate(
+    driver.send,
+    `(() => {
+    const card = window.__sessionHoverGuard.card();
+    const branch = card.querySelector('[data-testid="session-details-branch"]');
+    const model = card.querySelector('[data-testid="session-details-model"]');
+    const effort = card.querySelector('[data-testid="session-details-effort"]');
+    const modelLabelEl = model?.firstElementChild;
+    const modelBox = model?.getBoundingClientRect();
+    const effortBox = effort?.getBoundingClientRect();
+    const sessionRegion = card.querySelector('[aria-label="Session"]');
+    const lastSessionValue = [...(sessionRegion?.querySelectorAll('dd') ?? [])].at(-1);
+    return {
+      hasStatus: Boolean(card.querySelector('[data-testid="rail-context-status"]')),
+      hasGoal: Boolean(card.querySelector('[data-testid="session-details-goal"]')),
+      hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
+      hasTasks: Boolean(card.querySelector('[data-testid="rail-context-tasks"]')),
+      hasBranch: Boolean(branch),
+      branchClipped: Boolean(branch && branch.scrollHeight > branch.clientHeight + 1),
+      hasModel: Boolean(model),
+      hasEffort: Boolean(effort),
+      hasUpdated: Boolean(lastSessionValue?.textContent?.trim()),
+      modelBottom: modelBox?.bottom ?? Infinity,
+      updatedBottom: lastSessionValue?.getBoundingClientRect().bottom ?? Infinity,
+      modelClipped: Boolean(model && (model.scrollHeight > model.clientHeight + 1 || (modelLabelEl && modelLabelEl.scrollHeight > modelLabelEl.clientHeight + 1))),
+      effortVisible: Boolean(
+        effortBox &&
+          modelBox &&
+          effortBox.width > 0 &&
+          effortBox.height > 0 &&
+          effortBox.bottom <= modelBox.bottom + 1 &&
+          effortBox.right <= modelBox.right + 1,
+      ),
+      scrollHeight: card.scrollHeight,
+      clientHeight: card.clientHeight,
+    };
+  })()`,
+  );
+  if (
+    !facts.hasStatus ||
+    !facts.hasContext ||
+    !facts.hasBranch ||
+    !facts.hasModel ||
+    (!viewport.tightViewport && (!facts.hasGoal || !facts.hasTasks))
+  ) {
+    throw new Error(`short-viewport hover card dropped primary facts: ${JSON.stringify(facts)}`);
+  }
+  if (viewport.ref === "local:p0-s2") {
+    if (facts.branchClipped) {
+      throw new Error(`desktop hover card clipped branch suffix: ${JSON.stringify(facts)}`);
+    }
+    if (facts.modelClipped || !facts.hasEffort || !facts.effortVisible) {
+      throw new Error(`short-viewport hover card clipped model version or effort: ${JSON.stringify(facts)}`);
+    }
+    if (!facts.hasUpdated || facts.modelBottom > measured.viewport.height - 7 || facts.updatedBottom > measured.viewport.height - 7) {
+      throw new Error(`populated hover card pushed Model or Updated off-screen: ${JSON.stringify(facts)}`);
+    }
+  }
+  if (facts.scrollHeight > facts.clientHeight + 1) {
+    throw new Error(`short-viewport hover card clipped content: ${JSON.stringify(facts)}`);
+  }
+  await saveCard(driver, `short-${viewport.height}-${viewport.theme}`);
+  return { gap: measured.card.left - measured.sidebar.right, measured, facts };
+}
+
+async function landscapeTouchJourney(driver, viewport) {
+  const point = await driver.elementBox(titleSelector(viewport.ref));
+  if (!point) throw new Error("landscape phone session title is not visible");
+  await driver.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: point.x, y: point.y }],
+  });
+  await settleCard(driver);
+  await driver.waitPage(
+    `Boolean(window.__sessionHoverGuard.card()?.querySelector('[data-testid="session-details-context"]'))`,
+    { label: "landscape phone long-press hover card hydrates context" },
+  );
+  await settleCard(driver);
+  await driver.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await settleCard(driver);
+  const measured = await measureCard(driver);
+  const beside = measured.sidebar.right + 12 + measured.card.width <= measured.viewport.width - 8;
+  assertCard(measured, beside);
+  const facts = await evaluate(
+    driver.send,
+    `(() => {
+    const card = window.__sessionHoverGuard.card();
+    const status = card.querySelector('[data-testid="rail-context-status"]');
+    const titleEl = card.querySelector('[aria-label="Summary"]')?.firstElementChild;
+    const titleBox = titleEl?.getBoundingClientRect();
+    const model = card.querySelector('[data-testid="session-details-model"]');
+    const effort = card.querySelector('[data-testid="session-details-effort"]');
+    const modelLabelEl = model?.firstElementChild;
+    const modelBox = model?.getBoundingClientRect();
+    const effortBox = effort?.getBoundingClientRect();
+    const sessionRegion = card.querySelector('[aria-label="Session"]');
+    const lastSessionValue = [...(sessionRegion?.querySelectorAll('dd') ?? [])].at(-1);
+    return {
+      hasStatus: Boolean(status),
+      titleHeight: titleBox?.height ?? 0,
+      titleClipped: Boolean(titleEl && titleEl.scrollHeight > titleEl.clientHeight + 1),
+      hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
+      hasBranch: Boolean(card.querySelector('[data-testid="session-details-branch"]')),
+      hasModel: Boolean(model),
+      hasEffort: Boolean(effort),
+      modelClipped: Boolean(model && (model.scrollHeight > model.clientHeight + 1 || (modelLabelEl && modelLabelEl.scrollHeight > modelLabelEl.clientHeight + 1))),
+      effortVisible: Boolean(
+        effortBox &&
+          modelBox &&
+          effortBox.width > 0 &&
+          effortBox.height > 0 &&
+          effortBox.bottom <= modelBox.bottom + 1 &&
+          effortBox.right <= modelBox.right + 1,
+      ),
+      hasUpdated: Boolean(lastSessionValue?.textContent?.trim()),
+      modelBottom: modelBox?.bottom ?? Infinity,
+      updatedBottom: lastSessionValue?.getBoundingClientRect().bottom ?? Infinity,
+      statusHeight: status?.getBoundingClientRect().height ?? 0,
+      scrollHeight: card.scrollHeight,
+      clientHeight: card.clientHeight,
+    };
+  })()`,
+  );
+  if (!facts.hasStatus || !facts.hasContext || !facts.hasBranch || !facts.hasModel || !facts.hasUpdated) {
+    throw new Error(`landscape phone hover card dropped primary facts: ${JSON.stringify(facts)}`);
+  }
+  if (facts.titleClipped || facts.titleHeight < 48) {
+    throw new Error(`landscape phone hover card clipped long session title: ${JSON.stringify(facts)}`);
+  }
+  if (facts.modelClipped || !facts.hasEffort || !facts.effortVisible) {
+    throw new Error(`landscape phone hover card clipped model version or effort: ${JSON.stringify(facts)}`);
+  }
+  if (facts.modelBottom > measured.viewport.height - 7 || facts.updatedBottom > measured.viewport.height - 7) {
+    throw new Error(`landscape phone hover card pushed bottom facts off-screen: ${JSON.stringify(facts)}`);
+  }
+  if (facts.scrollHeight > facts.clientHeight + 1) {
+    throw new Error(`landscape phone hover card clipped content: ${JSON.stringify(facts)}`);
+  }
+  await saveCard(driver, `landscape-${viewport.width}x${viewport.height}-${viewport.theme}`);
+  return { measured, facts };
+}
+
 async function touchJourney(driver) {
-  const point = await driver.elementBox(TITLE);
+  const point = await driver.elementBox(titleSelector());
   if (!point) throw new Error("touch session title is not visible");
   const beforePanes = await evaluate(driver.send, "window.overviewGuardState().panes");
   await evaluate(
@@ -453,7 +651,7 @@ async function onPage(cdpEndpoint, vitePort, viewport) {
     await evaluate(
       driver.send,
       `(async () => {
-      const title = document.querySelector(${JSON.stringify(TITLE)});
+      const title = document.querySelector(${JSON.stringify(titleSelector(viewport.ref))});
       const row = title.closest('[role="treeitem"]');
       const rail = title.closest('[data-testid="rail"]');
       const box = element => element.getBoundingClientRect().toJSON();
@@ -477,7 +675,13 @@ async function onPage(cdpEndpoint, vitePort, viewport) {
       window.__sessionHoverGuard.before = box(row);
     })()`,
     );
-    return viewport.touch ? await touchJourney(driver) : await desktopJourney(driver, viewport);
+    return viewport.touch
+      ? viewport.tightViewport
+        ? await landscapeTouchJourney(driver, viewport)
+        : await touchJourney(driver)
+      : viewport.shortViewport
+        ? await shortViewportJourney(driver, viewport)
+        : await desktopJourney(driver, viewport);
   } catch (error) {
     throw await describeHoverFailure(driver, error);
   } finally {
@@ -490,7 +694,7 @@ async function onPage(cdpEndpoint, vitePort, viewport) {
 export async function checkSessionHoverCards(cdpEndpoint, vitePort) {
   const failures = [];
   for (const viewport of CASES) {
-    const label = `session hover card ${viewport.width}px ${viewport.sidebar ?? "drawer"} ${viewport.theme}`;
+    const label = `session hover card ${viewport.width}x${viewport.height} ${viewport.sidebar ?? "drawer"} ${viewport.theme}`;
     try {
       const result = await onPage(cdpEndpoint, vitePort, viewport);
       console.log(`${label}: ${JSON.stringify(result)}`);

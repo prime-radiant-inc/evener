@@ -3,10 +3,32 @@
 Session activity describes the delegates, shell jobs and watches owned by a
 conversation. The primary navigation rail reduces each navigation summary to a
 one-line status and title; its title HoverCard exposes the summary's project,
-host, branch, running-job, subagent, watch, pin-section, tier and age context.
+host, branch, model, running-job, subagent, watch, task progress (settled of
+total, plus the task in progress), session id, start time, pin-section, tier
+and age context.
 Those context rows remain a navigation-domain read. The card's status line is
 the exception: on a working row it reads that session's pulse from the
 hub-level [`evener/activity/read`](pulse-meter.md) while the card is open.
+While the card is open it reuses the session's `ThreadModel` from
+`threadsStore` (`threads` or `watchedThreads`) when the session is already open
+in a pane or watched by a delegate card, surfacing About's read-only goal,
+usage (context ring, cost, work time and tokens), working directory, model
+reasoning effort, Manager role, live session id and refreshed start time with
+zero additional RPCs. For an unopened online session, it calls the hub's
+non-subscribing `evener/thread/metadata/read` snapshot (without turns,
+overlays, or diagnostics) and holds the hydrated model only in local card state
+until the card closes, without starting a `thread/read` subscription or
+growing `threadsStore` watch state. An offline session, offline host, or failed
+metadata read (including `MethodNotFound` on older hubs) keeps its instant
+navigation rows and shows no error. The hover card always wraps the
+full session title untruncated while clamping long status intents and machine
+strings so enriched desktop cards fit inside the viewport. On short viewports
+(`max-height: 860px`), it trims secondary accounting and identity rows; on very
+short viewports (`max-height: 560px`, such as a landscape phone) it also trims
+goal, detail, the activity grid, project and pinned rows and tightens the
+status-intent clamp so the full title, status, context ring, branch, host,
+model with effort and updated time stay inside the viewport while Overview
+About retains full details.
 Hovering the title or focusing its tree row reveals that context; on a
 hoverless device, a long press on the title reveals it, and a tap activates the
 session. The card floats beside the sidebar, aligned with the row, with

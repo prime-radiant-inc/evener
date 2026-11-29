@@ -370,7 +370,7 @@ func TestRestartHubRejectsAmbiguousSupervisor(t *testing.T) {
 	modelLegacySelectedProcess(t, fr, host)
 	selected := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		if remote == "systemctl show --property=Id,MainPID,User,ExecStart,WorkingDirectory -- other-evener-hub.service" {
 			return []byte("Id=other-evener-hub.service\nMainPID=4242\nUser=dev\nExecStart={ path=/opt/evener/bin/evener ; argv[]=/opt/evener/bin/evener hub ; ignore_errors=no ; }\nWorkingDirectory=/home/dev\n"), nil
 		}

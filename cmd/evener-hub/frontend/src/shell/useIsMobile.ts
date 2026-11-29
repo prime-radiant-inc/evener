@@ -1,6 +1,15 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { homeSafeInsets } from "../widgets/internal/visibleViewport";
 
 export const MOBILE_QUERY = "(max-width: 899px)";
+/** Viewports up to 860px tall where a full hydrated hover card can exceed
+ * available height, so the non-interactive card trims secondary About rows
+ * to keep title, status, and primary facts inside the viewport. */
+export const SHORT_VIEWPORT_QUERY = "(max-height: 860px)";
+/** Very short viewports (such as a 390px landscape phone) where even six
+ * compact sections can exceed available height, so the hover card keeps only
+ * title, status, context ring, and core workspace/session facts. */
+export const TIGHT_VIEWPORT_QUERY = "(max-height: 560px)";
 // The Duo inner display can use the desktop workspace in landscape. Its touch
 // controls and notices still belong to a phone-sized window.
 export const LANDSCAPE_PHONE_QUERY =
@@ -85,11 +94,7 @@ let homeInsets: { left: number; right: number } | null = null;
 
 function homeScreenInsets() {
   if (homeInsets) return homeInsets;
-  const style = getComputedStyle(document.documentElement);
-  const insets = {
-    left: Number.parseFloat(style.getPropertyValue("--home-safe-left")) || 0,
-    right: Number.parseFloat(style.getPropertyValue("--home-safe-right")) || 0,
-  };
+  const insets = homeSafeInsets(window);
   if (homeSizeListeners.size) homeInsets = insets;
   return insets;
 }

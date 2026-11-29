@@ -1,6 +1,7 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { lazy } from "react";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { readModuleCss } from "../../styles/cssBlock";
 import { registerPaneForTests } from "../paneRegistry";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { MobilePanel } from "./MobilePanel";
@@ -66,4 +67,47 @@ test("calls onClose when focusedPaneId changes while open", () => {
     workspaceStore.getState().openPane("doc", { ref: "ref_b" });
   });
   expect(onClose).toHaveBeenCalled();
+});
+
+test("renders edgeGutter inside the modal dialog FocusScope and omits header/Close when compactHeader is set", () => {
+  render(
+    <MobilePanel
+      rail={
+        <div>
+          <input type="search" aria-label="Filter sessions" />
+          <RailFixture />
+        </div>
+      }
+      open
+      onClose={vi.fn()}
+      compactHeader
+      edgeGutter={
+        <div role="toolbar" aria-label="Sessions actions" data-home-toolbar="right">
+          <button type="button">New session</button>
+          <button type="button">Settings</button>
+          <button type="button" aria-pressed="true">
+            Sessions
+          </button>
+        </div>
+      }
+    />,
+  );
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+  expect(dialog.querySelector("header")).toBeNull();
+  const toolbar = within(dialog).getByRole("toolbar", { name: "Sessions actions" });
+  expect(toolbar).toBeTruthy();
+  // The slide transform lives on the inner reading surface beside the gutter so
+  // fixed gutter buttons stay anchored to the viewport during enter/exit motion.
+  const css = readModuleCss(import.meta.url, "MobilePanel.module.css");
+  expect(css).toMatch(/\.singleScrollPanel\.gutterHost[^{]*\{[^}]*animation:\s*none;/);
+  expect(css).toMatch(/\.drawerSurface\s*\{[^}]*composes:\s*slideLeft\b/);
+  expect(css).toMatch(/\.drawerSurface\s*\{[^}]*min-height:\s*100%;/);
+  expect(css).not.toMatch(/\.drawerSurface\s*\{[^}]*overflow:\s*hidden;/);
+  expect(dialog.className.split(/\s+/)).toContain(styles.gutterHost);
+  const surface = screen.getByTestId("rail-fixture").closest(`.${styles.drawerSurface}`);
+  expect(surface).toBeTruthy();
+  expect(toolbar.closest(`.${styles.drawerSurface}`)).toBeNull();
+  // Compact header keeps initial focus on the dialog container rather than jumping into the filter input.
+  expect(document.activeElement).toBe(dialog);
 });

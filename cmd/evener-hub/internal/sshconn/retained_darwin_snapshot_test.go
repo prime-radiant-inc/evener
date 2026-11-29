@@ -102,7 +102,7 @@ func TestRetainedDarwinRecordEvidence(t *testing.T) {
 			}
 			host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				return exec.CommandContext(ctx, "/bin/sh", "-c", strings.Join(argv[12:], " ")).Output()
+				return exec.CommandContext(ctx, "/bin/sh", "-c", sshRemoteCommand(argv)).Output()
 			}}
 			m := newTestManager(t, testRegistry(t, host), fr, Options{})
 			err = m.retainedDarwinRecord(t.Context(), host, selectedOwner{report: report})

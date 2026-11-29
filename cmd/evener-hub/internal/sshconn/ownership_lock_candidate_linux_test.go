@@ -29,7 +29,7 @@ func localShellRunner(t *testing.T, omitGlobal bool) *fakeRunner {
 	t.Helper()
 	env := append(selectedLockToolEnv(t), "PATH=/usr/bin:/bin")
 	return &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		prefix := ""
 		if omitGlobal && !strings.Contains(remote, "/fdinfo/") {
 			prefix = `awk() { [ "$#" -eq 4 ] && [ "$4" = /proc/locks ] && return 0; command awk "$@"; }; `

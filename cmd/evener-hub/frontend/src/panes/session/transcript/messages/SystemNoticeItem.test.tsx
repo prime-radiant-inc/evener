@@ -673,7 +673,7 @@ test("a quiet_yield notice with demoted commentary renders collapsed by default 
 
   const summary = disclosure.querySelector(":scope > summary");
   if (!summary) throw new Error("missing summary");
-  const summarySpan = summary.querySelector("span");
+  const summarySpan = summary.querySelector(`.${styles.quietYieldSummary}`);
   expect(summarySpan?.className).toBe(styles.quietYieldSummary);
   fireEvent.click(summary);
 

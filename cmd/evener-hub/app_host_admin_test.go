@@ -597,6 +597,7 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/subagentPreview":                  false,
 		"evener/tasks/list":                       false,
 		"evener/thread/activity/read":             false,
+		"evener/thread/metadata/read":             false,
 		"evener/thread/delegates/list":            false,
 		"evener/thread/forceStop":                 false,
 		"evener/thread/history/read":              false,

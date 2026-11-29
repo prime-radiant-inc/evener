@@ -15,6 +15,8 @@ const BLOCK = requireClass(styles.block, "hovercard.module.css", "block");
 
 afterEach(() => {
   cleanup();
+  document.documentElement.style.removeProperty("--home-safe-left");
+  document.documentElement.style.removeProperty("--home-safe-right");
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -177,6 +179,122 @@ test("mounting under an already-focused target inside a popout opens the card th
     view.unmount();
     frame.remove();
   }
+});
+
+test("focusing inside a nested modal inside focusTarget does not reveal the card", () => {
+  function Fixture({ showCard }: { showCard: boolean }) {
+    return (
+      <div role="treeitem" tabIndex={0} data-testid="row">
+        {showCard && (
+          <HoverCard label={<div>Project prime-radiant</div>} focusTarget={() => screen.queryByTestId("row")}>
+            <button type="button" tabIndex={-1}>
+              Row title
+            </button>
+          </HoverCard>
+        )}
+        <div role="dialog" aria-modal="true" data-testid="nested-modal">
+          <input type="text" aria-label="Dialog field" />
+        </div>
+      </div>
+    );
+  }
+
+  const view = render(<Fixture showCard />);
+  const row = screen.getByTestId("row");
+  const input = screen.getByRole("textbox", { name: "Dialog field" });
+
+  act(() => input.focus());
+  expect(document.activeElement).toBe(input);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(row.getAttribute("aria-describedby")).toBeNull();
+
+  // Mounting while focus already sits inside the nested modal also stays closed.
+  view.rerender(<Fixture showCard={false} />);
+  act(() => input.focus());
+  view.rerender(<Fixture showCard />);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(row.getAttribute("aria-describedby")).toBeNull();
+});
+
+test("moving focus into a nested modal dismisses a card opened by focus or hover and clears aria-describedby", () => {
+  vi.useFakeTimers();
+  render(
+    <div role="treeitem" tabIndex={0} data-testid="row">
+      <HoverCard label={<div>Project prime-radiant</div>} focusTarget={() => screen.queryByTestId("row")}>
+        <button type="button" tabIndex={-1}>
+          Row title
+        </button>
+      </HoverCard>
+      <div role="dialog" aria-modal="true" data-testid="nested-modal">
+        <input type="text" aria-label="Dialog field" />
+      </div>
+    </div>,
+  );
+  const row = screen.getByTestId("row");
+  const trigger = screen.getByRole("button", { name: "Row title" });
+  const input = screen.getByRole("textbox", { name: "Dialog field" });
+
+  // Opened via external focus on the row.
+  act(() => row.focus());
+  const focusCard = screen.getByRole("tooltip");
+  expect(row.getAttribute("aria-describedby")).toBe(focusCard.id);
+
+  act(() => input.focus());
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(row.getAttribute("aria-describedby")).toBeNull();
+
+  // Opened via pointer hover (without mouseLeave firing before the modal takes focus).
+  act(() => input.blur());
+  fireEvent.mouseEnter(trigger);
+  act(() => vi.advanceTimersByTime(SHOW_DELAY_MS));
+  const hoverCard = screen.getByRole("tooltip");
+  expect(row.getAttribute("aria-describedby")).toBe(hoverCard.id);
+
+  act(() => input.focus());
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(row.getAttribute("aria-describedby")).toBeNull();
+  fireEvent.mouseEnter(trigger);
+  act(() => vi.advanceTimersByTime(SHOW_DELAY_MS));
+  expect(screen.queryByRole("tooltip")).toBeNull();
+});
+
+test("a card mounted inside an ancestor modal still opens normally on focus and hover", () => {
+  vi.useFakeTimers();
+  render(
+    <div role="dialog" aria-modal="true">
+      <div role="treeitem" tabIndex={0} data-testid="modal-row">
+        <HoverCard label={<div>Project prime-radiant</div>} focusTarget={() => screen.queryByTestId("modal-row")}>
+          <button type="button" tabIndex={-1}>
+            Row inside modal
+          </button>
+        </HoverCard>
+      </div>
+      <HoverCard label={<div>Standalone detail</div>}>
+        <button type="button">Standalone trigger</button>
+      </HoverCard>
+    </div>,
+  );
+  const row = screen.getByTestId("modal-row");
+  const rowTrigger = screen.getByRole("button", { name: "Row inside modal" });
+  const standalone = screen.getByRole("button", { name: "Standalone trigger" });
+
+  act(() => row.focus());
+  const focusCard = screen.getByRole("tooltip");
+  expect(row.getAttribute("aria-describedby")).toBe(focusCard.id);
+
+  act(() => row.blur());
+  expect(screen.queryByRole("tooltip")).toBeNull();
+
+  fireEvent.mouseEnter(rowTrigger);
+  act(() => vi.advanceTimersByTime(SHOW_DELAY_MS));
+  expect(screen.getByRole("tooltip")).toBeTruthy();
+  fireEvent.mouseLeave(rowTrigger);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+
+  act(() => standalone.focus());
+  act(() => vi.advanceTimersByTime(SHOW_DELAY_MS));
+  const standaloneCard = screen.getByRole("tooltip");
+  expect(standalone.getAttribute("aria-describedby")).toBe(standaloneCard.id);
 });
 
 test("a hoverless tap activates the row and opens no card", () => {
@@ -657,6 +775,110 @@ test("places the portaled card from the trigger's rect and the card's own box", 
     expect(card.style.left).toBe(`${window.innerWidth - CARD_WIDTH - 8}px`);
     // Above the trigger: 300 - 8 (gap) - 96 (card).
     expect(card.style.top).toBe(`${TRIGGER.top - 8 - CARD_HEIGHT}px`);
+  } finally {
+    Element.prototype.getBoundingClientRect = originalRect;
+    restoreOwnProperty(HTMLElement.prototype, "offsetWidth", originalOffsetWidth);
+    restoreOwnProperty(HTMLElement.prototype, "offsetHeight", originalOffsetHeight);
+  }
+});
+
+test("clamps both regular and side-anchored cards inside --home-safe-right and --home-safe-left gutters", () => {
+  vi.useFakeTimers();
+  const CARD_WIDTH = 240;
+  const CARD_HEIGHT = 96;
+  const isBubble = (el: Element) => el.getAttribute("role") === "tooltip";
+  const originalRect = Element.prototype.getBoundingClientRect;
+  const originalOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+  const originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+
+  let triggerRect = new DOMRect(330, 300, 40, 20);
+  Element.prototype.getBoundingClientRect = function stubbedRect(this: Element) {
+    if (this.tagName === "SPAN" && !isBubble(this)) return triggerRect;
+    return originalRect.call(this);
+  };
+  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return isBubble(this) ? CARD_WIDTH : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return isBubble(this) ? CARD_HEIGHT : 0;
+    },
+  });
+
+  try {
+    // 1. Regular card with right gutter (--home-safe-right: 84px on 466px viewport -> safe right 382).
+    vi.stubGlobal("innerWidth", 466);
+    vi.stubGlobal("innerHeight", 678);
+    document.documentElement.style.setProperty("--home-safe-right", "84px");
+    const regularRight = render(
+      <HoverCard label={<div>Right-gutter safe</div>}>
+        <button type="button">Right trigger</button>
+      </HoverCard>,
+    );
+    fireEvent.focus(screen.getByRole("button", { name: "Right trigger" }));
+    act(() => vi.advanceTimersByTime(300));
+    // Safe width 382 - 240 - 8 = 134 (right edge 374 <= 382).
+    expect(screen.getByRole("tooltip").style.left).toBe("134px");
+    regularRight.unmount();
+
+    // 2. Regular card with left gutter (--home-safe-left: 84px on 466px viewport -> safe left 84).
+    document.documentElement.style.removeProperty("--home-safe-right");
+    document.documentElement.style.setProperty("--home-safe-left", "84px");
+    triggerRect = new DOMRect(92, 300, 40, 20);
+    const regularLeft = render(
+      <HoverCard label={<div>Left-gutter safe</div>}>
+        <button type="button">Left trigger</button>
+      </HoverCard>,
+    );
+    fireEvent.focus(screen.getByRole("button", { name: "Left trigger" }));
+    act(() => vi.advanceTimersByTime(300));
+    // Safe left 84 + 8 margin = 92.
+    expect(screen.getByRole("tooltip").style.left).toBe("92px");
+    regularLeft.unmount();
+
+    // 3. Side-anchored card with right gutter (--home-safe-right: 84px on 520px viewport -> safe right 436):
+    // sideRight (220) + 12 + 240 = 472 overflows safe right 436, so it flips above the row instead of entering [436, 520].
+    document.documentElement.style.removeProperty("--home-safe-left");
+    document.documentElement.style.setProperty("--home-safe-right", "84px");
+    vi.stubGlobal("innerWidth", 520);
+    const sideRightView = render(
+      <HoverCard
+        label={<div>Side right-gutter safe</div>}
+        sideAnchor={() => ({ rowRect: new DOMRect(16, 300, 204, 40), sideRight: 220 })}
+      >
+        <button type="button">Side right trigger</button>
+      </HoverCard>,
+    );
+    fireEvent.focus(screen.getByRole("button", { name: "Side right trigger" }));
+    act(() => vi.advanceTimersByTime(300));
+    const sideRightCard = screen.getByRole("tooltip");
+    expect(sideRightCard.style.left).toBe("8px");
+    expect(sideRightCard.style.top).toBe("192px");
+    sideRightView.unmount();
+
+    // 4. Side-anchored card with left gutter (--home-safe-left: 84px on 466px viewport -> safe left 84):
+    // fallback above-row centering (92 + 90 - 120 = 62) clamps to safe left 84 + 8 = 92.
+    document.documentElement.style.removeProperty("--home-safe-right");
+    document.documentElement.style.setProperty("--home-safe-left", "84px");
+    vi.stubGlobal("innerWidth", 466);
+    const sideLeftView = render(
+      <HoverCard
+        label={<div>Side left-gutter safe</div>}
+        sideAnchor={() => ({ rowRect: new DOMRect(92, 300, 180, 40), sideRight: 360 })}
+      >
+        <button type="button">Side left trigger</button>
+      </HoverCard>,
+    );
+    fireEvent.focus(screen.getByRole("button", { name: "Side left trigger" }));
+    act(() => vi.advanceTimersByTime(300));
+    const sideLeftCard = screen.getByRole("tooltip");
+    expect(sideLeftCard.style.left).toBe("92px");
+    expect(sideLeftCard.style.top).toBe("192px");
+    sideLeftView.unmount();
   } finally {
     Element.prototype.getBoundingClientRect = originalRect;
     restoreOwnProperty(HTMLElement.prototype, "offsetWidth", originalOffsetWidth);

@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -42,7 +41,7 @@ func TestDirectoryIdentityPathBytes(t *testing.T) {
 	}
 	host, _ := ownerCommands(t)
 	fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		return exec.CommandContext(ctx, "/bin/sh", "-c", strings.Join(argv[12:], " ")).Output()
+		return exec.CommandContext(ctx, "/bin/sh", "-c", sshRemoteCommand(argv)).Output()
 	}}
 	m := newTestManager(t, testRegistry(t, host), fr, Options{})
 	t.Run("exact-physical-path", func(t *testing.T) {
@@ -86,7 +85,7 @@ func TestDirectoryIdentityOutputFraming(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			host, _ := ownerCommands(t)
 			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if remote != "CDPATH='' cd -P -- /selected && pwd -P" {
 					return nil, fmt.Errorf("unexpected command: %s", remote)
 				}

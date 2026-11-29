@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1125,7 +1124,7 @@ func (s *attachedUpdateStdio) Wait() error {
 type attachedUpdateRunner struct{}
 
 func (*attachedUpdateRunner) Run(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-	joined := strings.Join(argv[12:], " ")
+	joined := sshRemoteCommand(argv)
 	switch joined {
 	case "uname -s":
 		return []byte("Linux\n"), nil

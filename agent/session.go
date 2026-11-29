@@ -1216,6 +1216,10 @@ type Session struct {
 	// read-before-write guardrail
 	readFiles   map[string]bool
 	readFilesMu sync.RWMutex
+	// fileStamps records the last observed (size, mtime) stamp per resolved
+	// path from a successful read or write in this session. Guarded by
+	// readFilesMu.
+	fileStamps map[string]readStamp
 	// priorReads remembers the line ranges already read from each read_file
 	// path, with the file's state and the turn of each read. Guarded by
 	// readFilesMu.
@@ -3388,7 +3392,7 @@ func (s *Session) envContextDue() bool {
 func (s *Session) envRuntimeSnapshot(snap envctx.Snapshot) envctx.Snapshot {
 	var skills []string
 	for _, d := range s.skills.ModelEntries() {
-		if s.skillAvailableToSession(d.CatalogName) {
+		if s.skillAvailableToSession(d.CatalogName) && !skill.IsAutoDisclosedGuideSkill(d) {
 			skills = append(skills, d.CatalogName)
 		}
 	}
@@ -3576,6 +3580,7 @@ func (s *Session) resetEnvContextTrackerLocked() bool {
 			s.envTracker.ReplayBlock(turn.Message.Text())
 		}
 	}
+	s.filterEnvTrackerBundledGuidesLocked()
 	s.envTracker.ResetState()
 	state := envctx.State{}
 	s.envContextState = &state

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,7 +55,7 @@ func TestApplyPatch_AddUpdateMoveDelete(t *testing.T) {
 *** Delete File: d.txt
 *** End Patch
 `
-	out, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	out, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
@@ -108,7 +109,7 @@ func TestApplyPatch_DeleteFailureNotReportedAsApplied(t *testing.T) {
 	}
 	fm := execenv.NewLocalExecutionEnvironment(dir).SetFs(afero.NewReadOnlyFs(afero.NewOsFs()))
 
-	out, err := ApplyPatch(t.Context(), fm, "*** Begin Patch\n*** Delete File: keep.txt\n*** End Patch\n")
+	out, _, err := ApplyPatch(t.Context(), fm, "*** Begin Patch\n*** Delete File: keep.txt\n*** End Patch\n")
 	if err == nil {
 		t.Fatalf("ApplyPatch reported success after a failed remove: %q", out)
 	}
@@ -130,7 +131,7 @@ func TestApplyPatch_SummaryPrefixesMoveToSamePath(t *testing.T) {
 +line2
 *** End Patch
 `
-	out, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	out, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
@@ -149,7 +150,7 @@ func TestApplyPatch_EndOfFileMarker(t *testing.T) {
 	}
 
 	patch := "*** Begin Patch\n*** Update File: f.txt\n@@ line1\n line1\n-line2\n+replaced\n line3\n*** End of File\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("ApplyPatch with End of File marker: %v", err)
 	}
@@ -170,7 +171,7 @@ func TestApplyPatch_FuzzyWhitespaceMatching(t *testing.T) {
 	}
 
 	patch := "*** Begin Patch\n*** Update File: f.txt\n@@ hello\n hello world\n-goodbye\n+farewell\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("ApplyPatch with whitespace mismatch: %v", err)
 	}
@@ -192,7 +193,7 @@ func TestApplyPatch_ContextHintDisambiguates(t *testing.T) {
 
 	// Both functions have "    return 1" — the @@ hint disambiguates
 	patch := "*** Begin Patch\n*** Update File: f.py\n@@ func bar():\n-    return 1\n+    return 2\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
@@ -226,7 +227,7 @@ func TestApplyPatch_SearchesWholeOldBlock(t *testing.T) {
 	}
 
 	patch := "*** Begin Patch\n*** Update File: f.go\n@@\n \tmodel := \"openai/gpt-5\"\n \tconfig := loadConfig()\n+\tfastCheapModel := \"openai/gpt-5-mini\"\n }\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
@@ -257,7 +258,7 @@ func TestApplyPatch_HintCanBeFirstOldLine(t *testing.T) {
 	}
 
 	patch := "*** Begin Patch\n*** Update File: f.go\n@@ func unrelated() {\n func unrelated() {\n-\treturn oldValue\n+\treturn newValue\n }\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
@@ -279,7 +280,7 @@ func TestApplyPatch_SequenceSearchMatchesOpenAILeniency(t *testing.T) {
 	}
 
 	patch := "*** Begin Patch\n*** Update File: f.go\n@@\n \toldCall()\n \treturn\n+\t// done\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
@@ -297,7 +298,7 @@ func TestApplyPatch_FuzzyMatchPreservesOriginalContextLines(t *testing.T) {
 	}
 
 	patch := "*** Begin Patch\n*** Update File: f.go\n@@\n \toldCall()\n-\treturn\n+\treturn nil\n }\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
@@ -318,7 +319,7 @@ func TestApplyPatch_SequenceSearchMatchesInternalWhitespaceFuzzily(t *testing.T)
 	}
 
 	patch := "*** Begin Patch\n*** Update File: f.go\n@@\n \tconst value = 1\n-\treturn value\n+\treturn value + 1\n }\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
@@ -336,7 +337,7 @@ func TestApplyPatch_MultiHunkSingleFile(t *testing.T) {
 	}
 
 	patch := "*** Begin Patch\n*** Update File: f.txt\n@@ alpha\n alpha\n-beta\n+BETA\n@@ delta\n delta\n-epsilon\n+EPSILON\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("ApplyPatch multi-hunk: %v", err)
 	}
@@ -363,7 +364,7 @@ func TestApplyPatch_FuzzyMatch_UnicodeQuotes(t *testing.T) {
 	// Build a v4a-style patch that uses curly quotes in the delete line.
 	patch := "*** Begin Patch\n*** Update File: test.go\n@@\n-fmt.Println(\u201Chello world\u201D)\n+fmt.Println(\"goodbye world\")\n*** End Patch\n"
 
-	result, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	result, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("expected patch to apply with Unicode fuzzy matching: %v", err)
 	}
@@ -399,7 +400,7 @@ func TestApplyPatch_ContextMismatchReportsContextAndCandidates(t *testing.T) {
 	}
 
 	patch := "*** Begin Patch\n*** Update File: f.go\n@@\n \tgot, err := resolve()\n \tmodel := \"openai/gpt-5\"\n+\tfastCheapModel := \"openai/gpt-5-mini\"\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err == nil {
 		t.Fatal("expected patch mismatch")
 	}
@@ -420,14 +421,49 @@ func TestApplyPatch_ContextMismatchEndsWithRecoveryPointer(t *testing.T) {
 	}
 
 	patch := "*** Begin Patch\n*** Update File: f.go\n@@\n \tmodel := \"openai/gpt-5\"\n-\treturn nonexistent\n+\treturn model\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
-	if err == nil {
-		t.Fatal("expected patch mismatch")
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	mm, ok := errors.AsType[*PatchMismatchError](err)
+	if !ok {
+		t.Fatalf("err = %v, want *PatchMismatchError", err)
 	}
-	msg := err.Error()
-	const wantSuffix = "the file has changed since the content this patch was built from; re-read the target region with read_file, then rebuild the patch"
-	if !strings.HasSuffix(msg, wantSuffix) {
-		t.Fatalf("error does not end with recovery pointer:\n%s", msg)
+	if mm.FileState != PatchFileStateUnknown {
+		t.Fatalf("default FileState = %v, want PatchFileStateUnknown", mm.FileState)
+	}
+
+	cases := []struct {
+		name         string
+		state        PatchFileState
+		wantSuffix   string
+		forbidSubstr string
+	}{
+		{
+			name:         "unknown",
+			state:        PatchFileStateUnknown,
+			wantSuffix:   "re-read the target region with read_file, then rebuild the patch",
+			forbidSubstr: "the file has changed",
+		},
+		{
+			name:         "unchanged",
+			state:        PatchFileStateUnchanged,
+			wantSuffix:   "the file has not changed since your last read or write; inspect the mismatch and snippet above, then rebuild the patch",
+			forbidSubstr: "the file has changed",
+		},
+		{
+			name:         "changed",
+			state:        PatchFileStateChanged,
+			wantSuffix:   "the file has changed since your last read or write; re-read the target region with read_file, then rebuild the patch",
+			forbidSubstr: "has not changed",
+		},
+	}
+	for _, tc := range cases {
+		mm.FileState = tc.state
+		msg := mm.Error()
+		if !strings.HasSuffix(msg, tc.wantSuffix) {
+			t.Fatalf("%s: error does not end with expected recovery pointer:\n%s", tc.name, msg)
+		}
+		if strings.Contains(msg, tc.forbidSubstr) {
+			t.Fatalf("%s: error unexpectedly contains %q:\n%s", tc.name, tc.forbidSubstr, msg)
+		}
 	}
 }
 
@@ -449,7 +485,7 @@ func TestApplyPatch_DeleteMismatchReportsFullBlockCandidate(t *testing.T) {
 	}
 
 	patch := "*** Begin Patch\n*** Update File: hook_test.go\n@@\n func target() {\n-\tclose(done)\n+\tclose(complete)\n }\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err == nil {
 		t.Fatal("expected patch mismatch")
 	}
@@ -471,7 +507,7 @@ func TestApplyPatch_ConfinedRejectsPathTraversalAndAbsolutePaths(t *testing.T) {
 `,
 	}
 	for _, p := range cases {
-		if _, err := ApplyPatch(t.Context(), confinedPatchMutator(t, dir), p); err == nil {
+		if _, _, err := ApplyPatch(t.Context(), confinedPatchMutator(t, dir), p); err == nil {
 			t.Fatalf("expected error for patch:\n%s", p)
 		}
 	}
@@ -490,7 +526,7 @@ func TestApplyPatch_AbsolutePathUnderRootDir(t *testing.T) {
 +world
 *** End Patch
 `, dir)
-	touched, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	touched, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	if err != nil {
 		t.Fatalf("absolute path under rootDir should succeed: %v", err)
 	}
@@ -511,7 +547,7 @@ func TestApplyPatch_ConfinedAbsolutePathOutsideRootDir(t *testing.T) {
 +nope
 *** End Patch
 `
-	if _, err := ApplyPatch(t.Context(), confinedPatchMutator(t, dir), patch); err == nil {
+	if _, _, err := ApplyPatch(t.Context(), confinedPatchMutator(t, dir), patch); err == nil {
 		t.Fatal("absolute path outside rootDir should be rejected")
 	}
 }
@@ -531,7 +567,7 @@ func TestApplyPatch_SandboxOffOutsideWorkingDirectory(t *testing.T) {
 		fmt.Sprintf("*** Begin Patch\n*** Update File: %s\n*** Move to: %s\n@@\n-original\n+updated\n*** End Patch\n", source, target),
 	}
 	for _, patch := range patches {
-		if _, err := ApplyPatch(t.Context(), fm, patch); err != nil {
+		if _, _, err := ApplyPatch(t.Context(), fm, patch); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -542,7 +578,7 @@ func TestApplyPatch_SandboxOffOutsideWorkingDirectory(t *testing.T) {
 	if _, err := os.Stat(source); !os.IsNotExist(err) {
 		t.Fatalf("moved source = %v", err)
 	}
-	if _, err := ApplyPatch(t.Context(), fm, fmt.Sprintf("*** Begin Patch\n*** Delete File: %s\n*** End Patch\n", target)); err != nil {
+	if _, _, err := ApplyPatch(t.Context(), fm, fmt.Sprintf("*** Begin Patch\n*** Delete File: %s\n*** End Patch\n", target)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
@@ -558,7 +594,7 @@ func TestApplyPatchKeepsBareBlankContextLine(t *testing.T) {
 	}
 	// The blank context line is written with no leading space.
 	patch := "*** Begin Patch\n*** Update File: a.go\n@@\n first\n\n-second\n+SECOND\n third\n*** End Patch\n"
-	if _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+	if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
 	got, err := os.ReadFile(path)
@@ -580,7 +616,7 @@ func TestApplyPatchTrailingEmptyLineIsNotContext(t *testing.T) {
 	// they counted, the hunk would demand a blank line after "two" that the
 	// patch never described and the replacement would grow an extra one.
 	patch := "*** Begin Patch\n*** Update File: a.go\n@@\n one\n-two\n+TWO\n\n\n*** End Patch\n"
-	if _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+	if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
 	got, err := os.ReadFile(path)
@@ -598,7 +634,7 @@ func TestApplyPatchMismatchReportsFirstDifferingLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch := "*** Begin Patch\n*** Update File: a.go\n@@\n alpha\n beta\n-GAMMA\n+gamma2\n delta\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	var mm *PatchMismatchError
 	if !errors.As(err, &mm) {
 		t.Fatalf("err = %v, want *PatchMismatchError", err)
@@ -633,7 +669,7 @@ func TestApplyPatchBlankLineAfterHunkMarkerIsContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch := "*** Begin Patch\n*** Update File: a.go\n@@\n\n func f() {\n+\tbody()\n }\n*** End Patch\n"
-	if _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+	if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
 	got, _ := os.ReadFile(path)
@@ -651,7 +687,7 @@ func TestApplyPatchBlankOnlyHunkAnchorsOnBlankLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch := "*** Begin Patch\n*** Update File: a.go\n@@\n\n+new\n*** End Patch\n"
-	if _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+	if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
 	got, _ := os.ReadFile(path)
@@ -666,12 +702,575 @@ func TestApplyPatchMismatchAtEndOfFileReportsEOF(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch := "*** Begin Patch\n*** Update File: a.go\n@@\n alpha\n beta\n-gamma\n+delta\n*** End Patch\n"
-	_, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
 	var mm *PatchMismatchError
 	if !errors.As(err, &mm) {
 		t.Fatalf("err = %v, want *PatchMismatchError", err)
 	}
 	if mm.HunkLine != 2 || mm.Want != "gamma" || !mm.GotEOF {
 		t.Errorf("mismatch = {HunkLine:%d Want:%q GotEOF:%v}, want {2 gamma true}", mm.HunkLine, mm.Want, mm.GotEOF)
+	}
+}
+
+func TestApplyPatch_BlankLineTolerantUniqueFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing blank line preserves file blank line", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "rank.js")
+		orig := "function a() {\n  return 1\n}\n\nfunction boundaryRank(x) {\n  return x\n}\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: rank.js\n@@\n }\n-function boundaryRank(x) {\n+function boundaryRankNew(x) {\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+			t.Fatalf("ApplyPatch failed: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "function a() {\n  return 1\n}\n\nfunction boundaryRankNew(x) {\n  return x\n}\n"
+		if string(got) != want {
+			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
+		}
+	})
+
+	t.Run("extra blank line in context does not invent stray blank line", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "rank.js")
+		orig := "function a() {\n  return 1\n}\nfunction boundaryRank(x) {\n  return x\n}\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: rank.js\n@@\n }\n \n-function boundaryRank(x) {\n+function boundaryRankNew(x) {\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+			t.Fatalf("ApplyPatch failed: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "function a() {\n  return 1\n}\nfunction boundaryRankNew(x) {\n  return x\n}\n"
+		if string(got) != want {
+			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
+		}
+	})
+
+	t.Run("insertion after context with missing blank line preserves all lines", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "ins.txt")
+		orig := "a\n\nb\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: ins.txt\n@@\n a\n+mid\n b\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+			t.Fatalf("ApplyPatch failed: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "a\n\nmid\nb\n" && string(got) != "a\nmid\n\nb\n" {
+			t.Fatalf("got:\n%q", string(got))
+		}
+	})
+
+	t.Run("missing blank line with tabs vs spaces preserves file indentation and blank line", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "tabs.go")
+		orig := "func a() {\n\t}\n\n\tfmt.Println(1)\n}\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: tabs.go\n@@\n   }\n-  fmt.Println(1)\n+\tfmt.Println(2)\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+			t.Fatalf("ApplyPatch failed: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "func a() {\n\t}\n\n\tfmt.Println(2)\n}\n"
+		if string(got) != want {
+			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
+		}
+	})
+
+	t.Run("multi-line deletion spanning internal blank line drops internal blank line", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "del.txt")
+		orig := "top\nold1\n\nold2\nbot\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: del.txt\n@@\n top\n-old1\n-old2\n bot\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+			t.Fatalf("ApplyPatch failed: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "top\nbot\n"
+		if string(got) != want {
+			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
+		}
+	})
+
+	t.Run("replacement pairs separated by file blank line preserve blank line", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "rep.txt")
+		orig := "old1\n\nold2\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: rep.txt\n@@\n-old1\n+new1\n-old2\n+new2\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+			t.Fatalf("ApplyPatch failed: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "new1\n\nnew2\n"
+		if string(got) != want {
+			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
+		}
+	})
+
+	t.Run("replacement before context preserves trailing blank line after replacement", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "after.txt")
+		orig := "old1\n\nkeep\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: after.txt\n@@\n-old1\n+new1\n keep\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+			t.Fatalf("ApplyPatch failed: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "new1\n\nkeep\n"
+		if string(got) != want {
+			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
+		}
+	})
+
+	t.Run("ambiguous duplicate fails with PatchMismatchError and leaves file untouched", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "dup.js")
+		orig := "}\n\nfunction f() {\n  return 1\n}\n\nfunction f() {\n  return 2\n}\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: dup.js\n@@\n }\n-function f() {\n+function g() {\n*** End Patch\n"
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+		if _, ok := errors.AsType[*PatchMismatchError](err); !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != orig {
+			t.Fatalf("file mutated on ambiguous fallback:\n%q", string(got))
+		}
+	})
+
+	t.Run("hint disambiguates unique tail match and refuses ambiguous tail without falling back", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "hint.js")
+		orig := "// first\n}\n\nfunction f() {\n  return 1\n}\n\n// second\n}\n\nfunction f() {\n  return 2\n}\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: hint.js\n@@ // second\n }\n-function f() {\n+function g() {\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+			t.Fatalf("hint-disambiguated ApplyPatch failed: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "// first\n}\n\nfunction f() {\n  return 1\n}\n\n// second\n}\n\nfunction g() {\n  return 2\n}\n"
+		if string(got) != want {
+			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
+		}
+
+		ambigPath := filepath.Join(dir, "hint_ambig.js")
+		ambigOrig := "// start\n}\n\nfunction f() {\n  return 1\n}\n\nfunction f() {\n  return 2\n}\n"
+		if err := os.WriteFile(ambigPath, []byte(ambigOrig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ambigPatch := "*** Begin Patch\n*** Update File: hint_ambig.js\n@@ // start\n }\n-function f() {\n+function g() {\n*** End Patch\n"
+		_, _, err = ApplyPatch(t.Context(), testMutator(dir), ambigPatch)
+		if _, ok := errors.AsType[*PatchMismatchError](err); !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		got, err = os.ReadFile(ambigPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != ambigOrig {
+			t.Fatalf("file mutated on ambiguous hinted fallback:\n%q", string(got))
+		}
+	})
+
+	t.Run("explicit deleted blank line disables fallback", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "delblank.txt")
+		orig := "alpha\nbeta\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: delblank.txt\n@@\n alpha\n-\n beta\n*** End Patch\n"
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+		if _, ok := errors.AsType[*PatchMismatchError](err); !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != orig {
+			t.Fatalf("file mutated:\n%q", string(got))
+		}
+	})
+
+	t.Run("single non-blank line or boundary blank context disables fallback", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "single.txt")
+		orig := "top\nalpha\n\nbeta\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cases := []string{
+			// Leading blank context line + single non-blank line.
+			"*** Begin Patch\n*** Update File: single.txt\n@@\n \n-top\n+TOP\n*** End Patch\n",
+			// Leading blank context line with 2 non-blank lines.
+			"*** Begin Patch\n*** Update File: single.txt\n@@\n \n alpha\n-beta\n+BETA\n*** End Patch\n",
+			// Trailing blank context line with 2 non-blank lines.
+			"*** Begin Patch\n*** Update File: single.txt\n@@\n alpha\n-beta\n+BETA\n \n*** End Patch\n",
+		}
+		for _, patch := range cases {
+			_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+			if _, ok := errors.AsType[*PatchMismatchError](err); !ok {
+				t.Fatalf("patch %q: err = %v, want *PatchMismatchError", patch, err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != orig {
+				t.Fatalf("file mutated for patch %q:\n%q", patch, string(got))
+			}
+		}
+	})
+
+	t.Run("ambiguous at tightest fuzzy tier refuses without loosening", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "tiers.txt")
+		orig := "  alpha\n\n  beta\n\n\talpha\n\n\tbeta\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: tiers.txt\n@@\n alpha\n-beta\n+BETA\n*** End Patch\n"
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+		if _, ok := errors.AsType[*PatchMismatchError](err); !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != orig {
+			t.Fatalf("file mutated:\n%q", string(got))
+		}
+	})
+
+	t.Run("hint past unique match falls back to pos and multi-hunk continues after matched end", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "multi.js")
+		orig := "}\n\nfunction first() {\n  return 1\n}\n// later anchor\nfunction second() {\n  return 2\n}\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: multi.js\n@@ // later anchor\n }\n-function first() {\n+function firstRenamed() {\n@@\n function second() {\n-  return 2\n+  return 3\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+			t.Fatalf("ApplyPatch failed: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "}\n\nfunction firstRenamed() {\n  return 1\n}\n// later anchor\nfunction second() {\n  return 3\n}\n"
+		if string(got) != want {
+			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
+		}
+	})
+
+	t.Run("explicit blank context between deletions preserves file blank line", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "para.txt")
+		orig := "p1a\np1b\n\np2a\np2b\n\nend\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Omitted blank line before "end" activates blank-line fallback; the
+		// explicit blank context between -p1b and -p2a must keep the file gap.
+		patch := "*** Begin Patch\n*** Update File: para.txt\n@@\n p1a\n-p1b\n \n-p2a\n p2b\n end\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+			t.Fatalf("ApplyPatch failed: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "p1a\n\np2b\n\nend\n"
+		if string(got) != want {
+			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
+		}
+
+		// Multiple blank context lines in the patch must not duplicate a single file blank line.
+		dupPath := filepath.Join(dir, "para_dup.txt")
+		if err := os.WriteFile(dupPath, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dupPatch := "*** Begin Patch\n*** Update File: para_dup.txt\n@@\n p1a\n-p1b\n \n \n-p2a\n p2b\n end\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), dupPatch); err != nil {
+			t.Fatalf("ApplyPatch failed: %v", err)
+		}
+		got, err = os.ReadFile(dupPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
+		}
+	})
+
+	t.Run("extra blank context between deletions does not invent blank line", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "nobrk.txt")
+		orig := "p1a\np1b\np2a\np2b\n\nend\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: nobrk.txt\n@@\n p1a\n-p1b\n \n-p2a\n p2b\n end\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), patch); err != nil {
+			t.Fatalf("ApplyPatch failed: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "p1a\np2b\n\nend\n"
+		if string(got) != want {
+			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
+		}
+	})
+
+	t.Run("additions around explicit blank context between deletions keep patch order", func(t *testing.T) {
+		t.Parallel()
+		orig := "top\ndrop1\n\ndrop2\n\nbot\n"
+		cases := []struct {
+			name  string
+			patch string
+			want  string
+		}{
+			{
+				name:  "blank context before addition",
+				patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n top\n-drop1\n \n+added\n-drop2\n bot\n*** End Patch\n",
+				want:  "top\n\nadded\n\nbot\n",
+			},
+			{
+				name:  "addition before blank context",
+				patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n top\n-drop1\n+added\n \n-drop2\n bot\n*** End Patch\n",
+				want:  "top\nadded\n\n\nbot\n",
+			},
+			{
+				name:  "additions on both sides of blank context",
+				patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n top\n-drop1\n+added1\n \n+added2\n-drop2\n bot\n*** End Patch\n",
+				want:  "top\nadded1\n\nadded2\n\nbot\n",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				path := filepath.Join(dir, "f.txt")
+				if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := ApplyPatch(t.Context(), testMutator(dir), tc.patch); err != nil {
+					t.Fatalf("ApplyPatch failed: %v", err)
+				}
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != tc.want {
+					t.Fatalf("got:\n%q\nwant:\n%q", string(got), tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("additions around explicit blank context between context lines keep patch order", func(t *testing.T) {
+		t.Parallel()
+		orig := "p1\n\np2\n\np3\n"
+		cases := []struct {
+			name  string
+			patch string
+			want  string
+		}{
+			{
+				name:  "addition before blank context",
+				patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n p1\n+p1_more\n \n p2\n p3\n*** End Patch\n",
+				want:  "p1\np1_more\n\np2\n\np3\n",
+			},
+			{
+				name:  "addition after blank context",
+				patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n p1\n \n+p2_pre\n p2\n p3\n*** End Patch\n",
+				want:  "p1\n\np2_pre\np2\n\np3\n",
+			},
+			{
+				name:  "additions on both sides of blank context",
+				patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n p1\n+p1_more\n \n+p2_pre\n p2\n p3\n*** End Patch\n",
+				want:  "p1\np1_more\n\np2_pre\np2\n\np3\n",
+			},
+			{
+				name:  "repeated blank context does not duplicate file gap",
+				patch: "*** Begin Patch\n*** Update File: f.txt\n@@\n p1\n+p1_more\n \n \n p2\n p3\n*** End Patch\n",
+				want:  "p1\np1_more\n\np2\n\np3\n",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				path := filepath.Join(dir, "f.txt")
+				if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := ApplyPatch(t.Context(), testMutator(dir), tc.patch); err != nil {
+					t.Fatalf("ApplyPatch failed: %v", err)
+				}
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != tc.want {
+					t.Fatalf("got:\n%q\nwant:\n%q", string(got), tc.want)
+				}
+			})
+		}
+	})
+}
+
+func TestApplyPatch_ReportsCommittedEffectsInOrder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("one\ntwo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "drop.txt"), []byte("bye\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	patch := strings.Join([]string{
+		"*** Begin Patch",
+		"*** Add File: created.txt",
+		"+hello",
+		"*** Update File: keep.txt",
+		"*** Move to: moved.txt",
+		"@@",
+		"-one",
+		"+ONE",
+		" two",
+		"*** Delete File: drop.txt",
+		"*** End Patch",
+		"",
+	}, "\n")
+	_, effects, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	if err != nil {
+		t.Fatalf("ApplyPatch: %v", err)
+	}
+	want := []PatchEffect{
+		{Path: "created.txt"},
+		{Path: "keep.txt", Deleted: true},
+		{Path: "moved.txt"},
+		{Path: "drop.txt", Deleted: true},
+	}
+	if !slices.Equal(effects, want) {
+		t.Fatalf("effects = %+v, want %+v", effects, want)
+	}
+
+	// Coalesced run where section 1 commits and section 2 mismatches must still
+	// report section 1's committed write alongside the mismatch error.
+	partial := strings.Join([]string{
+		"*** Begin Patch",
+		"*** Update File: moved.txt",
+		"@@",
+		"-ONE",
+		"+UNO",
+		"*** Update File: moved.txt",
+		"@@",
+		"-missing",
+		"+nope",
+		"*** End Patch",
+		"",
+	}, "\n")
+	_, partialEffects, err := ApplyPatch(t.Context(), testMutator(dir), partial)
+	if _, ok := errors.AsType[*PatchMismatchError](err); !ok {
+		t.Fatalf("partial err = %v, want *PatchMismatchError", err)
+	}
+	if !slices.Equal(partialEffects, []PatchEffect{{Path: "moved.txt"}}) {
+		t.Fatalf("partial effects = %+v, want moved.txt written", partialEffects)
+	}
+
+	// Update + Move whose rename fails (destination is an existing directory)
+	// must return the rename error alongside the committed source write only.
+	blockedDir := filepath.Join(dir, "blocked_dir")
+	if err := os.Mkdir(blockedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failedMove := strings.Join([]string{
+		"*** Begin Patch",
+		"*** Update File: moved.txt",
+		"*** Move to: blocked_dir",
+		"@@",
+		"-UNO",
+		"+RENAMED_FAIL",
+		"*** End Patch",
+		"",
+	}, "\n")
+	_, moveEffects, err := ApplyPatch(t.Context(), testMutator(dir), failedMove)
+	if err == nil {
+		t.Fatal("expected rename failure when moving onto an existing directory")
+	}
+	if !slices.Equal(moveEffects, []PatchEffect{{Path: "moved.txt"}}) {
+		t.Fatalf("failed move effects = %+v, want only moved.txt written", moveEffects)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "moved.txt")); err != nil || !strings.Contains(string(got), "RENAMED_FAIL") {
+		t.Fatalf("moved.txt = %q, err=%v; want committed write before rename failure", got, err)
 	}
 }

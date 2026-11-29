@@ -311,12 +311,16 @@ export const SIDEBAR_WIDTH_DEFAULT = 280;
 // row's content overflows the rail and Hide sidebar paints outside the sidebar.
 export const SIDEBAR_WIDTH_MIN_TOUCH = 256;
 
+function pointerWidthFloor(fine: number, touch: number): number {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return fine;
+  return window.matchMedia("(any-pointer: coarse)").matches ? touch : fine;
+}
+
 /** The width floor for this input. A touch target is 44px, not 32px, so the
  * header's own content sets a higher floor there. Read at call time rather than
  * captured, because a 2-in-1 can gain or lose a touchscreen mid-session. */
 export function sidebarWidthMin(): number {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return SIDEBAR_WIDTH_MIN;
-  return window.matchMedia("(any-pointer: coarse)").matches ? SIDEBAR_WIDTH_MIN_TOUCH : SIDEBAR_WIDTH_MIN;
+  return pointerWidthFloor(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MIN_TOUCH);
 }
 
 export function clampSidebarWidth(value: number, min = sidebarWidthMin(), max = SIDEBAR_WIDTH_MAX): number {
@@ -326,24 +330,27 @@ export function clampSidebarWidth(value: number, min = sidebarWidthMin(), max = 
 
 // Desktop Overview sidebar width bounds, in CSS pixels. Narrow desktop
 // viewports (900-1200px) cap below OVERVIEW_WIDTH_MAX so the rail and
-// workspace column keep a comfortable reading floor.
+// workspace column keep a comfortable reading floor. Coarse pointers raise the
+// floor to 340px so all six 44px-tap-floor tabs fit without horizontal clipping.
 export const OVERVIEW_WIDTH_MIN = 280;
+export const OVERVIEW_WIDTH_MIN_TOUCH = 340;
 export const OVERVIEW_WIDTH_MAX = 640;
 export const OVERVIEW_WIDTH_DEFAULT = 320;
 const OVERVIEW_VIEWPORT_RESERVE = 560;
 
-export function overviewWidthMax(viewportWidth?: number): number {
-  if (viewportWidth === undefined || !Number.isFinite(viewportWidth)) return OVERVIEW_WIDTH_MAX;
-  return Math.min(
-    OVERVIEW_WIDTH_MAX,
-    Math.max(OVERVIEW_WIDTH_MIN, Math.round(viewportWidth - OVERVIEW_VIEWPORT_RESERVE)),
-  );
+export function overviewWidthMin(): number {
+  return pointerWidthFloor(OVERVIEW_WIDTH_MIN, OVERVIEW_WIDTH_MIN_TOUCH);
 }
 
-export function clampOverviewWidth(value: number, viewportWidth?: number): number {
-  const max = overviewWidthMax(viewportWidth);
-  if (!Number.isFinite(value)) return Math.min(max, OVERVIEW_WIDTH_DEFAULT);
-  return Math.round(Math.min(max, Math.max(OVERVIEW_WIDTH_MIN, value)));
+export function overviewWidthMax(viewportWidth?: number, min = overviewWidthMin()): number {
+  if (viewportWidth === undefined || !Number.isFinite(viewportWidth)) return OVERVIEW_WIDTH_MAX;
+  return Math.min(OVERVIEW_WIDTH_MAX, Math.max(min, Math.round(viewportWidth - OVERVIEW_VIEWPORT_RESERVE)));
+}
+
+export function clampOverviewWidth(value: number, viewportWidth?: number, min = overviewWidthMin()): number {
+  const max = overviewWidthMax(viewportWidth, min);
+  if (!Number.isFinite(value)) return Math.min(max, Math.max(min, OVERVIEW_WIDTH_DEFAULT));
+  return Math.round(Math.min(max, Math.max(min, value)));
 }
 
 // Numeric prefs persist as a plain base-10 string. Anything unparseable
@@ -550,7 +557,7 @@ function loadInitialState(): Omit<
     phoneDensity,
     sidebarHidden: readBool("sidebarHidden", false),
     sidebarWidth: readNumber("sidebarWidth", SIDEBAR_WIDTH_DEFAULT, clampSidebarWidth),
-    overviewWidth: readNumber("overviewWidth", OVERVIEW_WIDTH_DEFAULT, (value) => clampOverviewWidth(value)),
+    overviewWidth: readNumber("overviewWidth", clampOverviewWidth(OVERVIEW_WIDTH_DEFAULT), clampOverviewWidth),
     sidebarGrouping: readEnum("sidebarGrouping", SIDEBAR_GROUPING_VALUES, "project-host"),
     sessionListStyle: {
       phone: readSessionListStyle("phone"),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -211,4 +212,108 @@ func TestForwardedHostReadAdmitsOnlyOrderFreeReads(t *testing.T) {
 			t.Fatalf("invalid ref concurrentForwardedRequest = (%q, %v), want inline (false)", pool, ok)
 		}
 	})
+
+	t.Run("concurrentForwardedRequest routes evener/thread/metadata/read to target host or local pool", func(t *testing.T) {
+		remoteParams, _ := json.Marshal(appwire.ThreadMetadataReadParams{Ref: "m4:0123"})
+		if pool, ok := concurrentForwardedRequest(appwire.MethodEvenerThreadMetadataRead, remoteParams); !ok || pool != "m4" {
+			t.Fatalf("remote ref concurrentForwardedRequest = (%q, %v), want (%q, true)", pool, ok, "m4")
+		}
+		trimmedParams, _ := json.Marshal(appwire.ThreadMetadataReadParams{Ref: " m4:0123\t"})
+		if pool, ok := concurrentForwardedRequest(appwire.MethodEvenerThreadMetadataRead, trimmedParams); !ok || pool != "m4" {
+			t.Fatalf("trimmed remote ref concurrentForwardedRequest = (%q, %v), want (%q, true)", pool, ok, "m4")
+		}
+		localParams, _ := json.Marshal(appwire.ThreadMetadataReadParams{Ref: "local:0123"})
+		if pool, ok := concurrentForwardedRequest(appwire.MethodEvenerThreadMetadataRead, localParams); !ok || pool != appwire.LocalSourceID {
+			t.Fatalf("local ref concurrentForwardedRequest = (%q, %v), want (%q, true)", pool, ok, appwire.LocalSourceID)
+		}
+		emptyRefParams, _ := json.Marshal(appwire.ThreadMetadataReadParams{Ref: ""})
+		if pool, ok := concurrentForwardedRequest(appwire.MethodEvenerThreadMetadataRead, emptyRefParams); ok {
+			t.Fatalf("empty ref concurrentForwardedRequest = (%q, %v), want inline (false)", pool, ok)
+		}
+		invalidRefParams, _ := json.Marshal(appwire.ThreadMetadataReadParams{Ref: "not-a-ref"})
+		if pool, ok := concurrentForwardedRequest(appwire.MethodEvenerThreadMetadataRead, invalidRefParams); ok {
+			t.Fatalf("invalid ref concurrentForwardedRequest = (%q, %v), want inline (false)", pool, ok)
+		}
+		if pool, ok := concurrentForwardedRequest(appwire.MethodEvenerThreadMetadataRead, json.RawMessage(`{`)); ok {
+			t.Fatalf("malformed json concurrentForwardedRequest = (%q, %v), want inline (false)", pool, ok)
+		}
+	})
+}
+
+// Stalled metadata previews against an unresponsive SSH host must fill only
+// that host's ConcurrentRequest pool and fail fast with Unavailable rather than
+// parking the connection's serial worker behind slowReadSlots. Healthy local
+// metadata previews and inline requests on the same socket continue to answer.
+func TestThreadMetadataReadStalledPeerReturnsUnavailableWithoutBlockingHealthyRequests(t *testing.T) {
+	gate, openGate := remoteGate()
+	defer openGate()
+
+	const localID = "02wMz5Txv5aIxgf9yMeta6"
+	const localRef = "local:" + localID
+	localCfg, _ := seedPastMetadataSession(t, localID)
+
+	remote, calls, _ := scriptedAdminRemote(t, func(method string, _ json.RawMessage) hostAdminReply {
+		if method == appwire.MethodEvenerThreadMetadataRead {
+			<-gate
+			return hostAdminReply{result: appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "stalled"}}}
+		}
+		return okReply()
+	}, true)
+	sources, hosts := scriptedRemoteHost(t, remote, true)
+	localCfg.RemoteHostRegistry = hosts
+	server := newHubAppServer(testWebConfig(t, localCfg), sources)
+	wire := httptest.NewServer(http.HandlerFunc(server.ServeWebSocket))
+	t.Cleanup(wire.Close)
+	client := dialHubRPC(t, wire)
+	t.Cleanup(func() { _ = client.Close() })
+	mustInitializeHubClient(t, client)
+
+	heldReads := func() int {
+		n := 0
+		for _, call := range calls() {
+			if call.method == appwire.MethodEvenerThreadMetadataRead {
+				n++
+			}
+		}
+		return n
+	}
+
+	requestMetadata := func(ref string) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			var resp appwire.ThreadReadResponse
+			done <- client.Request(context.Background(), appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: ref}, &resp)
+		}()
+		return done
+	}
+
+	for i := 1; ; i++ {
+		if i > 1000 {
+			t.Fatal("stalled peer metadata pool never filled")
+		}
+		done := requestMetadata(fmt.Sprintf("m4:stalled_%d", i))
+		testwait.Until(t, "metadata read to reach stalled peer or return Unavailable", func() bool {
+			return len(done) > 0 || heldReads() == i
+		})
+		if len(done) == 0 {
+			continue
+		}
+		var wireErr appwire.WireError
+		if err := <-done; !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeUnavailable {
+			t.Fatalf("overflow metadata read %d answered %v, want Unavailable", i, err)
+		}
+		break
+	}
+	if heldReads() == 0 {
+		t.Fatal("first metadata read was refused before reaching the stalled peer")
+	}
+
+	// A healthy local metadata preview uses its own pool and answers immediately.
+	if err := answerOf(t, requestMetadata(localRef)); err != nil {
+		t.Fatalf("healthy local metadata read while peer pool is full: %v", err)
+	}
+	// An inline serial-worker request also answers immediately.
+	if err := answerOf(t, hostRequest(client, appwire.MethodEvenerPluginEnable)); err != nil {
+		t.Fatalf("inline request while peer metadata pool is full: %v", err)
+	}
 }

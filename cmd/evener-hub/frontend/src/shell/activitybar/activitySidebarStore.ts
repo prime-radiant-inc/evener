@@ -313,6 +313,23 @@ export function activitySidebarReturnFocusTarget(tab: ActivityTab): HTMLElement 
   );
 }
 
+/** Focus the visible return target if Overview is still closed. */
+export function restoreActivitySidebarReturnFocus(): void {
+  if (!activitySidebarStore.getState().open) {
+    activitySidebarReturnFocusTarget(activitySidebarStore.getState().tab)?.focus();
+  }
+}
+
+/** Defer return focus until the next animation frame so mobile overlays reveal
+ * their underlying pane first, storing the pending frame id for cancellation. */
+export function scheduleActivitySidebarReturnFocus(frameRef: { current: number | null }): void {
+  if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+  frameRef.current = requestAnimationFrame(() => {
+    frameRef.current = null;
+    restoreActivitySidebarReturnFocus();
+  });
+}
+
 export function useActivitySidebarStore<T>(selector: (state: ActivitySidebarState) => T): T {
   return useStore(activitySidebarStore, selector);
 }

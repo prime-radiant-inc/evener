@@ -1,6 +1,8 @@
 .singleScrollPanel {
   overflow: hidden;
-  /* The drawer is portaled outside the shell's keyboard padding. */
+  /* The drawer is portaled outside the shell's keyboard padding and sits at
+   * top: 0, so it owns top safe-area clearance in both inline and compact modes. */
+  padding-top: env(safe-area-inset-top, 0px);
   max-height: calc(100dvh - var(--keyboard-inset, 0px));
 }
 
@@ -8,38 +10,47 @@
   --overlay-header-actions-display: none;
 }
 
-/* The drawer owns the entire Home Screen while open. Keep its rows inside
- * the safe reading width and give its actions the free edge below the clock. */
-.singleScrollPanel:is(.left, .right) {
-  --overlay-actions-placement: edge;
-  left: 0;
-  width: 100vw;
-  padding-left: var(--home-safe-left, 0px);
-  padding-right: var(--home-safe-right, 0px);
-  background-clip: content-box;
+.compactHeader:focus {
+  outline: none;
 }
 
-.left {
-  --overlay-actions-left: calc(var(--home-safe-left) / 2);
-  --overlay-actions-offset: -50%;
+/* Untransformed dialog shell when a fixed edge gutter shares the modal
+ * FocusScope: compound specificity beats Sheet's .slideLeft (0,1,0) and
+ * .slideLeft[data-motion="closing"] (0,2,0) regardless of CSS chunk order,
+ * keeping fixed gutter controls viewport-anchored during enter/exit while
+ * .drawerSurface carries the slideLeft motion and reading surface. */
+.singleScrollPanel.gutterHost,
+.singleScrollPanel.gutterHost[data-motion="closing"] {
+  animation: none;
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  padding-top: 0;
+  --glass-layer-fill: transparent;
+  --glass-layer-filter: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
-.right {
-  --overlay-actions-right: calc(var(--home-safe-right) / 2);
-  --overlay-actions-offset: 50%;
+.drawerSurface {
+  composes: docked from "../../styles/surface.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class */
+  composes: slideLeft from "../../styles/motion.module.css";
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  width: 100%;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  border-right: 1px solid var(--edge);
+  box-shadow: var(--shadow-overlay);
 }
 
-/* An inner display can fit the drawer controls beside the list even when
- * the chosen text size leaves too little room for a persistent Board. */
-@media (min-width: 600px) and (min-height: 600px) {
-  .singleScrollPanel.inside {
-    --drawer-action-strip: var(--space-9);
-    --overlay-actions-placement: edge;
-    --overlay-actions-right: calc(var(--drawer-action-strip) / 2);
-    --overlay-actions-offset: 50%;
-    padding-right: var(--drawer-action-strip);
-    padding-top: env(safe-area-inset-top, 0px);
-  }
+:global(body[data-iphone-glass]) .drawerSurface {
+  background: var(--glass-panel);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--glass-shadow);
 }
 
 /* The rail fills the drawer flush: the sheet body's own inset made the rail
