@@ -776,3 +776,88 @@ func TestServeWebSocketPoolFullAdvisoryForgetsADrainedPool(t *testing.T) {
 		t.Fatalf("advisories = %d, want one per time the pool filled in:\n%s", n, logged())
 	}
 }
+
+// TestServeWebSocketConcurrentRequestRunsWhileSerialHandlerBlocks pins that an
+// initialized request admitted by ConcurrentRequest enters its pool directly
+// from receiveInbound instead of waiting behind an inline serial handler on the
+// same connection (such as a reconnect mutation-status query arriving behind an
+// in-flight upload on a shared SSH bridge).
+func TestServeWebSocketConcurrentRequestRunsWhileSerialHandlerBlocks(t *testing.T) {
+	server := NewServer(ServerConfig{
+		ServerName: "test-server",
+		Version:    "test",
+		SourceID:   "local",
+		ConcurrentRequest: func(method string, _ json.RawMessage) (string, bool) {
+			return "local", method == appwire.MethodEvenerMutationStatus
+		},
+	})
+	uploadEntered := make(chan struct{}, 1)
+	uploadRelease := make(chan struct{})
+	t.Cleanup(func() { close(uploadRelease) })
+	HandleTyped(server.Router(), appwire.MethodTurnStart, func(_ context.Context, _ appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+		uploadEntered <- struct{}{}
+		<-uploadRelease
+		return appwire.TurnStartResponse{Turn: appwire.Turn{ID: "turn_upload"}}, nil
+	})
+	HandleTyped(server.Router(), appwire.MethodEvenerMutationStatus, func(_ context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+		return appwire.MutationStatusResponse{
+			Receipts: []appwire.MutationReceipt{{
+				ClientMutationID: params.ClientMutationIDs[0],
+				Disposition:      appwire.MutationDispositionApplied,
+				ProjectionState:  appwire.MutationProjectionReflected,
+			}},
+		}, nil
+	})
+	httpServer := serveWebSocketHTTP(t, server)
+	client := dialAppWireClient(t, httpServer)
+	ctx := context.Background()
+
+	uploadDone := make(chan error, 1)
+	go func() {
+		_, err := client.TurnStart(ctx, appwire.TurnStartParams{
+			Ref:                "local:th_1",
+			ClientMutationID:   "cm_upload_1",
+			ExpectedInstanceID: "inst_1",
+			Input:              []appwire.InputItem{{Type: "file", Name: "big.bin", MediaType: "application/octet-stream", Data: []byte("abc")}},
+		})
+		uploadDone <- err
+	}()
+	select {
+	case <-uploadEntered:
+	case err := <-uploadDone:
+		t.Fatalf("TurnStart returned before entering handler: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the serial upload handler to start running")
+	}
+
+	statusDone := make(chan appwire.MutationStatusResponse, 1)
+	statusErr := make(chan error, 1)
+	go func() {
+		var resp appwire.MutationStatusResponse
+		err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{
+			Ref:               "local:th_1",
+			ClientMutationIDs: []string{"cm_upload_1"},
+		}, &resp)
+		if err != nil {
+			statusErr <- err
+			return
+		}
+		statusDone <- resp
+	}()
+
+	select {
+	case err := <-statusErr:
+		t.Fatalf("MutationStatus failed while upload was in flight: %v", err)
+	case resp := <-statusDone:
+		if len(resp.Receipts) != 1 || resp.Receipts[0].ClientMutationID != "cm_upload_1" || resp.Receipts[0].Disposition != appwire.MutationDispositionApplied {
+			t.Fatalf("MutationStatus receipts = %+v, want applied receipt for cm_upload_1", resp.Receipts)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("MutationStatus stalled behind the blocked inline TurnStart handler on the same connection")
+	}
+
+	uploadRelease <- struct{}{}
+	if err := waitFor(t, "the upload handler to complete after release", uploadDone); err != nil {
+		t.Fatalf("TurnStart failed after release: %v", err)
+	}
+}

@@ -414,6 +414,99 @@ func TestHubRPCThreadStartWithFileDeliversInitialTurnAndServesScratchDoc(t *test
 	}
 }
 
+// TestRemoteBridgeMutationStatusReturnsCommittedReceiptWhileUploadRuns pins the
+// shared SSH bridge path: when a peer hub running concurrentForwardedRequest
+// handles a file upload inline on the bridge connection's serial worker, a
+// reconnect evener/mutation/status over that same bridge still returns its
+// committed receipt immediately without waiting for the upload handler to exit.
+func TestRemoteBridgeMutationStatusReturnsCommittedReceiptWhileUploadRuns(t *testing.T) {
+	t.Parallel()
+	peer := appserver.NewServer(appserver.ServerConfig{
+		ServerName:        "peer-hub",
+		SourceID:          "local",
+		ConcurrentRequest: concurrentForwardedRequest,
+	})
+	uploadEntered := make(chan struct{}, 1)
+	uploadRelease := make(chan struct{})
+	t.Cleanup(func() { close(uploadRelease) })
+	appserver.HandleTyped(peer.Router(), appwire.MethodTurnStart, func(_ context.Context, _ appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+		uploadEntered <- struct{}{}
+		<-uploadRelease
+		return appwire.TurnStartResponse{Turn: appwire.Turn{ID: "turn_bridge_upload"}}, nil
+	})
+	appserver.HandleTyped(peer.Router(), appwire.MethodEvenerMutationStatus, func(_ context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+		return appwire.MutationStatusResponse{
+			Receipts: []appwire.MutationReceipt{{
+				ClientMutationID: params.ClientMutationIDs[0],
+				Disposition:      appwire.MutationDispositionApplied,
+				ThreadID:         "th_remote",
+				ProjectionState:  appwire.MutationProjectionReflected,
+			}},
+		}, nil
+	})
+
+	peerHTTP := httptest.NewServer(http.HandlerFunc(peer.ServeWebSocket))
+	defer peerHTTP.Close()
+	bridgeClient := dialHubRPC(t, peerHTTP)
+	defer bridgeClient.Close()
+	mustInitializeHubClient(t, bridgeClient)
+	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
+		return bridgeClient, nil
+	})
+
+	uploadDone := make(chan error, 1)
+	go func() {
+		_, err := bridgeClient.TurnStart(t.Context(), appwire.TurnStartParams{
+			Ref:                "local:th_remote",
+			ClientMutationID:   "cm_bridge_1",
+			ExpectedInstanceID: "inst_remote",
+			Input:              []appwire.InputItem{{Type: "file", Name: "report.csv", MediaType: "text/csv", Data: []byte("a,b\n1,2\n")}},
+		})
+		uploadDone <- err
+	}()
+	select {
+	case <-uploadEntered:
+	case err := <-uploadDone:
+		t.Fatalf("upload returned before entering peer handler: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for peer upload handler to start")
+	}
+
+	statusDone := make(chan appwire.MutationStatusResponse, 1)
+	statusErr := make(chan error, 1)
+	go func() {
+		resp, err := source.MutationStatus(t.Context(), appwire.MutationStatusParams{
+			Ref:               "h1:th_remote",
+			ClientMutationIDs: []string{"cm_bridge_1"},
+		})
+		if err != nil {
+			statusErr <- err
+			return
+		}
+		statusDone <- resp
+	}()
+	select {
+	case err := <-statusErr:
+		t.Fatalf("MutationStatus over shared bridge failed while upload was in flight: %v", err)
+	case resp := <-statusDone:
+		if len(resp.Receipts) != 1 || resp.Receipts[0].ClientMutationID != "cm_bridge_1" || resp.Receipts[0].Disposition != appwire.MutationDispositionApplied {
+			t.Fatalf("MutationStatus receipts = %+v, want applied receipt for cm_bridge_1", resp.Receipts)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("MutationStatus stalled behind inline upload over shared SSH bridge")
+	}
+
+	uploadRelease <- struct{}{}
+	select {
+	case err := <-uploadDone:
+		if err != nil {
+			t.Fatalf("upload failed after release: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for upload completion after release")
+	}
+}
+
 // The persisted journal shape is the module's own strict format: a terminal
 // applied record with a hashed payload. A cold session must answer from it with
 // no daemon and no spawn.

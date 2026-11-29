@@ -231,7 +231,45 @@ func (c *Connection) receiveInbound(ctx context.Context, msg appwire.Message) bo
 		}()
 		return true
 	}
+	// Initialized requests admitted by ConcurrentRequest are explicitly safe to
+	// run out of order against every other request on the connection, so admit
+	// them to their bounded pool here rather than queueing behind an inline
+	// serial handler (such as an upload on a shared SSH bridge).
+	if handled, alive := c.tryDispatchConcurrentRequest(ctx, msg, func(resp appwire.Message) bool {
+		return c.enqueueReaderReply(msg, resp)
+	}); handled {
+		return alive
+	}
 	return c.enqueueRequest(ctx, msg)
+}
+
+// tryDispatchConcurrentRequest checks whether msg is an initialized request
+// admitted by ServerConfig.ConcurrentRequest (excluding slow-read and
+// subscription-managed methods owned by executeOrdered) and, if so, either
+// refuses it when its pool is saturated or spawns it onto its own goroutine.
+// refuse delivers a pool-full reply and reports whether the connection stayed
+// alive.
+func (c *Connection) tryDispatchConcurrentRequest(ctx context.Context, msg appwire.Message, refuse func(appwire.Message) bool) (handled bool, alive bool) {
+	concurrent := c.server.cfg.ConcurrentRequest
+	if msg.Request == nil || concurrent == nil || !c.isInitialized() {
+		return false, true
+	}
+	method := msg.Request.Method
+	if concurrentDispatchMethod(method) || method == appwire.MethodThreadUnsubscribe {
+		return false, true
+	}
+	pool, ok := concurrent(method, msg.Request.Params)
+	if !ok {
+		return false, true
+	}
+	if refusal := c.tryRequestSlot(ctx, pool); refusal != "" {
+		return true, refuse(appwire.ErrorMessage(msg.Request.ID, appwire.Unavailable(refusal)))
+	}
+	go func() {
+		defer c.releaseRequestSlot(pool)
+		c.handleAndEnqueue(ctx, msg)
+	}()
+	return true, true
 }
 
 // backpressureRefusal mints the in-band refusal for a retry-safe mutation
@@ -498,20 +536,15 @@ func (c *Connection) executeOrdered(ctx context.Context, msg appwire.Message) {
 		}()
 		return
 	}
-	if concurrent := c.server.cfg.ConcurrentRequest; msg.Request != nil && concurrent != nil && c.isInitialized() {
-		if pool, ok := concurrent(msg.Request.Method, msg.Request.Params); ok {
-			if refusal := c.tryRequestSlot(ctx, pool); refusal != "" {
-				c.recoverPanic(msg, func() {
-					c.enqueueDispatched(ctx, appwire.ErrorMessage(msg.Request.ID, appwire.Unavailable(refusal)))
-				})
-				return
-			}
-			go func() {
-				defer c.releaseRequestSlot(pool)
-				c.handleAndEnqueue(ctx, msg)
-			}()
-			return
-		}
+	// Frames pipelined before initialize finished entered c.requests while
+	// isInitialized() was false; admit any ConcurrentRequest among them now.
+	if handled, _ := c.tryDispatchConcurrentRequest(ctx, msg, func(resp appwire.Message) bool {
+		c.recoverPanic(msg, func() {
+			c.enqueueDispatched(ctx, resp)
+		})
+		return true
+	}); handled {
+		return
 	}
 	c.handleAndEnqueue(ctx, msg)
 }
