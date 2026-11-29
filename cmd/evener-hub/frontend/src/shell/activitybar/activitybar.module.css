@@ -30,6 +30,7 @@
  * the rail's Show chip so both sidebars collapse to the same gesture. */
 .chipBar {
   composes: chip from "../../styles/dockedEdge.module.css";
+  right: 0;
 }
 
 /* Lift the leaving pane out of the content row on its first exit frame. The
@@ -80,6 +81,12 @@
 .sidebar:not(.sidebarMobile) .head {
   align-items: center;
   padding: var(--space-3);
+}
+
+@media (any-pointer: coarse) {
+  .sidebar:not(.sidebarMobile) .head {
+    padding-block: var(--space-2);
+  }
 }
 
 .scopeBar {

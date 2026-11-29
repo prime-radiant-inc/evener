@@ -10,6 +10,9 @@ import { connectionStore, resetConnectionStoreForTests } from "../../stores/conn
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { prefsStore, resetPrefsStoreForTests, SIDEBAR_WIDTH_MAX } from "../../stores/prefs";
 import { activityClient } from "../../stores/sessionActivityTestUtils";
+import buttonStyles from "../../widgets/button/button.module.css";
+import iconButtonStyles from "../../widgets/iconbutton/iconbutton.module.css";
+import { requireClass } from "../../widgets/internal/requireClass";
 import { ActivitySidebar, OVERVIEW_WIDTH_PROPERTY } from "../activitybar/ActivitySidebar";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { chromeStore, resetChromeStoreForTests } from "../chromeStore";
@@ -129,7 +132,15 @@ describe("hide / show", () => {
     expect(prefsStore.getState().sidebarHidden).toBe(true);
     expect(screen.queryByTestId("rail-search")).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: /show sidebar/i }));
+    const show = screen.getByRole("button", { name: /show sidebar/i });
+    expect(show.closest("[data-rail-chip]")).toBe(show.parentElement);
+    expect(show.classList.contains(requireClass(buttonStyles.quiet, "button.module.css", "quiet"))).toBe(true);
+    expect(show.classList.contains(requireClass(buttonStyles.secondary, "button.module.css", "secondary"))).toBe(false);
+    expect(show.classList.contains(requireClass(iconButtonStyles.squareMd, "iconbutton.module.css", "squareMd"))).toBe(
+      true,
+    );
+
+    await user.click(show);
     expect(prefsStore.getState().sidebarHidden).toBe(false);
     expect(screen.getByTestId("rail-search")).toBeTruthy();
   });

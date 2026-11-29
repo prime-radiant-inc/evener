@@ -58,17 +58,15 @@ func TestServeWebSocketHandlesAppWire(t *testing.T) {
 	}
 }
 
-// TestServeWebSocketNegotiatesPerMessageDeflate pins the server's transport
-// compression defaults: a peer that offers RFC 7692 permessage-deflate gets a
-// negotiated extension with no context takeover in either direction, and a
-// peer that offers nothing keeps an uncompressed connection. Both peers
-// round-trip a payload larger than the compression threshold, so the assertion
-// covers the negotiated transport rather than whichever bytes a frame carried.
-func TestServeWebSocketNegotiatesPerMessageDeflate(t *testing.T) {
-	const compressionThreshold = 512
+// TestServeWebSocketDeclinesPerMessageDeflate pins that the server never
+// negotiates RFC 7692 permessage-deflate, even when the peer offers it; see
+// ServeWebSocket for why. A payload larger than the dialer's compression
+// threshold still round-trips, so the assertion covers the transport rather
+// than whichever bytes a frame carried.
+func TestServeWebSocketDeclinesPerMessageDeflate(t *testing.T) {
 	largePreview := strings.Repeat("compressed scrollback line ", 256)
-	if len(largePreview) <= 2*compressionThreshold {
-		t.Fatalf("test payload (%d bytes) must exceed twice the compression threshold (%d bytes)", len(largePreview), compressionThreshold)
+	if len(largePreview) <= 2*appwire.WebSocketCompressionThreshold {
+		t.Fatalf("test payload (%d bytes) must exceed twice the compression threshold (%d bytes)", len(largePreview), appwire.WebSocketCompressionThreshold)
 	}
 
 	server := NewServer(ServerConfig{ServerName: "test-server", Version: "test", SourceID: "local"})
@@ -99,38 +97,29 @@ func TestServeWebSocketNegotiatesPerMessageDeflate(t *testing.T) {
 		}
 	}
 
-	t.Run("offering permessage-deflate", func(t *testing.T) {
-		ctx := context.Background()
-		wsConn, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{
-			HTTPClient:      httpServer.Client(),
-			CompressionMode: websocket.CompressionNoContextTakeover,
-		})
-		if err != nil {
-			t.Fatalf("dial: %v", err)
-		}
-		ext := resp.Header.Get("Sec-WebSocket-Extensions")
-		for _, want := range []string{"permessage-deflate", "server_no_context_takeover", "client_no_context_takeover"} {
-			if !strings.Contains(ext, want) {
-				t.Fatalf("Sec-WebSocket-Extensions = %q, want it to contain %q", ext, want)
+	for _, tc := range []struct {
+		name string
+		mode websocket.CompressionMode
+	}{
+		{name: "offering permessage-deflate", mode: websocket.CompressionNoContextTakeover},
+		{name: "without permessage-deflate", mode: websocket.CompressionDisabled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			wsConn, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+				HTTPClient:           httpServer.Client(),
+				CompressionMode:      tc.mode,
+				CompressionThreshold: appwire.WebSocketCompressionThreshold,
+			})
+			if err != nil {
+				t.Fatalf("dial: %v", err)
 			}
-		}
-		roundTrip(t, wsConn)
-	})
-
-	t.Run("without permessage-deflate", func(t *testing.T) {
-		ctx := context.Background()
-		wsConn, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{
-			HTTPClient:      httpServer.Client(),
-			CompressionMode: websocket.CompressionDisabled,
+			if ext := resp.Header.Get("Sec-WebSocket-Extensions"); ext != "" {
+				t.Fatalf("Sec-WebSocket-Extensions = %q, want none", ext)
+			}
+			roundTrip(t, wsConn)
 		})
-		if err != nil {
-			t.Fatalf("dial: %v", err)
-		}
-		if ext := resp.Header.Get("Sec-WebSocket-Extensions"); ext != "" {
-			t.Fatalf("Sec-WebSocket-Extensions = %q, want none for a peer that offered none", ext)
-		}
-		roundTrip(t, wsConn)
-	})
+	}
 }
 
 func TestServeWebSocketPingsIdleReaderWhileBusyRPCHandlerRuns(t *testing.T) {

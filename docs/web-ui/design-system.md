@@ -190,8 +190,8 @@ losing the conversation that made the evidence relevant.
   Phones reflow speaker rows, controls and evidence rather than shrinking a desktop page;
   wide evidence scrolls within its surface instead of widening the page or shrinking targets.
 - **Keep session reading controls in the header.** On desktop, Find in session occupies the
-  session pane header's action slot as the same icon-only secondary square as the closed
-  Overview's Show chip; below 900px the header carries Find in session beside Overview as 44px
+  session pane header's action slot as an icon-only secondary square; below 900px the header
+  carries Find in session beside Overview as 44px
   icon controls (§12). On desktop, the ordinary composer menu leaves Find to the header and
   Overview to the sidebar's Hide/Show control, and retains Verbosity, turn verbs, and session
   management. Rail and embedded-column menus keep their existing inspection access. Mobile
@@ -1271,10 +1271,14 @@ changes, settings sections) change immediately without sliding.
 
 Each desktop docked rail carries its Hide toggle on the inner seam of its own header beside
 the workspace (trailing in the left Sessions rail header, leading in the right Overview's
-top chrome row above its scope breadcrumb) and, once hidden, a Show chip at the outer shell edge: Show
-sidebar for the left rail, Show Overview for the right Overview sidebar. The control uses
-that rail's symbol (`sidebar.leading` or
-`sidebar.trailing`), so the inside toggle and the edge chip read as the same control.
+top chrome row above its scope breadcrumb) and, once hidden, places its matching quiet `md`
+Show control inside the workspace's top header/tab chrome row at that corner without reserving
+an outer column that squeezes the pane: Show sidebar at top-left for the left rail, Show
+Overview at top-right for the right Overview sidebar. Only the screen-edge top header or
+visible tab strip reserves corner clearance for a collapsed control while pane borders, bodies,
+composers and status bars span full width. The control uses that rail's symbol
+(`sidebar.leading` or `sidebar.trailing`), so the inside toggle and the corner control read as
+the same control.
 
 ---
 
