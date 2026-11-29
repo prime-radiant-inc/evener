@@ -1,17 +1,22 @@
 import styles from "../../styles/actionSymbol.module.css";
 
-// Send and Start share one upright submit arrow.
+// Send and Start share one paper airplane: the app's one "send it off" mark,
+// drawn on the composer glyphs' 14-unit stroke grid in currentColor. The
+// actionSymbol class owns the size, so it matches the Steer wheel, the Stop
+// sign and the clip beside it in both pointer modes.
 export function SendIcon() {
   return (
-    <svg viewBox="0 0 14 14" className={styles.symbol} aria-hidden="true">
-      <path
-        d="M7 12.2V1.8 M2.7 6.1 7 1.8l4.3 4.3"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+    <svg
+      viewBox="0 0 14 14"
+      className={styles.symbol}
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M12.8 1.2 8.8 12.8 6.4 7.6 1.2 5.2Z M12.8 1.2 6.4 7.6" />
     </svg>
   );
 }

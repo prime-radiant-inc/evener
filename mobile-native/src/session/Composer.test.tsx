@@ -251,12 +251,12 @@ describe("Composer", () => {
 		expect(card.props.style).toMatchObject({ marginBottom: 4 });
 	});
 
-	it("carries the send label on the upward arrow and sends when enabled", () => {
+	it("carries the send label on the paper airplane and sends when enabled", () => {
 		const { props, tree } = composer();
 		const send = pressable(tree, "Queue message");
 		expect(send?.props.accessibilityState).toMatchObject({ disabled: false });
 		expect(send?.findByType("SymbolView" as never).props).toMatchObject({
-			name: "arrow.up",
+			name: "paperplane.fill",
 			tintColor: light.onFill,
 		});
 		act(() => send?.props.onPress());
@@ -426,7 +426,7 @@ describe("Composer", () => {
 		const stop = pressable(tree, "Stop");
 		expect(stop?.props.accessibilityState).toMatchObject({ disabled: false });
 		expect(stop?.findByType("SymbolView" as never).props).toMatchObject({
-			name: "stop.fill",
+			name: "octagon.fill",
 			tintColor: light.onFill,
 		});
 		// The slot keeps the Send circle's shape, in the danger fill.

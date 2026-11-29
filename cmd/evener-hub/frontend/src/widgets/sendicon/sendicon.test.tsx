@@ -18,12 +18,12 @@ test("is decorative - no accessible name of its own", () => {
 // variant's currentColor rather than hardcoding a token of its own.
 test("draws an SVG stroked with currentColor", () => {
   const { container } = render(<SendIcon />);
-  const path = container.querySelector("svg path");
-  expect(path?.getAttribute("fill")).toBe("none");
-  expect(path?.getAttribute("stroke")).toBe("currentColor");
+  const svg = container.querySelector("svg");
+  expect(svg?.getAttribute("fill")).toBe("none");
+  expect(svg?.getAttribute("stroke")).toBe("currentColor");
 });
 
-test("uses the same submit arrow on each platform", () => {
+test("uses the same paper airplane on each platform", () => {
   const stub = vi.spyOn(navigator, "platform", "get");
   try {
     const paths = ["iPhone", "MacIntel", "Linux armv8l"].map((platform) => {
