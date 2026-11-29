@@ -517,4 +517,7 @@ test("mobile pane, composer card, and rail stylesheets cover LANDSCAPE_PHONE_QUE
       LANDSCAPE_PHONE_QUERY,
     );
   }
+  const railRowCss = readModuleCss(import.meta.url, "./rail/RailRow.module.css");
+  expect(railRowCss).toMatch(/:global\(\[data-mobile\]\)\s+\.actions\s*\{[^}]*visibility:\s*visible;/);
+  expect(railRowCss).toMatch(/:global\(\[data-mobile\]\)\s+\.rightSlot\s*\{[^}]*display:\s*flex;/);
 });

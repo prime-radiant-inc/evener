@@ -1144,20 +1144,42 @@ async function measurePhoneSearchPalette(page) {
       const body = pane?.querySelector('[data-pane-scaffold^="session:"]');
       const paneHeader = body?.previousElementSibling ?? null;
       const paneFooter = pane?.querySelector('[data-testid="pane-footer"]') ?? null;
+      const unfocusedRow = [...document.querySelectorAll('[data-testid="board-column"] [data-session-ref]')].find(
+        (row) => row.getAttribute('data-row-focused') !== 'true' && row.querySelector('button[aria-haspopup="menu"]'),
+      );
+      const rowMenu = unfocusedRow?.querySelector('button[aria-haspopup="menu"]') ?? null;
+      const rowMenuRect = rowMenu?.getBoundingClientRect() ?? null;
+      const rowMenuStyle = rowMenu ? getComputedStyle(rowMenu) : null;
+      const rowMenuHit =
+        rowMenu && rowMenuRect && rowMenuRect.width > 0 && rowMenuRect.height > 0
+          ? (() => {
+              const target = document.elementFromPoint(
+                rowMenuRect.left + rowMenuRect.width / 2,
+                rowMenuRect.top + rowMenuRect.height / 2,
+              );
+              return Boolean(target && (target === rowMenu || rowMenu.contains(target)));
+            })()
+          : false;
       return {
         topbarHeight: topbar ? topbar.getBoundingClientRect().height : 0,
         paneHeaderDisplay: paneHeader ? getComputedStyle(paneHeader).display : null,
         paneFooterPosition: paneFooter ? getComputedStyle(paneFooter).position : null,
+        rowMenuVisible: Boolean(
+          rowMenuStyle && rowMenuStyle.visibility === 'visible' && parseFloat(rowMenuStyle.opacity) > 0.9,
+        ),
+        rowMenuHit,
       };
     })()`,
   );
   if (
     landscapeSession.topbarHeight <= 0 ||
     landscapeSession.paneHeaderDisplay !== "none" ||
-    landscapeSession.paneFooterPosition !== "absolute"
+    landscapeSession.paneFooterPosition !== "absolute" ||
+    !landscapeSession.rowMenuVisible ||
+    !landscapeSession.rowMenuHit
   ) {
     throw new Error(
-      `951x669 Duo landscape Safari session did not hide PaneScaffold header and float composer: ${JSON.stringify(landscapeSession)}`,
+      `951x669 Duo landscape Safari session did not hide PaneScaffold header, float composer, and keep unfocused board row actions visible/hittable: ${JSON.stringify(landscapeSession)}`,
     );
   }
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
