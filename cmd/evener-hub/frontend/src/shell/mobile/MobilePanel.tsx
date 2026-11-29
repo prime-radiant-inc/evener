@@ -1,8 +1,11 @@
 import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { Sheet, type SheetDismissControl } from "../../widgets";
 import { NavigationChromeProvider } from "../navigationChrome";
+import { RailCreateButton } from "../rail/RailCreateButton";
 import { RailNavigationActions } from "../rail/RailNavigationActions";
+import { RailCreateActionProvider } from "../rail/railHeaderAction";
 import { SidebarIcon } from "../rail/railIcons";
+import { navigate } from "../routing";
 import { useWorkspaceStore } from "../workspace";
 import { IPhoneSessionsToolbar } from "./IPhoneSessionsToolbar";
 import styles from "./MobilePanel.module.css";
@@ -61,6 +64,7 @@ export function MobilePanel({
 }: MobilePanelProps) {
   const panelAnchor = useRef<HTMLSpanElement>(null);
   const focusedPaneId = useWorkspaceStore((s) => s.focusedPaneId);
+  const showFooterCreate = !edgeGutter && !compactHeader;
 
   const prevFocusedIdRef = useRef(focusedPaneId);
   const prevOpenRef = useRef(open);
@@ -102,13 +106,25 @@ export function MobilePanel({
           title="Sessions"
           hideHeader={compactHeader}
           dismissControl={
-            !edgeGutter && !compactHeader
+            showFooterCreate
               ? dismissPlacement === "trailing"
                 ? TRAILING_SESSIONS_DISMISS
                 : LEADING_SESSIONS_DISMISS
               : undefined
           }
           headerActions={compactHeader ? undefined : <RailNavigationActions />}
+          footer={
+            showFooterCreate ? (
+              <div className={styles.drawerFooter}>
+                <RailCreateButton
+                  onCreate={() => {
+                    onClose();
+                    navigate("/new");
+                  }}
+                />
+              </div>
+            ) : undefined
+          }
           size="wide"
           panelClassName={panelClassName}
           bodyClassName={styles.flushBody}
@@ -116,11 +132,13 @@ export function MobilePanel({
           <span ref={panelAnchor} hidden />
           {hasEdgeGutter ? (
             <>
-              <DrawerSlideSurface>{rail}</DrawerSlideSurface>
+              <DrawerSlideSurface>
+                <RailCreateActionProvider value={true}>{rail}</RailCreateActionProvider>
+              </DrawerSlideSurface>
               <DrawerEdgeGutter>{edgeGutter}</DrawerEdgeGutter>
             </>
           ) : (
-            rail
+            <RailCreateActionProvider value={true}>{rail}</RailCreateActionProvider>
           )}
         </Sheet>
       </DrawerOpenContext.Provider>

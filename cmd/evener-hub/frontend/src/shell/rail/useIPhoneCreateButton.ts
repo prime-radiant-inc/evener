@@ -1,17 +1,17 @@
-import { type RefObject, useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { hasIPhoneWorkspaceControls, iPhoneCommand, tellIPhoneHost } from "../iPhoneHost";
 
 /** Keep the web control and its normal click action until iOS has mounted the native button. */
-export function useIPhoneCreateButton(rail: RefObject<HTMLDivElement | null>) {
+export function useIPhoneCreateButton() {
   const ref = useRef<HTMLButtonElement>(null);
   const id = useId();
   const [shown, setShown] = useState(false);
   useLayoutEffect(() => {
     const button = ref.current;
-    const board = rail.current;
-    if (!button || !board || !hasIPhoneWorkspaceControls()) return;
+    if (!button || !hasIPhoneWorkspaceControls()) return;
     const viewport = window.visualViewport;
     const drawer = button.closest('[role="dialog"]');
+    const surface = button.closest("[data-sidebar-rail]") ?? drawer ?? button.parentElement;
     function frame() {
       if (!button || button.closest('[inert], [data-motion="opening"]') || (viewport && viewport.scale !== 1))
         return null;
@@ -49,10 +49,12 @@ export function useIPhoneCreateButton(rail: RefObject<HTMLDivElement | null>) {
     // Scroll can move a sticky control without resizing it. Overlays may
     // instead obscure its existing frame when focus or modal ownership changes.
     const resize = new ResizeObserver(measure);
-    resize.observe(board);
+    if (surface) resize.observe(surface);
     resize.observe(button);
-    const scrollBody = button.parentElement?.parentElement;
-    if (scrollBody) resize.observe(scrollBody);
+    const footerHost = button.parentElement;
+    if (footerHost && footerHost !== surface) resize.observe(footerHost);
+    const scrollBody = footerHost?.parentElement;
+    if (scrollBody && scrollBody !== surface) resize.observe(scrollBody);
     const intersection = new IntersectionObserver(measure, { threshold: [0, 1] });
     intersection.observe(button);
     const layers = new MutationObserver(measure);
@@ -86,6 +88,6 @@ export function useIPhoneCreateButton(rail: RefObject<HTMLDivElement | null>) {
       viewport?.removeEventListener("scroll", measure);
       tellIPhoneHost({ type: "createButton", id, frame: null });
     };
-  }, [id, rail]);
+  }, [id]);
   return { ref, shown };
 }

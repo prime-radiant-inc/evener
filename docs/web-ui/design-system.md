@@ -612,23 +612,27 @@ selected row. A pending question shows its own words when supplied and falls bac
 the attention label otherwise. The title and reason share one control: tap either line
 to open the session, or hold either line to reveal the full name and context.
 
-The rail's New-session control is the session list's floating action across desktop, tablet,
-and mobile: an icon-only `IconButton variant="primary"` (a plus glyph named `"New session"`)
-in a right-aligned, pointer-pass-through row pinned sticky to the scroll owner's
-bottom-right corner, so it holds its place while rows scroll beneath it and reserves its own
-in-flow row below the final section at maximum scroll. The row rests at that same bottom
-corner on short lists instead of parking mid-list: the rail scroll body is a column that
-hands free space to the row (`margin-top: auto`), the parent-scroll rail fills its host
-(`min-height: 100%`), and the mobile drawer's sheet body stretches to the panel's bottom.
-The pinned offset clears the home-indicator band with `--dock-clearance` (`0px` on desktop).
-On iPad, New session lines up with Send or Stop in the focused bottom-docked conversation.
+The rail's New-session control (`RailCreateButton`) is an icon-only `IconButton variant="primary"`
+(`size="md"`, a plus glyph named `"New session"`) seated in a non-overlapping bottom-right footer
+outside the session list's scrollport across desktop, tablet, and non-gutter mobile surfaces, so
+session rows and their trailing `⋯` action triggers scroll cleanly above it and are never covered.
+Where the rail owns scrolling (`scrollOwner="rail"` on desktop and the tablet split board), it
+renders in a `flex: none` `.railFooter` below `.body`, padded clear of `--dock-clearance` (`0px` on
+desktop); on tablet split (`--composer-action-inset`) and wide iPad (`body[data-docked-composer-action]`),
+its vertical center lines up with Send or Stop in the focused bottom-docked conversation. Where
+`MobilePanel`'s `Sheet` owns scrolling on non-gutter phones, `MobilePanel` renders `RailCreateButton`
+inside `Sheet`'s `footer` prop (padded clear of `--dock-clearance`, preserving native iPhone
+`createButton` glass frame reporting via `useIPhoneCreateButton`) and suppresses the rail's own
+footer via `RailCreateActionProvider`; on Duo single-pane edge-gutter hosts (Home Screen PWA safe
+edge and native `EdgeSessionToolbar`), New session moves into the top slot of the open drawer's
+edge gutter and omits both `.railFooter` and `Sheet.footer`.
 The session status bar stays below the composer, including when its controls wrap.
 Sessions and Overview use the leading and trailing sidebar symbols across platforms.
 The controls size their glyphs for compact desktop toolbars and larger touch targets.
-It is the list's primary verb, one ladder step above the rows it floats over; the task
-surface still keeps at most one filled primary of its own, and `scripts/shellguard`
-(`run.mjs`'s `railNewSession`/`primaryButtons` probes) fails if the floating action loses
-its primary treatment or the shell route shows two filled primaries outside it.
+It is the list's primary verb, one ladder step above the rows; the task surface still keeps at
+most one filled primary of its own, and `scripts/shellguard` (`run.mjs`'s `railNewSession`,
+`primaryButtons`, and row-action clearance probes) fails if the action loses its primary treatment,
+overlaps any visible row's `⋯` trigger, or the shell route shows two filled primaries outside it.
 
 The archived section keeps its existing grouping (archived projects, then per-project
 archived lists) and loads automatically as you reach it: an archived overflow row that
@@ -1655,10 +1659,15 @@ underneath them, instead of being indented into the avatar's column for its
 whole height. Measured before this, agent prose got 260px of a 375px screen,
 28 characters a line.
 
-**The phone drawer has one heading.** The Sheet's Sessions heading labels the dialog
-and shares one row with Settings and Close, in that order. The drawer omits
-the rail's brand row. A nonzero needs-you count and the New session button remain
-in the body. The Rail fills the Sheet body without a second surface or frame
+**The phone drawer has one heading.** On non-gutter phones, the Sheet's `Sessions` heading
+labels the dialog and shares one header row with a leading `Hide Sessions` (`SidebarIcon`,
+`dismissControl` with `placement: "leading"` aligned over the top-bar opener) and trailing
+`Settings` (plus native `Hubs`), with no trailing `Close`; on Duo edge-gutter drawers
+(`hideHeader`), the visible header is omitted while keeping the visually-hidden `<h2>` heading
+wired to `aria-labelledby`, and `Hide Sessions`, `Settings`, and `New session` sit in the edge
+gutter. The drawer omits the rail's brand row. A nonzero needs-you count remains in the body,
+and on non-gutter phones `New session` sits in `Sheet`'s footer below the scrollable body.
+The Rail fills the Sheet body without a second surface or frame
 (`bodyClassName`, §3). Selecting any session closes the drawer, including the
 session already being read.
 

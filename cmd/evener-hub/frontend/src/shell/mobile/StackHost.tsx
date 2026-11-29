@@ -95,7 +95,7 @@ import {
 import { paneFor } from "../paneRegistry";
 import { PaneVisibilityContext } from "../paneVisibility";
 import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "../rail/RailResizeHandle";
-import { RailCreateActionProvider, RailHeaderActionProvider } from "../rail/railHeaderAction";
+import { RailHeaderActionProvider } from "../rail/railHeaderAction";
 import { SidebarIcon } from "../rail/railIcons";
 import { navigate, paneToURL, refParam, urlToPane } from "../routing";
 import { openSessionByRef } from "../sessionPlacement";
@@ -1348,7 +1348,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       )}
       {!tabletSplit && (
         <MobilePanel
-          rail={chromeAtEdge ? <RailCreateActionProvider value={true}>{railSlot}</RailCreateActionProvider> : railSlot}
+          rail={railSlot}
           open={panelOpen}
           onClose={closePanel}
           toolbarEdge={sessionsEdge ? "system" : null}
