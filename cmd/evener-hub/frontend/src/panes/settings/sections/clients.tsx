@@ -63,11 +63,13 @@ class QRChunkBoundary extends Component<{ children: ReactNode; fallback?: ReactN
   }
 }
 
+type HubLink = { authURL: string; origin: string };
+
 type PairingState =
   | { kind: "loading" }
-  | { kind: "ready"; authURL: string; origin: string }
-  | { kind: "unreachable" }
-  | { kind: "error" };
+  | ({ kind: "ready" } & HubLink)
+  | { kind: "unreachable"; link: HubLink | null }
+  | { kind: "error"; link: HubLink | null };
 
 /**
  * Clients offers the hub's key-bearing link for another browser or device,
@@ -88,7 +90,20 @@ export function ClientsSection() {
     [client],
   );
 
-  if (state.kind === "loading") return <Skeleton lines={4} />;
+  if (state.kind === "loading") {
+    // Only the link waits on the pairing request. The install action and sound
+    // pairing already know everything they need.
+    return (
+      <div className={CLASS.root}>
+        <Card>
+          <h3 className={HEADING}>This hub</h3>
+          <Skeleton lines={4} />
+        </Card>
+        <InstallCard />
+        <SoundPairing onSetup={() => setSetup("sound")} />
+      </div>
+    );
+  }
 
   const origin = state.kind === "ready" ? state.origin : window.location.origin;
   if (setup !== null) {
@@ -121,6 +136,7 @@ export function ClientsSection() {
   if (state.kind === "unreachable") {
     return (
       <PairingFallback
+        link={state.link}
         notice={
           <EmptyState
             title="Choose an address your phone can reach"
@@ -137,6 +153,7 @@ export function ClientsSection() {
   if (state.kind === "error") {
     return (
       <PairingFallback
+        link={state.link}
         notice={
           <InlineNotice
             tone="danger"
@@ -327,12 +344,21 @@ function SoundPairing({ onSetup }: { onSetup: () => void }) {
   );
 }
 
-/** Sound pairing stays reachable while the link cannot be created: it is the
- * path for a phone whose hub address still needs entering. The install action
- * needs no hub data, so it stays too. */
-function PairingFallback({ notice, onSoundSetup }: { notice: ReactNode; onSoundSetup: () => void }) {
+/** Shown when the pairing RPC cannot mint an invitation: the browser's own
+ * link still signs in another browser on this machine, the install action
+ * needs no hub data, and sound pairing reaches a phone the QR cannot. */
+function PairingFallback({
+  link,
+  notice,
+  onSoundSetup,
+}: {
+  link: HubLink | null;
+  notice: ReactNode;
+  onSoundSetup: () => void;
+}) {
   return (
     <div className={CLASS.root}>
+      {link !== null && <ThisHubCard authURL={link.authURL} origin={link.origin} />}
       {notice}
       <InstallCard />
       <SoundPairing onSetup={onSoundSetup} />
@@ -343,12 +369,29 @@ function PairingFallback({ notice, onSoundSetup }: { notice: ReactNode; onSoundS
 async function loadPairingURL(client: AppwireClientLike): Promise<PairingState> {
   try {
     const response = await client.request("evener/mobile/pairing", { origin: window.location.origin });
-    if (response.authUrl === "") return { kind: "error" };
+    if (response.authUrl === "") return { kind: "error", link: await loadSameOriginLink() };
     return { kind: "ready", authURL: response.authUrl, origin: new URL(response.authUrl).origin };
   } catch (error) {
+    const link = await loadSameOriginLink();
     if (error instanceof WireError && error.evenerErrorInfo === "conflict") {
-      return { kind: "unreachable" };
+      return { kind: "unreachable", link };
     }
-    return { kind: "error" };
+    return { kind: "error", link };
+  }
+}
+
+/** The hub's own manifest carries the key-bearing sign-in link. It works from
+ * a browser on this machine even when the pairing RPC calls the hub
+ * unreachable, because a phone resolves a loopback address to itself. */
+async function loadSameOriginLink(): Promise<HubLink | null> {
+  try {
+    const response = await fetch("/manifest.webmanifest", { headers: { Accept: "application/manifest+json" } });
+    if (!response.ok) return null;
+    const manifest = (await response.json()) as { start_url?: unknown };
+    if (typeof manifest.start_url !== "string" || manifest.start_url === "/") return null;
+    const authURL = new URL(manifest.start_url, window.location.origin).toString();
+    return { authURL, origin: new URL(authURL).origin };
+  } catch {
+    return null;
   }
 }

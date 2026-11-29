@@ -37,12 +37,19 @@ beforeEach(() => {
   client = new FakeClient("ready");
   connectionStore.getState().connect(client);
   resetInstallOfferForTests();
+  // The section reads the hub manifest only when the pairing RPC cannot
+  // mint a link; a 404 keeps every other case on the pairing path.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({ ok: false, json: async () => ({}) })),
+  );
 });
 
 afterEach(() => {
   cleanup();
   resetConnectionStoreForTests();
   resetInstallOfferForTests();
+  vi.unstubAllGlobals();
 });
 
 function renderClientsSection() {
@@ -219,6 +226,36 @@ test("keeps the install action when the hub has no reachable pairing address", a
   await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["needs-configuration"]));
   expect(screen.getByTestId("clients-install-steps")).toBeTruthy();
   expect(screen.getByRole("region", { name: "Sound pairing" })).toBeTruthy();
+});
+
+test("shows the install action while the pairing request is still pending", () => {
+  client.on("evener/mobile/pairing", () => new Promise<never>(() => {}));
+
+  renderClientsSection();
+
+  expect(screen.getByTestId("clients-install-steps")).toBeTruthy();
+});
+
+test("shows the hub's own sign-in link on a hub the phone cannot reach", async () => {
+  client.on("evener/mobile/pairing", () => {
+    throw new WireError("mobile pairing requires a reachable non-loopback Hub origin", -32013, {
+      evenerErrorInfo: "conflict",
+    });
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ start_url: "/auth/tok-123?next=%2F" }),
+    })),
+  );
+
+  renderClientsSection();
+
+  await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["needs-configuration"]));
+  const expected = new URL("/auth/tok-123?next=%2F", window.location.origin).toString();
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
 });
 
 test("tells an already-installed app that it is installed", async () => {
