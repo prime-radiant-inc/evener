@@ -223,6 +223,12 @@ function sameRoots(a: readonly string[] | undefined, b: readonly string[] | unde
   return left.length === right.length && left.every((value, i) => value === right[i]);
 }
 
+function sameHostDiagnostic(a: HostRow["lastAttachDiagnostic"], b: HostRow["lastAttachDiagnostic"]): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return a.code === b.code && a.summary === b.summary && a.detail === b.detail;
+}
+
 // hostRowEqual compares two rows on every field the wire contract carries;
 // an absent row counts as different, so the poll's skip test can pass a
 // possibly-undefined index result straight through.
@@ -250,6 +256,7 @@ function hostRowEqual(a: HostRow, b: HostRow | undefined): boolean {
     a.os === b.os &&
     a.arch === b.arch &&
     a.lastAttachError === b.lastAttachError &&
+    sameHostDiagnostic(a.lastAttachDiagnostic, b.lastAttachDiagnostic) &&
     a.midAttach === b.midAttach &&
     a.removed === b.removed &&
     // The remnant fence's own fields are part of the row's contract too
@@ -633,9 +640,18 @@ export const hostsStore = create<HostsStoreState>((set) => ({
   connect: async (name) => {
     // The same fire-and-wait the spawn picker's Connect trigger issues
     // (Spawn.tsx's connectHost): evener/host/attach, then re-read the row.
-    // A failure throws to the caller — the row keeps its retry affordance.
-    await requireClient().request("evener/host/attach", { host: name }, { timeoutMs: HOST_GATE_TIMEOUT_MS });
-    await reReadAfterMutation();
+    // Re-read in finally so a failed attach immediately brings back the hub's
+    // fresh lastAttachDiagnostic before throwing to the caller (which keeps the
+    // row's retry affordance).
+    try {
+      await requireClient().request("evener/host/attach", { host: name }, { timeoutMs: HOST_GATE_TIMEOUT_MS });
+    } finally {
+      try {
+        await reReadAfterMutation();
+      } catch {
+        // Keep the attach refusal authoritative even if the re-read fails.
+      }
+    }
   },
 
   remove: async (name) => {

@@ -3,15 +3,20 @@ import {
   HOST_CHANGED_MESSAGE,
   HOST_ENTRY_FIELD_TEXT,
   HOST_POLL_MS,
+  type HostDiagnostic,
   type HostEntry,
   type HostRow,
   hostChangedSinceOpened,
   hostFieldError,
+  type NormalizedHostDiagnostic,
+  normalizeHostDiagnostic,
+  resolveAttachDiagnostic,
   rootsFromText,
   rootsToText,
 } from "@evener/appwire-client";
 import { useEffect, useRef, useState } from "react";
 import { useIsMobile } from "../../../shell/useIsMobile";
+import { connectionStore, readyConnectionTransition } from "../../../stores/connection";
 import {
   clearedOutcomeLine,
   deployRefusalAction,
@@ -34,8 +39,10 @@ import { hostsStore, useHostsStore } from "../../../stores/hosts";
 import {
   Button,
   Chip,
+  CodeBlock,
   ConfirmDialog,
   Dialog,
+  Disclosure,
   EmptyState,
   FormRow,
   InlineNotice,
@@ -78,6 +85,7 @@ const CLASS = {
   operation: requireClass(styles.operation, "hosts.module.css", "operation"),
   sheetActions: requireClass(styles.sheetActions, "hosts.module.css", "sheetActions"),
   sheetDivider: requireClass(styles.sheetDivider, "hosts.module.css", "sheetDivider"),
+  diagnostic: requireClass(styles.diagnostic, "hosts.module.css", "diagnostic"),
 };
 
 export interface HostsSectionProps {
@@ -99,9 +107,11 @@ function stateChip(row: HostRow, connecting: boolean) {
 
 // The last attach's failure explains why a host is detached and Connect is
 // back; on an attached or connecting host it is stale. The row and the sheet
-// both show it under this one rule.
-function shownAttachError(row: HostRow, connecting: boolean): string | undefined {
-  return !row.attached && !connecting && row.lastAttachError ? row.lastAttachError : undefined;
+// both show it under this one rule, normalized so only its summary sits
+// inline and the raw text stays in the sheet's Technical details.
+function shownAttachDiagnostic(row: HostRow, connecting: boolean): NormalizedHostDiagnostic | null {
+  if (row.attached || connecting) return null;
+  return normalizeHostDiagnostic(row.lastAttachError, row.lastAttachDiagnostic);
 }
 
 function rowDetail(row: HostRow, connecting: boolean): string | null {
@@ -117,18 +127,22 @@ function rowDetail(row: HostRow, connecting: boolean): string | null {
   // for every host (registry spec 08 §6). Render the server's own value so the
   // pane cannot drift from the wire's answer.
   if (row.origin) parts.push(row.origin);
-  const attachError = shownAttachError(row, connecting);
-  if (attachError !== undefined) parts.push(attachError);
+  const attachDiagnostic = shownAttachDiagnostic(row, connecting);
+  if (attachDiagnostic !== null) parts.push(attachDiagnostic.summary);
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 type HostOperationView = ReturnType<typeof hostOperationView>;
 
 // rowMeta: the list row's one meta line. The operation's own line leads it - a
-// failure's message, or a stopped read's notice - so the reason is on the list
-// rather than only in the sheet; the sheet still shows each in full.
+// failure's normalized summary, or a stopped read's notice - so the reason is
+// on the list rather than only in the sheet; the raw technical detail never
+// appears here, only behind the sheet's Technical details.
 function rowMeta(row: HostRow, connecting: boolean, operationView: HostOperationView | null): string | undefined {
-  const parts = [operationView?.unavailable ?? operationView?.line ?? null, rowDetail(row, connecting)];
+  const parts = [
+    operationView?.unavailable ?? operationView?.diagnostic?.summary ?? operationView?.line ?? null,
+    rowDetail(row, connecting),
+  ];
   const meta = parts.filter((part): part is string => part !== null).join(" · ");
   return meta === "" ? undefined : meta;
 }
@@ -146,7 +160,8 @@ function hostTrouble(
 ): { reason: "operation-failed" | "operation-unavailable" | "remnant-open"; text: string }[] {
   const trouble: { reason: "operation-failed" | "operation-unavailable" | "remnant-open"; text: string }[] = [];
   if (operationView?.tone === "danger") {
-    const line = operationView.line === null ? "" : `: ${operationView.line}`;
+    const summary = operationView.diagnostic?.summary ?? operationView.line;
+    const line = summary === null ? "" : `: ${summary}`;
     trouble.push({ reason: "operation-failed", text: `${row.name}: ${operationView.label}${line}` });
   }
   if (operationView !== null && operationView.unavailable !== null) {
@@ -196,6 +211,13 @@ export function HostsSection(_props: HostsSectionProps) {
   // repair target: the sheet renders the LIVE row, so a poll's change reaches
   // it, and a row that disappears closes it.
   const [selectedName, setSelectedName] = useState<string | null>(null);
+  // Last Connect RPC refusal per host, kept so HostSheet still renders a
+  // concise summary and collapsed Technical details when a retryable SSH
+  // failure (such as an untrusted host key) settles without recording an
+  // EventFailed diagnostic on the row. Cleared on retry, attach, or removal.
+  const [connectRefusals, setConnectRefusals] = useState<
+    Record<string, { raw: string; baseline: HostDiagnostic | null; generation: number; incarnationId: string }>
+  >({});
 
   useConnectedEffect(() => hostsStore.getState().fetch(), []);
 
@@ -270,6 +292,35 @@ export function HostsSection(_props: HostsSectionProps) {
     if (!load.hosts.some((candidate) => candidate.name === selectedName)) setSelectedName(null);
   }, [selectedName, load]);
 
+  // Drop stored Connect refusals once the host attaches, leaves the listing,
+  // or rolls to a new incarnation.
+  useEffect(() => {
+    if (load.phase !== "ready") return;
+    setConnectRefusals((current) => {
+      const names = Object.keys(current);
+      if (names.length === 0) return current;
+      let changed = false;
+      const next: typeof current = {};
+      for (const name of names) {
+        const entry = current[name];
+        const live = load.hosts.find((candidate) => candidate.name === name);
+        if (
+          entry !== undefined &&
+          live !== undefined &&
+          !live.attached &&
+          !live.removed &&
+          live.generation === entry.generation &&
+          live.incarnationId === entry.incarnationId
+        ) {
+          next[name] = entry;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [load]);
+
   // The server-reported midAttach rides the local connecting state: an attach
   // already in progress renders the same chip and keeps Connect disabled until
   // it settles, instead of showing an enabled Connect on a row the server says
@@ -296,20 +347,59 @@ export function HostsSection(_props: HostsSectionProps) {
 
   async function handleConnect(row: HostRow): Promise<void> {
     if (connecting.has(row.name)) return;
+    const latestLoadedRow = (): HostRow | undefined => {
+      const load = hostsStore.getState().load;
+      return load.phase === "ready" ? load.hosts.find((candidate) => candidate.name === row.name) : undefined;
+    };
+    const clearRefusal = () => {
+      setConnectRefusals((current) => {
+        if (!(row.name in current)) return current;
+        const { [row.name]: _, ...rest } = current;
+        return rest;
+      });
+    };
+    const baseline = (latestLoadedRow() ?? row).lastAttachDiagnostic ?? null;
+    clearRefusal();
     setConnecting((current) => new Set(current).add(row.name));
     try {
       await hostsStore.getState().connect(row.name);
+      clearRefusal();
       toasts.push("success", `Connected to ${row.name}`);
     } catch (err) {
-      // The row keeps its Connect button: the failure toast names the error
-      // and the user retries by pressing Connect again.
-      toasts.push("error", `Connect ${row.name} failed: ${friendlyErrorMessage(err)}`);
+      // The row keeps its Connect button: the failure toast carries only the
+      // concise summary while Technical details stay folded inside the sheet.
+      // Retain the raw refusal so HostSheet still offers Technical details when
+      // a retryable SSH failure leaves the refreshed row without a diagnostic.
+      const raw = friendlyErrorMessage(err);
+      const latestRow = latestLoadedRow();
+      const targetRow = latestRow ?? row;
+      const diag = !targetRow.attached
+        ? resolveAttachDiagnostic(targetRow, raw, baseline)
+        : normalizeHostDiagnostic(raw);
+      if (!targetRow.attached) {
+        setConnectRefusals((current) => ({
+          ...current,
+          [row.name]: {
+            raw,
+            baseline,
+            generation: targetRow.generation,
+            incarnationId: targetRow.incarnationId,
+          },
+        }));
+      }
+      toasts.push("error", `Connect ${row.name} failed: ${diag?.summary ?? raw}`);
     } finally {
       setConnecting((current) => {
         if (!current.has(row.name)) return current;
         const next = new Set(current);
         next.delete(row.name);
         return next;
+      });
+      const latestRow = latestLoadedRow() ?? row;
+      void hostOpsStore.getState().loadLatestOperation({
+        name: latestRow.name,
+        generation: latestRow.generation,
+        incarnationId: latestRow.incarnationId,
       });
     }
   }
@@ -425,6 +515,7 @@ export function HostsSection(_props: HostsSectionProps) {
         <HostSheet
           row={selectedRow}
           connecting={isConnecting(selectedRow)}
+          connectRefusal={connectRefusals[selectedRow.name]}
           operationView={selectedOperationView}
           operationState={selectedOperation?.state}
           onClose={() => setSelectedName(null)}
@@ -509,6 +600,7 @@ export function HostsSection(_props: HostsSectionProps) {
 interface HostSheetProps {
   row: HostRow;
   connecting: boolean;
+  connectRefusal?: { raw: string; baseline: HostDiagnostic | null };
   operationView: HostOperationView | null;
   /** The tracked operation's wire state, rendered as the operation block's
    * `data-state`. */
@@ -550,9 +642,41 @@ function hostFacts(row: HostRow): PropertyListRow[] {
     }));
 }
 
+interface HostDiagnosticNoticeProps {
+  diagnostic: NormalizedHostDiagnostic | null;
+  /** Stable disclosure identity: one host surface's Technical details is the
+   * same reader choice across re-renders, and a different surface's is not. */
+  disclosureId: string;
+  /** Optional machine-readable refusal kind carried on InlineNotice as
+   * `data-reason` when the notice renders a dialog refusal. */
+  reason?: string;
+}
+
+/**
+ * HostDiagnosticNotice renders one normalized diagnostic the design system's
+ * way: the clean summary in a danger notice, and the verbatim raw detail
+ * folded behind a collapsed Technical details disclosure.
+ */
+function HostDiagnosticNotice({ diagnostic, disclosureId, reason }: HostDiagnosticNoticeProps) {
+  if (diagnostic === null) return null;
+  return (
+    <div className={CLASS.diagnostic}>
+      <InlineNotice tone="danger" data-reason={reason}>
+        {diagnostic.summary}
+      </InlineNotice>
+      {diagnostic.detail !== null && (
+        <Disclosure id={disclosureId} summary="Technical details" data-testid={disclosureId}>
+          <CodeBlock text={diagnostic.detail} />
+        </Disclosure>
+      )}
+    </div>
+  );
+}
+
 function HostSheet({
   row,
   connecting,
+  connectRefusal,
   operationView,
   operationState,
   onClose,
@@ -568,11 +692,51 @@ function HostSheet({
   // inside the sheet rather than dropping it to <body>.
   const focusRoot = useRef<HTMLDivElement>(null);
   useFocusRehome(focusRoot);
+  useEffect(() => {
+    // Re-hydrate when attachment flips (for example a background reconnect
+    // provisioning the host) so superseded failures clear without reopening.
+    void row.attached;
+    const hydrate = () => {
+      void hostOpsStore.getState().loadLatestOperation({
+        name: row.name,
+        generation: row.generation,
+        incarnationId: row.incarnationId,
+      });
+    };
+    const initial = connectionStore.getState();
+    if (initial.state === "ready" && initial.client !== null) {
+      hydrate();
+    }
+    return connectionStore.subscribe((next, previous) => {
+      if (readyConnectionTransition(next, previous)) hydrate();
+    });
+  }, [row.name, row.generation, row.incarnationId, row.attached]);
   // The remnant repair affordance (registry spec 08 §13): a host whose name
   // holds an open remnant carries teardown-retry (escalating to
   // teardown-recover past the bound).
   const repairable = remnantOpen(row);
-  const attachError = shownAttachError(row, connecting);
+  const attachDiagnostic =
+    row.attached || connecting ? null : resolveAttachDiagnostic(row, connectRefusal?.raw, connectRefusal?.baseline);
+  let operationNotice = null;
+  if (operationView !== null) {
+    if (operationView.tone === "danger" && operationView.diagnostic !== null) {
+      operationNotice = (
+        <HostDiagnosticNotice
+          diagnostic={operationView.diagnostic}
+          disclosureId={`host-operation-diagnostic:${row.name}`}
+        />
+      );
+    } else if (operationView.line !== null) {
+      operationNotice = (
+        <InlineNotice
+          tone={operationView.tone === "danger" ? "danger" : undefined}
+          live={operationView.tone === "danger" ? undefined : "off"}
+        >
+          {operationView.line}
+        </InlineNotice>
+      );
+    }
+  }
   return (
     <Sheet open onClose={onClose} title={row.name} side={isMobile ? "bottom" : "right"}>
       <div ref={focusRoot} className={CLASS.sheetBody}>
@@ -582,7 +746,7 @@ function HostSheet({
         <PropertyList rows={hostFacts(row)} />
         {/* The last attach's own failure, so a background attach that fails
             while the sheet is open explains why Connect is back. */}
-        {attachError !== undefined && <InlineNotice tone="danger">{attachError}</InlineNotice>}
+        <HostDiagnosticNotice diagnostic={attachDiagnostic} disclosureId={`host-attach-diagnostic:${row.name}`} />
         {operationView !== null && (
           // The operation's progress/terminal state (registry spec 08 §13): the
           // chip names the state, the line is the record's own prose - a
@@ -592,7 +756,7 @@ function HostSheet({
             <div className={CLASS.chipRow}>
               <Chip tone={operationView.tone}>{operationView.label}</Chip>
             </div>
-            {operationView.line !== null && <InlineNotice live="off">{operationView.line}</InlineNotice>}
+            {operationNotice}
             {operationView.replay !== null && (
               <InlineNotice live="off" data-testid="host-operation-replay">
                 {operationView.replay}
@@ -863,8 +1027,27 @@ const RECOVERY_LABEL: Record<Exclude<HostOpRecovery, "none">, string> = {
  * confirmation). A token/stale refusal re-plans in the store, so the dialog
  * re-renders the fresh confirmation with the refusal's own sentence.
  */
+function planNoTokenDiagnostic(
+  name: string,
+  staleFacts: { reason?: string; message?: string },
+): NormalizedHostDiagnostic | null {
+  if (staleFacts.reason === "handler-absent") {
+    const raw = staleFacts.message?.trim() ?? "";
+    const summary = `Host "${name}" runs an older evener hub that predates the deploy probe; upgrade the host's build before planning.`;
+    return {
+      code: "handler-absent",
+      summary,
+      detail: raw !== "" && raw !== summary ? raw : null,
+    };
+  }
+  return normalizeHostDiagnostic(staleFacts.message);
+}
+
 function DeployDialog({ row, onClose }: HostOpDialogProps) {
   const name = row.name;
+  const liveRow = useHostsStore((s) =>
+    s.load.phase === "ready" ? (s.load.hosts.find((candidate) => candidate.name === name) ?? row) : row,
+  );
   const state = useHostOpsStore((s) => s.plans[name]);
   const [busy, setBusy] = useState(false);
   const toasts = useToasts();
@@ -914,6 +1097,7 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
   if (state?.phase === "error") recovery = state.recovery;
   else if (planned !== null && planned.refusal !== null) recovery = deployRefusalAction(planned.refusal.kind);
   const noTokenRecovery = noToken !== null ? planNoTokenAction(noToken.staleFacts.reason, noToken.terminal) : "none";
+  const noTokenDiagnostic = noToken === null ? null : planNoTokenDiagnostic(name, noToken.staleFacts);
 
   return (
     <Dialog
@@ -941,7 +1125,7 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
         <Loader label={`Planning deploy for ${name}…`} />
       ) : noToken !== null ? (
         <div className={CLASS.planFields}>
-          <InlineNotice tone="danger">{noToken.staleFacts.message}</InlineNotice>
+          <HostDiagnosticNotice diagnostic={noTokenDiagnostic} disclosureId={`deploy-no-token-diagnostic:${name}`} />
           {noToken.remnantId !== null && (
             <>
               <InlineNotice tone="danger" live="off">
@@ -991,9 +1175,11 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
             ]}
           />
           {refusal !== null && (
-            <InlineNotice tone="danger" data-reason={refusal.kind}>
-              {refusal.message}
-            </InlineNotice>
+            <HostDiagnosticNotice
+              diagnostic={normalizeHostDiagnostic(refusal.message)}
+              disclosureId={`deploy-confirm-diagnostic:${name}`}
+              reason={refusal.kind}
+            />
           )}
           {refusal?.kind === "remnant-open" && refusal.remnantId !== undefined && (
             <RemnantRepairControls
@@ -1012,9 +1198,15 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
         </div>
       ) : state.phase === "error" ? (
         <div className={CLASS.planFields}>
-          <InlineNotice tone="danger" data-reason={state.refusal.kind}>
-            {state.refusal.message}
-          </InlineNotice>
+          <HostDiagnosticNotice
+            diagnostic={
+              state.connectBaseline !== undefined && !liveRow.attached
+                ? resolveAttachDiagnostic(liveRow, state.refusal.message, state.connectBaseline)
+                : normalizeHostDiagnostic(state.refusal.message)
+            }
+            disclosureId={`deploy-error-diagnostic:${name}`}
+            reason={state.refusal.kind}
+          />
           {state.recovery !== "none" && (
             <Button size="sm" variant="quiet" disabled={busy} onClick={() => void submit(state.recovery)}>
               {RECOVERY_LABEL[state.recovery]}
@@ -1127,9 +1319,11 @@ function RestartDialog({ row, onClose }: HostOpDialogProps) {
       </p>
       {refusal !== null && (
         <>
-          <InlineNotice tone="danger" data-reason={refusal.kind}>
-            {refusal.message}
-          </InlineNotice>
+          <HostDiagnosticNotice
+            diagnostic={normalizeHostDiagnostic(refusal.message)}
+            disclosureId={`restart-refusal-diagnostic:${name}`}
+            reason={refusal.kind}
+          />
           {refusal.kind === "remnant-open" && refusal.remnantId !== undefined && (
             <RemnantRepairControls
               key={`repair-controls:${refusal.remnantId}`}
@@ -1276,9 +1470,11 @@ function RemnantRepairControls({
       {repair?.phase === "retrying" && <Loader label={`Retrying teardown for remnant ${remnantId}…`} />}
       {repair?.phase === "recovering" && <Loader label={`Recovering remnant ${remnantId}…`} />}
       {refusal !== null && (
-        <InlineNotice tone="danger" data-reason={refusal.kind}>
-          {refusal.message}
-        </InlineNotice>
+        <HostDiagnosticNotice
+          diagnostic={normalizeHostDiagnostic(refusal.message)}
+          disclosureId={`repair-refusal-diagnostic:${name}`}
+          reason={refusal.kind}
+        />
       )}
       {repair?.phase === "retried" && (
         <>
