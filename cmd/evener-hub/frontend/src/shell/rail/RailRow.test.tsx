@@ -3265,8 +3265,8 @@ describe("band row counts", () => {
 
   test("mobile row action visibility rules match portaled drawers outside [data-mobile]", () => {
     const css = readModuleCss(import.meta.url, "RailRow.module.css");
-    expect(topRuleBlock(css, ":global(:root:has([data-mobile])) .rightSlot")).toContain("display: flex");
-    expect(topRuleBlock(css, ":global(:root:has([data-mobile])) .actions")).toContain("visibility: visible");
-    expect(css).not.toMatch(/:global\(\[data-mobile\]\)\s+\.(rightSlot|actions)\b/);
+    expect(topRuleBlock(css, ":global(:root):has(:global([data-mobile])) .rightSlot")).toContain("display: flex");
+    expect(topRuleBlock(css, ":global(:root):has(:global([data-mobile])) .actions")).toContain("visibility: visible");
+    expect(css).not.toMatch(/(?<!:has\():global\(\[data-mobile\]\)\s+\.(rightSlot|actions)\b/);
   });
 });
