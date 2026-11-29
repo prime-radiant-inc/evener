@@ -2788,9 +2788,12 @@ function assertOverview(result, viewport, theme) {
   )
     failures.push(`close control escapes viewport: ${JSON.stringify(result.close)}`);
   if (!viewport.mobile && result.close) {
-    if (!result.scope || !(result.close.left < result.scope.left) || result.close.right > result.scope.left + 0.5) {
+    const innerSeamOffset = result.close.left - result.sidebar.left;
+    const beforeScope =
+      !result.scope || (result.close.left < result.scope.left && result.close.right <= result.scope.left + 0.5);
+    if (innerSeamOffset < 0 || innerSeamOffset > 24 || !beforeScope) {
       failures.push(
-        `desktop Hide Overview must sit at Overview's left inner seam before scope crumbs: close=${JSON.stringify(result.close)} scope=${JSON.stringify(result.scope)}`,
+        `desktop Hide Overview must sit at Overview's left inner seam before scope crumbs: sidebar=${JSON.stringify(result.sidebar)} close=${JSON.stringify(result.close)} scope=${JSON.stringify(result.scope)}`,
       );
     }
     if (!result.head || !result.paneHeader || Math.abs(result.head.bottom - result.paneHeader.bottom) > 2) {
@@ -3752,14 +3755,14 @@ async function measureCreateButtonRowClearance(send, label) {
     const insideScroller = scroller.contains(createButton);
     const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const originalScrollTop = scroller.scrollTop;
+    const createRect = createButton.getBoundingClientRect();
+    const markers = [...scroller.querySelectorAll('[data-session-actions-ref]')];
     const overlaps = [];
     let checkedTriggers = 0;
     const intersects = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
     for (const targetScroll of [0, Math.floor(maxScroll / 2), maxScroll]) {
       scroller.scrollTop = targetScroll;
       const scrollerRect = scroller.getBoundingClientRect();
-      const createRect = createButton.getBoundingClientRect();
-      const markers = [...scroller.querySelectorAll('[data-session-actions-ref]')];
       for (const marker of markers) {
         const button = marker.closest('button');
         if (!button) continue;
@@ -3906,7 +3909,15 @@ async function checkDuoGutterSymmetry(cdpEndpoint, vitePort) {
         duoOuter,
         { standalone: true, edge },
         async ({ send }) => {
-          const gutterSel = (mode) => `[data-home-toolbar="${edge}"][data-edge-gutter-mode="${mode}"]:not([hidden])`;
+          const toolbarLabel = {
+            "sessions-drawer": "Sessions actions",
+            welcome: "Workspace actions",
+            navigation: "Workspace actions",
+            session: "Conversation actions",
+            overview: "Overview actions",
+          };
+          const gutterSel = (mode) =>
+            `[role="toolbar"][data-home-toolbar="${edge}"][aria-label="${toolbarLabel[mode]}"]:not([hidden])`;
           const readButton = (selector) =>
             evaluate(
               send,
@@ -4033,7 +4044,7 @@ async function checkDuoGutterSymmetry(cdpEndpoint, vitePort) {
       async ({ send }) => {
         await evaluate(send, "window.overviewPane('other')");
         const boardBtnSel =
-          '[data-home-toolbar="right"][data-edge-gutter-mode="session"]:not([hidden]) [data-testid="board-toggle"]';
+          '[role="toolbar"][data-home-toolbar="right"][aria-label="Conversation actions"]:not([hidden]) [data-testid="board-toggle"]';
         await waitForDom(
           send,
           `document.querySelector('[data-testid="board-split"][data-board="visible"]') && document.querySelector(${JSON.stringify(boardBtnSel)})`,
@@ -4117,6 +4128,18 @@ async function checkNavigationAndFooterLocks(cdpEndpoint, vitePort) {
             return { left: r.left, top: r.top, width: r.width, height: r.height, hasSvg: Boolean(el.querySelector('svg')) };
           })()`,
         );
+      const checkHideMatchesOpener = (surface, openBox, hideBox) => {
+        if (
+          !hideBox?.hasSvg ||
+          !openBox ||
+          Math.abs(hideBox.left - openBox.left) > 4 ||
+          Math.abs(hideBox.top - openBox.top) > 4
+        ) {
+          failures.push(
+            `phone ${surface} Hide Sessions top-left drifted >4px from opener: open=${JSON.stringify(openBox)} hide=${JSON.stringify(hideBox)}`,
+          );
+        }
+      };
       const hideOnWelcome = await readBox('[role="dialog"] header button[aria-label="Hide Sessions"]');
       await clickControl(send, '[role="dialog"] header button[aria-label="Hide Sessions"]');
       await waitForDom(
@@ -4126,16 +4149,7 @@ async function checkNavigationAndFooterLocks(cdpEndpoint, vitePort) {
       );
       await settleFiniteAnimations(send);
       const openOnWelcome = await readBox('[data-testid="topbar"] button[aria-label^="Sessions"]');
-      if (
-        !hideOnWelcome?.hasSvg ||
-        !openOnWelcome ||
-        Math.abs(hideOnWelcome.left - openOnWelcome.left) > 4 ||
-        Math.abs(hideOnWelcome.top - openOnWelcome.top) > 4
-      ) {
-        failures.push(
-          `phone Welcome Hide Sessions top-left drifted >4px from opener: open=${JSON.stringify(openOnWelcome)} hide=${JSON.stringify(hideOnWelcome)}`,
-        );
-      }
+      checkHideMatchesOpener("Welcome", openOnWelcome, hideOnWelcome);
 
       await evaluate(send, "window.overviewPane('other')");
       await waitForDom(
@@ -4153,16 +4167,7 @@ async function checkNavigationAndFooterLocks(cdpEndpoint, vitePort) {
       );
       await settleFiniteAnimations(send);
       const hideOnSession = await readBox('[role="dialog"] header button[aria-label="Hide Sessions"]');
-      if (
-        !hideOnSession?.hasSvg ||
-        !openOnSession ||
-        Math.abs(hideOnSession.left - openOnSession.left) > 4 ||
-        Math.abs(hideOnSession.top - openOnSession.top) > 4
-      ) {
-        failures.push(
-          `phone Session Hide Sessions top-left drifted >4px from opener: open=${JSON.stringify(openOnSession)} hide=${JSON.stringify(hideOnSession)}`,
-        );
-      }
+      checkHideMatchesOpener("Session", openOnSession, hideOnSession);
       await clickControl(send, '[role="dialog"] header button[aria-label="Hide Sessions"]');
       await waitForDom(send, `!document.querySelector('[role="dialog"]')`, "phone Session drawer closed");
 
