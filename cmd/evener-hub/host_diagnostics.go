@@ -134,7 +134,7 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string) {
 	switch {
 	case errors.Is(err, sshconn.ErrRestart):
 		return appwire.HostDiagnosticCodeRestartFailed,
-			fmt.Sprintf("restarting the hub on host %q failed", hostName)
+			fmt.Sprintf("restarting the hub on host %q failed or could not be verified", hostName)
 	case errors.Is(err, sshconn.ErrDeploy):
 		return appwire.HostDiagnosticCodeDeployFailed,
 			fmt.Sprintf("deploying the build to host %q failed", hostName)

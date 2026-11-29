@@ -1005,7 +1005,11 @@ func (r *opRun) verify(plan opPlan) {
 		return
 	}
 	if refreshErr != nil || handoffErr != nil {
-		r.fail(errors.Join(refreshErr, handoffErr))
+		err := errors.Join(refreshErr, handoffErr)
+		if plan.restartFollows && !errors.Is(err, sshconn.ErrRestart) {
+			err = fmt.Errorf("%w: %w", sshconn.ErrRestart, err)
+		}
+		r.fail(err)
 		return
 	}
 	m.recordTerminal(id, hostops.StateComplete, true, "operation complete")
