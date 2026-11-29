@@ -106,6 +106,7 @@ func TestRunbookNeedsAPILogAndHealth(t *testing.T) {
 		{"apilog.recorded_empty", false, true},
 		{"apilog.retry_storm_groups", false, true},
 		{"apilog.unsettled_groups", false, true},
+		{"apilog.refusals", false, true},
 		{"apilog.errors_by_class.permanent", false, true},
 		{"jobs.run_timeout", false, false},
 	} {
@@ -138,7 +139,7 @@ func TestMetricSourceResolve(t *testing.T) {
 	}}
 	totals := metricSource{apilog: APILogTotals{Calls: 100, Empties: 11, Errors: 12, AvgLatencyMs: 250}, haveAPILog: true}
 	apiHealth := metricSource{
-		apiHealth:     APIHealthResult{RecordedEmpty: 13, RetryStormGroups: 14, UnsettledGroups: 15, ErrorsByClass: map[string]int{"permanent": 16}},
+		apiHealth:     APIHealthResult{RecordedEmpty: 13, RetryStormGroups: 14, UnsettledGroups: 15, Refusals: 17, ErrorsByClass: map[string]int{"permanent": 16}},
 		haveAPIHealth: true,
 	}
 	for _, tc := range []struct {
@@ -186,6 +187,7 @@ func TestMetricSourceResolve(t *testing.T) {
 		{name: "apilog recorded empty", src: apiHealth, path: "apilog.recorded_empty", want: 13},
 		{name: "apilog retry storm groups", src: apiHealth, path: "apilog.retry_storm_groups", want: 14},
 		{name: "apilog unsettled groups", src: apiHealth, path: "apilog.unsettled_groups", want: 15},
+		{name: "apilog refusals", src: apiHealth, path: "apilog.refusals", want: 17},
 		{name: "apilog errors by class", src: apiHealth, path: "apilog.errors_by_class.permanent", want: 16},
 		{name: "apilog errors by absent class", src: apiHealth, path: "apilog.errors_by_class.unknown", want: 0},
 		{name: "apilog errors by empty class", src: apiHealth, path: "apilog.errors_by_class.", wantErr: true},

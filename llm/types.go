@@ -840,6 +840,9 @@ type Warning struct {
 // WarningCodeImageColorUnmanaged marks successful image recovery without color management.
 const WarningCodeImageColorUnmanaged = "image_color_unmanaged"
 
+// WarningCodeRefusal marks a provider refusal stop reason returned alongside a response.
+const WarningCodeRefusal = "refusal"
+
 // RateLimitInfo reports provider rate-limit state parsed from response headers.
 type RateLimitInfo struct {
 	RequestsRemaining *int       `json:"requests_remaining,omitempty"`
