@@ -360,8 +360,11 @@ test("the repository link keeps its focus ring inside clipped pane footers", () 
   expect(locationCss()).toMatch(/\.link:focus-visible \{[^}]*outline-offset: -2px;/);
 });
 
-test("coarse pointers give the repository link the 44px tap target floor", () => {
-  const coarse = locationCss().match(/@media\s*\(any-pointer:\s*coarse\)\s*\{([\s\S]*?\})\s*\}/)?.[1] ?? "";
-  expect(coarse).toMatch(/\.link\s*\{[^}]*min-height:\s*var\(--tap-min\);/);
-  expect(coarse).toMatch(/\.link\s*\{[^}]*min-width:\s*var\(--tap-min\);/);
+test("the repository link composes the shared 44px tap floor with a zero-specificity desktop min-width fallback", () => {
+  const css = locationCss();
+  expect(css).toMatch(/:where\(\.link\)\s*\{[^}]*min-width:\s*0;/);
+  expect(css).toMatch(
+    /\.link\s*\{[^}]*composes:\s*tapFloorSquare from "\.\.\/\.\.\/\.\.\/styles\/tapfloor\.module\.css";/,
+  );
+  expect(css).not.toMatch(/\.link\s*\{[^}]*min-width:\s*0;/);
 });
