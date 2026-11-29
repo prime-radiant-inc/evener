@@ -1154,12 +1154,13 @@ func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.Thr
 		return appwire.ThreadReadResponse{}, appwire.InvalidParams(err.Error())
 	}
 	no := false
-	resp, err := o.readCore(ctx, appwire.ThreadReadParams{
-		ThreadContentParams: appwire.ThreadContentParams{IncludeDiagnostics: &no},
-		Ref:                 ref,
-		IncludeTurns:        false,
-		Subscribe:           false,
-	}, false, true)
+	readParams := appwire.ThreadReadParams{
+		Ref:                ref,
+		IncludeTurns:       false,
+		Subscribe:          false,
+		IncludeDiagnostics: &no,
+	}
+	resp, err := o.readCore(ctx, readParams, false, true)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
@@ -1341,7 +1342,13 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	readSource := func(readCtx context.Context, target appsource.Source, readParams appwire.ThreadReadParams) (*hubThreadReadResult, error) {
 		if directSnapshot {
 			readParams.Subscribe = false
-			response, err := target.ReadThread(readCtx, readParams)
+			var response appwire.ThreadReadResponse
+			var err error
+			if metaSource, ok := target.(appsource.ThreadMetadataReadSource); ok && !readParams.IncludeTurns {
+				response, err = metaSource.ReadThreadMetadata(readCtx, readParams.Ref)
+			} else {
+				response, err = target.ReadThread(readCtx, readParams)
+			}
 			if err != nil {
 				return nil, err
 			}

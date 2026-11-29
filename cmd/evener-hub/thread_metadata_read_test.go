@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -243,10 +244,11 @@ func TestHubRPCThreadMetadataReadSavedAndValidation(t *testing.T) {
 	}
 }
 
-func TestHubRPCThreadMetadataReadRemoteSourceStripsSubscriptionAndDiagnostics(t *testing.T) {
+func TestHubRPCThreadMetadataReadRemoteSourceFallbackOnOlderPeer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
+	var sawMetadataCall atomic.Bool
 	var capturedParams appwire.ThreadReadParams
 	remoteThread := appwire.Thread{
 		ID:            "t1",
@@ -267,6 +269,9 @@ func TestHubRPCThreadMetadataReadRemoteSourceStripsSubscriptionAndDiagnostics(t 
 		switch method {
 		case appwire.MethodInitialize:
 			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
+		case appwire.MethodEvenerThreadMetadataRead:
+			sawMetadataCall.Store(true)
+			return appwire.MethodNotFound(method)
 		case appwire.MethodThreadRead:
 			_ = json.Unmarshal(raw, &capturedParams)
 			return appwire.ThreadReadResponse{Thread: remoteThread}
@@ -284,16 +289,118 @@ func TestHubRPCThreadMetadataReadRemoteSourceStripsSubscriptionAndDiagnostics(t 
 	if err := rpc.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: "h1:t1"}, &resp); err != nil {
 		t.Fatalf("remote metadata read: %v", err)
 	}
+	if !sawMetadataCall.Load() {
+		t.Fatal("controller did not attempt evener/thread/metadata/read on peer before falling back")
+	}
 	if capturedParams.Subscribe || capturedParams.IncludeTurns {
-		t.Fatalf("remote ThreadRead params = %+v, want Subscribe=false IncludeTurns=false", capturedParams)
+		t.Fatalf("remote fallback ThreadRead params = %+v, want Subscribe=false IncludeTurns=false", capturedParams)
 	}
 	if capturedParams.IncludeDiagnostics == nil || *capturedParams.IncludeDiagnostics {
-		t.Fatalf("remote IncludeDiagnostics = %v, want false", capturedParams.IncludeDiagnostics)
+		t.Fatalf("remote fallback IncludeDiagnostics = %v, want false", capturedParams.IncludeDiagnostics)
 	}
 	if resp.Thread.Evener.Goal == nil || resp.Thread.Evener.Goal.Objective != "Remote hover goal" {
 		t.Fatalf("remote goal = %+v, want Remote hover goal", resp.Thread.Evener.Goal)
 	}
 	if len(resp.Thread.Turns) != 0 || resp.Thread.Evener.Diagnostics != nil {
 		t.Fatalf("remote metadata read leaked turns (%d) or diagnostics (%+v)", len(resp.Thread.Turns), resp.Thread.Evener.Diagnostics)
+	}
+}
+
+func TestHubRPCThreadMetadataReadRemotePeerSkipsRelay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	const id = "02wMz5Txv5aIxgf9yMeta3"
+	const peerLocalRef = "local:" + id
+	const controllerRef = "peer:" + id
+	peerCfg, path := seedPastMetadataSession(t, id)
+
+	var peerRelayReads atomic.Int32
+	peerCfg.RelayHooks.BeforeReadThread = func() { peerRelayReads.Add(1) }
+
+	daemon := daemonserver.NewServer(daemonserver.ServerConfig{})
+	defer daemon.Close()
+	identity, err := daemonserver.PrepareAppIdentityForRef("local", id, peerLocalRef, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon.ReplaceAppIdentity(identity.WithBootGeneration("11"), nil)
+
+	daemonSrv := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
+	defer daemonSrv.Close()
+	peerLocalSource := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+		return []appsource.LocalDaemonEntry{{
+			Entry: rendezvous.Entry{
+				Protocol:     appwire.ProtocolVersion,
+				Endpoint:     daemonSrv.URL,
+				SourceID:     "local",
+				SessionID:    id,
+				ThreadID:     id,
+				WorkspaceRef: peerLocalRef,
+				InstanceID:   id,
+			},
+			SessionID: id,
+		}}
+	}, daemonSrv.Client())
+	peerSources := appsource.NewRegistry()
+	peerSources.Add(peerLocalSource)
+
+	peerHub := newHubAppServer(peerCfg, peerSources)
+	defer peerHub.Shutdown(ctx)
+
+	peerTransport, err := peerHub.NewInProcessTransport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerClient := appwire.NewClient(peerTransport)
+	peerClient.Start(ctx)
+	defer peerClient.Close()
+	if _, err := peerClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+
+	remoteSource := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
+		return peerClient, nil
+	})
+	controllerSources := appsource.NewRegistry()
+	controllerSources.Add(remoteSource)
+	controllerHub := newHubAppServer(hubcore.WebConfig{}, controllerSources)
+	defer controllerHub.Shutdown(ctx)
+
+	ctrlTransport, err := controllerHub.NewInProcessTransport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrlClient := appwire.NewClient(ctrlTransport)
+	ctrlClient.Start(ctx)
+	defer ctrlClient.Close()
+	if _, err := ctrlClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+
+	var resp appwire.ThreadReadResponse
+	if err := ctrlClient.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: controllerRef}, &resp); err != nil {
+		t.Fatalf("controller evener/thread/metadata/read: %v", err)
+	}
+	if resp.Thread.ID != id {
+		t.Fatalf("thread ID = %q, want %q", resp.Thread.ID, id)
+	}
+	if resp.Thread.Evener.Ref != controllerRef {
+		t.Fatalf("translated ref = %q, want %q", resp.Thread.Evener.Ref, controllerRef)
+	}
+	if len(resp.Thread.Turns) != 0 || len(resp.Overlay) != 0 || resp.Thread.Evener.Diagnostics != nil {
+		t.Fatalf("leaked turns (%d), overlay (%d), or diagnostics (%+v)", len(resp.Thread.Turns), len(resp.Overlay), resp.Thread.Evener.Diagnostics)
+	}
+	if got := peerRelayReads.Load(); got != 0 {
+		t.Fatalf("peer relay read attempts = %d, want 0 (peer must take direct snapshot path)", got)
+	}
+	if got := controllerHub.SubscriberCount(controllerRef); got != 0 {
+		t.Fatalf("controller subscribers = %d, want 0", got)
+	}
+	if got := peerHub.SubscriberCount(peerLocalRef); got != 0 {
+		t.Fatalf("peer subscribers = %d, want 0", got)
+	}
+	if got := daemon.AppServer().SubscriberCount(peerLocalRef); got != 0 {
+		t.Fatalf("daemon subscribers = %d, want 0", got)
 	}
 }

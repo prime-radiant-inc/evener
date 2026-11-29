@@ -573,6 +573,34 @@ func (s *RemoteHubSource) ReadThread(ctx context.Context, params appwire.ThreadR
 	return out, nil
 }
 
+// ReadThreadMetadata forwards evener/thread/metadata/read to a remote peer so
+// the peer takes its own non-relaying direct snapshot path without acquiring or
+// mutating relay state. Older peers that do not implement the method return
+// MethodNotFound, falling back cleanly to a non-subscribing thread/read.
+func (s *RemoteHubSource) ReadThreadMetadata(ctx context.Context, rawRef string) (appwire.ThreadReadResponse, error) {
+	ref, err := s.toRemoteRef(rawRef, "")
+	if err != nil {
+		return appwire.ThreadReadResponse{}, err
+	}
+	var out appwire.ThreadReadResponse
+	err = s.call(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: ref.String()}, &out)
+	if err == nil {
+		return out, nil
+	}
+	var wireErr appwire.WireError
+	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeMethodNotFound {
+		return appwire.ThreadReadResponse{}, err
+	}
+	no := false
+	fallback := appwire.ThreadReadParams{
+		Ref:                rawRef,
+		IncludeTurns:       false,
+		Subscribe:          false,
+		IncludeDiagnostics: &no,
+	}
+	return s.ReadThread(ctx, fallback)
+}
+
 // stripRemoteSubscription removes the controller's subscription intent from a
 // plain remote read. A remote subscription is created by SubscribeThread and by
 // nothing else: it is the controller relay that owns the attach — it holds the

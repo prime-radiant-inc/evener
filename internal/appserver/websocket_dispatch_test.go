@@ -375,8 +375,8 @@ func TestConcurrentDispatchMethodsAreExactlyTheSlowReads(t *testing.T) {
 		appwire.MethodEvenerThreadJobsList:      true,
 		appwire.MethodEvenerThreadWatchesList:   true,
 
-		appwire.MethodThreadRead:             true,
-		appwire.MethodThreadTurnsList:        true,
+		appwire.MethodThreadRead:               true,
+		appwire.MethodThreadTurnsList:          true,
 		appwire.MethodThreadHistoryRead:        true,
 		appwire.MethodThreadHistoryTurnsList:   true,
 		appwire.MethodEvenerThreadMetadataRead: true,
