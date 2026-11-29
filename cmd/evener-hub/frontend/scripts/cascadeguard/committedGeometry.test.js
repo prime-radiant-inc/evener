@@ -45,3 +45,11 @@ test("run.mjs judges the prepared row with this rule", () => {
   expect(source).toContain("width: observation.prepared.rowWidth");
   expect(source).toContain("height: observation.prepared.rowHeight");
 });
+
+test("run.mjs holds the scrollport measurement for a width-only row", () => {
+  const source = readFileSync(new URL("./run.mjs", import.meta.url), "utf8");
+  // The hold queues the scrollport's own resize entry, so a row that does not
+  // rewrap still leaves the width commit pending until native input arrives.
+  expect(source).toContain("(entry.target === state.row || entry.target === state.port)");
+  expect(source).toContain("a width-only preparation keeps the scrollport's changed width measurement queued until native input");
+});
