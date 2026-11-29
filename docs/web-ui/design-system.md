@@ -85,10 +85,10 @@ symbols with SVG. Native iOS controls use the corresponding SF Symbols.
 | Close a sheet | Cross | `xmark` |
 | Share through the system share sheet | Up arrow emerging from a square | `square.and.arrow.up` |
 
-The plus opens a new-session form. The arrow submits it. A compact composer
-shows the arrow alone in a circle. A wider composer
-can also show **Send** or **Start**. Keep the action name on an icon-only button
-for people using a screen reader. Include a count in that name when its badge
+The plus opens a new-session form. The paper airplane submits it. A compact
+composer shows the plane alone in a circle. A wider composer can also show
+**Send** or **Start**. Keep the action name on an icon-only button for people
+using a screen reader. Include a count in that name when its badge
 conveys information, as with sessions that need attention.
 
 Shared web action glyphs use an 18 px canvas on a roomy desktop and a 24 px
@@ -223,7 +223,7 @@ losing the conversation that made the evidence relevant.
   the session menu sits flush beside Send or Stop with no hidden-Steer gap. When content
   arrives, Attach and the primary action keep their slots while Steer enters to the
   primary action's left (shifting the menu left only when inline Steer appears). Steer
-  draws as a steering wheel at the attach clip's and Send arrow's own size, so the row
+  draws as a steering wheel at the attach clip's and Send plane's own size, so the row
   reads as one set of glyphs; its word follows them at the same rung.
   Focus, including session-opening
   autofocus, never grows the empty card; typing or another content contribution expands

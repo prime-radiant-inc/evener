@@ -18,6 +18,7 @@ import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
 import { answerActivityRead } from "../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
+import actionSymbolStyles from "../../../styles/actionSymbol.module.css";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
@@ -1366,7 +1367,11 @@ test("Stop renders a stop-sign glyph in the dangerQuiet variant", async () => {
     evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 }, activeTurnId: "turn_1" },
   });
   expect(stopButton().textContent).not.toBe("");
-  expect(stopButton().querySelector("svg")).not.toBeNull();
+  const glyph = stopButton().querySelector("svg");
+  expect(glyph).not.toBeNull();
+  // The mark takes the shared action-glyph size, so a fixed-box octagon or a
+  // square would not pass.
+  expect(glyph?.classList).toContain(actionSymbolStyles.symbol);
   expect(stopButton().getAttribute("aria-label")).toBe("Stop");
   expect(stopButton().className.split(" ")).toContain(buttonStyles.dangerQuiet);
 });

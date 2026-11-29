@@ -32,7 +32,9 @@ test("uses the same paper airplane on each platform", () => {
         .container.querySelector("path")
         ?.getAttribute("d");
     });
-    expect(paths[0]).toBeTruthy();
+    // The drawn shape itself: the plane's outline and its fold line. An
+    // upright submit arrow would not pass.
+    expect(paths[0]).toBe("M12.8 1.2 8.8 12.8 6.4 7.6 1.2 5.2Z M12.8 1.2 6.4 7.6");
     expect(new Set(paths).size).toBe(1);
   } finally {
     stub.mockRestore();
