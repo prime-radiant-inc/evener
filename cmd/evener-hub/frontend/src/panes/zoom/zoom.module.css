@@ -184,7 +184,7 @@
 }
 
 .peek {
-  width: min(400px, calc(100vw - 32px));
+  width: min(400px, calc(100vw - var(--home-safe-left, 0px) - var(--home-safe-right, 0px) - var(--space-4) * 2));
 }
 
 .peekHead {

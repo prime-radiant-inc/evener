@@ -399,11 +399,23 @@ test("Escape closes the popover and stops there", () => {
   expect(onDialogClose).not.toHaveBeenCalled();
 });
 
-test("picker panel width cap subtracts Duo safe-area gutters while keeping desktop 380px width and in-bounds Popover placement", () => {
+test("popover, picker, Needs You list, and ActivityPeek width caps subtract Duo safe-area gutters while keeping desktop widths and in-bounds Popover placement", () => {
+  const popoverCss = readModuleCss(import.meta.url, "popover.module.css");
+  expect(popoverCss).toMatch(
+    /\.panel\s*\{[^}]*max-width:\s*calc\(100dvw\s*-\s*var\(--home-safe-left,\s*0px\)\s*-\s*var\(--home-safe-right,\s*0px\)\s*-\s*var\(--space-4\)\);/,
+  );
   const pickerCss = readModuleCss(import.meta.url, "../internal/pickerPanel.module.css");
   expect(pickerCss).toMatch(/\.popoverPanel\s*\{[^}]*width:\s*380px;/);
   expect(pickerCss).toMatch(
     /\.popoverPanel\s*\{[^}]*max-width:\s*calc\(100dvw\s*-\s*var\(--home-safe-left,\s*0px\)\s*-\s*var\(--home-safe-right,\s*0px\)\s*-\s*var\(--space-4\)\);/,
+  );
+  const needsYouCss = readModuleCss(import.meta.url, "../../panes/session/nextNeedsYou.module.css");
+  expect(needsYouCss).toMatch(
+    /\.list\s*\{[^}]*max-width:\s*min\(24rem,\s*calc\(100vw\s*-\s*var\(--home-safe-left,\s*0px\)\s*-\s*var\(--home-safe-right,\s*0px\)\s*-\s*var\(--space-4\)\s*\*\s*2\)\);/,
+  );
+  const zoomCss = readModuleCss(import.meta.url, "../../panes/zoom/zoom.module.css");
+  expect(zoomCss).toMatch(
+    /\.peek\s*\{[^}]*width:\s*min\(400px,\s*calc\(100vw\s*-\s*var\(--home-safe-left,\s*0px\)\s*-\s*var\(--home-safe-right,\s*0px\)\s*-\s*var\(--space-4\)\s*\*\s*2\)\);/,
   );
 
   vi.stubGlobal("innerWidth", 466);
