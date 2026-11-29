@@ -1378,6 +1378,7 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 		appwire.MethodEvenerJobsOutput,
 		appwire.MethodEvenerJobsGet,
 		appwire.MethodEvenerThreadActivityRead,
+		appwire.MethodEvenerThreadMetadataRead,
 		appwire.MethodEvenerThreadDelegatesList,
 		appwire.MethodEvenerThreadJobsList,
 		appwire.MethodEvenerThreadTranscriptsList,

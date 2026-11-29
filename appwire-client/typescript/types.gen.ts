@@ -5276,6 +5276,10 @@ export interface ThreadListResponse {
   backwardsCursor?: string;
 }
 
+export interface ThreadMetadataReadParams {
+  ref: string;
+}
+
 export interface ThreadModelChangedParams {
   threadId: string;
   ref: string;
@@ -6183,6 +6187,7 @@ export const METHOD_NAMES = [
   "evener/daemon/status",
   "evener/daemon/idle-timeout/set",
   "evener/thread/transcripts/list",
+  "evener/thread/metadata/read",
   "evener/thread/activity/read",
   "evener/thread/delegates/list",
   "evener/thread/jobs/list",
@@ -6870,6 +6875,7 @@ export interface MethodTypes {
   "evener/daemon/status": { params: DaemonStatusParams; result: DaemonStatusResponse };
   "evener/daemon/idle-timeout/set": { params: DaemonIdleTimeoutSetParams; result: DaemonIdleTimeoutSetResponse };
   "evener/thread/transcripts/list": { params: ThreadTranscriptListParams; result: ThreadTranscriptListResponse };
+  "evener/thread/metadata/read": { params: ThreadMetadataReadParams; result: ThreadReadResponse };
   "evener/thread/activity/read": { params: SessionActivityReadParams; result: SessionActivitySummary };
   "evener/thread/delegates/list": { params: SessionActivityListParams; result: SessionDelegatesResponse };
   "evener/thread/jobs/list": { params: SessionActivityListParams; result: SessionJobsResponse };

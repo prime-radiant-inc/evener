@@ -47,7 +47,6 @@ import {
   activityThread,
   activityWatch,
 } from "../stores/sessionActivityTestUtils";
-import { putThreadModel } from "../stores/threads";
 import buttonStyles from "../widgets/button/button.module.css";
 import { PaneScaffold } from "../widgets/panescaffold";
 import { harnessRoot, mountHarness } from "./mountHarness";
@@ -505,6 +504,7 @@ async function boot(): Promise<void> {
   const fake = new FakeClient("ready");
   fake.on("evener/navigation/read", navigationRead);
   fake.on("thread/read", ({ ref, includeTurns }) => buildShellGuardThreadResponse(ref, includeTurns));
+  fake.on("evener/thread/metadata/read", ({ ref }) => buildShellGuardThreadResponse(ref, false));
   fake.on("thread/unsubscribe", () => ({}));
   fake.on("evener/thread/activity/read", ({ ref, scope }) => ({
     ...activitySummary(ref, scope),
@@ -925,7 +925,6 @@ function measureTapTargets() {
 const target = window as typeof window & {
   settledShell: Promise<unknown>;
   shellGuardCalls: () => string[] | undefined;
-  seedShellHoverThread: (ref: string) => void;
   activityRowFixture: (open: boolean) => void;
   configureOverview: (theme: ThemePref, fontSize?: FontSizePref) => void;
   overviewGuardState: () => unknown;
@@ -1232,10 +1231,6 @@ target.focusScrollFixture = {
       triggerHidden: trigger.getBoundingClientRect().top >= after.bottom,
     };
   },
-};
-
-target.seedShellHoverThread = (ref: string) => {
-  putThreadModel(ref, hydrateThread(buildShellGuardThreadResponse(ref, false), ref, Date.now()));
 };
 
 target.applyShellNavigationDelta = async (title = "project-0 session 0 changed") => {

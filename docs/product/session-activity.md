@@ -14,8 +14,13 @@ While the card is open it reuses the session's `ThreadModel` from
 in a pane or watched by a delegate card, surfacing About's read-only goal,
 usage (context ring, cost, work time and tokens), working directory, model
 reasoning effort, Manager role, live session id and refreshed start time with
-zero additional RPCs. Unopened sessions render from their navigation summary
-without starting a `thread/read` subscription. The hover card always wraps the
+zero additional RPCs. For an unopened online session, it calls the hub's
+non-subscribing `evener/thread/metadata/read` snapshot (without turns,
+overlays, or diagnostics) and holds the hydrated model only in local card state
+until the card closes, without starting a `thread/read` subscription or
+growing `threadsStore` watch state. An offline session, offline host, or failed
+metadata read (including `MethodNotFound` on older hubs) keeps its instant
+navigation rows and shows no error. The hover card always wraps the
 full session title untruncated while clamping long status intents and machine
 strings so enriched desktop cards fit inside the viewport. On short viewports
 (`max-height: 860px`), it trims secondary accounting and identity rows; on very

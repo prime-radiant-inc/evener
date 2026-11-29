@@ -257,6 +257,7 @@ func FuzzAppWireDispatch(f *testing.F) {
 		{appwire.MethodEvenerUpgrade, `{"requested":"latest"}`},
 		{appwire.MethodEvenerTasksList, `{"ref":"` + ref + `"}`},
 		{appwire.MethodEvenerThreadTranscriptsList, `{"ref":"` + ref + `"}`},
+		{appwire.MethodEvenerThreadMetadataRead, `{"ref":"` + ref + `"}`},
 		{appwire.MethodEvenerSubagentPreview, `{"ref":"` + ref + `"}`},
 		{appwire.MethodEvenerInstanceList, `{}`},
 		{appwire.MethodEvenerInstanceCreate, `{"name":"new","type":"anthropic"}`},

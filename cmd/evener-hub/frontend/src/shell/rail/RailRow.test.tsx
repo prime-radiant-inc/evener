@@ -1194,11 +1194,15 @@ function threadReadParams(client: FakeClient): unknown[] {
   return client.calls.filter((call) => call.method === "thread/read").map((call) => call.params);
 }
 
-describe("session context card store reuse", () => {
-  test("hovering an unopened session renders instant rail facts without issuing a thread/read", () => {
+function metadataReadParams(client: FakeClient): unknown[] {
+  return client.calls.filter((call) => call.method === "evener/thread/metadata/read").map((call) => call.params);
+}
+
+describe("session context card hydration", () => {
+  test("hovering an unopened session reads metadata via evener/thread/metadata/read without subscribing or touching threadsStore", async () => {
     const ref = "local:a";
     const client = new FakeClient();
-    client.on("thread/read", ({ ref: readRef }) => detailedThread(readRef ?? ref));
+    client.on("evener/thread/metadata/read", ({ ref: readRef }) => detailedThread(readRef));
     connectionStore.setState({ state: "ready", client });
     renderRow({ tasks: { total: 2, done: 1 } });
 
@@ -1206,13 +1210,49 @@ describe("session context card store reuse", () => {
     const button = screen.getByRole("button", { name: "Fix flaky test" });
     const panel = hoverForTooltip(button);
 
-    expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("1 / 2");
-    expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
+    await waitFor(() =>
+      expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
+    );
+    const usage = within(panel).getByRole("region", { name: "Usage" });
+    expect(within(usage).getByTestId("session-details-context")).toBeTruthy();
+    expect(within(usage).getByTestId("session-details-cost").textContent).toBe("~$1.00");
+    expect(within(usage).getByTestId("session-details-tokens")).toBeTruthy();
+    const workspace = within(panel).getByRole("region", { name: "Workspace" });
+    expect(within(workspace).getByTestId("session-details-cwd").textContent).toBe("/work/session");
+    const sessionRegion = within(panel).getByRole("region", { name: "Session" });
+    expect(within(sessionRegion).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
+    expect(within(sessionRegion).getByTestId("session-details-effort").textContent).toBe("high");
+    expect(within(sessionRegion).getByTestId("session-details-manager").closest("dd")).toBeTruthy();
+
+    expect(metadataReadParams(client)).toEqual([{ ref }]);
     expect(threadReadParams(client)).toHaveLength(0);
+    expect(client.calls.some((call) => call.method === "thread/unsubscribe")).toBe(false);
     expect(threadsStore.getState().watchedThreads.has(ref)).toBe(false);
     expect(existingEntryRoute(ref)).toBeUndefined();
 
     fireEvent.mouseLeave(button);
+  });
+
+  test("opening a row menu dialog spends no metadata read until closed and hovered", async () => {
+    const ref = "local:a";
+    const client = new FakeClient();
+    client.on("evener/thread/metadata/read", ({ ref: readRef }) => detailedThread(readRef));
+    connectionStore.setState({ state: "ready", client });
+    renderRow({ rename: true });
+
+    const user = await openMenu(/actions for/i);
+    await user.click(screen.getByRole("menuitem", { name: "Rename" }));
+    const dialog = screen.getByRole("dialog");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(metadataReadParams(client)).toHaveLength(0);
+
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    await waitFor(() =>
+      expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
+    );
+    expect(metadataReadParams(client)).toEqual([{ ref }]);
   });
 
   test("a session already open in a pane renders its Goal, Usage, Directory, effort, and Role without a read", () => {
@@ -1234,6 +1274,7 @@ describe("session context card store reuse", () => {
     expect(within(sessionRegion).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
     expect(within(sessionRegion).getByTestId("session-details-effort").textContent).toBe("high");
     expect(within(sessionRegion).getByTestId("session-details-manager").closest("dd")).toBeTruthy();
+    expect(metadataReadParams(client)).toHaveLength(0);
     expect(threadReadParams(client)).toHaveLength(0);
   });
 
@@ -1247,7 +1288,64 @@ describe("session context card store reuse", () => {
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
     expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
     expect(within(panel).getByRole("region", { name: "Usage" })).toBeTruthy();
+    expect(metadataReadParams(client)).toHaveLength(0);
     expect(threadReadParams(client)).toHaveLength(0);
+  });
+
+  test("offline sessions, offline remote hosts, and non-ready connections skip the metadata read", () => {
+    const client = new FakeClient();
+    connectionStore.setState({ state: "ready", client });
+    renderRow({
+      offline: true,
+      tasks: { total: 3, done: 1, current: "Drain the queue", current_id: 2 },
+    });
+    const offlinePanel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(offlinePanel).getByTestId("rail-context-tasks").textContent).toBe("1 / 3");
+    expect(within(offlinePanel).queryByTestId("session-details-goal")).toBeNull();
+    cleanup();
+
+    seedSources([
+      { id: "local", label: "Local", kind: "local", online: true },
+      { id: "buildbox", label: "buildbox", kind: "ssh", online: false },
+    ]);
+    const remoteView = render(
+      <RailRow
+        node={sessionRailNode(apiNode({ ref: "buildbox:abc", host_id: "buildbox", tasks: { total: 2, done: 1 } }))}
+        info={info()}
+        actions={actions()}
+      />,
+    );
+    const remotePanel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(remotePanel).getByTestId("session-details-host-state").getAttribute("data-online")).toBe("false");
+    expect(within(remotePanel).queryByTestId("session-details-goal")).toBeNull();
+    remoteView.unmount();
+
+    connectionStore.setState({ state: "reconnecting", client });
+    renderRow({ tasks: { total: 2, done: 1 } });
+    const reconnectingPanel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(within(reconnectingPanel).getByTestId("rail-context-tasks").textContent).toBe("1 / 2");
+    expect(within(reconnectingPanel).queryByTestId("session-details-goal")).toBeNull();
+
+    expect(metadataReadParams(client)).toHaveLength(0);
+    expect(threadReadParams(client)).toHaveLength(0);
+  });
+
+  test("a rejected metadata read degrades silently and keeps instant rail fields", async () => {
+    const client = new FakeClient();
+    connectionStore.setState({ state: "ready", client });
+    renderRow({ tasks: { total: 3, done: 1 } });
+    const errors = vi.spyOn(console, "error");
+    const warnings = vi.spyOn(console, "warn");
+    try {
+      const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+      await waitFor(() => expect(metadataReadParams(client)).toHaveLength(1));
+      expect(within(panel).getByTestId("rail-context-tasks").textContent).toBe("1 / 3");
+      expect(errors).not.toHaveBeenCalled();
+      expect(warnings).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+      warnings.mockRestore();
+    }
   });
 
   test("a short viewport keeps an enriched card to primary facts while Overview About keeps full accounting", () => {
