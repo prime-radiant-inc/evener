@@ -8,6 +8,7 @@ import {
   showInstallPrompt,
   useInstallOffer,
 } from "../../../shell/installPrompt";
+import { usePaneDocument } from "../../../shell/paneDocument";
 import surfaceStyles from "../../../styles/surface.module.css";
 import { Button, Card, CopyButton, EmptyState, InlineNotice, PropertyList, Skeleton } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
@@ -241,6 +242,11 @@ function InstallCard() {
 }
 
 function InstallOfferBody({ offer }: { offer: InstallOffer }) {
+  // The offer belongs to the app window that captured it at startup (main.tsx),
+  // and Chromium only shows the prompt for a prompt() call in that window. A
+  // pane popped out into its own window shows the platform steps instead of a
+  // button whose prompt() would reject and spend the offer.
+  const paneWindow = usePaneDocument().defaultView;
   if (offer.installed) {
     return (
       <p className={CLASS.intro} data-testid="clients-installed">
@@ -248,7 +254,7 @@ function InstallOfferBody({ offer }: { offer: InstallOffer }) {
       </p>
     );
   }
-  if (offer.event !== null) {
+  if (offer.event !== null && paneWindow === window) {
     return (
       <>
         <p className={CLASS.intro}>Open Evener in its own window with its own icon, signed in to this hub.</p>
