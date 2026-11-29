@@ -131,7 +131,10 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.ConnectionAdmissionContext != nil {
 		parent = s.cfg.ConnectionAdmissionContext(parent)
 	}
-	ws, err := websocket.Accept(w, r, nil)
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		CompressionMode:      appwire.WebSocketCompressionMode,
+		CompressionThreshold: appwire.WebSocketCompressionThreshold,
+	})
 	if err != nil {
 		return
 	}

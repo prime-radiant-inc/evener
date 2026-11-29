@@ -249,6 +249,8 @@ func sshSeconds(d time.Duration) string {
 // sshBaseArgv is the option prefix shared by every ssh invocation. -T refuses a
 // pseudo-terminal even when a user's ssh_config asks for one: a PTY would rewrite
 // newlines in the framed stream and fold remote diagnostics into stdout.
+// Compression=yes compresses the framed stream between the controller and the
+// remote sshd; the bridge still reads and writes plain bytes.
 func sshBaseArgv(o Options) []string {
 	return []string{
 		"ssh",
@@ -260,6 +262,7 @@ func sshBaseArgv(o Options) []string {
 		// directly rather than routing it through seconds arithmetic, which can
 		// overflow for a large configured value.
 		"-o", "ServerAliveCountMax=" + strconv.Itoa(o.serverAliveCountMax()),
+		"-o", "Compression=yes",
 	}
 }
 
@@ -334,8 +337,8 @@ func evenerCommandArgv(o Options, h hostreg.Host, args ...string) []string {
 // channelArgv is the exact non-interactive bridge form:
 //
 //	ssh -o BatchMode=yes -o ConnectTimeout=<n> -o ServerAliveInterval=<n> \
-//	    -o ServerAliveCountMax=<n> [-i <key_path>] -- <dest> <evener_path> \
-//	    hub attach --stdio [--config <path>]
+//	    -o ServerAliveCountMax=<n> -o Compression=yes [-i <key_path>] -- \
+//	    <dest> <evener_path> hub attach --stdio [--config <path>]
 //
 // The remote bridge discovers the selected running instance. Host.Addr and
 // Options.HubListenAddr are server-listener intent, not connect destinations.
