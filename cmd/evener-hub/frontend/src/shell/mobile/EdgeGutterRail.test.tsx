@@ -1,7 +1,14 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
+import buttonStyles from "../../widgets/button/button.module.css";
+import { requireClass } from "../../widgets/internal/requireClass";
 import { type EdgeGutterMode, EdgeGutterRail } from "./EdgeGutterRail";
+import gutterStyles from "./edgeGutterRail.module.css";
+
+const CLUSTER_CLASS = requireClass(gutterStyles.cluster, "edgeGutterRail.module.css", "cluster");
+const QUIET_CLASS = requireClass(buttonStyles.quiet, "button.module.css", "quiet");
+const PRIMARY_CLASS = requireClass(buttonStyles.primary, "button.module.css", "primary");
 
 const ALL_MODES: readonly EdgeGutterMode[] = ["welcome", "session", "navigation", "sessions-drawer", "overview"];
 
@@ -55,6 +62,10 @@ test("sessions-drawer mode orders New session, Settings, Sessions (aria-pressed=
 
   const [newButton, settingsButton, sessionsButton] = buttons;
   if (!newButton || !settingsButton || !sessionsButton) throw new Error("expected 3 drawer gutter buttons");
+  expect(newButton.parentElement?.classList.contains(CLUSTER_CLASS)).toBe(true);
+  expect(newButton.parentElement).toBe(settingsButton.parentElement);
+  expect(newButton.classList.contains(QUIET_CLASS)).toBe(true);
+  expect(newButton.classList.contains(PRIMARY_CLASS)).toBe(false);
   await user.click(newButton);
   await user.click(settingsButton);
   await user.click(sessionsButton);
