@@ -241,7 +241,7 @@ test("a whiteboard note's words are searched through the descriptor's body text"
       call("c1", {
         toolName: "notes_agent_set",
         argumentsJSON: JSON.stringify({ note }),
-        output: "Agent note recorded.",
+        output: "Agent note recorded.\n\nYou have now made this same call 2 times in a row.",
         raw: { agentNote: note },
       }),
     ]),
@@ -260,11 +260,17 @@ test("a whiteboard note's words are searched through the descriptor's body text"
   expect(callRow("c1")?.querySelector("[data-find-excerpt]")).toBeNull();
   expect(landingIn("whiteboard-note")).toBe(true);
 
-  // The body hides the confirmation while it renders the note, so Find does not
-  // count words the row no longer paints.
+  // The routine confirmation is hidden, but the repetition nudge the registry
+  // appended after it is painted and searchable.
   act(() => requestFindInSession(REF, { query: "Agent note recorded." }));
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
   expect(count()).toBe(0);
+
+  act(() => requestFindInSession(REF, { query: "2 times in a row" }));
+  await waitFor(() => expect(count()).toBe(1));
+  await waitFor(() =>
+    expect(painted("evener-find-current").some((text) => text.includes("2 times in a row"))).toBe(true),
+  );
 });
 
 test("a call's error text is searched and landed on once its body opens", async () => {

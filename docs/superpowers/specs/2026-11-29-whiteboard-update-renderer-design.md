@@ -51,9 +51,12 @@ One new tool-renderer descriptor in the web frontend:
      recorded transcript's unexpected or wrong-typed field is never silently
      dropped. Arguments that decode to no fields at all (malformed JSON, or
      not an object) render their raw text instead.
-  4. `item.output`, as plain text, only when the note is not known from either
-     source. A rendered note already is the update, and a cleared note is
-     already its own summary line.
+  4. `item.output`, as plain text: the tool's confirmation only when the note
+     is not known from either source (a rendered note already is the update,
+     and a cleared note is already its own summary line). When the note is
+     known, the registry's repetition nudge - appended after a blank line to
+     a repeated call's result - still renders, so the reader sees the
+     diagnostic the body would otherwise swallow.
 - **Empty note**: the tool's clearing request. The row says "Cleared its
   note"; the body renders nothing (the descriptor's `hasBody` returns false),
   so the row offers no disclosure that opens to nothing - unless another
@@ -109,6 +112,9 @@ recorded `call_notes_agent_set` wire fixtures):
 8. A Find test searches a phrase spanning two lines of the stored note and
    lands on the note itself in the mounted row (the descriptor's `bodyTexts`),
    with no duplicate excerpt above it.
+9. A repeated update's output (the confirmation plus the registry's nudge after
+   a blank line) paints the nudge in the body and in `bodyTexts`, and hides the
+   confirmation.
 
 Gates: Biome on touched files, `npm run typecheck`, targeted vitest, then
 `make test-web` from the repo root. No Go changes.

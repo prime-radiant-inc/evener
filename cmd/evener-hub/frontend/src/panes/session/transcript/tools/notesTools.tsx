@@ -21,7 +21,7 @@ import { requireClass } from "../../../../widgets/internal/requireClass";
 import { hasNoteText } from "../../chrome/NotesPanel";
 import { MCPToolArguments } from "../MCPToolArguments";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
-import { TOOL_BODY_MAX_CHARS, WriteFileBody } from "./bodies";
+import { TOOL_BODY_MAX_CHARS } from "./bodies";
 import styles from "./notestools.module.css";
 import { Field, intentTextOf, leftoverArgs, rawArgsText, weakMemo } from "./toolFields";
 
@@ -75,7 +75,7 @@ function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "o
   const intentText = intentTextOf(item, intent);
   const leftovers = leftoverArgs(args, consumed);
   const rawArgs = rawArgsText(item.argumentsJSON, args);
-  const output = noteKnown ? undefined : item.output || undefined;
+  const output = outputToPaint(item.output, noteKnown);
 
   return {
     noteText,
@@ -92,11 +92,24 @@ function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "o
   };
 }
 
+// The routine confirmation repeats what the note already says, so a known
+// note hides it. The registry appends its repetition nudge after a blank line
+// when the agent makes the same call again (agent/internal/tool/breaker.go's
+// appendIntervention), and that diagnostic stays painted.
+function outputToPaint(output: string | undefined, noteKnown: boolean): string | undefined {
+  if (output === undefined || output === "") return undefined;
+  if (!noteKnown) return output;
+  const cut = output.indexOf("\n\n");
+  if (cut < 0) return undefined;
+  return output.slice(cut + 2).trim() || undefined;
+}
+
 const notesParts = weakMemo(computeParts);
 
 // What the expanded body paints beyond the error line, so Find can land on
 // it: the argument blocks, the note (stored or argument), a differing intent,
-// and the confirmation when it is the only thing left to paint.
+// and the output when it is painted at all (an unknown note's confirmation, or
+// the repetition nudge a known note keeps).
 function notesBodyTexts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "raw">): readonly string[] {
   const { noteText, intentText, leftovers, rawArgs, output } = notesParts(item);
   const texts: string[] = [];
@@ -130,7 +143,7 @@ function NotesAgentSetBody({ item, live }: ToolRenderProps) {
           <CodeBlock text={JSON.stringify(leftovers, null, 2)} copyLabel="Copy arguments" fold={false} />
         </section>
       )}
-      {output !== undefined && <WriteFileBody item={item} live={live} />}
+      {output !== undefined && <div>{output}</div>}
     </div>
   );
 }

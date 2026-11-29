@@ -50,6 +50,33 @@ test("renders the stored whiteboard with its line breaks, not the argument JSON 
   expect(document.body.textContent).not.toContain("Agent note recorded.");
 });
 
+test("keeps the registry's repetition nudge after the routine confirmation", () => {
+  const note = "Mission.\nNow: working.";
+  const nudge =
+    "You have now made this same call and received the identical result 2 times in a row. Repeating it will not change the answer.";
+  const item = {
+    toolName: "notes_agent_set",
+    argumentsJSON: JSON.stringify({ note }),
+    output: `Agent note recorded.\n\n${nudge}`,
+    raw: { agentNote: note },
+  };
+
+  renderBody(item);
+  expect(screen.getByTestId("whiteboard-note").textContent).toBe(note);
+  expect(document.body.textContent).toContain(nudge);
+  expect(document.body.textContent).not.toContain("Agent note recorded.");
+
+  // The painted diagnostic is what the body searches, so Find counts it.
+  const searchable = toolRendererFor("notes_agent_set").bodyTexts?.({
+    id: "item_1",
+    turnId: "turn_1",
+    type: "commandExecution",
+    text: "",
+    ...item,
+  } as ItemModel);
+  expect(searchable).toContain(nudge);
+});
+
 test("falls back to the note argument while the stored note is absent", () => {
   const note = "Mission.\nNow: working.\nNext: done.";
   renderBody({ argumentsJSON: JSON.stringify({ note }) });
