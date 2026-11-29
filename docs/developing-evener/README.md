@@ -25,6 +25,12 @@ Keep those references current when changing the behavior they describe.
 - **[design-system.md](design-system.md)** — how to build hub web UI on
   the design system: compose from the widget library, tokens only, and what
   to do when no widget fits.
+- **[frontend-gates.md](frontend-gates.md):** running Biome and TypeScript
+  gates safely, dependency preflights and symlinked `node_modules`, JavaScript
+  toolchain version pins, and `@evener/appwire-client` package imports.
+- **[pr-shepherding.md](pr-shepherding.md):** pre-PR skills, RoboRev review
+  triage and evidence comments, merge-queue handling, and post-squash follow-up
+  branching.
 - **[system-prompting.md](system-prompting.md):** designing, gating,
   disclosing, and testing Evener's system prompt, tool surface, bundled
   skills, and runtime tool results.

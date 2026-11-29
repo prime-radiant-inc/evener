@@ -1317,4 +1317,8 @@ archive path does not restore subagent or job/watch detail to navigation.
 
 When changing this boundary, update the [subsystem map](subsystems.md), public
 contracts, domain producers, routing tests and actual client lifetimes together.
-The APIs are useful independently of a particular panel or navigation layout.
+Preserve user-visible assertions when migrating an activity consumer to a new
+API, and verify recorded delegate outcomes in `agent/testdata/subagentwire`
+through the shared adapter and phone renderer. Paging tests must cover refresh
+and reconnect after loading multiple pages, including a visible row on a later
+page. The APIs are useful independently of a particular panel or navigation layout.
