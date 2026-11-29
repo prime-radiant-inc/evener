@@ -185,13 +185,13 @@
   }
 }
 
-:global([data-mobile]) .rightSlot {
+:global(:root):has(:global([data-mobile])) .rightSlot {
   display: flex;
   align-items: center;
   gap: var(--space-1);
 }
 
-:global([data-mobile]) .actions {
+:global(:root):has(:global([data-mobile])) .actions {
   opacity: 1;
   visibility: visible;
 }

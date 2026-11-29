@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Button } from "../button";
 import { Dialog } from "../dialog";
+import { OverlayFocusRehomeContext } from "../dialog/OverlayPanel";
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -59,22 +60,24 @@ export function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   return (
-    <Dialog
-      open={open}
-      onClose={onCancel}
-      title={title}
-      footer={
-        <>
-          <Button variant="quiet" onClick={onCancel} disabled={busy}>
-            {cancelLabel}
-          </Button>
-          <Button variant={destructive ? "danger" : "primary"} onClick={onConfirm} disabled={busy}>
-            {busy && pendingLabel ? pendingLabel : confirmLabel}
-          </Button>
-        </>
-      }
-    >
-      {children}
-    </Dialog>
+    <OverlayFocusRehomeContext.Provider value={true}>
+      <Dialog
+        open={open}
+        onClose={onCancel}
+        title={title}
+        footer={
+          <>
+            <Button variant="quiet" onClick={onCancel} disabled={busy}>
+              {cancelLabel}
+            </Button>
+            <Button variant={destructive ? "danger" : "primary"} onClick={onConfirm} disabled={busy}>
+              {busy && pendingLabel ? pendingLabel : confirmLabel}
+            </Button>
+          </>
+        }
+      >
+        {children}
+      </Dialog>
+    </OverlayFocusRehomeContext.Provider>
   );
 }

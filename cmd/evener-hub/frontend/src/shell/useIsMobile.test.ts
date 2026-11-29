@@ -520,8 +520,12 @@ test("mobile pane, composer card, and rail stylesheets cover LANDSCAPE_PHONE_QUE
     );
   }
   const railRowCss = readModuleCss(import.meta.url, "./rail/RailRow.module.css");
-  expect(railRowCss).toMatch(/:global\(\[data-mobile\]\)\s+\.actions\s*\{[^}]*visibility:\s*visible;/);
-  expect(railRowCss).toMatch(/:global\(\[data-mobile\]\)\s+\.rightSlot\s*\{[^}]*display:\s*flex;/);
+  expect(railRowCss).toMatch(
+    /:global\(:root\):has\(:global\(\[data-mobile\]\)\)\s+\.actions\s*\{[^}]*visibility:\s*visible;/,
+  );
+  expect(railRowCss).toMatch(
+    /:global\(:root\):has\(:global\(\[data-mobile\]\)\)\s+\.rightSlot\s*\{[^}]*display:\s*flex;/,
+  );
 });
 
 test("useCompactPhoneComposer compacts narrow and short landscape phones while keeping Duo inner, tablet, and desktop full chrome at rest", () => {

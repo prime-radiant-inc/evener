@@ -13,12 +13,48 @@
 // on non-focusable content, so that test alone moves the keyboard into a dialog
 // or pane nobody was using.
 import { type RefObject, useEffect, useRef } from "react";
+import { ownerDocumentOf, ownerWindowOf } from "../internal/documentRealm";
 import { tabbable } from "./tabbable";
+
+const PORTAL_ROOT_ATTR = "data-overlay-portal-root";
+const portalHosts = new WeakMap<HTMLElement, HTMLElement>();
+
+/** Associates a portaled overlay root with its in-tree host anchor so an
+ * ancestor's useFocusRehome continues to recognize focus inside portaled
+ * Dialog and Sheet subtrees. */
+export function registerPortalHost(portalRoot: HTMLElement | null, host: HTMLElement | null): void {
+  if (portalRoot === null) return;
+  if (host === null) portalHosts.delete(portalRoot);
+  else portalHosts.set(portalRoot, host);
+}
+
+/** Whether `target` is inside `root`, walking across any portaled overlay roots
+ * back to their in-tree host anchors. */
+function isWithinLogicalRoot(root: HTMLElement, target: HTMLElement): boolean {
+  if (root.contains(target)) return true;
+  const seen = new Set<HTMLElement>();
+  let current: HTMLElement | null = target;
+  while (current !== null) {
+    const portalRoot: HTMLElement | null = current.closest<HTMLElement>(`[${PORTAL_ROOT_ATTR}]`);
+    if (portalRoot === null || seen.has(portalRoot)) return false;
+    seen.add(portalRoot);
+    const host: HTMLElement | null = portalHosts.get(portalRoot) ?? null;
+    if (host === null) return false;
+    if (root.contains(host)) return true;
+    current = host.parentElement;
+  }
+  return false;
+}
 
 /** Whether `element` is still somewhere focus can rest: in the document and
  * outside every inert subtree. */
 function canHoldFocus(element: HTMLElement): boolean {
   return element.isConnected && element.closest("[inert]") === null;
+}
+
+function isElementInRealm(value: unknown, anchor: Node): value is HTMLElement {
+  const ctor = (ownerWindowOf(anchor) as Window & typeof globalThis).HTMLElement;
+  return typeof ctor === "function" && value instanceof ctor;
 }
 
 /**
@@ -42,10 +78,11 @@ function canHoldFocus(element: HTMLElement): boolean {
  * silently do nothing anyway.
  */
 export function rehomeFocus(root: HTMLElement | null, lost: HTMLElement | null = null): void {
-  if (root === null) return;
-  const active = document.activeElement;
-  const stranded = active instanceof HTMLElement && !canHoldFocus(active);
-  if (active !== document.body && active !== lost && !stranded) return;
+  if (root === null || !canHoldFocus(root)) return;
+  const doc = ownerDocumentOf(root);
+  const active = doc.activeElement;
+  const stranded = isElementInRealm(active, root) && !canHoldFocus(active);
+  if (active !== doc.body && active !== lost && !stranded) return;
   const next = tabbable(root)[0] ?? (root.hasAttribute("tabindex") ? root : null);
   next?.focus();
 }
@@ -61,7 +98,7 @@ export function rehomeFocus(root: HTMLElement | null, lost: HTMLElement | null =
  * focus is still on <body>, or a control that survived the commit are all left
  * alone.
  */
-export function useFocusRehome(root: RefObject<HTMLElement | null>): void {
+export function useFocusRehome(root: RefObject<HTMLElement | null>, targetDocument?: Document | null): void {
   const lastFocused = useRef<{ target: HTMLElement; container: HTMLElement } | null>(null);
 
   // Capture phase: focusin does not bubble, but a capture-phase listener on the
@@ -72,9 +109,14 @@ export function useFocusRehome(root: RefObject<HTMLElement | null>): void {
   // closes - and a listener holding the old node would stop remembering anything
   // for the rest of the session.
   useEffect(() => {
+    if (targetDocument === null) {
+      lastFocused.current = null;
+      return;
+    }
+    const doc = targetDocument ?? ownerDocumentOf(root.current);
     const remember = (target: EventTarget | null): void => {
       const node = root.current;
-      if (!(target instanceof HTMLElement) || node === null || !node.contains(target)) return;
+      if (node === null || !isElementInRealm(target, node) || !isWithinLogicalRoot(node, target)) return;
       const dialog = target.closest<HTMLElement>('[role="dialog"], [aria-modal="true"]');
       lastFocused.current = {
         target,
@@ -85,17 +127,17 @@ export function useFocusRehome(root: RefObject<HTMLElement | null>): void {
         // nested surface's recovery: the surface's own catch root keeps the
         // keyboard where the user was, so the next Escape dismisses the
         // details instead of the sheet over the draft.
-        container: dialog !== null && node.contains(dialog) ? dialog : node,
+        container: dialog !== null && isWithinLogicalRoot(node, dialog) ? dialog : node,
       };
     };
     const onFocusIn = (event: FocusEvent): void => remember(event.target);
     // Focus that landed before this listener existed counts too: a sheet's
     // FocusScope autofocuses its first control in a child effect, which runs
     // before this one, so that focusin is never seen.
-    remember(document.activeElement);
-    document.addEventListener("focusin", onFocusIn, true);
-    return () => document.removeEventListener("focusin", onFocusIn, true);
-  }, [root]);
+    remember(doc.activeElement);
+    doc.addEventListener("focusin", onFocusIn, true);
+    return () => doc.removeEventListener("focusin", onFocusIn, true);
+  }, [root, targetDocument]);
 
   // No dependency array on purpose: the condition is "the control this hook
   // remembered can no longer hold focus", and any commit can be the one that made

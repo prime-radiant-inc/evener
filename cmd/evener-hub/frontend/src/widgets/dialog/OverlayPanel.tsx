@@ -1,20 +1,37 @@
 import {
+  createContext,
   type HTMLAttributes,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useId,
+  useLayoutEffect,
   useRef,
 } from "react";
+import { createPortal } from "react-dom";
 import { LayerFocusScope } from "../focusscope";
+import { registerPortalHost, useFocusRehome } from "../focusscope/rehome";
 import { IconButton } from "../iconbutton";
 import { requireClass } from "../internal/requireClass";
+import { usePortalDocument } from "../internal/usePortalDocument";
 import { usePresence, useShownWhileClosing } from "../internal/usePresence";
 import visuallyHiddenStyles from "../visuallyhidden/visuallyhidden.module.css";
 import { CloseIcon } from "./CloseIcon";
 import styles from "./dialog.module.css";
+
+/** Internal dev-gallery seam: lets contained demo frames keep open-by-default
+ * Dialog and Sheet previews inside their layout-contained ThemeFlip boxes.
+ * Production overlays always portal to their owning document body so pane
+ * stacking contexts (isolation, transforms, sidebars) cannot trap them. */
+export const OverlayPortalContext = createContext(true);
+
+/** Internal overlay seam: opted into by ConfirmDialog so disabling its focused
+ * action buttons while a write is pending keeps keyboard focus inside a
+ * standalone portaled modal that has no enclosing useFocusRehome ancestor. */
+export const OverlayFocusRehomeContext = createContext(false);
 
 export interface SheetDismissControl {
   placement?: "trailing" | "leading";
@@ -57,7 +74,7 @@ export interface OverlayPanelProps {
   headerClassName?: string;
   /** Internal seam, not part of the widget surface: the panel element, for a
    * gesture that reads or drives its transform directly. */
-  panelRef?: RefObject<HTMLDivElement | null>;
+  panelRef?: RefObject<HTMLDivElement | null> | ((node: HTMLDivElement | null) => void);
   /** Internal seam: the body element, for a gesture that reads or releases
    * its scroll. */
   bodyRef?: RefObject<HTMLDivElement | null>;
@@ -119,7 +136,11 @@ export function OverlayPanel({
   headerProps,
 }: OverlayPanelProps) {
   const titleId = useId();
+  const portal = useContext(OverlayPortalContext);
+  const rehomeFocus = useContext(OverlayFocusRehomeContext);
+  const hostRef = useRef<HTMLSpanElement>(null);
   const internalScrimRef = useRef<HTMLDivElement>(null);
+  const internalPanelRef = useRef<HTMLDivElement>(null);
   // The scrim node has two readers: usePresence watches it for the exit, and
   // a caller's gesture code may write its opacity. Assigning both refs from
   // the DOM node keeps either one from going without.
@@ -130,9 +151,25 @@ export function OverlayPanel({
     },
     [scrimRef],
   );
+  const setPanelNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      internalPanelRef.current = node;
+      if (typeof panelRef === "function") panelRef(node);
+      else if (panelRef !== undefined) panelRef.current = node;
+    },
+    [panelRef],
+  );
   const { mounted, phase } = usePresence(open, internalScrimRef, {
     exit: motion === "slide" ? "--motion-duration-spatial-exit" : "--motion-duration-exit",
   });
+  const portalDocument = usePortalDocument(hostRef, portal && mounted);
+  useLayoutEffect(() => {
+    const scrim = internalScrimRef.current;
+    if (!portal || !mounted || portalDocument === null || scrim === null) return;
+    registerPortalHost(scrim, hostRef.current);
+    return () => registerPortalHost(scrim, null);
+  }, [portal, mounted, portalDocument]);
+  useFocusRehome(internalPanelRef, rehomeFocus && open && mounted ? (portal ? portalDocument : undefined) : null);
   // While the layer leaves it renders what it showed when it closed: a caller
   // that clears its own state on close must not see its dialog empty out
   // mid-exit.
@@ -219,7 +256,7 @@ export function OverlayPanel({
     }
   }
 
-  return (
+  const layer = (
     // The scrim's click-to-dismiss is a mouse/touch-only convenience, not a
     // keyboard target: WAI-ARIA's Dialog (Modal) pattern specifies Escape
     // (handleKeyDown below, on the panel) as the keyboard dismissal path,
@@ -237,6 +274,7 @@ export function OverlayPanel({
       ref={setScrimNode}
       className={SCRIM_CLASS[motion]}
       data-motion={phase}
+      data-overlay-portal-root={portal ? "" : undefined}
       inert={closing}
       onMouseDown={handleScrimMouseDown}
       onClick={handleScrimClick}
@@ -249,7 +287,7 @@ export function OverlayPanel({
           aria-modal={closing ? undefined : "true"}
           aria-labelledby={titleId}
           className={panelClassName}
-          ref={panelRef}
+          ref={setPanelNode}
           data-motion={phase}
           onKeyDown={handleKeyDown}
         >
@@ -278,5 +316,13 @@ export function OverlayPanel({
         </div>
       </LayerFocusScope>
     </div>
+  );
+
+  if (!portal) return layer;
+  return (
+    <>
+      <span ref={hostRef} hidden />
+      {portalDocument !== null && createPortal(layer, portalDocument.body)}
+    </>
   );
 }

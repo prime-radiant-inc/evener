@@ -1,4 +1,4 @@
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import dialogStyles from "../dialog/dialog.module.css";
 import { OverlayPanel, type SheetDismissControl } from "../dialog/OverlayPanel";
 import { requireClass } from "../internal/requireClass";
@@ -83,6 +83,14 @@ export function Sheet({
   bodyClassName,
 }: SheetProps) {
   const panelRef = useRef<HTMLDivElement>(null);
+  // OverlayPanel portals once its host marker resolves the owning document, so
+  // the panel DOM node can attach one commit after open turns true. Mirroring
+  // it in state re-runs useSheetSwipe's listener effect once the node mounts.
+  const [panelNode, setPanelNode] = useState<HTMLDivElement | null>(null);
+  const setPanel = useCallback((node: HTMLDivElement | null) => {
+    panelRef.current = node;
+    setPanelNode(node);
+  }, []);
   const bodyRef = useRef<HTMLDivElement>(null);
   const scrimRef = useRef<HTMLDivElement>(null);
 
@@ -91,6 +99,7 @@ export function Sheet({
     side,
     onClose,
     panelRef,
+    panelNode,
     bodyRef,
     scrimRef,
   });
@@ -128,7 +137,7 @@ export function Sheet({
       headerClassName={bottomHeaderClassName}
       bodyClassName={composedBodyClassName}
       motion="slide"
-      panelRef={panelRef}
+      panelRef={setPanel}
       bodyRef={bodyRef}
       scrimRef={scrimRef}
       headerProps={bottomHeaderProps}

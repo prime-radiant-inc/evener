@@ -949,7 +949,6 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
         <div
           className={styles.shell}
           data-mobile={isMobile ? "" : undefined}
-          data-notices-at-top={isMobile || landscapePhone ? "" : undefined}
           data-desktop-workspace={isMobile ? undefined : ""}
           data-single-pane={singlePane ? "" : undefined}
         >
@@ -959,7 +958,6 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
             createClient={bannerCreateClient}
             onClientReplaced={onClientReplaced}
           />
-          <ToastRegion />
           {/* The cheatsheet overlay and the hold-modifier hints (Phase 4a):
             desktop-only, so on a touch viewport no cheatsheet action is ever
             registered and its trigger chords stay inert - RailHost's
@@ -1006,6 +1004,11 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
             --z-dialog scrim paints above open drawers and modals while staying
             below --z-toast. */}
           <CommandPalette />
+        </div>
+        {/* Mounted outside .shell[data-mobile]'s fixed stacking context so
+            --z-toast always paints above portaled Dialog/Sheet overlays. */}
+        <div data-notices-at-top={isMobile || landscapePhone ? "" : undefined}>
+          <ToastRegion />
         </div>
       </MotionProvider>
     </ClientProvider>

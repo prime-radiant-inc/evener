@@ -65,8 +65,8 @@ describe("DiagramViewer", () => {
   });
 
   it("zooms with the wheel and pans by dragging", () => {
-    const { container } = render(<DiagramViewer open svg={FIXTURE_SVG} source={"graph TD; A-->B"} onClose={vi.fn()} />);
-    const content = container.querySelector<HTMLElement>(`.${ZOOM_CONTENT_CLASS}`);
+    render(<DiagramViewer open svg={FIXTURE_SVG} source={"graph TD; A-->B"} onClose={vi.fn()} />);
+    const content = screen.getByRole("dialog").querySelector<HTMLElement>(`.${ZOOM_CONTENT_CLASS}`);
     expect(content).not.toBeNull();
     const surface = content!.parentElement;
     expect(surface).not.toBeNull();
@@ -85,8 +85,8 @@ describe("DiagramViewer", () => {
   });
 
   it("Reset zoom restores the initial transform", () => {
-    const { container } = render(<DiagramViewer open svg={FIXTURE_SVG} source={"graph TD; A-->B"} onClose={vi.fn()} />);
-    const content = container.querySelector<HTMLElement>(`.${ZOOM_CONTENT_CLASS}`)!;
+    render(<DiagramViewer open svg={FIXTURE_SVG} source={"graph TD; A-->B"} onClose={vi.fn()} />);
+    const content = screen.getByRole("dialog").querySelector<HTMLElement>(`.${ZOOM_CONTENT_CLASS}`)!;
     fireEvent.wheel(content.parentElement!, { deltaY: -100, clientX: 0, clientY: 0 });
     expect(content.style.transform).not.toContain("scale(1)");
     fireEvent.click(screen.getByRole("button", { name: /reset zoom/i }));
@@ -94,8 +94,8 @@ describe("DiagramViewer", () => {
   });
 
   it("ignores a horizontal wheel and stops a zoom from chain-scrolling the page", () => {
-    const { container } = render(<DiagramViewer open svg={FIXTURE_SVG} source={"graph TD; A-->B"} onClose={vi.fn()} />);
-    const content = container.querySelector<HTMLElement>(`.${ZOOM_CONTENT_CLASS}`)!;
+    render(<DiagramViewer open svg={FIXTURE_SVG} source={"graph TD; A-->B"} onClose={vi.fn()} />);
+    const content = screen.getByRole("dialog").querySelector<HTMLElement>(`.${ZOOM_CONTENT_CLASS}`)!;
     const surface = content.parentElement!;
 
     // A zero-deltaY (horizontal) wheel is not a zoom gesture: it must be left
@@ -110,8 +110,8 @@ describe("DiagramViewer", () => {
   });
 
   it("anchors the zoom at the cursor after a drag", () => {
-    const { container } = render(<DiagramViewer open svg={FIXTURE_SVG} source={"graph TD; A-->B"} onClose={vi.fn()} />);
-    const content = container.querySelector<HTMLElement>(`.${ZOOM_CONTENT_CLASS}`)!;
+    render(<DiagramViewer open svg={FIXTURE_SVG} source={"graph TD; A-->B"} onClose={vi.fn()} />);
+    const content = screen.getByRole("dialog").querySelector<HTMLElement>(`.${ZOOM_CONTENT_CLASS}`)!;
     const surface = content.parentElement!;
     // jsdom's getBoundingClientRect is all zeros, which puts the cursor at the
     // surface origin and makes an anchored zoom indistinguishable from a
@@ -142,8 +142,8 @@ describe("DiagramViewer", () => {
   });
 
   it("clamps wheel zoom to the [0.25, 8] bounds", () => {
-    const { container } = render(<DiagramViewer open svg={FIXTURE_SVG} source={"graph TD; A-->B"} onClose={vi.fn()} />);
-    const content = container.querySelector<HTMLElement>(`.${ZOOM_CONTENT_CLASS}`)!;
+    render(<DiagramViewer open svg={FIXTURE_SVG} source={"graph TD; A-->B"} onClose={vi.fn()} />);
+    const content = screen.getByRole("dialog").querySelector<HTMLElement>(`.${ZOOM_CONTENT_CLASS}`)!;
     const surface = content.parentElement!;
     for (let i = 0; i < 20; i++) fireEvent.wheel(surface, { deltaY: -100, clientX: 0, clientY: 0 });
     expect(content.style.transform).toContain("scale(8)");
