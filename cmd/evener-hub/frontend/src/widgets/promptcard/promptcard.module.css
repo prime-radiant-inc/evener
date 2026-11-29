@@ -82,7 +82,9 @@
  * card keeps the panel radius in every state: the pill is control geometry,
  * never a surface shape, so the card stays concentric with its
  * control-radius verbs at every width. */
-@media (max-width: 899px), (display-mode: standalone) {
+@media (max-width: 899px),
+  (display-mode: standalone),
+  (pointer: coarse) and (hover: none) and (orientation: landscape) and (max-width: 1000px) and (max-height: 700px) {
   :where(html:not(:has([data-desktop-workspace]))) {
     :global([data-composer]) .card {
       padding-block-end: var(--composer-action-inset);

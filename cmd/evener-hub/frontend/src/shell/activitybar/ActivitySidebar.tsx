@@ -193,10 +193,12 @@ function ActivitySidebarFrame({
 
 export function ActivitySidebar({
   mobile = false,
+  hasRail = true,
   edgeGutter,
   hideHeaderClose = false,
 }: {
   mobile?: boolean;
+  hasRail?: boolean;
   edgeGutter?: ReactNode;
   hideHeaderClose?: boolean;
 }) {
@@ -342,7 +344,7 @@ export function ActivitySidebar({
   }, [open, resources, ref, snapshot, subagents, linksCount, focusedPane]);
   const desktopVisible = !mobile && open && scope !== null;
   const minWidth = desktopVisible ? overviewWidthMin() : OVERVIEW_WIDTH_DEFAULT;
-  const desiredRailWidth = desktopVisible && !sidebarHidden ? clampSidebarWidth(sidebarWidth) : 0;
+  const desiredRailWidth = desktopVisible && hasRail && !sidebarHidden ? clampSidebarWidth(sidebarWidth) : 0;
   const shouldYieldRail = overviewYieldsRail(viewportWidth, desiredRailWidth, minWidth);
   const activeRailWidth = shouldYieldRail ? 0 : desiredRailWidth;
   const maxWidth = desktopVisible ? overviewWidthMax(viewportWidth, minWidth, activeRailWidth) : OVERVIEW_WIDTH_DEFAULT;

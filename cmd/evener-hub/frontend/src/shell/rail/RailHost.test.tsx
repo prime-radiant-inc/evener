@@ -453,6 +453,9 @@ describe("transient dual-sidebar yield for Overview", () => {
 
       expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
       expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+      const railBody = document.querySelector<HTMLElement>(`.${railStyles.body}`);
+      if (!railBody) throw new Error("missing rail scroll body");
+      railBody.scrollTop = 240;
 
       // Opening Overview yields the 360px rail transiently while leaving persisted sidebarHidden untouched.
       act(() => activitySidebarStore.getState().openWith("about"));
@@ -463,12 +466,15 @@ describe("transient dual-sidebar yield for Overview", () => {
       expect(prefsStore.getState().sidebarHidden).toBe(false);
       expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
       expect(overview.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("320px");
+      expect(railBody.isConnected).toBe(true);
 
-      // Closing Overview clears railYieldedForOverview and remounts the 360px rail automatically.
+      // Closing Overview clears railYieldedForOverview and restores the same 360px rail container and scrollTop.
       act(() => activitySidebarStore.getState().close());
       await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
       expect(chromeStore.getState().railYieldedForOverview).toBe(false);
       expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
+      expect(document.querySelector(`.${railStyles.body}`)).toBe(railBody);
+      expect(railBody.scrollTop).toBe(240);
       expect(screen.getByTestId("rail-resize-handle").getAttribute("aria-valuenow")).toBe("360");
       expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
 

@@ -893,6 +893,36 @@ async function measurePhoneSearchPalette(page) {
     "Duo landscape tablet split mounted",
   );
   const landscape = await measureToast();
+  await evaluate(send, "window.overviewPane('other')");
+  await waitForDom(
+    send,
+    'Boolean(document.querySelector("[data-mobile] [data-pane-scaffold^=\\"session:\\"]") && document.querySelector("[data-mobile] [data-composer]"))',
+    "Duo landscape session pane and composer mounted",
+  );
+  const landscapeSession = await evaluate(
+    send,
+    `(() => {
+      const topbar = document.querySelector('[data-testid="topbar"]');
+      const pane = document.querySelector('[data-pane-scaffold^="session:"]')?.closest('[data-pane-scaffold-root]');
+      const body = pane?.querySelector('[data-pane-scaffold^="session:"]');
+      const paneHeader = body?.previousElementSibling ?? null;
+      const paneFooter = pane?.querySelector('[data-testid="pane-footer"]') ?? null;
+      return {
+        topbarHeight: topbar ? topbar.getBoundingClientRect().height : 0,
+        paneHeaderDisplay: paneHeader ? getComputedStyle(paneHeader).display : null,
+        paneFooterPosition: paneFooter ? getComputedStyle(paneFooter).position : null,
+      };
+    })()`,
+  );
+  if (
+    landscapeSession.topbarHeight <= 0 ||
+    landscapeSession.paneHeaderDisplay !== "none" ||
+    landscapeSession.paneFooterPosition !== "absolute"
+  ) {
+    throw new Error(
+      `951x669 Duo landscape Safari session did not hide PaneScaffold header and float composer: ${JSON.stringify(landscapeSession)}`,
+    );
+  }
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await applyViewport(send, { width: 951, height: 669 });
   await waitForDom(

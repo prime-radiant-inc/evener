@@ -58,19 +58,20 @@ function DesktopRailFrame({
 }: DesktopRailFrameProps): JSX.Element {
   const hidden = usePrefsStore((s) => s.sidebarHidden);
   const yielded = useChromeStore((s) => s.railYieldedForOverview);
-  const exiting = hidden || yielded;
+  const offscreen = hidden || yielded;
   const reducedMotion = useReducedMotion() === true;
   return (
     <m.aside
-      className={exiting ? `${CLASS.railFrame} ${CLASS.railFrameExiting}` : CLASS.railFrame}
+      className={offscreen ? `${CLASS.railFrame} ${CLASS.railFrameExiting}` : CLASS.railFrame}
       aria-label="Sessions"
-      inert={exiting || undefined}
+      aria-hidden={yielded || undefined}
+      inert={offscreen || undefined}
       // The Slide recipe: in from the left edge it lives on and back out to it,
       // by the rail's own width (docs/web-ui/motion.md, recipe 4).
       initial={reducedMotion ? false : { x: "-100%" }}
-      animate={{ x: 0 }}
+      animate={{ x: yielded ? "-100%" : 0 }}
       exit={reducedMotion ? undefined : { x: "-100%", transition: exitTransition }}
-      transition={transition}
+      transition={reducedMotion ? { duration: 0 } : yielded ? exitTransition : transition}
     >
       <Rail
         onHide={() => prefsStore.getState().setSidebarHidden(true)}
@@ -160,7 +161,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
   return (
     <>
       <AnimatePresence initial={false}>
-        {!effectiveHidden ? (
+        {!hidden ? (
           <DesktopRailFrame
             key="desktop-rail"
             sidebarWidth={sidebarWidth}

@@ -907,6 +907,20 @@ test("compact desktop Overview clamps beside a 280px rail at 1024px, transiently
     expect(chromeStore.getState().railYieldedForOverview).toBe(true);
     mounted.unmount();
     expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+
+    // Single-pane routes omit RailHost (hasRail={false}): Overview must not subtract sidebarWidth.
+    prefsStore.getState().setSidebarWidth(280);
+    const singlePaneMount = render(
+      <MotionProvider>
+        <ActivitySidebarUnderTest hasRail={false} />
+      </MotionProvider>,
+    );
+    const singlePaneSidebar = await screen.findByTestId("activity-sidebar");
+    const singlePaneSeparator = screen.getByTestId("overview-resize-handle");
+    expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+    expect(singlePaneSidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("320px");
+    expect(singlePaneSeparator.getAttribute("aria-valuemax")).toBe("464");
+    singlePaneMount.unmount();
   } finally {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
   }

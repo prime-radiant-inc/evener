@@ -482,7 +482,9 @@ async function measureComposerFooter(
             };
             return {
               safeArea: ${safeArea}, keyboard: ${keyboard}, actualSafeArea, focus,
-              mobile: matchMedia('(max-width: 899px)').matches,
+              mobile:
+                matchMedia('(max-width: 899px)').matches ||
+                matchMedia('(pointer: coarse) and (hover: none) and (orientation: landscape) and (max-width: 1000px) and (max-height: 700px)').matches,
               viewportWidth: window.innerWidth,
               primaryTouch: matchMedia('(pointer: coarse) and (hover: none)').matches,
               paneBottom: pane?.getBoundingClientRect().bottom ?? null,
@@ -576,7 +578,7 @@ async function measureComposerFooter(
 
 function assertComposerFooter(measurement) {
   const failures = [];
-  const mobile = measurement.viewportWidth < 900;
+  const mobile = measurement.viewportWidth < 900 || (measurement.primaryTouch && measurement.viewportWidth <= 1000);
   const requiredClearance = Math.max(0, measurement.safeArea - measurement.keyboard);
   if (measurement.mobile !== mobile) {
     failures.push("realized footer viewport mismatch");
@@ -714,7 +716,6 @@ function assertDuoLandscapeComposer(measurement) {
       `the icon-only landscape Send/Stop is ${action === null ? "missing" : `${action.width.toFixed(1)}x${action.height.toFixed(1)}`}px, below the 44px tap floor`,
     );
   }
-  failures.push(...assertLandscapeEdgeFooter(measurement));
   return failures;
 }
 

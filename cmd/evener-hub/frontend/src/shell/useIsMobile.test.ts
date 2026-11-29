@@ -5,6 +5,7 @@ import {
   resetTranscriptDisplayStoreForTests,
   transcriptDisplayStore,
 } from "../stores/transcriptDisplay";
+import { readModuleCss } from "../styles/cssBlock";
 import {
   FINE_HOVER_POINTER_QUERY,
   hasFineHoverPointer,
@@ -433,4 +434,17 @@ test("routes LANDSCAPE_PHONE_QUERY to mobile and notifies subscribers on change"
   unmount();
   resetTranscriptDisplayStoreForTests();
   expect(landscapeList.listenerCount).toBe(0);
+});
+
+test("mobile pane, composer card, and rail stylesheets cover LANDSCAPE_PHONE_QUERY so 951x669 Duo Safari hides duplicate headers and floats the composer", () => {
+  for (const rel of [
+    "../widgets/panescaffold/panescaffold.module.css",
+    "../widgets/promptcard/promptcard.module.css",
+    "./rail/Rail.module.css",
+  ]) {
+    const css = readModuleCss(import.meta.url, rel);
+    expect(css, `${rel} must include LANDSCAPE_PHONE_QUERY in its mobile media prelude`).toContain(
+      LANDSCAPE_PHONE_QUERY,
+    );
+  }
 });
