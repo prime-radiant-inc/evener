@@ -11,8 +11,18 @@ export interface ModeInput {
   hasSelectedCommand: boolean;
 }
 
+// Multi-component absolute paths (e.g. /tmp/build.log) start with "/" and have
+// a second "/" inside their first whitespace-delimited token, whereas slash
+// commands (/clear, /project /tmp/foo, /skill:name) never contain "/" inside
+// the command name itself. Keeping absolute paths in search mode lets phone
+// users search for paths without accidentally sending them as messages.
+function isAbsolutePathQuery(query: string): boolean {
+  const firstToken = query.split(/\s/, 1)[0] ?? "";
+  return firstToken.startsWith("/") && firstToken.indexOf("/", 1) !== -1;
+}
+
 export function computeMode({ query, hasSelectedCommand }: ModeInput): PaletteMode {
   if (hasSelectedCommand) return "command-args";
-  if (query.startsWith("/")) return "command-filter";
+  if (query.startsWith("/") && !isAbsolutePathQuery(query)) return "command-filter";
   return "search";
 }

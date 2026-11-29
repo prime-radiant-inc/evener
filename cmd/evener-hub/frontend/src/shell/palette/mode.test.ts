@@ -24,4 +24,9 @@ test("anything else is search mode", () => {
   expect(computeMode({ query: "hello", hasSelectedCommand: false })).toBe("search");
   // A slash NOT at the start does not trigger command-filter.
   expect(computeMode({ query: "a/b", hasSelectedCommand: false })).toBe("search");
+  // Multi-component absolute paths remain literal searches while slash commands
+  // that take path arguments still enter command-filter mode.
+  expect(computeMode({ query: "/tmp/build.log", hasSelectedCommand: false })).toBe("search");
+  expect(computeMode({ query: "/var/log/evener.log error", hasSelectedCommand: false })).toBe("search");
+  expect(computeMode({ query: "/project /tmp/build.log", hasSelectedCommand: false })).toBe("command-filter");
 });

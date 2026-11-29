@@ -787,7 +787,7 @@ test("the iPhone controls stay above inline Find and follow the focused reader",
     scroll(240);
     expect(header()?.collapsed).toBe(true);
     expect(scroller.scrollTop).toBe(240 - foldedHeight);
-    await press(pane, "search");
+    await press(pane, "find");
     expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
     act(() => closePalette());
     // Handing off to inline Find (e.g. from Command-K) still pins the native header uncollapsed.
@@ -3176,8 +3176,8 @@ test("native Duo edge toolbar owns Overview and drawer New session without dupli
     );
     await waitFor(() => expect(lastHeader()?.id).toBe(sessionPaneId));
 
-    // Tapping Search on the native Duo edge toolbar opens the command palette.
-    send({ type: "headerAction", id: sessionPaneId, action: "search" });
+    // Tapping Search on the native Duo edge toolbar sends the compatible find headerAction and opens the command palette.
+    send({ type: "headerAction", id: sessionPaneId, action: "find" });
     expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
     act(() => closePalette());
 

@@ -56,14 +56,15 @@ export interface IPhoneHeader {
   split?: boolean;
 }
 
-export type IPhoneHeaderAction = NonNullable<IPhoneHeader["leading"]> | "search" | "overview";
+export type IPhoneHeaderAction = NonNullable<IPhoneHeader["leading"]> | "find" | "overview";
 
 type HostMessage =
   | { type: "ready"; capabilities: ("incomingShare" | "needsYouNavigation")[] }
   | { type: "hubMenu" }
   | { type: "appearance"; dark: boolean }
   | { type: "sessionHeader"; header: IPhoneHeader | null }
-  | { type: "sessionsToolbar"; id: string; mode: "list" | "launcher" | null }
+  | { type: "sessionsToolbar"; id: string; mode: "list" | null }
+  | { type: "sessionsToolbar"; id: string; mode: "launcher"; search?: boolean }
   | { type: "sessionsToolbar"; id: string; mode: "overview"; needsYou: number }
   | {
       type: "sessionsToolbar";
@@ -72,6 +73,7 @@ type HostMessage =
       back: boolean;
       destination: "open" | "board" | null;
       needsYou: number;
+      search?: boolean;
     }
   | { type: "createButton"; id: string; frame: { x: number; y: number; width: number; height: number } | null }
   | { type: "route"; path: string }

@@ -1279,7 +1279,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                     if (tabletSplit) toggleBoard();
                     else setPanelOpen(true);
                     break;
-                  case "search":
+                  case "find":
                     openPalette();
                     break;
                   case "overview":

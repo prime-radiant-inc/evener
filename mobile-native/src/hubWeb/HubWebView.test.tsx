@@ -560,7 +560,7 @@ it("routes the active native session controls back to their pane and gives the h
 	expect(tree.root.findAllByProps({ testID: "native-topbar-mark" })).toHaveLength(0);
 	press("Back");
 	expect(postMessage.mock.calls.map(([message]) => JSON.parse(message))).toEqual([
-		...["sessions", "search", "overview"].map((action) => ({ type: "headerAction", id: header.id, action })),
+		...["sessions", "find", "overview"].map((action) => ({ type: "headerAction", id: header.id, action })),
 		{ type: "headerAction", id: "pane2", action: "back" },
 	]);
 	act(() => systemGlass.setReduceTransparency(true));
@@ -605,7 +605,7 @@ it("routes the active native session controls back to their pane and gives the h
 		if (item.type === "button") act(item.onPress);
 	}
 	expect(postMessage.mock.calls.slice(-2).map(([value]) => JSON.parse(value))).toEqual([
-		{ type: "headerAction", id: header.id, action: "search" },
+		{ type: "headerAction", id: header.id, action: "find" },
 		{ type: "headerAction", id: header.id, action: "overview" },
 	]);
 	publish(header);
@@ -630,7 +630,7 @@ it("routes the active native session controls back to their pane and gives the h
 		{ type: "sessionsAction", id: "list", action: "hubs" },
 		{ type: "sessionsAction", id: "list", action: "settings" },
 	]);
-	message({ type: "sessionsToolbar", id: "list", mode: "launcher" });
+	message({ type: "sessionsToolbar", id: "list", mode: "launcher", search: true });
 	postMessage.mockClear();
 	for (const item of [
 		...(toolbar()?.unstable_headerLeftItems?.({}) ?? []),
@@ -643,7 +643,15 @@ it("routes the active native session controls back to their pane and gives the h
 		{ type: "sessionsAction", id: "list", action: "search" },
 	]);
 	for (const destination of ["open", "board", null]) {
-		message({ type: "sessionsToolbar", id: "pane", mode: "navigation", back: true, destination, needsYou: 2 });
+		message({
+			type: "sessionsToolbar",
+			id: "pane",
+			mode: "navigation",
+			back: true,
+			destination,
+			needsYou: 2,
+			search: true,
+		});
 		if (destination) expect(toolbar()?.unstable_headerLeftItems?.({})[0]).toMatchObject({ badge: { value: 2 } });
 		postMessage.mockClear();
 		for (const item of [
@@ -735,9 +743,12 @@ it("keeps sidebar.leading in the same edge slot across all five toolbar modes an
 		{ type: "headerAction", id: "sess-1", action: "back" },
 	]);
 
-	// 2. launcher mode
+	// 2. launcher mode: released hubs omit search capability; current hubs advertise search: true
 	message({ type: "sessionHeader", header: null });
-	message({ type: "sessionsToolbar", id: "launch-1", mode: "launcher" });
+	message({ type: "sessionsToolbar", id: "launch-old", mode: "launcher" });
+	expect(icons(toolbar()?.unstable_headerLeftItems?.({}))).toEqual(["sidebar.leading"]);
+	expect(icons(toolbar()?.unstable_headerRightItems?.({}))).toEqual([]);
+	message({ type: "sessionsToolbar", id: "launch-1", mode: "launcher", search: true });
 	expect(icons(toolbar()?.unstable_headerLeftItems?.({}))).toEqual(["sidebar.leading"]);
 	const launchRight = toolbar()?.unstable_headerRightItems?.({}) ?? [];
 	expect(icons(launchRight)).toEqual(["magnifyingglass"]);
@@ -764,14 +775,32 @@ it("keeps sidebar.leading in the same edge slot across all five toolbar modes an
 		{ type: "sessionsAction", id: "list-1", action: "settings" },
 	]);
 
-	// 4. navigation mode: sidebar.leading stays in leading slot, back and search in trailing slot
-	message({ type: "sessionsToolbar", id: "nav-1", mode: "navigation", back: true, destination: "open", needsYou: 1 });
+	// 4. navigation mode: released hubs omit search; current hubs advertise search: true
+	message({ type: "sessionsToolbar", id: "nav-old", mode: "navigation", back: true, destination: "open", needsYou: 1 });
+	expect(icons(toolbar()?.unstable_headerRightItems?.({}))).toEqual(["chevron.backward"]);
+	message({
+		type: "sessionsToolbar",
+		id: "nav-1",
+		mode: "navigation",
+		back: true,
+		destination: "open",
+		needsYou: 1,
+		search: true,
+	});
 	expect(icons(toolbar()?.unstable_headerLeftItems?.({}))).toEqual(["sidebar.leading"]);
 	expect(toolbar()?.unstable_headerLeftItems?.({})[0]).toMatchObject({ badge: { value: 1 } });
 	expect(icons(toolbar()?.unstable_headerRightItems?.({}))).toEqual(["chevron.backward", "magnifyingglass"]);
 
-	// 4b. navigation mode without Back still exposes Search in trailing slot
-	message({ type: "sessionsToolbar", id: "nav-2", mode: "navigation", back: false, destination: "board", needsYou: 0 });
+	// 4b. navigation mode without Back still exposes Search when advertised
+	message({
+		type: "sessionsToolbar",
+		id: "nav-2",
+		mode: "navigation",
+		back: false,
+		destination: "board",
+		needsYou: 0,
+		search: true,
+	});
 	expect(icons(toolbar()?.unstable_headerLeftItems?.({}))).toEqual(["sidebar.leading"]);
 	expect(icons(toolbar()?.unstable_headerRightItems?.({}))).toEqual(["magnifyingglass"]);
 
@@ -890,7 +919,7 @@ it.each([
 		publish();
 		const actions = () =>
 			postMessage.mock.calls.map(([data]) => JSON.parse(data)).filter(({ type }) => type === "headerAction");
-		expect(actions()).toEqual(delivered ? [{ type: "headerAction", action: "search", id: "pane" }] : []);
+		expect(actions()).toEqual(delivered ? [{ type: "headerAction", action: "find", id: "pane" }] : []);
 		act(() => tree.unmount());
 		const second = render(workspace(first), { createNodeMock: (e) => (e.type === "WebView" ? { postMessage } : null) });
 		const early = native.navigation.setOptions.mock.lastCall?.[0].unstable_headerRightItems?.({})[1];

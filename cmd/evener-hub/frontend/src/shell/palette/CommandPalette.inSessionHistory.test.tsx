@@ -393,3 +393,124 @@ test("end-to-end: CommandPalette older-history match hands off to FindBar for Ne
   await waitFor(() => expect(screen.queryByTestId("find-bar")).toBeNull());
   act(() => closePalette());
 });
+
+test("live streaming match in the current turn does not stop Search older messages before reaching older hits", async () => {
+  const user = userEvent.setup();
+  const client = connectReadyFakeClient();
+  let pageCalls = 0;
+  let releaseFirstPage: (() => void) | null = null;
+  const recentTurn: Turn = {
+    id: "recent",
+    status: "inProgress",
+    itemsView: "full",
+    items: [
+      {
+        id: "recent-item",
+        turnId: "recent",
+        type: "agentMessage",
+        text: "initial reply",
+        status: "completed",
+        position: { entry: 0, item: 0 },
+      },
+    ],
+  };
+  scriptPagedSession(client, [recentTurn], ["unrelated older turn", "older frobnitz target"]);
+  client.on("thread/turns/list", async (params) => {
+    pageCalls += 1;
+    const cursor = String(params.cursor ?? "");
+    if (cursor === "page-0") {
+      await new Promise<void>((resolve) => {
+        releaseFirstPage = resolve;
+      });
+      return { data: [wireTurn("old-0", "unrelated older turn")], nextCursor: "page-1" };
+    }
+    return { data: [wireTurn("old-1", "older frobnitz target")], nextCursor: undefined };
+  });
+  await hydrateFocusedSession();
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "frobnitz");
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+
+  await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
+  await waitFor(() => expect(pageCalls).toBe(1));
+
+  // While page 1 is in flight, the current live reply streams the same query term.
+  const threadId = threadsStore.getState().threads.get(REF)?.threadId ?? `thr_${REF}`;
+  act(() => {
+    client.emitNotification({
+      method: "overlay/upserted",
+      params: {
+        ref: REF,
+        threadId,
+        item: {
+          key: "stream:r1/0:agentMessage",
+          kind: "stream",
+          turnId: "recent",
+          roundId: "r1",
+          streamId: "r1/0",
+          item: {
+            type: "agentMessage",
+            id: "stream:r1/0:agentMessage",
+            turnId: "recent",
+            text: "live ",
+            status: "inProgress",
+          },
+        },
+      },
+    });
+    client.emitNotification({
+      method: "overlay/delta",
+      params: {
+        ref: REF,
+        threadId,
+        key: "stream:r1/0:agentMessage",
+        field: "text",
+        delta: "frobnitz reply",
+      },
+    });
+  });
+
+  // Live match is shown immediately while older-history paging stays active.
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+
+  await act(async () => {
+    releaseFirstPage?.();
+  });
+
+  // Paging must continue past the non-matching first page until the older hit arrives.
+  await waitFor(() => expect(pageCalls).toBe(2));
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(2));
+  expect(paletteRowsOfKind("searchOlder")).toHaveLength(0);
+});
+
+test("submitting a multi-component absolute path searches in-session and hands off to FindBar without sending a message", async () => {
+  const user = userEvent.setup();
+  const client = connectReadyFakeClient();
+  scriptPagedSession(client, [wireTurn("recent", "Inspect /tmp/build.log for details")], []);
+  await hydrateFocusedSession();
+  const request = renderHook(() => useFindRequest(REF, PANE_ID));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openPalette());
+  const input = screen.getByRole("combobox");
+  await user.type(input, "/tmp/build.log");
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(client.calls.some((call) => call.method === "turn/start")).toBe(false);
+  expect(request.result.current).toMatchObject({ query: "/tmp/build.log", target: PANE_ID, itemId: "recent-item" });
+});

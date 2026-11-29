@@ -31,6 +31,7 @@ export interface HighlightPart {
 
 export interface InSessionMatch {
   turn: number; // 1-based turn number, for the "turn N" row label
+  turnId: string;
   itemId: string;
   snippet: HighlightPart[];
 }
@@ -99,7 +100,7 @@ export function findInSessionMatches(
         if (!text) continue;
         const hit = findIndexIn(text, q);
         if (hit < 0) continue;
-        out.push({ turn: turnNumber, itemId: item.id, snippet: buildSnippet(text, hit, q.length) });
+        out.push({ turn: turnNumber, turnId: turn.id, itemId: item.id, snippet: buildSnippet(text, hit, q.length) });
       }
     }
   }

@@ -56,8 +56,10 @@ export function IPhoneSessionsToolbar({
           back: canGoBack,
           destination: destination ?? null,
           needsYou,
+          search: true,
         });
       else if (mode === "overview") tellIPhoneHost({ type: "sessionsToolbar", id, mode, needsYou });
+      else if (mode === "launcher") tellIPhoneHost({ type: "sessionsToolbar", id, mode, search: true });
       else tellIPhoneHost({ type: "sessionsToolbar", id, mode });
     };
     const layers = new MutationObserver((records) => {

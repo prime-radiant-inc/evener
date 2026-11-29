@@ -387,7 +387,8 @@ function PaletteBody({
   const [enumItems, setEnumItems] = useState<CommandArgsEnumItem[]>([]);
   const [olderSearch, setOlderSearch] = useState<{
     query: string;
-    baselineItemIds: ReadonlySet<string>;
+    boundaryTurnId: string | null;
+    initialOlderPageKey: string | null | undefined;
   } | null>(null);
   const searchTokenRef = useRef(0);
   const requestedNeedsPages = useRef(new Set<string>());
@@ -549,8 +550,16 @@ function PaletteBody({
   }, [ctx.sessionRef, trimmedQuery, handoffToFind]);
 
   const seekingOlder = paletteOpen && mode === "search" && olderSearch !== null && olderSearch.query === trimmedQuery;
-  const olderSearchMatched =
-    seekingOlder && inSessionMatches.some((match) => !olderSearch.baselineItemIds.has(match.itemId));
+  const olderSearchMatched = useMemo(() => {
+    if (!seekingOlder || !activeThread) return false;
+    if (olderSearch.boundaryTurnId === null) {
+      return olderPageKey !== olderSearch.initialOlderPageKey && inSessionMatches.length > 0;
+    }
+    const boundaryIndex = activeThread.turns.findIndex((turn) => turn.id === olderSearch.boundaryTurnId);
+    if (boundaryIndex <= 0) return false;
+    const olderTurnIds = new Set(activeThread.turns.slice(0, boundaryIndex).map((turn) => turn.id));
+    return inSessionMatches.some((match) => olderTurnIds.has(match.turnId));
+  }, [seekingOlder, activeThread, olderSearch, olderPageKey, inSessionMatches]);
   const olderSearchSettled = !seekingOlder || olderSearchMatched || historyEnded;
 
   useEffect(() => {
@@ -824,7 +833,8 @@ function PaletteBody({
       setError(null);
       setOlderSearch({
         query: trimmedQuery,
-        baselineItemIds: new Set(inSessionMatches.map((match) => match.itemId)),
+        boundaryTurnId: activeThread?.turns[0]?.id ?? null,
+        initialOlderPageKey: olderPageKey,
       });
       inputRef.current?.focus();
       return;

@@ -67,7 +67,7 @@ export function IPhoneSessionHeader({
     let accepted: IPhoneHeaderAction | null = null;
     if (leading && action === leading) accepted = leading;
     else if (back && action === "back") accepted = "back";
-    else if (action === "search" || action === "overview") accepted = action;
+    else if (action === "find" || action === "overview") accepted = action;
     if (!accepted) return;
     dismissWebFloatingLayers();
     onAction(accepted);

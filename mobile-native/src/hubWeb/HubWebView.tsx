@@ -111,7 +111,7 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 			if (id !== null) {
 				const type = sessionsToolbar?.id === id ? "sessionsAction" : "headerAction";
 				web.current?.postMessage(JSON.stringify({ type, id, action }));
-			} else if (restoringSession && (action === "search" || action === "overview")) {
+			} else if (restoringSession && (action === "find" || action === "overview")) {
 				pendingHeaderAction.current = action;
 			}
 		},
@@ -370,9 +370,12 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 				break;
 			case "sessionsToolbar":
 				if (typeof data.id !== "string" || !data.id) break;
-				if (data.mode === "list" || data.mode === "launcher") {
+				if (data.mode === "list") {
 					endRestore();
-					setSessionsToolbar({ id: data.id, mode: data.mode });
+					setSessionsToolbar({ id: data.id, mode: "list" });
+				} else if (data.mode === "launcher") {
+					endRestore();
+					setSessionsToolbar({ id: data.id, mode: "launcher", ...(data.search === true ? { search: true } : {}) });
 				} else if (data.mode === "overview" && isNeedsYouCount(data.needsYou)) {
 					endRestore();
 					setSessionsToolbar({ id: data.id, mode: data.mode, needsYou: data.needsYou });
@@ -389,6 +392,7 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 						back: data.back,
 						destination: data.destination,
 						needsYou: data.needsYou,
+						...(data.search === true ? { search: true } : {}),
 					});
 				} else if (data.mode === null) {
 					setSessionsToolbar((current) => (current?.id === data.id ? null : current));

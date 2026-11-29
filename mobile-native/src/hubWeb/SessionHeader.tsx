@@ -45,7 +45,7 @@ export function isSessionHeader(value: unknown): value is SessionHeaderState {
 const readerControls = {
 	back: { symbol: "chevron.backward", label: "Back" },
 	sessions: { symbol: "sidebar.leading", label: "Sessions" },
-	search: { symbol: "magnifyingglass", label: "Search" },
+	find: { symbol: "magnifyingglass", label: "Search" },
 	overview: { symbol: "sidebar.trailing", label: "Overview" },
 } as const satisfies Record<string, { symbol: SFSymbol; label: string }>;
 export type HeaderAction = keyof typeof readerControls;
@@ -53,7 +53,8 @@ export type HeaderAction = keyof typeof readerControls;
 const controls = {
 	back: { action: "back", ...readerControls.back },
 	sessions: { action: "sessions", ...readerControls.sessions },
-	search: { action: "search", ...readerControls.search },
+	find: { action: "find", ...readerControls.find },
+	search: { action: "search", ...readerControls.find },
 	overview: { action: "overview", ...readerControls.overview },
 	open: { action: "open", ...readerControls.sessions },
 	board: { action: "board", ...readerControls.sessions, label: "Board" },
@@ -66,19 +67,26 @@ const controls = {
 type EdgeControl = keyof typeof controls;
 export type EdgeAction = (typeof controls)[EdgeControl]["action"];
 
-const listActions = {
-	list: { leading: "hideSessions", trailing: ["newSession", "hubs", "settings"] },
-	launcher: { leading: "open", trailing: ["search"] },
-} as const;
-const inspectionActions = ["search", "overview"] as const;
-const inspectionBackActions = ["back", "search", "overview"] as const;
+const listTrailing = ["newSession", "hubs", "settings"] as const;
+const inspectionActions = ["find", "overview"] as const;
+const inspectionBackActions = ["back", "find", "overview"] as const;
 const overviewTrailing = ["hideOverview"] as const;
-const backTrailing = ["back", "search"] as const;
+const backTrailing = ["back"] as const;
+const backSearchTrailing = ["back", "search"] as const;
 const searchTrailing = ["search"] as const;
+const emptyTrailing = [] as const;
 export type SessionsToolbar =
-	| { id: string; mode: keyof typeof listActions }
+	| { id: string; mode: "list" }
+	| { id: string; mode: "launcher"; search?: boolean }
 	| { id: string; mode: "overview"; needsYou: number }
-	| { id: string; mode: "navigation"; back: boolean; destination: "open" | "board" | null; needsYou: number };
+	| {
+			id: string;
+			mode: "navigation";
+			back: boolean;
+			destination: "open" | "board" | null;
+			needsYou: number;
+			search?: boolean;
+	  };
 
 interface HeaderProps {
 	header: SessionHeaderState;
@@ -98,10 +106,18 @@ function edgeControls(
 		};
 	if (toolbar.mode === "overview")
 		return { leading: "sessions", trailing: overviewTrailing, needsYou: toolbar.needsYou };
-	if (toolbar.mode !== "navigation") return { ...listActions[toolbar.mode], needsYou: 0 };
+	if (toolbar.mode === "list") return { leading: "hideSessions", trailing: listTrailing, needsYou: 0 };
+	if (toolbar.mode === "launcher")
+		return { leading: "open", trailing: toolbar.search ? searchTrailing : emptyTrailing, needsYou: 0 };
 	return {
 		leading: toolbar.destination,
-		trailing: toolbar.back ? backTrailing : searchTrailing,
+		trailing: toolbar.back
+			? toolbar.search
+				? backSearchTrailing
+				: backTrailing
+			: toolbar.search
+				? searchTrailing
+				: emptyTrailing,
 		needsYou: toolbar.needsYou,
 	};
 }
@@ -209,7 +225,7 @@ export function SessionHeader({ header, glass, palette, onAction }: HeaderProps 
 				</View>
 			)}
 			<GlassControlGroup glass={glass} palette={palette}>
-				{control("search")}
+				{control("find")}
 				{control("overview")}
 			</GlassControlGroup>
 		</View>
