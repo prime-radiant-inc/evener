@@ -17,7 +17,10 @@
   content: "";
   display: block;
   flex: none;
-  height: max(var(--collapsed-rail-inset, 0px), var(--collapsed-overview-inset, 0px));
+  height: min(
+    var(--collapsed-chip-inset, 0px),
+    max(var(--collapsed-rail-inset, 0px), var(--collapsed-overview-inset, 0px))
+  );
   box-shadow: inset 0 -1px 0 var(--edge);
 }
 

@@ -546,8 +546,13 @@ wordmark never truncates: the row is sized to fit at the 200px sidebar minimum, 
 mark's gap to the wordmark tightens. No rule closes the header: it
 shares the rail's one surface with the tree, and the first section's eyebrow does the
 dividing. The rail names the product once; it does not also print the hub's advertised
-server name, which is the constant `evener-hub` on every hub. The phone drawer uses its
-Sheet header instead of the brand row.
+server name, which is the constant `evener-hub` on every hub. Whenever the docked rail or
+tablet board is hidden, the shared decorative `EvenerMark` tile stays visible at the top
+left: leading `Show sidebar` in the desktop/wide-tablet collapsed chip (`--collapsed-rail-inset`
+widens horizontally while keeping the header band at `--collapsed-chip-inset`), beside the
+leading control in `StackHost`'s top bar (fading with the title while the reading bar
+collapses), and leading the filter input inside the phone/Duo Sessions drawer, which uses
+its Sheet header instead of the full brand row.
 
 **Rail rows.** Compact rows sit one `--space-2` in from both rail edges and use `--radius-control` corners. Hover is the `--hover-1` wash
 and a press is `--hover-2`. The selected row, the session the workspace is showing, lifts
