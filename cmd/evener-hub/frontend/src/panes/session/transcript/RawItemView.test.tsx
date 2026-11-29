@@ -2,7 +2,7 @@ import type { ItemModel, TurnModel } from "@evener/appwire-client";
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { RawItemView } from "./RawItemView";
-import { TurnBlock } from "./TurnBlock";
+import { TurnBlock } from "./TurnBlockTestUtils";
 import { ignoringTurn } from "./types";
 
 const turn: TurnModel = { id: "turn_1", status: "inProgress", items: [] };

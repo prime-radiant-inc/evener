@@ -517,6 +517,54 @@ test("an ungestured backward fall larger than the viewport leaves the end while 
   expect(loadOlder).toHaveBeenCalled();
 });
 
+test("upward wheel, touch, and key input at the top requests older history after a held landing", () => {
+  const handle = makeListHandle();
+  const m = makeMeasure({ scrollTop: 950, scrollHeight: 2000, clientHeight: 100 });
+  const loadOlder = vi.fn().mockResolvedValue(undefined);
+  const { result } = renderHook(() =>
+    useTranscriptScroll({
+      ref: "ref_a",
+      model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+      listRef: handle.ref,
+      loadOlder,
+      measure: m.measure,
+    }),
+  );
+  // The reader scrolls to the top, so the ordinary lookahead trigger asks once.
+  act(() => {
+    m.set({ scrollTop: 0 });
+    handle.el.scrollTop = 0;
+    handle.el.dispatchEvent(new Event("scroll"));
+  });
+  expect(loadOlder).toHaveBeenCalledTimes(1);
+
+  // Find lands on the same top row: the landing holds the place and clears the
+  // latch, and its own scroll event must not page.
+  loadOlder.mockClear();
+  act(() => result.current.jumpToRow(0));
+  act(() => {
+    handle.el.scrollTop = 0;
+    handle.el.dispatchEvent(new Event("scroll"));
+  });
+  expect(loadOlder).not.toHaveBeenCalled();
+
+  // The port cannot move further up, so each input asks for the page itself.
+  act(() => {
+    handle.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+  });
+  expect(loadOlder).toHaveBeenCalledTimes(1);
+  act(() => {
+    handle.el.dispatchEvent(touchEvent("touchstart", 200));
+    handle.el.dispatchEvent(touchEvent("touchmove", 300));
+    handle.el.dispatchEvent(touchEvent("touchend", 300));
+  });
+  expect(loadOlder).toHaveBeenCalledTimes(2);
+  act(() => {
+    handle.el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+  });
+  expect(loadOlder).toHaveBeenCalledTimes(3);
+});
+
 test("an append's in-flight end target survives an ungestured measurement scroll", () => {
   const handle = makeListHandle();
   const scrollToOffset = vi.fn();

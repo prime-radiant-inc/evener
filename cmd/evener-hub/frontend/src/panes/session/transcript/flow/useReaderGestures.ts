@@ -2,7 +2,12 @@ import { type RefObject, useCallback, useEffect, useRef } from "react";
 import { isEditableTarget, isIMECompositionKeydown } from "../../../../keybindings/dispatcher";
 import type { VirtualListHandle } from "../../../../widgets";
 import { isAtBottom, type ScrollMetrics } from "./scrollMetrics";
-import { DRAG_BUTTON_BITS, MIDDLE_BUTTON_BIT, verticalInputCanMovePort } from "./scrollPredicates";
+import {
+  DRAG_BUTTON_BITS,
+  MIDDLE_BUTTON_BIT,
+  upwardInputAtPortTop,
+  verticalInputCanMovePort,
+} from "./scrollPredicates";
 import type { PendingViewAnchor } from "./viewAnchor";
 
 // Opening offsets and corrections opposite a finger's travel can both look
@@ -27,6 +32,11 @@ export interface UseReaderGesturesOptions {
   pendingViewAnchorRef: RefObject<PendingViewAnchor | null>;
   pendingBottomJumpRef: RefObject<{ element: HTMLElement; scrollHeight: number; clientHeight: number } | null>;
   pendingInitialEndRef: RefObject<string | null>;
+  /**
+   * Asks for older history when an upward input reaches an already-at-top
+   * port. The port cannot move, so no scroll event will carry the request.
+   */
+  requestOlderRef: RefObject<(() => void) | undefined>;
 }
 
 /**
@@ -46,6 +56,7 @@ export function useReaderGestures({
   pendingViewAnchorRef,
   pendingBottomJumpRef,
   pendingInitialEndRef,
+  requestOlderRef,
 }: UseReaderGesturesOptions) {
   const gestureClearFrameRef = useRef<number | null>(null);
   const pointerDraggingRef = useRef(false);
@@ -287,6 +298,12 @@ export function useReaderGestures({
         previous.scrollTop > 0 &&
         metrics.scrollHeight === previous.scrollHeight &&
         metrics.clientHeight === previous.clientHeight;
+      // An upward wheel on a port already at its top asks for older history:
+      // the browser has nothing left to scroll, so no scroll event follows.
+      if (direction === -1 && previous.scrollTop <= 0 && upwardInputAtPortTop(port, metrics, event.target)) {
+        requestOlderRef.current?.();
+        return;
+      }
       if (!verticalInputCanMovePort(port, reachedTopBeforeHandler ? previous : metrics, event.target, direction))
         return;
       // An upward wheel from the end is the reader leaving it, and says so
@@ -307,6 +324,7 @@ export function useReaderGestures({
   const startTouch = useCallback((event: TouchEvent) => {
     lastTouchYRef.current = event.touches[0]?.clientY ?? null;
   }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the ref arguments are stable useRef objects owned by useTranscriptScroll, and their current values are read at event time
   const continueTouch = useCallback(
     (event: TouchEvent) => {
       const y = event.touches[0]?.clientY ?? null;
@@ -319,7 +337,16 @@ export function useReaderGestures({
       if (!port || event.currentTarget !== port) return;
       // A finger moving UP - clientY decreasing - pushes content down.
       const direction = y < last ? 1 : -1;
-      if (!verticalInputCanMovePort(port, measure(port), event.target, direction)) return;
+      const metrics = measure(port);
+      if (
+        direction === -1 &&
+        lastScrollGeometryRef.current.scrollTop <= 0 &&
+        upwardInputAtPortTop(port, metrics, event.target)
+      ) {
+        requestOlderRef.current?.();
+        return;
+      }
+      if (!verticalInputCanMovePort(port, metrics, event.target, direction)) return;
       markGesture();
       readerScrollInput.set(port, direction);
     },
@@ -331,6 +358,7 @@ export function useReaderGestures({
   const endTouch = useCallback(() => {
     lastTouchYRef.current = null;
   }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the ref arguments are stable useRef objects owned by useTranscriptScroll, and their current values are read at event time
   const markNativeKey = useCallback(
     (event: KeyboardEvent) => {
       const space = event.key === " ";
@@ -357,13 +385,17 @@ export function useReaderGestures({
         direction = 1;
       }
       const port = listRef.current?.getScrollElement();
+      if (direction === undefined || !port || event.currentTarget !== port) return;
+      const metrics = measure(port);
       if (
-        direction === undefined ||
-        !port ||
-        event.currentTarget !== port ||
-        !verticalInputCanMovePort(port, measure(port), event.target, direction)
-      )
+        direction === -1 &&
+        lastScrollGeometryRef.current.scrollTop <= 0 &&
+        upwardInputAtPortTop(port, metrics, event.target)
+      ) {
+        requestOlderRef.current?.();
         return;
+      }
+      if (!verticalInputCanMovePort(port, metrics, event.target, direction)) return;
       markGesture(true, undefined, 3);
       // markGesture's reader intent supersedes the pending capture - and, with
       // it, the movement record - so the key's own backward direction has to be

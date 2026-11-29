@@ -36,6 +36,7 @@ import {
   TranscriptToolRunRowView,
   TranscriptTurnFooterRowView,
 } from "./TurnBlock";
+import { toolRunRowKey } from "./toolRuns";
 import type { TranscriptReadView } from "./transcriptReadView";
 import {
   type TranscriptAnchorEntry,
@@ -583,7 +584,9 @@ export function TranscriptBody({
           // A stream that settled into a recorded item keeps its slot key
           // until the recorded entry is bound, so the mounted reply is not
           // remounted mid-read; every other row uses its immutable key.
-          return row.kind === "item" ? settlement.reactKeyFor(row.entry) : row.id;
+          if (row.kind === "item") return settlement.reactKeyFor(row.entry);
+          if (row.kind === "toolRun") return toolRunRowKey(row.run);
+          return row.id;
         }}
         renderRow={(index) =>
           isEndInsetIndex(index) ? (

@@ -28,7 +28,7 @@ import { hoverForTooltip } from "../../../widgets/tooltip/tooltipTestUtils";
 import { createTestComposerSource } from "../testing/composerSource";
 import { pastePngInto, replaceEditorText, selectEditorText } from "../testing/editor";
 import { PendingRowStack } from "../transcript/messages/PendingRowStack";
-import { TurnBlock } from "../transcript/TurnBlock";
+import { TurnBlock } from "../transcript/TurnBlockTestUtils";
 import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {

@@ -16,7 +16,8 @@ import { accessibleName } from "../../../accessibleNameTestUtils";
 import { readModuleCss } from "../../../styles/cssBlock";
 import { TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
-import { isItemLive, ProjectedIntentGroup, TurnBlock } from "./TurnBlock";
+import { isItemLive, ProjectedIntentGroup } from "./TurnBlock";
+import { TurnBlock } from "./TurnBlockTestUtils";
 import { type ItemRenderProps, ignoringTurn, itemRendererFor, registerItemRenderer } from "./types";
 import "./tools";
 
@@ -1001,7 +1002,9 @@ test("a tool call whose row is suppressed neither joins a card nor splits the on
   ];
   const { container } = render(<TurnBlock turn={turn(items)} />);
   expect(screen.getAllByTestId("tool-call-item")).toHaveLength(2);
-  expect(toolCardPositionsOf(container)).toEqual(["first", null, "last"]);
+  // The planner drops a suppressed call's row entirely instead of keeping a
+  // zero-render wrapper, so the card's members are adjacent.
+  expect(toolCardPositionsOf(container)).toEqual(["first", "last"]);
 });
 
 test("an unknown future item type defaults to run content", () => {

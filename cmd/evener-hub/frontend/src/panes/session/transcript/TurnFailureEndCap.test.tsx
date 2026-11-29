@@ -19,7 +19,7 @@ import {
 } from "../composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "../composer/queue/testing/flushPendingTurnsProjection";
 import { readResponse } from "./messages/testing/heldSteerTestUtils";
-import { TurnBlock } from "./TurnBlock";
+import { TurnBlock } from "./TurnBlockTestUtils";
 import { TurnFailureEndCap } from "./TurnFailureEndCap";
 
 beforeEach(() => {

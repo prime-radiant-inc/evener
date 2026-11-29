@@ -15,7 +15,7 @@ import {
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
-import { TurnBlock } from "../TurnBlock";
+import { TurnBlock } from "../TurnBlockTestUtils";
 
 afterEach(() => {
   cleanup();

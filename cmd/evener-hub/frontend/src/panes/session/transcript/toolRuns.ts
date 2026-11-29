@@ -20,6 +20,7 @@
 //     gather calls the reader saw separated by an answer;
 //   - a run has to be worth folding. Two rows are not clutter; three are.
 import { hasItemFailure, type ProjectedEntry, type ProjectedTurn } from "@evener/appwire-client";
+import { stableEntryKey } from "./stableEntryKey";
 import { type ResolvedToolRendererDescriptor, type ToolSummaryContext, toolRendererFor } from "./toolRenderers";
 
 export type ToolItemEntry = Extract<ProjectedEntry, { kind: "item" }>;
@@ -62,6 +63,16 @@ function foldable(entry: ProjectedEntry, opts: FoldOptions): entry is ToolItemEn
   if (descriptor.fold !== "quiet" && descriptor.fold !== "consequential") return false;
   if (descriptor.failed?.(item) || descriptor.autoExpand?.(item)) return false;
   return true;
+}
+
+/** The virtual row key of a folded run. Folding waits for the turn to settle,
+ * so the mutation a settled run sees is an older page prepending calls ahead
+ * of it: the first entry (and run.id) moves while the last entry does not.
+ * Keying the row by the last entry keeps the mounted row in place so its
+ * reading point survives the prepend. */
+export function toolRunRowKey(run: ToolRun): string {
+  const last = run.entries[run.entries.length - 1];
+  return last === undefined ? run.id : `run-tail:${stableEntryKey(last)}`;
 }
 
 export function foldToolRuns(entries: readonly ProjectedEntry[], opts: FoldOptions): (ProjectedEntry | ToolRun)[] {

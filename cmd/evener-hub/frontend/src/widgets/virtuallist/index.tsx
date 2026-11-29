@@ -847,6 +847,36 @@ export function VirtualList({
     return offset + recorded.viewport < instance.getTotalSize() - 4;
   };
 
+  // The reading point can be a member of a row whose siblings above it grew:
+  // an older page can insert calls into an expanded run. The member keeps its
+  // place in the content but moves on screen, which keepsReadingEntry rejects.
+  // Its own movement inside the row is the insertion above it, so pay exactly
+  // that displacement instead of following the row's top edge.
+  const readingAnchorDisplacement = (
+    item: { index: number },
+    instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+    offset: number,
+  ): number | undefined => {
+    const port = instance.scrollElement;
+    const recorded = readingPointRef.current;
+    const block = readingBlockRef.current;
+    if (!port || !recorded || recorded.row !== item.index) return undefined;
+    // A row that exposes a body leaf block already moves the reader's text
+    // through crossingDecision; this rule covers anchors without one, such as
+    // a tool call member inside an expanded run.
+    if (block?.row === item.index) return undefined;
+    if (port.clientWidth !== recorded.width || port.clientHeight !== recorded.viewport) return undefined;
+    if (offset + recorded.viewport >= instance.getTotalSize() - 4) return undefined;
+    const row = port.querySelector<HTMLElement>(`[data-index="${item.index}"]`);
+    if (!row) return undefined;
+    const anchor = Array.from(row.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).find(
+      (node) => node.dataset.viewAnchorId === recorded.id,
+    );
+    if (!anchor) return undefined;
+    const displacement = anchor.getBoundingClientRect().top - row.getBoundingClientRect().top - recorded.offsetInRow;
+    return Math.abs(displacement) <= 1 ? undefined : Math.round(displacement);
+  };
+
   // A leaf block inside a backward crossing row moved because content above it
   // changed size, so compensate exactly that signed displacement. Content
   // below the reading line arrived after the reader and leaves their place
@@ -910,9 +940,17 @@ export function VirtualList({
         // A shrink moved content inside this row, in either scroll direction,
         // and the leaf's own displacement is the only thing that separates a
         // resize below the reading line from one that moved the reader's entry.
-        if (wasMeasured && (backward || _delta < 0) && item.start < offset && item.end > offset) {
-          const decision = crossingDecision(item, instance, offset);
-          if (decision !== undefined) return decision;
+        if (wasMeasured && item.start < offset && item.end > offset) {
+          const anchorDisplacement = readingAnchorDisplacement(item, instance, offset);
+          if (anchorDisplacement !== undefined) {
+            writeScroll(offset, { adjustments: anchorDisplacement, behavior: undefined }, instance);
+            instance.scrollOffset = Math.max(0, offset + anchorDisplacement);
+            return false;
+          }
+          if (backward || _delta < 0) {
+            const decision = crossingDecision(item, instance, offset);
+            if (decision !== undefined) return decision;
+          }
         }
         // With no leaf to follow, a shrinking crossing row keeps its top edge.
         // Subtracting its whole shrink is only meaningful when the viewport can

@@ -623,6 +623,79 @@ test("re-entering Full view reopens a run the reader closed there", () => {
   expect(run().open).toBe(true);
 });
 
+test("an expanded tool run keeps the reading call in place when an older page prepends into it", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 0],
+    entryBoxes: {
+      '[data-view-anchor-id="b"]': { top: 100, height: 40 },
+      '[data-view-anchor-id="c"]': { top: 200, height: 40 },
+      '[data-view-anchor-id="d"]': { top: 300, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map((id) => toolItem(id, "read_file")),
+  });
+  const base = { ...makeTranscriptPreviewModel(), turns: [turnWith(["b", "c", "d"])] };
+  const body = (ids: readonly string[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [turnWith(ids)] }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="readOnly"
+      disclosureScope="run-prepend"
+      viewId="run-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(["b", "c", "d"]));
+    await act(async () => external.notify());
+    const summary = screen.getByTestId("tool-run").querySelector("summary");
+    if (summary === null) throw new Error("the run rendered no summary");
+    fireEvent.click(summary);
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    // An open run mounts its members, so the reader's line can resolve to the
+    // surviving call rather than only the run's summary.
+    expect(port.querySelector('[data-view-anchor-id="b"]')).not.toBeNull();
+    await act(async () => {
+      port.scrollTop = 120;
+      fireEvent.scroll(port);
+    });
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="b"]')?.getBoundingClientRect().top).toBe(-20);
+
+    // The older page inserts a call ahead of b inside the same open run.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="a"]': { top: 60, height: 40 },
+      '[data-view-anchor-id="b"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="c"]': { top: 240, height: 40 },
+      '[data-view-anchor-id="d"]': { top: 340, height: 40 },
+    };
+    geometry.rowHeights = [680, 0];
+    mounted.rerender(body(["a", "b", "c", "d"]));
+    await act(async () => external.notify());
+    expect(port.querySelector('[data-view-anchor-id="run:a"]')).not.toBeNull();
+    expect(port.scrollTop).toBe(160);
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="b"]')?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
 // A capture taken at a 400px-high, 152px-wide viewport, offset into an entry.
 function readingCapture(anchorOffset: number, entryHeight = 1600): CapturedTranscriptView {
   return {

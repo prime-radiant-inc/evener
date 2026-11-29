@@ -15,8 +15,7 @@ import type {
   TranscriptDisplayConfigV1,
   TurnModel,
 } from "@evener/appwire-client";
-import { displayTurnStatus, entryDisplayKey, isQuietYield, scopedDisclosureId } from "@evener/appwire-client";
-import type { ReactNode } from "react";
+import { entryDisplayKey, isQuietYield, scopedDisclosureId } from "@evener/appwire-client";
 import {
   disclosureScopeForSession,
   expandDetailsByDefault,
@@ -38,7 +37,7 @@ import { ToolCallItem } from "./ToolCallItem";
 import { ToolRunGroup } from "./ToolRunGroup";
 import { TurnFailureEndCap } from "./TurnFailureEndCap";
 import { toolRendererFor } from "./toolRenderers";
-import { foldTurnEntries, intentGroupId, intentRunAt, type ToolRun } from "./toolRuns";
+import { intentGroupId, type ToolRun } from "./toolRuns";
 import type {
   TranscriptIntentGroupRow,
   TranscriptItemRow,
@@ -51,38 +50,6 @@ import type {
 import styles from "./turnblock.module.css";
 import { asTurnError } from "./turnFailure";
 import { itemRendererFor, threadFingerprintForItem } from "./types";
-
-export interface TurnBlockProps {
-  turn: ProjectedTurn | TurnModel;
-  // The owning session's ref, threaded from Session.tsx so the turn-failure
-  // end-cap can wire its recovery action (re-issue the turn). Optional: the
-  // diagnostic renders without it, only the recovery button is withheld until
-  // Session.tsx passes it down.
-  sessionRef?: string;
-  // The transcript-wide set of exchange-opening agent item ids, threaded from
-  // Session.tsx so item renderers can know whether to show an eyebrow.
-  exchangeOpeners?: ReadonlySet<string>;
-  // The transcript-wide set of exchange-closing agent item ids (the last
-  // text-bearing agentMessage before the next userMessage or transcript
-  // end), threaded from Session.tsx so the terminal message can carry its
-  // own treatment.
-  exchangeClosers?: ReadonlySet<string>;
-  // The session's short model/provider label, threaded from Session.tsx.
-  agentLabel?: string;
-  // Renders the "you left off here" marker (SeenDivider, kata g2ez) above
-  // this turn's content. Session.tsx sets this on whichever single turn
-  // useSeenDivider.ts names as the boundary - defaults false so every
-  // other turn is unaffected.
-  showSeenDivider?: boolean;
-  // VirtualList windows whole turns while scroll coordination anchors at
-  // projected-entry granularity. The projector supplies each entry's stable
-  // source index; this is the row index that contains it.
-  viewAnchorIndex?: number;
-  /** Suppressed on a fragment that precedes a cross-turn intent group. */
-  showTurnSeparator?: boolean;
-  renderContext?: TranscriptRenderContextValue;
-  thread?: ThreadModel;
-}
 
 const CLASS = {
   turn: requireClass(styles.turn, "turnblock.module.css", "turn"),
@@ -334,213 +301,6 @@ export function ProjectedQuietYieldGroup({
   );
 }
 
-function projectedForDirectTurn(turn: TurnModel): ProjectedTurn {
-  const entries = turn.items.map((item, sourceIndex) => ({
-    kind: "item" as const,
-    id: item.id,
-    turnId: turn.id,
-    sourceIndex,
-    item,
-    isMessage: item.type === "userMessage" || item.type === "agentMessage",
-  }));
-  return { id: turn.id, source: turn, entries, visibleItems: turn.items };
-}
-
-function isProjectedTurn(turn: ProjectedTurn | TurnModel): turn is ProjectedTurn {
-  return "source" in turn && "entries" in turn && "visibleItems" in turn;
-}
-
-/** Only the outer rows of adjacent tool calls leave space against prose. */
-type ToolCardPosition = "only" | "first" | "middle" | "last";
-
-/** How a laid-out entry relates to a tool card: "row" renders a tool row (a
- * folded run, or a tool call), "suppressed" is a tool call whose descriptor
- * renders nothing, so it neither joins a card nor splits one, and "other" is
- * any row that ends the card. */
-type ToolCardMembership = "row" | "suppressed" | "other";
-
-function toolCardMembership(entry: ProjectedEntry | ToolRun): ToolCardMembership {
-  if (entry.kind === "run") return "row";
-  if (entry.kind === "intent") return "other";
-  if (entry.item.type !== "commandExecution") return "other";
-  return toolRendererFor(entry.item.toolName ?? "").suppress?.(entry.item) ? "suppressed" : "row";
-}
-
-/** Each laid-out entry's position in its tool card, or undefined for a row
- * that is not a tool row. */
-function toolCardPositions(laidOut: readonly (ProjectedEntry | ToolRun)[]): (ToolCardPosition | undefined)[] {
-  const positions: (ToolCardPosition | undefined)[] = new Array(laidOut.length).fill(undefined);
-  // The index of the open card's latest row, or -1 between cards.
-  let latest = -1;
-  laidOut.forEach((entry, index) => {
-    const membership = toolCardMembership(entry);
-    if (membership === "suppressed") return;
-    if (membership === "other") {
-      latest = -1;
-      return;
-    }
-    if (latest === -1) {
-      positions[index] = "only";
-    } else {
-      positions[latest] = positions[latest] === "only" ? "first" : "middle";
-      positions[index] = "last";
-    }
-    latest = index;
-  });
-  return positions;
-}
-
-function isUserMessageEntry(entry: ProjectedEntry | ToolRun): boolean {
-  return entry.kind === "item" && entry.item.type === "userMessage";
-}
-
-export function TurnBlock({
-  turn,
-  sessionRef,
-  exchangeOpeners,
-  exchangeClosers,
-  agentLabel,
-  showSeenDivider = false,
-  viewAnchorIndex,
-  showTurnSeparator = true,
-  renderContext,
-  thread,
-}: TurnBlockProps) {
-  const providerContext = useTranscriptRenderContext();
-  const itemRenderContext = renderContext ?? providerContext;
-  const projectedTurn = isProjectedTurn(turn) ? turn : projectedForDirectTurn(turn);
-  const sourceTurn = projectedTurn.source;
-  // A failed turn carries a TurnError (only genuine failures do - the projector
-  // sets it alongside status "failed", never on a completed or user-cancelled
-  // turn); its presence is the signal to close the turn with a diagnostic
-  // end-cap, corroborated by the honest status "failed" the wire stamps.
-  const failure = asTurnError(sourceTurn.error);
-  // Spec "Turn status": running state lives in the overlay, never the wire's
-  // own status - an open turn the thread does not name as its running turn
-  // displays as interrupted (a crash-left-open turn, or one whose execution
-  // stood down), not as running forever. A display rule only; sourceTurn's
-  // own status is untouched.
-  const displayStatus = displayTurnStatus(sourceTurn, thread ?? {});
-  const visibleItems = projectedTurn.visibleItems;
-  const allItemsVisible =
-    visibleItems.length === sourceTurn.items.length &&
-    visibleItems.every((item, index) => item === sourceTurn.items[index]);
-  const shownTurn: TurnModel = allItemsVisible ? sourceTurn : { ...sourceTurn, items: [...visibleItems] };
-  const viewAnchorFor = (entry: ProjectedEntry) => projectedEntryAnchor(entry, viewAnchorIndex);
-  // Once a turn has settled, a run of uneventful tool calls collapses to one
-  // row (critique R9, toolRuns.ts). "inProgress" is the wire's own live turn
-  // status (the projector reads the same literal), so a turn still working
-  // keeps every call visible as it arrives.
-  const laidOut = foldTurnEntries(projectedTurn);
-  const cardPositions = toolCardPositions(laidOut);
-  const renderedEntries: ReactNode[] = [];
-  // The seen divider marks where the unseen reply starts, so it follows the
-  // messages that opened the turn: what the reader sent is not new to them.
-  let seenDividerPending = showSeenDivider;
-  for (let index = 0; index < laidOut.length; index += 1) {
-    const entry = laidOut[index];
-    if (!entry) continue;
-    if (seenDividerPending && !isUserMessageEntry(entry)) {
-      seenDividerPending = false;
-      renderedEntries.push(<SeenDivider key="seen-divider" />);
-    }
-    if (entry.kind === "run") {
-      renderedEntries.push(
-        <div
-          key={entry.id}
-          className={cardPositions[index] ? TOOL_RUN_SEGMENT : CLASS.runContent}
-          data-testid="run-content"
-          data-tool-card={cardPositions[index]}
-          // The whole run is one position for scroll coordination, open or
-          // closed - see ToolRunGroup's header.
-          {...runAnchorFor(entry, viewAnchorIndex)}
-        >
-          <ToolRunGroup
-            run={entry}
-            turn={shownTurn}
-            sessionRef={sessionRef}
-            renderContext={itemRenderContext}
-            thread={thread}
-          />
-        </div>,
-      );
-      continue;
-    }
-    if (entry.kind === "intent") {
-      const run = intentRunAt(laidOut, index);
-      index = run.end - 1;
-      renderedEntries.push(
-        <ProjectedIntentGroup
-          key={intentGroupId(run.entries[0]?.id)}
-          entries={run.entries}
-          viewAnchorIndex={viewAnchorIndex}
-          sessionRef={sessionRef}
-          renderContext={itemRenderContext}
-          thread={thread}
-        />,
-      );
-      continue;
-    }
-    const item = entry.item;
-    const ItemRenderer = itemRendererFor(item.type);
-    const opensExchange = exchangeOpeners?.has(item.id);
-    const closesExchange = exchangeClosers?.has(item.id);
-    // One display key per entry: the row key, the renderer's stable identity
-    // and the anchor all share it.
-    const displayKey = entryDisplayKey(entry);
-    const renderedItem = (
-      <ItemRenderer
-        item={item}
-        turn={shownTurn}
-        live={isItemLive(item)}
-        sessionRef={sessionRef}
-        displayKey={displayKey}
-        opensExchange={opensExchange}
-        closesExchange={closesExchange}
-        agentLabel={agentLabel}
-        projectedSummary={entry.kind === "critical" ? entry.summary : undefined}
-        contentFree={entry.kind === "thinking"}
-        contentFreeLive={entry.kind === "thinking" ? entry.live : undefined}
-        redacted={entry.kind === "critical" && entry.redacted}
-        renderContext={itemRenderContext}
-        thread={thread}
-        threadFingerprint={threadFingerprintForItem(
-          item,
-          thread,
-          toolRendererFor(item.toolName ?? "").summarySuffix?.(item, thread),
-        )}
-      />
-    );
-    if (rowRoleFor(item, { opensExchange }) === "speaker") {
-      renderedEntries.push(
-        <div key={displayKey} {...viewAnchorFor(entry)}>
-          {renderedItem}
-        </div>,
-      );
-    } else {
-      renderedEntries.push(
-        <div
-          key={displayKey}
-          className={cardPositions[index] ? TOOL_RUN_SEGMENT : CLASS.runContent}
-          data-testid="run-content"
-          data-tool-card={cardPositions[index]}
-          {...viewAnchorFor(entry)}
-        >
-          {renderedItem}
-        </div>,
-      );
-    }
-  }
-  if (seenDividerPending) renderedEntries.push(<SeenDivider key="seen-divider" />);
-  return (
-    <div className={CLASS.turn} data-testid="turn-block" data-turn-id={sourceTurn.id} data-turn-status={displayStatus}>
-      {renderedEntries}
-      {failure && <TurnFailureEndCap error={failure} turnId={sourceTurn.id} sessionRef={sessionRef} />}
-      {showTurnSeparator && <TurnSeparator turn={sourceTurn} />}
-    </div>
-  );
-}
-
 // ---- item-level row views --------------------------------------------------
 //
 // TranscriptBody virtualizes one row per item (transcriptRows.ts), so the
@@ -630,7 +390,9 @@ export function TranscriptToolRunRowView({
       className={row.toolCardPosition ? TOOL_RUN_SEGMENT : CLASS.runContent}
       data-testid="run-content"
       data-tool-card={row.toolCardPosition}
-      // The whole run is one position for scroll coordination, open or closed.
+      // The run's own anchor keeps the summary position; an open run also
+      // anchors every mounted member, so a reading point on a call survives a
+      // prepend that changes the run's leader.
       {...runAnchorFor(row.run, index)}
     >
       <ToolRunGroup
@@ -639,6 +401,7 @@ export function TranscriptToolRunRowView({
         sessionRef={sessionRef}
         renderContext={itemRenderContext}
         thread={thread}
+        memberAnchorFor={(entry) => projectedEntryAnchor(entry, index)}
       />
     </div>
   );

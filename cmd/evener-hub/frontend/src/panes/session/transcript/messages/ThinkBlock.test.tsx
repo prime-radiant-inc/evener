@@ -11,7 +11,7 @@ import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/dis
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import loaderStyles from "../../../../widgets/loader/loader.module.css";
 import rawStreamingStyles from "../streamingtext.module.css";
-import { TurnBlock } from "../TurnBlock";
+import { TurnBlock } from "../TurnBlockTestUtils";
 import { itemRendererFor } from "../types";
 import { ThinkBlock } from "./ThinkBlock";
 import rawThinkStyles from "./thinkblock.module.css";

@@ -438,6 +438,7 @@ export function useTranscriptScroll({
   // the same effect pass, before the scroll listener is attached, so no handler
   // can ever read the previous session's geometry.
   const lastScrollGeometryRef = useRef<ScrollMetrics>({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
+  const requestOlderAtTopRef = useRef<(() => void) | undefined>(undefined);
   const {
     pointerDraggingRef,
     middleButtonHeldRef,
@@ -464,6 +465,7 @@ export function useTranscriptScroll({
     pendingViewAnchorRef,
     pendingBottomJumpRef,
     pendingInitialEndRef,
+    requestOlderRef: requestOlderAtTopRef,
   });
 
   const firstTurnIdRef = useRef<string | undefined>(undefined);
@@ -585,6 +587,16 @@ export function useTranscriptScroll({
   const openingPending = useStore(threadsStore, (state) => state.localOpenings.has(ref));
   const openingPendingRef = useRef(openingPending);
   openingPendingRef.current = openingPending;
+  // An upward input on an at-top port scrolls nothing, so the lookahead
+  // trigger below never sees it. Forward the request through the same guards
+  // that trigger applies: a recorded restore still painting its rows and a
+  // port with nothing measured yet must not page.
+  requestOlderAtTopRef.current = () => {
+    const el = listRef.current?.getScrollElement();
+    if (!el || openingPendingRef.current || contentIsUnmeasured(el)) return;
+    readerScrolledUpRef.current = true;
+    loadOlderRef.current().catch(() => {});
+  };
   // The previous-pending transition is scoped to the ref AND the port it was
   // observed on. Session persists across ref changes (see refForInitRef below),
   // so an unkeyed boolean would read the NEXT session's ordinary state as THIS

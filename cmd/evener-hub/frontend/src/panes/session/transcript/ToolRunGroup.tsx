@@ -5,13 +5,15 @@
 //
 // The body is MOUNTED ONLY WHILE OPEN: a folded run exists to spare the
 // reader (and the render) the rows it stands for, and a closed run that still
-// mounted every tool body would spare neither. That is also why the folded
-// entries carry no view anchors of their own - TurnBlock
-// gives the whole run ONE anchor that lists its members, so a run is one position in the scroll
-// coordinator's list whether it is open or closed rather than a set of
-// anchors that appear and vanish with a click.
-import type { ThreadModel, TurnModel } from "@evener/appwire-client";
+// mounted every tool body would spare neither. TurnBlock gives the whole run
+// ONE anchor that lists its members, so a closed run is one position in the
+// scroll coordinator's list. An open run mounts every member, and each member
+// carries its own anchor, so a prepend that grows the body above the reader
+// can resolve the call they were reading.
+
+import type { ProjectedEntry, ThreadModel, TurnModel } from "@evener/appwire-client";
 import { scopedDisclosureId } from "@evener/appwire-client";
+import type { HTMLAttributes } from "react";
 import {
   disclosureScopeForSession,
   expandDetailsByDefault,
@@ -42,9 +44,15 @@ export interface ToolRunGroupProps {
   sessionRef?: string;
   renderContext?: TranscriptRenderContextValue;
   thread?: ThreadModel;
+  /** Anchors for the mounted members of an open run. */
+  memberAnchorFor?: (entry: ProjectedEntry) => MemberAnchorAttributes | undefined;
 }
 
-export function ToolRunGroup({ run, turn, sessionRef, renderContext, thread }: ToolRunGroupProps) {
+type MemberAnchorAttributes = HTMLAttributes<HTMLDivElement> & {
+  readonly [key: `data-${string}`]: string | number | boolean | undefined;
+};
+
+export function ToolRunGroup({ run, turn, sessionRef, renderContext, thread, memberAnchorFor }: ToolRunGroupProps) {
   const context = useTranscriptRenderContext();
   const { config } = context;
   const scope = disclosureScopeForSession(context, sessionRef);
@@ -67,22 +75,23 @@ export function ToolRunGroup({ run, turn, sessionRef, renderContext, thread }: T
     >
       <div className={CLASS.body}>
         {run.entries.map((entry) => (
-          <ToolCallItem
-            key={entry.id}
-            item={entry.item}
-            turn={turn}
-            // Every folded entry is a settled call by construction
-            // (toolRuns.ts's foldable), so none of them is live.
-            live={false}
-            sessionRef={sessionRef}
-            renderContext={renderContext ?? context}
-            thread={thread}
-            threadFingerprint={threadFingerprintForItem(
-              entry.item,
-              thread,
-              toolRendererFor(entry.item.toolName ?? "").summarySuffix?.(entry.item, thread),
-            )}
-          />
+          <div key={entry.id} {...memberAnchorFor?.(entry)}>
+            <ToolCallItem
+              item={entry.item}
+              turn={turn}
+              // Every folded entry is a settled call by construction
+              // (toolRuns.ts's foldable), so none of them is live.
+              live={false}
+              sessionRef={sessionRef}
+              renderContext={renderContext ?? context}
+              thread={thread}
+              threadFingerprint={threadFingerprintForItem(
+                entry.item,
+                thread,
+                toolRendererFor(entry.item.toolName ?? "").summarySuffix?.(entry.item, thread),
+              )}
+            />
+          </div>
         ))}
       </div>
     </Disclosure>
