@@ -10,7 +10,7 @@
 .popoverPanel {
   padding: var(--space-3);
   width: 380px;
-  max-width: calc(100dvw - var(--space-4));
+  max-width: calc(100dvw - var(--home-safe-left, 0px) - var(--home-safe-right, 0px) - var(--space-4));
 }
 
 /* The open picker: the search field over one internally-scrolling list. */
