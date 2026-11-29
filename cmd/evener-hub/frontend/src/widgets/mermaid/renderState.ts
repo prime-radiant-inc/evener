@@ -1,4 +1,4 @@
-import { createRecencyMap } from "../internal/recencyMap";
+import { createRecencyMap } from "../../recencyMap";
 
 // Which Mermaid sources failed to render, so Find can search the code a failed
 // diagram shows.
@@ -18,7 +18,7 @@ const listeners = new Set<() => void>();
  * while the async render runs, so scrolling away and back never collapses the
  * diagram's row to nothing. */
 const SIZE_CACHE_LIMIT = 256;
-const sizes = createRecencyMap<string, { height: number }>(SIZE_CACHE_LIMIT);
+const sizes = createRecencyMap<{ height: number }>({ maxEntries: SIZE_CACHE_LIMIT });
 
 /** The segment text a diagram is drawn from, without the trailing newline the
  * fence's text carries, so the widget and the find layer name it identically. */

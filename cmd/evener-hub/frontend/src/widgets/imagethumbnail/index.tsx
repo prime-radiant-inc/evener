@@ -1,5 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { createRecencyMap } from "../internal/recencyMap";
+import { createRecencyMap } from "../../recencyMap";
 import { ZoomableMedia } from "../zoomablemedia";
 
 /** The dimensions one decoded image reported, so a remount can reserve the box
@@ -13,7 +13,7 @@ interface CachedImageDimensions {
 const IMAGE_SIZE_CACHE_LIMIT = 256;
 // Module-scoped so it survives the unmount a virtualized transcript causes.
 // Insertion order is recency: a hit or a load moves an entry to the end.
-const imageDimensionsBySrc = createRecencyMap<string, CachedImageDimensions>(IMAGE_SIZE_CACHE_LIMIT);
+const imageDimensionsBySrc = createRecencyMap<CachedImageDimensions>({ maxEntries: IMAGE_SIZE_CACHE_LIMIT });
 
 function rememberImageDimensions(src: string, dimensions: CachedImageDimensions): void {
   imageDimensionsBySrc.set(src, dimensions);
