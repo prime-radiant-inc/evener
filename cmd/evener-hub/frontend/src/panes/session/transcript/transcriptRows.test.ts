@@ -453,6 +453,6 @@ describe("transcript row indexes and disclosure ids", () => {
 
     const runAnchors = anchors.filter((anchor) => anchor.id === runRow.id);
     expect(runAnchors).toHaveLength(1);
-    expect(runAnchors[0]?.members).toEqual(calls.map((call) => call.transcriptKey ?? call.id));
+    expect(runAnchors[0]?.members).toEqual(["key-run-a", "run_a", "run_b", "run_c"]);
   });
 });
