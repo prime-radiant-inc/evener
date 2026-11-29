@@ -122,7 +122,7 @@ func (r *unknownRestartTimeRunner) Run(ctx context.Context, argv []string, in io
 	if err != nil {
 		return out, err
 	}
-	command := strings.Join(argv[12:], " ")
+	command := sshRemoteCommand(argv)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if command == "systemctl restart evener-hub.service" && r.interrupts == 0 {
