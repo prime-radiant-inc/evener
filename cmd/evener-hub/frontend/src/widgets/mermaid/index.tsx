@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { useResolvedScheme } from "../../stores/prefs";
 import { CODEBLOCK_CLASS, CodeBlockHeader, CodeBlockPre } from "../codeblock";
 import { requireClass } from "../internal/requireClass";
-import { widthBucketFor } from "../internal/widthBucket";
+import { readingColumnWidth, widthBucketFor } from "../internal/widthBucket";
 import { ZoomableMedia } from "../zoomablemedia";
 import { DiagramViewer } from "./DiagramViewer";
 import { MERMAID_DIAGRAM_ATTR, MERMAID_FENCE_LANGUAGE } from "./markers";
@@ -86,15 +86,16 @@ export function MermaidDiagram({ source, renderTimeoutMs = 10000 }: MermaidDiagr
   }, [source, scheme, renderTimeoutMs]);
 
   // Measure the reading column before paint and follow it on resize, so the
-  // cache key tracks the width the diagram actually lays out at. The settling
-  // branch renders its own root, so the observation is re-established from the
-  // element that branch mounts.
+  // cache key tracks the width the diagram actually lays out at. The column
+  // around a fit-content bubble is what constrains it; the bubble's own box is
+  // only as wide as its content. The settling branch renders its own root, so
+  // the observation is re-established from the element that branch mounts.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the rendered branch, not the effect body, is what the observation follows
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (root === null) return;
     const measure = () => {
-      const width = root.getBoundingClientRect().width;
+      const width = readingColumnWidth(root);
       if (width <= 0) return;
       const next = widthBucketFor(width);
       setWidthBucket((current) => (current === next ? current : next));
@@ -106,14 +107,16 @@ export function MermaidDiagram({ source, renderTimeoutMs = 10000 }: MermaidDiagr
     return () => observer.disconnect();
   }, [state.status]);
 
-  // Record the height the rendered SVG occupies at this width so a later
-  // remount can reserve it before the render resolves.
+  // Record the height the rendered SVG occupies in this reading column so a
+  // later mount in the same column can reserve it before the render resolves.
+  // A narrower column has its own key and cannot reuse a wider measurement.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the observed column is the effect's signal, and the DOM is its key
   useLayoutEffect(() => {
-    if (state.status !== "ok" || widthBucket === null) return;
+    if (state.status !== "ok") return;
     const rendered = renderedRef.current;
     if (rendered === null) return;
     const height = rendered.getBoundingClientRect().height;
-    if (height > 0) noteMermaidSize(source, scheme, widthBucket, { height });
+    if (height > 0) noteMermaidSize(source, scheme, widthBucketFor(readingColumnWidth(rendered)), { height });
   }, [state, source, scheme, widthBucket]);
 
   let body: ReactNode;

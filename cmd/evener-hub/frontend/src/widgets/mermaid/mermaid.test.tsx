@@ -155,6 +155,45 @@ describe("MermaidDiagram size reservation", () => {
 
     await waitFor(() => expect(cachedMermaidSize(source, "dark", 992)).toEqual({ height: 300 }));
   });
+
+  it("reserves a measured height only in the reading column that measured it", async () => {
+    // A fit-content user bubble gives its empty placeholder the bubble's
+    // padding as a width, so the placeholder's own box is the same in every
+    // layout. Only the column around it says how wide the diagram can lay out.
+    let columnWidth = 992;
+    const placeholderWidth = 32;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-reading-scroll-host")) return new DOMRect(0, 0, columnWidth, 800);
+      if (this.hasAttribute("data-mermaid-diagram")) return new DOMRect(0, 0, placeholderWidth, 300);
+      if (this.getAttribute("aria-hidden") === "true") return new DOMRect(0, 0, placeholderWidth, 300);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    renderPort.impl = async () => '<svg role="graphics-document document"><text>hi</text></svg>';
+    const source = "graph TD; A-->B";
+    const mount = () =>
+      render(
+        <div data-reading-scroll-host="">
+          <MermaidDiagram source={source} />
+        </div>,
+      );
+    const placeholderHeight = () =>
+      document.querySelector<HTMLElement>('[data-mermaid-diagram] [aria-busy="true"]')?.style.minHeight;
+
+    const wide = mount();
+    await waitFor(() => {
+      expect(document.querySelector('[data-mermaid-diagram] [aria-hidden="true"]')).not.toBeNull();
+    });
+    wide.unmount();
+
+    renderPort.impl = () => new Promise<string>(() => {});
+    const sameColumn = mount();
+    expect(placeholderHeight()).toBe("300px");
+    sameColumn.unmount();
+
+    columnWidth = 400;
+    mount();
+    expect(placeholderHeight()).toBe("180px");
+  });
 });
 
 describe("MermaidDiagram", () => {

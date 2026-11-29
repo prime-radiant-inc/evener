@@ -372,16 +372,10 @@ test("ref.current.getScrollElement() returns null before mount (no ref attached)
 });
 
 // getVisibleRange (wave 4 T5a): the session transcript's error-anchor pill
-// needs to know whether a given turn index is currently rendered, to clear
-// a stale anchor once its failed turn scrolls into view on its own (see
-// useTranscriptScroll.ts). Derived from @tanstack/react-virtual's own
-// getVirtualItems() (already called by this widget's render, just never
-// surfaced past it) rather than reimplementing any range math - this test
-// cross-checks the handle's answer against the actually-rendered
-// [data-index] rows rather than hardcoding react-virtual's own overscan
-// algorithm, which is exactly the "assert the HANDLE's contract with the
-// established stubs" the brief calls for.
-test("ref.current.getVisibleRange() reflects the actually-rendered index range", () => {
+// clears once its failed turn is on screen, so the answer is the rows the
+// viewport intersects, not the wider overscan window mounted to premeasure
+// them (see useTranscriptScroll.ts).
+test("ref.current.getVisibleRange() covers only rows intersecting the viewport", () => {
   const ref = createRef<VirtualListHandle>();
   const { container } = render(
     <VirtualList
@@ -396,10 +390,11 @@ test("ref.current.getVisibleRange() reflects the actually-rendered index range",
     Number((el as HTMLElement).dataset.index),
   );
   const range = ref.current?.getVisibleRange();
+  const lastVisible = Math.ceil(CONTAINER_HEIGHT / ROW_HEIGHT) - 1;
 
-  expect(range).not.toBeNull();
-  expect(range?.startIndex).toBe(Math.min(...rendered));
-  expect(range?.endIndex).toBe(Math.max(...rendered));
+  expect(range).toEqual({ startIndex: 0, endIndex: lastVisible });
+  // The wider rendered window is what premeasures rows below the viewport.
+  expect(Math.max(...rendered)).toBeGreaterThan(lastVisible);
 });
 
 test("ref.current.getVisibleRange() returns null when count=0 (nothing rendered)", () => {
@@ -1642,6 +1637,21 @@ describe("anchorToEnd", () => {
       await scene.grow(-600, 0);
       expect(scene.root.scrollTop).toBe(6500);
       expect(scene.current().scrollOffset).toBe(6500);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  test("a diagram settling shorter above the visible paragraph keeps the paragraph at the reading line", async () => {
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      expect(scene.current().scrollDirection).toBe("backward");
+      // The row loses 120px, 60 of it above the paragraph and 60 below it.
+      await scene.grow(-120, -60);
+      expect(scene.root.scrollTop).toBe(6040);
+      expect(scene.root.querySelector('[data-index="1"] p')?.getBoundingClientRect().top).toBe(0);
     } finally {
       scene.restore();
     }

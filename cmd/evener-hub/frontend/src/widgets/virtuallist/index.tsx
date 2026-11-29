@@ -713,7 +713,11 @@ export function VirtualList({
         backwardMovementRef.current = true;
       },
       getVisibleRange: () => {
-        const items = virtualizer.getVirtualItems();
+        // Mounted rows include the overscan above and below the viewport,
+        // which premeasures them without showing them.
+        const top = virtualizer.scrollOffset ?? 0;
+        const bottom = top + (virtualizer.scrollRect?.height ?? 0);
+        const items = virtualizer.getVirtualItems().filter((item) => item.end > top && item.start < bottom);
         const first = items[0];
         const last = items[items.length - 1];
         if (!first || !last) return null;
@@ -843,9 +847,10 @@ export function VirtualList({
     return offset + recorded.viewport < instance.getTotalSize() - 4;
   };
 
-  // A leaf block inside a backward crossing row moved down because content
-  // above it grew, so compensate only that growth. Content below the reading
-  // line arrived after the reader and leaves their place alone.
+  // A leaf block inside a backward crossing row moved because content above it
+  // changed size, so compensate exactly that signed displacement. Content
+  // below the reading line arrived after the reader and leaves their place
+  // alone.
   const crossingDecision = (
     item: { index: number; key: ItemKey; start: number; end: number },
     delta: number,
@@ -869,8 +874,8 @@ export function VirtualList({
       block.offsetInRow -
       pendingCrossingAdjustmentRef.current;
     if (Math.abs(displacement) <= 1) return false;
-    // Growth entirely above the reading line is what the shared rule already
-    // compensates.
+    // A size change entirely above the reading line is what the shared rule
+    // already compensates.
     if (Math.abs(displacement - delta) <= 1.5) {
       // During a touch or its momentum tail the core defers its own
       // adjustment. Record the crossing row's start on this path too, so the
@@ -882,9 +887,9 @@ export function VirtualList({
       }
       return true;
     }
-    const growth = Math.round(displacement);
-    if (growth <= 0) return false;
-    adjustCrossingRow(instance, offset, growth, item.start);
+    const adjustment = Math.round(displacement);
+    if (adjustment === 0) return false;
+    adjustCrossingRow(instance, offset, adjustment, item.start);
     return false;
   };
 
@@ -902,13 +907,14 @@ export function VirtualList({
         if (snapshot) measuredKeySnapshotRef.current = null;
         const wasMeasured =
           snapshot?.wasMeasured ?? (instance.itemSizeCache.has(item.key) || measuredKeysRef.current.has(item.key));
-        if (_delta > 0 && wasMeasured && backward && item.start < offset && item.end > offset) {
+        if (wasMeasured && backward && item.start < offset && item.end > offset) {
           const decision = crossingDecision(item, _delta, instance, offset);
           if (decision !== undefined) return decision;
         }
-        // A shrinking crossing row keeps its top edge. Subtracting its whole
-        // shrink is only meaningful when the viewport can reach that edge;
-        // otherwise the row leaves the viewport and the reading line with it.
+        // With no leaf to follow, a shrinking crossing row keeps its top edge.
+        // Subtracting its whole shrink is only meaningful when the viewport can
+        // reach that edge; otherwise the row leaves the viewport and the
+        // reading line with it.
         if (_delta < 0 && item.start < offset && item.end > offset && Math.max(0, offset + _delta) < item.start) {
           return false;
         }
