@@ -446,7 +446,12 @@ func TestSweepStagedAttachmentTemps(t *testing.T) {
 		t.Fatalf("Mkdir: %v", err)
 	}
 
-	sweepStagedAttachmentTemps(uploads)
+	uploadsRoot, err := os.OpenRoot(uploads)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer func() { _ = uploadsRoot.Close() }()
+	sweepStagedAttachmentTemps(uploadsRoot)
 
 	if _, err := os.Lstat(leftover); !os.IsNotExist(err) {
 		t.Errorf("leftover staging file survived the sweep: %v", err)
@@ -462,6 +467,63 @@ func TestSweepStagedAttachmentTemps(t *testing.T) {
 	}
 	if info, err := os.Lstat(filepath.Join(uploads, "sub")); err != nil || !info.IsDir() {
 		t.Errorf("the sweep disturbed an unrelated directory: err=%v", err)
+	}
+}
+
+// TestRestoreAndSweepDoNotFollowSymlinkedUploadsDir pins that neither session
+// restore nor first-use/direct staging sweeps follow a symlink planted at
+// $EVENER_SCRATCH_DIR/uploads to delete files in another directory.
+func TestRestoreAndSweepDoNotFollowSymlinkedUploadsDir(t *testing.T) {
+	t.Parallel()
+	outside := t.TempDir()
+	outsideVictim := filepath.Join(outside, ".staging-victim")
+	if err := os.WriteFile(outsideVictim, []byte("precious"), 0o600); err != nil {
+		t.Fatalf("write outside victim: %v", err)
+	}
+
+	sess := newImagePersistenceSession(t, t.TempDir())
+	scratch := sessionScratchDir(t, sess)
+	uploads := filepath.Join(scratch, uploadsSubdir)
+	if err := os.Symlink(outside, uploads); err != nil {
+		t.Fatalf("symlink uploads -> outside: %v", err)
+	}
+
+	sess.restoreDurableClientMutationQueues()
+	if _, err := os.Lstat(outsideVictim); err != nil {
+		t.Fatalf("restoreDurableClientMutationQueues followed symlinked uploads and removed %q: %v", outsideVictim, err)
+	}
+
+	if _, _, err := sess.ensureUploadsDir(); err == nil {
+		t.Fatal("ensureUploadsDir accepted a symlinked uploads directory, want error")
+	}
+	if _, err := os.Lstat(outsideVictim); err != nil {
+		t.Fatalf("ensureUploadsDir followed symlinked uploads and removed %q: %v", outsideVictim, err)
+	}
+	if root, err := openPrivateUploadsRoot(scratch); err == nil {
+		_ = root.Close()
+		t.Fatal("openPrivateUploadsRoot accepted a symlinked uploads directory, want error")
+	}
+
+	// Also verify a symlink pointing to a sibling directory inside scratch is refused.
+	sibling := filepath.Join(scratch, "sibling")
+	if err := os.Mkdir(sibling, 0o700); err != nil {
+		t.Fatalf("mkdir sibling: %v", err)
+	}
+	siblingVictim := filepath.Join(sibling, ".staging-sibling")
+	if err := os.WriteFile(siblingVictim, []byte("sibling"), 0o600); err != nil {
+		t.Fatalf("write sibling victim: %v", err)
+	}
+	if err := os.Remove(uploads); err != nil {
+		t.Fatalf("remove outside symlink: %v", err)
+	}
+	if err := os.Symlink(sibling, uploads); err != nil {
+		t.Fatalf("symlink uploads -> sibling: %v", err)
+	}
+	if _, _, err := sess.ensureUploadsDir(); err == nil {
+		t.Fatal("ensureUploadsDir accepted an in-scratch symlinked uploads directory, want error")
+	}
+	if _, err := os.Lstat(siblingVictim); err != nil {
+		t.Fatalf("ensureUploadsDir followed in-scratch symlink and removed %q: %v", siblingVictim, err)
 	}
 }
 
@@ -558,9 +620,9 @@ func TestFileToolsCanReadScratchUploads(t *testing.T) {
 		t.Run(mode.String(), func(t *testing.T) {
 			t.Parallel()
 			sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: mode})
-			uploads := filepath.Join(sessionScratchDir(t, sess), uploadsSubdir)
-			if err := ensurePrivateDir(uploads); err != nil {
-				t.Fatalf("ensurePrivateDir: %v", err)
+			uploads, _, err := sess.ensureUploadsDir()
+			if err != nil {
+				t.Fatalf("ensureUploadsDir: %v", err)
 			}
 			path := filepath.Join(uploads, "report.csv")
 

@@ -156,35 +156,81 @@ func (s *Session) ensureUploadsDir() (uploadsDir string, createdScratch bool, er
 	uploads := filepath.Join(scratch, uploadsSubdir)
 	s.uploadsInitMu.Lock()
 	defer s.uploadsInitMu.Unlock()
-	if err := ensurePrivateDir(uploads); err != nil {
+	uploadsRoot, err := openPrivateUploadsRoot(scratch)
+	if err != nil {
 		return "", created, err
 	}
+	defer func() { _ = uploadsRoot.Close() }()
 	if !s.uploadsSweepDone {
 		s.uploadsSweepDone = true
 		if s.uploadsSweepHook != nil {
 			s.uploadsSweepHook()
 		}
-		sweepStagedAttachmentTemps(uploads)
+		sweepStagedAttachmentTemps(uploadsRoot)
 	}
 	return uploads, created, nil
 }
 
-// ensurePrivateDir creates dir 0700, or accepts an existing real directory and
-// tightens its mode. MkdirAll's mode applies only at creation, so a directory
-// left wider by a predecessor or a restore is corrected on the next write: the
-// uploads are private to the session's user.
-func ensurePrivateDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+// openPrivateUploadsRoot creates uploads/ 0700 beneath scratchDir when absent,
+// refuses any symlink at scratchDir or uploads/, tightens its mode through the
+// opened root, and returns a directory-fd-confined os.Root for uploads/.
+func openPrivateUploadsRoot(scratchDir string) (*os.Root, error) {
+	scratchInfo, err := os.Lstat(scratchDir)
+	if err != nil {
+		return nil, err
 	}
-	info, err := os.Lstat(dir)
+	if !scratchInfo.IsDir() {
+		return nil, fmt.Errorf("%q is not a directory", scratchDir)
+	}
+	scratchRoot, err := os.OpenRoot(scratchDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = scratchRoot.Close() }()
+	info, err := scratchRoot.Lstat(uploadsSubdir)
+	if errors.Is(err, os.ErrNotExist) {
+		if mkErr := scratchRoot.Mkdir(uploadsSubdir, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+			return nil, mkErr
+		}
+		info, err = scratchRoot.Lstat(uploadsSubdir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%q is not a directory", filepath.Join(scratchDir, uploadsSubdir))
+	}
+	uploadsRoot, err := scratchRoot.OpenRoot(uploadsSubdir)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifySameDirInRoot(scratchRoot, uploadsSubdir, uploadsRoot); err != nil {
+		_ = uploadsRoot.Close()
+		return nil, err
+	}
+	if err := uploadsRoot.Chmod(".", 0o700); err != nil {
+		_ = uploadsRoot.Close()
+		return nil, err
+	}
+	return uploadsRoot, nil
+}
+
+func verifySameDirInRoot(parentRoot *os.Root, name string, childRoot *os.Root) error {
+	lstatInfo, err := parentRoot.Lstat(name)
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%q is not a directory", dir)
+	if !lstatInfo.IsDir() {
+		return fmt.Errorf("%q is not a directory", name)
 	}
-	return os.Chmod(dir, 0o700)
+	openInfo, err := childRoot.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(lstatInfo, openInfo) {
+		return fmt.Errorf("%q changed during open", name)
+	}
+	return nil
 }
 
 // stageAttachmentBytes writes data into a unique 0600 ".staging-*" file in
@@ -352,12 +398,18 @@ func attachmentCollisionName(name, sha string) string {
 	return stem + "-" + short + ext
 }
 
-// sweepStagedAttachmentTemps removes leftover staging files from uploadsDir.
-// A crash between staging and promotion leaves them behind; a promoted
-// attachment never carries the staging prefix. A symlink planted under the
-// prefix is removed itself, never followed.
-func sweepStagedAttachmentTemps(uploadsDir string) {
-	entries, err := os.ReadDir(uploadsDir)
+// sweepStagedAttachmentTemps removes leftover staging files strictly inside
+// the opened uploadsRoot directory descriptor. A crash between staging and
+// promotion leaves them behind; a promoted attachment never carries the
+// staging prefix. A symlink planted under the staging prefix is unlinked
+// itself, never followed.
+func sweepStagedAttachmentTemps(uploadsRoot *os.Root) {
+	dir, err := uploadsRoot.Open(".")
+	if err != nil {
+		return
+	}
+	defer func() { _ = dir.Close() }()
+	entries, err := dir.ReadDir(-1)
 	if err != nil {
 		return
 	}
@@ -365,7 +417,7 @@ func sweepStagedAttachmentTemps(uploadsDir string) {
 		if !strings.HasPrefix(entry.Name(), stagedAttachmentPrefix) {
 			continue
 		}
-		_ = os.Remove(filepath.Join(uploadsDir, entry.Name()))
+		_ = uploadsRoot.Remove(entry.Name())
 	}
 }
 

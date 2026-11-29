@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,7 +13,6 @@ import (
 	"unicode/utf16"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -1670,14 +1668,6 @@ func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessa
 // runtime queues before a restored Session becomes visible. It emits nothing:
 // reconnect projections read the already-restored fields.
 func (s *Session) restoreDurableClientMutationQueues() {
-	// A crash between staging and promotion leaves temps nothing will ever
-	// promote. Sweep them before the queue projections below publish any
-	// attachment path, so a restored session starts from a clean uploads dir.
-	if le, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment); ok {
-		if scratch := le.SessionScratchDir(); scratch != "" {
-			sweepStagedAttachmentTemps(filepath.Join(scratch, uploadsSubdir))
-		}
-	}
 	// The turn this process inherited from the durable snapshot, and only when a
 	// client turn/start owns it. See the recoveredTurnID field doc: a
 	// queue-origin owner leaves it empty on purpose, so no follow-up start is

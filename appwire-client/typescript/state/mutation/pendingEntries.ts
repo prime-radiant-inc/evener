@@ -128,6 +128,7 @@ export function queueEntryAt(
     skillNames?: readonly (readonly string[])[];
     commandNames?: readonly (readonly string[])[];
     imageCounts?: readonly number[];
+    fileCounts?: readonly number[];
   },
   index: number,
 ): {
@@ -137,6 +138,7 @@ export function queueEntryAt(
   text: string;
   preview: string | undefined;
   imageCount: number;
+  fileCount: number;
   skillNames: string[];
   commandNames: string[];
 } {
@@ -151,6 +153,7 @@ export function queueEntryAt(
   const imageCount =
     queue.imageCounts?.[index] ??
     (fullText === undefined || fullText.trim() === "" ? parseImagePlaceholder(preview) : 0);
+  const fileCount = queue.fileCounts?.[index] ?? 0;
   return {
     entryId: queue.ids?.[index],
     clientMutationId: queue.clientMutationIds?.[index],
@@ -158,6 +161,7 @@ export function queueEntryAt(
     text: fullText ?? preview ?? "",
     preview,
     imageCount,
+    fileCount,
     skillNames: canonicalSkillNames(queue.skillNames?.[index] ?? []),
     commandNames: canonicalSkillNames(queue.commandNames?.[index] ?? []),
   };

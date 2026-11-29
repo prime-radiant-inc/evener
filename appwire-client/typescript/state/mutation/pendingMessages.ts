@@ -77,6 +77,7 @@ export interface PendingMessage<A extends MutationAttachmentRef = MutationAttach
   textComplete: boolean;
   images: PendingMessageImage[];
   imageCount: number;
+  fileCount?: number;
   skillNames: string[];
   commandNames: string[];
   mentions?: readonly ComposerMention[];
@@ -153,6 +154,7 @@ interface InputContent {
   text: string;
   images: PendingMessageImage[];
   imageCount: number;
+  fileCount: number;
   skillNames: string[];
   commandNames: string[];
   mentions: ComposerMention[];
@@ -169,12 +171,15 @@ function inputContent(input: readonly InputItem[]): InputContent {
   const content = textualInput(input);
   const images: PendingMessageImage[] = [];
   const mentions: ComposerMention[] = [];
+  let fileCount = 0;
   for (const item of input) {
     if (item.type === "image" && typeof item.data === "string") {
       images.push({
         src: `data:${item.mediaType ?? "image/png"};base64,${item.data}`,
         ...(item.name ? { name: item.name } : {}),
       });
+    } else if (item.type === "file") {
+      fileCount += 1;
     }
     for (const mention of item.mentions ?? []) {
       if (mention.kind === "skill" || mention.kind === "command") {
@@ -186,6 +191,7 @@ function inputContent(input: readonly InputItem[]): InputContent {
     ...content,
     images,
     imageCount: images.length,
+    fileCount,
     mentions,
   };
   inputContentCache.set(input, result);
@@ -375,6 +381,7 @@ function rowFromBase<A extends MutationAttachmentRef>(
     textComplete: true,
     images,
     imageCount,
+    ...(content && content.fileCount > 0 ? { fileCount: content.fileCount } : {}),
     skillNames,
     commandNames,
     ...(content && content.mentions.length > 0 ? { mentions: content.mentions } : {}),
@@ -417,6 +424,9 @@ function mergeQueueContent<A extends MutationAttachmentRef>(
       textComplete: true,
       images: content.images,
       imageCount: content.imageCount,
+      ...(Math.max(row.fileCount ?? 0, content.fileCount) > 0
+        ? { fileCount: Math.max(row.fileCount ?? 0, content.fileCount) }
+        : {}),
       skillNames: content.skillNames,
       commandNames: content.commandNames,
       ...(content.mentions.length > 0 ? { mentions: content.mentions } : {}),
@@ -779,6 +789,7 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
       textComplete: true,
       images: collected.images,
       imageCount: collected.imageCount,
+      ...(collected.fileCount > 0 ? { fileCount: collected.fileCount } : {}),
       skillNames: collected.skillNames,
       commandNames: collected.commandNames,
       ...(record.createdAt !== undefined ? { createdAt: record.createdAt } : {}),
@@ -844,6 +855,7 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     const imageCount =
       queue?.imageCounts?.[index] ??
       (fullText === undefined || fullText.trim() === "" ? parseImagePlaceholder(preview) : 0);
+    const fileCount = queue?.fileCounts?.[index] ?? 0;
     const skillNames = canonicalSkillNames(queue?.skillNames?.[index] ?? []);
     const commandNames = canonicalSkillNames(queue?.commandNames?.[index] ?? []);
     const queueMentions = queue?.mentions?.[index];
@@ -871,6 +883,7 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
       textComplete: fullText !== undefined,
       images: [],
       imageCount,
+      ...(fileCount > 0 ? { fileCount } : {}),
       skillNames,
       commandNames,
       ...(queueMentions
@@ -926,6 +939,9 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
         queueEntryIds: [...new Set([...withQueue.queueEntryIds, ...(row.queueEntryId ? [row.queueEntryId] : [])])],
         displayText: withQueue.displayText !== "" ? withQueue.displayText : row.displayText,
         textComplete: withQueue.textComplete || row.textComplete,
+        ...(Math.max(withQueue.fileCount ?? 0, row.fileCount ?? 0) > 0
+          ? { fileCount: Math.max(withQueue.fileCount ?? 0, row.fileCount ?? 0) }
+          : {}),
         ...(row.mentions !== undefined ? { mentions: row.mentions } : {}),
       };
       rows.set(owner.id, next);
@@ -955,6 +971,7 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
         candidate.textComplete &&
         normalizedText.get(candidate.id) === rowText &&
         candidate.imageCount === row.imageCount &&
+        (candidate.fileCount ?? 0) === (row.fileCount ?? 0) &&
         sameStrings(candidate.skillNames, row.skillNames) &&
         sameStrings(candidate.commandNames, row.commandNames) &&
         candidate.queueEntryIds.length === 0

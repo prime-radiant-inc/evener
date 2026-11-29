@@ -3331,7 +3331,9 @@ function ConversationScreenView({
 				: { text: "Couldn't take this message out of the queue.", kind: "queue:cancel-failed" };
 		if (action === "edit") {
 			const text = live.queue?.texts?.[target.index];
-			if (!text?.trim() || !document.getSnapshot().loaded) return null;
+			const carriesAttachments =
+				(live.queue?.imageCounts?.[target.index] ?? 0) > 0 || (live.queue?.fileCounts?.[target.index] ?? 0) > 0;
+			if (!text?.trim() || carriesAttachments || !document.getSnapshot().loaded) return null;
 			// The text goes into the composer before the message leaves the
 			// queue, so a failed cancel never loses it (web QueueStrip).
 			const merged = mergeDraftText(document.getSnapshot().record.draft, text);
