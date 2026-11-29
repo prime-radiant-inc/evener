@@ -67,6 +67,13 @@ func (m *Manager) readHostEndpoint(ctx context.Context, host hostreg.Host, facts
 		return hubendpoint.Report{}, ctx.Err()
 	}
 	if err != nil {
+		if bytes.Contains(out, []byte("unexpected arguments: endpoint")) {
+			// Pre-endpoint builds route `hub endpoint --json` through
+			// parseHubOptions and reject it on every retry, so this is
+			// endpoint migration rather than a transient SSH failure.
+			return hubendpoint.Report{}, fmt.Errorf("%w: host %q endpoint inspection: %w: %s",
+				ErrEndpointMigration, host.Name, err, tail(out))
+		}
 		return hubendpoint.Report{}, sshRunFailure(host.Name, "endpoint inspection", err, tail(out))
 	}
 	report, err := hubendpoint.DecodeReport(bytes.NewReader(out))

@@ -318,8 +318,13 @@ func (s *RemoteHubSource) translatePendingEscalationsRaw(raw json.RawMessage) js
 // item payload), a delegate's result packet ("message"/"structuredResult").
 // Their contents share this doc's field names by coincidence — a tool argument
 // named transcriptRef is a tool argument — so the nested-ref walk must not
-// descend into them. No session handle this source must translate ever lives
-// there.
+// descend into them.
+//
+// The hub-authored exception is a delegate item payload, which the nested walk
+// skips on purpose and translateItemDelegateRefs handles instead: a delegate
+// launch result's output, and the output or raw state of a delegate_send,
+// job_send_message, or job_status, carries its own transcript_ref (see
+// remote_hub_tool_refs.go).
 var opaquePayloadFields = map[string]struct{}{
 	"turns":            {},
 	"raw":              {},
@@ -409,7 +414,10 @@ func (s *RemoteHubSource) translateNestedRefs(raw json.RawMessage) json.RawMessa
 // remote hub describes its own daemon, not this controller's ability to reach it.
 // Nested session handles inside Evener.Diagnostics (a job's or delegate's
 // transcriptRef) and Evener.PendingEscalations (each entry's ref, which clients
-// route an escalation card by) are translated too; see translateNestedRef.
+// route an escalation card by) are translated too; see translateNestedRef. A
+// delegate item payload's own transcript_ref is opaque to the JSON walk and is
+// translated by translateItemDelegateRefs on both the typed and raw item
+// paths.
 func (s *RemoteHubSource) fromRemoteThread(thread appwire.Thread, forwarded appwire.ThreadCapabilities) (appwire.Thread, error) {
 	thread.Source = s.id
 	thread.Evener.Capabilities = maskRemoteThreadCapabilities(thread.Evener.Capabilities, forwarded)
@@ -445,16 +453,13 @@ func (s *RemoteHubSource) fromRemoteThread(thread appwire.Thread, forwarded appw
 		mutation.Actor = s.projectManagerActor(mutation.Actor)
 	}
 	s.fromRemoteDiagnostics(thread.Evener.Diagnostics)
-	for i := range thread.Turns {
-		s.translateTurnActors(&thread.Turns[i])
-	}
 	// The remote hub stamps its own origin-relative image URLs into the thread;
 	// the shared visitor moves every one of them onto the host-qualified
 	// controller route the browser fetches them from.
 	rewriteThreadImageURLs(s.id, &thread)
 	for i := range thread.Turns {
 		for j := range thread.Turns[i].Items {
-			s.translateItemAuthorship(&thread.Turns[i].Items[j])
+			s.translateItemRefs(&thread.Turns[i].Items[j])
 		}
 	}
 	return thread, nil
@@ -495,10 +500,28 @@ func (s *RemoteHubSource) projectManagerActor(actor appwire.SessionActor) appwir
 	return projected
 }
 
-func (s *RemoteHubSource) translateTurnActors(turn *appwire.Turn) {
-	for i := range turn.Items {
-		s.translateItemActor(&turn.Items[i])
+// translateItemRefs applies the ref translation every remote item receives: its
+// manager actor, its authorship refs, and a hub-authored delegate payload's
+// child ref.
+func (s *RemoteHubSource) translateItemRefs(item *appwire.ThreadItem) {
+	s.translateItemActor(item)
+	s.translateItemAuthorship(item)
+	s.translateItemDelegateRefs(item)
+}
+
+// translateRawTurnItems translates the item refs in a raw Turn. The enclosing
+// carrier rewrites the turn's images (rewriteRawTurnImageURLs), so this visits
+// refs only and each visitor runs once.
+func (s *RemoteHubSource) translateRawTurnItems(raw json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return raw
 	}
+	if items, ok := fields["items"]; ok {
+		fields["items"] = s.rewriteRawArray(items, s.translateRawItemRefs)
+	}
+	encoded, _ := json.Marshal(fields)
+	return encoded
 }
 
 // Visit only the typed item actor, preserving unknown fields and payload strings.
@@ -521,18 +544,6 @@ func (s *RemoteHubSource) translateRawItemActor(raw json.RawMessage) json.RawMes
 	return encoded
 }
 
-func (s *RemoteHubSource) translateRawTurnActors(raw json.RawMessage) json.RawMessage {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return raw
-	}
-	if items, ok := fields["items"]; ok {
-		fields["items"] = s.rewriteRawArray(items, s.translateRawItemActor)
-	}
-	encoded, _ := json.Marshal(fields)
-	return encoded
-}
-
 // translateThreadRaw rewrites a thread object's ref-bearing fields at the JSON
 // level, preserving every field this hub does not understand. Round-tripping
 // through appwire.Thread would silently drop a field a newer remote hub sent —
@@ -546,7 +557,10 @@ func (s *RemoteHubSource) translateRawTurnActors(raw json.RawMessage) json.RawMe
 // are removed; the existing running-turn fields keep their established
 // notification semantics. Nested session
 // handles under Evener (diagnostics job/delegate transcriptRefs, and each
-// pendingEscalations entry's ref) are rewritten as well.
+// pendingEscalations entry's ref) are rewritten as well. A delegate item
+// payload's own transcript_ref is rewritten by translateRawItemDelegateRefs,
+// or translateRawItemCarrier where the frame wraps the item (overlay/upserted),
+// since the nested-ref walk does not parse a tool payload.
 func (s *RemoteHubSource) translateThreadRaw(raw json.RawMessage, forwarded appwire.ThreadCapabilities) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -563,7 +577,7 @@ func (s *RemoteHubSource) translateThreadRaw(raw json.RawMessage, forwarded appw
 	}
 	fields["source"] = source
 	if turns, ok := fields["turns"]; ok {
-		fields["turns"] = s.rewriteRawArray(turns, s.translateRawTurnActors)
+		fields["turns"] = s.rewriteRawArray(turns, s.translateRawTurnItems)
 	}
 	if evener, ok := fields["evener"]; ok && len(evener) > 0 {
 		var evenerFields map[string]json.RawMessage
@@ -711,18 +725,15 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 		}
 		response.Thread = thread
 		for i := range response.Overlay {
-			s.translateItemActor(&response.Overlay[i].Item)
-			s.translateItemAuthorship(&response.Overlay[i].Item)
+			s.translateItemRefs(&response.Overlay[i].Item)
 		}
 		if response.Changes != nil {
 			for i := range response.Changes.Items {
-				s.translateItemActor(&response.Changes.Items[i])
-				s.translateItemAuthorship(&response.Changes.Items[i])
+				s.translateItemRefs(&response.Changes.Items[i])
 			}
 			for i := range response.Changes.Turns {
 				for j := range response.Changes.Turns[i].Items {
-					s.translateItemActor(&response.Changes.Turns[i].Items[j])
-					s.translateItemAuthorship(&response.Changes.Turns[i].Items[j])
+					s.translateItemRefs(&response.Changes.Turns[i].Items[j])
 				}
 			}
 		}
@@ -732,7 +743,6 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 			return err
 		}
 		response.Thread = thread
-		s.translateTurnActors(&response.Turn)
 		s.translateTurnItems(&response.Turn)
 	case *appwire.ThreadResumeResponse:
 		thread, err := s.fromRemoteThread(response.Thread, forwarded())
@@ -759,23 +769,19 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 		response.Ref = ref
 	case *appwire.ThreadTurnsListResponse:
 		for index := range response.Data {
-			s.translateTurnActors(&response.Data[index])
 			s.translateTurnItems(&response.Data[index])
 		}
 	case *appwire.ThreadTurnItemsListResponse:
 		for index := range response.Data {
-			s.translateItemActor(&response.Data[index])
+			s.translateItemRefs(&response.Data[index])
 			rewriteItemImageURLs(s.id, &response.Data[index])
-			s.translateItemAuthorship(&response.Data[index])
 		}
 	case *appwire.TurnStartResponse:
-		s.translateTurnActors(&response.Turn)
 		s.translateTurnItems(&response.Turn)
 	case *appwire.EvenerSubagentPreviewResponse:
 		for index := range response.Items {
-			s.translateItemActor(&response.Items[index])
+			s.translateItemRefs(&response.Items[index])
 			rewriteItemImageURLs(s.id, &response.Items[index])
-			s.translateItemAuthorship(&response.Items[index])
 		}
 	case *appwire.SessionActivitySummary:
 		page := appwire.SessionActivityPage{Issues: response.Issues}

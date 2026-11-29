@@ -1,3 +1,5 @@
+import { createRecencyMap } from "../../recencyMap";
+
 // Which Mermaid sources failed to render, so Find can search the code a failed
 // diagram shows.
 //
@@ -11,10 +13,33 @@ const failed = new Set<string>();
 let version = 0;
 const listeners = new Set<() => void>();
 
+/** A rendered diagram's measured size, keyed by scheme, reading-column width
+ * bucket, and source. A remount at the same geometry reserves this height
+ * while the async render runs, so scrolling away and back never collapses the
+ * diagram's row to nothing. */
+const SIZE_CACHE_LIMIT = 256;
+const sizes = createRecencyMap<{ height: number }>({ maxEntries: SIZE_CACHE_LIMIT });
+
 /** The segment text a diagram is drawn from, without the trailing newline the
  * fence's text carries, so the widget and the find layer name it identically. */
 function keyOf(source: string): string {
   return source.trimEnd();
+}
+
+function sizeKey(source: string, scheme: string, widthBucket: number): string {
+  return `${scheme}\0${widthBucket}\0${keyOf(source)}`;
+}
+
+/** Record a rendered diagram's measured height. Insertion order is recency, so
+ * the oldest entry is evicted once the cache is full. */
+export function noteMermaidSize(source: string, scheme: string, widthBucket: number, size: { height: number }): void {
+  sizes.set(sizeKey(source, scheme, widthBucket), size);
+}
+
+/** The height a previous mount measured at this exact geometry, if any. A hit
+ * refreshes the entry's recency. */
+export function cachedMermaidSize(source: string, scheme: string, widthBucket: number): { height: number } | undefined {
+  return sizes.get(sizeKey(source, scheme, widthBucket));
 }
 
 /** Record the outcome of rendering `source`. Rendering is async, so a failure
@@ -55,6 +80,7 @@ export function subscribeMermaidRender(listener: () => void): () => void {
 /** Test-only: a fresh set between cases. */
 export function resetMermaidRenderStateForTests(): void {
   failed.clear();
+  sizes.clear();
   version += 1;
   for (const notify of listeners) notify();
 }

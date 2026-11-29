@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { ClientProvider } from "../../../shell/clientContext";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { emptyStateReasons } from "../../../widgets/emptystate/emptyStateTestUtils";
-import { MobileSection } from "./mobile";
+import { ClientsSection } from "./clients";
 import { statusReasons } from "./reasonTestUtils";
 
 let client: FakeClient;
@@ -17,10 +17,10 @@ afterEach(() => {
   cleanup();
   resetConnectionStoreForTests();
 });
-function renderMobileSection() {
+function renderClientsSection() {
   render(
     <ClientProvider client={client}>
-      <MobileSection />
+      <ClientsSection />
     </ClientProvider>,
   );
 }
@@ -29,7 +29,7 @@ test("keeps in-app destination selection available when automatic discovery cann
   client.on("evener/mobile/pairing", () => {
     throw new WireError("unavailable destination", -32013, { evenerErrorInfo: "conflict" });
   });
-  renderMobileSection();
+  renderClientsSection();
   await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["needs-configuration"]));
   fireEvent.click(screen.getByRole("button", { name: "Pair using sound" }));
   expect(await screen.findByRole("textbox", { name: "Hub address" })).toBeTruthy();
@@ -37,7 +37,7 @@ test("keeps in-app destination selection available when automatic discovery cann
 
 test("keeps destination selection usable when the discovered URL is not supported by the browser", async () => {
   client.on("evener/mobile/pairing", () => ({ authUrl: "http://[fe80::1%25en0]:9180/auth/mobile-secret" }));
-  renderMobileSection();
+  renderClientsSection();
   await waitFor(() => expect(statusReasons(document.body)).toEqual(["unavailable"]));
   expect(emptyStateReasons(document.body)).toEqual([]);
   fireEvent.click(screen.getByRole("button", { name: "Pair using sound" }));
@@ -64,7 +64,7 @@ test.each(["unreachable", "error", "ready"])(
     }));
     client.on("evener/devicePairing/read", () => ({ state: "pending", claims: [] }));
 
-    renderMobileSection();
+    renderClientsSection();
     fireEvent.click(
       await screen.findByRole("button", {
         name: discovery === "ready" ? "Use another Hub address" : "Enter Hub address",
@@ -99,8 +99,8 @@ test("seeds device setup from the discovered destination and submits an edited a
   }));
   client.on("evener/devicePairing/read", () => ({ state: "pending", claims: [] }));
 
-  renderMobileSection();
-  await screen.findByRole("button", { name: "Copy pairing link" });
+  renderClientsSection();
+  await screen.findByRole("button", { name: "Copy link" });
   fireEvent.click(screen.getByRole("button", { name: "Pair using sound" }));
   const address = await screen.findByRole("textbox", { name: "Hub address" });
   expect((address as HTMLInputElement).value).toBe(origin);
@@ -112,4 +112,13 @@ test("seeds device setup from the discovered destination and submits an edited a
     origin: edited,
     tailnet: window.location.protocol === "http:",
   });
+});
+
+test("opens sound setup while the pairing request is still pending", async () => {
+  client.on("evener/mobile/pairing", () => new Promise<never>(() => {}));
+
+  renderClientsSection();
+  fireEvent.click(screen.getByRole("button", { name: "Pair using sound" }));
+
+  expect(await screen.findByRole("textbox", { name: "Hub address" })).toBeTruthy();
 });

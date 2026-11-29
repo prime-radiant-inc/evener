@@ -22,9 +22,9 @@
   },
   "viewport": { "width": 1200, "height": 800, "deviceScaleFactor": 1, "mobile": false },
   "mutation": {
-    "declaration": "notespanel.module.css: .prose { white-space: pre-wrap } (deleted); topnotespanel.module.css: .clampedText { white-space: pre-line } and { -webkit-line-clamp: 3 } (each deleted)",
-    "verified": "2026-10-05",
+    "declaration": "styles/text.module.css: .proseLines { white-space: pre-wrap } (deleted); topnotespanel.module.css: .clampedText { white-space: pre-line } and { -webkit-line-clamp: 3 } (each deleted)",
+    "verified": "2026-11-29",
     "expect": "fail",
-    "note": "Each declaration was deleted separately and re-run on 2026-10-05: without pre-wrap the 3-line agent note renders 1 visual line; without pre-line the 2-line summary renders 1 line and the 5-line summary 2 unclipped lines; without the clamp the 5-line summary shows 5 lines, unclipped."
+    "note": "Each declaration was deleted separately and re-run on 2026-11-29: without pre-wrap the 3-line agent note renders 1 visual line; without pre-line the 2-line summary renders 1 line and the 5-line summary 2 unclipped lines; without the clamp the 5-line summary shows 5 lines, unclipped."
   }
 }

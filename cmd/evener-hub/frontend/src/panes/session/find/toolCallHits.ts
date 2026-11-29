@@ -5,9 +5,10 @@
 // with its words on screen, so the texts here are only the ones a row paints:
 //   - the intent line, on screen at every level;
 //   - the summary line, once its own disclosure opens;
-//   - the body - error, output, and (for a call rendered by the generic body)
-//     its arguments. A landing opens the body; whatever the body's own fold or
-//     clip keeps off screen is shown by ToolCallItem's excerpt.
+//   - the body - error and what a descriptor's body paints (its bodyTexts); a
+//     custom body without bodyTexts contributes its output text as before. A
+//     landing opens the body; whatever the body's own fold or clip keeps off
+//     screen is shown by ToolCallItem's excerpt.
 import { type ItemModel, parseAnsiLines, parseArgs, prettyJSON, textMatchesFind } from "@evener/appwire-client";
 import { defaultToolBody, toolRendererFor } from "../transcript/toolRenderers";
 
@@ -79,6 +80,10 @@ export function toolCallTexts(item: ItemModel, context: ToolCallContext = {}): T
     if (pretty !== undefined) body.push(pretty);
     else if (output !== "") body.push(output);
     collectStrings(parseArgs(item.argumentsJSON), body);
+  } else if (descriptor.bodyTexts !== undefined) {
+    for (const text of descriptor.bodyTexts(item)) {
+      if (text !== "") body.push(text);
+    }
   } else if (output !== "") {
     body.push(outputAsShown(output));
   }

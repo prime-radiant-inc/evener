@@ -62,13 +62,11 @@ var (
 	// state without stamping the binary it runs in; deploy_flags.go reads it to
 	// pick the remedy that matches what sshconn will actually do with the source.
 	hubBuildDirty = func() bool { return strings.HasSuffix(strings.TrimSpace(buildinfo.Version()), "-dirty") }
-	// hubProcessStart is this hub process's own start instant, captured when
-	// the package initializes. It is what evener/host/running reports as its
-	// processStartTime (deploy pipeline 08b §10: "present exactly when the
-	// serving hub knows its own process start time"), and a restart's new
-	// instant is what makes the post-restart probe distinguish the replacement
-	// process.
-	hubProcessStart = time.Now()
+	// hubProcessStart is this hub process's own start instant, shared with
+	// hubProcessStartedAt (used by hub-endpoint.json, /api/health, and
+	// evener/hub/restart) so evener/host/running's processStartTime matches
+	// the endpoint record's StartedAt identically.
+	hubProcessStart = hubProcessStartedAt
 	// hubBootID identifies this controller process incarnation for the durable
 	// probe epochs evener/host/plan persists (deploy pipeline 08b §6 step 2: "a
 	// worker's durable (controller boot id, per-host monotonic op sequence)"). It is drawn once per process, so a restart

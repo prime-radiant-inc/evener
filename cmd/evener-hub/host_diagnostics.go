@@ -54,6 +54,9 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string) {
 	case errors.Is(err, sshconn.ErrPendingLaunchDrift):
 		return appwire.HostDiagnosticCodeRestartFailed,
 			fmt.Sprintf("host %q's hub executable changed on disk while a restart was pending; restore the requested build and retry", hostName)
+	case errors.Is(err, sshconn.ErrControllerRestartRequired):
+		return appwire.HostDiagnosticCodeControllerRestartRequired,
+			"this controller's executable changed on disk since it started, so it cannot vouch for the build it would deploy; restart the controller and retry"
 	case errors.Is(err, sshconn.ErrVersionMismatch):
 		return appwire.HostDiagnosticCodeSnapshotChannelMoved,
 			fmt.Sprintf("host %q's installer fetched a build from a channel that moved; retrying the same channel cannot resolve it", hostName)

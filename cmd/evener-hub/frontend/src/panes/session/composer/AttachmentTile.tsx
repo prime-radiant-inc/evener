@@ -73,6 +73,11 @@ export function AttachmentTile({ item, onRemove }: AttachmentTileProps) {
         label={`View ${item.name}`}
         onOpen={() => setLightboxOpen(true)}
         imageClassName={CLASS.imageThumbnail}
+        // The tile is a fixed 80x80 box (.imageTile in composer.module.css).
+        // A fixed size keeps this base64 payload out of the shared intrinsic
+        // dimension cache, which is keyed by src.
+        width={80}
+        height={80}
         radius="inherit"
         placeholder={
           source === undefined ? (

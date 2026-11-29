@@ -37,6 +37,14 @@ let registry: Map<string, FakeHighlight>;
 const rangeRect = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
 const painted = (name: string) => (registry.get(name)?.ranges ?? []).map((range) => range.toString());
 
+// Whether the current hit's first range starts inside the element a test id
+// names: where Find actually lands, as opposed to what it paints.
+function landingIn(testId: string): boolean {
+  const start = registry.get("evener-find-current")?.ranges[0]?.startContainer;
+  const element = start?.nodeType === Node.ELEMENT_NODE ? (start as Element) : start?.parentElement;
+  return element?.closest(`[data-testid="${testId}"]`) != null;
+}
+
 function turn(items: TurnModel["items"], status: TurnModel["status"] = "completed"): TurnModel {
   return { id: "t1", status, items };
 }
@@ -221,6 +229,64 @@ test("a call's argument values are searched, its JSON syntax is not", async () =
   act(() => requestFindInSession(REF, { query: "labels" }));
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
   expect(count()).toBe(0);
+});
+
+// A descriptor with its own body paints text the generic-arguments pass no
+// longer sees: the whiteboard note lives in the result's producer state, and
+// the body renders it instead of the argument JSON.
+test("a whiteboard note's words are searched through the descriptor's body text", async () => {
+  const note = "Fixing the importer.\nNow: the needle exporter.";
+  const model = modelOf([
+    turn([
+      call("c1", {
+        toolName: "notes_agent_set",
+        argumentsJSON: JSON.stringify({ note }),
+        output: "Agent note recorded.\n\nYou have now made this same call 2 times in a row.",
+        raw: { agentNote: note },
+      }),
+    ]),
+  ]);
+  render(<Harness model={model} config={TOOLS} />);
+
+  // The query spans the note's own line break: the opened body paints the
+  // whole note, so Find lands on the note itself rather than on a duplicate
+  // excerpt above it.
+  act(() => requestFindInSession(REF, { query: "importer. Now: the needle" }));
+  await waitFor(() => expect(count()).toBe(1));
+  await waitFor(() => {
+    expect(callRow("c1")?.querySelector('[data-testid="tool-call-body"]')?.textContent).toContain("needle exporter");
+    expect(painted("evener-find-current").some((text) => text.includes("Now: the needle"))).toBe(true);
+  });
+  expect(callRow("c1")?.querySelector("[data-find-excerpt]")).toBeNull();
+  expect(landingIn("whiteboard-note")).toBe(true);
+
+  // The routine confirmation is hidden, but the repetition nudge the registry
+  // appended after it is painted and searchable.
+  act(() => requestFindInSession(REF, { query: "Agent note recorded." }));
+  await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
+  expect(count()).toBe(0);
+
+  act(() => requestFindInSession(REF, { query: "2 times in a row" }));
+  await waitFor(() => expect(count()).toBe(1));
+  await waitFor(() =>
+    expect(painted("evener-find-current").some((text) => text.includes("2 times in a row"))).toBe(true),
+  );
+});
+
+// A body without declared `bodyTexts` can clip what it mounts (a CSS line
+// clamp), so the excerpt stays its fallback even when the mounted text holds
+// the match.
+test("a body without bodyTexts keeps the excerpt for its own words", async () => {
+  const model = modelOf([turn([call("c1", { argumentsJSON: '{"command":"make"}', output: "the needle line" })])]);
+  render(<Harness model={model} config={TOOLS} />);
+
+  act(() => requestFindInSession(REF, { query: "needle line" }));
+  await waitFor(() => expect(count()).toBe(1));
+  await waitFor(() => {
+    expect(callRow("c1")?.querySelector('[data-testid="tool-call-body"]')?.textContent).toContain("needle line");
+    expect(callRow("c1")?.querySelector("[data-find-excerpt]")?.textContent).toContain("needle line");
+    expect(painted("evener-find-current")).toContain("needle line");
+  });
 });
 
 test("a call's error text is searched and landed on once its body opens", async () => {

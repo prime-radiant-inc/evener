@@ -130,7 +130,7 @@ const CLASS = {
   section: requireClass(styles.section, "Rail.module.css", "section"),
   organizeRow: requireClass(styles.organizeRow, "Rail.module.css", "organizeRow"),
   organizePanel: requireClass(styles.organizePanel, "Rail.module.css", "organizePanel"),
-  railFooter: requireClass(styles.railFooter, "Rail.module.css", "railFooter"),
+  newSessionRow: requireClass(styles.newSessionRow, "Rail.module.css", "newSessionRow"),
   archiveOverflowObserver: requireClass(styles.archiveOverflowObserver, "Rail.module.css", "archiveOverflowObserver"),
 };
 
@@ -1318,13 +1318,22 @@ function NavigationRail({
               )}
             </>
           )}
+          {/* The session list's floating New-session action. Last child of the
+              scroll body across desktop, tablet, and mobile so its sticky row
+              pins to whichever box owns scrolling while rows scroll beneath it
+              and clear it at maximum scroll. */}
+          {!hideCreateAction && (
+            <div className={CLASS.newSessionRow}>
+              <RailCreateButton
+                onCreate={() => {
+                  dismissNavigationChrome?.();
+                  navigate("/new");
+                }}
+              />
+            </div>
+          )}
         </div>
       </RailTickProvider>
-      {!hideCreateAction && !parentOwnsScroll && (
-        <div className={CLASS.railFooter}>
-          <RailCreateButton onCreate={() => navigate("/new")} />
-        </div>
-      )}
       {pinSectionDialogs.dialogs}
       <ConfirmDialog
         open={deleteTarget !== null}

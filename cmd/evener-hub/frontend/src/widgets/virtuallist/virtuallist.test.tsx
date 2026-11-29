@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Virtualizer } from "@tanstack/react-virtual";
+import { _resetIOSDetectionForTests, observeElementRect, type Virtualizer } from "@tanstack/react-virtual";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef, type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -372,16 +372,10 @@ test("ref.current.getScrollElement() returns null before mount (no ref attached)
 });
 
 // getVisibleRange (wave 4 T5a): the session transcript's error-anchor pill
-// needs to know whether a given turn index is currently rendered, to clear
-// a stale anchor once its failed turn scrolls into view on its own (see
-// useTranscriptScroll.ts). Derived from @tanstack/react-virtual's own
-// getVirtualItems() (already called by this widget's render, just never
-// surfaced past it) rather than reimplementing any range math - this test
-// cross-checks the handle's answer against the actually-rendered
-// [data-index] rows rather than hardcoding react-virtual's own overscan
-// algorithm, which is exactly the "assert the HANDLE's contract with the
-// established stubs" the brief calls for.
-test("ref.current.getVisibleRange() reflects the actually-rendered index range", () => {
+// clears once its failed turn is on screen, so the answer is the rows the
+// viewport intersects, not the wider overscan window mounted to premeasure
+// them (see useTranscriptScroll.ts).
+test("ref.current.getVisibleRange() covers only rows intersecting the viewport", () => {
   const ref = createRef<VirtualListHandle>();
   const { container } = render(
     <VirtualList
@@ -396,10 +390,11 @@ test("ref.current.getVisibleRange() reflects the actually-rendered index range",
     Number((el as HTMLElement).dataset.index),
   );
   const range = ref.current?.getVisibleRange();
+  const lastVisible = Math.ceil(CONTAINER_HEIGHT / ROW_HEIGHT) - 1;
 
-  expect(range).not.toBeNull();
-  expect(range?.startIndex).toBe(Math.min(...rendered));
-  expect(range?.endIndex).toBe(Math.max(...rendered));
+  expect(range).toEqual({ startIndex: 0, endIndex: lastVisible });
+  // The wider rendered window is what premeasures rows below the viewport.
+  expect(Math.max(...rendered)).toBeGreaterThan(lastVisible);
 });
 
 test("ref.current.getVisibleRange() returns null when count=0 (nothing rendered)", () => {
@@ -667,6 +662,52 @@ describe("anchorToEnd", () => {
     expect(root.scrollTop).toBe(1000);
     expect(current().scrollOffset).toBe(1000);
     expect(current().range?.startIndex).toBe(0);
+  });
+
+  test("a clamped adjustment records its reading baseline only after the flush", async () => {
+    const readings: number[] = [];
+    const holder: { root?: HTMLElement } = {};
+    const geometry = { width: 500, viewportHeight: CONTAINER_HEIGHT, rowHeights: [500, 500, 500, 500, 500] };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    try {
+      const { root } = await renderMeasuredList(
+        false,
+        true,
+        { onLayout: () => {} },
+        {
+          readingPoint: () => {
+            readings.push(holder.root?.scrollTop ?? -1);
+            return undefined;
+          },
+        },
+      );
+      holder.root = root;
+      await act(async () => external.notify());
+      root.scrollTop = 1700;
+      fireEvent.scroll(root);
+      root.scrollTop = 1500;
+      fireEvent.scroll(root);
+      readings.length = 0;
+
+      act(() => {
+        geometry.rowHeights[0] = 1500;
+        geometry.rowHeights[1] = 1500;
+        geometry.rowHeights[2] = 1500;
+        external.notify((target) => ["0", "1", "2"].includes(target.dataset.index ?? ""));
+      });
+
+      // The browser-clamped position the port held while the sizer was still
+      // short never becomes the baseline; the commit flush records the
+      // intended offset last.
+      expect(readings).not.toContain(2000);
+      expect(readings.at(-1)).toBe(4500);
+    } finally {
+      cleanup();
+      external.restore();
+    }
   });
 
   test("a newer explicit offset supersedes a clamped measurement before its sizer commit", async () => {
@@ -1223,6 +1264,1738 @@ describe("anchorToEnd", () => {
       cleanup();
       external.restore();
       frames.restore();
+    }
+  });
+
+  // Hardened measurement readiness: a dynamic row whose real height equals its
+  // estimate (delta 0) is measured, so readiness must not depend on the
+  // delta-gated itemSizeCache. Heights are compared with the observed DOM
+  // height and the virtualizer's current item size within a subpixel.
+  function installListGeometry(rowHeights: number[]) {
+    const geometry = { width: 500, viewportHeight: CONTAINER_HEIGHT, rowHeights };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    return { geometry, ...external };
+  }
+
+  async function renderReadinessList(options: { rowHeights: number[]; estimate: number; onLayout?: boolean }) {
+    const external = installListGeometry(options.rowHeights);
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    const tree = (onChange: (value: Virtualizer<HTMLDivElement, HTMLDivElement>) => void) => (
+      <VirtualList
+        ref={ref}
+        dynamic
+        count={options.rowHeights.length}
+        estimateSize={() => options.estimate}
+        {...(options.onLayout ? { onLayout: () => {} } : {})}
+        onChange={onChange}
+        renderRow={(index) => <div>row {index}</div>}
+      />
+    );
+    const onChange = (value: Virtualizer<HTMLDivElement, HTMLDivElement>) => {
+      instance = value;
+    };
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      view = render(tree(onChange));
+      await act(async () => external.notify());
+    } catch (error) {
+      cleanup();
+      external.restore();
+      throw error;
+    }
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    return {
+      ref,
+      current,
+      // Re-render commits the sizer height the virtualizer now reports.
+      rerender: () => {
+        if (!view) throw new Error("the list did not mount");
+        view.rerender(tree(onChange));
+      },
+      restore: () => {
+        cleanup();
+        external.restore();
+      },
+    };
+  }
+
+  test("a reader whose rows measure exactly their estimate is measurement-ready", async () => {
+    const scene = await renderReadinessList({ rowHeights: [50, 50, 50, 50, 50], estimate: 50, onLayout: true });
+    try {
+      expect(scene.ref.current?.isMeasurementReady?.()).toBe(true);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  test("a dynamic-only reader with fractional rows within a subpixel of their estimate is measurement-ready", async () => {
+    const scene = await renderReadinessList({
+      rowHeights: [96.4, 96.4, 96.4, 96.4, 96.4],
+      estimate: 96,
+    });
+    try {
+      expect(scene.ref.current?.isMeasurementReady?.()).toBe(true);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  test("a dynamic-only reader with measured rows taller than their estimate is measurement-ready", async () => {
+    const scene = await renderReadinessList({ rowHeights: [120, 120, 120, 120, 120], estimate: 50 });
+    try {
+      expect(scene.ref.current?.isMeasurementReady?.()).toBe(true);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  test("a measured row whose current item size is stale by more than a subpixel is not measurement-ready", async () => {
+    const scene = await renderReadinessList({ rowHeights: [120, 120, 120, 120, 120], estimate: 50 });
+    try {
+      expect(scene.ref.current?.isMeasurementReady?.()).toBe(true);
+      act(() => scene.current().resizeItem(3, 500));
+      act(() => scene.rerender());
+      // The committed sizer now matches getTotalSize(), so the sizer gate is
+      // satisfied; only the item-size term can still report not-ready while the
+      // row's own DOM height stays 120.
+      const row = scene.ref.current?.getScrollElement()?.querySelector('[data-index="3"]');
+      expect(row?.getBoundingClientRect().height).toBe(120);
+      expect(scene.current().measurementsCache[3]?.size).toBe(500);
+      expect(scene.ref.current?.isMeasurementReady?.()).toBe(false);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  // measuredKeysRef: a row whose real height equals its estimate never enters
+  // itemSizeCache, yet it HAS been measured. A later growth of that row during
+  // a backward scroll is a re-measurement, so it keeps the existing
+  // partial-row protection instead of being treated as a first measurement.
+  const MEASUREMENT_ROWS = Array.from({ length: 50 }, () => 96);
+
+  test("a row first measured at its estimate is a re-measurement when it grows during a backward scroll", async () => {
+    const external = installMeasuredGeometry([...MEASUREMENT_ROWS]);
+    const frames = holdReaderFrames();
+    try {
+      const { root, current } = await renderMeasuredList(true, true, {
+        count: 50,
+        estimate: 96,
+        onLayout: () => {},
+      });
+      await act(async () => external.notify());
+      await act(async () => {
+        root.scrollTop = 1000;
+        fireEvent.scroll(root);
+      });
+      await act(async () => {
+        root.scrollTop = 700;
+        fireEvent.scroll(root);
+      });
+      expect(current().scrollDirection).toBe("backward");
+      external.geometry.rowHeights[7] = 116;
+      await act(async () => external.notify((target) => target.dataset.index === "7"));
+      expect(root.scrollTop).toBe(700);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+    }
+  });
+
+  test("a row measured during a smooth scroll is tracked for its later re-measurement", async () => {
+    const external = installMeasuredGeometry([...MEASUREMENT_ROWS]);
+    const frames = holdReaderFrames();
+    try {
+      const { root, current } = await renderMeasuredList(true, true, {
+        count: 50,
+        estimate: 96,
+        onLayout: () => {},
+      });
+      await act(async () => external.notify());
+      // A smooth scroll skips the size-change predicate entirely, so only the
+      // measureElement wrapper itself can record that row 30 was measured.
+      await act(async () => current().scrollToIndex(20, { behavior: "smooth" }));
+      await act(async () => external.notify((target) => target.dataset.index === "30"));
+      await act(async () => frames.release());
+      // An absolute command replaces the smooth state, so the size-change
+      // predicate applies again from here on.
+      await act(async () => current().scrollToOffset(current().scrollOffset ?? 0));
+      await act(async () => {
+        root.scrollTop = 3000;
+        fireEvent.scroll(root);
+      });
+      await act(async () => {
+        root.scrollTop = 2900;
+        fireEvent.scroll(root);
+      });
+      expect(current().scrollDirection).toBe("backward");
+      external.geometry.rowHeights[30] = 116;
+      await act(async () => external.notify((target) => target.dataset.index === "30"));
+      expect(root.scrollTop).toBe(2900);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+    }
+  });
+
+  // Leaf-block backward partial-row compensation. Rows are
+  // [6000, 1000, 6000, 6000, 6000]; the reader sits at 6100 with row 1
+  // crossing the viewport top and its leaf paragraph at the reading line.
+  function installCrossingGeometry(rowHeights: number[]) {
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights,
+      entryBoxes: { p: { top: 100, height: 40 } },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    return { geometry, ...external };
+  }
+
+  async function renderCrossingRow(rowHeights: number[], options?: { readingPoint?: boolean }) {
+    const { geometry, ...external } = installCrossingGeometry(rowHeights);
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      const rowRect = rowElement.getBoundingClientRect();
+      return {
+        row: 1,
+        id: "entry-1",
+        offset: rowRect.top - element.getBoundingClientRect().top,
+        offsetInRow: 0,
+        height: rowRect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    const view = render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        {...(options?.readingPoint === false ? {} : { readingPoint })}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <div data-view-anchor-id={`entry-${index}`}>
+            <div data-message-body="">
+              <div>
+                <p>leaf {index}</p>
+              </div>
+            </div>
+          </div>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    try {
+      await act(async () => external.notify());
+    } catch (error) {
+      cleanup();
+      external.restore();
+      frames.restore();
+      throw error;
+    }
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    const grow = async (heightDelta: number, leafShift: number, index = 1) => {
+      geometry.rowHeights[index] = (geometry.rowHeights[index] ?? 0) + heightDelta;
+      geometry.entryBoxes.p.top += leafShift;
+      await act(async () => external.notify((target) => target.dataset.index === String(index)));
+    };
+    return {
+      geometry,
+      external,
+      frames,
+      view,
+      root,
+      current,
+      scroll,
+      grow,
+      restore: () => {
+        cleanup();
+        external.restore();
+        frames.restore();
+      },
+    };
+  }
+
+  test("a diagram growing above the visible paragraph inside the crossing row keeps the paragraph at the reading line", async () => {
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      expect(scene.current().scrollDirection).toBe("backward");
+      await scene.grow(120, 120);
+      expect(scene.root.scrollTop).toBe(6220);
+      expect(scene.root.querySelector('[data-index="1"] p')?.getBoundingClientRect().top).toBe(0);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  test("a gallery growing below the visible paragraph inside the crossing row shifts nothing", async () => {
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      await scene.grow(200, 0);
+      expect(scene.root.scrollTop).toBe(6100);
+      expect(scene.current().scrollOffset).toBe(6100);
+      expect(scene.root.querySelector('[data-index="1"] p')?.getBoundingClientRect().top).toBe(0);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  test("mixed growth inside the crossing row compensates only the growth above the reading line", async () => {
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      const scrollToOffset = vi.spyOn(scene.current(), "scrollToOffset");
+      await scene.grow(100, 30);
+      expect(scene.root.scrollTop).toBe(6130);
+      expect(scene.current().scrollOffset).toBe(6130);
+      expect(scrollToOffset).not.toHaveBeenCalled();
+      await act(async () => scene.external.notify());
+      expect(scene.current().scrollDirection).toBe("backward");
+      expect(scene.root.querySelector('[data-index="1"] p')?.getBoundingClientRect().top).toBe(0);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  test("consecutive mixed growth across layout commits accumulates without double-counting", async () => {
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      await scene.grow(100, 20);
+      expect(scene.root.scrollTop).toBe(6120);
+      await scene.grow(100, 10);
+      expect(scene.root.scrollTop).toBe(6130);
+      expect(scene.current().scrollOffset).toBe(6130);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  test("a reader without a reading point keeps the existing backward partial-row behavior", async () => {
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000], { readingPoint: false });
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      await scene.grow(120, 120);
+      expect(scene.root.scrollTop).toBe(6100);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  // A crossing row keeps its top edge when it shrinks: only rows ending above
+  // the viewport move the reader's origin. Subtracting a shrink from the whole
+  // offset pushes the viewport above the row that still contains the reading
+  // line, even to zero.
+  test("a crossing row shrinking during a forward scroll leaves the port where the reader put it", async () => {
+    const scene = await renderCrossingRow([6000, 4000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6100);
+      await scene.scroll(6500);
+      expect(scene.current().scrollDirection).toBe("forward");
+      await scene.grow(-600, 0);
+      expect(scene.root.scrollTop).toBe(6500);
+      expect(scene.current().scrollOffset).toBe(6500);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  test("a diagram settling shorter above the visible paragraph keeps the paragraph at the reading line", async () => {
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      expect(scene.current().scrollDirection).toBe("backward");
+      // The row loses 120px, 60 of it above the paragraph and 60 below it.
+      await scene.grow(-120, -60);
+      expect(scene.root.scrollTop).toBe(6040);
+      expect(scene.root.querySelector('[data-index="1"] p')?.getBoundingClientRect().top).toBe(0);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  const IPHONE_USER_AGENT =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+
+  function installIosUserAgent() {
+    const original = navigator.userAgent;
+    const install = (userAgent: string) =>
+      Object.defineProperty(navigator, "userAgent", { configurable: true, get: () => userAgent });
+    install(IPHONE_USER_AGENT);
+    _resetIOSDetectionForTests();
+    return () => {
+      install(original);
+      _resetIOSDetectionForTests();
+    };
+  }
+
+  test("a partial-only growth during iOS touch defers until the gesture settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      await act(async () => vi.advanceTimersByTime(200));
+      fireEvent.touchStart(scene.root);
+      await scene.grow(100, 30);
+      expect(scene.root.scrollTop).toBe(6100);
+      fireEvent.touchEnd(scene.root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6130);
+      expect(scene.current().scrollOffset).toBe(6130);
+    } finally {
+      scene.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  test("a cancelled iOS touch ends the deferral and applies the pending adjustment", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      await act(async () => vi.advanceTimersByTime(200));
+      fireEvent.touchStart(scene.root);
+      await scene.grow(100, 30);
+      expect(scene.root.scrollTop).toBe(6100);
+      // The browser cancels the gesture instead of ending it.
+      fireEvent.touchCancel(scene.root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6130);
+      expect(scene.current().scrollOffset).toBe(6130);
+    } finally {
+      scene.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  test.each(["above first", "crossing first"] as const)(
+    "iOS touch defers an above-viewport full resize and a crossing partial resize (%s) into one settled adjustment",
+    async (order) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const restoreUserAgent = installIosUserAgent();
+      const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+      try {
+        await scene.scroll(6500);
+        await scene.scroll(6100);
+        await act(async () => vi.advanceTimersByTime(200));
+        fireEvent.touchStart(scene.root);
+        if (order === "above first") {
+          await scene.grow(30, 0, 0);
+          await scene.grow(100, 10);
+        } else {
+          await scene.grow(100, 10);
+          await scene.grow(30, 0, 0);
+        }
+        expect(scene.root.scrollTop).toBe(6100);
+        fireEvent.touchEnd(scene.root);
+        await act(async () => vi.advanceTimersByTime(200));
+        expect(scene.root.scrollTop).toBe(6140);
+        expect(scene.current().scrollOffset).toBe(6140);
+      } finally {
+        scene.restore();
+        restoreUserAgent();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  test("a crossing-row growth during an iOS momentum fling waits for the settled offset", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      fireEvent.touchStart(scene.root);
+      fireEvent.touchEnd(scene.root);
+      // The touch's own settle tail ends well before a long fling does; the
+      // core keeps isScrolling true for 150ms after the last scroll event.
+      await act(async () => vi.advanceTimersByTime(200));
+      await scene.scroll(6090);
+      expect(scene.current().isScrolling).toBe(true);
+
+      await scene.grow(100, 30);
+      expect(scene.root.scrollTop).toBe(6090);
+
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6120);
+      expect(scene.current().scrollOffset).toBe(6120);
+    } finally {
+      scene.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  test.each(["mixed", "full"] as const)(
+    "a deferred %s crossing-row growth is dropped when the fling carries the reader above the row",
+    async (growth) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const restoreUserAgent = installIosUserAgent();
+      const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+      try {
+        await scene.scroll(6500);
+        await scene.scroll(6100);
+        fireEvent.touchStart(scene.root);
+        fireEvent.touchEnd(scene.root);
+        await act(async () => vi.advanceTimersByTime(200));
+        // The growth is deferred while the fling still owns the port.
+        await scene.scroll(6090);
+        await scene.grow(100, growth === "full" ? 100 : 30);
+        expect(scene.root.scrollTop).toBe(6090);
+        // The reader flings past the crossing row's top: it now sits below the
+        // viewport, so compensating its growth would drag them back down.
+        await scene.scroll(5900);
+        expect(scene.root.scrollTop).toBe(5900);
+        expect(scene.current().isScrolling).toBe(true);
+
+        await act(async () => vi.advanceTimersByTime(200));
+        expect(scene.root.scrollTop).toBe(5900);
+        expect(scene.current().scrollOffset).toBe(5900);
+      } finally {
+        scene.restore();
+        restoreUserAgent();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  test("a touch whose row leaves the tree ends on the touch target's own end", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      await act(async () => vi.advanceTimersByTime(200));
+      const leaf = scene.root.querySelector<HTMLElement>('[data-index="1"] p');
+      if (!leaf) throw new Error("the reading leaf did not render");
+      fireEvent.touchStart(leaf);
+      await scene.grow(100, 30);
+      expect(scene.root.scrollTop).toBe(6100);
+      // The touched row unmounts mid-gesture, so its touchend bubbles through a
+      // detached subtree and never reaches the port. The touch keeps the target
+      // it started on, and that target still receives the end.
+      fireEvent.touchEnd(leaf, { bubbles: false });
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6130);
+      expect(scene.current().scrollOffset).toBe(6130);
+    } finally {
+      scene.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  test("a WebKit pointercancel during native-scroll takeover does not end the touch deferral", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      await act(async () => vi.advanceTimersByTime(200));
+      const leaf = scene.root.querySelector<HTMLElement>('[data-index="1"] p');
+      if (!leaf) throw new Error("the reading leaf did not render");
+      fireEvent.touchStart(leaf);
+      await scene.grow(100, 30);
+      expect(scene.root.scrollTop).toBe(6100);
+      // WebKit cancels the pointer because it took the drag over for native
+      // scrolling; the finger is still down, so the correction keeps waiting.
+      fireEvent.pointerCancel(scene.root, { pointerType: "touch" });
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6100);
+      fireEvent.touchEnd(leaf, { bubbles: false });
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6130);
+      expect(scene.current().scrollOffset).toBe(6130);
+    } finally {
+      scene.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  // The reader can leave the deferred leaf without leaving its row: a row may
+  // hold several entries, and a fling can land on an earlier one.
+  test("a fling that lands on an earlier leaf in the same crossing row drops the deferred correction", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 1000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-first]": { top: 40, height: 40 },
+        "[data-second]": { top: 140, height: 40 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      const rowRect = rowElement.getBoundingClientRect();
+      return {
+        row: 1,
+        id: "entry-1",
+        offset: rowRect.top - element.getBoundingClientRect().top,
+        offsetInRow: 0,
+        height: rowRect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <div data-view-anchor-id={`entry-${index}`}>
+            <div data-message-body="">
+              <p data-first="">first {index}</p>
+              <p data-second="">second {index}</p>
+            </div>
+          </div>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      // The reader rests on the second paragraph at the top of the viewport.
+      await scroll(6140);
+      fireEvent.touchStart(root);
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) + 100;
+      geometry.entryBoxes["[data-second]"].top += 100;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6140);
+      // The fling lands on the earlier paragraph, still inside the same row.
+      await scroll(6040);
+      fireEvent.touchEnd(root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(root.scrollTop).toBe(6040);
+      expect(current().scrollOffset).toBe(6040);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  // The flick landed inside the preceding paragraph, 20px above the deferred
+  // paragraph's original top and so within one paragraph height of it. The
+  // absolute-distance check treated that line as the deferred paragraph and
+  // moved the viewport by the growth once the flick ended.
+  test("a flick into the preceding paragraph within one leaf height drops the deferred correction", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 1000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-first]": { top: 40, height: 50 },
+        "[data-second]": { top: 100, height: 40 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      const rowRect = rowElement.getBoundingClientRect();
+      return {
+        row: 1,
+        id: "entry-1",
+        offset: rowRect.top - element.getBoundingClientRect().top,
+        offsetInRow: 0,
+        height: rowRect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <div data-view-anchor-id={`entry-${index}`}>
+            <div data-message-body="">
+              <p data-first="">first {index}</p>
+              <p data-second="">second {index}</p>
+            </div>
+          </div>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      // The reader rests on the second paragraph at the top of the viewport.
+      await scroll(6100);
+      fireEvent.touchStart(root);
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) + 100;
+      geometry.entryBoxes["[data-second]"].top += 100;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6100);
+      // The flick lands in the preceding paragraph, still within one leaf
+      // height of the deferred paragraph's recorded top.
+      await scroll(6080);
+      fireEvent.touchEnd(root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(root.scrollTop).toBe(6080);
+      expect(current().scrollOffset).toBe(6080);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  // A message row holds a diagram entry above a paragraph entry. The diagram
+  // grows into the reading line while the flick is still carrying the reader
+  // inside the paragraph, and the producer's reading point then names the
+  // diagram. The correction belongs to the paragraph the reader never left.
+  test("a fling that stays on the deferred paragraph while a diagram above it grows keeps the correction", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 1000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-diagram-entry]": { top: 20, height: 60 },
+        "[data-diagram]": { top: 20, height: 60 },
+        "[data-paragraph-entry]": { top: 100, height: 40 },
+        "[data-paragraph]": { top: 100, height: 40 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      const viewportTop = element.getBoundingClientRect().top;
+      const entries = Array.from(rowElement.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.bottom > viewportTop;
+      });
+      const crossing = entries.filter((node) => node.getBoundingClientRect().top <= viewportTop);
+      const entry = crossing[0] ?? entries[0];
+      if (!entry) return undefined;
+      const rect = entry.getBoundingClientRect();
+      return {
+        row: 1,
+        id: entry.dataset.viewAnchorId ?? "",
+        offset: rect.top - viewportTop,
+        offsetInRow: rect.top - rowElement.getBoundingClientRect().top,
+        height: rect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <>
+            <div data-view-anchor-id={`diagram-${index}`} data-diagram-entry="">
+              <p data-diagram="">diagram {index}</p>
+            </div>
+            <div data-view-anchor-id={`paragraph-${index}`} data-paragraph-entry="">
+              <p data-paragraph="">text {index}</p>
+            </div>
+          </>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      // The reader rests on the paragraph at the top of the viewport.
+      await scroll(6120);
+      fireEvent.touchStart(root);
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) + 120;
+      // The diagram above the paragraph grows, moving the paragraph down the row
+      // without moving the reader.
+      geometry.entryBoxes["[data-diagram-entry]"].height += 120;
+      geometry.entryBoxes["[data-diagram]"].height += 120;
+      geometry.entryBoxes["[data-paragraph-entry]"].top += 120;
+      geometry.entryBoxes["[data-paragraph]"].top += 120;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6120);
+      // The remaining momentum moves the reader ten pixels, still inside the
+      // paragraph, though the shifted layout now puts the diagram at the line.
+      await scroll(6110);
+      fireEvent.touchEnd(root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(root.scrollTop).toBe(6230);
+      expect(current().scrollOffset).toBe(6230);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  // A turn row can hold several entries. The reading point names the entry
+  // the reader is looking at, and a later entry's movement is content below
+  // them, not growth above their reading line.
+  async function renderSplitEntryRow() {
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 1000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-tool-summary]": { top: 20, height: 0 },
+        "[data-reply]": { top: 100, height: 40 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      return {
+        row: 1,
+        id: "entry-1-a",
+        offset: rowElement.getBoundingClientRect().top - element.getBoundingClientRect().top,
+        offsetInRow: 0,
+        height: rowElement.getBoundingClientRect().height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <>
+            <div data-view-anchor-id={`entry-${index}-a`}>
+              <div data-message-body="">
+                <div data-tool-summary="">tool {index}</div>
+              </div>
+            </div>
+            <div data-view-anchor-id={`entry-${index}-b`}>
+              <div data-message-body="">
+                <div>
+                  <p data-reply="">reply {index}</p>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    try {
+      await act(async () => external.notify());
+    } catch (error) {
+      cleanup();
+      external.restore();
+      frames.restore();
+      throw error;
+    }
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    const expandTool = async (heightDelta: number) => {
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) + heightDelta;
+      geometry.entryBoxes["[data-reply]"].top += heightDelta;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+    };
+    return {
+      geometry,
+      external,
+      frames,
+      root,
+      current,
+      scroll,
+      expandTool,
+      restore: () => {
+        cleanup();
+        external.restore();
+        frames.restore();
+      },
+    };
+  }
+
+  // A reader who flicked past the turn's start is reading the content before
+  // it. A growth inside the turn must not pull them back in, even when their
+  // line is still within one leaf height of the leaf they were reading.
+  test("a flick that carries the reader just above a growing turn drops the deferred correction", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 1000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-diagram-entry]": { top: 0, height: 20 },
+        "[data-diagram]": { top: 0, height: 20 },
+        "[data-paragraph-entry]": { top: 20, height: 40 },
+        "[data-paragraph]": { top: 20, height: 40 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      const viewportTop = element.getBoundingClientRect().top;
+      const entries = Array.from(rowElement.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.bottom > viewportTop;
+      });
+      const crossing = entries.filter((node) => node.getBoundingClientRect().top <= viewportTop);
+      const entry = crossing[0] ?? entries[0];
+      if (!entry) return undefined;
+      const rect = entry.getBoundingClientRect();
+      return {
+        row: 1,
+        id: entry.dataset.viewAnchorId ?? "",
+        offset: rect.top - viewportTop,
+        offsetInRow: rect.top - rowElement.getBoundingClientRect().top,
+        height: rect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <>
+            <div data-view-anchor-id={`diagram-${index}`} data-diagram-entry="">
+              <p data-diagram="">diagram {index}</p>
+            </div>
+            <div data-view-anchor-id={`paragraph-${index}`} data-paragraph-entry="">
+              <p data-paragraph="">text {index}</p>
+            </div>
+          </>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      await scroll(6040);
+      fireEvent.touchStart(root);
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) + 120;
+      geometry.entryBoxes["[data-diagram-entry]"].height += 120;
+      geometry.entryBoxes["[data-diagram]"].height += 120;
+      geometry.entryBoxes["[data-paragraph-entry]"].top += 120;
+      geometry.entryBoxes["[data-paragraph]"].top += 120;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6040);
+      // The flick carries the reader five pixels above the turn's start.
+      await scroll(5995);
+      fireEvent.touchEnd(root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(root.scrollTop).toBe(5995);
+      expect(current().scrollOffset).toBe(5995);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  // A diagram in a later entry settles shorter while the reader is inside an
+  // earlier entry of the same long turn. The reading entry did not move, so the
+  // row's shrink must not scroll the reader.
+  test("a later entry shrinking below the reading line leaves a forward reader where they are", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 6000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-paragraph-entry]": { top: 900, height: 40 },
+        "[data-paragraph]": { top: 900, height: 40 },
+        "[data-diagram-entry]": { top: 1100, height: 180 },
+        "[data-diagram]": { top: 1100, height: 180 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      const viewportTop = element.getBoundingClientRect().top;
+      const entries = Array.from(rowElement.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.bottom > viewportTop;
+      });
+      const crossing = entries.filter((node) => node.getBoundingClientRect().top <= viewportTop);
+      const entry = crossing[0] ?? entries[0];
+      if (!entry) return undefined;
+      const rect = entry.getBoundingClientRect();
+      return {
+        row: 1,
+        id: entry.dataset.viewAnchorId ?? "",
+        offset: rect.top - viewportTop,
+        offsetInRow: rect.top - rowElement.getBoundingClientRect().top,
+        height: rect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <>
+            <div data-view-anchor-id={`paragraph-${index}`} data-paragraph-entry="">
+              <p data-paragraph="">text {index}</p>
+            </div>
+            <div data-view-anchor-id={`diagram-${index}`} data-diagram-entry="">
+              <p data-diagram="">diagram {index}</p>
+            </div>
+          </>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      await scroll(6800);
+      await scroll(6900);
+      expect(current().scrollDirection).toBe("forward");
+      // The placeholder settles from 180px to 20px, below the reading line.
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) - 160;
+      geometry.entryBoxes["[data-diagram-entry]"].height = 20;
+      geometry.entryBoxes["[data-diagram]"].height = 20;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6900);
+      expect(current().scrollOffset).toBe(6900);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // A long reply ends in a Mermaid diagram inside the same entry, so the
+  // entry's own height changes with the diagram. The prose paragraph the
+  // reader is on does not move, which is what the leaf check measures.
+  test("a diagram shrinking below the prose of the reply being read leaves a forward reader where they are", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 6000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-prose]": { top: 900, height: 40 },
+        "[data-diagram]": { top: 1100, height: 180 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      const entry = rowElement?.querySelector<HTMLElement>('[data-view-anchor-id="entry-1"]');
+      if (!rowElement || !entry) return undefined;
+      const rect = entry.getBoundingClientRect();
+      return {
+        row: 1,
+        id: "entry-1",
+        offset: rect.top - element.getBoundingClientRect().top,
+        offsetInRow: rect.top - rowElement.getBoundingClientRect().top,
+        height: rect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <div data-view-anchor-id={`entry-${index}`}>
+            <p data-prose="">prose {index}</p>
+            <p data-diagram="">diagram {index}</p>
+          </div>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      await scroll(6800);
+      await scroll(6900);
+      expect(current().scrollDirection).toBe("forward");
+      // The placeholder settles from 180px to 20px, below the prose.
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) - 160;
+      geometry.entryBoxes["[data-diagram]"].height = 20;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6900);
+      expect(current().scrollOffset).toBe(6900);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  test("expanding a collapsed tool above the reader does not follow a later entry's movement", async () => {
+    const scene = await renderSplitEntryRow();
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      expect(scene.root.scrollTop).toBe(6100);
+      await scene.expandTool(100);
+      // The tool call the reader is looking at sits above the viewport; its
+      // expansion belongs above them, and the reply later in the turn moves
+      // down without carrying the reader with it.
+      expect(scene.root.scrollTop).toBe(6100);
+      expect(scene.root.querySelector('[data-index="1"] [data-reply]')?.getBoundingClientRect().top).toBe(100);
+    } finally {
+      scene.restore();
+    }
+  });
+
+  // TanStack keeps its own itemSizeCache across estimateSize callback changes.
+  // A cached size from another width bucket or estimator must not survive, or
+  // an offscreen row remounts at a stale estimate.
+  async function renderInvalidationList(options: {
+    rowHeights: number[];
+    estimate: () => number;
+    count: number;
+    anchorToEnd?: boolean;
+  }) {
+    const geometry = { width: 500, viewportHeight: CONTAINER_HEIGHT, rowHeights: options.rowHeights };
+    const keyOf = (index: number) => `row-${index}`;
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    try {
+      render(
+        <VirtualList
+          ref={ref}
+          dynamic
+          anchorToEnd={options.anchorToEnd}
+          count={options.count}
+          estimateSize={options.estimate}
+          getItemKey={keyOf}
+          onChange={(value) => {
+            instance = value;
+          }}
+          renderRow={(index) => <div>row {index}</div>}
+        />,
+      );
+      const root = ref.current?.getScrollElement();
+      if (!root) throw new Error("the list port did not mount");
+      await act(async () => external.notify());
+      await act(async () => {
+        root.scrollTop = options.anchorToEnd ? root.scrollHeight - root.clientHeight : 6000;
+        fireEvent.scroll(root);
+      });
+      const current = () => {
+        if (!instance) throw new Error("the virtualizer did not mount");
+        return instance;
+      };
+      return {
+        root,
+        current,
+        geometry,
+        external,
+      };
+    } catch (error) {
+      cleanup();
+      external.restore();
+      throw error;
+    }
+  }
+
+  test("an offscreen row re-estimates when the viewport width bucket changes", async () => {
+    const scene = await renderInvalidationList({
+      rowHeights: Array.from({ length: 200 }, () => 120),
+      estimate: () => 96,
+      count: 200,
+    });
+    try {
+      expect(scene.current().itemSizeCache.get("row-0")).toBe(120);
+      scene.geometry.width = 700;
+      await act(async () => scene.external.notify());
+      expect(scene.current().measurementsCache[0]?.size).toBe(96);
+    } finally {
+      cleanup();
+      scene.external.restore();
+    }
+  });
+
+  test("a viewport width change leaves mounted rows' measured sizes alone", async () => {
+    const scene = await renderInvalidationList({
+      rowHeights: Array.from({ length: 200 }, () => 120),
+      estimate: () => 96,
+      count: 200,
+    });
+    try {
+      await act(async () => {});
+      const instance = scene.current();
+      const items = instance.getVirtualItems();
+      const target = items[Math.floor(items.length / 2)];
+      const element = target === undefined ? undefined : instance.elementsCache.get(target.key);
+      if (target === undefined || element === undefined) throw new Error("no row is mounted at the scrolled offset");
+      await act(async () => scene.external.notify((node) => node === element));
+      expect(instance.itemSizeCache.get(target.key)).toBe(120);
+      scene.geometry.width = 700;
+      await act(async () => scene.external.notify());
+      // The ResizeObserver owns a mounted row's present height; the width
+      // change must not discard it and fall back to the estimate.
+      expect(scene.current().itemSizeCache.get(target.key)).toBe(120);
+      expect(scene.current().measurementsCache[0]?.size).toBe(96);
+    } finally {
+      cleanup();
+      scene.external.restore();
+    }
+  });
+
+  test("a dynamic list observes its rectangle so a width change commits a re-seed", async () => {
+    // The core only notifies when a rectangle change moves its range, so a
+    // dynamic list without onLayout would never re-seed offscreen rows after a
+    // width change in a browser. The widget's own rectangle observer requests
+    // that commit; the option must not fall back to the plain one.
+    const scene = await renderInvalidationList({
+      rowHeights: Array.from({ length: 200 }, () => 120),
+      estimate: () => 96,
+      count: 200,
+    });
+    try {
+      expect(scene.current().options.observeElementRect).not.toBe(observeElementRect);
+    } finally {
+      cleanup();
+      scene.external.restore();
+    }
+  });
+
+  test("a width change re-seeds every offscreen row and leaves an end-anchored reader at the end", async () => {
+    const scene = await renderInvalidationList({
+      rowHeights: Array.from({ length: 200 }, () => 120),
+      estimate: () => 96,
+      count: 200,
+      anchorToEnd: true,
+    });
+    try {
+      expect(scene.root.scrollTop).toBe(scene.root.scrollHeight - scene.root.clientHeight);
+      scene.geometry.width = 700;
+      await act(async () => scene.external.notify());
+      // Every offscreen row took the new estimate, and the end anchor carried
+      // the reader with the extent as it shrank: they are still at the end,
+      // not stranded short of it by a per-row compensation chain.
+      expect(scene.current().measurementsCache[0]?.size).toBe(96);
+      expect(scene.root.scrollTop).toBe(scene.root.scrollHeight - scene.root.clientHeight);
+    } finally {
+      cleanup();
+      scene.external.restore();
+    }
+  });
+
+  // followEnd=false makes no position "at the end" (scrollEndThreshold -1), so
+  // a held reader must keep the per-row size-change rule during a width-bucket
+  // re-seed. Treating the end distance alone as following the tail disables
+  // that rule and strands the reader.
+  test("a held reader at the end keeps per-row compensation while a width change re-seeds offscreen rows", async () => {
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: Array.from({ length: 400 }, () => 120),
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let armed = false;
+    const decisions: boolean[] = [];
+    const estimate = () => {
+      const rule = instance?.shouldAdjustScrollPositionOnItemSizeChange;
+      if (armed && rule) {
+        // An unmeasured item above the reader is exactly the case the rule
+        // compensates; the re-seed's temporary suppressor returns false for it.
+        decisions.push(
+          rule(
+            { index: 0, key: "probe", start: 0, end: 10, size: 10, lane: 0 },
+            0,
+            instance as Virtualizer<HTMLDivElement, HTMLDivElement>,
+          ),
+        );
+      }
+      return 96;
+    };
+    const tree = () => (
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        followEnd={false}
+        count={200}
+        estimateSize={estimate}
+        getItemKey={(index) => `row-${index}`}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => <div>row {index}</div>}
+      />
+    );
+    try {
+      const view = render(tree());
+      const port = ref.current?.getScrollElement();
+      if (!port) throw new Error("the list port did not mount");
+      await act(async () => external.notify());
+      const current = () => {
+        if (!instance) throw new Error("the virtualizer did not mount");
+        return instance;
+      };
+      // Measure a window at the top, then hold the reader at the true end so
+      // those measured rows sit cached and unmounted behind it.
+      await act(async () => {
+        port.scrollTop = 0;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      const endDistance = () =>
+        current().getTotalSize() - (current().scrollRect?.height ?? 0) - (current().scrollOffset ?? 0);
+      // Measurement settling grows the extent, so land on the true end again
+      // until it holds.
+      for (let attempt = 0; attempt < 3 && endDistance() > 4; attempt += 1) {
+        await act(async () => {
+          port.scrollTop = port.scrollHeight - port.clientHeight;
+          fireEvent.scroll(port);
+        });
+        await act(async () => external.notify());
+      }
+      expect(endDistance()).toBeLessThanOrEqual(4);
+
+      armed = true;
+      geometry.width = 700;
+      await act(async () => view.rerender(tree()));
+      armed = false;
+
+      expect(decisions.length).toBeGreaterThan(0);
+      expect(decisions.every((decision) => decision)).toBe(true);
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
+
+  // A prepend shifts every index. The reseed must resolve the row it means by
+  // the current key/index pair, not by an index remembered before the shift.
+  async function renderPrependInvalidationList(options: { rowHeights: number[]; estimate: (index: number) => number }) {
+    const keys = options.rowHeights.map((_, index) => `row-${index}`);
+    const geometry = { width: 500, viewportHeight: CONTAINER_HEIGHT, rowHeights: options.rowHeights };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    const tree = (renderKeys: string[]) => (
+      <VirtualList
+        ref={ref}
+        dynamic
+        count={renderKeys.length}
+        estimateSize={options.estimate}
+        getItemKey={(index) => renderKeys[index] ?? `missing-${index}`}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => <div>row {index}</div>}
+      />
+    );
+    try {
+      const view = render(tree(keys));
+      const root = ref.current?.getScrollElement();
+      if (!root) throw new Error("the list port did not mount");
+      await act(async () => external.notify());
+      await act(async () => {
+        root.scrollTop = 6000;
+        fireEvent.scroll(root);
+      });
+      const current = () => {
+        if (!instance) throw new Error("the virtualizer did not mount");
+        return instance;
+      };
+      return {
+        geometry,
+        external,
+        current,
+        prepend: (key: string, height: number) => {
+          keys.unshift(key);
+          geometry.rowHeights.unshift(height);
+          view.rerender(tree(keys));
+        },
+      };
+    } catch (error) {
+      cleanup();
+      external.restore();
+      throw error;
+    }
+  }
+
+  test("a prepended row shifts an offscreen row's reseed to its own new index", async () => {
+    const scene = await renderPrependInvalidationList({
+      rowHeights: Array.from({ length: 200 }, () => 120),
+      estimate: () => 96,
+    });
+    try {
+      const offscreen = scene
+        .current()
+        .measurementsCache.filter(
+          (item) =>
+            scene.current().itemSizeCache.has(item.key) &&
+            scene.current().elementsCache.get(item.key)?.isConnected !== true,
+        );
+      const top = offscreen.at(-1);
+      if (top === undefined) throw new Error("no measured offscreen row to shift");
+      expect(scene.current().itemSizeCache.get(top.key)).toBe(120);
+      scene.prepend("prepended", 120);
+      scene.geometry.width = 700;
+      await act(async () => scene.external.notify());
+      const shifted = scene.current().measurementsCache.find((item) => item.key === top.key);
+      expect(shifted?.index).toBe(top.index + 1);
+      expect(shifted?.size).toBe(96);
+    } finally {
+      cleanup();
+      scene.external.restore();
+    }
+  });
+});
+
+// A preset switch (Chat -> Tools) or a prepend can insert rows above the
+// reader's row in one commit. React keys rows by getItemKey, so a row left out
+// of the rendered window unmounts and later remounts as a NEW node: focus,
+// text selection and any external reference to that node die with it. The
+// widget keeps the reading row rendered across the count change until the
+// window reaches it again.
+describe("reading row across a count change", () => {
+  const ROW_HEIGHT_PX = 50;
+
+  async function renderKeyedList(initialKeys: string[], readingRow: number) {
+    const geometry = {
+      width: 800,
+      viewportHeight: 500,
+      rowHeights: initialKeys.map(() => ROW_HEIGHT_PX),
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const ref = createRef<VirtualListHandle>();
+    const tree = (keys: string[]) => (
+      <VirtualList
+        ref={ref}
+        dynamic
+        count={keys.length}
+        estimateSize={() => ROW_HEIGHT_PX}
+        getItemKey={(index) => keys[index] ?? `missing-${index}`}
+        readingPoint={() => ({
+          row: readingRow,
+          id: `row-${readingRow}`,
+          offset: 0,
+          offsetInRow: 0,
+          height: ROW_HEIGHT_PX,
+          width: geometry.width,
+          viewport: geometry.viewportHeight,
+        })}
+        renderRow={(index) => <div data-row-key={keys[index]}>row {keys[index]}</div>}
+      />
+    );
+    const view = render(tree(initialKeys));
+    const port = ref.current?.getScrollElement();
+    if (!port) throw new Error("the list port did not mount");
+    await act(async () => external.notify());
+    return {
+      external,
+      port,
+      rerender: (keys: string[]) => {
+        geometry.rowHeights = keys.map(() => ROW_HEIGHT_PX);
+        view.rerender(tree(keys));
+      },
+    };
+  }
+
+  test("the reading row's exact DOM element stays connected when 50 rows insert above it", async () => {
+    const keys = ["a", "b", "c", "d", "e"];
+    const scene = await renderKeyedList(keys, 1);
+    try {
+      const retained = scene.port.querySelector<HTMLElement>('[data-row-key="b"]')?.parentElement;
+      if (!retained) throw new Error("the reading row did not render");
+      expect(retained.isConnected).toBe(true);
+
+      const older = Array.from({ length: 50 }, (_, index) => `inserted-${index}`);
+      await act(async () => scene.rerender([...older, ...keys]));
+
+      const current = scene.port.querySelector<HTMLElement>('[data-row-key="b"]')?.parentElement;
+      expect(current).toBe(retained);
+      expect(retained.isConnected).toBe(true);
+      expect(retained.dataset.index).toBe("51");
+    } finally {
+      cleanup();
+      scene.external.restore();
     }
   });
 });

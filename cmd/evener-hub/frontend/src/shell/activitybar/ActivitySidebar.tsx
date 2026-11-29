@@ -18,6 +18,7 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, m, spatialExitTransition, spatialTransition } from "../../motion";
 import { ActivityBodyClock } from "../../panes/session/chrome/activityTime";
 import { popAgentCascade } from "../../panes/zoom/actions";
@@ -41,6 +42,7 @@ import { DisclosurePersistenceContext } from "../../widgets/disclosure/disclosur
 import { requireClass } from "../../widgets/internal/requireClass";
 import { chromeStore } from "../chromeStore";
 import { EdgeResizeHandle } from "../EdgeResizeHandle";
+import { useMobileOverlayPortalHost } from "../mobileOverlayPortal";
 import { OverviewIcon } from "../rail/railIcons";
 import { ScopeCrumbs } from "../statusbar/ScopeCrumbs";
 import { type ActivityTab, deriveScope } from "../statusbar/statusScope";
@@ -73,7 +75,8 @@ const CLASS = {
   sidebarExiting: requireClass(styles.sidebarExiting, "activitybar.module.css", "sidebarExiting"),
   body: requireClass(styles.body, "activitybar.module.css", "body"),
   focusBody: requireClass(styles.focusBody, "activitybar.module.css", "focusBody"),
-  mobileModal: requireClass(styles.mobileModal, "activitybar.module.css", "mobileModal"),
+  mobilePortal: requireClass(styles.mobilePortal, "activitybar.module.css", "mobilePortal"),
+  mobileSurface: requireClass(styles.mobileSurface, "activitybar.module.css", "mobileSurface"),
 };
 
 // AnimatePresence renders the exiting aside from the element captured while
@@ -136,31 +139,34 @@ function ActivitySidebarFrame({
   // Show control and the workspace settle immediately (RailHost's
   // DesktopRailFrame does the same for the rail).
   const open = useActivitySidebarStore((state) => state.open);
+  const portalHost = useMobileOverlayPortalHost();
   if (mobile && edgeGutter !== undefined) {
-    return (
-      <FocusScope className={CLASS.mobileModal} trap autoFocus={false}>
+    return createPortal(
+      <FocusScope className={CLASS.mobilePortal} trap={open} autoFocus={false}>
         {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the dialog role and aria-modal drop together only while the layer leaves, inert */}
         <aside
           ref={sidebarRef}
-          className={CLASS.mobileModal}
           inert={!open || undefined}
           data-testid="activity-sidebar"
           aria-label="Overview"
           role={open ? "dialog" : undefined}
           aria-modal={open ? true : undefined}
         >
-          <m.div
-            className={CLASS.sidebarMobile}
-            initial={{ x: "100%" }}
-            animate={{ x: 0 }}
-            exit={{ x: "100%", transition: exitTransition }}
-            transition={transition}
-          >
-            <div className={CLASS.focusBody}>{children}</div>
-          </m.div>
+          <div className={CLASS.mobileSurface}>
+            <m.div
+              className={CLASS.sidebarMobile}
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%", transition: exitTransition }}
+              transition={transition}
+            >
+              <div className={CLASS.focusBody}>{children}</div>
+            </m.div>
+          </div>
           <ActivityEdgeGutter edgeGutter={edgeGutter} />
         </aside>
-      </FocusScope>
+      </FocusScope>,
+      portalHost ?? document.body,
     );
   }
   const exiting = !mobile && !open;

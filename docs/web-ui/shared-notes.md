@@ -71,3 +71,13 @@ native preserves the available row text. Web keeps snapshots separate from
 grouped lifecycle notices. Your saved note messages remain visible at every level,
 and the Notes panel stays available
 independently of transcript display settings.
+
+The agent's own whiteboard updates (`notes_agent_set`) are ordinary tool steps.
+On the web, opening one leads with the saved note as written, with its line
+breaks (the call's `note` argument until the result settles), in place of the
+raw `{intent, note}` JSON and the "Agent note recorded." confirmation. Other
+argument blocks still render when they carry something: a differing intent,
+unknown keys, or undecodable argument text. A cleared note keeps its one-line
+row and has no body unless one of those blocks renders - or the registry's
+repetition nudge does. A repeated identical update still shows that nudge below
+the note, so the step never hides the diagnostic.

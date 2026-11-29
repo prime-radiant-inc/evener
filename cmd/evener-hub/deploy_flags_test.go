@@ -17,6 +17,69 @@ import (
 	"primeradiant.com/evener/internal/testfs"
 )
 
+// TestOwnExecutableDetectsDiskDrift pins the controller-drift guard on the
+// own-executable deploy source: the file this process offers must still be the
+// build this controller runs. A replaced file (different bytes or another
+// commit) is a controller restart, not a host build to deploy.
+func TestOwnExecutableDetectsDiskDrift(t *testing.T) {
+	artifact := evenerArtifact(t)
+	info, err := stdbuildinfo.ReadFile(artifact)
+	if err != nil {
+		t.Fatalf("read the artifact's build info: %v", err)
+	}
+	rev := buildSetting(info, "vcs.revision")
+	runningDigest, err := launchBinaryDigest(artifact)
+	if err != nil {
+		t.Fatalf("hash the artifact: %v", err)
+	}
+	withLaunchState := func(t *testing.T, sha, git string) string {
+		t.Helper()
+		origSHA, origGit := hubLaunchBinarySHA256, buildinfo.GitSHA
+		t.Cleanup(func() { hubLaunchBinarySHA256, buildinfo.GitSHA = origSHA, origGit })
+		hubLaunchBinarySHA256, buildinfo.GitSHA = sha, git
+		return filepath.Join(t.TempDir(), "evener")
+	}
+
+	t.Run("the running binary's digest changed", func(t *testing.T) {
+		drifted := strings.Repeat("0", 64)
+		if drifted == runningDigest {
+			drifted = strings.Repeat("1", 64)
+		}
+		out := withLaunchState(t, drifted, "")
+		err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out)
+		if !errors.Is(err, sshconn.ErrControllerRestartRequired) {
+			t.Fatalf("ownExecutableBuild with a changed running digest = %v, want ErrControllerRestartRequired", err)
+		}
+		if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+			t.Fatalf("a drifted artifact was staged at %q", out)
+		}
+	})
+
+	t.Run("the on-disk commit differs from the running build", func(t *testing.T) {
+		if rev == "" {
+			t.Skip("the test build carries no vcs.revision, so commit drift cannot be exercised here")
+		}
+		out := withLaunchState(t, runningDigest, strings.Repeat("f", 40))
+		err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out)
+		if !errors.Is(err, sshconn.ErrControllerRestartRequired) {
+			t.Fatalf("ownExecutableBuild with a different on-disk commit = %v, want ErrControllerRestartRequired", err)
+		}
+	})
+
+	t.Run("a short running GitSHA prefix matching the on-disk vcs.revision succeeds", func(t *testing.T) {
+		if len(rev) < 7 {
+			t.Skip("the test build carries no full vcs.revision, so short-SHA matching cannot be exercised here")
+		}
+		out := withLaunchState(t, runningDigest, rev[:7])
+		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+			t.Fatalf("ownExecutableBuild with matching 7-char GitSHA %q against vcs.revision %q failed: %v", buildinfo.GitSHA, rev, err)
+		}
+		if _, statErr := os.Stat(out); statErr != nil {
+			t.Fatalf("expected staged artifact at %q: %v", out, statErr)
+		}
+	})
+}
+
 // TestParseHubOptionsRejectsMissingDeployBinary pins that a bad -deploy-binary
 // value fails at startup naming the flag, not later at the first attach where
 // the operator would have to reverse-engineer which flag caused the refusal.
@@ -762,8 +825,21 @@ func deployPathLogLines(stderr string) []string {
 func stubHubExecutable(t *testing.T, path string, err error) {
 	t.Helper()
 	orig := hubExecutable
+	origDigest := hubLaunchBinarySHA256
 	hubExecutable = func() (string, error) { return path, err }
-	t.Cleanup(func() { hubExecutable = orig })
+	if err == nil && path != "" {
+		if digest, digestErr := launchBinaryDigest(path); digestErr == nil {
+			hubLaunchBinarySHA256 = digest
+		} else {
+			hubLaunchBinarySHA256 = ""
+		}
+	} else {
+		hubLaunchBinarySHA256 = ""
+	}
+	t.Cleanup(func() {
+		hubExecutable = orig
+		hubLaunchBinarySHA256 = origDigest
+	})
 }
 
 // TestParseHubOptionsDefaultsDeployBinaryToOwnExecutable pins the directive's

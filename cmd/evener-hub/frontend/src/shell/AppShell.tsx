@@ -48,6 +48,7 @@ import { connectIPhoneGlass } from "./iPhoneGlass";
 import { connectIPhoneHost, reportIPhoneRoute, tellIPhoneHost } from "./iPhoneHost";
 import { createLiveSessionController } from "./liveSessionController";
 import { StackHost } from "./mobile/StackHost";
+import { MobileOverlayPortalProvider } from "./mobileOverlayPortal";
 import { NeedsYouProvider, useNeedsYou } from "./NeedsYouProvider";
 import { NotFound } from "./NotFound";
 import { CommandPalette } from "./palette/CommandPalette";
@@ -940,6 +941,8 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     if (routeDeferred !== isRouteDeferred()) publishRoutePlacement();
   });
 
+  const [mobileOverlayHost, setMobileOverlayHost] = useState<HTMLDivElement | null>(null);
+
   return (
     <ClientProvider client={client}>
       <MotionProvider>
@@ -964,34 +967,41 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
             is ever installed. */}
           {viewportReady && !isMobile && <CheatsheetOverlay />}
           {viewportReady && !isMobile && <HoldHints />}
-          <div className={styles.content}>
-            {/* Desktop: the rail sits as a flex sibling of DockHost and
-              collapses itself. Mobile (<900px): StackHost owns the whole
-              region and hosts the rail inside its tree drawer instead
-              (TreeDrawer's children slot, threaded via railSlot), so the
-              flex sibling renders only on desktop. Both hosts read the
-              same pane registry and workspace store. */}
-            {viewportReady && !isMobile && route !== null && !singlePane && <RailHost />}
-            {route === null ? (
-              <NotFound />
-            ) : !viewportReady ? null : isMobile ? (
-              <StackHost railSlot={<RailHost />} routeDeferred={routeDeferred} singlePane={singlePane} />
-            ) : (
-              // The workspace column carries the dock host's row flex share by
-              // class, not by :last-child: the activity sidebar mounts as a
-              // sibling AFTER it, and a positional rule would either stretch
-              // the sidebar or drop the column's sizing the moment it opens.
-              <div className={styles.workspaceColumn} data-testid="workspace-column">
-                <div className={styles.workspaceHost} data-testid="workspace-host">
-                  <DockRegion />
+          <MobileOverlayPortalProvider value={mobileOverlayHost}>
+            <div className={styles.content}>
+              {/* Desktop: the rail sits as a flex sibling of DockHost and
+                collapses itself. Mobile (<900px): StackHost owns the whole
+                region and hosts the rail inside its tree drawer instead
+                (TreeDrawer's children slot, threaded via railSlot), so the
+                flex sibling renders only on desktop. Both hosts read the
+                same pane registry and workspace store. */}
+              {viewportReady && !isMobile && route !== null && !singlePane && <RailHost />}
+              {route === null ? (
+                <NotFound />
+              ) : !viewportReady ? null : isMobile ? (
+                <StackHost railSlot={<RailHost />} routeDeferred={routeDeferred} singlePane={singlePane} />
+              ) : (
+                // The workspace column carries the dock host's row flex share by
+                // class, not by :last-child: the activity sidebar mounts as a
+                // sibling AFTER it, and a positional rule would either stretch
+                // the sidebar or drop the column's sizing the moment it opens.
+                <div className={styles.workspaceColumn} data-testid="workspace-column">
+                  <div className={styles.workspaceHost} data-testid="workspace-host">
+                    <DockRegion />
+                  </div>
                 </div>
-              </div>
-            )}
-            {/* Desktop: the activity sidebar is the zoom system's triage surface,
-              a right shell region scoped to the session being read. Mobile
-              StackHost mounts the same surface as its full-screen overlay. */}
-            {viewportReady && !isMobile && route !== null && <ActivitySidebar hasRail={!singlePane} />}
-          </div>
+              )}
+              {/* Desktop: the activity sidebar is the zoom system's triage surface,
+                a right shell region scoped to the session being read. Mobile
+                StackHost mounts the same surface as its full-screen overlay. */}
+              {viewportReady && !isMobile && route !== null && <ActivitySidebar hasRail={!singlePane} />}
+            </div>
+          </MobileOverlayPortalProvider>
+          {/* Unclipped mobile overlay host inside .shell (outside .content's
+            overflow-x: clip and before CommandPalette) so mobile Overview's
+            fixed gutter escapes clipping while CommandPalette and ToastRegion
+            still stack above it. */}
+          <div ref={setMobileOverlayHost} data-mobile-overlay-host="" />
           {/* Render after CheatsheetOverlay and .content so the palette's
             --z-dialog scrim paints above open drawers and modals while staying
             below --z-toast. */}

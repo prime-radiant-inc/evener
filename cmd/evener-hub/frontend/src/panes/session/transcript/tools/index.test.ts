@@ -51,3 +51,7 @@ test("an unregistered tool name still falls back to the composed default body (t
 test("the barrel registers the compact_context descriptor's dedicated body, not the default raw dump", () => {
   expect(toolRendererFor("compact_context").body).not.toBe(defaultToolBody);
 });
+
+test("the barrel registers the notes_agent_set descriptor's dedicated body, not the default raw dump", () => {
+  expect(toolRendererFor("notes_agent_set").body).not.toBe(defaultToolBody);
+});

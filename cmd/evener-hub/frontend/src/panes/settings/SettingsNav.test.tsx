@@ -31,9 +31,9 @@ test("navigation activates every destination in the approved group order", async
     "plugins-manager",
     "skills",
     "mcp",
-    "hosts",
-    "mobile",
     "hub",
+    "hosts",
+    "clients",
     "storage",
     "about",
   ]);
@@ -82,7 +82,7 @@ test.each([
   ["plugin directory", "plugins-manager", "extensions"],
   ["skill directory", "skills", "extensions"],
   ["cache", "storage", "system"],
-  ["pairing", "mobile", "system"],
+  ["pairing", "clients", "system"],
 ])("finds %s and navigates to %s", async (query, id, cluster) => {
   const user = userEvent.setup();
   const onNavigate = vi.fn();
@@ -117,9 +117,9 @@ test("no matches announces an empty state and clearing restores destination orde
     "plugins-manager",
     "skills",
     "mcp",
-    "hosts",
-    "mobile",
     "hub",
+    "hosts",
+    "clients",
     "storage",
     "about",
   ]);

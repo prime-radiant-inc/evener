@@ -1304,6 +1304,12 @@ async function assertTabletActionGeometry(send) {
       const sendButton = document.querySelector('[data-composer] button[type="submit"]');
       const attachButton = document.querySelector('[data-testid="composer-attach"] svg').closest('button');
       const create = createButton.getBoundingClientRect(), send = sendButton.getBoundingClientRect();
+      const scroller = createButton.parentElement.parentElement;
+      scroller.scrollTop = Math.floor(scroll.maxScrollTop / 2);
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const midScrollTop = scroller.scrollTop;
+      const midCreate = createButton.getBoundingClientRect();
+      window.focusScrollFixture.scrollRailToEnd();
       function inkOffset(button, seat) {
         const svg = button.querySelector('svg'), box = svg.getBBox(), target = seat.getBoundingClientRect();
         const center = new DOMPoint(box.x + box.width / 2, box.y + box.height / 2).matrixTransform(svg.getScreenCTM());
@@ -1311,7 +1317,8 @@ async function assertTabletActionGeometry(send) {
       }
       const sendSeat = sendButton.firstElementChild;
       const labeled = [...sendButton.children].some(el => el !== sendSeat && el.getClientRects().length);
-      return { newY: create.top + create.height / 2, sendY: send.top + send.height / 2,
+      return { newY: create.top + create.height / 2, midNewY: midCreate.top + midCreate.height / 2,
+        sendY: send.top + send.height / 2, midScrollTop, maxScrollTop: scroll.maxScrollTop,
         newInkOffset: inkOffset(createButton, createButton), sendInkOffset: inkOffset(sendButton, labeled ? sendSeat : sendButton),
         attachInkOffset: inkOffset(attachButton, attachButton),
         atEnd: scroll.nearMax && scroll.scrollTop > 0, lastVisible: scroll.triggerVisible,
@@ -1323,6 +1330,8 @@ async function assertTabletActionGeometry(send) {
   );
   if (
     Math.abs(result.newY - result.sendY) > 1 ||
+    Math.abs(result.midNewY - result.sendY) > 1 ||
+    !(result.midScrollTop < result.maxScrollTop) ||
     !result.atEnd ||
     !result.lastVisible ||
     result.lastBottom > result.actionTop + 1
@@ -1615,6 +1624,7 @@ async function measureTabletSplit(page) {
       topbar: box(topbar),
       topbarInPane: Boolean(pane && topbar && pane.contains(topbar)),
       title: box(title),
+      trailing: box(overview?.parentElement ?? null),
       overview: box(overview),
       overviewHit: hit(overview),
       find: findInput ? {
@@ -1861,7 +1871,30 @@ async function measureTabletSplit(page) {
       maxScroll: scroller ? scroller.scrollHeight - scroller.clientHeight : null,
     };
   })()`;
-  const sessionOpen = await evaluate(send, snapState);
+  const previousTitle = await evaluate(
+    send,
+    `(() => {
+      const title = document.querySelector('[data-testid="topbar-title"]');
+      if (!title) return null;
+      const previous = title.textContent;
+      title.textContent = "Long conversation title that exceeds a narrow tablet split header column by hundreds of pixels";
+      return previous;
+    })()`,
+  );
+  let sessionOpen;
+  try {
+    sessionOpen = await evaluate(send, snapState);
+  } finally {
+    if (previousTitle !== null) {
+      await evaluate(
+        send,
+        `(() => {
+          const title = document.querySelector('[data-testid="topbar-title"]');
+          if (title) title.textContent = ${JSON.stringify(previousTitle)};
+        })()`,
+      );
+    }
+  }
   await assertTabletActionGeometry(send);
   await evaluate(send, `document.querySelector('[data-testid="board-toggle"]').focus({ preventScroll: true })`);
   await pressKey(send, "Enter", "Enter", 13);
@@ -2176,8 +2209,12 @@ function assertTabletSplit(result) {
   }
   if (
     !result.sessionOpen?.topbarInPane ||
+    !result.sessionOpen.overview ||
+    !result.sessionOpen.trailing ||
     !result.sessionOpen.overviewHit ||
-    result.sessionOpen.topbar.left < result.sessionOpen.board.right - 1
+    result.sessionOpen.topbar.left < result.sessionOpen.board.right - 1 ||
+    result.sessionOpen.overview.right > result.sessionOpen.pane.right + 0.5 ||
+    result.sessionOpen.overview.right > result.sessionOpen.trailing.right + 0.5
   ) {
     failures.push(`tablet session pane topbar/overview geometry failed: ${JSON.stringify(result.sessionOpen)}`);
   }
@@ -3722,6 +3759,37 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
   // drawer; New session lives in the gutter without a dialog header or in-list
   // duplicate; Overview stays fixed across workspace and Overview modal with no
   // header Hide Overview duplicate.
+  // Unlike overflowguard/run.mjs's clipping walker, this intentionally does NOT
+  // stop at `position: fixed`: iOS WebKit visually clips a fixed gutter rail
+  // inside a stacking context under an `overflow-x: clip` ancestor even when
+  // Chromium still paints it.
+  const assertUnclippedByAncestors = async (send, label, selector) => {
+    const result = await evaluate(
+      send,
+      `(() => {
+        const bar = document.querySelector(${JSON.stringify(selector)});
+        if (!bar) return { found: false, hits: [] };
+        const r = bar.getBoundingClientRect();
+        const hits = [];
+        for (let el = bar.parentElement; el && el !== document.documentElement; el = el.parentElement) {
+          const ox = getComputedStyle(el).overflowX;
+          if (ox !== "clip" && ox !== "hidden") continue;
+          const er = el.getBoundingClientRect();
+          if (r.left < er.left - 1 || r.right > er.right + 1) {
+            hits.push({ tag: el.tagName, className: el.className, overflowX: ox, elRect: { left: er.left, right: er.right }, barRect: { left: r.left, right: r.right } });
+          }
+        }
+        return { found: true, hits };
+      })()`,
+    );
+    if (!result.found) {
+      throw new Error(`${label} gutter toolbar not found for selector: ${selector}`);
+    }
+    if (result.hits.length > 0) {
+      throw new Error(`${label} gutter toolbar is clipped by an ancestor: ${JSON.stringify(result.hits)}`);
+    }
+  };
+
   const outerByEdge = {};
   for (const edge of ["right", "left"]) {
     outerByEdge[edge] = await runViewport(DUO_OUTER_HOME_SCREEN, edge, async (send, minLeft, maxRight) => {
@@ -3785,6 +3853,7 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
       assertGutterCenter(`outer ${edge} Overview modal Overview (immediate)`, overviewImmediate.overview, workspaceOverview, minLeft, maxRight);
       assertGutterCenter(`outer ${edge} Overview modal Sessions (immediate)`, overviewImmediate.sessions, drawerSessions, minLeft, maxRight);
       await settleFiniteAnimations(send);
+      await assertUnclippedByAncestors(send, `Duo ${edge} Overview`, overviewToolbarSel);
       const overviewSettled = {
         overview: await evaluate(send, readCenter(overviewModalOverviewSel)),
         sessions: await evaluate(send, readCenter(overviewModalSessionsSel)),
@@ -3795,6 +3864,47 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
       if (overviewSettled.overview.pressed !== "true" || overviewSettled.inHeaderClose) {
         throw new Error(`Duo ${edge} Overview modal pressed/header contract failed: ${JSON.stringify(overviewSettled)}`);
       }
+
+      // Opening Command palette (Cmd+K) while Duo Overview is open must paint
+      // and hit-test the palette input and results above Overview.
+      await evaluate(send, "import('/src/shell/palette/paletteController.ts').then(({ openPalette }) => openPalette())");
+      await waitForDom(
+        send,
+        `Boolean(document.querySelector('[role="dialog"][aria-label="Command palette"] input, [role="dialog"] input[aria-label*="Search"], [role="dialog"] [role="combobox"]'))`,
+        `Duo ${edge} Command palette over Overview`,
+      );
+      await settleFiniteAnimations(send);
+      const paletteOverOverview = await evaluate(
+        send,
+        `(() => {
+          const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+          const palette = dialogs.find((d) => d.getAttribute('data-testid') !== 'activity-sidebar') ?? null;
+          const input = palette?.querySelector('input') ?? null;
+          const option = palette?.querySelector('[role="option"]') ?? null;
+          const hit = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return Boolean(top && (top === el || el.contains(top) || (palette && palette.contains(top))));
+          };
+          return {
+            hasPalette: Boolean(palette),
+            inputHit: hit(input),
+            optionHit: hit(option),
+          };
+        })()`,
+      );
+      if (!paletteOverOverview.hasPalette || !paletteOverOverview.inputHit || !paletteOverOverview.optionHit) {
+        throw new Error(`Duo ${edge} Command palette occluded by Overview: ${JSON.stringify(paletteOverOverview)}`);
+      }
+      await pressKey(send, "Escape", "Escape", 27);
+      await waitForDom(
+        send,
+        `[...document.querySelectorAll('[role="dialog"]')].every((d) => d.getAttribute('data-testid') === 'activity-sidebar')`,
+        `Duo ${edge} Command palette closed over Overview`,
+      );
+      await settleFiniteAnimations(send);
 
       await clickControl(send, overviewModalSessionsSel);
       await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(drawerSessionsSel)}))`, `Duo ${edge} reopened drawer Sessions`);
@@ -3844,6 +3954,7 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
     await clickControl(send, workspaceOverviewSel);
     await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(overviewOverviewSel)}))`, "Duo landscape Overview gutter");
     await settleFiniteAnimations(send);
+    await assertUnclippedByAncestors(send, "Duo landscape Overview", overviewToolbarSel);
     const overviewBoard = await evaluate(send, readCenter(overviewBoardSel));
     const overviewOverview = await evaluate(send, readCenter(overviewOverviewSel));
     assertGutterCenter("landscape Overview modal Board", overviewBoard, boardOpen, minLeft, maxRight);
@@ -3872,55 +3983,39 @@ async function measureCreateButtonRowClearance(send, label) {
       return { label: ${JSON.stringify(label)}, missingScroller: true };
     }
     const insideScroller = scroller.contains(createButton);
+    const hasDialogFooter = Boolean(dialog && dialog.querySelector('footer'));
     const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const originalScrollTop = scroller.scrollTop;
-    const createRect = createButton.getBoundingClientRect();
-    const markers = [...scroller.querySelectorAll('[data-session-actions-ref]')];
-    const overlaps = [];
+    const scrollerRect = scroller.getBoundingClientRect();
+    const initialCreateRect = createButton.getBoundingClientRect();
+    const floatsInsideScroller =
+      initialCreateRect.bottom <= scrollerRect.bottom + 1 &&
+      initialCreateRect.top >= scrollerRect.top - 1 &&
+      initialCreateRect.right <= scrollerRect.right + 1;
+    const centerHit = document.elementFromPoint(
+      initialCreateRect.left + initialCreateRect.width / 2,
+      initialCreateRect.top + initialCreateRect.height / 2,
+    );
+    scroller.scrollTop = maxScroll;
+    const endCreateRect = createButton.getBoundingClientRect();
     let checkedTriggers = 0;
-    const intersects = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-    for (const targetScroll of [0, Math.floor(maxScroll / 2), maxScroll]) {
-      scroller.scrollTop = targetScroll;
-      const scrollerRect = scroller.getBoundingClientRect();
-      for (const marker of markers) {
-        const button = marker.closest('button');
-        if (!button) continue;
-        const buttonRect = button.getBoundingClientRect();
-        if (buttonRect.width <= 0 || buttonRect.height <= 0) continue;
-        const visibleRect = {
-          left: Math.max(buttonRect.left, scrollerRect.left),
-          right: Math.min(buttonRect.right, scrollerRect.right),
-          top: Math.max(buttonRect.top, scrollerRect.top),
-          bottom: Math.min(buttonRect.bottom, scrollerRect.bottom),
-        };
-        if (visibleRect.right <= visibleRect.left || visibleRect.bottom <= visibleRect.top) continue;
-        checkedTriggers++;
-        if (intersects(createRect, visibleRect)) {
-          overlaps.push({
-            ref: marker.getAttribute('data-session-actions-ref'),
-            scrollTop: scroller.scrollTop,
-            createRect: createRect.toJSON(),
-            visibleRect,
-          });
-        }
-      }
+    let lastTriggerBottom = null;
+    for (const marker of scroller.querySelectorAll('[data-session-actions-ref]')) {
+      const r = marker.closest('button')?.getBoundingClientRect();
+      if (!r || r.width <= 0 || r.height <= 0) continue;
+      checkedTriggers++;
+      if (lastTriggerBottom === null || r.bottom > lastTriggerBottom) lastTriggerBottom = r.bottom;
     }
     scroller.scrollTop = originalScrollTop;
-    const finalScrollerRect = scroller.getBoundingClientRect();
-    const finalCreateRect = createButton.getBoundingClientRect();
-    const centerHit = document.elementFromPoint(
-      finalCreateRect.left + finalCreateRect.width / 2,
-      finalCreateRect.top + finalCreateRect.height / 2,
-    );
     return {
       label: ${JSON.stringify(label)},
       insideScroller,
-      footerBelowScroller: finalCreateRect.top >= finalScrollerRect.bottom - 1,
+      hasDialogFooter,
+      floatsInsideScroller,
       createHitTestable: Boolean(centerHit && createButton.contains(centerHit)),
       checkedTriggers,
-      overlaps,
-      scrollerBottom: finalScrollerRect.bottom,
-      createTop: finalCreateRect.top,
+      lastTriggerBottom,
+      endCreateTop: endCreateRect.top,
     };
   })()`,
   );
@@ -3932,13 +4027,14 @@ function assertCreateButtonRowClearance(sample) {
     failures.push(`${sample.label}: missing create button or rail scroller: ${JSON.stringify(sample)}`);
     return failures;
   }
-  if (sample.insideScroller) {
-    failures.push(`${sample.label}: rail-new-session is still rendered inside the scrollable container`);
+  if (!sample.insideScroller) {
+    failures.push(`${sample.label}: rail-new-session must float inside the scrollable list, not in an external footer`);
   }
-  if (!sample.footerBelowScroller) {
-    failures.push(
-      `${sample.label}: rail-new-session (top=${sample.createTop.toFixed(1)}) overlaps scroller (bottom=${sample.scrollerBottom.toFixed(1)})`,
-    );
+  if (sample.hasDialogFooter) {
+    failures.push(`${sample.label}: non-gutter mobile drawer rendered an external Sheet footer below the list`);
+  }
+  if (!sample.floatsInsideScroller) {
+    failures.push(`${sample.label}: floating rail-new-session escaped its scroller bounds: ${JSON.stringify(sample)}`);
   }
   if (!sample.createHitTestable) {
     failures.push(`${sample.label}: rail-new-session center failed hit-test`);
@@ -3946,9 +4042,9 @@ function assertCreateButtonRowClearance(sample) {
   if (sample.checkedTriggers === 0) {
     failures.push(`${sample.label}: zero visible session row '...' triggers measured`);
   }
-  if (sample.overlaps.length > 0) {
+  if (sample.lastTriggerBottom === null || sample.lastTriggerBottom > sample.endCreateTop + 1) {
     failures.push(
-      `${sample.label}: rail-new-session overlaps ${sample.overlaps.length} visible row '...' trigger(s): ${JSON.stringify(sample.overlaps[0])}`,
+      `${sample.label}: final row trigger (bottom=${sample.lastTriggerBottom}) did not clear floating rail-new-session (top=${sample.endCreateTop}) at max scroll`,
     );
   }
   return failures;

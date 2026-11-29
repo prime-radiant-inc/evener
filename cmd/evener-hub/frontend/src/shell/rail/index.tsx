@@ -33,17 +33,37 @@ import {
   createLazyChunkStore,
   useChunkRetry,
 } from "../chunkFailureBoundary";
+import { useDismissNavigationChrome } from "../navigationChrome";
 import { reloadPage } from "../pageReload";
+import { navigate } from "../routing";
 import styles from "./Rail.module.css";
+import { RailCreateButton } from "./RailCreateButton";
 import { RAIL_WIDTH_PROPERTY } from "./RailResizeHandle";
 import { noteRailWrapperMounted, noteRailWrapperUnmounted } from "./railController";
-import { useRailHeaderAction } from "./railHeaderAction";
+import { useHideRailCreateAction, useRailHeaderAction } from "./railHeaderAction";
 import { isStaleRailHostChunkError, loadRailHost } from "./railHostChunk";
 
 const CLASS = {
   failureShell: requireClass(styles.rail, "Rail.module.css", "rail"),
   fallbackHeader: requireClass(styles.fallbackHeader, "Rail.module.css", "fallbackHeader"),
+  body: requireClass(styles.body, "Rail.module.css", "body"),
+  parentScrollRail: requireClass(styles.parentScrollRail, "Rail.module.css", "parentScrollRail"),
+  parentScrollBody: requireClass(styles.parentScrollBody, "Rail.module.css", "parentScrollBody"),
+  newSessionRow: requireClass(styles.newSessionRow, "Rail.module.css", "newSessionRow"),
 };
+
+function DrawerFallbackCreateAction({ dismissNavigationChrome }: { dismissNavigationChrome: () => void }): JSX.Element {
+  return (
+    <div className={CLASS.newSessionRow}>
+      <RailCreateButton
+        onCreate={() => {
+          dismissNavigationChrome();
+          navigate("/new");
+        }}
+      />
+    </div>
+  );
+}
 
 // The failure state stands exactly where the rail stood: the same .rail
 // flex item (authoritative flex:none width, background, right border) with
@@ -54,39 +74,56 @@ const CLASS = {
 function RailFailure({ failure, retry, canReload }: ChunkFailureFallbackProps): JSX.Element {
   const sidebarWidth = usePrefsStore((s) => s.sidebarWidth);
   const headerAction = useRailHeaderAction();
+  const dismissNavigationChrome = useDismissNavigationChrome();
+  const hideCreateAction = useHideRailCreateAction();
+  const showDrawerCreate = dismissNavigationChrome !== null && !hideCreateAction;
   return (
     <div
-      className={CLASS.failureShell}
+      className={showDrawerCreate ? `${CLASS.failureShell} ${CLASS.parentScrollRail}` : CLASS.failureShell}
       style={{ [RAIL_WIDTH_PROPERTY]: `${sidebarWidth}px` } as CSSProperties}
       data-testid="rail-chunk-failure"
     >
       {headerAction !== null && <div className={CLASS.fallbackHeader}>{headerAction}</div>}
-      <EmptyState
-        title="Couldn't load the sidebar"
-        hint={failure}
-        action={
-          <>
-            <Button size="sm" onClick={retry}>
-              Retry
-            </Button>
-            {canReload && (
-              <Button size="sm" variant="quiet" onClick={reloadPage}>
-                Reload page
+      <div className={showDrawerCreate ? `${CLASS.body} ${CLASS.parentScrollBody}` : CLASS.body}>
+        <EmptyState
+          title="Couldn't load the sidebar"
+          hint={failure}
+          action={
+            <>
+              <Button size="sm" onClick={retry}>
+                Retry
               </Button>
-            )}
-          </>
-        }
-      />
+              {canReload && (
+                <Button size="sm" variant="quiet" onClick={reloadPage}>
+                  Reload page
+                </Button>
+              )}
+            </>
+          }
+        />
+        {showDrawerCreate && <DrawerFallbackCreateAction dismissNavigationChrome={dismissNavigationChrome} />}
+      </div>
     </div>
   );
 }
 
 function RailLoading(): JSX.Element | null {
   const headerAction = useRailHeaderAction();
-  if (headerAction === null) return null;
+  const dismissNavigationChrome = useDismissNavigationChrome();
+  const hideCreateAction = useHideRailCreateAction();
+  const showDrawerCreate = dismissNavigationChrome !== null && !hideCreateAction;
+  if (headerAction === null && !showDrawerCreate) return null;
   return (
-    <div className={CLASS.failureShell} data-testid="rail-chunk-loading">
-      <div className={CLASS.fallbackHeader}>{headerAction}</div>
+    <div
+      className={showDrawerCreate ? `${CLASS.failureShell} ${CLASS.parentScrollRail}` : CLASS.failureShell}
+      data-testid="rail-chunk-loading"
+    >
+      {headerAction !== null && <div className={CLASS.fallbackHeader}>{headerAction}</div>}
+      {showDrawerCreate && (
+        <div className={`${CLASS.body} ${CLASS.parentScrollBody}`}>
+          <DrawerFallbackCreateAction dismissNavigationChrome={dismissNavigationChrome} />
+        </div>
+      )}
     </div>
   );
 }
