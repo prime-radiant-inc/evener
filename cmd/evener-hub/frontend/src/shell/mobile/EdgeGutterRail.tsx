@@ -68,10 +68,10 @@ export function EdgeGutterRail({
       data-home-toolbar={edge}
       className={CLASS.rail}
     >
-      {mode === "sessions-drawer" && onNewSession && (
-        <IconButton variant="primary" size="md" label="New session" icon={<PlusIcon />} onClick={onNewSession} />
-      )}
       <div className={CLASS.cluster}>
+        {mode === "sessions-drawer" && onNewSession && (
+          <IconButton label="New session" icon={<PlusIcon />} variant="quiet" onClick={onNewSession} />
+        )}
         {(mode === "navigation" || mode === "session") && onBack && (
           <IconButton label="Back" icon={<Chevron direction="left" size={24} />} variant="quiet" onClick={onBack} />
         )}
