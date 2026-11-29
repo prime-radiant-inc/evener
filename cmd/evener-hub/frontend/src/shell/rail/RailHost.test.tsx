@@ -1,6 +1,6 @@
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
-import { act, cleanup, fireEvent, render as renderUI, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as renderUI, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
@@ -490,10 +490,13 @@ describe("transient dual-sidebar yield for Overview", () => {
       expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
       await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
 
-      // Firing ⌘B (ACTIONS.railToggle) while yielded also closes Overview and restores the rail.
+      // Firing ⌘B (ACTIONS.railToggle) while focus sits on Hide Overview restores focus instead of dropping to body.
       act(() => activitySidebarStore.getState().openWith("about"));
-      await screen.findByTestId("activity-sidebar");
+      const focusedOverview = await screen.findByTestId("activity-sidebar");
       expect(chromeStore.getState().railYieldedForOverview).toBe(true);
+      const hideOverview = within(focusedOverview).getByRole("button", { name: "Hide Overview" });
+      hideOverview.focus();
+      expect(document.activeElement).toBe(hideOverview);
       act(() => {
         window.dispatchEvent(
           new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true }),
@@ -505,6 +508,29 @@ describe("transient dual-sidebar yield for Overview", () => {
       expect(prefsStore.getState().sidebarHidden).toBe(false);
       expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
       await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+      await waitFor(() => {
+        expect(document.activeElement).not.toBe(document.body);
+        expect(document.activeElement?.closest("[inert]")).toBeNull();
+      });
+
+      // Firing ⌘B while focus is outside Overview preserves that focused control.
+      const externalButton = document.createElement("button");
+      externalButton.textContent = "Outside";
+      document.body.appendChild(externalButton);
+      try {
+        act(() => activitySidebarStore.getState().openWith("about"));
+        await screen.findByTestId("activity-sidebar");
+        externalButton.focus();
+        act(() => {
+          window.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true }),
+          );
+        });
+        await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+        expect(document.activeElement).toBe(externalButton);
+      } finally {
+        externalButton.remove();
+      }
     } finally {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
     }

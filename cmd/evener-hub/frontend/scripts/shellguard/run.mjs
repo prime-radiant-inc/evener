@@ -924,7 +924,8 @@ async function measurePhoneSearchPalette(page) {
     );
   }
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
-  await applyViewport(send, { width: 951, height: 669 });
+  await send("Emulation.clearDeviceMetricsOverride");
+  await applyViewport(send, { width: 951, height: 669, mobile: false });
   await waitForDom(
     send,
     'Boolean(document.querySelector("[data-desktop-workspace]"))',

@@ -569,6 +569,22 @@ export async function attentionJourney(ctx) {
     })()`, label);
   }
 
+  async function openSessionFromRail(ref) {
+    // At compact desktop widths (1000px), an open Overview transiently yields
+    // the rail to the Show sidebar control; activate it when present so the
+    // rail row becomes visible and uncovered.
+    const yielded = await read(`(() => {
+      const btn = document.querySelector('[data-rail-toggle]');
+      if (!btn) return false;
+      btn.click();
+      return true;
+    })()`);
+    if (yielded) {
+      await wait(`document.querySelector('[data-sidebar-rail]') !== null && document.querySelector('[data-sidebar-rail]')?.closest('[inert]') === null`, "restored desktop rail is interactive before selecting a session");
+    }
+    await driver.openSession(ref);
+  }
+
   // ---- enter the attention fixture -------------------------------------
 
   await driver.send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -576,7 +592,7 @@ export async function attentionJourney(ctx) {
   // squeezed focused group (measured: 200px at a 1000px viewport). Focus the
   // source in place; the geometry matrix below records the pane's real width
   // with every measurement rather than pretending it is the viewport.
-  await driver.openSession(rootRef);
+  await openSessionFromRail(rootRef);
   await wait(`document.querySelector(${q(driver.composerSelector(rootRef))})?.querySelector('[role="textbox"]') !== null`, "the source conversation is mounted before the attention tier is released");
 
   // The attention sessions do not exist until now: the cascade journey ahead
@@ -1503,7 +1519,7 @@ export async function attentionJourney(ctx) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   assert.ok(existsSync(fixture.attentionHeldCallPath), "the hub's real provider call is parked at the native delivery boundary");
-  await driver.openSession(heldRef);
+  await openSessionFromRail(heldRef);
   await controlVisible(null);
   // The held source was opened from the rail, not by an attention hop, so it
   // carries no attention token; its ref, URL and pane must still agree.
@@ -1554,7 +1570,7 @@ export async function attentionJourney(ctx) {
   await wait(`document.querySelector('[data-pane-scaffold]') !== null &&
     (window.__cascadeSockets ?? []).some((socket) => socket.readyState === WebSocket.OPEN && new URL(socket.url).pathname === '/rpc')`,
     "the SPA boots and reconnects after the reload", { timeoutMs: 30000 });
-  await driver.openSession(heldRef);
+  await openSessionFromRail(heldRef);
   const heldReloaded = await heldFocused("the held source is the focused reader after the reload");
   assert.equal(heldReloaded.ref, heldRef, "the reload keeps the held source as the focused reader");
   await controlVisible(null, { timeoutMs: 30000 });

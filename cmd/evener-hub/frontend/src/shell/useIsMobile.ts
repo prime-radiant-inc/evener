@@ -13,6 +13,8 @@ export const TIGHT_VIEWPORT_QUERY = "(max-height: 560px)";
 // route to StackHost rather than the 3-column desktop dock.
 export const LANDSCAPE_PHONE_QUERY =
   "(pointer: coarse) and (hover: none) and (orientation: landscape) and (max-width: 1000px) and (max-height: 700px)";
+export const PRIMARY_TOUCH_QUERY = "(pointer: coarse) and (hover: none)";
+export const TABLET_WIDTH_QUERY = "(min-width: 768px)";
 // StackHost already owns the mobile ceiling; the 600px height floor keeps landscape phones single-pane.
 export const TABLET_QUERY = "(min-width: 768px) and (min-height: 600px)";
 /** The primary pointer's capability query: fine precision and hover. */
@@ -199,9 +201,22 @@ export function useIsMobile(): boolean {
 
 export type WebLayout = "phone" | "tablet" | "desktop";
 
+function hasKeyboardIndependentTabletHeight(): boolean {
+  if (typeof window === "undefined" || !window.screen) return false;
+  const { width, height } = window.screen;
+  return width > 0 && height > 0 && Math.min(width, height) >= 600;
+}
+
 export function useWebLayout(): WebLayout {
   const mobile = useIsMobile();
-  const tablet = useMediaQuery(TABLET_QUERY);
+  const tabletViewport = useMediaQuery(TABLET_QUERY);
+  const tabletWidth = useMediaQuery(TABLET_WIDTH_QUERY);
+  const primaryTouch = useMediaQuery(PRIMARY_TOUCH_QUERY);
+  // Under interactive-widget=resizes-content (Android Chrome), the soft keyboard
+  // shrinks layout height below 600px on tablets; screen's short side stays >= 600px
+  // on tablets while staying < 600px on landscape phones (even on iOS where screen
+  // dimensions do not swap on rotation).
+  const tablet = tabletViewport || (primaryTouch && tabletWidth && hasKeyboardIndependentTabletHeight());
   return mobile ? (tablet ? "tablet" : "phone") : "desktop";
 }
 

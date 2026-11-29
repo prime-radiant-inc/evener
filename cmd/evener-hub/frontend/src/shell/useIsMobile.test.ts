@@ -403,6 +403,45 @@ test("TABLET_QUERY requires both 768px width and 600px height so landscape phone
   installMatchMediaStub({ [LANDSCAPE_PHONE_QUERY]: true, [TABLET_QUERY]: true });
   const duoLandscape = renderHook(() => useWebLayout());
   expect(duoLandscape.result.current).toBe("tablet");
+  duoLandscape.unmount();
+
+  // 800x750 Android tablet whose virtual keyboard shrinks layout viewport height below 600px:
+  // primary touch + min-width 768px + keyboard-independent screen short side >= 600px stays tablet.
+  const originalScreen = window.screen;
+  Object.defineProperty(window, "screen", {
+    configurable: true,
+    value: { width: 800, height: 750 },
+  });
+  try {
+    resetMobileViewportForTests();
+    installMatchMediaStub({
+      [MOBILE_QUERY]: true,
+      "(min-width: 768px)": true,
+      "(pointer: coarse) and (hover: none)": true,
+      [TABLET_QUERY]: false,
+    });
+    const androidTabletKeyboard = renderHook(() => useWebLayout());
+    expect(androidTabletKeyboard.result.current).toBe("tablet");
+    androidTabletKeyboard.unmount();
+
+    // Landscape phone on iOS Safari (screen stays 390x844 even in landscape) must stay single-pane phone.
+    Object.defineProperty(window, "screen", {
+      configurable: true,
+      value: { width: 390, height: 844 },
+    });
+    resetMobileViewportForTests();
+    installMatchMediaStub({
+      [MOBILE_QUERY]: true,
+      "(min-width: 768px)": true,
+      "(pointer: coarse) and (hover: none)": true,
+      [TABLET_QUERY]: false,
+    });
+    const iosLandscapePhone = renderHook(() => useWebLayout());
+    expect(iosLandscapePhone.result.current).toBe("phone");
+    iosLandscapePhone.unmount();
+  } finally {
+    Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
+  }
 });
 
 test("routes LANDSCAPE_PHONE_QUERY to mobile and notifies subscribers on change", () => {

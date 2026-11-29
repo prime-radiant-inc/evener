@@ -93,9 +93,22 @@ function showDesktopSidebar(): void {
     yielded ||
     (activitySidebarStore.getState().open && overviewYieldsRail(viewportWidth, clampSidebarWidth(prefs.sidebarWidth)));
   if (overviewBlocksRail) {
+    const overviewEl =
+      typeof document === "undefined" ? null : document.querySelector('[data-testid="activity-sidebar"]');
+    const focusWasInOverview = Boolean(overviewEl?.contains(document.activeElement));
     activitySidebarStore.getState().close();
     // Clear synchronously for imperative callers like revealSessionInRail before passive effects flush.
     chromeStore.getState().setRailYieldedForOverview(false);
+    if (focusWasInOverview && typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active && active !== document.body && active.closest("[inert]") === null) return;
+        const target =
+          document.querySelector<HTMLElement>("[data-overview-toggle]") ??
+          document.querySelector<HTMLElement>('[data-sidebar-rail] [aria-label="Hide sidebar"]');
+        target?.focus({ preventScroll: true });
+      });
+    }
   }
   if (prefs.sidebarHidden) {
     prefs.setSidebarHidden(false);
