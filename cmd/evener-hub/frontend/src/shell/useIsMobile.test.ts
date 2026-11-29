@@ -139,6 +139,14 @@ test("only Home Screen windows use the asymmetric safe area when selecting the r
       window.dispatchEvent(new Event("resize"));
     });
     expect(installed.result.current).toEqual([true, null]);
+    act(() => {
+      vi.stubGlobal("innerWidth", 850);
+      style.removeProperty("--home-safe-left");
+      style.setProperty("--home-safe-right", "-100px");
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(installed.result.current).toEqual([true, null]);
+    vi.stubGlobal("innerWidth", 951);
     installed.unmount();
     another.unmount();
     style.removeProperty("--home-safe-left");

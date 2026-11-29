@@ -176,8 +176,11 @@
     width: fit-content;
     max-width: calc(100% - 2 * var(--notes-controls-inset, 0px));
     margin-inline: auto;
+    border: 1px solid var(--edge);
     border-radius: var(--radius-pill);
-    background: var(--glass-fill, var(--surface-1));
+    background: var(--glass-panel, var(--surface-1));
+    -webkit-backdrop-filter: var(--glass-filter, none);
+    backdrop-filter: var(--glass-filter, none);
     box-shadow: var(--shadow-card);
   }
 

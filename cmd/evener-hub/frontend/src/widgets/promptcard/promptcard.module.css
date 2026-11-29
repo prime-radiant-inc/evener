@@ -274,6 +274,6 @@
 /* The row never wraps. It once did, below 399px, for a three-verb cluster
  * (Stop, Send, Steer) that could not sit beside the status row at phone
  * width (issue #1339) - but the wrapped second line read badly, so Jesse's
- * 2026-09-28 design ruling replaced it: the narrow composer holds Send alone
- * in this row and offers Stop and Steer through the session menu instead
- * (Composer.tsx's turnVerbs, gated by narrowComposer.ts). */
+ * 2026-09-28 design ruling replaced it: a draft keeps Send and Steer in this
+ * row and offers Stop through the session menu instead (Composer.tsx's
+ * turnVerbs). */

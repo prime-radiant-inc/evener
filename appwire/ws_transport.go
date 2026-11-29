@@ -51,14 +51,30 @@ type WSTransport struct {
 	observer FrameObserver
 }
 
-const appWireWebSocketReadLimit = 128 << 20
+const (
+	appWireWebSocketReadLimit = 128 << 20
+
+	// WebSocketCompressionMode is the RFC 7692 permessage-deflate mode both
+	// ends offer: no context takeover, so per-frame deflate buffers are pooled
+	// and an idle connection holds no zlib memory. A peer that declines
+	// permessage-deflate keeps the connection uncompressed.
+	WebSocketCompressionMode = websocket.CompressionNoContextTakeover
+	// WebSocketCompressionThreshold is the frame size above which both ends
+	// compress, shared so the client and server cannot disagree about it.
+	WebSocketCompressionThreshold = 512
+)
 
 func DialWebSocket(ctx context.Context, url string, client *http.Client) (*WSTransport, error) {
 	return DialWebSocketWithHeaders(ctx, url, client, nil)
 }
 
 func DialWebSocketWithHeaders(ctx context.Context, url string, client *http.Client, header http.Header) (*WSTransport, error) {
-	opts := &websocket.DialOptions{HTTPClient: client, HTTPHeader: header}
+	opts := &websocket.DialOptions{
+		HTTPClient:           client,
+		HTTPHeader:           header,
+		CompressionMode:      WebSocketCompressionMode,
+		CompressionThreshold: WebSocketCompressionThreshold,
+	}
 	// coder/websocket nils resp.Body on a successful handshake (the underlying
 	// stream becomes the Conn, closed via WSTransport.Close) and reads+closes
 	// it itself on failure, so there is no response body for us to close here.

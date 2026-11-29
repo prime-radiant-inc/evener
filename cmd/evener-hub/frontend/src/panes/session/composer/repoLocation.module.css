@@ -56,12 +56,18 @@
   composes: clampedTail from "../transcript/toolcallitem.module.css";
 }
 
+/* Keep desktop flex-item shrinking at zero specificity so the composed
+ * .tapFloorSquare minimum wins on coarse pointers regardless of chunk order. */
+:where(.link) {
+  min-width: 0;
+}
+
 .link {
+  composes: tapFloorSquare from "../../../styles/tapfloor.module.css";
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
   flex: 0 1 auto;
-  min-width: 0;
   color: var(--ink-mid);
   text-decoration: none;
 }

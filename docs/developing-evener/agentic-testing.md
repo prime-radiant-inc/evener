@@ -737,8 +737,8 @@ inventing a CSS path; if you need one that isn't here, grep
 |---|---|
 | `[data-testid="composer-input-card"]` | the prompt card; the textarea inside is `[aria-label="Message"]`, placeholder `Message the agent…` (`:783-784`) |
 | `[data-testid="composer-submit"]` | **Send**. Routes to `turn/queue` while a turn runs, `turn/start` otherwise (`submitRouting.ts:19-23`) — one label, two timings |
-| `[data-testid="composer-steer"]` | **Steer**. Renders only while `busy && capabilities.steer` (`:382`); above the phone-width boundary only — at or below it (`COMPOSER_PHONE_MAX_WIDTH`, 399) Steer rides in the session menu's leading group |
-| `[data-testid="composer-stop"]` | **Stop** (interrupt). In the control row above the phone-width boundary; in the session menu's leading group at or below it |
+| `[data-testid="composer-steer"]` | **Steer**. Renders whenever the card is expanded and the session offers steer: a wheel beside its word, the word hiding at the 559px pane rung. A folded resting row has no inline Steer; the session menu's leading group carries it there instead, only while queued work is there to drain |
+| `[data-testid="composer-stop"]` | **Stop** (interrupt). In the control row while the draft is empty; in the session menu's leading group once the draft has content |
 | `[data-testid="composer-attach"]` | the paperclip; opens the hidden `input[type=file]` |
 | `[data-testid="current-work-goal"]` | the CurrentWork goal row, present only while a goal is set; its value button `[data-testid="current-work-goal-value"]` reopens the composer with the `/goal` draft, and the goal's live status word is `[data-testid="current-work-goal-status"]` |
 | `[data-testid="pending-row-stack"]` | the undelivered-message rows, one `<li>` per message with a provisional caption: `Sending`, `Queued for the next turn`, `Joining this turn`, `Waiting for the hub` (`transcript/messages/PendingRowStack.tsx:110-117`) |

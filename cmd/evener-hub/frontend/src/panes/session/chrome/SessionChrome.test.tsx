@@ -255,13 +255,14 @@ test("composer placement renders one ordered inline status and actions cluster w
   expect(screen.queryByTestId("goal-compact-trigger")).toBeNull();
 });
 
-// The composer's narrow layout relocates Stop and Steer into this menu
-// (Jesse's 2026-09-28 ruling on the #1339 phone-width wrap), and the phone's
+// The composer's narrow layout relocates Stop into this menu (Jesse's
+// 2026-09-28 ruling on the #1339 phone-width wrap), and the phone's
 // collapsed row makes its menu placement the phone's only session menu while
 // the composer rests - SessionMenu's own header contract keeps Stop there at
-// every width. Both composer-row mounts carry the verbs; the footer mount and
-// the notLoaded menu mount (which passes no turnVerbs) share SessionMenu with
-// the rail, where no draft exists for Steer to send.
+// every width. Steer stays in the composer row, so only a folded row with
+// queued work puts it here. Both composer-row mounts carry the verbs;
+// the footer mount and the notLoaded menu mount (which passes no turnVerbs)
+// share SessionMenu with the rail, where no draft exists for Steer to send.
 test("turn verbs ride both composer row mounts' menus and no other mount's", async () => {
   const user = userEvent.setup();
   const fake = connectFakeClient();

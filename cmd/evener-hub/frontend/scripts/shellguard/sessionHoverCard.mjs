@@ -510,7 +510,8 @@ async function touchJourney(driver) {
     label: "card stays visible after the lifted long press",
   });
   assertCard(await measureCard(driver), false);
-  await driver.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 16, y: 20 }] });
+  // Tap the non-interactive header title row clear of the leading Hide Sessions button (x: 8..52).
+  await driver.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 160, y: 20 }] });
   await driver.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await driver.waitPage("window.__sessionHoverGuard.card() === null", { label: "outside touch dismisses context" });
 
@@ -542,9 +543,11 @@ async function touchJourney(driver) {
     label: "refreshed card stays visible after its lifted long press",
   });
   assertCard(await measureCard(driver), false);
-  await driver.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 16, y: 20 }] });
+  await driver.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 160, y: 20 }] });
   await driver.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  await driver.waitPage("window.__sessionHoverGuard.card() === null", { label: "outside touch dismisses the refreshed card" });
+  await driver.waitPage("window.__sessionHoverGuard.card() === null", {
+    label: "outside touch dismisses the refreshed card",
+  });
 
   await driver.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: point.x, y: point.y }] });
   await driver.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
