@@ -294,7 +294,8 @@ function installSteps(platform: ReturnType<typeof detectInstallPlatform>): reado
     case "chromium":
       return [
         "Open the browser menu.",
-        "Choose Install app. If it isn't listed, choose Create shortcut and turn on Open as window.",
+        "Choose Cast, save, and share, then Install page as app (Chrome), or Apps, then Install this site as an app (Edge).",
+        "If Install page as app is missing, choose Create shortcut and turn on Open as window.",
       ];
     case "other":
       return ["Open your browser's menu.", "Choose Install app or Add to Home Screen."];
