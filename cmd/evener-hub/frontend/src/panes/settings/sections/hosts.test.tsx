@@ -2638,3 +2638,64 @@ test("HostSheet shows a retryable Connect SSH refusal behind Technical details a
   await waitFor(() => expect(within(sheet).queryByTestId("host-attach-diagnostic:flower-garden")).toBeNull());
   expect(within(sheet).queryByRole("alert")).toBeNull();
 });
+
+test("Connect and plan refreshes HostSheet's saved operation failure when Connect provisions the host", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let attached = false;
+  let latestRecord = operationRecord({
+    id: "op-old-fail",
+    host: "flower-garden",
+    generation: 2,
+    incarnationId: "inc-2",
+    state: "failed",
+    result: {
+      ok: false,
+      message: "old provisioning failure",
+      diagnostic: {
+        code: "deploy-failed",
+        summary: "old provisioning failure",
+        detail: "sshconn: deploy failed: old stderr",
+      },
+    },
+  });
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "flower-garden", address: "fg.example", attached, generation: 2, incarnationId: "inc-2" })],
+  }));
+  fake.on("evener/host/operations", () => ({ operations: [latestRecord] }));
+  fake.on("evener/host/plan", () => {
+    if (!attached) {
+      return {
+        outcome: "no-token",
+        staleFacts: { message: 'host "flower-garden" is not attached', attached: false, reason: "unattached" },
+        terminal: false,
+      };
+    }
+    return { outcome: "planned", plan: planFixture(), token: "tok-1" };
+  });
+  fake.on("evener/host/attach", () => {
+    attached = true;
+    latestRecord = operationRecord({
+      id: "op-new-ok",
+      host: "flower-garden",
+      generation: 2,
+      incarnationId: "inc-2",
+      state: "complete",
+      result: { ok: true, message: "operation complete" },
+    });
+    return { attached: true, host: "flower-garden" };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("flower-garden");
+  await waitFor(() => expect(within(sheet).getByText("old provisioning failure")).toBeTruthy());
+
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy flower-garden" });
+  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
+  await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+  await waitFor(() => expect(operationState(sheet)).toBe("complete"));
+  expect(within(sheet).queryByText("old provisioning failure")).toBeNull();
+});

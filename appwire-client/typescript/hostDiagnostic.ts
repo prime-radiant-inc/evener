@@ -16,8 +16,8 @@ export interface NormalizedHostDiagnostic {
  * boundaries. They are transport jargon, never prose a reader needs. */
 const TRANSPORT_MARKER = /sshconn:|run failed:|exit status \d+/i;
 const WRAPPER_PREFIX =
-  /^(?:host attach refused:|host attach deploy failed:|sshconn:|run failed:|ssh channel start failed:|ssh authentication failed:|deployed build is not stamped by this controller:|remote hub endpoint migration required:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|preflight|launch-check|deploy|restart|attach):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|deploy failed:|preflight exited:)\s*/i;
-const EMBEDDED_TRANSPORT_SUFFIX = /:\s*(?:sshconn:|run failed:|exit status \d+|command\s+"[^"]*":)/i;
+  /^(?:host attach refused:|host attach deploy failed:|sshconn:|run failed:|ssh channel start failed:|ssh authentication failed:|deployed build is not stamped by this controller:|remote hub endpoint migration required:|run target cannot serve a hub:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|preflight|launch-check|deploy|restart|attach):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|deploy failed:|preflight exited:)\s*/i;
+const EMBEDDED_TRANSPORT_SUFFIX = /:\s*(?:run failed:|exit status \d+|command\s+"[^"]*":)/i;
 
 /** leadingPrefixSegments counts how many `scope: ` wrappers lead the text.
  * Two or more is the stacked-prefix shape of a raw internal error, distinct
@@ -48,6 +48,18 @@ function legacySummary(message: string): string {
   }
   let text = firstLine.replace(/\s+/g, " ").trim();
   let stripped = false;
+  // Hub-side RPC wrappers (such as `remote hub unavailable: <host>: ` or
+  // `host "<name>": `) sit outside `sshconn:`; jump past the last `sshconn:`
+  // marker so the wrapper never eclipses the real SSH or config cause.
+  const sshconnMatch = /sshconn:\s*/gi;
+  let lastSshconnEnd = -1;
+  for (let m = sshconnMatch.exec(text); m !== null; m = sshconnMatch.exec(text)) {
+    lastSshconnEnd = m.index + m[0].length;
+  }
+  if (lastSshconnEnd > 0) {
+    text = text.slice(lastSshconnEnd).trimStart();
+    stripped = true;
+  }
   for (;;) {
     const next = text.replace(WRAPPER_PREFIX, "");
     if (next === text) break;

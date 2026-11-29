@@ -1229,6 +1229,20 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
         },
       }));
       return;
+    } finally {
+      // Connect can provision the host and record a newer operation without
+      // changing the row's registration pair; refresh the latest operation so
+      // an open HostSheet clears any superseded failure (loadLatestOperation
+      // still preserves locally tracked in-flight operations).
+      const load = hostsStore.getState().load;
+      const latestRow = load.phase === "ready" ? load.hosts.find((candidate) => candidate.name === name) : undefined;
+      if (latestRow !== undefined) {
+        void get().loadLatestOperation({
+          name: latestRow.name,
+          generation: latestRow.generation,
+          incarnationId: latestRow.incarnationId,
+        });
+      }
     }
     // Connect resolved, but a close-and-reopen may have superseded this
     // recovery while it was in flight: the newer state owns the sequence, and

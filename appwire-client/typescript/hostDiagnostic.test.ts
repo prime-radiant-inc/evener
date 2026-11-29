@@ -109,6 +109,28 @@ describe("normalizeHostDiagnostic", () => {
     expect(normalized?.summary.length).toBeLessThan(120);
   });
 
+  test("a remoteHubUnavailable-wrapped SSH host-key refusal keeps the host-key cause inline", () => {
+    const raw =
+      'remote hub unavailable: flower-garden: sshconn: ssh channel start failed: host "flower-garden" preflight: exit status 255: Host key verification failed.';
+
+    const normalized = normalizeHostDiagnostic(raw);
+    expect(normalized).not.toBeNull();
+    expect(normalized?.detail).toBe(raw);
+    expect(normalized?.summary).toBe("Host key verification failed.");
+  });
+
+  test("a plan invalid evener_path refusal keeps the executable path reason inline", () => {
+    const raw =
+      'host "m5max": sshconn: run target cannot serve a hub: host "m5max" evener_path "/usr/local/bin/evener-dev" names "evener-dev", the development tooling binary (cmd/evener-dev), which does not provide the hub command and has no launch-check, so it can never serve a hub; configure the evener binary';
+
+    const normalized = normalizeHostDiagnostic(raw);
+    expect(normalized).not.toBeNull();
+    expect(normalized?.detail).toBe(raw);
+    expect(normalized?.summary).toContain("/usr/local/bin/evener-dev");
+    expect(normalized?.summary).not.toContain("sshconn:");
+    expect(normalized?.summary).not.toBe('host "m5max" failed');
+  });
+
   test("a raw attach deploy push failure drops deploy/transport wrappers and raw stderr from the summary", () => {
     const raw =
       'host attach deploy failed: sshconn: deploy failed: host "m5max" push /Users/jesse/.local/bin/evener: run failed: exit status 1: mv: /Users/jesse/.local/bin/evener: permission denied';
