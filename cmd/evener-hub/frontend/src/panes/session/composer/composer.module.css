@@ -196,17 +196,22 @@
   }
 }
 
-/* Button owns no caller className API, so select the one button that holds
- * the Send word; only Send takes this floor, whose coarse arm covers the Duo
- * past the phone breakpoint. */
+/* Button owns no caller className API, so select the buttons that hold the
+ * Send word, Stop's word stack and Steer's word; only those take this floor,
+ * whose coarse arm covers the Duo past the phone breakpoint. */
 @media (max-width: 899px), (any-pointer: coarse) {
   .composer :global(button):has(> .submitLabel),
-  .composer :global(button):has(> .stopLabelStack) {
+  .composer :global(button):has(> .stopLabelStack),
+  .composer :global(button):has(> .steerLabel) {
     min-width: var(--tap-min);
   }
 }
 
 .submitLabel {
+  composes: sendWord from "../../../styles/sendbutton.module.css";
+}
+
+.steerLabel {
   composes: sendWord from "../../../styles/sendbutton.module.css";
 }
 

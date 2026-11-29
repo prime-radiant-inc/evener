@@ -8,8 +8,8 @@
 //
 // Stop takes Send's slot when the session can stop and the draft is empty,
 // at every width. A sendable draft restores Send, with Stop still available
-// in the session menu. Steer stays inline on wide composers and in the menu
-// on narrow ones (narrowComposer.ts owns that gate).
+// in the session menu. Steer stays inline at every width as a steering wheel;
+// its word drops at the same pane rung the Send and Stop words do.
 //
 // T2 (this file): the skill editor, send-vs-steer-vs-queue-vs-drain routing via
 // the shared sendQueueGate (over protocol/sendQueueAvailability's table) +
@@ -95,7 +95,7 @@ import {
   submitTooltipLabel,
 } from "./controlTooltips";
 import { FileCompletionMenu } from "./FileCompletionMenu";
-import { useDuoCoverLayout, useLandscapePhoneLayout, useNarrowComposer } from "./narrowComposer";
+import { useDuoCoverLayout, useLandscapePhoneLayout } from "./narrowComposer";
 import {
   editQueuedPendingTurn,
   refreshPendingTurnsProjection,
@@ -111,6 +111,7 @@ import { consumeQuoteInsert, useQuoteInsertRequest } from "./quoteInsert";
 import { compositionIsEmpty } from "./recovery/recoveryDraft";
 import { SkillEditor, type SkillEditorHandle } from "./SkillEditor";
 import { SlashCompletionMenu } from "./SlashCompletionMenu";
+import { SteerIcon } from "./SteerIcon";
 import { StopIcon } from "./StopIcon";
 import { maskSkillAtoms, type SkillEditorValue } from "./skillDocument";
 import type { ComposerSourceState } from "./sourceState";
@@ -151,6 +152,7 @@ const CLASS = {
   formAnchor: requireClass(styles.formAnchor, "composer.module.css", "formAnchor"),
   submitLabel: requireClass(styles.submitLabel, "composer.module.css", "submitLabel"),
   stopLabelStack: requireClass(styles.stopLabelStack, "composer.module.css", "stopLabelStack"),
+  steerLabel: requireClass(styles.steerLabel, "composer.module.css", "steerLabel"),
   stopMeasure: requireClass(styles.stopMeasure, "composer.module.css", "stopMeasure"),
 };
 
@@ -363,9 +365,6 @@ function ComposerWithSubmission({
   // alone never sets this, so mount autofocus still gets the resting row.
   const [contentEngaged, setContentEngaged] = useState(false);
   const hasContentRef = useRef(false);
-  // Steer moves into the menu below the phone-width boundary.
-  // narrowComposer.ts measures the pane, not the viewport.
-  const [narrow, attachNarrowRef] = useNarrowComposer();
   const duoCoverLayout = useDuoCoverLayout();
   const landscapePhoneLayout = useLandscapePhoneLayout();
   // The phone shell's control row is menu-only in every state; model and
@@ -373,13 +372,6 @@ function ComposerWithSubmission({
   const phoneShellLayout = isMobile || landscapePhoneLayout;
   const appleComposer = isAppleTouchDevice() || !!iPhoneHost();
   const composerRootRef = useRef<HTMLDivElement | null>(null);
-  const attachComposerRoot = useCallback(
-    (element: HTMLDivElement | null) => {
-      composerRootRef.current = element;
-      attachNarrowRef(element);
-    },
-    [attachNarrowRef],
-  );
 
   // The editor's own focus is the phone keyboard's signal. It is a DOM
   // attribute rather than React state so focus does not re-render the
@@ -952,12 +944,12 @@ function ComposerWithSubmission({
     }
     reconcileContentEngagement();
   }, [hasContent, reconcileContentEngagement]);
-  // Presence mirrors the row's capability gate. A folded empty row hides inline
-  // Steer, so Session actions keeps queue draining available at every width.
   const resting = !contentEngaged && !hasContent && !mutationWriteStalled;
   const folded = !askPending && resting;
   const queueDepth = model?.queue?.depth ?? 0;
-  const menuSteer = (narrow && hasContent) || ((narrow || folded) && queueDepth > 0);
+  // Inline Steer rides in the row at every width, so the menu carries Steer
+  // only to drain a queue while the empty row is folded and has no Steer.
+  const menuSteer = folded && queueDepth > 0;
   const turnVerbs = useMemo<SessionMenuTurnVerbs>(() => {
     if (!model) return NO_TURN_VERBS;
     const available = controlsFor(model);
@@ -1408,7 +1400,7 @@ function ComposerWithSubmission({
   return (
     <div
       className={CLASS.composer}
-      ref={attachComposerRoot}
+      ref={composerRootRef}
       onFocusCapture={handleFollowUpFocus}
       onBlurCapture={handleFollowUpBlur}
       onPointerDown={holdComposerPress}
@@ -1610,8 +1602,9 @@ function ComposerWithSubmission({
                   <>
                     {/* Steer enters to the LEFT of Send/Stop when expanded, keeping the
                         primary action's right edge fixed while leaving no blank gap beside
-                        Stop on an empty folded row. */}
-                    {showSteer && !narrow && !folded && (
+                        Stop on an empty folded row. It is a wheel at every width; the
+                        word drops at the same pane rung as Send's and Stop's. */}
+                    {showSteer && !folded && (
                       <Tooltip
                         label={steerTooltipLabel({
                           recoveryFenced: steerRecoveryFenced,
@@ -1624,6 +1617,8 @@ function ComposerWithSubmission({
                           size="xs"
                           type="button"
                           data-testid="composer-steer"
+                          aria-label="Steer"
+                          icon={<SteerIcon />}
                           onClick={handleSteerClick}
                           // Same as Stop above: busy + the steer capability
                           // already gate this control's existence. The recovery
@@ -1636,7 +1631,7 @@ function ComposerWithSubmission({
                           aria-disabled={steerRecoveryFenced || hasUnbackedImage || undefined}
                           disabled={actionPending}
                         >
-                          Steer
+                          <span className={CLASS.steerLabel}>Steer</span>
                         </Button>
                       </Tooltip>
                     )}

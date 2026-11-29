@@ -84,8 +84,8 @@ afterEach(() => {
   vi.useRealTimers();
   resetActivitySidebarStoreForTests();
   resetWorkspaceStoreForTests();
-  // A narrow-layout test leaves its stub installed; jsdom has no real
-  // ResizeObserver, so the honest baseline for the next test is none at all.
+  // A stubbed ResizeObserver outlives its test; jsdom ships none of its own,
+  // so the honest baseline for the next test is none at all.
   delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
 });
 

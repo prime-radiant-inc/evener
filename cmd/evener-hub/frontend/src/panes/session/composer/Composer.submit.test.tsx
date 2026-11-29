@@ -35,7 +35,6 @@ import {
   Composer,
   foldStatusFrame,
   installCanvasStubs,
-  installNarrowComposer,
   mountComposer,
   mountComposerWithHandle,
   notAcceptedError,
@@ -150,8 +149,8 @@ afterEach(() => {
   vi.useRealTimers();
   resetActivitySidebarStoreForTests();
   resetWorkspaceStoreForTests();
-  // A narrow-layout test leaves its stub installed; jsdom has no real
-  // ResizeObserver, so the honest baseline for the next test is none at all.
+  // A stubbed ResizeObserver outlives its test; jsdom ships none of its own,
+  // so the honest baseline for the next test is none at all.
   delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
 });
 
@@ -777,55 +776,55 @@ const queuedMenuFollowUp = {
 };
 
 test.each([
-  { name: "without queued work", queue: { revision: 0 }, offersSteer: false, width: 399 },
-  { name: "with queued work", queue: queuedMenuFollowUp, offersSteer: true, width: 399 },
-  {
-    name: "with queued work in a folded wide composer",
-    queue: queuedMenuFollowUp,
-    offersSteer: true,
-    width: 600,
-  },
+  { name: "without queued work", queue: { revision: 0 }, menu: false },
+  { name: "with queued work", queue: queuedMenuFollowUp, menu: true },
   {
     name: "with queued work after a focused clear",
     queue: queuedMenuFollowUp,
-    offersSteer: true,
-    width: 399,
+    menu: false,
     focusedClear: true,
   },
-])(
-  "an empty composer $name exposes Steer only when it can act",
-  async ({ queue, offersSteer, width, focusedClear }) => {
-    installNarrowComposer(width);
-    const user = userEvent.setup();
-    const fake = await mountComposer("ref_a", {
-      status: { type: "active" },
-      evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue, activeTurnId: "turn_1" },
-    });
-    fake.on("turn/steer", (params) => ({
-      receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    }));
-    fake.on("turn/drainAsSteer", (params) => ({
-      receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    }));
+])("an empty composer $name exposes Steer only when it can act", async ({ queue, menu, focusedClear }) => {
+  const user = userEvent.setup();
+  const fake = await mountComposer("ref_a", {
+    status: { type: "active" },
+    evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue, activeTurnId: "turn_1" },
+  });
+  fake.on("turn/steer", (params) => ({
+    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
+  }));
+  fake.on("turn/drainAsSteer", (params) => ({
+    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
+  }));
 
-    if (focusedClear) {
-      act(() => replaceEditorText(textarea(), "draft"));
-      act(() => replaceEditorText(textarea(), ""));
-    }
-    await user.click(screen.getByRole("button", { name: "Session actions" }));
+  if (focusedClear) {
+    act(() => replaceEditorText(textarea(), "draft"));
+    act(() => replaceEditorText(textarea(), ""));
+  }
 
-    const steer = screen.queryByRole("menuitem", { name: "Steer" });
-    expect(steer !== null).toBe(offersSteer);
-    if (!offersSteer || !steer) {
-      expect(fake.calls.filter((c) => c.method === "turn/steer" || c.method === "turn/drainAsSteer")).toHaveLength(0);
-      return;
-    }
-    await user.click(steer);
+  // An expanded empty row keeps its own Steer, and that press drains the
+  // queue. Only the folded row hands Steer to the session menu.
+  const inlineSteer = screen.queryByTestId("composer-steer");
+  if (inlineSteer !== null) {
+    await user.click(inlineSteer);
     await flushPendingTurnsProjectionForTests();
     expect(fake.calls.filter((c) => c.method === "turn/steer")).toHaveLength(0);
     expect(fake.calls.filter((c) => c.method === "turn/drainAsSteer")).toHaveLength(1);
-  },
-);
+    return;
+  }
+  await user.click(screen.getByRole("button", { name: "Session actions" }));
+
+  const steer = screen.queryByRole("menuitem", { name: "Steer" });
+  expect(steer !== null).toBe(menu);
+  if (!menu || !steer) {
+    expect(fake.calls.filter((c) => c.method === "turn/steer" || c.method === "turn/drainAsSteer")).toHaveLength(0);
+    return;
+  }
+  await user.click(steer);
+  await flushPendingTurnsProjectionForTests();
+  expect(fake.calls.filter((c) => c.method === "turn/steer")).toHaveLength(0);
+  expect(fake.calls.filter((c) => c.method === "turn/drainAsSteer")).toHaveLength(1);
+});
 
 test("a successful classic steer also clears the textarea and its draft (contracts §Drafts)", async () => {
   const user = userEvent.setup();
@@ -915,12 +914,11 @@ test("stop and steer both render and both work during the window after status fl
 
 // --- narrow (phone-width) verb layout ---------------------------------------
 //
-// The narrow gate (narrowComposer.ts) is what Jesse's 2026-09-28 ruling
-// rides on: the verbs a phone can't fit beside the status row answer from
-// the session menu instead of wrapping below it.
+// The verbs a phone cannot fit beside the status row answer from the session
+// menu instead of wrapping below it: Stop moves there for a draft, while Steer
+// stays in the row as its wheel (Jesse's 2026-11-29 mockup review).
 
-test("a phone-width draft keeps Send in the row and Stop and Steer in the session menu", async () => {
-  installNarrowComposer(320);
+test("a phone-width draft keeps Steer inline as a wheel and Stop in the session menu", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", {
     status: { type: "active" },
@@ -934,23 +932,19 @@ test("a phone-width draft keeps Send in the row and Stop and Steer in the sessio
   }));
 
   await user.type(textarea(), "hi");
-  // The row that used to wrap a third verb below the status row holds Send
-  // alone now...
+  // The row holds Send and Steer; Stop answers from the session menu.
   expect(screen.queryByTestId("composer-stop")).toBeNull();
-  expect(screen.queryByTestId("composer-steer")).toBeNull();
+  expect(screen.getByTestId("composer-steer")).toBeTruthy();
   expect(screen.getByTestId("composer-submit")).toBeTruthy();
-  // ...and the verbs answer from the session menu. Its items carry the
-  // SessionMenu-owned labels, not the row buttons' testids (the menu has
-  // none), and "Steer" alone stays unambiguous - QueueStrip's longer
-  // "Steer queue now" does not exact-match.
-  await user.click(screen.getByRole("button", { name: /session actions/i }));
-  await user.click(screen.getByRole("menuitem", { name: "Steer" }));
+  await user.click(steerButton());
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.filter((c) => c.method === "turn/steer")).toHaveLength(1);
   const steerCall = fake.calls.find((c) => c.method === "turn/steer");
   expect(steerCall?.params).toMatchObject({ ref: "ref_a", input: [{ type: "text", text: "hi" }] });
 
+  // Steer has one home now, so the menu names it nowhere.
   await user.click(screen.getByRole("button", { name: /session actions/i }));
+  expect(screen.queryByRole("menuitem", { name: "Steer" })).toBeNull();
   await user.click(screen.getByRole("menuitem", { name: "Stop" }));
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.some((c) => c.method === "turn/interrupt")).toBe(true);
@@ -973,8 +967,7 @@ test("a wide composer keeps draft Send and Steer inline and Stop in the menu", a
   expect(screen.queryByRole("menuitem", { name: "Steer" })).toBeNull();
 });
 
-test("a phone-width idle composer's session menu carries no turn verbs", async () => {
-  installNarrowComposer(320);
+test("an idle composer's session menu carries no turn verbs", async () => {
   const user = userEvent.setup();
   // The default fixture is idle: no turn is running, so there is nothing to
   // stop or steer, and the menu must not offer either.

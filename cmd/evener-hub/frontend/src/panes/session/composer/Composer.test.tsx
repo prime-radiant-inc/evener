@@ -40,7 +40,6 @@ import {
   currentWorkEvener,
   installCanvasStubs,
   installGatedDecodeStub,
-  installNarrowComposer,
   installStalledDecodeStub,
   mountComposer,
   mountComposerWithHandle,
@@ -94,28 +93,25 @@ class ControlledDiscardStorage extends MutationOutboxIndexedDB {
 }
 
 test.each([
-  { name: "wide desktop", compact: false, inlineSteer: true },
-  { name: "narrow desktop", compact: false, inlineSteer: false, width: 382 },
-  { name: "Duo cover", compact: false, inlineSteer: true, width: 450, duo: true },
-  { name: "phone portrait", compact: true, inlineSteer: false, width: 360, phone: true },
-  { name: "iPhone Safari", compact: true, inlineSteer: false, width: 360, phone: true, safari: true },
-  { name: "iPad Safari", compact: false, inlineSteer: true, safari: true },
-  { name: "hosted iPhone", compact: true, inlineSteer: false, width: 360, phone: true, hosted: true },
-  { name: "Duo landscape", compact: true, inlineSteer: true, width: 526, phoneQuery: LANDSCAPE_PHONE_QUERY },
+  { name: "wide desktop", compact: false },
+  { name: "narrow desktop", compact: false },
+  { name: "Duo cover", compact: false, duo: true },
+  { name: "phone portrait", compact: true, phone: true },
+  { name: "iPhone Safari", compact: true, phone: true, safari: true },
+  { name: "iPad Safari", compact: false, safari: true },
+  { name: "hosted iPhone", compact: true, phone: true, hosted: true },
+  { name: "Duo landscape", compact: true, phoneQuery: LANDSCAPE_PHONE_QUERY },
   {
     name: "hosted Duo landscape",
     compact: true,
-    inlineSteer: true,
-    width: 526,
     phoneQuery: LANDSCAPE_PHONE_QUERY,
     hosted: true,
   },
 ])(
   "$name keeps the empty composer folded until content arrives",
-  async ({ compact, inlineSteer, width, duo, phone, phoneQuery, hosted, safari }) => {
+  async ({ compact, duo, phone, phoneQuery, hosted, safari }) => {
     const restoreViewport =
       phone || phoneQuery || duo ? installMobileViewport(duo ? DUO_COVER_QUERY : phoneQuery) : undefined;
-    if (width !== undefined) installNarrowComposer(width);
     const ua =
       hosted || safari
         ? vi.spyOn(navigator, "userAgent", "get").mockReturnValue(hosted ? "EvenerNative/1" : phone ? "iPhone" : "iPad")
@@ -147,7 +143,7 @@ test.each([
       expect(editor.style.minHeight).toBe(hosted || (safari && phone) ? "1lh" : "2lh");
       expect(card.hasAttribute("data-folded")).toBe(false);
       expect(card.hasAttribute("data-folded-compact")).toBe(false);
-      expect(order()).toEqual(inlineSteer ? ["composer-steer", "composer-submit"] : ["composer-submit"]);
+      expect(order()).toEqual(["composer-steer", "composer-submit"]);
 
       act(() => editor.blur());
       expect(card.hasAttribute("data-folded")).toBe(false);
@@ -787,6 +783,7 @@ test("the Send and Stop words collapse to glyphs below the compact pane threshol
   const sendWord = /composes:\s*sendWord from "\.\.\/\.\.\/\.\.\/styles\/sendbutton\.module\.css"/;
   expect(topRuleBlock(css, ".submitLabel")).toMatch(sendWord);
   expect(topRuleBlock(css, ".stopLabelStack")).toMatch(sendWord);
+  expect(topRuleBlock(css, ".steerLabel")).toMatch(sendWord);
   expect(topRuleBlock(css, ".stopLabelStack")).not.toMatch(/display:/);
   expect(topRuleBlock(css, ":where(.stopLabelStack)")).toMatch(/display:\s*grid/);
   expect(css).toMatch(/\.stopLabelStack > span\s*\{[^}]*grid-area:\s*1 \/ 1/);
@@ -795,7 +792,7 @@ test("the Send and Stop words collapse to glyphs below the compact pane threshol
   // landscape Duo is past the 899px phone boundary while its composer pane
   // still folds the words away, so the icon-only action keeps 44px there.
   expect(css).toMatch(
-    /@media \(max-width: 899px\), \(any-pointer: coarse\) \{\s*\.composer\s+:global\(button\):has\(> \.submitLabel\),\s*\.composer\s+:global\(button\):has\(> \.stopLabelStack\)\s*\{[^}]*min-width:\s*var\(--tap-min\)/,
+    /@media \(max-width: 899px\), \(any-pointer: coarse\) \{\s*\.composer\s+:global\(button\):has\(> \.submitLabel\),\s*\.composer\s+:global\(button\):has\(> \.stopLabelStack\),\s*\.composer\s+:global\(button\):has\(> \.steerLabel\)\s*\{[^}]*min-width:\s*var\(--tap-min\)/,
   );
 });
 
@@ -835,8 +832,8 @@ afterEach(() => {
   vi.useRealTimers();
   resetActivitySidebarStoreForTests();
   resetWorkspaceStoreForTests();
-  // A narrow-layout test leaves its stub installed; jsdom has no real
-  // ResizeObserver, so the honest baseline for the next test is none at all.
+  // A stubbed ResizeObserver outlives its test; jsdom ships none of its own,
+  // so the honest baseline for the next test is none at all.
   delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
 });
 
