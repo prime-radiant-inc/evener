@@ -98,12 +98,6 @@
   transition: opacity var(--motion-duration-spatial) var(--motion-easing-standard);
 }
 
-/* Under row-reverse (drawerLeads), higher flex order lays out farther left:
- * trailing (Sessions) at order 2 -> topBarMark at order 1 -> Title -> leading. */
-.topBar[data-drawer-leads] .topBarMark {
-  order: 1;
-}
-
 .stackTitle {
   margin: 0;
   composes: truncate from "../../styles/text.module.css";
@@ -183,6 +177,13 @@
 .topBarCollapsed .stackTitle,
 .topBarCollapsed .topBarMark {
   opacity: 0;
+}
+
+/* Under row-reverse (drawerLeads), higher flex order lays out farther left:
+ * trailing (Sessions) at order 2 -> topBarMark at order 1 -> Title -> leading.
+ * Placed after .topBarCollapsed .topBarMark so specificity ascends cleanly. */
+.topBar[data-drawer-leads] .topBarMark {
+  order: 1;
 }
 
 /* The system edge bar owns the controls. Only the reader title occupies the row. */

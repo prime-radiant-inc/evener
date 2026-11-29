@@ -193,9 +193,20 @@ export function SessionHeader({ header, glass, palette, onAction }: HeaderProps 
 				</GlassControlGroup>
 			)}
 			{!header.collapsed && (
-				<Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: palette.inkHi }]}>
-					{header.title}
-				</Text>
+				<View style={styles.identity}>
+					<View
+						testID="native-topbar-mark"
+						accessibilityElementsHidden
+						importantForAccessibility="no-hide-descendants"
+						style={[styles.mark, { backgroundColor: palette.accentFill }]}
+					>
+						<View style={[styles.markBar, { backgroundColor: palette.onFill }]} />
+						<View style={[styles.markBar, { backgroundColor: palette.onFill }]} />
+					</View>
+					<Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: palette.inkHi }]}>
+						{header.title}
+					</Text>
+				</View>
 			)}
 			<GlassControlGroup glass={glass} palette={palette}>
 				{control("find")}
@@ -217,6 +228,16 @@ const styles = StyleSheet.create({
 		paddingHorizontal: 8,
 		gap: 10,
 	},
+	identity: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 },
+	mark: {
+		width: 24,
+		height: 24,
+		borderRadius: 6,
+		alignItems: "center",
+		justifyContent: "center",
+		gap: 3,
+	},
+	markBar: { width: 12, height: 2, borderRadius: 1 },
 	title: { flex: 1, fontSize: 17, fontWeight: "600" },
 	button: {
 		alignItems: "center",
