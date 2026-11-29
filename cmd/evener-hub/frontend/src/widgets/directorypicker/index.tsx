@@ -1,6 +1,5 @@
 import { basename, childrenPrefix, friendlyErrorMessage, parentOf } from "@evener/appwire-client";
 import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { Button } from "../button";
 import { Chevron } from "../chevron";
 import { Dialog } from "../dialog";
@@ -10,7 +9,6 @@ import { InlineNotice } from "../inlinenotice";
 import { ownerDocumentOf } from "../internal/documentRealm";
 import { requireClass } from "../internal/requireClass";
 import { useDirectoryListing } from "../internal/useDirectoryListing";
-import { usePortalDocument } from "../internal/usePortalDocument";
 import { ListRow } from "../listrow";
 import { Loader } from "../loader";
 import { ToolIcon } from "../toolicon";
@@ -87,12 +85,6 @@ export function DirectoryPicker({
   const wasCreating = useRef(false);
   const pathId = useId();
   const nameId = useId();
-  // The picker's panel is its only DOM output, so it has no element of its own
-  // to read a realm from before the portal exists. A hidden host marker names
-  // the document the picker was mounted into (a Dockview popout has its own);
-  // the shared portal seam re-renders before paint once it attaches.
-  const hostRef = useRef<HTMLSpanElement>(null);
-  const panelDocument = usePortalDocument(hostRef);
   // Selection requires an existing directory, so the picker validates before
   // asking for children; a listed directory's own failure renders in place of
   // the list.
@@ -210,7 +202,7 @@ export function DirectoryPicker({
 
   // Built only when the portal renders: the first render exists to attach the
   // host marker, and constructing this tree there would throw it away.
-  const renderPanel = () => (
+  return (
     <Dialog
       open
       onClose={onClose}
@@ -426,14 +418,5 @@ export function DirectoryPicker({
         </div>
       </div>
     </Dialog>
-  );
-
-  return (
-    <>
-      {/* The hidden marker is where the picker was mounted; its document is
-          the one the panel belongs to. */}
-      <span ref={hostRef} hidden />
-      {panelDocument !== null && createPortal(renderPanel(), panelDocument.body)}
-    </>
   );
 }

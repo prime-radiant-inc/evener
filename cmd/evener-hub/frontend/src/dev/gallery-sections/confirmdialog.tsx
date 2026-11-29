@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Button } from "../../widgets/button";
 import { ConfirmDialog } from "../../widgets/confirmdialog";
-import { OverlayPortalContext } from "../../widgets/dialog/OverlayPanel";
 import { GallerySection } from "../GallerySection";
 import styles from "./confirmdialog.module.css";
 
@@ -27,20 +26,18 @@ function ConfirmDialogDemo({ title, confirmLabel, destructive, pendingLabel, bus
           Reopen
         </Button>
       )}
-      <OverlayPortalContext.Provider value={false}>
-        <ConfirmDialog
-          open={open}
-          title={title}
-          confirmLabel={confirmLabel}
-          destructive={destructive}
-          pendingLabel={pendingLabel}
-          busy={busy}
-          onConfirm={() => setOpen(false)}
-          onCancel={() => setOpen(false)}
-        >
-          {body}
-        </ConfirmDialog>
-      </OverlayPortalContext.Provider>
+      <ConfirmDialog
+        open={open}
+        title={title}
+        confirmLabel={confirmLabel}
+        destructive={destructive}
+        pendingLabel={pendingLabel}
+        busy={busy}
+        onConfirm={() => setOpen(false)}
+        onCancel={() => setOpen(false)}
+      >
+        {body}
+      </ConfirmDialog>
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { LayerFocusScope } from "../focusscope";
+import { useFocusRehome } from "../focusscope/rehome";
 import { IconButton } from "../iconbutton";
 import { requireClass } from "../internal/requireClass";
 import { usePortalDocument } from "../internal/usePortalDocument";
@@ -25,6 +26,12 @@ import styles from "./dialog.module.css";
  * Production overlays always portal to their owning document body so pane
  * stacking contexts (isolation, transforms, sidebars) cannot trap them. */
 export const OverlayPortalContext = createContext(true);
+
+/** Internal overlay seam: opted into by ConfirmDialog so disabling its focused
+ * action buttons while a write is pending keeps keyboard focus inside the
+ * portaled modal without overriding form-focused Dialog/Sheet callers that own
+ * their own field focus across saves. */
+export const OverlayFocusRehomeContext = createContext(false);
 
 export interface SheetDismissControl {
   placement?: "trailing" | "leading";
@@ -130,8 +137,10 @@ export function OverlayPanel({
 }: OverlayPanelProps) {
   const titleId = useId();
   const portal = useContext(OverlayPortalContext);
+  const rehomeFocus = useContext(OverlayFocusRehomeContext);
   const hostRef = useRef<HTMLSpanElement>(null);
   const internalScrimRef = useRef<HTMLDivElement>(null);
+  const internalPanelRef = useRef<HTMLDivElement>(null);
   // The scrim node has two readers: usePresence watches it for the exit, and
   // a caller's gesture code may write its opacity. Assigning both refs from
   // the DOM node keeps either one from going without.
@@ -142,10 +151,19 @@ export function OverlayPanel({
     },
     [scrimRef],
   );
+  const setPanelNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      internalPanelRef.current = node;
+      if (typeof panelRef === "function") panelRef(node);
+      else if (panelRef !== undefined) panelRef.current = node;
+    },
+    [panelRef],
+  );
   const { mounted, phase } = usePresence(open, internalScrimRef, {
     exit: motion === "slide" ? "--motion-duration-spatial-exit" : "--motion-duration-exit",
   });
   const portalDocument = usePortalDocument(hostRef, portal && mounted);
+  useFocusRehome(internalPanelRef, rehomeFocus ? (portal ? portalDocument : undefined) : null);
   // While the layer leaves it renders what it showed when it closed: a caller
   // that clears its own state on close must not see its dialog empty out
   // mid-exit.
@@ -262,7 +280,7 @@ export function OverlayPanel({
           aria-modal={closing ? undefined : "true"}
           aria-labelledby={titleId}
           className={panelClassName}
-          ref={panelRef}
+          ref={setPanelNode}
           data-motion={phase}
           onKeyDown={handleKeyDown}
         >

@@ -2,7 +2,6 @@
 // one import brings in both meanings via declaration merging.
 import { useState } from "react";
 import { Button } from "../../widgets/button";
-import { OverlayPortalContext } from "../../widgets/dialog/OverlayPanel";
 import { ModelCatalog, type ModelCatalog as ModelCatalogEnvelope, ModelCatalogPanel } from "../../widgets/modelCatalog";
 import { Sheet } from "../../widgets/sheet";
 import { GallerySection } from "../GallerySection";
@@ -41,20 +40,18 @@ function SheetDemo() {
           </Button>
         </div>
       )}
-      <OverlayPortalContext.Provider value={false}>
-        <Sheet open={open} side="bottom" onClose={() => setOpen(false)} title="Choose model">
-          <div className={styles.sheetBody}>
-            <ModelCatalogPanel
-              loading={false}
-              error={null}
-              catalog={CATALOG}
-              value="anthropic/claude-sonnet-4-5"
-              onPick={() => setOpen(false)}
-              variant="sheet"
-            />
-          </div>
-        </Sheet>
-      </OverlayPortalContext.Provider>
+      <Sheet open={open} side="bottom" onClose={() => setOpen(false)} title="Choose model">
+        <div className={styles.sheetBody}>
+          <ModelCatalogPanel
+            loading={false}
+            error={null}
+            catalog={CATALOG}
+            value="anthropic/claude-sonnet-4-5"
+            onPick={() => setOpen(false)}
+            variant="sheet"
+          />
+        </div>
+      </Sheet>
     </div>
   );
 }
