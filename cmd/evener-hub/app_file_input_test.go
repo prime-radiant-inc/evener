@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -421,6 +423,60 @@ func TestHubRPCThreadStartWithFileDeliversInitialTurnAndServesScratchDoc(t *test
 	}
 	if !bytes.Equal(rec.Body.Bytes(), wantBytes) {
 		t.Fatalf("/doc/file body = %q, want %q", rec.Body.Bytes(), wantBytes)
+	}
+}
+
+// TestHubRPCThreadStartRejectsInvalidFileItemBeforeSpawning pins that a
+// file-bearing thread/start with malformed file fields (omitted name, forbidden
+// path) fails with InvalidParams before spawning a daemon or creating a session.
+func TestHubRPCThreadStartRejectsInvalidFileItemBeforeSpawning(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		item appwire.InputItem
+	}{
+		{"missing name", appwire.InputItem{Type: "file", MediaType: "text/csv", Data: []byte("a,b\n")}},
+		{"populated path", appwire.InputItem{Type: "file", Name: "a.csv", Path: "/etc/passwd", Data: []byte("a,b\n")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			workDir := t.TempDir()
+			var spawnCalls atomic.Int32
+			spawner := &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+				spawnCalls.Add(1)
+				return rendezvous.Entry{}, nil
+			}}
+			cfg := testWebConfig(t, hubcore.WebConfig{
+				RunDir:  t.TempDir(),
+				Spawner: spawner,
+			})
+			hub := newHubRPCTestServer(t, cfg)
+			defer hub.Close()
+
+			client := dialHubRPC(t, hub)
+			defer client.Close()
+			mustInitializeHubClient(t, client)
+
+			_, err := appwiretest.ThreadStart(context.Background(), client, appwire.ThreadStartParams{
+				Model: "openai/gpt-5",
+				CWD:   workDir,
+				Input: []appwire.InputItem{
+					{Type: "text", Text: "inspect file"},
+					tc.item,
+				},
+			})
+			if err == nil {
+				t.Fatalf("ThreadStart(%s) succeeded, want InvalidParams", tc.name)
+			}
+			var wireErr appwire.WireError
+			if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
+				t.Fatalf("ThreadStart(%s) err = %v, want InvalidParams", tc.name, err)
+			}
+			if got := spawnCalls.Load(); got != 0 {
+				t.Fatalf("ThreadStart(%s) spawned %d daemon(s), want 0", tc.name, got)
+			}
+		})
 	}
 }
 

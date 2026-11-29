@@ -537,6 +537,11 @@ func routeThreadStart(ctx context.Context, sources *appsource.Registry, params a
 	if err := validateAppWireInputItems(params.Input); err != nil {
 		return nil, appwire.ThreadStartParams{}, appwire.InvalidParams(err.Error())
 	}
+	if containsFileInputItem(params.Input) {
+		if _, err := appwire.NormalizeMutationInput(params.Input); err != nil {
+			return nil, appwire.ThreadStartParams{}, appwire.InvalidParams(err.Error())
+		}
+	}
 	sourceID := strings.TrimSpace(params.Source)
 	// Forward the normalized routing value, not the verbatim field the lookup
 	// trimmed: a source must not observe surrounding whitespace the hub already
