@@ -246,26 +246,22 @@ losing the conversation that made the evidence relevant.
   At container widths up to 340px, the card yields its inline padding and column
   gap in every state; the field's own text inset remains, leaving half the card
   for writing beside three tap targets without moving them when content arrives.
-  A phone's resting composer is one line too. Content expands the editor without adding
-  model, effort, status or activity controls. This phone treatment also holds
-  on a primary-touch landscape viewport up to 1000px wide and 700px tall, including the
-  Duo's 951×669pt inner display, which routes to the same Tablet Split shell in Safari
-  and Home Screen PWA. A
-  fine-pointer desktop card stays one line at every width: below 620px the resting row
-  drops its effort readout before the model label yields, and at the narrowest cards
-  the folded field's 14rem floor yields so the row still holds. Editor focus returns
-  the dropped effort readout without resizing the row; only content (a draft, an
-  attachment) stacks the card. At the 466px Duo cover width the control row tightens; drafts,
-  attachments, and question/approval docks keep their writing and response space. The
-  four activity categories stay in the app's Overview tabs. The
+  A narrow phone's resting composer is a compact one-line pill (Attach, field,
+  Session actions, Send or Stop) and expands on tap/focus or content to reveal
+  Model and reasoning effort below the editor so either can be changed before
+  typing. Duo inner displays (669×951 portrait, 951×669 landscape) and tablets
+  (>= 600px wide and >= 600px tall) keep the same one-line folded chrome ladder
+  as desktop: below 620px card width the resting row drops its effort readout
+  before the model label yields, and editor focus returns the dropped effort
+  readout in place without resizing the row; only content (a draft, an
+  attachment) stacks the card. At the 466px Duo cover width the resting pill
+  drops its block padding and field gap (`promptcard.module.css`'s 440–500px
+  portrait query, with the matching dock gap in `composer.module.css`), and
+  focus or content expands the card to expose Model and reasoning effort while
+  keeping persistent controls anchored at zero bottom padding and zero Attach
+  inset. The four activity categories stay in the app's Overview tabs. The
   OS-owned Duo system rail is not a public customization surface, so no counters move
-  there. The 466px cover treatment is a fit pass on that existing session screen, not
-  a new mode: content, controls and workflow stay, and an empty folded card gives
-  its block padding and field gap back to the transcript regardless of focus
-  (`promptcard.module.css`'s 440–500px portrait query, with the matching dock gap
-  in `composer.module.css`). Every Duo card keeps zero bottom padding and a zero
-  Attach inset, so persistent controls do not move when content expands the card.
-  The Overview underline tabs meet the 44px `--tap-min` floor.
+  there. The Overview underline tabs meet the 44px `--tap-min` floor.
 - **Let the lowest footer own the safe area.** A pane with a flush `edgeFooter`
   below its padded composer footer gives that edge footer the home-indicator band
   at every width. The composer footer keeps only its ordinary `--space-3` gap, so a
@@ -1708,11 +1704,18 @@ in-header Hide Overview control and keeps Overview (`sidebar.trailing`) and
 Sessions (`sidebar.leading`) in the edge rail or native bar. Dismissing
 Overview returns focus to its opener when it still belongs to that session.
 
-The phone composer keeps Attach, Session actions and Send or Stop while
-collapsed or expanded. It announces current work to assistive technology
-without adding a visible row. Model and reasoning effort are session facts in
-Overview; Settings owns the default choices. The desktop header, model and
-effort controls, and pane footer keep their independent behavior.
+On narrow phones (< 600px wide or < 600px tall, including native iPhone and
+the 466×678 Duo exterior cover), the resting composer stays a compact one-line
+pill with Attach, Session actions, and Send or Stop; tapping or focusing the
+editor or entering content expands the card to reveal the Model and reasoning
+effort controls in the status row below the field. Duo inner views (669×951
+portrait and 951×669 landscape) and tablets keep the inline status row mounted
+at rest on the same one-line folded ladder as desktop (Model visible at rest,
+reasoning effort visible at >= 620px card width or on editor focus). The phone
+and Duo shell still announces current work to assistive technology without
+adding a visible row, and keeps Overview and Settings as the session-facts and
+defaults surfaces. The desktop header and pane footer keep their independent
+behavior.
 
 The phone composer floats as one card over the transcript with no outer
 rectangle or border-top. The card uses `--field` and the desktop card's `--radius-panel` corners

@@ -1,4 +1,4 @@
-import { type RefObject, useEffect } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 import { hasFineHoverPointer } from "./useIsMobile";
 
 // useMountAutofocus moves keyboard focus into the referenced element once,
@@ -21,10 +21,20 @@ export function mountAutofocusEnabled(enabled: boolean): boolean {
   return enabled && hasFineHoverPointer();
 }
 
-export function useMountAutofocus(targetRef: RefObject<{ focus(): void } | null>, enabled: boolean): void {
+export function useMountAutofocus(
+  targetRef: RefObject<{ focus(): void } | null>,
+  enabled: boolean,
+): { readonly current: boolean } {
+  const autofocusingRef = useRef(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only by design - later enabled flips are pane switches, not loads
   useEffect(() => {
     if (!mountAutofocusEnabled(enabled)) return;
-    targetRef.current?.focus();
+    autofocusingRef.current = true;
+    try {
+      targetRef.current?.focus();
+    } finally {
+      autofocusingRef.current = false;
+    }
   }, []);
+  return autofocusingRef;
 }
