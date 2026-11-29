@@ -825,8 +825,21 @@ func deployPathLogLines(stderr string) []string {
 func stubHubExecutable(t *testing.T, path string, err error) {
 	t.Helper()
 	orig := hubExecutable
+	origDigest := hubLaunchBinarySHA256
 	hubExecutable = func() (string, error) { return path, err }
-	t.Cleanup(func() { hubExecutable = orig })
+	if err == nil && path != "" {
+		if digest, digestErr := launchBinaryDigest(path); digestErr == nil {
+			hubLaunchBinarySHA256 = digest
+		} else {
+			hubLaunchBinarySHA256 = ""
+		}
+	} else {
+		hubLaunchBinarySHA256 = ""
+	}
+	t.Cleanup(func() {
+		hubExecutable = orig
+		hubLaunchBinarySHA256 = origDigest
+	})
 }
 
 // TestParseHubOptionsDefaultsDeployBinaryToOwnExecutable pins the directive's
