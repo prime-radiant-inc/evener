@@ -1,4 +1,4 @@
-import { applyViewport, clearViewportOverride, evaluate } from "../../../browserGuardCdp.mjs";
+import { applyViewport, clearViewportOverride, evaluate, navigateTo } from "../../../browserGuardCdp.mjs";
 import { readFileSync } from "node:fs";
 import { checkActivity } from "./activity.mjs";
 
@@ -49,7 +49,23 @@ export default async function assert(desktop, { page }) {
   check(activity.lines.join("/") === "2/2", `expected 2/2 lines, got ${activity.lines.join("/")}`);
   const interval = activity.centers[1] - activity.centers[0];
   check(interval >= 132 && interval <= 136 && 165.953125 - interval >= 30, `reference interval ${interval}px`);
+  const { adjacent, grouped, rows } = phone.staticCalls;
+  const staticLineGap = rows[1].line[0] - rows[0].line[1];
+  const staticTextGap = rows[1].text[0] - rows[0].text[1];
+  check(
+    adjacent && grouped && rows.every(({ height, interactive, text }) => !interactive && height < 44 && text[1] > text[0]),
+    `expected adjacent noninteractive calls in one action group: ${JSON.stringify(phone.staticCalls)}`,
+  );
+  check(staticLineGap === 4 && staticTextGap >= 4, `static line/text gaps: ${staticLineGap}/${staticTextGap}px`);
+  const reducedMotion = () => evaluate(page.send, 'matchMedia("(prefers-reduced-motion: reduce)").matches');
+  const before = await reducedMotion();
   const interactions = await checkActivity(page, check);
-  const measurements = JSON.stringify({ desktop, phone, interval, interactions });
+  // Use the same target as the next case, after replacing the document.
+  await navigateTo(page, "about:blank");
+  const after = await reducedMotion();
+  check(before === after, `reduced motion changed across case navigation: ${before} -> ${after}`);
+  const measurements = JSON.stringify({
+    desktop, phone, interval, staticLineGap, staticTextGap, interactions, reducedMotion: { before, after },
+  });
   return { pass: failures.length === 0, reason: [...failures, measurements].join("; ") };
 }

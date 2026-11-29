@@ -125,7 +125,6 @@ export async function checkActivity({ send }, check) {
     await applyViewport(send, { width, height: 678, deviceScaleFactor: touch ? 3 : 1, mobile: touch, touch });
   };
   await viewport(382, true);
-  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   await evaluate(
     send,
     `import('/src/dev/transcript-spacing-guard.tsx').then(m => m.mountActivity()).then(a => { window.activity = a; return true })`,

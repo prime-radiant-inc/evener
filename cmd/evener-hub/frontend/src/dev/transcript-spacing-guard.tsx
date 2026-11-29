@@ -11,6 +11,7 @@ import specimenStyles from "./typespecimen.module.css";
 
 const config = makeTranscriptDisplayConfig({ kind: "preset", level: "intent" });
 const messageIds = ["opener", "reply", "continuation", "next-exchange"];
+const staticWatchSeconds = [30, 60];
 
 function fixtureItem(turnId: string, id: string, type: string, text: string, fields?: Partial<ItemModel>): ItemModel {
   return { id, turnId, type, text, status: "completed", ...fields };
@@ -87,6 +88,14 @@ function Fixture({ activityOnly = false }: { activityOnly?: boolean }) {
         fixtureItem("adjacent", "following-thought", "reasoning", "Inspect the permissions.", {
           reasoningSummaries: [["Inspect the permissions."]],
         }),
+        ...staticWatchSeconds.map((seconds) =>
+          fixtureItem("adjacent", `static-watch-${seconds}`, "commandExecution", "", {
+            toolName: "job_watch",
+            callId: `watch-call-${seconds}`,
+            argumentsJSON: JSON.stringify({ operation: "create", source: "self", after_seconds: seconds }),
+            raw: { watch_id: `watch_${seconds}`, source: "self", watching: true, after_seconds: seconds },
+          }),
+        ),
       ],
     },
   ];
@@ -146,6 +155,32 @@ function measureConversation() {
       fontSize: Number.parseFloat(prose.fontSize),
     };
   });
+}
+
+function measureStaticCalls() {
+  const calls = staticWatchSeconds.map((seconds) =>
+    element(`[data-item-id="static-watch-${seconds}"]`, element("#mixed")),
+  );
+  const anchors = calls.map((call) => call.closest("[data-view-anchor-id]"));
+  const groups = calls.map((call) => call.closest('details[data-testid="intent-group"]'));
+  const rows = calls.map((call) => {
+    const line = element('[data-testid="tool-row"]', call).getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(element('[data-testid="tool-row-summary"]', call));
+    const text = range.getBoundingClientRect();
+    return {
+      line: [line.top, line.bottom],
+      text: [text.top, text.bottom],
+      height: call.getBoundingClientRect().height,
+      padding: getComputedStyle(call).paddingBlock,
+      interactive: Boolean(call.querySelector('button, a[href], summary, [tabindex], [role="button"]')),
+    };
+  });
+  return {
+    adjacent: anchors[0]?.nextElementSibling === anchors[1],
+    grouped: groups[0] !== null && groups[0] === groups[1],
+    rows,
+  };
 }
 
 function measureActivity() {
@@ -225,6 +260,7 @@ export async function measureTranscriptSpacing() {
       ),
       conversation: measureConversation(),
       specimen,
+      staticCalls: measureStaticCalls(),
       activity: matchMedia("(pointer: coarse)").matches ? measureActivity() : null,
     };
   } finally {

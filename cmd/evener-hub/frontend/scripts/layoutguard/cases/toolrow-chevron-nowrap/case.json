@@ -14,7 +14,7 @@
     "widgets/iconbutton/iconbutton.module.css",
     "widgets/openbutton/openbutton.module.css"
   ],
-  "viewport": { "width": 1200, "height": 1600, "deviceScaleFactor": 1, "mobile": false },
+  "viewport": { "width": 1200, "height": 1800, "deviceScaleFactor": 1, "mobile": false },
   "mutation": {
     "declaration": "ToolRow.tsx: the chevron rendered as a bare inline sibling after the intent text, with no atomic .intentTail unit around the final word (the harness's unglued probe row)",
     "verified": "2026-09-15",
