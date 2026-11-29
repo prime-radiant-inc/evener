@@ -840,6 +840,9 @@ type Warning struct {
 // WarningCodeImageColorUnmanaged marks successful image recovery without color management.
 const WarningCodeImageColorUnmanaged = "image_color_unmanaged"
 
+// WarningCodeModelFallback marks a provider-side model fallback or substitution.
+const WarningCodeModelFallback = "model_fallback"
+
 // WarningCodeRefusal marks a provider refusal stop reason returned alongside a response.
 const WarningCodeRefusal = "refusal"
 

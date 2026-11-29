@@ -131,6 +131,32 @@ func StripDatedSuffix(id string) string {
 	return id
 }
 
+var modelVendorDotRe = regexp.MustCompile(`^(?:anthropic|openai|google|amazon|meta|mistral|cohere|ai21|deepseek|zai|qwen|minimax|moonshotai|xai)\.`)
+var modelSuffixRe = regexp.MustCompile(`(?:\[1m\]|@[^@]+|:(?:thinking(?::[a-z0-9_-]+)?|free|nitro|beta|extended|online|exacto|floor|latest)|-\d{8}(?:-v\d+(?::\d+)?)?|-\d{4}-\d{2}-\d{2}|-\d{2}-20\d{2}|-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|-v\d+(?::\d+)?|-00\d)+$`)
+
+func normalizeModelIdentity(id string) string {
+	s := strings.ToLower(strings.TrimSpace(id))
+	if i := strings.LastIndexByte(s, '/'); i >= 0 && i+1 < len(s) {
+		s = s[i+1:]
+	}
+	s = modelVendorDotRe.ReplaceAllString(stripRegionPrefix(s), "")
+	if trimmed := modelSuffixRe.ReplaceAllString(s, ""); trimmed != "" {
+		s = trimmed
+	}
+	return strings.ReplaceAll(s, ".", "-")
+}
+
+// ModelFamilyShifted reports whether served names a different model family/tier
+// than requested, ignoring dated snapshots, prefixes, tags, and floating aliases.
+func ModelFamilyShifted(requested, served string) bool {
+	req, srv := normalizeModelIdentity(requested), normalizeModelIdentity(served)
+	if req == "" || srv == "" || req == srv || req == "auto" {
+		return false
+	}
+	base, latest := strings.CutSuffix(req, "-latest")
+	return !latest || base == "" || (srv != base && !strings.HasPrefix(srv, base+"-"))
+}
+
 const provAlias = "alias"
 
 // ErrModelDisabled marks a Resolve naming a model the config layer disabled:

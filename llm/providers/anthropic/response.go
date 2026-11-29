@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/llm"
@@ -105,6 +108,8 @@ func fromAnthropicResponse(raw map[string]any, requestedModel string, body []byt
 						Raw: raw,
 					},
 				})
+			case "fallback":
+				r.Warnings = append(r.Warnings, fallbackWarning(it))
 			default:
 				// ignore
 			}
@@ -206,6 +211,44 @@ func refusalWarning(stopReason string, details map[string]any) *llm.Warning {
 		msg += ": " + expl
 	}
 	return &llm.Warning{Code: llm.WarningCodeRefusal, Message: msg}
+}
+
+func fallbackWarning(block map[string]any) llm.Warning {
+	read := func(key string) string {
+		sub, _ := block[key].(map[string]any)
+		m, _ := sub["model"].(string)
+		return strings.TrimSpace(m)
+	}
+	msg := "provider fell back"
+	if from := read("from"); from != "" {
+		msg += " from " + from
+	}
+	if to := read("to"); to != "" {
+		msg += " to " + to
+	}
+	return llm.Warning{Code: llm.WarningCodeModelFallback, Message: msg}
+}
+
+// HasRecordedFallback reports whether a stored Anthropic JSON or SSE body carries a fallback block.
+func HasRecordedFallback(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if !bytes.Contains(trimmed, []byte("fallback")) {
+		return false
+	}
+	type typed struct{ Type string }
+	if trimmed[0] == '{' {
+		var doc struct{ Content []typed }
+		return json.Unmarshal(trimmed, &doc) == nil && slices.Contains(doc.Content, typed{"fallback"})
+	}
+	return errors.Is(llm.ParseSSE(context.Background(), bytes.NewReader(trimmed), func(ev llm.SSEEvent) error {
+		var p struct {
+			ContentBlock typed `json:"content_block"`
+		}
+		if (ev.Event == "" || ev.Event == "content_block_start") && json.Unmarshal(ev.Data, &p) == nil && p.ContentBlock.Type == "fallback" {
+			return io.EOF
+		}
+		return nil
+	}), io.EOF)
 }
 
 // inbandStreamError decodes an SSE error event payload
