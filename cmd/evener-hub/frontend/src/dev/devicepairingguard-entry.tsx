@@ -1,6 +1,6 @@
 import { AppwireClient, type WebSocketLike } from "@evener/appwire-client";
 import { flushSync } from "react-dom";
-import { MobileSection } from "../panes/settings/sections/mobile";
+import { ClientsSection } from "../panes/settings/sections/clients";
 import { ClientProvider } from "../shell/clientContext";
 import { connectionStore } from "../stores/connection";
 import { mountHarness } from "./mountHarness";
@@ -139,7 +139,7 @@ mountHarness(
   <ClientProvider client={client}>
     <main style={{ maxWidth: 720, margin: "24px auto", padding: 20 }}>
       <h1>Connect a device</h1>
-      <MobileSection />
+      <ClientsSection />
     </main>
   </ClientProvider>,
 );

@@ -44,14 +44,15 @@ test.each([
   ["mobile layout", "transcript"],
   ["desktop layout", "transcript"],
   ["quiet", "notifications"],
-  ["pairing", "mobile"],
+  ["pairing", "clients"],
   ["composer", "keybindings"],
   ["favicon", "notifications"],
   ["transcript", "transcript"],
   ["cost", "transcript"],
   ["open at unread", "transcript"],
   ["Open at unread replies", "transcript"],
-  ["mobile", "mobile"],
+  ["mobile", "clients"],
+  ["install", "clients"],
   ["session defaults", "launch-evener"],
   ["launch", "launch-evener"],
 ])("control query %s finds its owning destination %s", (query, owner) => {
@@ -78,7 +79,7 @@ test('the "extensions" cluster has exactly these 3 sections, in order, right aft
 
 test('the "system" cluster has exactly these 5 sections, in order, last', () => {
   const cluster = SETTINGS_SECTIONS.filter((s) => s.cluster === "system");
-  expect(cluster.map((s) => s.id)).toEqual(["hosts", "mobile", "hub", "storage", "about"]);
+  expect(cluster.map((s) => s.id)).toEqual(["hub", "hosts", "clients", "storage", "about"]);
   expect(SETTINGS_SECTIONS.slice(11, 16)).toEqual(cluster);
 });
 
@@ -128,6 +129,7 @@ test.each([
   ["general", "notifications", "theme"],
   ["plugins", "notifications", "theme"],
   ["inrepo", "notifications", "theme"],
+  ["mobile", "notifications", "theme"],
   [undefined, "inrepo", "theme"],
   [undefined, "plugins", "theme"],
   ["plugins-manager", "notifications", "plugins-manager"],

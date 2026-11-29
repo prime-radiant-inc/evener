@@ -1,11 +1,12 @@
 import { WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { cleanup, type RenderOptions, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, type RenderOptions, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../../shell/clientContext";
+import { captureInstallPrompt, resetInstallOfferForTests } from "../../../shell/installPrompt";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { emptyStateReasons } from "../../../widgets/emptystate/emptyStateTestUtils";
-import { MobileSection } from "./mobile";
+import { ClientsSection } from "./clients";
 import { statusReasons } from "./reasonTestUtils";
 
 // Lets one test simulate a rejected `import("qrcode.react")` chunk load: the
@@ -35,17 +36,19 @@ let client: FakeClient;
 beforeEach(() => {
   client = new FakeClient("ready");
   connectionStore.getState().connect(client);
+  resetInstallOfferForTests();
 });
 
 afterEach(() => {
   cleanup();
   resetConnectionStoreForTests();
+  resetInstallOfferForTests();
 });
 
-function renderMobileSection() {
+function renderClientsSection() {
   render(
     <ClientProvider client={client}>
-      <MobileSection />
+      <ClientsSection />
     </ClientProvider>,
   );
 }
@@ -71,18 +74,18 @@ test("keeps the pairing link usable when the QR chunk fails to load", async () =
   vi.resetModules();
   try {
     const [
-      { MobileSection: FreshMobileSection },
+      { ClientsSection: FreshClientsSection },
       { ClientProvider: FreshClientProvider },
       { connectionStore: freshConnections },
     ] = await Promise.all([
-      import("./mobile"),
+      import("./clients"),
       import("../../../shell/clientContext"),
       import("../../../stores/connection"),
     ]);
     freshConnections.getState().connect(client);
     render(
       <FreshClientProvider client={client}>
-        <FreshMobileSection />
+        <FreshClientsSection />
       </FreshClientProvider>,
       { onCaughtError },
     );
@@ -91,9 +94,9 @@ test("keeps the pairing link usable when the QR chunk fails to load", async () =
     // the QR, with the section and its copy-pairing-link action intact.
     await waitFor(() => expect(statusReasons(document.body)).toEqual(["unavailable"]));
     expect(emptyStateReasons(document.body)).toEqual([]);
-    expect(screen.getByRole("button", { name: "Copy pairing link" })).toBeTruthy();
-    expect(screen.getByRole("region", { name: "Scan with your phone" })).toBeTruthy();
-    expect(screen.queryByRole("img", { name: "Mobile app pairing QR code" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Pair a phone" })).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "Pairing QR code" })).toBeNull();
     expect(onCaughtError).toHaveBeenCalledTimes(1);
     const caughtError = onCaughtError.mock.calls[0]?.[0];
     expect(isError(caughtError)).toBe(true);
@@ -108,12 +111,12 @@ test("renders HTTP observation and reusable-capability warnings for a mixed-case
   const authURL = "HTTP://192.168.1.20:9180/auth/mobile-secret";
   client.on("evener/mobile/pairing", () => ({ authUrl: authURL }));
 
-  renderMobileSection();
+  renderClientsSection();
 
-  expect(await screen.findByRole("img", { name: "Mobile app pairing QR code" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Copy pairing link" })).toBeTruthy();
-  expect(screen.getByTestId("mobile-http-warning")).toBeTruthy();
-  expect(screen.getByTestId("mobile-reuse-warning")).toBeTruthy();
+  expect(await screen.findByRole("img", { name: "Pairing QR code" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+  expect(screen.getByTestId("clients-http-warning")).toBeTruthy();
+  expect(screen.getByTestId("clients-reuse-warning")).toBeTruthy();
   expect(client.calls).toEqual([{ method: "evener/mobile/pairing", params: { origin: window.location.origin } }]);
 });
 
@@ -121,20 +124,20 @@ test("renders the reusable-capability warning for HTTPS without the HTTP observa
   const authURL = "https://hub.example.test/auth/mobile-secret";
   client.on("evener/mobile/pairing", () => ({ authUrl: authURL }));
 
-  renderMobileSection();
+  renderClientsSection();
 
-  expect(await screen.findByRole("img", { name: "Mobile app pairing QR code" })).toBeTruthy();
-  expect(screen.getByTestId("mobile-reuse-warning")).toBeTruthy();
-  expect(screen.queryByTestId("mobile-http-warning")).toBeNull();
+  expect(await screen.findByRole("img", { name: "Pairing QR code" })).toBeTruthy();
+  expect(screen.getByTestId("clients-reuse-warning")).toBeTruthy();
+  expect(screen.queryByTestId("clients-http-warning")).toBeNull();
 });
 
 test("renders resolved QR svg output inside the labelled image wrapper", async () => {
   const authURL = "https://hub.example.test/auth/mobile-secret";
   client.on("evener/mobile/pairing", () => ({ authUrl: authURL }));
 
-  renderMobileSection();
+  renderClientsSection();
 
-  const wrapper = await screen.findByRole("img", { name: "Mobile app pairing QR code" });
+  const wrapper = await screen.findByRole("img", { name: "Pairing QR code" });
   // The lazy QR chunk resolved past its Skeleton fallback: a real svg with
   // encoded modules rendered inside the labelled wrapper.
   const svg = wrapper.querySelector("svg");
@@ -149,8 +152,57 @@ test("does not offer a direct credential QR when no destination is available", a
     });
   });
 
-  renderMobileSection();
+  renderClientsSection();
 
   await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["needs-configuration"]));
-  expect(screen.queryByRole("img", { name: "Mobile app pairing QR code" })).toBeNull();
+  expect(screen.queryByRole("img", { name: "Pairing QR code" })).toBeNull();
+});
+
+test("shows the key-bearing hub link in full", async () => {
+  const authURL = "http://192.168.1.20:9180/auth/mobile-secret";
+  client.on("evener/mobile/pairing", () => ({ authUrl: authURL }));
+
+  renderClientsSection();
+
+  expect(await screen.findByText(authURL)).toBeTruthy();
+  expect(screen.getByText("http://192.168.1.20:9180")).toBeTruthy();
+});
+
+function installableEvent(outcome: "accepted" | "dismissed" = "accepted") {
+  const event = new Event("beforeinstallprompt", { cancelable: true });
+  const prompt = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperties(event, {
+    prompt: { value: prompt },
+    userChoice: { value: Promise.resolve({ outcome, platform: "web" }) },
+  });
+  return { event, prompt };
+}
+
+test("offers the browser's install prompt when one was captured", async () => {
+  const authURL = "https://hub.example.test/auth/mobile-secret";
+  client.on("evener/mobile/pairing", () => ({ authUrl: authURL }));
+  const stop = captureInstallPrompt(window);
+  try {
+    const { event, prompt } = installableEvent();
+    window.dispatchEvent(event);
+
+    renderClientsSection();
+
+    await screen.findByRole("img", { name: "Pairing QR code" });
+    fireEvent.click(screen.getByRole("button", { name: "Install app" }));
+    await waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+  } finally {
+    stop();
+  }
+});
+
+test("shows install steps when the browser offers no install prompt", async () => {
+  const authURL = "https://hub.example.test/auth/mobile-secret";
+  client.on("evener/mobile/pairing", () => ({ authUrl: authURL }));
+
+  renderClientsSection();
+
+  await screen.findByRole("img", { name: "Pairing QR code" });
+  expect(screen.queryByRole("button", { name: "Install app" })).toBeNull();
+  expect(screen.getByTestId("clients-install-steps")).toBeTruthy();
 });
