@@ -15,21 +15,18 @@
 // when it disagrees with the row or the row has none.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { clip, parseArgs, str } from "@evener/appwire-client";
-import type { ReactNode } from "react";
-import { CodeBlock } from "../../../../widgets";
+import { clip, isPlainObject, parseArgs, prettyJSON, str } from "@evener/appwire-client";
+import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { statedIntentOf } from "../ToolRow";
+import { hasNoteText } from "../../chrome/NotesPanel";
+import { MCPToolArguments } from "../MCPToolArguments";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
-import { TOOL_BODY_MAX_CHARS } from "./bodies";
+import { TOOL_BODY_MAX_CHARS, WriteFileBody } from "./bodies";
 import styles from "./notestools.module.css";
+import { Field, intentTextOf, leftoverArgs, rawArgsText, weakMemo } from "./toolFields";
 
 const CLASS = {
-  field: requireClass(styles.field, "notestools.module.css", "field"),
-  label: requireClass(styles.label, "notestools.module.css", "label"),
   note: requireClass(styles.note, "notestools.module.css", "note"),
-  prose: requireClass(styles.prose, "notestools.module.css", "prose"),
-  output: requireClass(styles.output, "notestools.module.css", "output"),
 };
 
 // What the body renders for one item, decided once so the body and hasBody
@@ -48,13 +45,12 @@ interface NotesParts {
   // The tool's confirmation, only when no note was known: a rendered note is
   // the update, and a cleared note is already its own row summary.
   output: string | undefined;
+  hasBody: boolean;
 }
 
 // The stored note, when the result carried the tool's own state object.
 function storedNote(raw: unknown): string | undefined {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-  const value = (raw as Record<string, unknown>).agentNote;
-  return typeof value === "string" ? value : undefined;
+  return isPlainObject(raw) ? str(raw, "agentNote") : undefined;
 }
 
 function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "raw">): NotesParts {
@@ -63,82 +59,78 @@ function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "o
   const argNote = str(args, "note");
   const noteKnown = rawNote !== undefined || argNote !== undefined;
   const note = rawNote ?? argNote ?? "";
-  const noteText = note.trim() === "" ? undefined : note;
-
   const intent = str(args, "intent");
-  const trimmedIntent = intent?.trim();
-  const intentText =
-    trimmedIntent !== undefined && trimmedIntent !== "" && trimmedIntent !== statedIntentOf(item) ? intent : undefined;
 
   const consumed = new Set<string>();
   if (argNote !== undefined) consumed.add("note");
+  // The intent key is consumed whether its value rendered here or already
+  // rides the row's intent line - either way it must not also land in the
+  // additional-arguments block. A wrong-typed (non-string) intent stays
+  // unconsumed and surfaces there.
   if (intent !== undefined) consumed.add("intent");
-  // A null-prototype accumulator, the same __proto__-key guard compactContext
-  // uses: a key literally named __proto__ stays an own property.
-  const leftovers: Record<string, unknown> = Object.create(null);
-  for (const [key, value] of Object.entries(args)) {
-    if (consumed.has(key)) continue;
-    leftovers[key] = value;
-  }
+
+  // The server normalizes a whitespace-only note to the empty (clearing)
+  // value, and the Notes panel judges emptiness with the same predicate.
+  const noteText = hasNoteText(note) ? note : undefined;
+  const intentText = intentTextOf(item, intent);
+  const leftovers = leftoverArgs(args, consumed);
+  const rawArgs = rawArgsText(item.argumentsJSON, args);
+  const output = noteKnown ? undefined : item.output || undefined;
 
   return {
     noteText,
     intentText,
     leftovers,
-    rawArgs:
-      item.argumentsJSON !== undefined && item.argumentsJSON.trim() !== "" && Object.keys(args).length === 0
-        ? item.argumentsJSON
-        : undefined,
-    output: noteKnown ? undefined : item.output || undefined,
+    rawArgs,
+    output,
+    hasBody:
+      noteText !== undefined ||
+      intentText !== undefined ||
+      rawArgs !== undefined ||
+      Object.keys(leftovers).length > 0 ||
+      output !== undefined,
   };
 }
 
-// Items are immutable snapshots; a weak memo keeps the row's hasBody call
-// (every render) and the expanded body on one parse.
-const partsMemo = new WeakMap<object, NotesParts>();
+const notesParts = weakMemo(computeParts);
 
-function notesParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "raw">): NotesParts {
-  const cached = partsMemo.get(item);
-  if (cached !== undefined) return cached;
-  const parts = computeParts(item);
-  partsMemo.set(item, parts);
-  return parts;
+// What the expanded body paints beyond the error line, so Find can land on
+// it: the argument blocks, the note (stored or argument), a differing intent,
+// and the confirmation when it is the only thing left to paint.
+function notesBodyTexts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "raw">): readonly string[] {
+  const { noteText, intentText, leftovers, rawArgs, output } = notesParts(item);
+  const texts: string[] = [];
+  if (rawArgs !== undefined) texts.push(prettyJSON(rawArgs) ?? rawArgs);
+  if (intentText !== undefined) texts.push(clip(intentText, TOOL_BODY_MAX_CHARS));
+  if (noteText !== undefined) texts.push(clip(noteText, TOOL_BODY_MAX_CHARS));
+  if (Object.keys(leftovers).length > 0) texts.push(JSON.stringify(leftovers, null, 2));
+  if (output !== undefined) texts.push(output);
+  return texts;
 }
 
-function Field({ label, section, children }: { label: string; section: string; children: ReactNode }) {
-  return (
-    <div className={CLASS.field} data-section={section}>
-      <div className={CLASS.label}>{label}</div>
-      {children}
-    </div>
-  );
-}
-
-function NotesAgentSetBody({ item }: ToolRenderProps) {
+function NotesAgentSetBody({ item, live }: ToolRenderProps) {
   const { noteText, intentText, leftovers, rawArgs, output } = notesParts(item);
   return (
     <div>
-      {rawArgs !== undefined && (
-        <section aria-label="Tool call arguments">
-          <CodeBlock text={rawArgs} copyLabel="Copy arguments" fold={false} />
-        </section>
-      )}
+      {rawArgs !== undefined && <MCPToolArguments item={item} live={live} />}
       {intentText !== undefined && (
         <Field label="Intent" section="intent">
-          <p className={CLASS.prose}>{intentText}</p>
+          <Markdown source={clip(intentText, TOOL_BODY_MAX_CHARS)} />
         </Field>
       )}
       {noteText !== undefined && (
-        <p className={CLASS.note} data-testid="whiteboard-note">
-          {clip(noteText, TOOL_BODY_MAX_CHARS)}
-        </p>
+        <section aria-label="Agent note">
+          <p className={CLASS.note} data-testid="whiteboard-note">
+            {clip(noteText, TOOL_BODY_MAX_CHARS)}
+          </p>
+        </section>
       )}
       {Object.keys(leftovers).length > 0 && (
         <section aria-label="Additional arguments">
           <CodeBlock text={JSON.stringify(leftovers, null, 2)} copyLabel="Copy arguments" fold={false} />
         </section>
       )}
-      {output !== undefined && <p className={CLASS.output}>{output}</p>}
+      {output !== undefined && <WriteFileBody item={item} live={live} />}
     </div>
   );
 }
@@ -150,13 +142,7 @@ registerToolRenderer({
   icon: "edit",
   body: NotesAgentSetBody,
   hasBody(item) {
-    const { noteText, intentText, leftovers, rawArgs, output } = notesParts(item);
-    return (
-      noteText !== undefined ||
-      intentText !== undefined ||
-      rawArgs !== undefined ||
-      Object.keys(leftovers).length > 0 ||
-      output !== undefined
-    );
+    return notesParts(item).hasBody;
   },
+  bodyTexts: notesBodyTexts,
 });

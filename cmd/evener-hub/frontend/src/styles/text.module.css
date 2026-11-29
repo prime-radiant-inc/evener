@@ -3,6 +3,17 @@
   font-size: var(--font-size-ui);
   color: var(--ink-mid);
 }
+/* Readable not-mono prose whose line breaks are content: a whiteboard note is
+ * written as a mission paragraph, a "Now:" line and "Next:" lines. The Notes
+ * panel and the transcript's notes_agent_set body share it. */
+.proseLines {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: var(--font-size-ui);
+  color: var(--ink-hi);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .verbatim {
   font-family: var(--font-mono);
   font-size: var(--font-size-caption);

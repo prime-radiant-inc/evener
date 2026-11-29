@@ -13,8 +13,9 @@
   }
   /* Scaffolding only: a column wide enough that no fixture line wraps, so
      every visual line below comes from a line break in the note. The
-     declaration under test is notestools.module.css's
-     .note { white-space: pre-wrap }. */
+     declaration under test is styles/text.module.css's
+     .proseLines { white-space: pre-wrap }, which notestools.module.css's .note
+     composes. */
   .pane {
     width: 640px;
     padding: var(--space-4);

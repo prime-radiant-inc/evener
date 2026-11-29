@@ -1,43 +1,7 @@
 /* notes_agent_set's expanded body: the saved whiteboard as readable prose.
- * The note keeps its own line breaks (it is written as a mission paragraph,
- * a "Now:" line and "Next:" lines), so it uses the same pre-wrap recipe as the
- * Notes panel's read-only agent note (panes/session/chrome/notespanel.module.css
- * .prose). Labels use the meta-table idiom (sentence-case caption-size sans in
- * --ink-mid), not eyebrows - "Intent" is one word but the field blocks share
- * compact_context's label recipe. */
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin-bottom: var(--space-2);
-}
-
-.label {
-  font-size: var(--font-size-caption);
-  color: var(--ink-mid);
-}
-
+   The note keeps its own line breaks (it is written as a mission paragraph,
+   a "Now:" line and "Next:" lines), so it composes the one shared prose
+   recipe, the same one the Notes panel's read-only agent note uses. */
 .note {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-ui);
-  color: var(--ink-hi);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.prose {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-ui);
-  color: var(--ink-hi);
-  overflow-wrap: anywhere;
-}
-
-.output {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-ui);
-  color: var(--ink-mid);
+  composes: proseLines from "../../../../styles/text.module.css";
 }

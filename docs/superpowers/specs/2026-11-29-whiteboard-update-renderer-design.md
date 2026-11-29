@@ -56,11 +56,17 @@ One new tool-renderer descriptor in the web frontend:
      already its own summary line.
 - **Empty note**: the tool's clearing request. The row says "Cleared its
   note"; the body renders nothing (the descriptor's `hasBody` returns false),
-  so the row offers no disclosure that opens to nothing. A failed call still
-  expands through `ToolCallItem`'s generic failed-row path.
-- Styling: a new `notestools.module.css` using the Notes panel's prose recipe
-  (`--font-sans`, `--font-size-ui`, `--ink-hi`, `pre-wrap`,
-  `overflow-wrap: anywhere`) and the compact-context label idiom.
+  so the row offers no disclosure that opens to nothing - unless another
+  argument block paints (a differing intent, unknown keys, or undecodable
+  text). A failed call still expands through `ToolCallItem`'s generic
+  failed-row path.
+- Styling: `notestools.module.css` composes the shared `proseLines` recipe in
+  `styles/text.module.css` (the Notes panel's read-only agent note composes the
+  same class), and the Intent block uses the shared `Field` in `toolFields.tsx`
+  (the compact-context label idiom).
+- Find in session: the body's painted text is searchable through the
+  descriptor's `bodyTexts` hook (the note, a differing intent, and the argument
+  blocks), so the visible whiteboard is not invisible to Find.
 
 ## Non-goals
 
@@ -96,8 +102,10 @@ recorded `call_notes_agent_set` wire fixtures):
 4. A cleared note renders no body (`hasBody` false, body null).
 5. Malformed arguments render a code block carrying their raw text.
 6. An `intent` equal to the row's description renders once (the row only);
-   with no description it renders in the body.
+   with no description or a different description it renders in the body.
 7. One `ToolCallItem` integration case proves the real row opens to the note.
+8. A Find test searches a word unique to the stored note and lands on it in
+   the mounted row (the descriptor's `bodyTexts`).
 
 Gates: Biome on touched files, `npm run typecheck`, targeted vitest, then
 `make test-web` from the repo root. No Go changes.
@@ -105,8 +113,9 @@ Gates: Biome on touched files, `npm run typecheck`, targeted vitest, then
 ## Documentation
 
 - This design doc is the spec of record.
-- `docs/web-ui/shared-notes.md` gains one sentence under "Transcript
-  updates": the agent's update row opens to the saved whiteboard as written.
+- `docs/web-ui/shared-notes.md` describes the body's content under
+  "Transcript updates": the saved note, the other argument blocks, and the
+  cleared-row behavior.
 - The subsystem map's shared-notes paragraph is unchanged: the projector owns
   the same snapshots; this is a tool-row body.
 
@@ -114,7 +123,10 @@ Gates: Biome on touched files, `npm run typecheck`, targeted vitest, then
 
 - Expanding an agent whiteboard update shows the saved note as readable prose
   with its line structure; no JSON dump and no "Agent note recorded.".
-- A cleared note stays a one-line row with no body disclosure.
+- A cleared note stays a one-line row; a body appears only when another
+  argument block (a differing intent, unknown keys, undecodable text) renders.
+- Find in session finds the words the expanded body paints, including the
+  saved note.
 - The row's summary wording is unchanged from today (shared words), so native
   parity is preserved.
 - All existing tests still pass; `make test-web` green.

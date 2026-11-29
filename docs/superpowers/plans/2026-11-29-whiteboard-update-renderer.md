@@ -39,8 +39,8 @@
 - Modify: `docs/web-ui/shared-notes.md`
 
 **Interfaces:**
-- Consumes: `ToolRenderProps` (`item`, `live`), `registerToolRenderer`, `parseArgs`/`str`/`clip`, `statedIntentOf`, `TOOL_BODY_MAX_CHARS`, `CodeBlock`.
-- Produces: a registered descriptor with `match: "notes_agent_set"`, `icon: "edit"`, `body`, `hasBody`. No `summary` (inherits the shared words).
+- Consumes: `ToolRenderProps` (`item`, `live`), `registerToolRenderer`, `parseArgs`/`str`/`isPlainObject`/`prettyJSON`/`clip`, `hasNoteText`, `TOOL_BODY_MAX_CHARS`, `MCPToolArguments`, `WriteFileBody`, the shared `Field`/`intentTextOf`/`leftoverArgs`/`rawArgsText`/`weakMemo` helpers in `toolFields.tsx`, `CodeBlock`, `Markdown`.
+- Produces: a registered descriptor with `match: "notes_agent_set"`, `icon: "edit"`, `body`, `hasBody`, `bodyTexts`. No `summary` (inherits the shared words).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -54,11 +54,16 @@ test("keeps the shared step words and pins the pencil icon without folding runs"
   expect(d.fold).toBeUndefined();
 });
 
+// The descriptor's body is rendered through one helper, the same shape the
+// committed file uses.
+function renderBody(overrides: Partial<ItemModel>) {
+  const Body = toolRendererFor("notes_agent_set").body!;
+  return render(<Body item={item({ toolName: "notes_agent_set", ...overrides })} live={false} />);
+}
+
 test("renders the canonical stored note with its line breaks and no JSON or confirmation", () => {
   const note = "Fixing the importer.\nNow: checking the exporter.\nNext: report back.";
-  render(<Body item={item({ toolName: "notes_agent_set",
-    argumentsJSON: JSON.stringify({ note: "old argument text" }),
-    output: "Agent note recorded.", raw: { agentNote: note } })} live={false} />);
+  renderBody({ argumentsJSON: JSON.stringify({ note: "old argument text" }), output: "Agent note recorded.", raw: { agentNote: note } });
   expect(screen.getByTestId("whiteboard-note").textContent).toBe(note);
   expect(document.body.textContent).not.toContain("old argument text");
   expect(document.body.textContent).not.toContain("Agent note recorded.");
@@ -66,32 +71,33 @@ test("renders the canonical stored note with its line breaks and no JSON or conf
 
 test("falls back to the note argument when no stored note exists", () => {
   const note = "Mission.\nNow: working.\nNext: done.";
-  render(<Body item={item({ toolName: "notes_agent_set", argumentsJSON: JSON.stringify({ note }) })} live={false} />);
+  renderBody({ argumentsJSON: JSON.stringify({ note }) });
   expect(screen.getByTestId("whiteboard-note").textContent).toBe(note);
 });
 
-test("a cleared note has no body", () => {
-  const cleared = item({ toolName: "notes_agent_set", argumentsJSON: JSON.stringify({ note: "" }),
-    output: "Agent note recorded.", raw: { agentNote: "" } });
-  expect(toolRendererFor("notes_agent_set").hasBody!(cleared)).toBe(false);
+test("a cleared note has no body, including the recorded clearing call", () => {
+  const d = toolRendererFor("notes_agent_set");
+  const cleared = item({ toolName: "notes_agent_set", argumentsJSON: JSON.stringify({ note: "" }), output: "Agent note recorded.", raw: { agentNote: "" } });
+  expect(d.hasBody!(cleared)).toBe(false);
+  const Body = d.body!;
   const { container } = render(<Body item={cleared} live={false} />);
   expect(container.textContent).toBe("");
+  const wired = toolWireStep("call_notes_agent_set");
+  expect(d.hasBody!(wired)).toBe(false);
 });
 
 test("malformed arguments keep their raw text visible", () => {
   const rawText = '{"note": "unterminated';
-  render(<Body item={item({ toolName: "notes_agent_set", argumentsJSON: rawText })} live={false} />);
+  renderBody({ argumentsJSON: rawText });
   expect(screen.getByText(rawText)).toBeTruthy();
 });
 
 test("an intent equal to the row's stated intent renders only on the row; otherwise the body shows it", () => {
-  const same = item({ toolName: "notes_agent_set", description: "Update the whiteboard.",
-    argumentsJSON: JSON.stringify({ note: "N", intent: "Update the whiteboard." }) });
+  const same = item({ toolName: "notes_agent_set", description: "Update the whiteboard.", argumentsJSON: JSON.stringify({ note: "N", intent: "Update the whiteboard." }) });
   const { container: a } = render(<Body item={same} live={false} />);
   expect(a.textContent).not.toContain("Update the whiteboard.");
 
-  const different = item({ toolName: "notes_agent_set", description: "Row words.",
-    argumentsJSON: JSON.stringify({ note: "N", intent: "Different reasons." }) });
+  const different = item({ toolName: "notes_agent_set", description: "Row words.", argumentsJSON: JSON.stringify({ note: "N", intent: "Different reasons." }) });
   render(<Body item={different} live={false} />);
   expect(screen.getByText("Different reasons.")).toBeTruthy();
 });
@@ -107,18 +113,13 @@ Expected: FAIL — cannot resolve `./notesTools`, and `toolRendererFor("notes_ag
 - [ ] **Step 3: Implement the descriptor**
 
 `notesTools.tsx`:
-- `computeParts(item)` returns `{ noteText, intentText, leftovers, rawArgs, output }`.
-- Note source: `raw.agentNote` when `raw` is an object and `agentNote` is a string; else `str(args, "note")` when it is a string. Known-but-empty note means no note text and suppresses output.
-- `intentText`: the `intent` argument when it is a non-blank string different from `statedIntentOf(item)`.
-- Leftovers: keys other than `note` and `intent`; wrong-typed known keys land here too.
-- `rawArgs`: non-empty `argumentsJSON` that `parseArgs` decodes to no keys.
-- `output`: `item.output` only when no note is known.
-- Memoize per item with a `WeakMap` (as `compactContext.tsx` does).
-- `NotesAgentSetBody` renders: raw-args `CodeBlock`, `Intent` field, the note as `<p data-testid="whiteboard-note" className={CLASS.note}>{clip(noteText, TOOL_BODY_MAX_CHARS)}</p>`, leftover JSON `CodeBlock`, and the output as plain text.
-- `hasBody` mirrors what the body renders.
-- Register with `match: "notes_agent_set"`, `icon: "edit"`, `body`, `hasBody`.
+- `computeParts(item)` returns `{ noteText, intentText, leftovers, rawArgs, output, hasBody }`; `hasBody` is the same decision the body renders from.
+- Note source: `raw.agentNote` when `raw` is a plain object and `agentNote` is a string (`isPlainObject` + `str`); else `str(args, "note")` when it is a string. A known-but-empty note means no note text and suppresses output, judged with the Notes panel's `hasNoteText`.
+- `intentText`, the leftover reducer, the raw-args fallback and the per-item memo come from the shared `toolFields.tsx` helpers, as `compactContext.tsx` uses them.
+- `NotesAgentSetBody` renders: `MCPToolArguments`, the `Intent` block (`Field`, `Markdown`, clipped), the note as `<p data-testid="whiteboard-note" className={CLASS.note}>{clip(noteText, TOOL_BODY_MAX_CHARS)}</p>`, leftover JSON `CodeBlock`, and the output through `WriteFileBody` when the parts allow it.
+- Register with `match: "notes_agent_set"`, `icon: "edit"`, `body`, `hasBody`, and `bodyTexts` (the painted note, differing intent and argument blocks, so Find lands on them).
 
-`notestools.module.css`: `.note` uses the Notes panel prose recipe; `.field`/`.label` use the compact-context label idiom.
+`notestools.module.css`: `.note` composes the shared `prose` recipe in `styles/text.module.css` (the Notes panel's read-only agent note composes the same class).
 
 `tools/index.ts`: add `import "./notesTools";`.
 

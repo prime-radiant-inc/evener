@@ -16,18 +16,15 @@
 
 import type { ItemModel } from "@evener/appwire-client";
 import { clip, parseArgs, str } from "@evener/appwire-client";
-import type { ReactNode } from "react";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MCPToolArguments } from "../MCPToolArguments";
-import { statedIntentOf } from "../ToolRow";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import { TOOL_BODY_MAX_CHARS, WriteFileBody } from "./bodies";
 import styles from "./compactcontext.module.css";
+import { Field, intentTextOf, leftoverArgs, rawArgsText, weakMemo } from "./toolFields";
 
 const CLASS = {
-  field: requireClass(styles.field, "compactcontext.module.css", "field"),
-  label: requireClass(styles.label, "compactcontext.module.css", "label"),
   skills: requireClass(styles.skills, "compactcontext.module.css", "skills"),
 };
 
@@ -58,6 +55,7 @@ interface CompactContextParts {
   // the body keeps showing it rather than hiding the call's only content.
   rawArgs: string | undefined;
   output: string | undefined;
+  hasBody: boolean;
 }
 
 function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output">): CompactContextParts {
@@ -66,15 +64,6 @@ function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "o
   const instructions = str(args, "compaction_instructions");
   const skills = reloadSkillsOf(args);
   const intent = str(args, "intent");
-  const trimmedIntent = intent?.trim();
-
-  // The row renders the stated intent by the row's own rule (ToolRow's
-  // statedIntentOf: a blank description means no stated intent). The body
-  // renders the intent argument only when the row is not already showing
-  // it: an argument that differs from the stated intent, or a row with no
-  // stated intent at all. Never duplicated, never dropped.
-  const intentText =
-    trimmedIntent !== undefined && trimmedIntent !== "" && trimmedIntent !== statedIntentOf(item) ? intent : undefined;
 
   // Everything the pretty blocks did not consume: keys outside the tool's
   // schema, and known keys whose values came in the wrong type (a
@@ -92,59 +81,36 @@ function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "o
   // additional-arguments block. A wrong-typed (non-string) intent stays
   // unconsumed and surfaces there.
   if (intent !== undefined) consumed.add("intent");
-  // A null-prototype accumulator, the reducer's own idiom for the same
-  // hazard (reducer.ts's prunedForStringify): a key literally named
-  // __proto__ assigns as an own property instead of invoking the prototype
-  // setter, so it survives into the block like the generic dump shows it.
-  const leftovers: Record<string, unknown> = Object.create(null);
-  for (const [key, value] of Object.entries(args)) {
-    if (consumed.has(key) || (key === "reload_skills" && value === null)) continue;
-    leftovers[key] = value;
-  }
+  const leftovers = leftoverArgs(args, consumed, (key, value) => key === "reload_skills" && value === null);
 
+  const intentText = intentTextOf(item, intent);
   // An empty-string note is the tool's clearing request and renders nothing;
   // a whitespace-only note is a real pinned note (session_tools_compact.go
   // pins any non-empty string), so it renders like any other.
+  const noteText = note || undefined;
+  const instructionsText = instructions || undefined;
+  const rawArgs = rawArgsText(item.argumentsJSON, args);
+  const output = item.output || undefined;
   return {
     intentText,
-    noteText: note || undefined,
-    instructionsText: instructions || undefined,
+    noteText,
+    instructionsText,
     skills,
     leftovers,
-    rawArgs:
-      item.argumentsJSON !== undefined && item.argumentsJSON.trim() !== "" && Object.keys(args).length === 0
-        ? item.argumentsJSON
-        : undefined,
-    output: item.output || undefined,
+    rawArgs,
+    output,
+    hasBody:
+      intentText !== undefined ||
+      noteText !== undefined ||
+      instructionsText !== undefined ||
+      skills !== undefined ||
+      Object.keys(leftovers).length > 0 ||
+      rawArgs !== undefined ||
+      output !== undefined,
   };
 }
 
-// Items are immutable and a streaming delta builds a new item object, so a
-// weakly-keyed memo makes hasBody - which the row calls on every render,
-// collapsed or not - and the expanded body share one computation instead of
-// re-parsing a multi-KB argumentsJSON each time. Entries die with their
-// items.
-const partsMemo = new WeakMap<object, CompactContextParts>();
-
-function compactContextParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output">): CompactContextParts {
-  const cached = partsMemo.get(item);
-  if (cached !== undefined) return cached;
-  const parts = computeParts(item);
-  partsMemo.set(item, parts);
-  return parts;
-}
-
-// One labeled block per request field: the label idiom (meta-table style:
-// sentence-case caption-size sans) is shared, so the blocks cannot drift
-// apart in structure.
-function Field({ label, section, children }: { label: string; section: string; children: ReactNode }) {
-  return (
-    <div className={CLASS.field} data-section={section}>
-      <div className={CLASS.label}>{label}</div>
-      {children}
-    </div>
-  );
-}
+const compactContextParts = weakMemo(computeParts);
 
 function CompactContextBody({ item, live }: ToolRenderProps) {
   const { intentText, noteText, instructionsText, skills, leftovers, rawArgs } = compactContextParts(item);
@@ -197,15 +163,6 @@ registerToolRenderer({
   // keeps the expandable body, and a failed call is never bodyless
   // (ToolCallItem).
   hasBody(item) {
-    const { intentText, noteText, instructionsText, skills, leftovers, rawArgs, output } = compactContextParts(item);
-    return (
-      intentText !== undefined ||
-      noteText !== undefined ||
-      instructionsText !== undefined ||
-      skills !== undefined ||
-      Object.keys(leftovers).length > 0 ||
-      rawArgs !== undefined ||
-      output !== undefined
-    );
+    return compactContextParts(item).hasBody;
   },
 });

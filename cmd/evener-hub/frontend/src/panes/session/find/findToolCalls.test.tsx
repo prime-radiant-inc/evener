@@ -223,6 +223,37 @@ test("a call's argument values are searched, its JSON syntax is not", async () =
   expect(count()).toBe(0);
 });
 
+// A descriptor with its own body paints text the generic-arguments pass no
+// longer sees: the whiteboard note lives in the result's producer state, and
+// the body renders it instead of the argument JSON.
+test("a whiteboard note's words are searched through the descriptor's body text", async () => {
+  const note = "Fixing the importer.\nNow: the needle exporter.";
+  const model = modelOf([
+    turn([
+      call("c1", {
+        toolName: "notes_agent_set",
+        argumentsJSON: JSON.stringify({ note }),
+        output: "Agent note recorded.",
+        raw: { agentNote: note },
+      }),
+    ]),
+  ]);
+  render(<Harness model={model} config={TOOLS} />);
+
+  act(() => requestFindInSession(REF, { query: "needle exporter" }));
+  await waitFor(() => expect(count()).toBe(1));
+  await waitFor(() => {
+    expect(callRow("c1")?.querySelector('[data-testid="tool-call-body"]')?.textContent).toContain("needle exporter");
+    expect(painted("evener-find-current")).toContain("needle exporter");
+  });
+
+  // The body hides the confirmation while it renders the note, so Find does not
+  // count words the row no longer paints.
+  act(() => requestFindInSession(REF, { query: "Agent note recorded." }));
+  await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));
+  expect(count()).toBe(0);
+});
+
 test("a call's error text is searched and landed on once its body opens", async () => {
   const model = modelOf([
     turn([

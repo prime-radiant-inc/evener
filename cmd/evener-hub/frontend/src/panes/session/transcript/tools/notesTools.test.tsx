@@ -8,6 +8,7 @@
 // docs/superpowers/specs/2026-11-29-whiteboard-update-renderer-design.md.
 
 import { type ItemModel, makeTranscriptDisplayConfig, type TurnModel, toolStepSummary } from "@evener/appwire-client";
+import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { render, screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
@@ -59,6 +60,26 @@ test("an unrelated raw state does not hide the argument note", () => {
   const note = "Mission.\nNow: working.";
   renderBody({ argumentsJSON: JSON.stringify({ note }), raw: { something: true } });
   expect(screen.getByTestId("whiteboard-note").textContent).toBe(note);
+
+  // A differently-shaped state (the note nested, not top-level) is no state at all.
+  renderBody({ argumentsJSON: JSON.stringify({ note }), raw: { state: { agentNote: "nested" } } });
+  expect(screen.getAllByTestId("whiteboard-note").at(-1)?.textContent).toBe(note);
+});
+
+test("a result-only item renders the stored note without the call's arguments", () => {
+  const note = "Mission.\nNow: the call item is on an earlier page.";
+  renderBody({ raw: { agentNote: note } });
+  expect(screen.getByTestId("whiteboard-note").textContent).toBe(note);
+});
+
+test("a whitespace-only note is the clearing value, as the server normalizes it", () => {
+  const d = toolRendererFor("notes_agent_set");
+  const blank = item({
+    toolName: "notes_agent_set",
+    argumentsJSON: JSON.stringify({ note: "   " }),
+    raw: { agentNote: "" },
+  });
+  expect(d.hasBody!(blank)).toBe(false);
 });
 
 test("a cleared whiteboard renders no body", () => {
@@ -73,6 +94,23 @@ test("a cleared whiteboard renders no body", () => {
   const Body = d.body!;
   const { container } = render(<Body item={cleared} live={false} />);
   expect(container.textContent).toBe("");
+
+  // The recorded clearing call (agent/testdata/toolwire/calls.json) is the
+  // same shape the daemon sends: raw state carries the normalized empty note.
+  const wired = toolWireStep("call_notes_agent_set");
+  expect(d.hasBody!(wired)).toBe(false);
+  expect(render(<Body item={wired} live={false} />).container.textContent).toBe("");
+
+  // Clearing the note leaves a body only when another argument block paints.
+  const clearWithIntent = item({
+    toolName: "notes_agent_set",
+    argumentsJSON: JSON.stringify({ note: "", intent: "Fresh start." }),
+    raw: { agentNote: "" },
+  });
+  expect(d.hasBody!(clearWithIntent)).toBe(true);
+  const clearedView = render(<Body item={clearWithIntent} live={false} />);
+  expect(within(clearedView.container).getByText("Fresh start.")).toBeTruthy();
+  expect(within(clearedView.container).queryByTestId("whiteboard-note")).toBeNull();
 });
 
 test("malformed arguments keep their raw text visible", () => {
@@ -101,6 +139,11 @@ test("an intent that differs from the row's stated intent renders in the body", 
     argumentsJSON: JSON.stringify({ note: "Mission.", intent: "Different reasons." }),
   });
   expect(screen.getByText("Different reasons.")).toBeTruthy();
+});
+
+test("an intent on a row with no stated intent renders in the body", () => {
+  renderBody({ argumentsJSON: JSON.stringify({ note: "Mission.", intent: "Only in the body." }) });
+  expect(screen.getByText("Only in the body.")).toBeTruthy();
 });
 
 test("clips a note longer than the shared body budget", () => {
