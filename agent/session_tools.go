@@ -565,8 +565,6 @@ func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishRea
 	s.responseSideEffectsMu.Unlock()
 	closeToolEvent()
 
-	s.steerReactiveToolDisclosure(call.Name, res, outputRef)
-
 	if early := s.runPostToolHooks(ctx, call, res); early != nil {
 		return *early
 	}

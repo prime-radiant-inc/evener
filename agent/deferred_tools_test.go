@@ -115,6 +115,18 @@ func assertReactiveDisclosureRequiresIntent(t *testing.T, label, text, wantTool 
 	t.Fatalf("%s: reactive disclosure did not contain %q:\n%s", label, wantTool, jsonLine)
 }
 
+// execToolRoundForTest executes one tool call and runs the post-tool-round
+// disclosure seam that persistToolResults invokes after every tool batch.
+func execToolRoundForTest(t *testing.T, s *Session, call llm.ToolCallData) tool.ExecResult {
+	t.Helper()
+	ctx := tripwireCtx(t)
+	res := s.execTool(ctx, call, "")
+	if err := s.maybeDiscloseGuidesForToolRound(ctx, []llm.ToolCallData{call}, []tool.ExecResult{res}); err != nil {
+		t.Fatalf("maybeDiscloseGuidesForToolRound(%s): %v", call.Name, err)
+	}
+	return res
+}
+
 func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1612,7 +1624,7 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 	}
 
 	// First use_skill("using-worktrees") returns clean skill content and steers manage_worktree schema once.
-	res1 := sess.execTool(tripwireCtx(t), useSkillCall("s1", "using-worktrees"), "")
+	res1 := execToolRoundForTest(t, sess, useSkillCall("s1", "using-worktrees"))
 	if res1.IsError {
 		t.Fatalf("use_skill(using-worktrees) failed: %s", res1.Output)
 	}
@@ -1631,7 +1643,7 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 		t.Fatalf("use_skill disclosure should direct native calls without call_tool: %s", msgs1[0].Text)
 	}
 	// Second invocation is idempotent: schema is not injected again.
-	res2 := sess.execTool(tripwireCtx(t), useSkillCall("s2", "using-worktrees"), "")
+	res2 := execToolRoundForTest(t, sess, useSkillCall("s2", "using-worktrees"))
 	if res2.IsError {
 		t.Fatalf("second use_skill(using-worktrees) failed: %s", res2.Output)
 	}
@@ -1643,7 +1655,7 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 	}
 
 	// use_skill("running-jobs") discloses deferred job tools without re-disclosing preloaded delegate or <available_agents>.
-	jobsRes := sess.execTool(tripwireCtx(t), useSkillCall("s3", "running-jobs"), "")
+	jobsRes := execToolRoundForTest(t, sess, useSkillCall("s3", "running-jobs"))
 	if jobsRes.IsError {
 		t.Fatalf("use_skill(running-jobs) failed: %s", jobsRes.Output)
 	}
@@ -1743,7 +1755,7 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 			t.Fatalf("NewSession: %v", err)
 		}
 		defer lsess.Close()
-		res := lsess.execTool(tripwireCtx(t), useSkillCall("u-fail", "running-jobs"), "")
+		res := execToolRoundForTest(t, lsess, useSkillCall("u-fail", "running-jobs"))
 		if !res.IsError || !errors.Is(res.Err, tool.ErrCompleteOutputExceedsLimit) {
 			t.Fatalf("expected ErrCompleteOutputExceedsLimit, got IsError=%v Err=%v Output=%q", res.IsError, res.Err, res.Output)
 		}
@@ -1776,12 +1788,12 @@ func TestReactiveDisclosuresOnBackgroundShellTruncationAndCompactNudge(t *testin
 	defer sess.Close()
 
 	// Background shell command queues job_watch/job_status/job_stop/job_list via steering once without mutating tool_result.
-	bg1 := sess.execTool(tripwireCtx(t), llm.ToolCallData{
+	bg1 := execToolRoundForTest(t, sess, llm.ToolCallData{
 		ID:        "sh-1",
 		Name:      "shell",
 		Type:      "function",
 		Arguments: json.RawMessage(`{"command":"echo bg-job-one","mode":"background","intent":"Testing background shell disclosure"}`),
-	}, "")
+	})
 	if bg1.IsError {
 		t.Fatalf("background shell failed: %s", bg1.Output)
 	}
@@ -1801,12 +1813,12 @@ func TestReactiveDisclosuresOnBackgroundShellTruncationAndCompactNudge(t *testin
 		t.Errorf("background shell steering must not mention call_tool:\n%s", msgs[0].Text)
 	}
 
-	bg2 := sess.execTool(tripwireCtx(t), llm.ToolCallData{
+	bg2 := execToolRoundForTest(t, sess, llm.ToolCallData{
 		ID:        "sh-2",
 		Name:      "shell",
 		Type:      "function",
 		Arguments: json.RawMessage(`{"command":"echo bg-job-two","mode":"background","intent":"Testing second background shell"}`),
-	}, "")
+	})
 	if bg2.IsError {
 		t.Fatalf("second background shell failed: %s", bg2.Output)
 	}
@@ -1815,12 +1827,12 @@ func TestReactiveDisclosuresOnBackgroundShellTruncationAndCompactNudge(t *testin
 	}
 
 	// Windowed/truncated shell result queues read_transcript via steering once without expanding tool_result.
-	big := sess.execTool(tripwireCtx(t), llm.ToolCallData{
+	big := execToolRoundForTest(t, sess, llm.ToolCallData{
 		ID:        "sh-3",
 		Name:      "shell",
 		Type:      "function",
 		Arguments: json.RawMessage(`{"command":"seq 1 3000","intent":"Testing job ref read_transcript disclosure"}`),
-	}, "")
+	})
 	if strings.Contains(big.Output, `"name":"read_transcript"`) {
 		t.Fatalf("windowed shell output mutated tool_result with schema:\n%s", big.Output)
 	}
@@ -1841,7 +1853,7 @@ func TestReactiveDisclosuresOnBackgroundShellTruncationAndCompactNudge(t *testin
 	sessArt.registerTool("huge_probe", "test-only huge output", map[string]any{"type": "object", "properties": map[string]any{}}, func(context.Context, any) (any, error) {
 		return strings.Repeat("x", 25_000), nil
 	})
-	artRes := sessArt.execTool(tripwireCtx(t), llm.ToolCallData{ID: "art-1", Name: "huge_probe", Type: "function", Arguments: json.RawMessage(`{"intent":"Testing artifact disclosure"}`)}, "")
+	artRes := execToolRoundForTest(t, sessArt, llm.ToolCallData{ID: "art-1", Name: "huge_probe", Type: "function", Arguments: json.RawMessage(`{"intent":"Testing artifact disclosure"}`)})
 	if !strings.Contains(artRes.Output, "artifact:") {
 		t.Fatalf("truncated artifact result missing artifact ref:\n%s", artRes.Output)
 	}
@@ -2124,12 +2136,12 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 		}
 		defer sess.Close()
 
-		badRes := sess.execTool(tripwireCtx(t), llm.ToolCallData{
+		badRes := execToolRoundForTest(t, sess, llm.ToolCallData{
 			ID:        "d-bad",
 			Name:      "delegate",
 			Type:      "function",
 			Arguments: json.RawMessage(`{"prompt":""}`),
-		}, "")
+		})
 		if !badRes.IsError {
 			t.Fatalf("invalid delegate unexpectedly succeeded: %s", badRes.Output)
 		}
@@ -2137,12 +2149,12 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 			t.Fatalf("failed delegate queued unexpected steering disclosure: %+v", msgs)
 		}
 
-		okRes := sess.execTool(tripwireCtx(t), llm.ToolCallData{
+		okRes := execToolRoundForTest(t, sess, llm.ToolCallData{
 			ID:        "d-ok",
 			Name:      "delegate",
 			Type:      "function",
 			Arguments: json.RawMessage(`{"prompt":"return ok","delegation_allowance":0}`),
-		}, "")
+		})
 		if okRes.IsError {
 			t.Fatalf("valid delegate failed: %s", okRes.Output)
 		}
@@ -2176,14 +2188,15 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 		sess.jobManager.clock = clk
 
 		ctx := tripwireCtx(t)
+		autoBGCall := llm.ToolCallData{
+			ID:        "sh-auto-bg",
+			Name:      "shell",
+			Type:      "function",
+			Arguments: idleShellJSON(`,"intent":"Testing auto-backgrounded shell disclosure"`),
+		}
 		resCh := make(chan tool.ExecResult, 1)
 		go func() {
-			resCh <- sess.execTool(ctx, llm.ToolCallData{
-				ID:        "sh-auto-bg",
-				Name:      "shell",
-				Type:      "function",
-				Arguments: idleShellJSON(`,"intent":"Testing auto-backgrounded shell disclosure"`),
-			}, "")
+			resCh <- sess.execTool(ctx, autoBGCall, "")
 		}()
 		timerReady := make(chan struct{})
 		go func() {
@@ -2221,6 +2234,9 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 			_, _ = sess.jobManager.stop(st.JobID)
 			waitForShellDone(t, sess.jobManager, st.JobID)
 		}()
+		if err := sess.maybeDiscloseGuidesForToolRound(ctx, []llm.ToolCallData{autoBGCall}, []tool.ExecResult{res}); err != nil {
+			t.Fatalf("maybeDiscloseGuidesForToolRound(auto-bg): %v", err)
+		}
 
 		msgs := sess.drainSteeringForCommunicate()
 		if len(msgs) != 1 {
@@ -2241,9 +2257,15 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 			t.Fatalf("NewSession(timed out fg): %v", err)
 		}
 		defer sessFG.Close()
-		sessFG.steerReactiveToolDisclosure("shell", tool.ExecResult{
+		fgCall := llm.ToolCallData{ID: "sh-fg-to", Name: "shell", Type: "function"}
+		fgRes := tool.ExecResult{
+			CallID:    "sh-fg-to",
+			ToolName:  "shell",
 			ToolState: json.RawMessage(`{"job_id":"job_timedout_fg","mode":"foreground","timed_out":true}`),
-		}, "")
+		}
+		if err := sessFG.maybeDiscloseGuidesForToolRound(ctx, []llm.ToolCallData{fgCall}, []tool.ExecResult{fgRes}); err != nil {
+			t.Fatalf("maybeDiscloseGuidesForToolRound(fg timeout): %v", err)
+		}
 		fgMsgs := sessFG.drainSteeringForCommunicate()
 		if len(fgMsgs) != 1 {
 			t.Fatalf("steering messages after timed-out foreground shell = %d, want 1 (%+v)", len(fgMsgs), fgMsgs)
@@ -2294,12 +2316,12 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 
 	startBG := func(id string) {
 		t.Helper()
-		res := sess.execTool(ctx, llm.ToolCallData{
+		res := execToolRoundForTest(t, sess, llm.ToolCallData{
 			ID:        id,
 			Name:      "shell",
 			Type:      "function",
 			Arguments: idleShellJSON(`,"mode":"background"`),
-		}, "")
+		})
 		if res.IsError {
 			t.Fatalf("background shell %s failed: %s", id, res.Output)
 		}
@@ -2354,4 +2376,259 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 	if strings.Contains(repeatPostBad.Output, `"name":"manage_worktree"`) {
 		t.Fatalf("non-compacting turn unexpectedly cleared disclosedToolSchemas: %q", repeatPostBad.Output)
 	}
+}
+
+func TestToolRoundDisclosuresShareClassificationAcrossGuidesAndSchemas(t *testing.T) {
+	t.Parallel()
+	wantJobAndTranscript := []string{
+		`"name":"job_watch"`,
+		`"name":"job_status"`,
+		`"name":"job_stop"`,
+		`"name":"job_list"`,
+		`"name":"read_transcript"`,
+	}
+
+	t.Run("foreground_timeout_triggers_both_guide_and_schemas_at_tool_round_seam", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		c := llm.NewClient()
+		c.Register(&fakeAdapter{name: "openai"})
+		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:      t.TempDir(),
+			AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer sess.Close()
+
+		call := llm.ToolCallData{ID: "sh-to", Name: "shell", Type: "function", Arguments: json.RawMessage(`{"command":"sleep 10"}`)}
+		res := tool.ExecResult{
+			CallID:    "sh-to",
+			ToolName:  "shell",
+			ToolState: json.RawMessage(`{"job_id":"job_timedout_fg","mode":"foreground","timed_out":true}`),
+		}
+		if err := sess.maybeDiscloseGuidesForToolRound(tripwireCtx(t), []llm.ToolCallData{call}, []tool.ExecResult{res}); err != nil {
+			t.Fatalf("maybeDiscloseGuidesForToolRound: %v", err)
+		}
+		// Guide activation and deferred schema disclosure must both fire from the same round classification.
+		sess.mu.Lock()
+		hasRunningJobsGuide := slices.ContainsFunc(sess.skillLifecycle.Obligations, func(o schema.SkillDeliveryObligation) bool {
+			return o.Identity.Name == "running-jobs"
+		})
+		sess.mu.Unlock()
+		if !hasRunningJobsGuide {
+			t.Fatal("foreground timeout did not activate running-jobs guide at post-tool-round seam")
+		}
+		msgs := sess.drainSteeringForCommunicate()
+		if len(msgs) != 1 {
+			t.Fatalf("steering messages after foreground timeout = %d, want 1 (%+v)", len(msgs), msgs)
+		}
+		for _, want := range wantJobAndTranscript {
+			if !strings.Contains(msgs[0].Text, want) {
+				t.Errorf("foreground timeout steering missing %q:\n%s", want, msgs[0].Text)
+			}
+		}
+	})
+
+	t.Run("failed_shell_and_non_creating_delegate_trigger_neither_guide_nor_schemas", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		c := llm.NewClient()
+		c.Register(&fakeAdapter{name: "openai"})
+		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:         t.TempDir(),
+			MaxSubagentDepth: 2,
+			AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer sess.Close()
+
+		calls := []llm.ToolCallData{
+			{ID: "sh-err", Name: "shell", Type: "function", Arguments: json.RawMessage(`{"command":"bad","mode":"background"}`)},
+			{ID: "d-empty", Name: "delegate", Type: "function", Arguments: json.RawMessage(`{"prompt":"x"}`)},
+		}
+		results := []tool.ExecResult{
+			{CallID: "sh-err", ToolName: "shell", IsError: true, ToolState: json.RawMessage(`{"job_id":"job_err","mode":"background"}`)},
+			{CallID: "d-empty", ToolName: "delegate", Output: `{"status":"noop"}`, FullOutput: `{"status":"noop"}`},
+		}
+		if err := sess.maybeDiscloseGuidesForToolRound(tripwireCtx(t), calls, results); err != nil {
+			t.Fatalf("maybeDiscloseGuidesForToolRound: %v", err)
+		}
+		sess.mu.Lock()
+		obligations := len(sess.skillLifecycle.Obligations)
+		disclosed := len(sess.disclosedToolSchemas)
+		sess.mu.Unlock()
+		if obligations != 0 || disclosed != 0 {
+			t.Fatalf("failed shell / non-creating delegate triggered obligations=%d disclosed=%d, want 0/0", obligations, disclosed)
+		}
+		if msgs := sess.drainSteeringForCommunicate(); len(msgs) != 0 {
+			t.Fatalf("failed shell / non-creating delegate queued steering: %+v", msgs)
+		}
+	})
+
+	t.Run("disabled_guides_still_deliver_deferred_schemas_for_delegate_and_truncated_output", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		childClient := llm.NewClient()
+		childClient.Register(newFakeAdapter("openai", repeatFinalResponse(4, "child done")...))
+		registerTestSessionNamer(childClient)
+
+		delArgs := json.RawMessage(`{"prompt":"return ok","delegation_allowance":0}`)
+		c := llm.NewClient()
+		adapter := newFakeAdapter("openai",
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(
+					llm.ToolCallData{ID: "d1", Name: "delegate", Type: "function", Arguments: delArgs},
+					llm.ToolCallData{ID: "art1", Name: "huge_probe", Type: "function", Arguments: json.RawMessage(`{"intent":"Trigger artifact retention"}`)},
+				)
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(
+					llm.ToolCallData{ID: "d2", Name: "delegate", Type: "function", Arguments: delArgs},
+				)
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c1", "done"))
+			},
+		)
+		c.Register(adapter)
+
+		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:         t.TempDir(),
+			MaxSubagentDepth: 2,
+			NonInteractive:   true,
+			TurnEndsProcess:  true,
+			AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+			testOnly:         testConfig{childClientFactory: func() *llm.Client { return childClient }},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer sess.Close()
+		// Disable all bundled guides while leaving deferred tool schemas active.
+		sess.mu.Lock()
+		for name, entry := range sess.skills.Entries {
+			entry.Controls.DisableModelInvocation = true
+			sess.skills.Entries[name] = entry
+		}
+		sess.mu.Unlock()
+		sess.registerTool("huge_probe", "test huge output", map[string]any{"type": "object", "properties": map[string]any{}}, func(context.Context, any) (any, error) {
+			return strings.Repeat("y", 25_000), nil
+		})
+
+		if _, err := sess.ProcessInput(tripwireCtx(t), "launch delegate and read huge output with guides disabled", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		reqs := adapter.Requests()
+		if len(reqs) < 3 {
+			t.Fatalf("requests = %d, want at least 3", len(reqs))
+		}
+		if got := countSkillContextEnvelopes(t, reqs[1], "running-jobs"); got != 0 {
+			t.Fatalf("disabled running-jobs guide emitted %d envelopes, want 0", got)
+		}
+		if got := countSkillContextEnvelopes(t, reqs[1], "reading-transcripts"); got != 0 {
+			t.Fatalf("disabled reading-transcripts guide emitted %d envelopes, want 0", got)
+		}
+		countSchemaMsgs := func(msgs []llm.Message, needle string) int {
+			n := 0
+			for _, m := range msgs {
+				if m.Role == llm.RoleUser && strings.Contains(m.Text(), "<system-notification>") && strings.Contains(m.Text(), needle) {
+					n++
+				}
+			}
+			return n
+		}
+		for _, want := range wantJobAndTranscript {
+			if got := countSchemaMsgs(reqs[1].Messages, want); got != 1 {
+				t.Errorf("round 1 with disabled guides: schema messages matching %q = %d, want 1", want, got)
+			}
+			if got := countSchemaMsgs(reqs[2].Messages, want); got != 1 {
+				t.Errorf("round 2 with disabled guides: schema messages matching %q = %d, want 1 (idempotent)", want, got)
+			}
+		}
+	})
+
+	t.Run("enabled_guides_and_schemas_agree_on_delegate_and_truncated_output", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		childClient := llm.NewClient()
+		childClient.Register(newFakeAdapter("openai", repeatFinalResponse(4, "child done")...))
+		registerTestSessionNamer(childClient)
+
+		delArgs := json.RawMessage(`{"prompt":"return ok","delegation_allowance":0}`)
+		c := llm.NewClient()
+		adapter := newFakeAdapter("openai",
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(
+					llm.ToolCallData{ID: "d1", Name: "delegate", Type: "function", Arguments: delArgs},
+					llm.ToolCallData{ID: "art1", Name: "huge_probe", Type: "function", Arguments: json.RawMessage(`{"intent":"Trigger artifact retention"}`)},
+				)
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(
+					llm.ToolCallData{ID: "d2", Name: "delegate", Type: "function", Arguments: delArgs},
+					llm.ToolCallData{ID: "art2", Name: "huge_probe", Type: "function", Arguments: json.RawMessage(`{"intent":"Repeat artifact retention"}`)},
+				)
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("c1", "done"))
+			},
+		)
+		c.Register(adapter)
+
+		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:         t.TempDir(),
+			MaxSubagentDepth: 2,
+			NonInteractive:   true,
+			TurnEndsProcess:  true,
+			AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+			testOnly:         testConfig{childClientFactory: func() *llm.Client { return childClient }},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		defer sess.Close()
+		sess.registerTool("huge_probe", "test huge output", map[string]any{"type": "object", "properties": map[string]any{}}, func(context.Context, any) (any, error) {
+			return strings.Repeat("z", 25_000), nil
+		})
+
+		if _, err := sess.ProcessInput(tripwireCtx(t), "launch delegate and read huge output", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		reqs := adapter.Requests()
+		if len(reqs) < 3 {
+			t.Fatalf("requests = %d, want at least 3", len(reqs))
+		}
+		if !reflect.DeepEqual(reqs[0].Tools, reqs[1].Tools) || !reflect.DeepEqual(reqs[1].Tools, reqs[2].Tools) {
+			t.Fatal("req.Tools mutated across rounds")
+		}
+		for _, guide := range []string{"running-jobs", "reading-transcripts"} {
+			if got := countSkillContextEnvelopes(t, reqs[1], guide); got != 1 {
+				t.Errorf("round 1 guide %q envelopes = %d, want 1", guide, got)
+			}
+			if got := countSkillContextEnvelopes(t, reqs[2], guide); got != 1 {
+				t.Errorf("round 2 guide %q envelopes = %d, want 1 (idempotent)", guide, got)
+			}
+		}
+		countSchemaMsgs := func(msgs []llm.Message, needle string) int {
+			n := 0
+			for _, m := range msgs {
+				if m.Role == llm.RoleUser && strings.Contains(m.Text(), "<system-notification>") && strings.Contains(m.Text(), needle) {
+					n++
+				}
+			}
+			return n
+		}
+		for _, want := range wantJobAndTranscript {
+			if got := countSchemaMsgs(reqs[1].Messages, want); got != 1 {
+				t.Errorf("round 1 schema messages matching %q = %d, want 1", want, got)
+			}
+			if got := countSchemaMsgs(reqs[2].Messages, want); got != 1 {
+				t.Errorf("round 2 schema messages matching %q = %d, want 1 (idempotent)", want, got)
+			}
+		}
+	})
 }

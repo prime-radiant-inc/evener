@@ -456,82 +456,33 @@ var skillDeferredToolGroups = map[string][]string{
 	skill.GardeningMemorySkillName:    {"memory_read", "memory_write", "memory_edit", "memory_delete", "memory_search"},
 }
 
-func (s *Session) skillDisclosure(skillName string) (string, []string) {
-	if s == nil {
-		return "", nil
-	}
-	names := skillDeferredToolGroups[skillName]
-	if len(names) == 0 {
-		return "", nil
-	}
-	return s.discloseDeferredTools("", names)
-}
-
-func (s *Session) steerReactiveToolDisclosure(toolName string, res tool.ExecResult, outputRef string) {
+func (s *Session) steerToolRoundSchemaDisclosures(d toolRoundDisclosures) {
 	if s == nil || s.reg == nil {
 		return
 	}
-	var claimed []string
-	var blocks []string
-	needJobControl := false
-	needReadTranscript := outputRef != ""
-	jobLeadNote := "Background job started. Manage or inspect jobs directly:"
-	switch toolName {
-	case "use_skill":
-		if !res.IsError && !res.Rejected && !res.PrevalOnly && len(res.ToolState) > 0 {
-			var st skillToolState
-			if json.Unmarshal(res.ToolState, &st) == nil && st.Outcome.Identity.Name != "" {
-				if note, skillClaimed := s.skillDisclosure(st.Outcome.Identity.Name); note != "" {
-					blocks = append(blocks, note)
-					claimed = append(claimed, skillClaimed...)
-				}
-			}
-		}
-	case "shell":
-		if len(res.ToolState) > 0 {
-			var st struct {
-				JobID    string `json:"job_id"`
-				Mode     string `json:"mode"`
-				TimedOut bool   `json:"timed_out"`
-			}
-			if json.Unmarshal(res.ToolState, &st) == nil && st.JobID != "" {
-				if st.Mode == string(shellModeBackground) || st.TimedOut {
-					needJobControl = true
-				}
-				if st.TimedOut || st.Mode != string(shellModeBackground) {
-					needReadTranscript = true
-				}
-			}
-		}
-	case "delegate":
-		if !res.IsError && !res.Rejected && !res.PrevalOnly {
-			needJobControl = true
-			needReadTranscript = true
-			jobLeadNote = "Delegate started. Manage or inspect delegates directly:"
-		}
-	}
-	if needJobControl {
-		jobNames := []string{"job_watch", "job_status", "job_stop", "job_list"}
-		if note, names := s.discloseDeferredTools(jobLeadNote, jobNames); len(names) > 0 {
-			claimed = append(claimed, names...)
+	var claimed, blocks []string
+	add := func(lead string, names []string) {
+		if note, got := s.discloseDeferredTools(lead, names); len(got) > 0 {
+			claimed = append(claimed, got...)
 			if note != "" {
 				blocks = append(blocks, note)
 			}
 		}
 	}
-	if needReadTranscript {
-		if note, names := s.discloseDeferredTools("", []string{"read_transcript"}); len(names) > 0 {
-			claimed = append(claimed, names...)
-			if note != "" {
-				blocks = append(blocks, note)
-			}
-		}
+	for _, skillName := range d.skillNames {
+		add("", skillDeferredToolGroups[skillName])
+	}
+	if d.guideWants[0] {
+		add(d.jobLeadNote, skillDeferredToolGroups[skill.RunningJobsSkillName])
+	}
+	if d.needReadTranscript {
+		add("", []string{"read_transcript"})
 	}
 	if len(blocks) == 0 {
 		return
 	}
 	kind := events.SteeringKindTranscriptPointer
-	if needJobControl || toolName == "use_skill" {
+	if d.guideWants[0] || len(d.skillNames) > 0 {
 		kind = events.SteeringKindNotification
 	}
 	if err := s.steerKind(strings.Join(blocks, "\n"), kind); err != nil {
