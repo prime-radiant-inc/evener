@@ -62,6 +62,13 @@ type OperationsQuery struct {
 	// Limit is the page size: 0 reads the default, values above the cap are
 	// capped, and a negative limit is refused.
 	Limit int
+	// Latest asks for at most the newest matching record: an active in-flight
+	// operation supersedes settled history, and among settled records the
+	// journal's monotonic terminal Sequence selects the latest settled outcome
+	// (with controller-assigned id breaking ties), so a caller learns the
+	// latest outcome even when an older parent Restart settles after a
+	// higher-id attach-first install.
+	Latest bool
 }
 
 // OperationsPage is one bounded listing of records plus the identity the
@@ -120,7 +127,9 @@ func validateOperationsQuery(q OperationsQuery) error {
 // mutex across the whole read, so the listing describes one record set.
 func readOperationsLocked(state *snapshot, q OperationsQuery) (OperationsPage, error) {
 	limit := q.Limit
-	if limit == 0 {
+	if q.Latest {
+		limit = 1
+	} else if limit == 0 {
 		limit = DefaultOperationsLimit
 	}
 	if limit > MaxOperationsLimit {
@@ -184,17 +193,37 @@ func readOperationsLocked(state *snapshot, q OperationsQuery) (OperationsPage, e
 	// comparison the numeric one (formatAllocatorID); createdAt never
 	// participates. The filters are applied exactly as the request names them.
 	records := make([]Record, 0, limit)
-	for i := range state.Records {
-		record := state.Records[i]
-		if !pageHosts[record.Host] {
-			continue
+	matches := func(record Record) bool {
+		return pageHosts[record.Host] && matchesOperationsQuery(record, q, windowPairs, detailOnly)
+	}
+	if q.Latest {
+		var (
+			best    Record
+			hasBest bool
+		)
+		for i := range state.Records {
+			record := state.Records[i]
+			if !matches(record) {
+				continue
+			}
+			if !hasBest || recordNewerForLatest(record, best) {
+				best = record
+				hasBest = true
+			}
 		}
-		if !matchesOperationsQuery(record, q, windowPairs, detailOnly) {
-			continue
+		if hasBest {
+			records = append(records, cloneRecord(best))
 		}
-		records = append(records, cloneRecord(record))
-		if len(records) == limit {
-			break
+	} else {
+		for i := range state.Records {
+			record := state.Records[i]
+			if !matches(record) {
+				continue
+			}
+			records = append(records, cloneRecord(record))
+			if len(records) == limit {
+				break
+			}
 		}
 	}
 	page.Records = records
@@ -251,6 +280,26 @@ func readOperationsLocked(state *snapshot, q OperationsQuery) (OperationsPage, e
 		page.IncarnationID = incarnation
 	}
 	return page, nil
+}
+
+// recordNewerForLatest orders matching records for Latest reads: genuinely
+// in-flight (pending/running) operations supersede settled and historical
+// orphan-unverified records so active tracking is never hidden by an earlier
+// child install; among non-in-flight records the journal's monotonic terminal
+// Sequence selects the latest settled outcome (outranking historical
+// orphan-unverified records whose Sequence is 0, and letting a failed parent
+// Restart win over an earlier higher-ID attach-first install), with ID
+// breaking ties.
+func recordNewerForLatest(candidate, best Record) bool {
+	candInFlight := candidate.State.InFlight()
+	bestInFlight := best.State.InFlight()
+	if candInFlight != bestInFlight {
+		return candInFlight
+	}
+	if !candInFlight && candidate.Sequence != best.Sequence {
+		return candidate.Sequence > best.Sequence
+	}
+	return candidate.ID > best.ID
 }
 
 // matchesOperationsQuery reports whether a stored identity satisfies the

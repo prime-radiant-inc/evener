@@ -1558,6 +1558,12 @@ export interface HostDeployResponse {
   state: OperationState;
 }
 
+export interface HostDiagnostic {
+  code: string;
+  summary: string;
+  detail?: string;
+}
+
 export interface HostEntry {
   name?: string;
   address: string;
@@ -1627,6 +1633,11 @@ export interface HostOperationsParams {
   incarnationId?: string;
   id?: string;
   limit?: number;
+  /**
+   * Latest asks for the single newest matching record instead of the oldest
+   * page: the read scans in reverse id order and stops at the first match.
+   */
+  latest?: boolean;
 }
 
 export interface HostOperationsResponse {
@@ -1735,6 +1746,12 @@ export interface HostRow {
   os?: string;
   arch?: string;
   lastAttachError?: string;
+  /**
+   * LastAttachDiagnostic is the structured classification of the row's last
+   * attach failure; LastAttachErr carries its Summary. Absent when the row
+   * has no attach failure or was written before the field existed.
+   */
+  lastAttachDiagnostic?: HostDiagnostic;
   midAttach: boolean;
   removed: boolean;
   /**
@@ -3236,6 +3253,7 @@ export interface OperationRecord {
 export interface OperationResult {
   ok: boolean;
   message: string;
+  diagnostic?: HostDiagnostic;
 }
 
 export interface OutputImage {
@@ -5334,6 +5352,10 @@ export interface ThreadListResponse {
   backwardsCursor?: string;
 }
 
+export interface ThreadMetadataReadParams {
+  ref: string;
+}
+
 export interface ThreadModelChangedParams {
   threadId: string;
   ref: string;
@@ -6242,6 +6264,7 @@ export const METHOD_NAMES = [
   "evener/daemon/status",
   "evener/daemon/idle-timeout/set",
   "evener/thread/transcripts/list",
+  "evener/thread/metadata/read",
   "evener/thread/activity/read",
   "evener/thread/delegates/list",
   "evener/thread/jobs/list",
@@ -6931,6 +6954,7 @@ export interface MethodTypes {
   "evener/daemon/status": { params: DaemonStatusParams; result: DaemonStatusResponse };
   "evener/daemon/idle-timeout/set": { params: DaemonIdleTimeoutSetParams; result: DaemonIdleTimeoutSetResponse };
   "evener/thread/transcripts/list": { params: ThreadTranscriptListParams; result: ThreadTranscriptListResponse };
+  "evener/thread/metadata/read": { params: ThreadMetadataReadParams; result: ThreadReadResponse };
   "evener/thread/activity/read": { params: SessionActivityReadParams; result: SessionActivitySummary };
   "evener/thread/delegates/list": { params: SessionActivityListParams; result: SessionDelegatesResponse };
   "evener/thread/jobs/list": { params: SessionActivityListParams; result: SessionJobsResponse };

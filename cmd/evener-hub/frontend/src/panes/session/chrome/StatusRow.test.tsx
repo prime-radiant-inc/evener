@@ -32,6 +32,11 @@ test("phone status CSS reserves a visible model label without dropping fixed fac
   const phoneBlock = /@container \(max-width: 399px\) \{([\s\S]*?)\n\}/.exec(rowCss)?.[1] ?? "";
   expect(phoneBlock).toContain("gap: var(--space-1)");
 
+  const ultraNarrowBlock = /@container \(max-width: 132px\) \{([\s\S]*?)\n\}/.exec(rowCss)?.[1] ?? "";
+  expect(ultraNarrowBlock).toContain(".context");
+  expect(ultraNarrowBlock).toContain(".queue");
+  expect(ultraNarrowBlock).toContain("display: none");
+
   // The trigger's own half of that compression moved behind its shrink prop,
   // so the row no longer pierces the Popover button's DOM.
   const triggerCss = readFileSync(join(here, "modelswitch.module.css"), "utf8");

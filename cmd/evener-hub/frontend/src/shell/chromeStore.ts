@@ -47,6 +47,9 @@ export interface ChromeStoreState {
   setPaneTitleFor(paneId: string, title: string | null): void;
   paneBack: (() => void) | null;
   setPaneBack(handler: (() => void) | null): void;
+  /** Transient desktop yield when both sidebars cannot fit beside the 460px center floor. */
+  railYieldedForOverview: boolean;
+  setRailYieldedForOverview(yielded: boolean): void;
 }
 
 export const chromeStore = createStore<ChromeStoreState>()((set) => ({
@@ -84,6 +87,9 @@ export const chromeStore = createStore<ChromeStoreState>()((set) => ({
     }),
   paneBack: null,
   setPaneBack: (handler) => set({ paneBack: handler }),
+  railYieldedForOverview: false,
+  setRailYieldedForOverview: (yielded) =>
+    set((state) => (state.railYieldedForOverview === yielded ? state : { railYieldedForOverview: yielded })),
 }));
 
 export function useChromeStore<T>(selector: (state: ChromeStoreState) => T): T {
@@ -94,5 +100,11 @@ export function useChromeStore<T>(selector: (state: ChromeStoreState) => T): T {
 // mirrors workspace.ts's resetWorkspaceStoreForTests precedent. No
 // production code should ever call this.
 export function resetChromeStoreForTests(): void {
-  chromeStore.setState({ paneTitle: null, paneTitles: new Map(), paneBack: null, paneDocuments: new Map() });
+  chromeStore.setState({
+    paneTitle: null,
+    paneTitles: new Map(),
+    paneBack: null,
+    paneDocuments: new Map(),
+    railYieldedForOverview: false,
+  });
 }

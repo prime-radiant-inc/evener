@@ -1,19 +1,23 @@
 import { type RefObject, useEffectEvent, useLayoutEffect, useState } from "react";
 import {
+  activeWebLayerElement,
   FLOATING_WEB_LAYER,
   type IPhoneHeader,
   type IPhoneHeaderAction,
   iPhoneCommand,
+  MODAL_WEB_LAYER,
+  observeWebLayerChanges,
   tellIPhoneHost,
 } from "../iPhoneHost";
 
-function containsLayer(node: Node): boolean {
-  return (
-    node instanceof Element && (node.matches(FLOATING_WEB_LAYER) || node.querySelector(FLOATING_WEB_LAYER) !== null)
-  );
+/** Dispatch the document-level mousedown outside-press that Menu and Popover
+ * already listen to, closing non-modal popups before an accepted native
+ * side-toolbar action opens another surface beneath --z-menu. */
+function dismissWebFloatingLayers(): void {
+  document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
 }
 
-type Props = Pick<IPhoneHeader, "id" | "sessionRef" | "title" | "leading" | "collapsed" | "needsYou"> & {
+type Props = Pick<IPhoneHeader, "id" | "sessionRef" | "title" | "leading" | "back" | "collapsed" | "needsYou"> & {
   bar: RefObject<HTMLDivElement | null>;
   edgeToolbar: boolean;
   split: boolean;
@@ -28,6 +32,7 @@ export function IPhoneSessionHeader({
   sessionRef,
   title,
   leading,
+  back,
   needsYou,
   collapsed,
   edgeToolbar,
@@ -38,28 +43,34 @@ export function IPhoneSessionHeader({
   useLayoutEffect(() => {
     const element = bar.current;
     if (!element) return;
+    // The Duo side toolbar sits outside the WebView so non-modal menus never
+    // collide with it; the in-content top header floats over the WebView and
+    // must still yield to floating menus and listboxes.
+    const suppressingSelector = edgeToolbar ? MODAL_WEB_LAYER : FLOATING_WEB_LAYER;
     const measure = () => {
-      setHeight(document.querySelector(FLOATING_WEB_LAYER) ? 0 : element.offsetHeight);
+      setHeight(activeWebLayerElement(suppressingSelector, document) ? 0 : element.offsetHeight);
     };
     measure();
     const resize = new ResizeObserver(measure);
     resize.observe(element);
-    const layers = new MutationObserver((records) => {
-      if (records.some((record) => [...record.addedNodes, ...record.removedNodes].some(containsLayer))) measure();
-    });
-    layers.observe(document.body, { childList: true, subtree: true });
+    const stopLayerObserver = observeWebLayerChanges(suppressingSelector, measure);
     return () => {
       resize.disconnect();
-      layers.disconnect();
+      stopLayerObserver();
     };
-  }, [bar]);
+  }, [bar, edgeToolbar]);
 
   const receive = useEffectEvent((event: MessageEvent) => {
     const command = iPhoneCommand(event);
     if (command?.type !== "headerAction" || command.id !== id) return;
     const action = command.action;
-    if (leading && action === leading) onAction(leading);
-    else if (action === "find" || action === "overview") onAction(action);
+    let accepted: IPhoneHeaderAction | null = null;
+    if (leading && action === leading) accepted = leading;
+    else if (back && action === "back") accepted = "back";
+    else if (action === "find" || action === "overview") accepted = action;
+    if (!accepted) return;
+    dismissWebFloatingLayers();
+    onAction(accepted);
   });
   const shown = height > 0;
   useLayoutEffect(() => {
@@ -80,8 +91,8 @@ export function IPhoneSessionHeader({
     if (height)
       tellIPhoneHost({
         type: "sessionHeader",
-        header: { id, sessionRef, title, leading, needsYou, collapsed, height, split },
+        header: { id, sessionRef, title, leading, ...(back ? { back: true } : {}), needsYou, collapsed, height, split },
       });
-  }, [id, sessionRef, title, leading, needsYou, collapsed, height, split]);
+  }, [id, sessionRef, title, leading, back, needsYou, collapsed, height, split]);
   return null;
 }

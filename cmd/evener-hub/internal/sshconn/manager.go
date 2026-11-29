@@ -697,7 +697,7 @@ func (m *Manager) lostAfterPublish(name string, stale *Channel) error {
 	} else if m.isClosed() {
 		return ErrManagerClosed
 	} else {
-		m.stateAfterFailedAttach(name, generation)
+		m.stateAfterFailedAttach(name, generation, errChannelDropped(name))
 	}
 	return errChannelDropped(name)
 }
@@ -1640,7 +1640,8 @@ func (p pendingRestartState) completedBy(running hubIdentity, facts Preflight) b
 func (p pendingRestartState) validateExecutable(name string, facts Preflight) error {
 	if p.active() && !p.deployment && facts.LaunchCheckKnown && facts.Version != "" &&
 		p.expectedVersion != "" && facts.Version != p.expectedVersion {
-		return fmt.Errorf("%w: host %q executable reports %q, pending launch requires %q; restore the requested executable before retrying", ErrVersionMismatch, name, facts.Version, p.expectedVersion)
+		return fmt.Errorf("%w: %w: host %q executable reports %q, pending launch requires %q; restore the requested executable before retrying",
+			ErrPendingLaunchDrift, ErrVersionMismatch, name, facts.Version, p.expectedVersion)
 	}
 	return nil
 }
@@ -1759,6 +1760,10 @@ func (m *Manager) emit(ev Event) {
 
 func (m *Manager) stateEvent(name string, s State) {
 	m.emit(Event{Host: name, Kind: EventState, State: s})
+}
+
+func (m *Manager) stateEventWithErr(name string, s State, err error) {
+	m.emit(Event{Host: name, Kind: EventState, State: s, Err: err})
 }
 
 func (m *Manager) attachEvent(name string, ch *Channel, s State) {

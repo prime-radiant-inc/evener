@@ -173,7 +173,7 @@ func (m *Manager) Ensure(ctx context.Context, name string) (*Channel, error) {
 			m.stopSupervisor(name)
 			m.stateEvent(name, StateDisconnected)
 		} else {
-			m.stateAfterFailedAttach(name, host.Generation)
+			m.stateAfterFailedAttach(name, host.Generation, err)
 		}
 		lock.Unlock()
 		return nil, err
@@ -188,7 +188,7 @@ func (m *Manager) Ensure(ctx context.Context, name string) (*Channel, error) {
 		// will reconnect. With no predecessor, an active startup loop still owns
 		// recovery; otherwise the state is honestly disconnected.
 		if stale == nil {
-			m.stateAfterFailedAttach(name, host.Generation)
+			m.stateAfterFailedAttach(name, host.Generation, errChannelDropped(name))
 		}
 		lock.Unlock()
 		_ = ch.Close()
@@ -389,7 +389,7 @@ func (m *Manager) AttachUnderGate(ctx context.Context, host hostreg.Host, holder
 			if isTerminal(err) {
 				m.stateEvent(name, StateDisconnected)
 			} else {
-				m.stateAfterFailedAttach(name, host.Generation)
+				m.stateAfterFailedAttach(name, host.Generation, err)
 			}
 		}
 		return nil, nil, err
@@ -402,7 +402,7 @@ func (m *Manager) AttachUnderGate(ctx context.Context, host hostreg.Host, holder
 		// disconnected.
 		_ = ch.Close()
 		if stale == nil {
-			m.stateAfterFailedAttach(name, host.Generation)
+			m.stateAfterFailedAttach(name, host.Generation, errChannelDropped(name))
 		}
 		return nil, nil, errChannelDropped(name)
 	}

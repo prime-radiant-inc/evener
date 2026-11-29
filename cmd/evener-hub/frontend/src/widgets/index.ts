@@ -118,7 +118,7 @@ export { SegmentedControl } from "./segmentedcontrol";
 export type { SelectOption, SelectProps } from "./select";
 export { Select } from "./select";
 export { SendIcon } from "./sendicon";
-export type { SheetProps, SheetSide } from "./sheet";
+export type { SheetDismissControl, SheetProps, SheetSide } from "./sheet";
 export { Sheet } from "./sheet";
 export type { ShellCommandBlockProps } from "./shellcommand";
 export { ShellCommandBlock } from "./shellcommand";

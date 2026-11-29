@@ -164,7 +164,10 @@ func (m *Manager) resolveDarwinOwner(ctx context.Context, host hostreg.Host, fac
 		}
 		if err := m.hubExecutableMatches(ctx, host, d.program); err != nil {
 			if report.Running != nil {
-				return selectedOwner{}, fmt.Errorf("%w: selected launchd executable disagrees", errOwnerEvidence)
+				// Keep the typed mismatch (and ErrRestart) reachable: a client
+				// heals evener_path drift from it, so wrapping must not
+				// replace the cause with the bare owner-evidence sentinel.
+				return selectedOwner{}, fmt.Errorf("%w: selected launchd executable disagrees: %w", errOwnerEvidence, err)
 			}
 			continue
 		}

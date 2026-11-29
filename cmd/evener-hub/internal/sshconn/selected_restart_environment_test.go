@@ -197,7 +197,7 @@ func TestSelectedRestartEnvironmentFileListenerChange(t *testing.T) {
 			rootHomeReads := 0
 			stopped, oldEnvConfigReads := cold, 0
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				switch remote {
 				case "/opt/evener launch-check --json", "/opt/evener launch-check --protocol " + appwire.ProtocolVersion + " --json":
 					return launchContract("release-selected"), nil

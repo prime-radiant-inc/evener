@@ -768,8 +768,9 @@ type recordFile struct {
 // pointer because an absent outcome and a failed outcome are different things,
 // while §10's wire carries both halves of a present result.
 type resultFile struct {
-	OK      *bool  `json:"ok"`
-	Message string `json:"message"`
+	OK         *bool                   `json:"ok"`
+	Message    string                  `json:"message"`
+	Diagnostic *appwire.HostDiagnostic `json:"diagnostic"`
 }
 
 // record maps the decode shape to a record, refusing the two omitted-field
@@ -822,7 +823,7 @@ func decodeProgressAndResult(kind, id string, rawProgress, rawResult json.RawMes
 		if decoded.OK == nil {
 			return nil, nil, fmt.Errorf("%s %q carries a terminal result with no outcome", kind, id)
 		}
-		result = &Result{OK: *decoded.OK, Message: decoded.Message}
+		result = &Result{OK: *decoded.OK, Message: decoded.Message, Diagnostic: decoded.Diagnostic}
 	}
 	return progress, result, nil
 }
@@ -1255,7 +1256,8 @@ var (
 		"controllerRevision", "runningVersion", "runningHealthy", "processStartTime",
 		"freshnessBoundSec", "mintedAt", "expiresAt"}
 	attestationKeys = []string{"operator", "statement", "recordId", "boundaryRef", "observedAt", "unattributed"}
-	resultKeys      = []string{"ok", "message"}
+	resultKeys      = []string{"ok", "message", "diagnostic"}
+	diagnosticKeys  = []string{"code", "summary", "detail"}
 	progressKeys    = []string{"ts", "message"}
 )
 
@@ -1279,17 +1281,19 @@ var ownedObjectKeys = map[string]map[string]struct{}{
 		"progress", "result", "pendingSpawns", "createdAt", "updatedAt", "hostRemoved", "sequence"),
 	// A prior-build record's pending-spawn intents and attestation stay decodable
 	// so their key spellings are judged rather than silently rewritten.
-	"records[].pendingSpawns[]": keysOf("nonce", "platform", "cgroupId", "pgid", "sessionId", "pid", "startTime"),
-	"records[].attestation":     keysOf(attestationKeys...),
-	"records[].result":          keysOf(resultKeys...),
-	"records[].progress[]":      keysOf(progressKeys...),
+	"records[].pendingSpawns[]":   keysOf("nonce", "platform", "cgroupId", "pgid", "sessionId", "pid", "startTime"),
+	"records[].attestation":       keysOf(attestationKeys...),
+	"records[].result":            keysOf(resultKeys...),
+	"records[].result.diagnostic": keysOf(diagnosticKeys...),
+	"records[].progress[]":        keysOf(progressKeys...),
 	"tombstones[]": keysOf("id", "clientOperationId", "host", "kind", "state", "generation",
 		"incarnationId", "orphanResolved", "attestation", "progress", "result", "createdAt", "updatedAt",
 		"hostRemoved", "compactedAt", "compactedSeq"),
-	"tombstones[].attestation": keysOf(attestationKeys...),
-	"tombstones[].result":      keysOf(resultKeys...),
-	"tombstones[].progress[]":  keysOf(progressKeys...),
-	"compactionMarks[]":        keysOf("seq", "hosts"),
+	"tombstones[].attestation":       keysOf(attestationKeys...),
+	"tombstones[].result":            keysOf(resultKeys...),
+	"tombstones[].result.diagnostic": keysOf(diagnosticKeys...),
+	"tombstones[].progress[]":        keysOf(progressKeys...),
+	"compactionMarks[]":              keysOf("seq", "hosts"),
 	// The per-name removal markers are objects this store decodes, so their
 	// keys are canonical too: a case variant (Go matches JSON field names
 	// case-insensitively) would be silently rewritten on the next save.

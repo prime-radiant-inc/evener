@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -97,7 +96,7 @@ awk() {
 			calls := 0
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
 				calls++
-				cmd := exec.CommandContext(ctx, "/bin/sh", "-c", prefix+strings.Join(argv[12:], " "))
+				cmd := exec.CommandContext(ctx, "/bin/sh", "-c", prefix+sshRemoteCommand(argv))
 				cmd.Env = append(selectedLockToolEnv(t), "phase="+phase, "lockA="+lockA, "lockB="+lockB, "marker="+marker)
 				return cmd.Output()
 			}}

@@ -57,13 +57,13 @@ func TestHostRestartFixtureEnvironmentProbeAllowlists(t *testing.T) {
 		{"attached-update", "HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n", &attachedUpdateRunner{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			argv := append(make([]string, 12), hostFixtureEnvironmentProbe)
+			argv := []string{"ssh", "--", "host", hostFixtureEnvironmentProbe}
 			out, err := tc.runner.Run(t.Context(), argv, nil)
 			if err != nil || string(out) != tc.want {
 				t.Fatalf("fixture output=%q err=%v, want %q", out, err, tc.want)
 			}
 			// A known command with an extra command is not an allowlisted probe.
-			argv[12] += "; printf unexpected"
+			argv[len(argv)-1] += "; printf unexpected"
 			if _, err := tc.runner.Run(t.Context(), argv, nil); err == nil || !strings.Contains(err.Error(), "unexpected remote command") {
 				t.Fatalf("unknown command lost strict refusal: %v", err)
 			}
@@ -73,12 +73,12 @@ func TestHostRestartFixtureEnvironmentProbeAllowlists(t *testing.T) {
 
 func TestHostRestartFixtureDirectoryProbe(t *testing.T) {
 	runner := &restartRecoveryRunner{}
-	argv := append(make([]string, 12), "CDPATH='' cd -P -- /home/ops && pwd -P")
+	argv := []string{"ssh", "--", "host", "CDPATH='' cd -P -- /home/ops && pwd -P"}
 	out, err := runner.Run(t.Context(), argv, nil)
 	if err != nil || string(out) != "/home/ops\n" {
 		t.Fatalf("physical fixture cwd=%q err=%v", out, err)
 	}
-	argv[12] = "CDPATH='' cd -P -- /home/other && pwd -P"
+	argv[len(argv)-1] = "CDPATH='' cd -P -- /home/other && pwd -P"
 	if _, err := runner.Run(t.Context(), argv, nil); err == nil || !strings.Contains(err.Error(), "unexpected remote command") {
 		t.Fatalf("different cwd lost strict refusal: %v", err)
 	}

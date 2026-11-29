@@ -73,7 +73,7 @@ func failingOwnerRunner(t *testing.T, commands []ownerCommand, needle string, fa
 	fr, index := ownerRunner(t, commands)
 	base := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-		if strings.Contains(strings.Join(argv[12:], " "), needle) {
+		if strings.Contains(sshRemoteCommand(argv), needle) {
 			return nil, failure
 		}
 		return base(ctx, argv, stdin)

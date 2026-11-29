@@ -16,7 +16,8 @@ import { hostOpsStore } from "../../../stores/hostOps";
 import { hostsStore } from "../../../stores/hosts";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { enterText } from "../../../textEntryTestUtils";
-import { resetToastStoreForTests } from "../../../widgets/toast/store";
+import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
+import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { HostsSection, OPERATION_POLL_MS } from "./hosts";
 import { statusReasons } from "./reasonTestUtils";
@@ -69,6 +70,7 @@ function planFixture(overrides: Partial<HostPlan> = {}): HostPlan {
 }
 
 beforeEach(() => {
+  resetDisclosureStoreForTests();
   resetConnectionStoreForTests();
   hostsStore.getState().resetForTests();
   hostOpsStore.getState().resetForTests();
@@ -592,6 +594,36 @@ test("the row and the sheet show the last attach error under the same rule", asy
   expect(within(betaSheet).getByRole("alert").textContent).toContain(staleError);
 });
 
+// §5.3: a structured attach diagnostic leads with its summary everywhere and
+// keeps the raw technical text folded behind the sheet's Technical details.
+test("a structured attach diagnostic shows its summary and hides the raw detail until expanded", async () => {
+  const fake = connectReadyFakeClient();
+  const diagnostic = {
+    code: "ssh-host-key",
+    summary: 'host "beta"\'s SSH host key could not be verified',
+    detail: "sshconn: run failed: exit status 255: Host key verification failed.",
+  };
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({ name: "beta", attached: false, lastAttachError: diagnostic.summary, lastAttachDiagnostic: diagnostic }),
+    ],
+  }));
+  render(<HostsSection sectionId="hosts" />);
+  await screen.findByText("beta");
+  expect(listRowFor("beta").textContent).toContain(diagnostic.summary);
+  expect(listRowFor("beta").textContent).not.toContain("sshconn:");
+
+  const betaSheet = await openHost("beta");
+  expect(within(betaSheet).getByRole("alert").textContent).toContain(diagnostic.summary);
+  const attachDisclosure = betaSheet.querySelector('[data-testid="host-attach-diagnostic:beta"]') as HTMLDetailsElement;
+  expect(attachDisclosure.open).toBe(false);
+  expect(betaSheet.querySelector("pre code")).toBeNull();
+
+  fireEvent.click(attachDisclosure.querySelector("summary")!);
+  await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(diagnostic.detail));
+  expect(betaSheet.querySelector('[data-testid="host-attach-diagnostic:beta"]')?.getAttribute("open")).not.toBeNull();
+});
+
 // --- S14: the Deploy/Restart actions, plan confirmation, and refusals --------
 
 test("a live row offers Deploy and Restart; a tombstone row renders both disabled and they never fire", async () => {
@@ -732,6 +764,36 @@ test("the no-token unattached arm directs Connect first", async () => {
   await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
 });
 
+test("a no-token plan's raw sshconn error hides its raw detail until Technical details is expanded", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawMessage = "sshconn: run failed: preflight exited: branch main has uncommitted changes";
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: { message: rawMessage, attached: true, reason: "refresh-failed" },
+    terminal: false,
+  }));
+  render(<HostsSection sectionId="hosts" />);
+  const betaSheet = await openHost("beta");
+  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+
+  await waitFor(() =>
+    expect(within(dialog).getByRole("alert").textContent).toContain("branch main has uncommitted changes"),
+  );
+  expect(within(dialog).getByRole("alert").textContent).not.toContain("sshconn:");
+  const noTokenDisclosure = dialog.querySelector(
+    '[data-testid="deploy-no-token-diagnostic:beta"]',
+  ) as HTMLDetailsElement;
+  expect(noTokenDisclosure.open).toBe(false);
+  expect(dialog.querySelector("pre code")).toBeNull();
+  expect((within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement).disabled).toBe(true);
+
+  fireEvent.click(noTokenDisclosure.querySelector("summary")!);
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawMessage));
+});
+
 test("refresh-failed retries the plan and never offers Connect", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
@@ -785,6 +847,35 @@ test("handler-absent surfaces the one-time migration step, never Connect", async
   await waitFor(() => expect(within(dialog).getByText(/upgrade the host's build before planning/)).toBeTruthy());
   expect(within(dialog).queryByRole("button", { name: /Connect/ })).toBeNull();
   expect(within(dialog).getByRole("button", { name: "Retry plan" })).toBeTruthy();
+});
+
+test("handler-absent with nested RPC method-not-found keeps the upgrade explanation inline and folds raw RPC detail", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawRefusal =
+    "host \"beta\"'s hub predates the deploy pipeline's running probe: remote host does not implement evener/host/running (evener/host/running answered: rpc error -32601: method not found: evener/host/running)";
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: {
+      message: rawRefusal,
+      attached: true,
+      reason: "handler-absent",
+    },
+    terminal: false,
+  }));
+  render(<HostsSection sectionId="hosts" />);
+  const betaSheet = await openHost("beta");
+  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  await waitFor(() => expect(within(dialog).getByText(/upgrade the host's build before planning/i)).toBeTruthy());
+  expect(dialog.textContent).not.toContain("rpc error -32601");
+  expect(within(dialog).queryByText("evener/host/running)")).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: /Connect/ })).toBeNull();
+  expect(within(dialog).getByRole("button", { name: "Retry plan" })).toBeTruthy();
+
+  await user.click(within(dialog).getByText("Technical details"));
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawRefusal));
 });
 
 test("remnant-open names the blocking remnant and offers teardown-retry, never Connect or re-plan", async () => {
@@ -1159,8 +1250,13 @@ function operationState(hostRow: HTMLElement): string | null {
   return hostRow.querySelector("[data-testid='host-operation']")?.getAttribute("data-state") ?? null;
 }
 
+// operationReads counts mounted detail-poll reads (`{name, id}`), excluding
+// the one-shot `{latest: true}` hydration read when a host sheet opens.
 const operationReads = (fake: FakeClient): number =>
-  fake.calls.filter((call) => call.method === "evener/host/operations").length;
+  fake.calls.filter(
+    (call) =>
+      call.method === "evener/host/operations" && (call.params as { id?: string } | undefined)?.id !== undefined,
+  ).length;
 
 /** What the host list's own polite status region announces, as "host:reason"
  * pairs: the list states a host's trouble without the sheet being open. */
@@ -1262,6 +1358,68 @@ test("an operation's progress renders on its host row, then its failure renders 
     await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
     await waitFor(() => expect(within(betaSheet).getByText(verbatim)).toBeTruthy());
     expect(operationState(betaSheet)).toBe("failed");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a failed operation's structured diagnostic hides its raw detail until Technical details is expanded", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const fake = connectReadyFakeClient();
+    const diagnostic = {
+      code: "restart-failed",
+      summary: 'restarting the hub on host "beta" failed',
+      detail: "sshconn: hub restart failed: exit status 1: the process did not come back",
+    };
+    fake.on("evener/host/operations", () => ({
+      operations: [
+        operationRecord({ state: "failed", result: { ok: false, message: diagnostic.summary, diagnostic } }),
+      ],
+    }));
+    const { betaSheet } = await startDeploy(fake);
+    await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
+
+    await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(diagnostic.summary));
+    expect(listRowFor("beta").textContent).toContain(diagnostic.summary);
+    expect(listRowFor("beta").textContent).not.toContain("sshconn:");
+    const operationDisclosure = betaSheet.querySelector(
+      '[data-testid="host-operation-diagnostic:beta"]',
+    ) as HTMLDetailsElement;
+    expect(operationDisclosure.open).toBe(false);
+    expect(betaSheet.querySelector("pre code")).toBeNull();
+
+    fireEvent.click(operationDisclosure.querySelector("summary")!);
+    await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(diagnostic.detail));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a legacy raw operation message folds behind Technical details without a structured diagnostic", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const fake = connectReadyFakeClient();
+    const raw = 'command "uname -s": run failed: exit status 255: Host key verification failed.';
+    fake.on("evener/host/operations", () => ({
+      operations: [operationRecord({ state: "failed", result: { ok: false, message: raw } })],
+    }));
+    const { betaSheet } = await startDeploy(fake);
+    await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
+
+    await waitFor(() =>
+      expect(within(betaSheet).getByRole("alert").textContent).toContain("Host key verification failed."),
+    );
+    expect(listRowFor("beta").textContent).toContain("Host key verification failed.");
+    expect(listRowFor("beta").textContent).not.toContain("exit status");
+    const operationDisclosure = betaSheet.querySelector(
+      '[data-testid="host-operation-diagnostic:beta"]',
+    ) as HTMLDetailsElement;
+    expect(operationDisclosure.open).toBe(false);
+    expect(betaSheet.querySelector("pre code")).toBeNull();
+
+    fireEvent.click(operationDisclosure.querySelector("summary")!);
+    await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(raw));
   } finally {
     vi.useRealTimers();
   }
@@ -1376,7 +1534,18 @@ test("a slow read is not re-issued by later ticks, and still publishes when it l
     fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
     fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
     fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
-    const settlements = gateSettlements(fake, "evener/host/operations");
+    const settlements: Array<{
+      resolve: (value: { operations: OperationRecord[] }) => void;
+      reject: (err: unknown) => void;
+    }> = [];
+    fake.on("evener/host/operations", (params) => {
+      if ((params as { latest?: boolean } | undefined)?.latest === true) {
+        return { operations: [] };
+      }
+      return new Promise<{ operations: OperationRecord[] }>((resolve, reject) => {
+        settlements.push({ resolve, reject });
+      });
+    });
     render(<HostsSection sectionId="hosts" />);
     const betaSheet = await openHost("beta");
     fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
@@ -2167,4 +2336,590 @@ test("the host sheet lists the host's retained facts in full", async () => {
   expect(field("platform")).toContain("linux");
   expect(field("platform")).toContain("arm64");
   expect(field("origin")).toBe("hub.toml");
+});
+
+test("opening a host sheet without a locally tracked operation loads the host's saved latest failure", async () => {
+  const fake = connectReadyFakeClient();
+  const detail = "sshconn: hub restart failed: selected owner evidence missing";
+  const summary = 'host "m5max" runs a different binary than configured';
+  const opCalls: unknown[] = [];
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "m5max", address: "m5max.example", attached: true, generation: 2, incarnationId: "inc-2" })],
+  }));
+  fake.on("evener/host/operations", (params) => {
+    opCalls.push(params);
+    return {
+      operations: [
+        {
+          id: "op-20",
+          clientOperationId: "client-20",
+          host: "m5max",
+          generation: 2,
+          incarnationId: "inc-2",
+          kind: "deploy",
+          state: "failed",
+          progress: [],
+          result: {
+            ok: false,
+            message: summary,
+            diagnostic: {
+              code: "evener-path-mismatch",
+              summary,
+              detail,
+            },
+          },
+          createdAt: "2026-11-28T08:00:00Z",
+          updatedAt: "2026-11-28T08:05:00Z",
+          hostRemoved: false,
+        },
+      ],
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+
+  await waitFor(() => expect(within(sheet).getByTestId("host-operation")).toBeTruthy());
+  expect(opCalls).toContainEqual({ name: "m5max", latest: true, limit: 200 });
+  expect(within(sheet).getByRole("alert").textContent).toBe(summary);
+  const disclosure = sheet.querySelector('[data-testid="host-operation-diagnostic:m5max"]') as HTMLDetailsElement;
+  expect(disclosure.open).toBe(false);
+  expect(sheet.querySelector("pre code")).toBeNull();
+
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(sheet.querySelector("pre code")?.textContent).toBe(detail));
+});
+
+test("a Connect refusal inside DeployDialog folds raw sshconn details behind Technical details", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawAttachError =
+    'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; the build the host now holds was not built from this controller\'s tree — set -deploy-binary <path>';
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "flower-garden", address: "fg.example", attached: false })],
+  }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: { message: 'host "flower-garden" is not attached', attached: false, reason: "unattached" },
+    terminal: false,
+  }));
+  fake.on("evener/host/attach", () => {
+    throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("flower-garden");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy flower-garden" });
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy());
+
+  await user.click(within(dialog).getByRole("button", { name: "Connect and plan" }));
+  await waitFor(() => expect(within(dialog).getByRole("alert").textContent).not.toContain("sshconn:"));
+  expect(within(dialog).getByRole("alert").textContent).not.toContain("set -deploy-binary");
+  expect(within(dialog).getByRole("alert").getAttribute("data-reason")).toBe("unknown");
+  const disclosure = dialog.querySelector(
+    '[data-testid="deploy-error-diagnostic:flower-garden"]',
+  ) as HTMLDetailsElement;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  expect(dialog.querySelector("pre code")).toBeNull();
+  expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
+
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawAttachError));
+});
+
+test("connecting a detached host replaces a previously loaded failed operation with the newer persisted record", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let attached = false;
+  let latestRecord = operationRecord({
+    id: "op-1",
+    host: "m5max",
+    generation: 2,
+    incarnationId: "inc-2",
+    state: "failed",
+    result: {
+      ok: false,
+      message: "old provisioning failure",
+      diagnostic: { code: "deploy-failed", summary: "old provisioning failure", detail: "raw old detail" },
+    },
+  });
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "m5max", address: "m5max.example", attached, generation: 2, incarnationId: "inc-2" })],
+  }));
+  fake.on("evener/host/operations", () => ({ operations: [latestRecord] }));
+  fake.on("evener/host/attach", () => {
+    attached = true;
+    latestRecord = operationRecord({
+      id: "op-2",
+      host: "m5max",
+      generation: 2,
+      incarnationId: "inc-2",
+      state: "complete",
+      result: { ok: true, message: "operation complete" },
+    });
+    return { attached: true, host: "m5max" };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await waitFor(() => expect(within(sheet).getByRole("alert").textContent).toBe("old provisioning failure"));
+
+  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(operationState(sheet)).toBe("complete"));
+  expect(within(sheet).queryByText("old provisioning failure")).toBeNull();
+});
+
+test("a failed Connect toast on HostSheet shows only the concise summary, not the raw sshconn refusal", async () => {
+  resetToastStoreForTests();
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawAttachError =
+    'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; set -deploy-binary <path>';
+  const canonicalSummary = "host build verification failed after deploy";
+  let listCalls = 0;
+  fake.on("evener/host/list", () => {
+    listCalls += 1;
+    return {
+      hosts: [
+        row({
+          name: "flower-garden",
+          address: "fg.example",
+          attached: false,
+          ...(listCalls > 1
+            ? {
+                lastAttachError: canonicalSummary,
+                lastAttachDiagnostic: {
+                  code: "deploy-failed",
+                  summary: canonicalSummary,
+                  detail: rawAttachError,
+                },
+              }
+            : {}),
+        }),
+      ],
+    };
+  });
+  fake.on("evener/host/attach", () => {
+    throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("flower-garden");
+  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
+  const toastText = getToasts()[0]?.text ?? "";
+  expect(toastText).toContain("flower-garden");
+  expect(toastText).toContain(canonicalSummary);
+  expect(toastText).not.toContain("host attach deploy failed");
+  expect(toastText).not.toContain("set -deploy-binary");
+  // The refreshed sheet renders the canonical summary inline and keeps raw
+  // text folded behind Technical details.
+  expect(within(sheet).getByText(canonicalSummary)).toBeTruthy();
+  expect(sheet.textContent).not.toContain("set -deploy-binary");
+});
+
+test("a failed Connect toast falls back to normalizing the raw RPC refusal when the row carries no diagnostic", async () => {
+  resetToastStoreForTests();
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawAttachError =
+    'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; set -deploy-binary <path>';
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "flower-garden", address: "fg.example", attached: false })],
+  }));
+  fake.on("evener/host/attach", () => {
+    throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("flower-garden");
+  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
+  const toastText = getToasts()[0]?.text ?? "";
+  expect(toastText).toContain("flower-garden");
+  expect(toastText).not.toContain("host attach deploy failed");
+  expect(toastText).not.toContain("set -deploy-binary");
+});
+
+test("HostSheet reissues latest-operation hydration when a reconnecting connection recovers", async () => {
+  const fake = connectReadyFakeClient();
+  const savedSummary = "saved deploy failure on m5max";
+  const savedDetail = 'sshconn: deploy failed: host "m5max" push /opt/evener: exit status 1: disk full';
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "m5max", address: "m5.example", attached: true, generation: 2, incarnationId: "inc-2" })],
+  }));
+  let allowOperations = false;
+  fake.on("evener/host/operations", () => {
+    if (!allowOperations) throw new Error("socket reconnecting");
+    return {
+      operations: [
+        operationRecord({
+          id: "op-9",
+          host: "m5max",
+          generation: 2,
+          incarnationId: "inc-2",
+          state: "failed",
+          result: {
+            ok: false,
+            message: savedSummary,
+            diagnostic: { code: "deploy-failed", summary: savedSummary, detail: savedDetail },
+          },
+        }),
+      ],
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  await screen.findByText("m5max");
+
+  // Drop into reconnecting before opening the host sheet.
+  act(() => {
+    connectionStore.setState({ state: "reconnecting" });
+  });
+  const sheet = await openHost("m5max");
+  expect(within(sheet).queryByTestId("host-operation")).toBeNull();
+
+  // Recover the connection without changing the host's registration pair.
+  allowOperations = true;
+  act(() => {
+    connectionStore.setState({ state: "ready" });
+  });
+  await waitFor(() => expect(within(sheet).getByTestId("host-operation")).toBeTruthy());
+  expect(within(sheet).getByRole("alert").textContent).toBe(savedSummary);
+  expect(sheet.textContent).not.toContain("disk full");
+});
+
+test("DeployDialog Connect-and-plan folds raw sshconn deploy push failures behind Technical details", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawPushFailure =
+    'host attach deploy failed: sshconn: deploy failed: host "m5max" push /opt/evener/evener: run failed: exit status 1: mv: permission denied';
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "m5max", address: "m5.example", attached: false })],
+  }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
+    terminal: false,
+  }));
+  fake.on("evener/host/attach", () => {
+    throw new WireError(rawPushFailure, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert.textContent).toContain("push /opt/evener/evener");
+  expect(alert.textContent).not.toContain("deploy failed:");
+  expect(alert.textContent).not.toContain("exit status 1");
+  expect(alert.textContent).not.toContain("permission denied");
+  expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
+
+  const disclosure = dialog.querySelector('[data-testid="deploy-error-diagnostic:m5max"]') as HTMLDetailsElement;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawPushFailure));
+});
+
+test("DeployDialog Connect-and-plan surfaces the refreshed row's structured ssh-host-key diagnostic inline", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawHostKeyErr =
+    'remote hub unavailable: m5max: sshconn: ssh channel start failed: host "m5max" preflight: exit status 255: Host key verification failed.';
+  const structuredSummary =
+    'SSH host key for "m5max" could not be verified; verify the server key and update the controller account\'s known_hosts.';
+  const structuredDiag = {
+    code: "ssh-host-key",
+    summary: structuredSummary,
+    detail: rawHostKeyErr,
+  };
+  let attachFailed = false;
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5.example",
+        attached: false,
+        ...(attachFailed ? { lastAttachError: rawHostKeyErr, lastAttachDiagnostic: structuredDiag } : {}),
+      }),
+    ],
+  }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
+    terminal: false,
+  }));
+  fake.on("evener/host/attach", () => {
+    attachFailed = true;
+    throw new WireError(rawHostKeyErr, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert.textContent).toBe(structuredSummary);
+  expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
+
+  const disclosure = dialog.querySelector('[data-testid="deploy-error-diagnostic:m5max"]') as HTMLDetailsElement;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawHostKeyErr));
+});
+
+test("DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic and falls back to the fresh refusal", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const staleDiag = {
+    code: "ssh-unreachable",
+    summary: "stale network timeout from an earlier attempt",
+    detail: "sshconn: dial timeout",
+  };
+  const freshRefusal = "sshconn: ssh channel start failed: exit status 255: Permission denied (publickey).";
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5.example",
+        attached: false,
+        lastAttachError: staleDiag.detail,
+        lastAttachDiagnostic: staleDiag,
+      }),
+    ],
+  }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
+    terminal: false,
+  }));
+  fake.on("evener/host/attach", () => {
+    throw new WireError(freshRefusal, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert.textContent).toBe("Permission denied (publickey).");
+  expect(alert.textContent).not.toContain("stale network timeout");
+});
+
+test("DeployDialog refresh-failed with Go %q-escaped preflight command keeps the SSH failure inline and Retry plan visible", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawRefusal = `refreshing host "beta"'s facts failed: sshconn: ssh channel start failed: host "beta" command "case \\"\${HOME-}\${XDG_STATE_HOME-}\${XDG_CONFIG_HOME-}\\" in *'\\n'*) exit 1 ;; esac; printf '%s\\\\n' \\"HOME=\${HOME-}\\" \\"XDG_STATE_HOME=\${XDG_STATE_HOME-}\\" \\"XDG_CONFIG_HOME=\${XDG_CONFIG_HOME-}\\"": run failed: exit status 255: Connection closed by remote host`;
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: {
+      message: rawRefusal,
+      attached: true,
+      reason: "refresh-failed",
+    },
+    terminal: false,
+  }));
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("beta");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert.textContent).toBe("Connection closed by remote host");
+  expect(dialog.textContent).not.toContain("XDG_STATE_HOME");
+  expect(within(dialog).getByRole("button", { name: "Retry plan" })).toBeTruthy();
+
+  const disclosure = dialog.querySelector('[data-testid="deploy-no-token-diagnostic:beta"]') as HTMLDetailsElement;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawRefusal));
+});
+
+test("HostSheet shows a retryable Connect SSH refusal behind Technical details and clears it on retry and attach", async () => {
+  resetToastStoreForTests();
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawHostKeyErr = "sshconn: ssh channel start failed: exit status 255: Host key verification failed.";
+  let attached = false;
+  let shouldFail = true;
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "flower-garden", address: "fg.example", attached })],
+  }));
+  fake.on("evener/host/attach", () => {
+    if (shouldFail) {
+      throw new WireError(rawHostKeyErr, -32001, { evenerErrorInfo: "session-unavailable" });
+    }
+    attached = true;
+    return { attached: true, host: "flower-garden" };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("flower-garden");
+  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+
+  // Toast stays concise; the sheet renders the normalized summary inline with
+  // the verbatim SSH refusal folded behind Technical details.
+  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
+  expect(getToasts()[0]?.text).not.toContain("sshconn:");
+  expect(within(sheet).getByRole("alert").textContent).toBe("Host key verification failed.");
+  const disclosure = sheet.querySelector('[data-testid="host-attach-diagnostic:flower-garden"]') as HTMLDetailsElement;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(sheet.querySelector("pre code")?.textContent).toBe(rawHostKeyErr));
+
+  // Retrying Connect clears the refusal and attaching keeps it cleared.
+  shouldFail = false;
+  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(within(sheet).queryByTestId("host-attach-diagnostic:flower-garden")).toBeNull());
+  expect(within(sheet).queryByRole("alert")).toBeNull();
+});
+
+test("Connect and plan refreshes HostSheet's saved operation failure when Connect provisions the host", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let attached = false;
+  let latestRecord = operationRecord({
+    id: "op-old-fail",
+    host: "flower-garden",
+    generation: 2,
+    incarnationId: "inc-2",
+    state: "failed",
+    result: {
+      ok: false,
+      message: "old provisioning failure",
+      diagnostic: {
+        code: "deploy-failed",
+        summary: "old provisioning failure",
+        detail: "sshconn: deploy failed: old stderr",
+      },
+    },
+  });
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "flower-garden", address: "fg.example", attached, generation: 2, incarnationId: "inc-2" })],
+  }));
+  fake.on("evener/host/operations", () => ({ operations: [latestRecord] }));
+  fake.on("evener/host/plan", () => {
+    if (!attached) {
+      return {
+        outcome: "no-token",
+        staleFacts: { message: 'host "flower-garden" is not attached', attached: false, reason: "unattached" },
+        terminal: false,
+      };
+    }
+    return { outcome: "planned", plan: planFixture(), token: "tok-1" };
+  });
+  fake.on("evener/host/attach", () => {
+    attached = true;
+    latestRecord = operationRecord({
+      id: "op-new-ok",
+      host: "flower-garden",
+      generation: 2,
+      incarnationId: "inc-2",
+      state: "complete",
+      result: { ok: true, message: "operation complete" },
+    });
+    return { attached: true, host: "flower-garden" };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("flower-garden");
+  await waitFor(() => expect(within(sheet).getByText("old provisioning failure")).toBeTruthy());
+
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy flower-garden" });
+  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
+  await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+  await waitFor(() => expect(operationState(sheet)).toBe("complete"));
+  expect(within(sheet).queryByText("old provisioning failure")).toBeNull();
+});
+
+test("HostSheet refreshes the latest operation when a detached host attaches in the background", async () => {
+  const fake = connectReadyFakeClient();
+  let attached = false;
+  let latestRecord = operationRecord({
+    id: "op-bg-fail",
+    host: "flower-garden",
+    generation: 2,
+    incarnationId: "inc-2",
+    state: "failed",
+    result: {
+      ok: false,
+      message: "old background failure",
+      diagnostic: {
+        code: "deploy-failed",
+        summary: "old background failure",
+        detail: "sshconn: deploy failed: old stderr",
+      },
+    },
+  });
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "flower-garden", address: "fg.example", attached, generation: 2, incarnationId: "inc-2" })],
+  }));
+  fake.on("evener/host/operations", () => ({ operations: [latestRecord] }));
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("flower-garden");
+  await waitFor(() => expect(within(sheet).getByText("old background failure")).toBeTruthy());
+
+  // Hub attaches the host out-of-band without changing generation/incarnationId.
+  attached = true;
+  latestRecord = operationRecord({
+    id: "op-bg-ok",
+    host: "flower-garden",
+    generation: 2,
+    incarnationId: "inc-2",
+    state: "complete",
+    result: { ok: true, message: "operation complete" },
+  });
+  await act(async () => {
+    await hostsStore.getState().refresh();
+  });
+
+  await waitFor(() => expect(operationState(sheet)).toBe("complete"));
+  expect(within(sheet).queryByText("old background failure")).toBeNull();
+});
+
+test("RestartDialog folds a raw sshconn refusal behind Technical details", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawRestartRefusal =
+    'sshconn: ssh channel start failed: host "m5max" command "uname -s": run failed: exit status 255: Host key verification failed.';
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "m5max", address: "m5.example", attached: true })],
+  }));
+  fake.on("evener/host/restart", () => {
+    throw new WireError(rawRestartRefusal, -32001);
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Restart" }));
+  const dialog = await screen.findByRole("dialog", { name: "Restart m5max?" });
+  await user.click(within(dialog).getByRole("button", { name: "Restart" }));
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert.textContent).toBe("Host key verification failed.");
+  const disclosure = dialog.querySelector('[data-testid="restart-refusal-diagnostic:m5max"]') as HTMLDetailsElement;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawRestartRefusal));
 });

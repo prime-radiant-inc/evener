@@ -596,8 +596,24 @@ func (m *Manager) hubExecutableMatches(ctx context.Context, host hostreg.Host, e
 		return err
 	}
 	if actual != expected {
-		return fmt.Errorf("%w: %w: host %q hub executable %q (resolves to %q) is not the configured target %q; refusing to restart it",
-			ErrRestart, errOwnerSelectionMismatch, host.Name, exe, actual, expected)
+		// A bare argv[0] resolved through `command -v` is already absolute; a
+		// resolver answer that is still relative cannot be adopted as a
+		// configured evener_path, so the canonical path stands in.
+		runningPath := resolved
+		if !path.IsAbs(runningPath) {
+			runningPath = actual
+		}
+		configuredPath := host.EvenerPath
+		if configuredPath == "" {
+			configuredPath = expected
+		}
+		return fmt.Errorf("%w: %w", ErrRestart, &ExecutableMismatchError{
+			Host:                   host.Name,
+			RunningPath:            runningPath,
+			ResolvedRunningPath:    actual,
+			ConfiguredPath:         configuredPath,
+			ResolvedConfiguredPath: expected,
+		})
 	}
 	return nil
 }

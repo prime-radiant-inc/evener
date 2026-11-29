@@ -69,6 +69,123 @@ func TestWSTransportRoundTrip(t *testing.T) {
 	}
 }
 
+// TestDialWebSocketWithHeadersOffersPerMessageDeflate pins the dial-side
+// transport compression defaults: the upgrade request advertises RFC 7692
+// permessage-deflate, and both a below-threshold and an above-threshold
+// response round-trip cleanly against a server that negotiated compression.
+func TestDialWebSocketWithHeadersOffersPerMessageDeflate(t *testing.T) {
+	const compressionThreshold = 512
+	largePreview := strings.Repeat("compressed transcript page ", 256)
+	if len(largePreview) <= 2*compressionThreshold {
+		t.Fatalf("test payload (%d bytes) must exceed twice the compression threshold (%d bytes)", len(largePreview), compressionThreshold)
+	}
+
+	offered := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case offered <- r.Header.Get("Sec-WebSocket-Extensions"):
+		default:
+		}
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			CompressionMode:      websocket.CompressionNoContextTakeover,
+			CompressionThreshold: compressionThreshold,
+		})
+		if err != nil {
+			t.Errorf("accept: %v", err)
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		for {
+			_, data, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var msg Message
+			if err := json.Unmarshal(data, &msg); err != nil {
+				t.Errorf("decode: %v", err)
+				return
+			}
+			if msg.Request == nil {
+				t.Errorf("request frame has no request: %+v", msg)
+				return
+			}
+			resp := ThreadListResponse{Data: []Thread{{ID: "th_small"}}}
+			if msg.Request.ID.Int64() == 2 {
+				resp = ThreadListResponse{Data: []Thread{{ID: "th_large", Preview: largePreview}}}
+			}
+			out, err := json.Marshal(ResponseMessage(msg.Request.ID, resp))
+			if err != nil {
+				t.Errorf("marshal: %v", err)
+				return
+			}
+			if err := conn.Write(r.Context(), websocket.MessageText, out); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	ctx := context.Background()
+	transport, err := DialWebSocketWithHeaders(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), server.Client(), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer transport.Close()
+
+	select {
+	case exts := <-offered:
+		if !strings.Contains(exts, "permessage-deflate") {
+			t.Fatalf("upgrade Sec-WebSocket-Extensions = %q, want it to offer permessage-deflate", exts)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the server never observed the upgrade request")
+	}
+
+	if err := transport.Send(ctx, RequestMessage(NewIntID(1), MethodThreadList, ThreadListParams{})); err != nil {
+		t.Fatalf("send small: %v", err)
+	}
+	small, err := transport.Recv(ctx)
+	if err != nil {
+		t.Fatalf("recv small: %v", err)
+	}
+	if small.Response == nil {
+		t.Fatalf("small response frame = %+v", small)
+	}
+	smallRaw, ok := small.Response.Result.(json.RawMessage)
+	if !ok {
+		t.Fatalf("small response result = %T, want the wire bytes", small.Response.Result)
+	}
+	var smallResp ThreadListResponse
+	if err := json.Unmarshal(smallRaw, &smallResp); err != nil {
+		t.Fatalf("decode small result: %v", err)
+	}
+	if len(smallResp.Data) != 1 || smallResp.Data[0].ID != "th_small" {
+		t.Fatalf("small response = %+v", smallResp)
+	}
+
+	if err := transport.Send(ctx, RequestMessage(NewIntID(2), MethodThreadList, ThreadListParams{})); err != nil {
+		t.Fatalf("send large: %v", err)
+	}
+	large, err := transport.Recv(ctx)
+	if err != nil {
+		t.Fatalf("recv large: %v", err)
+	}
+	if large.Response == nil {
+		t.Fatalf("large response frame = %+v", large)
+	}
+	largeRaw, ok := large.Response.Result.(json.RawMessage)
+	if !ok {
+		t.Fatalf("large response result = %T, want the wire bytes", large.Response.Result)
+	}
+	var largeResp ThreadListResponse
+	if err := json.Unmarshal(largeRaw, &largeResp); err != nil {
+		t.Fatalf("decode large result: %v", err)
+	}
+	if len(largeResp.Data) != 1 || largeResp.Data[0].Preview != largePreview {
+		t.Fatalf("large response payload differs: %+v, want %d bytes", largeResp.Data, len(largePreview))
+	}
+}
+
 // TestWSTransportReceivesLargeAppWireMessage sends a response larger than the
 // WebSocket library's built-in default read limit (32 KiB) and asserts that
 // the transport delivers it correctly. This implicitly validates that

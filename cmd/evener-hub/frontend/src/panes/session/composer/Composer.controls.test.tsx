@@ -18,6 +18,7 @@ import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
 import { answerActivityRead } from "../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
+import actionSymbolStyles from "../../../styles/actionSymbol.module.css";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
@@ -36,7 +37,6 @@ import {
   Composer,
   currentWorkEvener,
   foldStatusFrame,
-  installNarrowComposer,
   mountComposer,
   mountComposerWithHandle,
   PAST_THREAD_CAPABILITIES,
@@ -99,13 +99,9 @@ afterEach(() => {
   vi.useRealTimers();
   resetActivitySidebarStoreForTests();
   resetWorkspaceStoreForTests();
-  // A narrow-layout test leaves its stub installed; jsdom has no real
-  // ResizeObserver, so the honest baseline for the next test is none at all.
-  delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
 });
 
-test.each([399, 400])("Stop replaces Send only for an empty draft at width %s", async (width) => {
-  installNarrowComposer(width);
+test("Stop replaces Send only for an empty draft", async () => {
   const fake = await mountComposer("ref_a", { status: { type: "active" } });
   const editor = textarea();
   act(() => editor.focus());
@@ -128,8 +124,7 @@ test.each([399, 400])("Stop replaces Send only for an empty draft at width %s", 
   expect(submitButton().disabled).toBe(true);
 });
 
-test.each([399, 400])("draft Stop remains reachable in the real menu at width %s", async (width) => {
-  installNarrowComposer(width);
+test("draft Stop remains reachable in the real menu", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", { status: { type: "active" } });
   act(() => replaceEditorText(textarea(), "keep this draft"));
@@ -138,8 +133,8 @@ test.each([399, 400])("draft Stop remains reachable in the real menu at width %s
   await user.click(screen.getByRole("button", { name: /session actions/i }));
   const stop = screen.getByRole("menuitem", { name: "Stop" });
   expect(stop.getAttribute("aria-disabled")).not.toBe("true");
-  expect(screen.queryByRole("menuitem", { name: "Steer" }) !== null).toBe(width === 399);
-  expect(screen.queryByTestId("composer-steer") !== null).toBe(width === 400);
+  expect(screen.queryByRole("menuitem", { name: "Steer" })).toBeNull();
+  expect(screen.getByTestId("composer-steer")).toBeTruthy();
   fake.on("turn/interrupt", (params) => ({
     receipt: appliedReceipt(params.clientMutationId, "thr_ref_a"),
   }));
@@ -149,8 +144,21 @@ test.each([399, 400])("draft Stop remains reachable in the real menu at width %s
   expect(textarea().textContent).toBe("keep this draft");
 });
 
-test.each([399, 400])("empty keyboard and form submission never interrupt at width %s", async (width) => {
-  installNarrowComposer(width);
+// The Steer verb is a wheel at every pane width (Jesse's 2026-11-29 mockup
+// review): the glyph rides beside the word where the pane has room, and below
+// the shared 559px word rung the wheel carries the button alone. The
+// accessible name stays "Steer" the whole way, so the row keeps one name and
+// the phone gets the verb inline where the thumb already is.
+test("the Steer verb is a wheel named Steer", async () => {
+  await mountComposer("ref_a", { status: { type: "active" } });
+  act(() => replaceEditorText(textarea(), "draft"));
+  const steer = steerButton();
+  expect(steer.getAttribute("aria-label")).toBe("Steer");
+  expect(steer.querySelector("svg")).not.toBeNull();
+  expect(steer.textContent).toContain("Steer");
+});
+
+test("empty keyboard and form submission never interrupt", async () => {
   const fake = await mountComposer("ref_a", { status: { type: "active" } });
   act(() => prefsStore.setState({ enterToSend: true }));
   expect(screen.queryByTestId("composer-submit")).toBeNull();
@@ -164,8 +172,7 @@ test.each([399, 400])("empty keyboard and form submission never interrupt at wid
 
 // --- basic surface ---------------------------------------------------------
 
-test.each([399, 400])("Send-to-Stop guards the inline button for exactly 500ms at width %s", async (width) => {
-  installNarrowComposer(width);
+test("Send-to-Stop guards the inline button for exactly 500ms", async () => {
   const fake = await mountComposer("ref_a", { status: { type: "active" } });
   vi.useFakeTimers();
   expect(stopButton().disabled).toBe(false);
@@ -203,8 +210,7 @@ test("a cancelled delay cannot shorten the next Send-to-Stop guard", async () =>
   expect(stopButton().disabled).toBe(false);
 });
 
-test.each([399, 400])("a fast Send cannot become an accidental Stop at width %s", async (width) => {
-  installNarrowComposer(width);
+test("a fast Send cannot become an accidental Stop", async () => {
   const fake = await mountComposer("ref_a", { status: { type: "active" } });
   for (const method of ["turn/queue", "turn/interrupt"] as const) {
     fake.on(method, (params) => ({
@@ -1361,7 +1367,11 @@ test("Stop renders a stop-sign glyph in the dangerQuiet variant", async () => {
     evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 }, activeTurnId: "turn_1" },
   });
   expect(stopButton().textContent).not.toBe("");
-  expect(stopButton().querySelector("svg")).not.toBeNull();
+  const glyph = stopButton().querySelector("svg");
+  expect(glyph).not.toBeNull();
+  // The mark takes the shared action-glyph size, so a fixed-box octagon or a
+  // square would not pass.
+  expect(glyph?.classList).toContain(actionSymbolStyles.symbol);
   expect(stopButton().getAttribute("aria-label")).toBe("Stop");
   expect(stopButton().className.split(" ")).toContain(buttonStyles.dangerQuiet);
 });

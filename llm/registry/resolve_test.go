@@ -1806,6 +1806,58 @@ func TestStripDatedSuffix(t *testing.T) {
 	}
 }
 
+func TestModelFamilyShifted(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		requested string
+		served    string
+		want      bool
+	}{
+		// Same model with dated snapshots or revision pins: zero false positives.
+		{"anthropic dated snapshot", "claude-opus-5-5", "claude-opus-5-5-20260901", false},
+		{"anthropic 1m alias and dated snapshot", "claude-sonnet-4-5[1m]", "claude-sonnet-4-5-20250929", false},
+		{"anthropic dated 1m alias", "claude-opus-4-5-20251101[1m]", "claude-opus-4-5-20251101", false},
+		{"openai hyphenated date snapshot", "gpt-5", "gpt-5-2026-08-01", false},
+		{"openai dotted version dated snapshot", "gpt-5.4", "gpt-5.4-2026-03-05", false},
+		{"openai o-series dated snapshot", "o3", "o3-2025-04-16", false},
+		{"gemini numeric revision pin", "gemini-2.5-flash", "gemini-2.5-flash-001", false},
+		{"gemini preview mm-yyyy snapshot", "gemini-2.5-flash-preview", "gemini-2.5-flash-preview-09-2025", false},
+		{"gemini preview mm-dd snapshot", "gemini-2.5-pro-preview", "gemini-2.5-pro-preview-06-05", false},
+		// Same model across provider, gateway, Vertex, Bedrock, LunaRoute prefixes and tags.
+		{"provider prefix stripped", "anthropic/claude-opus-5-5", "claude-opus-5-5", false},
+		{"lunaroute multi-segment prefix", "lunaroute/anthropic/claude-opus-5-5", "claude-opus-5-5-20260901", false},
+		{"vertex resource path and @date", "projects/p/locations/global/publishers/anthropic/models/claude-opus-5@20260901", "claude-opus-5-20260901", false},
+		{"google models/ prefix", "models/gemini-3.8-flash", "gemini-3.8-flash", false},
+		{"bedrock region+vendor+date+version", "us.anthropic.claude-opus-5-20260901-v1:0", "claude-opus-5-20260901", false},
+		{"bedrock vendor+version", "anthropic.claude-opus-4-6-v1", "claude-opus-4-6", false},
+		{"openrouter dot version and route tag", "anthropic/claude-opus-5.5:nitro", "claude-opus-5-5-20260901", false},
+		{"vertex @default suffix", "claude-opus-5@default", "claude-opus-5-20260901", false},
+		{"case-insensitive match", "moonshotai/Kimi-K3", "kimi-k3", false},
+		// Floating aliases and missing values.
+		{"floating latest matches same version", "claude-3-5-sonnet-latest", "claude-3-5-sonnet-20241022", false},
+		{"floating latest matches same tier", "claude-opus-latest", "claude-opus-5-20260901", false},
+		{"floating auto router", "openrouter/auto", "anthropic/claude-opus-5", false},
+		{"empty requested", "", "claude-opus-5", false},
+		{"empty served", "claude-opus-5", "", false},
+		// Real model-family and version-tier substitutions: must fire.
+		{"opus 5.5 to opus 5", "claude-opus-5-5", "claude-opus-5", true},
+		{"opus 5.5 to dated opus 5", "claude-opus-5-5", "claude-opus-5-20260801", true},
+		{"dated opus 5.5 to dated opus 5", "claude-opus-5-5-20260901", "claude-opus-5-20260801", true},
+		{"fable 5 to sonnet 5", "claude-fable-5", "claude-sonnet-5", true},
+		{"prefixed opus 5.5 to opus 5", "anthropic/claude-opus-5-5", "anthropic/claude-opus-5", true},
+		{"floating opus-latest shifted to sonnet", "claude-opus-latest", "claude-sonnet-5", true},
+		{"gpt-5.4 to gpt-5.4-mini", "gpt-5.4", "gpt-5.4-mini", true},
+		{"gpt-5 to dated gpt-4o", "gpt-5", "gpt-4o-2024-08-06", true},
+		{"ollama distinct parameter sizes", "gemma4:31b", "gemma4:12b", true},
+	}
+	for _, tc := range cases {
+		if got := ModelFamilyShifted(tc.requested, tc.served); got != tc.want {
+			t.Errorf("%s: ModelFamilyShifted(%q, %q) = %v, want %v", tc.name, tc.requested, tc.served, got, tc.want)
+		}
+	}
+}
+
 // TestResolve_RowMappedVarsEnvReadsTheEnvironment: models.dev maps a
 // per-model api template's placeholders on the row alone (convertModel), so
 // google-vertex's OpenAI-compatible rows are the only place

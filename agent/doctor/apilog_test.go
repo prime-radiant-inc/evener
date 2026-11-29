@@ -1056,6 +1056,97 @@ func TestAPIHealthRecordedEmptyCountsCompactZeroResponses(t *testing.T) {
 	}
 }
 
+func TestAPIHealth_ModelFallbacks(t *testing.T) {
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+
+	mkAttempt := func(group, protocol, family, reqModel, reqBody, respModel, respBody string) apilog.APIAttemptRecord {
+		a := apiHealthAttempt(group, 1, apilog.AttemptSuccess)
+		a.RequestModel = reqModel
+		a.Request.Model = reqModel
+		a.Request.Protocol = protocol
+		a.Request.EndpointFamily = family
+		a.Request.Body = apilog.EncodeBody([]byte(reqBody))
+		a.Response = &apilog.APIAttemptResponse{
+			StatusCode:    new(200),
+			Model:         respModel,
+			Body:          apilog.EncodeBody([]byte(respBody)),
+			TextLength:    new(2),
+			ToolCallCount: new(0),
+		}
+		return a
+	}
+
+	attempts := []apilog.APIAttemptRecord{
+		// 1. Anthropic non-streaming fallback block with unchanged response.model -> counted.
+		mkAttempt("ag_fb_json", "anthropic", "anthropic_messages",
+			"claude-fable-5", `{"model":"claude-fable-5"}`,
+			"claude-fable-5", `{"id":"m1","model":"claude-fable-5","content":[{"type":"fallback","from":{"model":"claude-fable-5"},"to":{"model":"claude-sonnet-5"}},{"type":"text","text":"hi"}]}`),
+		// 2. Anthropic streaming SSE fallback block with unchanged response.model -> counted.
+		mkAttempt("ag_fb_sse", "anthropic", "anthropic_messages",
+			"claude-fable-5", `{"model":"claude-fable-5"}`,
+			"claude-fable-5", "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"fallback\",\"from\":{\"model\":\"claude-fable-5\"},\"to\":{\"model\":\"claude-sonnet-5\"}}}\n\n"),
+		// 3. Both fallback block AND shifted response.model -> counted once, not twice.
+		mkAttempt("ag_fb_both", "anthropic", "anthropic_messages",
+			"claude-opus-5-5", `{"model":"claude-opus-5-5"}`,
+			"claude-opus-5", `{"id":"m3","model":"claude-opus-5","content":[{"type":"fallback","from":{"model":"claude-opus-5-5"},"to":{"model":"claude-opus-5"}}]}`),
+		// 4. Silent served-vs-requested model-family shift -> counted.
+		mkAttempt("ag_fb_shift", "anthropic", "anthropic_messages",
+			"claude-opus-5-5", `{"model":"claude-opus-5-5"}`,
+			"claude-opus-5-20260801", `{"id":"m4","model":"claude-opus-5-20260801","content":[{"type":"text","text":"ok"}]}`),
+		// 5. Anthropic dated snapshot of same model -> not a fallback.
+		mkAttempt("ag_ok_anth_date", "anthropic", "anthropic_messages",
+			"claude-opus-5-5", `{"model":"claude-opus-5-5"}`,
+			"claude-opus-5-5-20260901", `{"id":"m5","model":"claude-opus-5-5-20260901","content":[{"type":"text","text":"ok"}]}`),
+		// 6. OpenAI dated snapshot of same model -> not a fallback.
+		mkAttempt("ag_ok_oai_date", "openai-responses", "openai_public",
+			"gpt-5", `{"model":"gpt-5"}`,
+			"gpt-5-2026-08-01", `{}`),
+		// 7. Intentional wire-ID alias (Codex gpt-5.6 -> gpt-5.6-sol) -> not a fallback.
+		mkAttempt("ag_ok_wire_alias", "openai-responses", "openai_codex",
+			"gpt-5.6", `{"model":"gpt-5.6-sol"}`,
+			"gpt-5.6-sol-2026-08-01", `{}`),
+		// 8. Assistant prose mentioning "fallback" -> not a fallback.
+		mkAttempt("ag_ok_prose", "anthropic", "anthropic_messages",
+			"claude-opus-5", `{"model":"claude-opus-5"}`,
+			"claude-opus-5", `{"id":"m8","model":"claude-opus-5","content":[{"type":"text","text":"{\"type\":\"fallback\"}"}]}`),
+	}
+
+	var records []apilog.APILogRecord
+	for _, a := range attempts {
+		records = append(records, a, doctorSettlement(a, 1))
+	}
+	writeRichSession(t, bucket, sidA, nil, records, schema.SessionMeta{})
+
+	res, err := APIHealth(context.Background(), base, sidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ModelFallbacks != 4 {
+		t.Fatalf("model_fallbacks = %d, want 4", res.ModelFallbacks)
+	}
+
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(encoded, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := doc["model_fallbacks"].(float64); !ok || int(got) != 4 {
+		t.Fatalf("JSON model_fallbacks = %v, want 4 (%s)", doc["model_fallbacks"], encoded)
+	}
+
+	human := RenderAPIHealth(res)
+	if !strings.Contains(human, "model_fallbacks=4") {
+		t.Fatalf("RenderAPIHealth missing model_fallbacks=4:\n%s", human)
+	}
+	if strings.Count(human, "\n") != 2 {
+		t.Fatalf("verdict must stay one summary line plus one footnote line, got:\n%s", human)
+	}
+}
+
 // TestAPIHealthQuotaClassCountsExplicitQuotaExceeded proves the quota bucket
 // is reached by an explicit error_class=="quota_exceeded", overriding the 429
 // status that would otherwise read as retryable. That is the value the
@@ -1337,5 +1428,208 @@ func TestClassifyAPIErrorClass_AllBranches(t *testing.T) {
 			t.Errorf("%s: classifyAPIErrorClass(%v, %v, %q) = %q, want %q",
 				tc.name, tc.outcome, tc.statusCode, tc.errorClass, got, tc.want)
 		}
+	}
+}
+
+func TestAPIHealth_SurfacesProviderRefusals(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+
+	// 1. Normal JSON response whose text mentions "refusal" must not count.
+	proseMention := apiHealthAttempt("ag_prose", 1, apilog.AttemptSuccess)
+	proseMention.Request.EndpointFamily = "anthropic_messages"
+	proseMention.Response = &apilog.APIAttemptResponse{
+		StatusCode:    new(200),
+		Body:          apilog.EncodeBody([]byte(`{"id":"msg_prose","model":"claude-fable-5","content":[{"type":"text","text":"stop_reason can be \"refusal\""}],"stop_reason":"end_turn"}`)),
+		Model:         "claude-fable-5",
+		FinishReason:  llm.FinishReasonStop,
+		TextLength:    new(28),
+		ToolCallCount: new(0),
+	}
+
+	// 2. Non-streaming Anthropic JSON refusal with category and explanation.
+	jsonRefusal := apiHealthAttempt("ag_json_refusal", 1, apilog.AttemptSuccess)
+	jsonRefusal.Request.EndpointFamily = "anthropic_messages"
+	jsonRefusal.Response = &apilog.APIAttemptResponse{
+		StatusCode:    new(200),
+		Body:          apilog.EncodeBody([]byte(`{"id":"msg_r_json","model":"claude-fable-5","content":[{"type":"text","text":"no"}],"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber","explanation":"malware-sentinel"}}`)),
+		Model:         "claude-fable-5",
+		FinishReason:  llm.FinishReasonContentFilter,
+		TextLength:    new(2),
+		ToolCallCount: new(0),
+	}
+
+	// 3. Streaming Anthropic SSE refusal with category and explanation.
+	sseBody := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"msg_r_sse","model":"claude-sonnet-5"}}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"bio","explanation":"bio-sentinel"}},"usage":{"output_tokens":3}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+		``,
+	}, "\n")
+	sseRefusal := apiHealthAttempt("ag_sse_refusal", 1, apilog.AttemptSuccess)
+	sseRefusal.Request.EndpointFamily = "anthropic_messages"
+	sseRefusal.Response = &apilog.APIAttemptResponse{
+		StatusCode:    new(200),
+		Body:          apilog.EncodeBody([]byte(sseBody)),
+		Model:         "claude-sonnet-5",
+		FinishReason:  llm.FinishReasonContentFilter,
+		TextLength:    new(0),
+		ToolCallCount: new(0),
+	}
+
+	// 4. Bare content_filter finish reason without stop_details (e.g. Google/OpenAI or omitted body).
+	bareFilter := apiHealthAttempt("ag_bare_filter", 1, apilog.AttemptSuccess)
+	bareFilter.Response = &apilog.APIAttemptResponse{
+		StatusCode:    new(200),
+		Body:          apilog.EncodeBody([]byte(`{}`)),
+		Model:         "gemini-3-pro",
+		FinishReason:  llm.FinishReasonContentFilter,
+		TextLength:    new(0),
+		ToolCallCount: new(0),
+	}
+
+	// 5. Normal SSE response whose text_delta mentions "refusal" must not count.
+	sseNormal := apiHealthAttempt("ag_sse_ok", 1, apilog.AttemptSuccess)
+	sseNormal.Request.EndpointFamily = "anthropic_messages"
+	sseNormal.Response = &apilog.APIAttemptResponse{
+		StatusCode: new(200),
+		Body: apilog.EncodeBody([]byte(strings.Join([]string{
+			`event: content_block_delta`,
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\"refusal\""}}`,
+			``,
+			`event: message_delta`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+			``,
+			`event: message_stop`,
+			`data: {"type":"message_stop"}`,
+			``,
+			``,
+		}, "\n"))),
+		Model:         "claude-sonnet-5",
+		FinishReason:  llm.FinishReasonStop,
+		TextLength:    new(9),
+		ToolCallCount: new(0),
+	}
+
+	// 6. HTTP 400 content_filter provider rejection belongs in errors_by_class, not Refusals.
+	httpReject := apiHealthAttempt("ag_400_cf", 1, apilog.AttemptProviderReject)
+	httpReject.ErrorClass = llm.KindContentFilter.String()
+	httpReject.Response = &apilog.APIAttemptResponse{
+		StatusCode: new(400),
+		Body:       apilog.EncodeBody([]byte(`{"type":"error","error":{"type":"invalid_request_error"}}`)),
+	}
+
+	// 7. Anthropic JSON refusal with null category / non-string explanation still counts without failing.
+	nullCatRefusal := apiHealthAttempt("ag_null_cat", 1, apilog.AttemptSuccess)
+	nullCatRefusal.Request.EndpointFamily = "anthropic_messages"
+	nullCatRefusal.Response = &apilog.APIAttemptResponse{
+		StatusCode:    new(200),
+		Body:          apilog.EncodeBody([]byte(`{"stop_reason":"refusal","stop_details":{"type":"refusal","category":null,"explanation":7}}`)),
+		Model:         "claude-sonnet-5",
+		TextLength:    new(0),
+		ToolCallCount: new(0),
+	}
+
+	records := []apilog.APILogRecord{
+		proseMention, doctorSettlement(proseMention, 1),
+		jsonRefusal, doctorSettlement(jsonRefusal, 1),
+		sseRefusal, doctorSettlement(sseRefusal, 1),
+		bareFilter, doctorSettlement(bareFilter, 1),
+		sseNormal, doctorSettlement(sseNormal, 1),
+		httpReject, doctorSettlement(httpReject, 1),
+		nullCatRefusal, doctorSettlement(nullCatRefusal, 1),
+	}
+	writeRichSession(t, bucket, sidA, nil, records, schema.SessionMeta{})
+
+	res, err := APIHealth(context.Background(), base, sidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Refusals != 4 {
+		t.Fatalf("refusals = %d, want 4", res.Refusals)
+	}
+	wantCats := map[string]int{"bio": 1, "cyber": 1}
+	if !reflect.DeepEqual(res.RefusalCategories, wantCats) {
+		t.Fatalf("refusal_categories = %+v, want %+v", res.RefusalCategories, wantCats)
+	}
+	if res.ErrorsByClass[apiErrorClassPermanent] != 1 {
+		t.Errorf("permanent errors = %d, want 1", res.ErrorsByClass[apiErrorClassPermanent])
+	}
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "malware-sentinel") || strings.Contains(string(encoded), "bio-sentinel") {
+		t.Errorf("APIHealth JSON leaked provider body prose: %s", encoded)
+	}
+
+	human := RenderAPIHealth(res)
+	if !strings.Contains(human, "refusals=4(bio=1,cyber=1)") {
+		t.Errorf("RenderAPIHealth missing refusal summary:\n%s", human)
+	}
+	if strings.Count(human, "\n") != 2 {
+		t.Errorf("RenderAPIHealth must stay two lines, got:\n%s", human)
+	}
+}
+
+func TestAPIHealth_RefusalBoundsAndCategorySanitization(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	const total = doctorAPILogMaxRefusalCategories + 4
+	records := make([]apilog.APILogRecord, 0, total*2)
+	for i := range total {
+		a := apiHealthAttempt(fmt.Sprintf("ag_ref_%02d", i), 1, apilog.AttemptSuccess)
+		cat := fmt.Sprintf("cat_%02d", i)
+		if i == 0 {
+			cat = "cat_00\n\x1b[2Kinjected"
+		}
+		body, err := json.Marshal(map[string]any{
+			"stop_reason": "refusal",
+			"stop_details": map[string]any{
+				"type":        "refusal",
+				"category":    cat,
+				"explanation": "exp",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Response = &apilog.APIAttemptResponse{
+			StatusCode:    new(200),
+			Body:          apilog.EncodeBody(body),
+			FinishReason:  llm.FinishReasonContentFilter,
+			TextLength:    new(0),
+			ToolCallCount: new(0),
+		}
+		records = append(records, a, doctorSettlement(a, 1))
+	}
+	writeRichSession(t, bucket, sidA, nil, records, schema.SessionMeta{})
+
+	res, err := APIHealth(context.Background(), base, sidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Refusals != total {
+		t.Fatalf("refusals = %d, want %d", res.Refusals, total)
+	}
+	if len(res.RefusalCategories) != doctorAPILogMaxRefusalCategories {
+		t.Fatalf("refusal_categories len = %d, want bounded %d (%+v)", len(res.RefusalCategories), doctorAPILogMaxRefusalCategories, res.RefusalCategories)
+	}
+	if res.RefusalCategories["cat_00 [2Kinjected"] != 1 {
+		t.Fatalf("sanitized category missing: %+v", res.RefusalCategories)
+	}
+	if res.RefusalCategories[doctorAPILogOtherEndpointFamily] != total-(doctorAPILogMaxRefusalCategories-1) {
+		t.Fatalf("other refusal category count = %d, want %d", res.RefusalCategories[doctorAPILogOtherEndpointFamily], total-(doctorAPILogMaxRefusalCategories-1))
+	}
+	if human := RenderAPIHealth(res); strings.Count(human, "\n") != 2 {
+		t.Fatalf("RenderAPIHealth broke two-line invariant on newline category:\n%s", human)
 	}
 }

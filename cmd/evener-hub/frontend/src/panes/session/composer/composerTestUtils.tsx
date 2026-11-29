@@ -268,30 +268,6 @@ export function currentWorkEvener({ task = false, goal = false }: { task?: boole
   };
 }
 
-// --- narrow (phone-width) layout --------------------------------------------
-//
-// The phone-width row holds the shared Stop/Send slot, with Steer in the
-// session menu instead of wrapping below the status row. The narrow gate reads a real ResizeObserver
-// (narrowComposer.ts), which jsdom does not ship, so the narrow side is
-// driven through a stub that reports ONLY for the composer root - the one
-// element whose subtree contains the input card. Every other ResizeObserver
-// in this tree (the textarea's own autoGrow, the popovers') observes an
-// element inside the card, so the stub leaves them exactly as inert as they
-// are without any ResizeObserver at all, and this file's default state (no
-// stub, like every other composer test) pins the wide layout.
-export function installNarrowComposer(width: number): void {
-  class ComposerRootResizeObserver implements ResizeObserver {
-    constructor(private readonly callback: ResizeObserverCallback) {}
-    observe(target: Element): void {
-      if (target.querySelector('[data-testid="composer-input-card"]') === null) return;
-      this.callback([{ contentRect: { width } } as ResizeObserverEntry], this);
-    }
-    unobserve(): void {}
-    disconnect(): void {}
-  }
-  globalThis.ResizeObserver = ComposerRootResizeObserver as unknown as typeof ResizeObserver;
-}
-
 export function textarea(): HTMLDivElement {
   return screen.getByRole("textbox", { name: /^message$/i }) as HTMLDivElement;
 }

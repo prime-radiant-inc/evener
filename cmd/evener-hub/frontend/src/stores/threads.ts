@@ -35,7 +35,6 @@ import type {
   ThreadModel,
   ThreadReadResponse,
   ThreadTurnsListResponse,
-  UrlsRemoveResponse,
 } from "@evener/appwire-client";
 import {
   acquireThreadSubscription,
@@ -523,11 +522,6 @@ export interface ThreadsStoreState {
     expectedInstanceId?: string,
     onCommitted?: (record: MutationOutboxRecord) => void,
   ): Promise<MutationOutboxRecord>;
-  // Removes one session URL list entry by id. The response carries no
-  // state; the evener/urls/updated push is the authority. Local list edits
-  // on success are the push's business, not this response's — unlike
-  // setGoal/setHumanNote there is no response-derived local commit here.
-  removeURL(ref: string, id: string): Promise<UrlsRemoveResponse>;
   rename(ref: string, name: string): Promise<void>;
   compact(ref: string): Promise<void>;
   // Clears the thread's conversation through the durable mutation outbox. The
@@ -949,11 +943,7 @@ async function acceptEntryTranscriptHydration(
   const claimedRetirement = pending.entryRetirement ?? entryRouteRetirementCount(ref);
   const claimedRepository = fixture.repository;
   const authorities = await readEntryRouteAuthorities(fixture, historyKey);
-  if (
-    entryTranscriptRoute(ref) !== fixture ||
-    pending.client !== getWiredClient() ||
-    pending.epoch !== getReadyEpoch()
-  ) {
+  if (existingEntryRoute(ref) !== fixture || pending.client !== getWiredClient() || pending.epoch !== getReadyEpoch()) {
     return;
   }
   if (
@@ -2766,7 +2756,7 @@ function getMutationRuntime(): MutationRuntime | null {
           notesUpdateGenerations.get(ref) === generation &&
           notesLatestIntentSequences.get(ref) === record.intentSequence;
         if (current) {
-          entryTranscriptRoute(ref)?.repository?.acceptResponseFields({ humanNote: response.note });
+          existingEntryRoute(ref)?.repository?.acceptResponseFields({ humanNote: response.note });
           threadsStore.setState((state) => ({
             threads: replaceThread(state.threads, ref, (model) => ({ ...model, humanNote: response.note })),
             watchedThreads: replaceThread(state.watchedThreads, ref, (model) => ({
@@ -5900,7 +5890,7 @@ function collectPendingRefs(
   const ref = notificationRef(n);
   for (const [pendingRef, pending] of pendingHydrations) {
     if (targetsPendingHydration(n, pending)) {
-      const entry = entryAcceptedRefs?.has(pendingRef) ? entryTranscriptRoute(pendingRef) : undefined;
+      const entry = entryAcceptedRefs?.has(pendingRef) ? existingEntryRoute(pendingRef) : undefined;
       bufferPendingNotification(
         pendingRef,
         pending,
@@ -6107,7 +6097,7 @@ function beginWatchedHydration(
   }
   const { baseModel, requestGeneration } = issuedGenerationFor(model);
   if (baseModel && baseModel !== model) putWatchedThreadModel(ref, baseModel);
-  const entryRoute = entryTranscriptRoute(ref);
+  const entryRoute = existingEntryRoute(ref);
   const pending = {
     client,
     epoch,
@@ -6441,7 +6431,7 @@ async function publishAndReconcileThreadHydration(
   // complete-window guard judges the display the replacement actually
   // established. One shot per replacement: the mark the seam left fires this
   // once, and every later publication keeps the chain's ordinary arming.
-  const replacedRoute = entryTranscriptRoute(ref);
+  const replacedRoute = existingEntryRoute(ref);
   if (replacedRoute?.ref === ref && replacedRoute.pendingReplacementRecovery) {
     replacedRoute.pendingReplacementRecovery = false;
     scheduleReplacementEntryRecovery(ref);
@@ -6931,7 +6921,7 @@ function currentClearReplayOwner(owner: ClearReplayOwner): boolean {
   const { fixture, repository, lifetime, client, epoch } = owner;
   const ref = fixture.ref;
   return (
-    entryTranscriptRoute(ref) === fixture &&
+    existingEntryRoute(ref) === fixture &&
     fixture.repository === repository &&
     fixture.lifetime === lifetime &&
     !fixture.clearInert &&
@@ -7053,8 +7043,11 @@ function handleNotification(n: AnyNotification): void {
       }
     }
     for (const ref of refs) {
-      const fixture = entryTranscriptRoute(ref);
-      if (fixture && threadsStore.getState().clearInFlight !== undefined && canonicalThreadOwnerActive(ref)) {
+      // Only canonical owners may allocate a route here; watched-only and unowned
+      // refs reuse an existing route without creating an orphaned entry.
+      const ownerActive = canonicalThreadOwnerActive(ref);
+      const fixture = ownerActive ? entryTranscriptRoute(ref) : existingEntryRoute(ref);
+      if (fixture && threadsStore.getState().clearInFlight !== undefined && ownerActive) {
         fixture.clearRefreshGeneration = hydrationOwnerGeneration("thread", ref);
       }
       if (fixture?.ref === ref && fixture.repository && threadsStore.getState().clearInFlight === undefined) {
@@ -7073,7 +7066,7 @@ function handleNotification(n: AnyNotification): void {
         !threadsStore.getState().deletedRefs.has(ref) &&
         !threadsStore.getState().cacheLifetimes.get(ref)?.suppressed &&
         !pendingThreadHydrations.has(ref) &&
-        canonicalThreadOwnerActive(ref) &&
+        ownerActive &&
         wiredClient?.state === "ready"
       ) {
         // A content clear leaves a bare new thread and retires the old cache
@@ -8616,7 +8609,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
 
   async releaseThreadAndWait(ref) {
     threadsStore.getState().releaseThread(ref);
-    return entryTranscriptRoute(ref)?.retirement;
+    return existingEntryRoute(ref)?.retirement;
   },
 
   releaseThread(ref) {
@@ -8870,7 +8863,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     await trackedHydrationCompletions.get(ref);
     const client = getWiredClient();
     const capturedEpoch = getReadyEpoch();
-    const fixture = entryTranscriptRoute(ref);
+    const fixture = existingEntryRoute(ref);
     const fixtureState = fixture?.ref === ref ? fixture : undefined;
     const fixtureRepository = fixtureState?.repository;
     const model = threadsStore.getState().threads.get(ref);
@@ -8895,7 +8888,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         (threadsStore.getState().hydrations.get(ref) ?? 0) === capturedHydrations &&
         olderPageGeneration(ref) === capturedPageGeneration &&
         !pendingThreadHydrations.has(ref) &&
-        entryTranscriptRoute(ref) === fixtureState &&
+        existingEntryRoute(ref) === fixtureState &&
         fixtureState?.repository === fixtureRepository &&
         !threadsStore.getState().deletedRefs.has(ref)
       );
@@ -9314,7 +9307,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       const response = await client.request("goal/set", { ref, objective });
       if (goalUpdateGenerations.get(ref) !== generation) return response;
       const goal = objective === "" ? null : { objective, status: "active", iterations: 0 };
-      entryTranscriptRoute(ref)?.repository?.acceptResponseFields({ goal });
+      existingEntryRoute(ref)?.repository?.acceptResponseFields({ goal });
       threadsStore.setState((state) => {
         const threads = replaceThread(state.threads, ref, (model) => ({ ...model, goal }));
         const watchedThreads = replaceThread(state.watchedThreads, ref, (model) => ({ ...model, goal }));
@@ -9350,18 +9343,6 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         onCommitted?.(record);
       },
     );
-  },
-
-  async removeURL(ref, id) {
-    const model = trackedThreadModel(ref);
-    if (!canWriteSharedNotes(model)) throw new Error("Session cannot accept notes");
-    // The response carries no state; evener/urls/updated is authoritative.
-    return requestMappingConflict("urls/remove", {
-      ref,
-      clientMutationId: createSecureUUID(),
-      expectedInstanceId: threadInstanceID(model) ?? "",
-      id,
-    });
   },
 
   async rename(ref, name) {
@@ -9872,7 +9853,7 @@ function transcriptResidency(): TranscriptResidency {
 function syncTranscriptResidencyOwners(ref: string): void {
   residencyIfCreated?.connection(getReadyEpoch(), getWiredClient()?.state === "ready");
   syncCacheLifetimeForeground(ref);
-  const route = entryTranscriptRoute(ref);
+  const route = existingEntryRoute(ref);
   if (!route?.repository) return;
   // A history or mutation hold owns repository retention, not the lifetime of
   // the already-published display. Pane release drops its display separately.
@@ -9900,7 +9881,7 @@ export async function settleEntryTranscriptForTests(ref: string): Promise<void> 
   // still pending. Await the chain's own span as well, so a caller that
   // settles at that instant still waits for the convergence it observes.
   await Promise.all([trackedHydrationCompletions.get(ref), openingRecoveryCompletion(ref)]);
-  await entryTranscriptRoute(ref)?.repository?.settled();
+  await existingEntryRoute(ref)?.repository?.settled();
 }
 
 export function backgroundTranscriptSnapshotForTests(): TranscriptResidencySnapshot {

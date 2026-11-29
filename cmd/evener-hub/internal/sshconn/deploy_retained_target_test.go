@@ -76,7 +76,7 @@ func TestRetainedDeploymentInstallTargetBoundary(t *testing.T) {
 			var recorded []string
 			var m *Manager
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				run := func(input io.Reader) ([]byte, error) {
 					cmd := exec.CommandContext(ctx, "/bin/sh", "-c", remote)
 					cmd.Stdin = input
@@ -186,7 +186,7 @@ func TestRetainedDeploymentInstallTargetBoundary(t *testing.T) {
 				transport := errors.New("endpoint transport sentinel")
 				ctx, cancel := context.WithCancel(t.Context())
 				fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-					if strings.Contains(strings.Join(argv[12:], " "), "hub endpoint --json") {
+					if strings.Contains(sshRemoteCommand(argv), "hub endpoint --json") {
 						if mode == "endpoint-schema" {
 							return []byte(`{"schema_version":2}`), nil
 						}
@@ -288,7 +288,7 @@ func TestOrdinaryPushTargetDuringBuild(t *testing.T) {
 			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: alias}
 			writes, recorded := 0, 0
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				switch remote {
 				case "test -d " + shellquote.RemoteWord(filepath.Dir(alias)), resolveDeployCommand(alias):
 				case pushBinaryRemote(target, int64(len("staged-binary"))):

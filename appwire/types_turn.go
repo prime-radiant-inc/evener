@@ -351,6 +351,12 @@ type ThreadListResponse struct {
 	BackwardsCursor string   `json:"backwardsCursor,omitempty"`
 }
 
+// ThreadMetadataReadParams requests a non-subscribing metadata snapshot of one
+// session (without turns, overlays, or diagnostics) for lightweight previews.
+type ThreadMetadataReadParams struct {
+	Ref string `json:"ref"`
+}
+
 type ThreadReadParams struct {
 	ThreadContentParams
 	ThreadID            string `json:"threadId,omitempty"`

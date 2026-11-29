@@ -20,7 +20,7 @@ import {
 import { ClientProvider } from "../../../shell/clientContext";
 import { resetFocusedActivityScopeForTests } from "../../../shell/focusedSession";
 import { registerPaneForTests } from "../../../shell/paneRegistry";
-import { LANDSCAPE_PHONE_QUERY, MOBILE_QUERY } from "../../../shell/useIsMobile";
+import { LANDSCAPE_PHONE_QUERY, MOBILE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../../../stores/navigation/store";
@@ -255,13 +255,14 @@ test("composer placement renders one ordered inline status and actions cluster w
   expect(screen.queryByTestId("goal-compact-trigger")).toBeNull();
 });
 
-// The composer's narrow layout relocates Stop and Steer into this menu
-// (Jesse's 2026-09-28 ruling on the #1339 phone-width wrap), and the phone's
+// The composer's narrow layout relocates Stop into this menu (Jesse's
+// 2026-09-28 ruling on the #1339 phone-width wrap), and the phone's
 // collapsed row makes its menu placement the phone's only session menu while
 // the composer rests - SessionMenu's own header contract keeps Stop there at
-// every width. Both composer-row mounts carry the verbs; the footer mount and
-// the notLoaded menu mount (which passes no turnVerbs) share SessionMenu with
-// the rail, where no draft exists for Steer to send.
+// every width. Steer stays in the composer row, so only a folded row with
+// queued work puts it here. Both composer-row mounts carry the verbs;
+// the footer mount and the notLoaded menu mount (which passes no turnVerbs)
+// share SessionMenu with the rail, where no draft exists for Steer to send.
 test("turn verbs ride both composer row mounts' menus and no other mount's", async () => {
   const user = userEvent.setup();
   const fake = connectFakeClient();
@@ -522,22 +523,14 @@ test("the phone header pairs Find with Overview opening the tabbed inspector dir
   await waitFor(() => expect(document.activeElement).toBe(entry));
 });
 
-test("landscape phone reaches the current session's goal through the Show Overview chip", async ({
+test("landscape phone reaches the current session's goal through the header Overview control", async ({
   onTestFinished,
 }) => {
-  const originalMatchMedia = window.matchMedia;
-  window.matchMedia = vi.fn((query: string) => ({
-    matches: query === LANDSCAPE_PHONE_QUERY,
-    media: query,
-    onchange: null,
-    addListener: () => {},
-    removeListener: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia;
+  const restoreViewport = installMobileViewport(LANDSCAPE_PHONE_QUERY);
+  resetMobileViewportForTests();
   onTestFinished(() => {
-    window.matchMedia = originalMatchMedia;
+    restoreViewport();
+    resetMobileViewportForTests();
   });
 
   const ref = "local:duo_landscape_goal";
@@ -559,17 +552,21 @@ test("landscape phone reaches the current session's goal through the Show Overvi
   render(
     <MotionProvider>
       <SessionInspectionActions sessionRef={ref} paneId={paneId} />
-      <ActivitySidebar />
+      <ActivitySidebar mobile />
     </MotionProvider>,
   );
 
-  expect(screen.queryByRole("button", { name: "Overview" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Show Overview" }));
-  await user.click(await screen.findByRole("tab", { name: "About" }));
-  const sidebar = screen.getByTestId("activity-sidebar");
+  expect(screen.queryByRole("button", { name: "Show Overview" })).toBeNull();
+  const entry = screen.getByRole("button", { name: "Overview" });
+  await user.click(entry);
+  const sidebar = await screen.findByTestId("activity-sidebar");
+  expect(screen.getAllByRole("dialog", { name: "Overview" })).toEqual([sidebar]);
+  expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref, tab: "about" });
   await within(sidebar).findByTestId("session-details-model");
   expect(within(sidebar).getByTestId("session-details-goal").textContent).toContain(goal.objective);
   expect(within(sidebar).getByTestId("session-details-goal-status").textContent).toBe(goal.status);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(entry));
 });
 
 test("an ordinary session's composer leaves Find to the header and Overview to the sidebar chip but keeps Verbosity", async () => {

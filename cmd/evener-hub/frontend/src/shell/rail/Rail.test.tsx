@@ -48,11 +48,12 @@ import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../acti
 import { ClientProvider } from "../clientContext";
 import { MobilePanel } from "../mobile/MobilePanel";
 import { registerPaneForTests } from "../paneRegistry";
-import { MOBILE_QUERY, resetMobileViewportForTests, TABLET_QUERY } from "../useIsMobile";
+import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, resetMobileViewportForTests, TABLET_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { archiveSessionIdentity, Rail } from "./Rail";
 import railStyles from "./Rail.module.css";
 import { EXPANSION_STORAGE_KEY, loadExpansion } from "./railExpansion";
+import { RailCreateActionProvider, RailHeaderActionProvider } from "./railHeaderAction";
 import * as railNodeExports from "./railNodes";
 import { projectNodes } from "./railNodes";
 import { RailRenderObserver } from "./railRenderObserver";
@@ -1003,55 +1004,80 @@ describe("resource-backed Rail", () => {
     expect(rule).toContain("padding-bottom: calc(var(--space-2) + var(--dock-clearance))");
   });
 
-  test.each(["rail", "parent"] as const)(
-    "the New-session action floats as the body's last row in %s scroll mode, not in the header",
-    (scrollOwner) => {
-      installState([sectionResource("live", [summary({ title: "Live resource" })])]);
-      const { container } = render(<Rail scrollOwner={scrollOwner} />);
+  test("renders New session in a sibling .railFooter after .body when rail owns scrolling, and omits it when parent owns scrolling", () => {
+    installState([sectionResource("live", [summary({ title: "Live resource" })])]);
+    const { container, unmount } = render(<Rail scrollOwner="rail" />);
 
-      const button = screen.getByRole("button", { name: "New session" });
-      expect(button.getAttribute("data-testid")).toBe("rail-new-session");
-      const body = container.querySelector(`.${railStyles.body}`);
-      expect(body?.contains(button)).toBe(true);
-      expect(body?.lastElementChild?.className.split(/\s+/)).toContain(railStyles.newSessionRow);
-      expect(container.querySelector(`.${railStyles.header}`)?.contains(button)).toBe(false);
-      expect(button.classList.contains(buttonStyles.primary ?? "")).toBe(true);
-      expect(button.classList.contains(buttonStyles.secondary ?? "")).toBe(false);
-      expect(button.querySelector("svg")).toBeTruthy();
-      expect(button.textContent).toBe("");
+    const rail = screen.getByTestId("rail");
+    const button = screen.getByRole("button", { name: "New session" });
+    expect(button.getAttribute("data-testid")).toBe("rail-new-session");
+    const body = container.querySelector(`.${railStyles.body}`);
+    const footer = container.querySelector(`.${railStyles.railFooter}`);
+    expect(body).not.toBeNull();
+    expect(footer).not.toBeNull();
+    expect(body?.contains(button)).toBe(false);
+    expect(footer?.contains(button)).toBe(true);
+    expect(footer?.parentElement).toBe(rail);
+    expect(body!.compareDocumentPosition(footer!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(container.querySelector(`.${railStyles.header}`)?.contains(button)).toBe(false);
+    expect(button.classList.contains(buttonStyles.primary ?? "")).toBe(true);
+    expect(button.classList.contains(buttonStyles.secondary ?? "")).toBe(false);
+    expect(button.querySelector("svg")).toBeTruthy();
+    expect(button.textContent).toBe("");
 
+    try {
       fireEvent.click(button);
       expect(`${window.location.pathname}${window.location.search}`).toBe("/new");
+    } finally {
       window.history.replaceState({}, "", "/");
-    },
-  );
+    }
+    unmount();
 
-  test("the floating New-session row stays sticky, pass-through, dock-aware, and glued to the bottom on short lists", () => {
+    // Docked tablet board keeps scrollOwner="rail" (via RailHost outside the drawer) and renders .railFooter beside .body.
+    const boardRender = render(
+      <RailHeaderActionProvider value={<button type="button">Board</button>}>
+        <Rail scrollOwner="rail" />
+      </RailHeaderActionProvider>,
+    );
+    const boardButton = screen.getByTestId("rail-new-session");
+    const boardBody = boardRender.container.querySelector(`.${railStyles.body}`);
+    expect(boardBody?.contains(boardButton)).toBe(false);
+    boardRender.unmount();
+
+    // Sheet drawer delegates both scrolling and footer ownership to MobilePanel.
+    render(<Rail scrollOwner="parent" />);
+    expect(screen.queryByTestId("rail-new-session")).toBeNull();
+  });
+
+  test("the non-overlapping .railFooter stays flex-none, right-aligned, dock-aware, and aligned with docked composer actions", () => {
     const railDir = dirname(fileURLToPath(import.meta.url));
     const css = readFileSync(join(railDir, "Rail.module.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
     const body = css.match(/\.body\s*\{([^}]*)\}/)?.[1];
     expect(body).toBeDefined();
     expect(body).toMatch(/display:\s*flex/);
     expect(body).toMatch(/flex-direction:\s*column/);
-    expect(body).toMatch(/padding:\s*var\(--space-2\)\s+0\s+calc\(var\(--space-2\)\s*\+\s*var\(--dock-clearance\)\)/);
+    expect(body).toMatch(/padding:\s*var\(--space-2\)\s+0\s*;/);
 
     const hostRail = css.match(/\.parentScrollRail\s*\{([^}]*)\}/)?.[1];
     expect(hostRail).toBeDefined();
     expect(hostRail).toMatch(/min-height:\s*100%/);
 
-    const row = css.match(/\.newSessionRow\s*\{([^}]*)\}/)?.[1];
-    expect(row).toBeDefined();
-    expect(row).toMatch(/position:\s*sticky/);
-    expect(row).toMatch(/bottom:\s*calc\(var\(--space-2\)\s*\+\s*var\(--dock-clearance\)\)/);
-    expect(row).toMatch(/flex:\s*none/);
-    expect(row).toMatch(/margin-top:\s*auto/);
-    expect(row).toMatch(/display:\s*flex/);
-    expect(row).toMatch(/justify-content:\s*flex-end/);
-    expect(row).toMatch(/z-index:\s*var\(--z-raised\)/);
-    expect(row).toMatch(/pointer-events:\s*none/);
-    const optIn = css.match(/\.newSessionRow\s*>\s*\*\s*\{([^}]*)\}/)?.[1];
-    expect(optIn).toBeDefined();
-    expect(optIn).toMatch(/pointer-events:\s*auto/);
+    const footer = css.match(/\.railFooter\s*\{([^}]*)\}/)?.[1];
+    expect(footer).toBeDefined();
+    expect(footer).toMatch(/flex:\s*none/);
+    expect(footer).toMatch(/display:\s*flex/);
+    expect(footer).toMatch(/justify-content:\s*flex-end/);
+    expect(footer).toMatch(
+      /padding:\s*var\(--space-2\)\s+var\(--space-2\)\s+calc\(var\(--space-2\)\s*\+\s*var\(--dock-clearance\)\)/,
+    );
+    const boardFooter = css.match(/:global\(\[data-board="visible"\]\)\s*\.railFooter\s*\{([^}]*)\}/)?.[1];
+    expect(boardFooter).toMatch(
+      /padding-bottom:\s*calc\(var\(--dock-clearance\)\s*\+\s*var\(--composer-action-inset\)\)/,
+    );
+    const dockedFooter = css.match(/:global\(body\[data-docked-composer-action\]\)\s*\.railFooter\s*\{([^}]*)\}/)?.[1];
+    expect(dockedFooter).toMatch(
+      /padding-bottom:\s*calc\(var\(--docked-composer-action-center\)\s*-\s*var\(--tap-min\)\s*\/\s*2\)/,
+    );
 
     const panelCss = readFileSync(join(railDir, "../mobile/MobilePanel.module.css"), "utf8").replace(
       /\/\*[\s\S]*?\*\//g,
@@ -1060,6 +1086,9 @@ describe("resource-backed Rail", () => {
     const flushBody = panelCss.match(/\.flushBody\s*\{([^}]*)\}/)?.[1];
     expect(flushBody).toMatch(/flex:\s*1 1 auto/);
     expect(flushBody).toMatch(/min-height:\s*0/);
+    const drawerFooter = panelCss.match(/\.drawerFooter\s*\{([^}]*)\}/)?.[1];
+    expect(drawerFooter).toMatch(/justify-content:\s*flex-end/);
+    expect(drawerFooter).toMatch(/padding-bottom:\s*var\(--dock-clearance\)/);
   });
   test("shows the settled empty state in v2 mode", () => {
     const empty = emptyManifest();
@@ -2329,9 +2358,15 @@ describe("resource-backed Rail", () => {
       const drawer = screen.getByRole("dialog");
       const title = document.getElementById(drawer.getAttribute("aria-labelledby") ?? "");
       const header = title?.closest("header");
-      expect(header?.contains(within(drawer).getByTestId("rail-settings"))).toBe(true);
+      const hide = within(drawer).getByRole("button", { name: "Hide Sessions" });
+      const settings = within(drawer).getByTestId("rail-settings");
+      expect(title).not.toBeNull();
+      expect(header?.contains(hide)).toBe(true);
+      expect(header?.contains(settings)).toBe(true);
+      expect(hide.compareDocumentPosition(title!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(title!.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
       expect(within(drawer).queryByTestId("rail-search")).toBeNull();
-      expect(header?.contains(within(drawer).getByRole("button", { name: "Close" }))).toBe(true);
+      expect(within(drawer).queryByRole("button", { name: "Close" })).toBeNull();
       expect(within(drawer).getByRole("searchbox")).toBeTruthy();
       expect(within(drawer).queryByTestId("rail-brand")).toBeNull();
 
@@ -4235,6 +4270,29 @@ describe("archived rows come from evener/archived/list", () => {
       }
     });
 
+    test("retains rail-search and compact rows on narrowed fine-pointer desktop windows below 900px", () => {
+      const restoreNarrowDesktop = installMobileViewport([MOBILE_QUERY, TABLET_QUERY, FINE_HOVER_POINTER_QUERY]);
+      resetMobileViewportForTests();
+      try {
+        installState([
+          sectionResource("live", [
+            summary({ ref: "local:s1", session_id: "s1", title: "Alpha", updated_at: new Date().toISOString() }),
+          ]),
+        ]);
+        render(<Rail />);
+        expect(screen.getByTestId("rail-search")).toBeTruthy();
+        expect(screen.getByTestId("rail-settings")).toBeTruthy();
+        expect(within(screen.getByTestId("rail-header")).getByRole("searchbox")).toBeTruthy();
+        const row = document.querySelector<HTMLElement>('[data-session-ref="local:s1"]');
+        expect(row).not.toBeNull();
+        expect(within(row!).getByTestId("rail-row-time")).toBeTruthy();
+        const title = within(row!).getByTestId("rail-row-title");
+        expect(within(title).queryByTestId("rail-row-time")).toBeNull();
+      } finally {
+        restoreNarrowDesktop();
+      }
+    });
+
     test("filters sessions in place by title, subtitle/status, project, and remote host, hiding empty sections and auto-expanding matches", () => {
       const restoreViewport = installMobileViewport([MOBILE_QUERY, TABLET_QUERY]);
       resetMobileViewportForTests();
@@ -4559,6 +4617,26 @@ describe("archived rows come from evener/archived/list", () => {
         expect(document.querySelector('[data-session-ref="local:a"]')).not.toBeNull();
       } finally {
         window.matchMedia = original;
+      }
+    });
+
+    test("RailCreateActionProvider suppresses the in-list New session row and native createButton messages", () => {
+      const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1 EvenerWorkspaceControls/1");
+      const postMessage = vi.fn<(message: string) => void>();
+      vi.stubGlobal("ReactNativeWebView", { postMessage });
+      try {
+        installState([sectionResource("live", [summary()])]);
+        render(
+          <RailCreateActionProvider value={true}>
+            <Rail />
+          </RailCreateActionProvider>,
+        );
+        expect(screen.queryByTestId("rail-new-session")).toBeNull();
+        const createMessages = postMessage.mock.calls.filter(([json]) => JSON.parse(json).type === "createButton");
+        expect(createMessages).toEqual([]);
+      } finally {
+        ua.mockRestore();
+        vi.unstubAllGlobals();
       }
     });
   });

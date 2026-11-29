@@ -41,7 +41,7 @@ func TestRetainedDeployRepairRequiresRealEndpointEvidence(t *testing.T) {
 			})
 			base := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if strings.Contains(remote, "cat >") {
 					writes++
 					if !repair {
@@ -187,7 +187,7 @@ func TestRetainedTargetReinstallEvidence(t *testing.T) {
 			}
 			base := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if realPaths {
 					run := func(command string) ([]byte, error) {
 						cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)

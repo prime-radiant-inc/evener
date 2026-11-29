@@ -20,7 +20,7 @@ import (
 func TestEndpointCapabilityProbeIsUnfiltered(t *testing.T) {
 	host := hostreg.Host{Name: "selected", SSH: "remote", EvenerPath: "/opt/evener"}
 	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		if got := strings.Join(argv[12:], " "); got != "/opt/evener launch-check --json" {
+		if got := sshRemoteCommand(argv); got != "/opt/evener launch-check --json" {
 			return nil, fmt.Errorf("unexpected remote argv: %v", argv)
 		}
 		return []byte(`{"protocol":"older-protocol","version":"old","launch_flags":["api-log"],"hub_endpoint_schema":1}`), nil
@@ -50,8 +50,8 @@ func TestEndpointResolverSelectionAndGeneration(t *testing.T) {
 				if selector != "" {
 					want = append(want, "--config", "'/srv/custom hub.toml'")
 				}
-				if !slices.Equal(argv[12:], want) {
-					return nil, fmt.Errorf("unexpected remote argv: %v", argv[12:])
+				if remote := sshRemoteArgv(argv); !slices.Equal(remote, want) {
+					return nil, fmt.Errorf("unexpected remote argv: %v", remote)
 				}
 				calls++
 				if calls == 1 {
@@ -134,7 +134,7 @@ func TestEndpointResolverConfigLookupCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		if strings.Join(argv[12:], " ") == resolveDeployCommand(host.ConfigPath) {
+		if sshRemoteCommand(argv) == resolveDeployCommand(host.ConfigPath) {
 			cancel()
 			return []byte("/srv/hub.toml\n"), nil
 		}
@@ -161,7 +161,7 @@ func TestEndpointResolverConfigAliasResolutionCount(t *testing.T) {
 			report.Running.ConfigPath = tc.record
 			var resolved []string
 			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				for _, alias := range []string{"/srv/selected-alias.toml", "/srv/running-alias.toml"} {
 					if remote == resolveDeployCommand(alias) {
 						resolved = append(resolved, alias)
@@ -208,8 +208,8 @@ func TestEndpointResolverCapabilityAndNoLoopback(t *testing.T) {
 func TestEndpointAttachmentDoesNotOverrideListener(t *testing.T) {
 	host := hostreg.Host{Name: "selected", SSH: "remote", ConfigPath: "/srv/hub.toml", Addr: "0.0.0.0:0"}
 	got := channelArgv(Options{}, host)
-	if !slices.Equal(got[12:], []string{"evener", "hub", "attach", "--stdio", "--config", "/srv/hub.toml"}) {
-		t.Fatalf("remote argv=%v", got[12:])
+	if remote := sshRemoteArgv(got); !slices.Equal(remote, []string{"evener", "hub", "attach", "--stdio", "--config", "/srv/hub.toml"}) {
+		t.Fatalf("remote argv=%v", remote)
 	}
 	if !slices.Equal(hubBootstrapArgv(Options{}, host, "/opt/evener"), []string{"/opt/evener", "hub", "--config", "/srv/hub.toml", "--addr", "0.0.0.0:0"}) {
 		t.Fatal("bootstrap lost listener intent")
@@ -228,7 +228,7 @@ func TestEndpointInstalledUnsupportedStopsEnsureBeforeMutation(t *testing.T) {
 		t.Fatalf("err=%v, terminal=%v", err, isTerminal(err))
 	}
 	for _, argv := range fr.recordedRuns() {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		if strings.Contains(remote, "api/health") || strings.Contains(remote, "systemctl") || strings.Contains(remote, "kill") {
 			t.Fatalf("unsupported installation reached lifecycle: %v", argv)
 		}
@@ -254,7 +254,7 @@ func TestEndpointFallbackFailureIsNotAbsence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			base := cannedRun(nil)
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				joined := strings.Join(argv[12:], " ")
+				joined := sshRemoteCommand(argv)
 				switch {
 				case joined == "evener launch-check --json":
 					return nil, exitStatus(t, 127)
@@ -314,7 +314,7 @@ func TestEndpointCapabilityFailureClasses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				switch strings.Join(argv[12:], " ") {
+				switch sshRemoteCommand(argv) {
 				case "evener launch-check --json":
 					return nil, tc.launchErr
 				case "if command -v evener >/dev/null 2>&1; then exit 0; else exit 1; fi":

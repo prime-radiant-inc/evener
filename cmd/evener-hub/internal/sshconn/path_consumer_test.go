@@ -48,7 +48,7 @@ func TestPathConsumerBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", strings.Join(argv[12:], " "))
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", sshRemoteCommand(argv))
 		cmd.Env = []string{"PATH=" + home + ":/usr/bin:/bin", "HOME=" + home}
 		cmd.Dir = root
 		cmd.Stdin = in

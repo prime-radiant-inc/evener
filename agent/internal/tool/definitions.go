@@ -22,7 +22,7 @@ func MemoryDefinition(base llm.ToolDefinition, name string) llm.ToolDefinition {
 	base.Name = name
 	base.Parameters = CloneSchemaMap(base.Parameters)
 	props := base.Parameters["properties"].(map[string]any)
-	props["scope"] = map[string]any{"type": "string", "enum": []any{"personal", "project"}, "description": "personal or project."}
+	props["scope"] = map[string]any{"type": "string", "enum": []any{"personal", "project"}, "description": "Memory scope."}
 	if param, ok := props["file_path"].(map[string]any); ok {
 		param["description"] = "Memory path relative to scope root (e.g. topic.md)."
 	}
@@ -43,7 +43,7 @@ func DefMemoryRead() llm.ToolDefinition {
 
 func DefMemoryDelete() llm.ToolDefinition {
 	return MemoryDefinition(llm.ToolDefinition{
-		Description: "Remove a memory file (not a directory; read first; update cross-links separately).",
+		Description: "Remove a memory file; read first and update cross-links separately.",
 		Parameters: map[string]any{
 			"type": "object", "additionalProperties": false,
 			"properties": map[string]any{"file_path": map[string]any{"type": "string"}},
@@ -73,7 +73,7 @@ func DefMemoryWrite() llm.ToolDefinition {
 // readFileCoreDescription is the description every read_file vision regime
 // shares. A regime appends its own vision_prompt sentence, or none when the
 // model sees images and PDFs inline.
-const readFileCoreDescription = "Read a file: numbered text (up to 2000 lines or ~48 KB; limit=1 reads one long line uncut; negative offset reads from EOF), image, or PDF (pass pages over 10 pages/20 MiB). Prefer large parallel reads over shell cat/head/tail/sed."
+const readFileCoreDescription = "Read numbered text, image, or PDF."
 
 // defReadFile builds read_file's shared schema so the three vision regimes and
 // memory_read cannot drift on the core description, offset, limit, or pages.
@@ -82,10 +82,10 @@ const readFileCoreDescription = "Read a file: numbered text (up to 2000 lines or
 // entirely (#6190).
 func defReadFile(visionSuffix, visionParamDesc string) llm.ToolDefinition {
 	props := map[string]any{
-		"file_path": map[string]any{"type": "string", "description": "Path of the file to read."},
-		"offset":    map[string]any{"type": "integer", "description": "1-based start line (default 1), or negative to read from EOF."},
-		"limit":     map[string]any{"type": "integer", "description": "Max lines (default 2000, ~48 KB cap; 1 returns a single long line uncut)."},
-		"pages":     map[string]any{"type": "string", "description": "PDF page or range (e.g. \"1-5\", max 20 pages; required over 10 pages or 20 MiB)."},
+		"file_path": map[string]any{"type": "string", "description": "Path."},
+		"offset":    map[string]any{"type": "integer", "description": "1-based start line (default 1), or negative from EOF."},
+		"limit":     map[string]any{"type": "integer", "description": "Max lines (default 2000, ~48 KB cap; 1 reads one long line uncut; omit with negative offset to keep EOF)."},
+		"pages":     map[string]any{"type": "string", "description": "PDF pages (e.g. \"1-5\", max 20; required >10 pages/20 MiB)."},
 	}
 	if visionParamDesc != "" {
 		props["vision_prompt"] = map[string]any{"type": "string", "description": visionParamDesc}
@@ -102,10 +102,36 @@ func defReadFile(visionSuffix, visionParamDesc string) llm.ToolDefinition {
 	}
 }
 
+// DefToolSearch defines the compact read-only discovery tool that loads full
+// parameter schemas for deferred tools without mutating req.Tools.
+func DefToolSearch() llm.ToolDefinition {
+	strictFalse := false
+	return llm.ToolDefinition{
+		Name:        "tool_search",
+		Description: "Load deferred tool schemas by exact `names` or keyword `query`.",
+		Strict:      &strictFalse,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"names": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Deferred tool names.",
+				},
+				"query": map[string]any{
+					"type":        "string",
+					"description": "Keyword filter (\"all\" or empty lists all).",
+				},
+			},
+		},
+	}
+}
+
 // DefReadFile returns read_file for Regime 3, where images and PDFs both use
 // the vision side-channel.
 func DefReadFile() llm.ToolDefinition {
-	return defReadFile(" Pass `vision_prompt` when reading images or PDFs.", "Image/PDF reads only: concrete OCR or description ask (transcribe, list, extract, locate).")
+	return defReadFile(" Pass `vision_prompt` for images/PDFs.", "Image/PDF OCR or visual query.")
 }
 
 // DefReadFileNativeVision returns read_file tailored for Regime 1: neither images
@@ -119,19 +145,19 @@ func DefReadFileNativeVision() llm.ToolDefinition {
 // native inline, while PDFs use the side-channel. vision_prompt is kept and
 // scoped to PDF files in both the tool description and parameter description (#6190).
 func DefReadFilePDFVisionOnly() llm.ToolDefinition {
-	return defReadFile(" Pass `vision_prompt` when reading PDFs.", "PDF reads only: concrete OCR or description ask (transcribe, list, extract, locate).")
+	return defReadFile(" Pass `vision_prompt` for PDFs.", "PDF OCR or visual query.")
 }
 
 func DefWriteFile() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "write_file",
-		Description: "Write a file, creating parent directories if needed and replacing any existing content. Use for new files or full rewrites; prefer exact edits for small changes.",
+		Description: "Create or overwrite a file and its parent dirs.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"file_path": map[string]any{"type": "string", "description": "Destination file path."},
-				"content":   map[string]any{"type": "string", "description": "Complete new file content."},
+				"file_path": map[string]any{"type": "string", "description": "Path."},
+				"content":   map[string]any{"type": "string", "description": "Content."},
 			},
 			"required": []string{"file_path", "content"},
 		},
@@ -141,15 +167,15 @@ func DefWriteFile() llm.ToolDefinition {
 func DefListDir() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "list_dir",
-		Description: "List directory entries with type suffixes ('/', '@', '*'). Page truncated results with `offset` or narrow `path`/`depth`.",
+		Description: "List directory entries with type suffixes ('/', '@', '*').",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"path":   map[string]any{"type": "string", "description": "Directory (blank = root)."},
-				"depth":  map[string]any{"type": "integer", "description": "Depth (default 1, max 16)."},
-				"offset": map[string]any{"type": "integer", "description": "Start offset (default 0)."},
-				"limit":  map[string]any{"type": "integer", "description": "Max entries (default 1000)."},
+				"path":   map[string]any{"type": "string", "description": "Dir (default root)."},
+				"depth":  map[string]any{"type": "integer", "default": 1, "description": "Depth (1-16)."},
+				"offset": map[string]any{"type": "integer", "default": 0, "description": "Start offset."},
+				"limit":  map[string]any{"type": "integer", "default": 1000, "description": "Max entries."},
 			},
 		},
 	}
@@ -159,7 +185,7 @@ func defEditFile(readTool, writeTool string) llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name: "edit_file",
 		Description: fmt.Sprintf(
-			"Apply disjoint exact edits atomically. Read with %s first, omit line prefixes, match edits[].old_string against the original file without overlaps, or use %s for full rewrites.",
+			"Apply disjoint replacements atomically against the original file (read with %s first, omit line prefixes, merge nearby/overlapping edits; rewrite with %s).",
 			readTool, writeTool,
 		),
 		Parameters: map[string]any{
@@ -168,19 +194,19 @@ func defEditFile(readTool, writeTool string) llm.ToolDefinition {
 			"properties": map[string]any{
 				"file_path": map[string]any{
 					"type":        "string",
-					"description": "Existing file path.",
+					"description": "File path.",
 				},
 				"edits": map[string]any{
 					"type":        "array",
 					"minItems":    1,
-					"description": "Disjoint replacements applied atomically.",
+					"description": "Disjoint replacements to apply.",
 					"items": map[string]any{
 						"type":                 "object",
 						"additionalProperties": false,
 						"properties": map[string]any{
 							"old_string": map[string]any{
 								"type":        "string",
-								"description": "Exact text to replace (unique unless replace_all is true).",
+								"description": "Exact text from original file (unique unless `replace_all` is true).",
 							},
 							"new_string": map[string]any{
 								"type":        "string",
@@ -188,7 +214,8 @@ func defEditFile(readTool, writeTool string) llm.ToolDefinition {
 							},
 							"replace_all": map[string]any{
 								"type":        "boolean",
-								"description": "Replace all occurrences (default false).",
+								"default":     false,
+								"description": "Replace all matches.",
 							},
 						},
 						"required": []string{"old_string", "new_string"},
@@ -216,21 +243,21 @@ func DefShell() llm.ToolDefinition {
 
 // ShellModeProperty returns the shell schema's mode property for an
 // environment whose execenv.DetachSupportReporter reports detachAvailable. When
-// false, the enum omits "detached" and the description says this environment
-// cannot disown a process, so the advertised modes match what DetachCommand
-// accepts.
+// false, the enum and description omit "detached" so the advertised modes match
+// what DetachCommand accepts.
 func ShellModeProperty(detachAvailable bool) map[string]any {
 	modeEnum := []any{"foreground", "background"}
-	modeDescription := "foreground waits; background runs a session-owned job stopped on session end"
+	modeDescription := "foreground: builds, tests, and waited commands (auto-backgrounds at 2m); background: only for independent parallel work or a session-owned service that must return immediately (stops on exit)"
 	if detachAvailable {
 		modeEnum = append(modeEnum, "detached")
-		modeDescription += "; detached survives session exit (not a job, no notice, discards unredirected output, $EVENER_SCRATCH_DIR unset, so pass absolute paths)."
+		modeDescription += "; detached: outlives exit, returns PID only, no job/notice, discards unredirected output (pass abs paths and redirect logs)."
 	} else {
-		modeDescription += ". Detached mode is unavailable here; nothing can outlive the session."
+		modeDescription += "."
 	}
 	return map[string]any{
 		"type":        "string",
 		"enum":        modeEnum,
+		"default":     "foreground",
 		"description": modeDescription,
 	}
 }
@@ -238,21 +265,21 @@ func ShellModeProperty(detachAvailable bool) map[string]any {
 // DefShellWithDetach returns the shell definition for an environment whose
 // execenv.DetachSupportReporter reports detachAvailable.
 func DefShellWithDetach(detachAvailable bool) llm.ToolDefinition {
-	modeHint := "so use `background`"
+	modeHint := "`background`"
 	if detachAvailable {
-		modeHint = "so use `background` or `detached`"
+		modeHint = "`background`/`detached`"
 	}
 	return llm.ToolDefinition{
 		Name:        "shell",
-		Description: "Run Bash (pipefail). Large or background runs return a digest and `job_id`, notifying on exit; `&` cannot escape teardown, " + modeHint + ". Load `running-jobs` for details.",
+		Description: "Run Bash (pipefail). Large/background runs return a digest + `job_id` and notify on exit; use " + modeHint + ", not `&`.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"command":     map[string]any{"type": "string", "description": "Bash command (pipefail)."},
-				"description": map[string]any{"type": "string", "description": "Job summary."},
+				"command":     map[string]any{"type": "string", "description": "Command."},
+				"description": map[string]any{"type": "string", "description": "Summary."},
 				"mode":        ShellModeProperty(detachAvailable),
-				"cwd":         map[string]any{"type": "string", "description": "Working directory (default current)."},
+				"cwd":         map[string]any{"type": "string", "description": "Dir."},
 			},
 			"required": []string{"command"},
 		},
@@ -280,13 +307,13 @@ type DelegateSandboxSchema struct {
 	ModelDescription string
 }
 
-const delegateModelOverrideDescription = "Model override (defaults to your current model at spawn time; explicit values pin the delegate)."
+const delegateModelOverrideDescription = "Model override (default: current)."
 
 // shortTaskTitleDescription is the shared "<10 words" contract for a task
 // item's short title, used by both task surfaces: the delegate brief's
 // seeded task_list items (field `title`) and the task_list tool's add items
 // (field `description`).
-const shortTaskTitleDescription = "Short task title, under 10 words."
+const shortTaskTitleDescription = "Title (<10 words)."
 
 // DelegateModelDescriptionAdditionBudget reports how many bytes may be
 // appended to the model parameter's fixed description without exceeding the
@@ -308,53 +335,49 @@ func delegateReasoningEffortLevels() []string {
 	return llm.AcceptedReasoningEfforts()
 }
 
-// delegateReasoningEffortDescription names the levels the schema enumerates,
-// built from the same source so the prose and the enum cannot drift.
+// delegateReasoningEffortDescription explains the non-enum semantics of
+// reasoning_effort; the enum itself carries the accepted values.
 func delegateReasoningEffortDescription() string {
-	return fmt.Sprintf("Reasoning effort (%s, or %s for off where supported; default inherits parent).",
-		strings.Join(llm.ReasoningEffortVocabulary(), ", "), llm.ReasoningEffortNone)
+	return fmt.Sprintf("Reasoning effort (%#q turns it off; inherits parent if omitted).", llm.ReasoningEffortNone)
 }
 
 // DefDelegate returns the default delegate tool definition with free-form
-// agent_type, the full sandbox surface, and DefaultResultToolName. Session
-// callers use DefDelegateWithResultTool so advertised roles, sandbox controls,
-// and result tool match the live session.
+// agent_type and the full sandbox surface. Session callers use
+// DefDelegateWithSandbox so advertised roles and sandbox controls match the
+// live session.
 func DefDelegate() llm.ToolDefinition {
-	return DefDelegateWithResultTool(nil, DelegateSandboxSchema{
+	return DefDelegateWithSandbox(nil, DelegateSandboxSchema{
 		Available: true,
 		Modes:     []string{"off", "read-only", "workspace-write", "restricted"},
-	}, DefaultResultToolName)
+	})
 }
 
-// DelegateRoleWriteNote tells the model which role may write files. The
-// explorer role has no edit tools, so a seat that must write (a reviewer that
-// files its report, an implementer) takes subagent.
-const DelegateRoleWriteNote = "explorer is read-only and cannot edit or write files; a seat that must write files uses subagent."
+// DelegateRoleWriteNote notes that the explorer role is read-only (no edit
+// tools), shared between the static delegate schema and the live per-role
+// capability roster appended at request time.
+const DelegateRoleWriteNote = "explorer is read-only."
 
-// DefDelegateWithResultTool defines the delegate tool, which starts a NEW
+// DefDelegateWithSandbox defines the delegate tool, which starts a NEW
 // delegate conversation and returns its durable stable identity. agentTypes
 // constrains the agent_type enum to the session's available roles; nil omits
 // the enum (free-form). sandboxSchema exposes only the sandbox controls and
-// model descriptions the session can enforce. resultTool names the session's
-// result tool for observer reporting instructions. reasoning_effort uses the
+// model descriptions the session can enforce. reasoning_effort uses the
 // delegate contract's portable vocabulary (delegateReasoningEffortLevels); the
 // handler clamps it to the child model's own ladder.
-func DefDelegateWithResultTool(agentTypes []string, sandboxSchema DelegateSandboxSchema, resultTool string) llm.ToolDefinition {
+func DefDelegateWithSandbox(agentTypes []string, sandboxSchema DelegateSandboxSchema) llm.ToolDefinition {
 	strictFalse := false
 	effortLevels := delegateReasoningEffortLevels()
 	agentTypeSchema := map[string]any{
 		"type":        "string",
-		"description": "Delegate role (see agents section). " + DelegateRoleWriteNote,
+		"description": "Role. " + DelegateRoleWriteNote,
 	}
 	if len(agentTypes) > 0 {
 		agentTypeSchema["enum"] = append([]string(nil), agentTypes...)
 	}
 	def := llm.ToolDefinition{
 		Name: "delegate",
-		Description: "Start a NEW delegate conversation and return its `delegate_id` (follow up with `delegate_send(to=<delegate_id>)`). " +
-			"Set `watch_parent=true` for an observer calling `job_watch(source=\"parent\")`. " +
-			ObserverReporting(resultTool) + " " +
-			"Load `running-jobs` for sizing, briefs, sandboxes, and verification.",
+		Description: "Start a delegate (`delegate_id`; follow up: `delegate_send(to=<delegate_id>)`). " +
+			"`watch_parent=true` allows it to observe you.",
 		Strict: &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -362,19 +385,19 @@ func DefDelegateWithResultTool(agentTypes []string, sandboxSchema DelegateSandbo
 			"properties": map[string]any{
 				"prompt": map[string]any{
 					"type":        "string",
-					"description": "Self-contained brief: goal, facts, owned paths, acceptance check, evidence (put steps in `task_list`).",
+					"description": "Self-contained brief: goal, facts, owned paths, check, evidence (steps in `task_list`).",
 				},
 				"task_list": map[string]any{
 					"type":        "array",
-					"description": "Ordered step list for the delegate.",
+					"description": "Ordered steps.",
 					"items": map[string]any{
 						"type":                 "object",
 						"additionalProperties": false,
 						"properties": map[string]any{
 							"title":            map[string]any{"type": "string", "description": shortTaskTitleDescription},
 							"prompt":           map[string]any{"type": "string", "description": "Step instruction."},
-							"reasoning_effort": map[string]any{"type": "string", "enum": append(slices.Clone(effortLevels), "inherit"), "description": "Step effort (default inherit)."},
-							"type":             map[string]any{"type": "string", "enum": []string{"research", "implement", "verify", "fix"}, "description": "Kind (default implement)."},
+							"reasoning_effort": map[string]any{"type": "string", "enum": append(slices.Clone(effortLevels), "inherit"), "default": "inherit", "description": "Step effort."},
+							"type":             map[string]any{"type": "string", "enum": []string{"research", "implement", "verify", "fix"}, "default": "implement", "description": "Kind."},
 						},
 						"required": []string{"title", "prompt"},
 					},
@@ -382,29 +405,29 @@ func DefDelegateWithResultTool(agentTypes []string, sandboxSchema DelegateSandbo
 				"agent_type":           agentTypeSchema,
 				"model":                map[string]any{"type": "string", "description": delegateModelOverrideDescription},
 				"reasoning_effort":     map[string]any{"type": "string", "description": delegateReasoningEffortDescription(), "enum": effortLevels},
-				"delegation_allowance": map[string]any{"type": "integer", "description": "Sub-delegation cap (0=leaf; must be < your allowance; absent=yours-1)."},
-				"watch_parent":         map[string]any{"type": "boolean", "description": "Allow job_watch(source=\"parent\")."},
+				"delegation_allowance": map[string]any{"type": "integer", "description": "Sub-delegation cap (0=leaf; < yours; default yours-1)."},
+				"watch_parent":         map[string]any{"type": "boolean", "description": "Allow it to observe you."},
 				"fork_context": map[string]any{
 					"type": "boolean", "default": false,
-					"description": "Copy parent history (requires parent model and provider).",
+					"description": "Copy your history (same model/provider).",
 				},
 				"isolation": map[string]any{
 					"type":        "string",
 					"enum":        []string{"worktree"},
-					"description": "\"worktree\" isolates checkout (requires local git repo).",
+					"description": "Git worktree isolation.",
 				},
 				"name": map[string]any{
 					"type":        "string",
-					"description": "Label for jobs and branch (worktree rejects invalid/existing branches).",
+					"description": "Label/worktree branch (new git ref).",
 				},
 				"sandbox": map[string]any{
 					"type":        "string",
 					"enum":        []string{"off", "read-only", "workspace-write", "restricted"},
-					"description": "Sandbox (at least as confining as yours): off, read-only (no writes), workspace-write (working tree writes), restricted (working tree only), +nonet, or nonet.",
+					"description": "Sandbox (at least as confining): off, read-only (no writes), workspace-write (working tree writes), restricted (working tree only), +nonet, nonet.",
 				},
 				"result_schema": map[string]any{
 					"type":                 "object",
-					"description":          "JSON Schema checked on initial/resumed turns (structured_result / structured_result_reason).",
+					"description":          "JSON Schema on initial/resumed turns (structured_result, structured_result_reason).",
 					"additionalProperties": true,
 				},
 			},
@@ -417,7 +440,6 @@ func DefDelegateWithResultTool(agentTypes []string, sandboxSchema DelegateSandbo
 	}
 	if !sandboxSchema.Available {
 		delete(props, "sandbox")
-		def.Description += " This session's host cannot enforce per-delegate sandboxing, so `sandbox` is unavailable; do not send it."
 		return def
 	}
 	if len(sandboxSchema.SandboxEnum) > 0 {
@@ -475,14 +497,14 @@ func DefDelegateSend() llm.ToolDefinition {
 func DefDelegateSendNamed(resultTool string) llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "delegate_send",
-		Description: "Message an owned delegate by `dlg_...` (use `" + resultTool + "` for parent: `next=\"send_and_continue\"` for updates, `next=\"send_and_end_turn\"` (default) for reports, or `next=\"log_quietly_and_end_turn\"` with a brief wait note). Running: `max_wait_ms` 0 steers, >0 fails `target_busy`. Idle delegates are started/resumed automatically.",
+		Description: "Message (and wake) a direct child (`dlg_...`; use `" + resultTool + "` for parent).",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"to":          map[string]any{"type": "string", "description": "Owned delegate_id (`dlg_...` only; rejects `caller` and job/turn handles)."},
-				"message":     map[string]any{"type": "string", "description": "Message text."},
-				"max_wait_ms": map[string]any{"type": "integer", "description": "0 (default) delivers/steers immediately; >0 waits inline on idle (returns unseen `earlier_results`), fails `target_busy` if running."},
+				"to":          map[string]any{"type": "string", "description": "Child by `dlg_...` ID."},
+				"message":     map[string]any{"type": "string", "description": "Message."},
+				"max_wait_ms": map[string]any{"type": "integer", "description": "0 (default) sends/steers now; >0 waits if idle (`earlier_results`), fails `target_busy` if running."},
 			},
 			"required": []string{"to", "message"},
 		},
@@ -527,7 +549,10 @@ func DefJobWatchNamed(eventKinds []string, resultTool string) llm.ToolDefinition
 	if kinds == "" {
 		kinds = "none available this session"
 	}
-	desc := "Wake yourself later: `after_seconds` (60 to 86400) once or `repeat_seconds` (60 to 3600) recurring (`source` defaults to `self`; timers require a persistent session, not one-shot runs). Pass `operation` (create, list, inspect, or clear); `watch_id` is required for inspect or clear. For an ordinary `create` without `hub`, provide a trigger (`output_match`, `progress_interval_ms`, `events`, or a timer), except on a granted cross-session source like `parent` where omitting triggers watches all bounded public events. Progress and session-event watches require a running target; `output_match` also scans retained output of a finished shell job. `every` > 1 requires `events` to hold one kind. Watch a source you can observe (`self`, `parent`, `dlg_...`, or `job_id`). Delivery is implicit and coalesces. Events (available: " + kinds + "). " + ObserverReporting(resultTool) + " Load `running-jobs`."
+	desc := "Wake yourself later: set a timer (persistent sessions only) or watch a source you can observe. " +
+		"On `create` (without `hub`), pass a trigger (`output_match`, `progress_interval_ms`, `events`, or a timer); granted cross-session sources like `parent` may omit triggers for all bounded public events. " +
+		"Session-event watches require a running target; on a finished shell job, `output_match` scans retained output and pure `progress_interval_ms` returns a terminal catch-up. " +
+		"Delivery is implicit and coalesces. Events (available: " + kinds + "). " + ObserverReporting(resultTool)
 	return llm.ToolDefinition{
 		Name:        "job_watch",
 		Description: desc,
@@ -536,13 +561,13 @@ func DefJobWatchNamed(eventKinds []string, resultTool string) llm.ToolDefinition
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"operation":            map[string]any{"type": "string", "description": "create, list, inspect, or clear.", "enum": []string{"create", "list", "inspect", "clear"}},
+				"operation":            map[string]any{"type": "string", "description": "Watch operation.", "enum": []string{"create", "list", "inspect", "clear"}},
 				"watch_id":             map[string]any{"type": "string", "description": "Watch ID (required for inspect or clear)."},
-				"source":               map[string]any{"type": []string{"string", "null"}, "description": "`self`, `parent`, `dlg_...`, or shell `job_id`."},
+				"source":               map[string]any{"type": []string{"string", "null"}, "description": "`self`, `parent`, `dlg_...`, or shell `job_id` (defaults to `self` for timers only)."},
 				"output_match":         map[string]any{"type": []string{"string", "null"}, "description": "RE2 regex on rolling 4096-byte job output."},
 				"progress_interval_ms": map[string]any{"type": []string{"integer", "null"}, "description": "Concrete shell job progress interval in ms (1000-3600000)."},
-				"after_seconds":        map[string]any{"type": []string{"integer", "null"}, "description": "One-shot delay in seconds (60-86400, source self only)."},
-				"repeat_seconds":       map[string]any{"type": []string{"integer", "null"}, "description": "Repeat interval in seconds (60-3600, source self only)."},
+				"after_seconds":        map[string]any{"type": []string{"integer", "null"}, "description": "One-shot delay in seconds (60 to 86400); source self only."},
+				"repeat_seconds":       map[string]any{"type": []string{"integer", "null"}, "description": "Repeat interval in seconds (60 to 3600); source self only."},
 				"note":                 map[string]any{"type": []string{"string", "null"}, "description": "Note delivered on each fire."},
 				"events": map[string]any{
 					"type":        []string{"array", "null"},
@@ -551,7 +576,7 @@ func DefJobWatchNamed(eventKinds []string, resultTool string) llm.ToolDefinition
 				},
 				"every": map[string]any{
 					"type":        []string{"integer", "null"},
-					"description": "Fire every Nth match (default 1; >1 requires `events` to hold one kind).",
+					"description": "Fire every Nth match (default 1; >1 requires one event kind).",
 				},
 				"event_filter": map[string]any{
 					"type":                 []string{"object", "null"},
@@ -559,7 +584,7 @@ func DefJobWatchNamed(eventKinds []string, resultTool string) llm.ToolDefinition
 					"description":          "`assistant.tool` filter (requires `events: [\"assistant.tool\"]`).",
 					"properties": map[string]any{
 						"tool_name": map[string]any{"type": "string", "description": "Canonical tool name."},
-						"status":    map[string]any{"type": "string", "description": "Outcome: ok or error.", "enum": []string{"ok", "error"}},
+						"status":    map[string]any{"type": "string", "description": "Outcome.", "enum": []string{"ok", "error"}},
 					},
 				},
 			},
@@ -577,7 +602,7 @@ func DefJobStatus() llm.ToolDefinition {
 // It is the one wording shared by the job tool descriptions and the refusals of
 // wait-shaped calls.
 func EndTurnToWait(resultTool string) string {
-	return "When idle waiting on background work, call `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"`) with a brief wait note to yield quietly until woken, `" + resultTool + "` (`next=\"send_and_continue\"`) for an update first, or `job_watch` (`output_match`)."
+	return "While idle on background work, yield with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"` + brief wait note; `next=\"send_and_continue\"` to update first) or `job_watch(output_match)`."
 }
 
 // DefJobStatusNamed is DefJobStatus for a session whose result tool is named
@@ -586,7 +611,7 @@ func DefJobStatusNamed(resultTool string) llm.ToolDefinition {
 	strictFalse := false
 	return llm.ToolDefinition{
 		Name:        "job_status",
-		Description: "Inspect metadata for one shell job or delegate (status, phase, timings, transcript_ref). Repeat calls on an unchanged running target are refused. " + EndTurnToWait(resultTool) + " Read output with `read_transcript(transcript_ref)`.",
+		Description: "Inspect one job or delegate (status, phase, timings, transcript_ref; unchanged repeat polls refused). " + EndTurnToWait(resultTool) + " Read output via `read_transcript(transcript_ref)`.",
 		Strict:      &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -620,7 +645,7 @@ func DefJobListNamed(resultTool string) llm.ToolDefinition {
 	typeEnum := []any{"shell", "delegate"}
 	return llm.ToolDefinition{
 		Name:        "job_list",
-		Description: "List jobs, delegates, and watches, newest first. " + EndTurnToWait(resultTool) + " " + ObserverReporting(resultTool) + " Read transcripts for audit or diagnosis context. Terminal statuses include command_exited_nonzero and command_killed; load `running-jobs`.",
+		Description: "List jobs, delegates, and watches (newest first). " + EndTurnToWait(resultTool) + " " + ObserverReporting(resultTool) + " Read transcripts for audit or diagnosis; terminal statuses include command_exited_nonzero and command_killed.",
 		Strict:      &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -634,11 +659,11 @@ func DefJobListNamed(resultTool string) llm.ToolDefinition {
 				"type": map[string]any{
 					"type":        "array",
 					"items":       map[string]any{"type": "string", "enum": typeEnum},
-					"description": "Filter by type (`shell` or `delegate`).",
+					"description": "Filter by type.",
 				},
 				"include_nested":      map[string]any{"type": "boolean", "default": false, "description": "Include child-session rows."},
 				"include_descendants": map[string]any{"type": "boolean", "default": false, "description": "Walk live descendant tree."},
-				"limit":               map[string]any{"type": "integer", "default": 50, "maximum": 100, "description": "Max rows (default 50, max 100)."},
+				"limit":               map[string]any{"type": "integer", "default": 50, "maximum": 100, "description": "Max rows."},
 				"offset":              map[string]any{"type": "integer", "default": 0, "description": "Listing start offset."},
 			},
 			"required": []any{},
@@ -666,27 +691,30 @@ func DefJobStop() llm.ToolDefinition {
 func DefGrep() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "grep",
-		Description: "Search file contents by regex, skipping dotfiles, gitignored paths (unless named in `glob_filter`), and oversized files (pass oversized files directly).",
+		Description: "Search files by regex (skips dotfiles/gitignored unless in `glob_filter`).",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"pattern":          map[string]any{"type": "string", "description": "Regex pattern."},
-				"path":             map[string]any{"type": "string", "description": "File or directory (blank = root)."},
-				"glob_filter":      map[string]any{"type": "string", "description": "Glob filter (e.g. `*.go`, `*.{go,md}`; malformed braces are rejected)."},
-				"case_insensitive": map[string]any{"type": "boolean", "description": "Case-insensitive match."},
+				"pattern":          map[string]any{"type": "string", "description": "Regex."},
+				"path":             map[string]any{"type": "string", "description": "File or dir."},
+				"glob_filter":      map[string]any{"type": "string", "description": "File glob (e.g. `*.go`)."},
+				"case_insensitive": map[string]any{"type": "boolean", "description": "Ignore case."},
 				"max_results": map[string]any{
 					"type":        "integer",
-					"description": "Max lines (content) or files/entries (default 100).",
+					"default":     100,
+					"description": "Max results.",
 				},
 				"context_lines": map[string]any{
 					"type":        "integer",
-					"description": "Lines of context, 0-10 (default 0).",
+					"default":     0,
+					"description": "Context lines (0-10).",
 				},
 				"output_mode": map[string]any{
 					"type":        "string",
 					"enum":        []any{"content", "files_with_matches", "count"},
-					"description": "content (default), files_with_matches, or count.",
+					"default":     "content",
+					"description": "Output mode.",
 				},
 			},
 			"required": []string{"pattern"},
@@ -697,14 +725,14 @@ func DefGrep() llm.ToolDefinition {
 func DefGlob() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "glob",
-		Description: "Find files by recursive glob pattern (`*`, `?`, `[]`, `**`, `{a,b}`), excluding dotfiles and gitignored paths unless `include_ignored` is true.",
+		Description: "Find files by recursive glob (skips dotfiles/gitignored by default).",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"pattern":         map[string]any{"type": "string", "description": "Glob pattern (e.g. `**/*.go`)."},
-				"path":            map[string]any{"type": "string", "description": "Base directory (blank = working root)."},
-				"include_ignored": map[string]any{"type": "boolean", "description": "Include dotfiles and gitignored paths (default false)."},
+				"pattern":         map[string]any{"type": "string", "description": "Glob pattern."},
+				"path":            map[string]any{"type": "string", "description": "Base dir."},
+				"include_ignored": map[string]any{"type": "boolean", "default": false, "description": "Include dotfiles and gitignored paths."},
 			},
 			"required": []string{"pattern"},
 		},
@@ -714,60 +742,14 @@ func DefGlob() llm.ToolDefinition {
 func DefApplyPatch() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name: "apply_patch",
-		Description: `Apply a structured patch for creating, modifying, or deleting files using the v4a patch format (not unified diff). Envelope:
-
-*** Begin Patch
-[ one or more file sections ]
-*** End Patch
-
-Each section starts with one of three headers:
-
-*** Add File: <path>    — create a new file. Every following line is a + line.
-*** Delete File: <path> — remove an existing file. Nothing follows.
-*** Update File: <path> — patch an existing file (optionally with a rename).
-
-An Update may be followed by *** Move to: <new path> to rename the file.
-Then one or more hunks, each introduced by @@ (optionally followed by a scope header).
-
-Within a hunk, each line starts with:
-  (space) — context line (unchanged)
-  -       — line to remove
-  +       — line to add
-
-Context rules:
-- Show 3 lines of context above and below each change.
-- If 3 lines are not enough to uniquely locate the hunk, add @@ scope headers:
-  @@ class MyClass
-  @@ def my_method():
-  [3 context lines]
-  - old_code
-  + new_code
-  [3 context lines]
-
-Example combining all operations:
-
-*** Begin Patch
-*** Add File: hello.txt
-+Hello world
-*** Update File: src/app.py
-*** Move to: src/main.py
-@@ def greet():
--print("Hi")
-+print("Hello, world!")
-*** Delete File: obsolete.txt
-*** End Patch
-
-Important:
-- Always include a header (Add/Delete/Update) for each file.
-- Prefix every new line with + even when creating a new file.
-- File paths resolve against the session's current working directory, which a worktree switch changes; prefer relative paths from that directory. An absolute path is correct when the file lives outside it, such as inside a delegate's worktree while you work from the main checkout.
-- Do NOT use standard unified diff format (--- a/ +++ b/). Use only the format above.
-- Try to use apply_patch for single file edits. Use scripting for bulk search-and-replace.`,
+		Description: `Apply a v4a patch for creating, modifying, or deleting files (not unified diff) wrapped in *** Begin Patch ... *** End Patch.
+Headers: *** Add File: <path> (every line prefixed with +), *** Delete File: <path>, *** Update File: <path> (optional *** Move to: <new path>, then @@ [scope] hunks with space context, - removed, + added; ~3 lines context, or enough context / an @@ scope header to uniquely identify the intended occurrence when context matches more than once).
+Paths resolve from cwd (use absolute paths outside cwd). Use scripting for bulk search-and-replace. Always end with *** End Patch and copy exact lines and indentation from read_file.`,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"patch": map[string]any{"type": "string", "description": "Complete v4a patch text, starting with *** Begin Patch and ending with *** End Patch."},
+				"patch": map[string]any{"type": "string", "description": "Complete v4a patch (*** Begin Patch ... *** End Patch)."},
 			},
 			"required": []string{"patch"},
 		},
@@ -777,13 +759,13 @@ Important:
 func DefWebFetch() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "web_fetch",
-		Description: "Fetch a URL as cached markdown and answer a question about the page.",
+		Description: "Fetch a URL as markdown and answer a question.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"url":      map[string]any{"type": "string", "description": "HTTP or HTTPS URL."},
-				"question": map[string]any{"type": "string", "description": "Question about the page content."},
+				"url":      map[string]any{"type": "string", "description": "HTTP(S) URL."},
+				"question": map[string]any{"type": "string", "description": "Question."},
 			},
 			"required": []string{"url", "question"},
 		},
@@ -802,6 +784,27 @@ const (
 	CommunicateNextLogQuietlyAndEndTurn = schema.CommunicateNextLogQuietlyAndEndTurn
 )
 
+// communicateDescription builds the communicate tool description for either a
+// human-partner session or a delegate session from one shared template so the
+// turn-end, update, quiet-yield, and output contracts stay in sync. It names no
+// output fields because a bound result schema replaces the default output shape
+// (provider.WithCommunicateOutputSchema).
+func communicateDescription(audience, finalUse string) string {
+	return "Message " + audience +
+		". Default next=\"send_and_end_turn\" ENDS YOUR TURN IMMEDIATELY (use only " + finalUse +
+		"); use next=\"send_and_continue\" for mid-work updates, or next=\"log_quietly_and_end_turn\" (wait note only) when waiting on background work. " +
+		"Include `output` only on `send_and_end_turn` (required when a result schema is bound; omit on updates and quiet yields)."
+}
+
+// communicateNextDescription builds the `next` enum parameter description for
+// partner and delegate communicate definitions, leading with send_and_continue
+// so models see the mid-work update option before the turn-ending default.
+func communicateNextDescription(updateTarget, finalKind, quietEffect string) string {
+	return "`send_and_continue`: update" + updateTarget +
+		" and keep working; `send_and_end_turn`: ENDS TURN with " + finalKind +
+		"; `log_quietly_and_end_turn`: quiet wait note" + quietEffect + " and end turn."
+}
+
 func DefCommunicate() llm.ToolDefinition {
 	return DefCommunicateNamed(DefaultResultToolName)
 }
@@ -809,42 +812,38 @@ func DefCommunicate() llm.ToolDefinition {
 func DefCommunicateNamed(name string) llm.ToolDefinition {
 	strictFalse := false
 	return llm.ToolDefinition{
-		Name: name,
-		Description: "Message your human partner or caller, or log a quiet wait note. " +
-			"`message` is required. Choose `next`: `send_and_end_turn` (default) delivers your final reply and ends the turn; " +
-			"`send_and_continue` sends a progress update (only when your partner must know or act) and continues; " +
-			"`log_quietly_and_end_turn` logs a muted one-line note while waiting on live background work or acknowledging a no-op notice or watch frame (never to skip replying to a message, and with no accompanying assistant prose). " +
-			"Include `output` only on `send_and_end_turn` for completed results (`result_schema` requires it on `send_and_end_turn`; omit it on `send_and_continue` and `log_quietly_and_end_turn`).",
-		Strict: &strictFalse,
+		Name:        name,
+		Description: communicateDescription("your partner/caller", "when complete and verified"),
+		Strict:      &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
 				"message": map[string]any{
 					"type":        "string",
-					"description": "Text to send to your human partner or caller, or a brief one-line note of what you are waiting on or why no reply is needed when `next` is `log_quietly_and_end_turn`.",
+					"description": "Reply, update, or wait note.",
 				},
 				"next": map[string]any{
 					"type":        "string",
 					"enum":        slices.Clone(schema.CommunicateNextValues),
 					"default":     CommunicateNextSendAndEndTurn,
-					"description": "What happens after this message: `send_and_end_turn` (default) delivers `message` as your final reply and ends this turn; `send_and_continue` delivers `message` as a progress update and continues working in the next round; `log_quietly_and_end_turn` records `message` as a muted one-line transcript note without waking anyone and ends this turn while waiting on live work or after a notification or watch frame that needs no reply.",
+					"description": communicateNextDescription("", "your final reply", ""),
 				},
 				"output": map[string]any{
 					"type":                 "object",
-					"description":          "Optional structured payload for completed work on `send_and_end_turn` (`result_schema` requires it on `send_and_end_turn`; omit on `send_and_continue` and `log_quietly_and_end_turn`).",
+					"description":          "Structured result (`send_and_end_turn` only; required when a result schema is bound).",
 					"additionalProperties": false,
 					"properties": map[string]any{
-						"message": map[string]any{"type": "string", "description": "Structured summary for automation."},
+						"message": map[string]any{"type": "string", "description": "Summary."},
 						"data": map[string]any{
 							"type":                 "object",
-							"description":          "Machine-readable result payload.",
+							"description":          "JSON data.",
 							"additionalProperties": true,
 							"properties":           map[string]any{},
 						},
 						"artifacts": map[string]any{
 							"type":        "array",
-							"description": "Artifact paths or URIs.",
+							"description": "Paths or URIs.",
 							"items":       map[string]any{"type": "string"},
 						},
 					},
@@ -859,19 +858,7 @@ func DefCommunicateNamed(name string) llm.ToolDefinition {
 // watches through resultTool, shared by every tool description and error that
 // teaches it.
 func ObserverReporting(resultTool string) string {
-	return "Observers send updates with `" + resultTool + "` (`next=\"send_and_continue\"`), a readiness line or their findings with `" + resultTool + "` (`next=\"send_and_end_turn\"`), and quiet no-action notes with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"`)."
-}
-
-// communicateDelegateDescription is communicate worded for a delegate, whose
-// messages go to its parent agent. It names no output fields: a delegate
-// started with result_schema gets that schema as its output parameter
-// (provider.WithCommunicateOutputSchema), so only the schema can say the shape.
-func communicateDelegateDescription(resultTool string) string {
-	return "Send a message to your parent agent, or log a quiet wait note when ending a turn without waking your parent (the only way your parent hears from you). " +
-		"Put the text (or quiet wait note) in `message`. Set `next=\"send_and_continue\"` for an update that wakes a waiting parent and keep working (`delivery` reports `delivered`, `queued`, or `not_delivered`). " +
-		"With `next=\"send_and_end_turn\"` (default), `message` ends your turn with your report or readiness line. " +
-		"Call `" + resultTool + "` with `next=\"log_quietly_and_end_turn\"` and a brief wait note in `message` to end quietly while background work runs or after a no-op notice or watch frame. " +
-		"Include `output` only on `send_and_end_turn` (`result_schema` requires it on `send_and_end_turn`; omit on `send_and_continue` and `log_quietly_and_end_turn`)."
+	return "Observers: `" + resultTool + "` (`next=\"send_and_end_turn\"`) ready/findings, `next=\"send_and_continue\"` update, `next=\"log_quietly_and_end_turn\"` quiet."
 }
 
 // WithCommunicateDelegateUpdates returns a copy of a communicate definition
@@ -883,12 +870,12 @@ func WithCommunicateDelegateUpdates(def llm.ToolDefinition) llm.ToolDefinition {
 	params := CloneSchemaMap(def.Parameters)
 	props, _ := params["properties"].(map[string]any)
 	if message, ok := props["message"].(map[string]any); ok {
-		message["description"] = "The text your parent agent receives, or a brief one-line note of what you are waiting on or why no action is needed when `next` is `log_quietly_and_end_turn`."
+		message["description"] = "Report, update, or wait note."
 	}
 	if nextProp, ok := props["next"].(map[string]any); ok {
-		nextProp["description"] = "What happens after this message: `send_and_end_turn` (default) delivers `message` as your report or readiness line and ends this turn; `send_and_continue` delivers `message` as an update your parent receives (waking a waiting parent) and continues in the next round; `log_quietly_and_end_turn` records `message` as a muted one-line note without waking your parent and ends this turn while waiting on live work or after a notification or watch frame that needs no action."
+		nextProp["description"] = communicateNextDescription(" your parent", "your report or readiness line", " without waking your parent")
 	}
-	def.Description = communicateDelegateDescription(def.Name)
+	def.Description = communicateDescription("your parent agent", "for your report or readiness line")
 	def.Parameters = params
 	return def
 }
@@ -898,25 +885,30 @@ func WithCommunicateDelegateUpdates(def llm.ToolDefinition) llm.ToolDefinition {
 // delegates. communicate only reaches a human partner or a parent, so without
 // the pointer a model answering its delegate's question reaches for it.
 func WithCommunicateDelegatePointer(def llm.ToolDefinition) llm.ToolDefinition {
-	def.Description += " To message one of your delegates, use `delegate_send`."
+	def.Description += " Use `delegate_send` for delegates."
 	return def
 }
 
 func DefTaskList(effortLevels []string) llm.ToolDefinition {
-	reasoningDesc := "Raise or lower the reasoning budget for this task. On create, \"inherit\" or omission uses the session's configured effort. On update, either leaves the task's current effort unchanged."
-	reasoningSchema := map[string]any{
+	addReasoningSchema := map[string]any{
 		"type":        "string",
-		"description": reasoningDesc,
+		"description": "Effort (default/\"inherit\": session).",
+	}
+	updateReasoningSchema := map[string]any{
+		"type":        "string",
+		"description": "Effort (\"inherit\": unchanged).",
 	}
 	if len(effortLevels) > 0 {
 		// "inherit" rides along so a strict-mode provider (which force-requires
 		// every property) still lets the model decline to override.
-		reasoningSchema["enum"] = append(append([]string(nil), effortLevels...), "inherit")
+		enum := append(append([]string(nil), effortLevels...), "inherit")
+		addReasoningSchema["enum"] = enum
+		updateReasoningSchema["enum"] = append([]string(nil), enum...)
 	}
 	strictFalse := false
 	return llm.ToolDefinition{
 		Name:        "task_list",
-		Description: "View or update tasks (`add`, `update`, or `{}` to list). Completing one auto-starts the next. Only one task may be in_progress at a time; to start a new one, complete or defer the current one in the same update array.",
+		Description: "View (`{}`) or edit (`add`/`update`); finishing one auto-starts next. One `in_progress` task at a time; complete or defer the current one in the same `update` to switch.",
 		// Strict is explicitly false: the OpenAI Responses adapter defaults
 		// strict=true when unset and force-requires every nested property,
 		// which would force strict-mode models to emit "status": "" (enum
@@ -931,7 +923,7 @@ func DefTaskList(effortLevels []string) llm.ToolDefinition {
 			"properties": map[string]any{
 				"add": map[string]any{
 					"type":        "array",
-					"description": "New tasks to append.",
+					"description": "Tasks to add.",
 					"items": map[string]any{
 						"type":                 "object",
 						"additionalProperties": false,
@@ -939,36 +931,37 @@ func DefTaskList(effortLevels []string) llm.ToolDefinition {
 							"type": map[string]any{
 								"type":        "string",
 								"enum":        []string{"research", "implement", "verify", "fix"},
-								"description": "Task kind (default implement).",
+								"default":     "implement",
+								"description": "Kind.",
 							},
 							"description": map[string]any{"type": "string", "description": shortTaskTitleDescription},
-							"prompt":      map[string]any{"type": "string", "description": "Self-contained task instruction."},
+							"prompt":      map[string]any{"type": "string", "description": "Instruction."},
 							"depends_on": map[string]any{
 								"type":        "array",
 								"items":       map[string]any{"type": "integer"},
-								"description": "Prerequisite task IDs.",
+								"description": "Prereq IDs.",
 							},
-							"reasoning_effort": reasoningSchema,
+							"reasoning_effort": addReasoningSchema,
 						},
 						"required": []string{"description", "prompt"},
 					},
 				},
 				"update": map[string]any{
 					"type":        "array",
-					"description": "Updates by task `id`.",
+					"description": "Updates by `id`.",
 					"items": map[string]any{
 						"type":                 "object",
 						"additionalProperties": false,
 						"properties": map[string]any{
-							"id":     map[string]any{"type": "integer", "description": "Task ID."},
-							"status": map[string]any{"type": "string", "enum": []string{"open", "in_progress", "done", "cancelled"}, "description": "New status."},
-							"notes":  map[string]any{"type": "string", "description": "Notes for failures, decisions, or surprises."},
+							"id":     map[string]any{"type": "integer", "description": "ID."},
+							"status": map[string]any{"type": "string", "enum": []string{"open", "in_progress", "done", "cancelled"}, "description": "Status."},
+							"notes":  map[string]any{"type": "string", "description": "Notes."},
 							"depends_on": map[string]any{
 								"type":        []string{"array", "null"},
 								"items":       map[string]any{"type": "integer"},
-								"description": "Replace prerequisites ([0] clears).",
+								"description": "Replace prereqs ([0] clears).",
 							},
-							"reasoning_effort": reasoningSchema,
+							"reasoning_effort": updateReasoningSchema,
 						},
 						"required": []string{"id"},
 					},
@@ -981,12 +974,12 @@ func DefTaskList(effortLevels []string) llm.ToolDefinition {
 func DefUseSkill() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "use_skill",
-		Description: "Load a skill from `<skill-catalog>` into context.",
+		Description: "Load a catalog skill.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"skill_name": map[string]any{"type": "string", "description": "Catalog skill name."},
+				"skill_name": map[string]any{"type": "string", "description": "Name."},
 			},
 			"required": []string{"skill_name"},
 		},
@@ -999,7 +992,7 @@ func DefFindSessionTranscripts() llm.ToolDefinition {
 	strictFalse := false
 	return llm.ToolDefinition{
 		Name:        "find_session_transcripts",
-		Description: "Search archived sessions (`{}` for recent, `query` for substring, `children_of` for direct children; repeat on child refs for deeper levels) and return `transcript_ref` handles for `read_transcript`. Snippets with `seq: -1` are display markers only; load `reading-transcripts` for details.",
+		Description: "Search archived sessions (`{}` lists recent; repeat `children_of` on child refs for deeper levels) and return `transcript_ref` handles for `read_transcript`. Snippets with `seq: -1` are display markers only.",
 		Strict:      &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -1008,13 +1001,13 @@ func DefFindSessionTranscripts() llm.ToolDefinition {
 				"query":          map[string]any{"type": "string", "description": "Case-insensitive substring (no regex or boolean operators)."},
 				"children_of":    map[string]any{"type": "string", "description": "Parent transcript_ref for direct children (overrides query)."},
 				"kind":           map[string]any{"type": "string", "enum": []string{"root", "subagent", "fork", "any"}, "description": "Lineage kind."},
-				"has_children":   map[string]any{"type": "boolean", "description": "Require children (true/false)."},
+				"has_children":   map[string]any{"type": "boolean", "description": "Require children."},
 				"min_turns":      map[string]any{"type": "integer", "description": "Min turns."},
 				"max_turns":      map[string]any{"type": "integer", "description": "Max turns."},
 				"updated_after":  map[string]any{"type": "string", "description": "RFC3339 min time."},
 				"updated_before": map[string]any{"type": "string", "description": "RFC3339 max time."},
-				"scope":          map[string]any{"type": "string", "enum": []string{"current_project", "all_projects"}, "description": "Scope (default current_project)."},
-				"limit":          map[string]any{"type": "integer", "description": "Max results (default 10, max 50)."},
+				"scope":          map[string]any{"type": "string", "enum": []string{"current_project", "all_projects"}, "default": "current_project", "description": "Search scope."},
+				"limit":          map[string]any{"type": "integer", "default": 10, "description": "Max results (max 50)."},
 			},
 		},
 	}
@@ -1106,7 +1099,7 @@ func DefDoctorEvener() llm.ToolDefinition {
 // description and enforced by the handler, not the schema. Each arg's own
 // description names the operations that read it.
 func DefManageWorktree() llm.ToolDefinition {
-	desc := "Manage git worktrees for isolated, parallel, or risky work (not ordinary branches; use plain git for those). `prune` removes lanes without unmerged work; exit and merge with plain git. Load `using-worktrees` for rules."
+	desc := "Manage git worktrees for isolated, parallel, or risky work. `prune` removes lanes without unmerged work."
 	return llm.ToolDefinition{
 		Name:        "manage_worktree",
 		Description: desc,
@@ -1149,14 +1142,14 @@ func DefManageWorktree() llm.ToolDefinition {
 				},
 				"orphaned_delegate_days": map[string]any{
 					"type":        "number",
-					"description": "Prune locks for parents inactive this many days (0 default; positive min ~0.00072).",
+					"description": "Prune locks for parents inactive this many days (default 0; positive min ~0.00072).",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
 					"default":     15,
 					"minimum":     1,
 					"maximum":     15,
-					"description": "List limit (default 15, max 15).",
+					"description": "List limit.",
 				},
 				"offset": map[string]any{
 					"type":        "integer",
@@ -1181,7 +1174,7 @@ func DefManageWorktree() llm.ToolDefinition {
 // whole tools, not individual operations, so the handler enforces the same
 // restriction in-line (session_tools_worktree.go).
 func DefManageWorktreeDisposeOnly() llm.ToolDefinition {
-	desc := "Retire one of your own delegates' isolation worktree lanes by `id` (`dlg_...`): unlocks, removes worktree, deletes branch, and marks disposed. Only `dispose` is permitted inside your own isolation lane (`force` discards unmerged commits; `force_dirty` discards uncommitted changes)."
+	desc := "Dispose one of your own delegates' isolation worktree lanes by `id`: unlocks, removes worktree, deletes branch, and marks disposed."
 	return llm.ToolDefinition{
 		Name:        "manage_worktree",
 		Description: desc,
@@ -1191,7 +1184,7 @@ func DefManageWorktreeDisposeOnly() llm.ToolDefinition {
 			"properties": map[string]any{
 				"operation": map[string]any{
 					"type":        "string",
-					"description": "Only dispose is available.",
+					"description": "Worktree operation.",
 					"enum":        []string{"dispose"},
 				},
 				"id": map[string]any{
@@ -1200,7 +1193,7 @@ func DefManageWorktreeDisposeOnly() llm.ToolDefinition {
 				},
 				"force": map[string]any{
 					"type":        "boolean",
-					"description": "Discard unmerged commits (does not discard uncommitted edits).",
+					"description": "Discard unmerged commits (keeps uncommitted edits).",
 				},
 				"force_dirty": map[string]any{
 					"type":        "boolean",
@@ -1219,38 +1212,35 @@ func DefReadTranscript() llm.ToolDefinition {
 	strictFalse := false
 	return llm.ToolDefinition{
 		Name: "read_transcript",
-		Description: "Read retained evidence by `transcript_ref`: a session ref, `job:<job_id>` (from `job_status`, `job_list`, a windowed shell result, or a watch frame), or `artifact:<id>`. " +
-			"Session refs support `format`, `range`, and `expand_turn` (requires `format=\"markdown\"`, the default, and `offset_bytes` continues that expansion in fixed 16 KiB pages). " +
-			"`job:` (with `job_status` and `retained_start_bytes`) and `artifact:` refs byte-page via `offset_bytes` or search via `output_match` with `context_lines`. " +
-			"Session refs reject `output_match`; `job:` refs reject `range`, `expand_turn`, `outline`, and `jsonl`; `artifact:` refs reject explicit `format`, `range`, and `expand_turn`. " +
-			"Never poll this waiting for completion; load `reading-transcripts` for details.",
+		Description: "Read retained evidence by `transcript_ref`: a session ref, `job:<job_id>` (from `job_status`, `job_list`, windowed shell output, or watch frames), or `artifact:<id>`. " +
+			"Session refs accept `format`, `range`, and `expand_turn` (markdown only; `offset_bytes` continues in fixed 16 KiB pages). " +
+			"`job:` (with `job_status` and `retained_start_bytes`) and `artifact:` refs accept `offset_bytes` and `output_match` with `context_lines`. " +
+			"Read retained output once available, instead of polling for completion.",
 		Strict: &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
 				"transcript_ref": map[string]any{"type": "string", "description": "Session ref, ID, `current`, `job:<job_id>`, or `artifact:<id>`."},
-				"format":         map[string]any{"type": []any{"string", "null"}, "enum": []any{"outline", "markdown", "jsonl", nil}, "description": "Output format (default markdown)."},
+				"format":         map[string]any{"type": []any{"string", "null"}, "enum": []any{"outline", "markdown", "jsonl", nil}, "description": "Session output format (default markdown)."},
 				"range":          map[string]any{"type": []any{"string", "null"}, "description": "Turn window (`12-40`, `last:40`, or `start:40`)."},
 				"expand_turn":    map[string]any{"type": []any{"integer", "null"}, "minimum": 0, "description": "Session markdown only: expand any semantic Turn N as byte-paged transcript_v2_jsonl."},
-				"offset_bytes":   map[string]any{"type": "integer", "minimum": 0, "description": "Continuation byte offset for session `expand_turn`, or raw page/search start for `job:`/`artifact:`."},
-				"output_match":   map[string]any{"type": []any{"string", "null"}, "maxLength": 65_536, "description": "RE2 regex for job:/artifact: search (max 65,536 chars)."},
+				"offset_bytes":   map[string]any{"type": "integer", "minimum": 0, "description": "Continuation byte offset for `expand_turn`, or raw start for `job:`/`artifact:`."},
+				"output_match":   map[string]any{"type": []any{"string", "null"}, "maxLength": 65_536, "description": "RE2 regex for job:/artifact: search."},
 				"context_lines": map[string]any{
 					"type":        []any{"integer", "null"},
 					"minimum":     0,
 					"maximum":     10,
-					"description": "Context lines (0-10, default 0; requires output_match).",
+					"description": "Context lines (default 0; requires output_match).",
 				},
 			},
 		},
 	}
 }
 
-// DefAskUser defines the ask_user tool (spec §4): structured, mostly
-// multiple-choice questions that end the model's turn at the asking round's
-// boundary. The Description is verbatim from spec §4.4 (the blockquote,
-// leading "> " markers stripped); the schema is spec §4.2. Strict is false
-// because multi_select/why/if_unanswered/recommended are all optional.
+// DefAskUser defines the ask_user tool: structured, mostly multiple-choice
+// questions that end the model's turn at the asking round's boundary. Strict is
+// false because multi_select/why/if_unanswered/recommended are all optional.
 func DefAskUser() llm.ToolDefinition {
 	return DefAskUserNamed(DefaultResultToolName)
 }
@@ -1261,11 +1251,11 @@ func DefAskUserNamed(resultTool string) llm.ToolDefinition {
 	strictFalse := false
 	return llm.ToolDefinition{
 		Name: "ask_user",
-		Description: "Ask the user structured questions. Asking yields the floor: when the round containing your `ask_user` call(s) completes, your turn ends and the session waits visibly for the reply (no timeout). Do the work that does not need answers first, then batch every question this decision point needs — several `ask_user` calls may share the round, and a `" + resultTool + "` in the same round still delivers its message. The answers arrive in the user's next message: either the numbered `[answers]` form (one resolution per question: a selection, free text, \"you decide\" — choose with your judgment, honoring any stated leaning —, your stated fallback, or skipped — proceed on your best judgment, state the assumption, and do not immediately re-ask) or free prose; treat either as the reply to everything you asked. Any answer may carry a user note — read it; it can qualify or override the selection.\n\n" +
-			"- `questions`: 1–4 per call, each with an optional display `header` (omitted headers display as `Question N`), the full `question`, and 2–5 `options` (`{label, detail}`, labels unique). Set `multi_select` to allow several; set `recommended: true` on at most one option and put it first.\n" +
-			"- Do not add an \"Other\" or free-text option; the UI always offers one, plus \"you decide\".\n" +
-			"- Optional per question: `why` (one line: what the answer changes) and `if_unanswered` (the fallback you would take; the user can accept it with one tap).\n\n" +
-			"First try to resolve the question yourself with tools. Asking is how you end your turn when only the user can unblock the rest — finish the answer-independent work before you ask.",
+		Description: "Ask structured questions. Ends your turn after the round and waits indefinitely for the answer. " +
+			"First try to resolve the question yourself with tools, and finish independent work before asking. " +
+			"Multiple questions? Call multiple times per round (`" + resultTool + "` in the same round still delivers). " +
+			"The harness adds an \"Other\" free-text option and \"you decide\". " +
+			"Replies arrive as `[answers]` (choice, free text, \"you decide\", fallback, or skipped: use best judgment, state assumptions, and do not re-ask) or prose; read any user note, which may override a choice.",
 		Strict: &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -1273,34 +1263,34 @@ func DefAskUserNamed(resultTool string) llm.ToolDefinition {
 			"properties": map[string]any{
 				"questions": map[string]any{
 					"type":        "array",
-					"description": "1-4 questions to ask this round.",
+					"description": "Questions.",
 					"minItems":    1,
 					"maxItems":    4,
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"header":   map[string]any{"type": "string", "description": "Display label; answer framing encodes delimiter characters when needed."},
-							"question": map[string]any{"type": "string", "description": "The full question text."},
+							"header":   map[string]any{"type": "string", "description": "Optional label (default Question N)."},
+							"question": map[string]any{"type": "string", "description": "Question text."},
 							"options": map[string]any{
 								"type":        "array",
-								"description": "2-5 options; labels must be unique within the question.",
+								"description": "Unique-label options.",
 								"minItems":    2,
 								"maxItems":    5,
 								"items": map[string]any{
 									"type": "object",
 									"properties": map[string]any{
-										"label":       map[string]any{"type": "string", "description": "Unique option label within the question."},
-										"detail":      map[string]any{"type": "string", "description": "Explanatory text shown with the option."},
-										"recommended": map[string]any{"type": "boolean", "description": "At most one per question; marks the model's suggestion, shown first."},
+										"label":       map[string]any{"type": "string", "description": "Unique label."},
+										"detail":      map[string]any{"type": "string", "description": "Option detail."},
+										"recommended": map[string]any{"type": "boolean", "description": "Recommend at most one option (put it first)."},
 									},
 									"required": []string{"label", "detail"},
 								},
 							},
-							"multi_select": map[string]any{"type": "boolean", "default": false, "description": "Allow selecting more than one option."},
-							"why":          map[string]any{"type": "string", "description": "Optional one-line context: what the answer changes."},
+							"multi_select": map[string]any{"type": "boolean", "default": false, "description": "Allow multiple selections."},
+							"why":          map[string]any{"type": "string", "description": "What the answer changes."},
 							"if_unanswered": map[string]any{
 								"type":        "string",
-								"description": "Optional one-line fallback the user would take; the user can accept it with one tap.",
+								"description": "Proposed fallback the user can accept (if skipped, use judgment and state the assumption).",
 							},
 						},
 						"required": []string{"question", "options"},
@@ -1319,8 +1309,7 @@ func DefUpdateGoal() llm.ToolDefinition {
 		Name: "update_goal",
 		Description: `Mark the active session goal complete or blocked. ` +
 			`"complete" only when the objective is genuinely achieved and verified ` +
-			`per the goal guidance; "blocked" only when truly stuck per that guidance. ` +
-			`(Criteria live in the continuation guidance, not repeated here.)`,
+			`per the goal guidance; "blocked" only when truly stuck per that guidance.`,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,

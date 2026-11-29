@@ -6,9 +6,9 @@
   width: var(--overview-width, 320px);
   min-width: 0;
   flex: none;
-  position: relative;
   border-left: 1px solid var(--edge);
-  background: var(--surface-canvas);
+  composes: docked from "../../styles/surface.module.css";
+  box-shadow: var(--shadow-overview);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -23,12 +23,14 @@
   height: 100%;
   flex: 1 1 auto;
   border-left: none;
+  box-shadow: none;
 }
 
 /* Closed desktop Overview: the Show chip docks at the top-right edge, mirroring
  * the rail's Show chip so both sidebars collapse to the same gesture. */
 .chipBar {
   composes: chip from "../../styles/dockedEdge.module.css";
+  right: 0;
 }
 
 /* Lift the leaving pane out of the content row on its first exit frame. The
@@ -41,6 +43,17 @@
 
 .sidebar.sidebarExiting {
   position: absolute;
+}
+
+/* Unstyled untransformed modal container for mobile Overview so fixed
+ * edge-gutter controls inside FocusScope stay anchored to the viewport while
+ * the reading surface beside them slides in and carries glass backdrop-filter. */
+.mobileModal {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 /* The FocusScope root: it fills the aside and stacks the head, tabs and
@@ -60,6 +73,26 @@
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--edge);
   flex: none;
+}
+
+/* Desktop Overview keeps Hide Overview in a dedicated single chrome row whose
+ * padding matches PaneScaffold's header, so the top divider stays aligned even
+ * when the breadcrumb row below wraps to multiple lines. */
+.sidebar:not(.sidebarMobile) .head {
+  align-items: center;
+  padding: var(--space-3);
+}
+
+@media (any-pointer: coarse) {
+  .sidebar:not(.sidebarMobile) .head {
+    padding-block: var(--space-2);
+  }
+}
+
+.scopeBar {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--edge);
 }
 
 .body {
@@ -82,7 +115,7 @@
 /* The header and tab strip look through to the workspace. Each activity tab
  * gets a solid reading surface for its rows and any open detail. The tab strip
  * is the Tabs widget's own element, so the glass sits on the mobile sidebar
- * itself rather than on a class inside the widget. */
+ * itself (beside the untransformed edge gutter in .mobileModal). */
 :global([data-iphone-glass]) .sidebarMobile {
   background: var(--glass-panel);
   background-image: var(--glass-sheen);

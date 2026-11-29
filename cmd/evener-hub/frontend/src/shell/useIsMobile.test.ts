@@ -5,15 +5,23 @@ import {
   resetTranscriptDisplayStoreForTests,
   transcriptDisplayStore,
 } from "../stores/transcriptDisplay";
+import { readModuleCss } from "../styles/cssBlock";
 import {
+  COMPOSER_RESTING_CHROME_QUERY,
   FINE_HOVER_POINTER_QUERY,
   hasFineHoverPointer,
   isMobileViewport,
+  LANDSCAPE_PHONE_QUERY,
   MOBILE_QUERY,
+  PRIMARY_TOUCH_QUERY,
   resetMobileViewportForTests,
+  SHORT_HEIGHT_QUERY,
   subscribeMobileViewport,
+  TABLET_QUERY,
+  useCompactPhoneComposer,
   useHomeScreenEdge,
   useIsMobile,
+  useWebLayout,
 } from "./useIsMobile";
 
 // jsdom does not implement window.matchMedia at all (verified directly:
@@ -67,7 +75,9 @@ function installMatchMediaStub(initialMatches: boolean | Record<string, boolean>
     if (!list) {
       list = new FakeMediaQueryList(
         query,
-        typeof initialMatches === "boolean" ? initialMatches : (initialMatches[query] ?? false),
+        typeof initialMatches === "boolean"
+          ? initialMatches && query === MOBILE_QUERY
+          : (initialMatches[query] ?? false),
       );
       lists.set(query, list);
     }
@@ -133,6 +143,14 @@ test("only Home Screen windows use the asymmetric safe area when selecting the r
       window.dispatchEvent(new Event("resize"));
     });
     expect(installed.result.current).toEqual([true, null]);
+    act(() => {
+      vi.stubGlobal("innerWidth", 850);
+      style.removeProperty("--home-safe-left");
+      style.setProperty("--home-safe-right", "-100px");
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(installed.result.current).toEqual([true, null]);
+    vi.stubGlobal("innerWidth", 951);
     installed.unmount();
     another.unmount();
     style.removeProperty("--home-safe-left");
@@ -195,7 +213,9 @@ test("uses one shared live media query for direct readers and React subscribers"
   const { lists, matchMedia } = installMatchMediaStub(false);
   const { result } = renderHook(() => useIsMobile());
   expect(isMobileViewport()).toBe(false);
-  expect(matchMedia).toHaveBeenCalledTimes(1);
+  expect(matchMedia).toHaveBeenCalledTimes(2);
+  expect(matchMedia).toHaveBeenCalledWith(MOBILE_QUERY);
+  expect(matchMedia).toHaveBeenCalledWith(LANDSCAPE_PHONE_QUERY);
 
   act(() => lists.get(MOBILE_QUERY)!.emit(true));
   expect(result.current).toBe(true);
@@ -222,7 +242,7 @@ test.each([
     expect(secondary.result.current).toBe(initial);
     expect(transcriptDisplayStore.getState().viewport).toBe(before);
     expect(list.listenerCount).toBe(1);
-    expect(matchMedia).toHaveBeenCalledTimes(1);
+    expect(matchMedia).toHaveBeenCalledTimes(2);
 
     // A MediaQueryList is live before its asynchronous change event arrives.
     // Change only that external live value, then make one existing React
@@ -244,7 +264,7 @@ test.each([
     expect(firstDirectListener).toHaveBeenCalledTimes(1);
     expect(secondDirectListener).toHaveBeenCalledTimes(1);
     expect(list.listenerCount).toBe(1);
-    expect(matchMedia).toHaveBeenCalledTimes(1);
+    expect(matchMedia).toHaveBeenCalledTimes(2);
 
     stopFirst();
     stopSecond();
@@ -279,7 +299,7 @@ test("ordinary events publish both directions once without duplicate notificatio
   expect(transcriptDisplayStore.getState().viewport).toBe("desktop");
   expect(directListener).toHaveBeenCalledTimes(2);
   expect(list.listenerCount).toBe(1);
-  expect(matchMedia).toHaveBeenCalledTimes(1);
+  expect(matchMedia).toHaveBeenCalledTimes(2);
 
   stop();
   unmount();
@@ -300,7 +320,7 @@ test("preserves a viewport change across the snapshot-to-subscribe gap", () => {
   act(() => list.emit(true));
   expect(directListener).toHaveBeenCalledTimes(1);
   expect(list.listenerCount).toBe(1);
-  expect(matchMedia).toHaveBeenCalledTimes(1);
+  expect(matchMedia).toHaveBeenCalledTimes(2);
 
   stop();
   expect(list.listenerCount).toBe(0);
@@ -327,8 +347,8 @@ test("replaces the shared media source without losing existing subscribers", () 
   act(() => replacementList.emit(true));
   expect(primary.result.current).toBe(true);
   expect(secondary.result.current).toBe(true);
-  expect(first.matchMedia).toHaveBeenCalledTimes(1);
-  expect(replacement.matchMedia).toHaveBeenCalledTimes(1);
+  expect(first.matchMedia).toHaveBeenCalledTimes(2);
+  expect(replacement.matchMedia).toHaveBeenCalledTimes(2);
 
   primary.unmount();
   secondary.unmount();
@@ -379,4 +399,232 @@ test("hasFineHoverPointer treats a matchMedia-less environment as capable", () =
   // @ts-expect-error simulates jsdom's honest no-matchMedia baseline.
   delete window.matchMedia;
   expect(hasFineHoverPointer()).toBe(true);
+});
+
+test("tablet layout requires both 768px width and keyboard-independent 600px height so landscape phones stay single-pane", () => {
+  expect(TABLET_QUERY).toBe("(min-width: 768px)");
+  expect(SHORT_HEIGHT_QUERY).toBe("(max-height: 599px)");
+
+  // 844x390 landscape phone: MOBILE_QUERY, TABLET_QUERY, and SHORT_HEIGHT_QUERY match (height < 600px).
+  installMatchMediaStub({ [MOBILE_QUERY]: true, [TABLET_QUERY]: true, [SHORT_HEIGHT_QUERY]: true });
+  const phoneLandscape = renderHook(() => useWebLayout());
+  expect(phoneLandscape.result.current).toBe("phone");
+  phoneLandscape.unmount();
+
+  // 951x669 Duo inner landscape: LANDSCAPE_PHONE_QUERY and TABLET_QUERY match, SHORT_HEIGHT_QUERY is false.
+  resetMobileViewportForTests();
+  installMatchMediaStub({ [LANDSCAPE_PHONE_QUERY]: true, [TABLET_QUERY]: true, [SHORT_HEIGHT_QUERY]: false });
+  const duoLandscape = renderHook(() => useWebLayout());
+  expect(duoLandscape.result.current).toBe("tablet");
+  duoLandscape.unmount();
+
+  // 800x750 Android tablet whose virtual keyboard shrinks layout viewport height below 600px:
+  // primary touch + TABLET_QUERY + keyboard-independent screen short side >= 600px stays tablet.
+  const originalScreen = window.screen;
+  Object.defineProperty(window, "screen", {
+    configurable: true,
+    value: { width: 800, height: 750 },
+  });
+  try {
+    resetMobileViewportForTests();
+    installMatchMediaStub({
+      [MOBILE_QUERY]: true,
+      [TABLET_QUERY]: true,
+      [PRIMARY_TOUCH_QUERY]: true,
+      [SHORT_HEIGHT_QUERY]: true,
+    });
+    const androidTabletKeyboard = renderHook(() => useWebLayout());
+    expect(androidTabletKeyboard.result.current).toBe("tablet");
+    androidTabletKeyboard.unmount();
+
+    // Landscape phone on iOS Safari (screen stays 390x844 even in landscape) must stay single-pane phone.
+    Object.defineProperty(window, "screen", {
+      configurable: true,
+      value: { width: 390, height: 844 },
+    });
+    resetMobileViewportForTests();
+    installMatchMediaStub({
+      [MOBILE_QUERY]: true,
+      [TABLET_QUERY]: true,
+      [PRIMARY_TOUCH_QUERY]: true,
+      [SHORT_HEIGHT_QUERY]: true,
+    });
+    const iosLandscapePhone = renderHook(() => useWebLayout());
+    expect(iosLandscapePhone.result.current).toBe("phone");
+    iosLandscapePhone.unmount();
+  } finally {
+    Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
+  }
+});
+
+test("routes LANDSCAPE_PHONE_QUERY to mobile and notifies subscribers on change", () => {
+  const { lists } = installMatchMediaStub({ [MOBILE_QUERY]: false, [LANDSCAPE_PHONE_QUERY]: false });
+  initTranscriptDisplay();
+  const { result, unmount } = renderHook(() => useIsMobile());
+  const directListener = vi.fn();
+  const stop = subscribeMobileViewport(directListener);
+  const landscapeList = lists.get(LANDSCAPE_PHONE_QUERY)!;
+
+  expect(isMobileViewport()).toBe(false);
+  expect(result.current).toBe(false);
+  expect(transcriptDisplayStore.getState().viewport).toBe("desktop");
+  expect(landscapeList.listenerCount).toBe(1);
+
+  act(() => landscapeList.emit(true));
+  expect(isMobileViewport()).toBe(true);
+  expect(result.current).toBe(true);
+  expect(transcriptDisplayStore.getState().viewport).toBe("mobile");
+  expect(directListener).toHaveBeenCalledTimes(1);
+
+  act(() => landscapeList.emit(false));
+  expect(isMobileViewport()).toBe(false);
+  expect(result.current).toBe(false);
+  expect(transcriptDisplayStore.getState().viewport).toBe("desktop");
+  expect(directListener).toHaveBeenCalledTimes(2);
+
+  // A 960x740 wide touch tablet whose soft keyboard shrinks layout height <= 700px
+  // (making LANDSCAPE_PHONE_QUERY match) stays on the desktop host because its
+  // keyboard-independent screen short side exceeds 700px; the 951x669 Duo still
+  // routes to mobile.
+  const originalScreen = window.screen;
+  try {
+    Object.defineProperty(window, "screen", { configurable: true, value: { width: 960, height: 740 } });
+    act(() => landscapeList.emit(true));
+    expect(isMobileViewport()).toBe(false);
+    expect(result.current).toBe(false);
+
+    Object.defineProperty(window, "screen", { configurable: true, value: { width: 951, height: 669 } });
+    act(() => landscapeList.emit(false));
+    act(() => landscapeList.emit(true));
+    expect(isMobileViewport()).toBe(true);
+    expect(result.current).toBe(true);
+  } finally {
+    Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
+  }
+
+  stop();
+  unmount();
+  resetTranscriptDisplayStoreForTests();
+  expect(landscapeList.listenerCount).toBe(0);
+});
+
+test("mobile pane, composer card, and rail stylesheets cover LANDSCAPE_PHONE_QUERY so 951x669 Duo Safari hides duplicate headers and floats the composer", () => {
+  for (const rel of [
+    "../widgets/panescaffold/panescaffold.module.css",
+    "../widgets/promptcard/promptcard.module.css",
+    "./rail/Rail.module.css",
+  ]) {
+    const css = readModuleCss(import.meta.url, rel);
+    expect(css, `${rel} must include LANDSCAPE_PHONE_QUERY in its mobile media prelude`).toContain(
+      LANDSCAPE_PHONE_QUERY,
+    );
+  }
+  const railRowCss = readModuleCss(import.meta.url, "./rail/RailRow.module.css");
+  expect(railRowCss).toMatch(/:global\(\[data-mobile\]\)\s+\.actions\s*\{[^}]*visibility:\s*visible;/);
+  expect(railRowCss).toMatch(/:global\(\[data-mobile\]\)\s+\.rightSlot\s*\{[^}]*display:\s*flex;/);
+});
+
+test("useCompactPhoneComposer compacts narrow and short landscape phones while keeping Duo inner, tablet, and desktop full chrome at rest", () => {
+  const originalScreen = window.screen;
+  try {
+    const cases: Array<{
+      name: string;
+      screen: { width: number; height: number };
+      matches: Record<string, boolean>;
+      wantCompact: boolean;
+    }> = [
+      {
+        name: "iPhone portrait 390x844",
+        screen: { width: 390, height: 844 },
+        matches: { [MOBILE_QUERY]: true, [COMPOSER_RESTING_CHROME_QUERY]: false, [SHORT_HEIGHT_QUERY]: false },
+        wantCompact: true,
+      },
+      {
+        name: "Duo cover 466x678",
+        screen: { width: 466, height: 678 },
+        matches: { [MOBILE_QUERY]: true, [COMPOSER_RESTING_CHROME_QUERY]: false, [SHORT_HEIGHT_QUERY]: false },
+        wantCompact: true,
+      },
+      {
+        name: "iPhone landscape 844x390",
+        screen: { width: 390, height: 844 },
+        matches: {
+          [MOBILE_QUERY]: true,
+          [LANDSCAPE_PHONE_QUERY]: true,
+          [COMPOSER_RESTING_CHROME_QUERY]: true,
+          [PRIMARY_TOUCH_QUERY]: true,
+          [SHORT_HEIGHT_QUERY]: true,
+        },
+        wantCompact: true,
+      },
+      {
+        name: "Duo inner portrait 669x951",
+        screen: { width: 669, height: 951 },
+        matches: {
+          [MOBILE_QUERY]: true,
+          [COMPOSER_RESTING_CHROME_QUERY]: true,
+          [PRIMARY_TOUCH_QUERY]: true,
+          [SHORT_HEIGHT_QUERY]: false,
+        },
+        wantCompact: false,
+      },
+      {
+        name: "Duo inner portrait 669x951 with soft keyboard shrinking viewport height",
+        screen: { width: 669, height: 951 },
+        matches: {
+          [MOBILE_QUERY]: true,
+          [COMPOSER_RESTING_CHROME_QUERY]: true,
+          [PRIMARY_TOUCH_QUERY]: true,
+          [SHORT_HEIGHT_QUERY]: true,
+        },
+        wantCompact: false,
+      },
+      {
+        name: "Duo inner landscape 951x669",
+        screen: { width: 951, height: 669 },
+        matches: {
+          [MOBILE_QUERY]: false,
+          [LANDSCAPE_PHONE_QUERY]: true,
+          [COMPOSER_RESTING_CHROME_QUERY]: true,
+          [PRIMARY_TOUCH_QUERY]: true,
+          [SHORT_HEIGHT_QUERY]: false,
+        },
+        wantCompact: false,
+      },
+      {
+        name: "tablet portrait 768x1024",
+        screen: { width: 768, height: 1024 },
+        matches: {
+          [MOBILE_QUERY]: true,
+          [TABLET_QUERY]: true,
+          [COMPOSER_RESTING_CHROME_QUERY]: true,
+          [PRIMARY_TOUCH_QUERY]: true,
+          [SHORT_HEIGHT_QUERY]: false,
+        },
+        wantCompact: false,
+      },
+      {
+        name: "desktop 1400x900",
+        screen: { width: 1400, height: 900 },
+        matches: {
+          [MOBILE_QUERY]: false,
+          [LANDSCAPE_PHONE_QUERY]: false,
+          [COMPOSER_RESTING_CHROME_QUERY]: true,
+          [SHORT_HEIGHT_QUERY]: false,
+        },
+        wantCompact: false,
+      },
+    ];
+
+    for (const c of cases) {
+      Object.defineProperty(window, "screen", { configurable: true, value: c.screen });
+      resetMobileViewportForTests();
+      installMatchMediaStub(c.matches);
+      const { result, unmount } = renderHook(() => useCompactPhoneComposer());
+      expect(result.current, c.name).toBe(c.wantCompact);
+      unmount();
+    }
+  } finally {
+    Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
+  }
 });

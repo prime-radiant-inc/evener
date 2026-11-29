@@ -1,15 +1,55 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 import { isTextEntryTarget } from "../keybindings/dispatcher";
 import { navigate, refParam, urlToPane } from "./routing";
 import { openSessionByRef } from "./sessionPlacement";
 
 export const FLOATING_WEB_LAYER = ':is([data-focus-layer], [aria-modal="true"], [role="listbox"])';
+export const MODAL_WEB_LAYER = '[aria-modal="true"]';
+const NEEDS_YOU_PATH = "/?attention=needs-you";
+
+function containsLayer(node: Node, selector: string): boolean {
+  return node instanceof Element && (node.matches(selector) || node.querySelector(selector) !== null);
+}
+
+/** The active non-inert web layer matching `selector` currently covering the page, if any. */
+export function activeWebLayerElement(selector: string, root: ParentNode = document): Element | null {
+  return root.querySelector(`${selector}:not([inert], [inert] *)`);
+}
+
+/** Observe document.body for mount, removal, aria-modal, or inert transitions
+ * that can change activeWebLayerElement(selector). Returns a disconnect callback. */
+export function observeWebLayerChanges(
+  selector: string,
+  onChange: () => void,
+  isDisconnected?: () => boolean,
+): () => void {
+  const observer = new MutationObserver((records) => {
+    if (
+      isDisconnected?.() ||
+      records.some((record) =>
+        record.type === "attributes"
+          ? record.attributeName === "aria-modal" || containsLayer(record.target, selector)
+          : [...record.addedNodes, ...record.removedNodes].some((node) => containsLayer(node, selector)),
+      )
+    ) {
+      onChange();
+    }
+  });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["aria-modal", "inert"],
+  });
+  return () => observer.disconnect();
+}
 
 export interface IPhoneHeader {
   id: string;
   sessionRef: string;
   title: string;
   leading: "back" | "sessions" | null;
+  back?: boolean;
   needsYou: number;
   collapsed: boolean;
   height: number;
@@ -19,10 +59,12 @@ export interface IPhoneHeader {
 export type IPhoneHeaderAction = NonNullable<IPhoneHeader["leading"]> | "find" | "overview";
 
 type HostMessage =
-  | { type: "ready" | "hubMenu" }
+  | { type: "ready"; capabilities: ("incomingShare" | "needsYouNavigation")[] }
+  | { type: "hubMenu" }
   | { type: "appearance"; dark: boolean }
   | { type: "sessionHeader"; header: IPhoneHeader | null }
   | { type: "sessionsToolbar"; id: string; mode: "list" | "launcher" | null }
+  | { type: "sessionsToolbar"; id: string; mode: "overview"; needsYou: number }
   | {
       type: "sessionsToolbar";
       id: string;
@@ -33,6 +75,8 @@ type HostMessage =
     }
   | { type: "createButton"; id: string; frame: { x: number; y: number; width: number; height: number } | null }
   | { type: "route"; path: string }
+  | { type: "shareTarget"; path: string }
+  | { type: "sharePlaced"; path: string; id: string }
   | { type: "editing" | "readingDocument" | "covered"; active: boolean }
   | { type: "shareDocument"; ref: string; path: string; namePath: string }
   | { type: "haptic"; kind: "light" };
@@ -81,9 +125,26 @@ export function tellIPhoneHost(message: HostMessage): void {
   }
 }
 
-export function iPhoneCommand(
-  event: MessageEvent,
-): { type?: unknown; path?: unknown; id?: unknown; action?: unknown; glass?: unknown; edgeToolbar?: unknown } | null {
+export function reportIPhoneRoute(path: string, openNeedsYou: () => void): void {
+  if (!iPhoneHost()) return;
+  if (path === NEEDS_YOU_PATH) {
+    // A cold launch consumed the alert. Back and restore should land on the workspace.
+    navigate("/", { replace: true });
+    openNeedsYou();
+  } else {
+    tellIPhoneHost({ type: "route", path });
+  }
+}
+
+export function iPhoneCommand(event: MessageEvent): {
+  type?: unknown;
+  path?: unknown;
+  id?: unknown;
+  text?: unknown;
+  action?: unknown;
+  glass?: unknown;
+  edgeToolbar?: unknown;
+} | null {
   // WebKit dispatches the native command directly on this window. Messages
   // posted by another document carry its origin and window.
   if (event.source !== null || event.origin !== "" || typeof event.data !== "string") return null;
@@ -95,7 +156,32 @@ export function iPhoneCommand(
   }
 }
 
-function receiveHostCommand(event: MessageEvent): void {
+/** Only the focused composer's document may accept a share addressed by the picker. */
+export function useIPhoneShare(path: string | null, place: (id: string, text: string) => void): void {
+  const onShare = useEffectEvent(place);
+  useEffect(() => {
+    if (!path || !iPhoneHost()) return;
+    const receive = (event: MessageEvent) => {
+      const command = iPhoneCommand(event);
+      if (
+        command?.type !== "shareText" ||
+        command.path !== path ||
+        window.location.pathname !== path ||
+        typeof command.id !== "string" ||
+        !command.id ||
+        typeof command.text !== "string" ||
+        !command.text.trim()
+      )
+        return;
+      onShare(command.id, command.text);
+    };
+    window.addEventListener("message", receive);
+    tellIPhoneHost({ type: "shareTarget", path });
+    return () => window.removeEventListener("message", receive);
+  }, [path]);
+}
+
+function receiveHostCommand(event: MessageEvent, openNeedsYou: () => void): void {
   const command = iPhoneCommand(event);
   if (command?.type === "material" && typeof command.glass === "boolean") {
     document.body.dataset.iphoneGlass = command.glass ? "regular" : "opaque";
@@ -107,6 +193,13 @@ function receiveHostCommand(event: MessageEvent): void {
     return;
   }
   if (command?.type !== "navigate" || typeof command.path !== "string") return;
+  if (command.path === NEEDS_YOU_PATH) {
+    // The empty palette lists Needs you first, over the user's current pane.
+    openNeedsYou();
+    const { pathname, search, hash } = window.location;
+    tellIPhoneHost({ type: "route", path: pathname + search + hash });
+    return;
+  }
   let route: ReturnType<typeof urlToPane>;
   try {
     if (!command.path.startsWith("/")) return;
@@ -124,7 +217,7 @@ function receiveHostCommand(event: MessageEvent): void {
   }
 }
 
-export function connectIPhoneHost(): (() => void) | undefined {
+export function connectIPhoneHost(openNeedsYou: () => void): (() => void) | undefined {
   if (!iPhoneHost()) return;
   // Draw solid controls until the phone has read its accessibility settings.
   document.body.dataset.iphoneGlass = "opaque";
@@ -155,46 +248,30 @@ export function connectIPhoneHost(): (() => void) | undefined {
   };
   const onFocus = (event: FocusEvent) => trackEditor(event.target);
   const onBlur = (event: FocusEvent) => trackEditor(event.relatedTarget);
-  const modalSelector = '[aria-modal="true"]';
   let modal: Element | null = null;
   const reportModal = () => {
-    const next = document.querySelector(`${modalSelector}:not([inert] *)`);
+    const next = activeWebLayerElement(MODAL_WEB_LAYER, document);
     if (Boolean(next) !== Boolean(modal)) tellIPhoneHost({ type: "covered", active: !!next });
     modal = next;
   };
-  const modalChanges = new MutationObserver((records) => {
-    if (
-      (modal && !modal.isConnected) ||
-      records.some(
-        (record) =>
-          record.type === "attributes" ||
-          [...record.addedNodes].some(
-            (node) => node instanceof Element && (node.matches(modalSelector) || node.querySelector(modalSelector)),
-          ),
-      )
-    )
-      reportModal();
-  });
-  modalChanges.observe(document.body, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ["aria-modal", "inert"],
-  });
+  const stopModalObserver = observeWebLayerChanges(MODAL_WEB_LAYER, reportModal, () =>
+    Boolean(modal && !modal.isConnected),
+  );
   document.addEventListener("focusin", onFocus);
   document.addEventListener("focusout", onBlur);
   document.addEventListener("input", onInput);
-  window.addEventListener("message", receiveHostCommand);
-  tellIPhoneHost({ type: "ready" });
+  const onMessage = (event: MessageEvent) => receiveHostCommand(event, openNeedsYou);
+  window.addEventListener("message", onMessage);
+  tellIPhoneHost({ type: "ready", capabilities: ["incomingShare", "needsYouNavigation"] });
   trackEditor(document.activeElement);
   reportModal();
   return () => {
     document.removeEventListener("focusin", onFocus);
     document.removeEventListener("focusout", onBlur);
     document.removeEventListener("input", onInput);
-    window.removeEventListener("message", receiveHostCommand);
+    window.removeEventListener("message", onMessage);
     editorChanges.disconnect();
-    modalChanges.disconnect();
+    stopModalObserver();
     if (modal) tellIPhoneHost({ type: "covered", active: false });
     delete document.body.dataset.iphoneGlass;
     delete (window as HostWindow).evenerEdgeToolbar;

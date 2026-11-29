@@ -409,6 +409,19 @@ test("the status row names the session's current state", () => {
   expect(screen.getByTestId("session-details-state").textContent).toContain("active");
 });
 
+// The State row is About's shared SessionStateValue: the cadence state rides
+// one decorative StatusDot beside the wire's own status word, and no second
+// StatusDot may appear anywhere in the panel.
+test("the details body renders its state through one decorative dot matched to the cadence state", () => {
+  const view = openPanel(testModel({ status: { type: "active" } }));
+  const state = screen.getByTestId("session-details-state");
+  expect(state.textContent).toContain("active");
+  const dots = state.querySelectorAll('[aria-hidden="true"][data-state]');
+  expect(dots).toHaveLength(1);
+  expect(dots[0]?.getAttribute("data-state")).toBe("working");
+  expect(view.container.querySelectorAll('[aria-hidden="true"][data-state]')).toHaveLength(1);
+});
+
 test("session id, cwd, and branch each render when the wire carried them", () => {
   openPanel(testModel({ threadId: "033uaztQj6XPP6eF7pS0OW", cwd: "/Users/jesse/evener", gitBranch: "details-empty" }));
   expect(screen.getByTestId("session-details-id").textContent).toContain("033uaztQj6XPP6eF7pS0OW");

@@ -1,11 +1,16 @@
 package agent
 
 import (
+	"cmp"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/diagnostic"
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/envvars/userdirs"
 )
@@ -17,6 +22,11 @@ type ProjectDoc struct {
 	Path string
 	// Content is the raw file content (may be truncated when total budget is exceeded).
 	Content string
+}
+
+type instructionDocEntry struct {
+	path       string
+	size, kept int
 }
 
 const (
@@ -56,13 +66,18 @@ func personalDocPath(configured string) string {
 // in a git repo) down to the current working directory. Files are loaded in depth order (root first; deeper
 // files have higher precedence) and filtered by the active provider profile (caller-provided list).
 func LoadProjectDocs(env execenv.ExecutionEnvironment, filenames ...string) ([]ProjectDoc, bool) {
+	docs, entries := loadProjectDocs(env, filenames...)
+	return docs, len(entries) > 0
+}
+
+func loadProjectDocs(env execenv.ExecutionEnvironment, filenames ...string) ([]ProjectDoc, []instructionDocEntry) {
 	if env == nil {
-		return nil, false
+		return nil, nil
 	}
 
 	cwd := strings.TrimSpace(env.WorkingDirectory())
 	if cwd == "" {
-		return nil, false
+		return nil, nil
 	}
 	// Resolve symlinks so cwd and git root use consistent paths (macOS /var -> /private/var).
 	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
@@ -77,6 +92,8 @@ func LoadProjectDocs(env execenv.ExecutionEnvironment, filenames ...string) ([]P
 	dirs := execenv.DirsFromRootToCwd(root, cwd)
 	used := 0
 	out := []ProjectDoc{}
+	var entries []instructionDocEntry
+	truncated := false
 	for _, dir := range dirs {
 		relDir := "."
 		if r, err := filepath.Rel(root, dir); err == nil {
@@ -88,26 +105,40 @@ func LoadProjectDocs(env execenv.ExecutionEnvironment, filenames ...string) ([]P
 				continue
 			}
 			path := filepath.Join(dir, name)
+			if truncated {
+				if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+					entries = append(entries, instructionDocEntry{path: projectDocKey(relDir, name), size: int(info.Size())})
+				}
+				continue
+			}
 			b, err := os.ReadFile(path)
 			if err != nil {
 				continue
 			}
-
-			key := name
-			if relDir != "." && relDir != "" {
-				key = filepath.Join(relDir, name)
+			key := projectDocKey(relDir, name)
+			content, size := string(b), len(b)
+			kept := size
+			if used+size > projectDocByteBudget {
+				content, kept = truncateDoc(content, projectDocByteBudget-used, projectDocTruncMark)
+				truncated = true
+			} else {
+				used += size
 			}
-
-			content := string(b)
-			if used+len(content) > projectDocByteBudget {
-				out = append(out, ProjectDoc{Path: key, Content: truncateDoc(content, projectDocByteBudget-used, projectDocTruncMark)})
-				return out, true
-			}
-			used += len(content)
 			out = append(out, ProjectDoc{Path: key, Content: content})
+			entries = append(entries, instructionDocEntry{path: key, size: size, kept: kept})
 		}
 	}
-	return out, false
+	if !truncated {
+		return out, nil
+	}
+	return out, entries
+}
+
+func projectDocKey(relDir, name string) string {
+	if relDir != "." && relDir != "" {
+		return filepath.Join(relDir, name)
+	}
+	return name
 }
 
 // LoadInstructionDocs is a session's whole instruction set: the personal doc
@@ -116,17 +147,36 @@ func LoadProjectDocs(env execenv.ExecutionEnvironment, filenames ...string) ([]P
 // never silence a repo's instructions and a long repo doc can never silence
 // the user's own; each side truncates with its own marker.
 func LoadInstructionDocs(env execenv.ExecutionEnvironment, userDocPath string, filenames ...string) ([]ProjectDoc, bool) {
+	docs, warning := loadInstructionDocs(env, userDocPath, filenames...)
+	return docs, warning != nil
+}
+
+func loadInstructionDocs(env execenv.ExecutionEnvironment, userDocPath string, filenames ...string) ([]ProjectDoc, *events.WarningData) {
 	out := []ProjectDoc{}
-	userTruncated := false
+	var parts []string
 	if user, ok := LoadUserDoc(userDocPath); ok {
-		if len(user.Content) > projectDocByteBudget {
-			user.Content = truncateDoc(user.Content, projectDocByteBudget, userDocTruncMark)
-			userTruncated = true
+		if size := len(user.Content); size > projectDocByteBudget {
+			cut, kept := truncateDoc(user.Content, projectDocByteBudget, userDocTruncMark)
+			user.Content = cut
+			parts = append(parts, formatInstructionOverflow("personal instruction doc", []instructionDocEntry{{path: user.Path, size: size, kept: kept}}))
 		}
 		out = append(out, user)
 	}
-	project, truncated := LoadProjectDocs(env, filenames...)
-	return append(out, project...), truncated || userTruncated
+	project, projectEntries := loadProjectDocs(env, filenames...)
+	if len(projectEntries) > 0 {
+		parts = append(parts, formatInstructionOverflow("project instruction docs", projectEntries))
+	}
+	out = append(out, project...)
+	if len(parts) == 0 {
+		return out, nil
+	}
+	return out, &events.WarningData{
+		Source:  string(diagnostic.SourceEvener),
+		Code:    "instruction_docs_truncated",
+		Title:   "Instruction docs truncated",
+		Message: strings.Join(parts, "; "),
+		Hint:    fmt.Sprintf("Trim the listed instruction files or move reference details into linked docs so they fit within the %d KB budget.", projectDocByteBudget/1024),
+	}
 }
 
 // LoadUserDoc reads the personal instructions file at path. ok is false when
@@ -159,10 +209,11 @@ func tildeCollapse(path string) string {
 	return "~/" + filepath.ToSlash(rel)
 }
 
-// truncateDoc cuts content to remain bytes and appends mark, the truncation
-// marker naming the kind of doc that was cut.
-func truncateDoc(content string, remain int, mark string) string {
+// truncateDoc cuts content to remain bytes, appends mark, and returns the
+// truncated text along with the number of original content bytes kept.
+func truncateDoc(content string, remain int, mark string) (string, int) {
 	if remain < len(content) {
+		remain = max(remain, 0)
 		// The budget is bytes but the prompt must stay valid UTF-8, so the cut
 		// lands on the last whole rune that fits.
 		for remain > 0 && !utf8.RuneStart(content[remain]) {
@@ -170,8 +221,48 @@ func truncateDoc(content string, remain int, mark string) string {
 		}
 		content = content[:remain]
 	}
+	kept := len(content)
 	if !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	return content + mark + "\n"
+	return content + mark + "\n", kept
+}
+
+func formatInstructionOverflow(label string, entries []instructionDocEntry) string {
+	var total int
+	var actions, omitted, files []string
+	for _, e := range entries {
+		total += e.size
+		p := cmp.Or(sanitizeWarningText(e.path), "(unnamed)")
+		sizeStr := formatByteCount(e.size)
+		files = append(files, p+" "+sizeStr)
+		if e.kept == 0 && e.size > 0 {
+			omitted = append(omitted, p)
+		} else if e.kept < e.size {
+			actions = append(actions, fmt.Sprintf("%s truncated (kept %s of %s)", p, formatByteCount(e.kept), sizeStr))
+		}
+	}
+	if len(omitted) > 0 {
+		actions = append(actions, "omitted "+strings.Join(omitted, ", "))
+	}
+	summary := fmt.Sprintf("%s (%s) exceeded the %d KB budget (%s): %s",
+		label, formatByteCount(total), projectDocByteBudget/1024, formatByteCount(projectDocByteBudget), strings.Join(actions, ", "))
+	if len(files) > 1 {
+		summary += " (files: " + strings.Join(files, ", ") + ")"
+	}
+	return summary
+}
+
+func formatByteCount(n int) string {
+	s := strconv.Itoa(n)
+	var b strings.Builder
+	b.Grow(len(s) + len(s)/3 + 2)
+	for i := range len(s) {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte(s[i])
+	}
+	b.WriteString(" B")
+	return b.String()
 }

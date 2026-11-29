@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/appwire"
 )
 
 // openRetentionStore opens a store under a fresh temp root with the policy.
@@ -1109,5 +1111,38 @@ func TestLingeringRemovalMarkerNeverReplaysAgainstANewPair(t *testing.T) {
 	}
 	if hit {
 		t.Fatal("a lingering removal marker replayed the old removal against the new pair")
+	}
+}
+
+// TestCompactedTombstonePreservesDiagnostic pins the diagnostic's survival
+// through compaction: a failed record's structured diagnostic is part of the
+// retained replay a dedup tombstone stands for.
+func TestCompactedTombstonePreservesDiagnostic(t *testing.T) {
+	store, _ := openRetentionStore(t, RetentionPolicy{TerminalPerHost: 1})
+	failed := createOp(t, store, "m5max", "op-failed")
+	if _, err := store.Transition(failed.ID, StateFailed, func(r *Record) {
+		r.Result = &Result{OK: false, Message: "summary", Diagnostic: &appwire.HostDiagnostic{
+			Code:    appwire.HostDiagnosticCodeEvenerPathMismatch,
+			Summary: "summary",
+			Detail:  "raw",
+		}}
+	}); err != nil {
+		t.Fatalf("Transition(%s): %v", failed.ID, err)
+	}
+	// The second terminal record crosses the per-host bound and compacts the
+	// first into a dedup tombstone.
+	finish(t, store, createOp(t, store, "m5max", "op-done").ID)
+
+	page, err := store.ReadOperations(OperationsQuery{Host: "m5max", ID: failed.ID})
+	if err != nil {
+		t.Fatalf("ReadOperations(%s): %v", failed.ID, err)
+	}
+	if len(page.Records) != 1 || !page.Records[0].Compacted {
+		t.Fatalf("replay = %+v, want one compacted record", page.Records)
+	}
+	diagnostic := page.Records[0].Result.Diagnostic
+	if diagnostic == nil || diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch ||
+		diagnostic.Summary != "summary" || diagnostic.Detail != "raw" {
+		t.Fatalf("compacted diagnostic = %+v, want the failed record's diagnostic", diagnostic)
 	}
 }

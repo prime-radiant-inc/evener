@@ -188,6 +188,21 @@ export function assertComposerPlacement(measurement, { contentWidth, primary, in
     );
   } else {
     assert.ok(work.verbCluster.top < work.verbCluster.statusRowBottom - 1, "verb row must not wrap");
+    const modelTrigger = measurement.footer?.geometry?.modelTrigger;
+    assert.ok(
+      modelTrigger && modelTrigger.clientWidth >= 28,
+      `model trigger fell below 28px usable floor (${JSON.stringify(modelTrigger)})`,
+    );
+    if (inlineSteer) {
+      assert.equal(measurement.footer?.effortVisible, true, "expanded draft row must keep effort picker visible");
+      const effortBox = measurement.footer?.geometry?.effort;
+      if (touch) {
+        assert.ok(
+          effortBox && effortBox.height >= TAP_MIN - GEOMETRY_TOLERANCE,
+          `effort picker fell below ${TAP_MIN}px tap floor (${JSON.stringify(effortBox)})`,
+        );
+      }
+    }
   }
   assertComposerContainment(work, touch);
   assert.equal(measurement.scrollers.length, 0, "no horizontal scroll containers");
@@ -243,10 +258,13 @@ export async function measureComposerPlacement(endpoint, url, { viewportWidth, c
     for (const primary of ["stop", "submit", "stop"]) {
       if (primary === "submit") await typeComposerDraft(send);
       else if (results.length) await clearDraft(send);
-      // The first empty Stop is folded. After a focused clear, the card keeps
-      // its expanded geometry and inline Steer remains in place beside Stop.
-      const inlineSteer = steer && contentWidth > 399 && (primary === "submit" || results.length > 0);
-      const menuSteer = steer && (contentWidth <= 399 || results.length === 0);
+      // The first empty row is folded and has no inline Steer, so the session
+      // menu carries it to drain the queued work. A draft, and the focused
+      // clear that keeps the card expanded, hold Steer in the row at every
+      // width; the menu then names it nowhere.
+      const folded = results.length === 0;
+      const inlineSteer = steer && !folded;
+      const menuSteer = steer && folded;
       if (results.length > 0) {
         assert.ok(
           await evaluate(send, `document.activeElement === document.querySelector('${editor}')`),
@@ -662,6 +680,44 @@ export async function verifyComposerOutsidePressClick(endpoint, url, width) {
     assert.ok(settled.othersUnchanged, "the click must toggle only the pressed disclosure");
     assert.equal(settled.folded, "true", "the card folds after the click lands on an empty composer");
     assert.equal(settled.editing, false, "the click ends editing");
+
+    // On a narrow touch phone, one touch tap on the resting Message field must
+    // keep the field under the finger until release, then focus the editor and
+    // reveal both the Model and Effort pickers.
+    if (width < 600) {
+      await waitForComposerSettled(send);
+      const fieldTap = await point(send, editor);
+      await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...fieldTap, id: 1 }] });
+      await delay(100);
+      const midTap = await evaluate(
+        send,
+        `({
+          folded: document.querySelector('[data-testid="composer-input-card"]').getAttribute('data-folded'),
+          hit: Boolean(document.elementFromPoint(${fieldTap.x}, ${fieldTap.y})?.closest('[role="textbox"]')),
+        })`,
+      );
+      await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      assert.equal(midTap.folded, "true", "touchStart must not unfold the resting phone card before release");
+      assert.ok(midTap.hit, "the resting Message field must stay under the finger until touchEnd");
+      await until(send, `!document.querySelector('[data-testid="composer-input-card"]').hasAttribute('data-folded')`);
+      await waitForComposerSettled(send);
+      const afterTap = await evaluate(
+        send,
+        `(() => {
+          const textbox = document.querySelector(${JSON.stringify(editor)});
+          const model = document.querySelector('[data-testid="model-switch-trigger"]');
+          const effort = document.querySelector('[data-testid="status-row-effort"]');
+          return {
+            editorFocused: document.activeElement === textbox,
+            modelWidth: model ? model.clientWidth : 0,
+            effortVisible: Boolean(effort?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })),
+          };
+        })()`,
+      );
+      assert.equal(afterTap.editorFocused, true, "one touch tap on the resting field must focus the editor");
+      assert.ok(afterTap.modelWidth >= 28, `touch tap must reveal usable Model trigger (${afterTap.modelWidth}px)`);
+      assert.equal(afterTap.effortVisible, true, "touch tap must reveal the Effort picker");
+    }
 
     // A press-drag produces no click and must leave the card as it was.
     await typeComposerDraft(send);

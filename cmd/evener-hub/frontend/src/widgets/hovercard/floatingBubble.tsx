@@ -15,6 +15,7 @@ import {
 import { createPortal } from "react-dom";
 import { ownerWindowOf } from "../internal/documentRealm";
 import { type MotionPhase, usePresence } from "../internal/usePresence";
+import { positionFromVisibleViewport, rectInVisibleViewport, visibleViewportBounds } from "../internal/visibleViewport";
 import { computeTooltipPosition, type TooltipPosition, TRIGGER_GAP } from "../tooltip/computePosition";
 import { computeSideAnchorPosition, type SideAnchor } from "./computePosition";
 import { useFloatingLabel } from "./useFloatingLabel";
@@ -93,13 +94,27 @@ export function useFloatingBubble(
     // The wrapper's own window: a Dockview popout has its own viewport, and
     // the opener's window knows nothing about where that bubble can fit.
     const viewportWindow = ownerWindowOf(wrapperEl);
-    const viewport = { width: viewportWindow.innerWidth, height: viewportWindow.innerHeight };
+    const viewport = visibleViewportBounds(viewportWindow);
     if (anchor) {
-      setPosition({ ...computeSideAnchorPosition(anchor, size, viewport), transformOrigin: "left center" });
+      const placed = positionFromVisibleViewport(
+        computeSideAnchorPosition(
+          {
+            rowRect: rectInVisibleViewport(anchor.rowRect, viewport),
+            sideRight: anchor.sideRight - viewport.left,
+          },
+          size,
+          viewport,
+        ),
+        viewport,
+      );
+      setPosition({ ...placed, transformOrigin: "left center" });
       return;
     }
     const wrapperRect = wrapperEl.getBoundingClientRect();
-    const placed = computeTooltipPosition(wrapperRect, size, viewport);
+    const placed = positionFromVisibleViewport(
+      computeTooltipPosition(rectInVisibleViewport(wrapperRect, viewport), size, viewport),
+      viewport,
+    );
     // The edge facing the trigger: below it the bubble grows down from its
     // top, flipped above it grows up from its bottom.
     setPosition({ ...placed, transformOrigin: placed.top < wrapperRect.top ? "center bottom" : "center top" });

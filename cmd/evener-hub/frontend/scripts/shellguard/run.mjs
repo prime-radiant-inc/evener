@@ -38,8 +38,8 @@ import {
 } from "./floatingFixture.mjs";
 import { checkSessionHoverCards } from "./sessionHoverCard.mjs";
 import { checkSettingsGeometry } from "./settingsGeometry.mjs";
-import { checkTopBarDrawerPlacement } from "./topBarDrawerPlacement.mjs";
 import { measureDelayedFloatingDock } from "./startup.mjs";
+import { checkTopBarDrawerPlacement } from "./topBarDrawerPlacement.mjs";
 
 const FRONTEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -54,6 +54,8 @@ const VIEWPORT = { width: 1400, height: 900 };
 const MOBILE_VIEWPORT = { width: 390, height: 844, mobile: true, touch: true };
 const PHONE_PALETTE_VIEWPORT = { ...MOBILE_VIEWPORT, width: 400 };
 const DUO_INNER_PORTRAIT = { ...MOBILE_VIEWPORT, width: 669, height: 951, fontSize: "xl" };
+const DUO_OUTER_HOME_SCREEN = { ...MOBILE_VIEWPORT, width: 466, height: 678, safeRight: 84 };
+const DUO_INNER_LANDSCAPE_HOME_SCREEN = { ...MOBILE_VIEWPORT, width: 951, height: 669, safeRight: 84 };
 
 // Inside the 768-899px tablet band: StackHost keeps mobile/touch emulation
 // while splitting the board column beside the conversation.
@@ -98,12 +100,14 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
       });
     }
     if (hosted) {
-      await send("Page.addScriptToEvaluateOnNewDocument", { source: `
+      await send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `
         Object.defineProperty(navigator, 'userAgent', {value: navigator.userAgent +
           ' EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1'});
         window.ReactNativeWebView = { postMessage() {} };
         window.evenerEdgeToolbar = false;
-      ` });
+      `,
+      });
     }
     await applyViewport(send, viewport);
     if (viewport.platform) {
@@ -124,6 +128,7 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
         return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
       };
       const brand = document.querySelector('[data-testid="rail-brand"]');
+      const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
       if (window.innerWidth < 768) {
         const dialog = document.querySelector('[role="dialog"]');
         const sheetHeader = dialog?.querySelector("header");
@@ -132,19 +137,25 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
         const settings = sheetHeader?.querySelector('[data-testid="rail-settings"]');
         const hubs = sheetHeader?.querySelector('[aria-label="Hubs on this iPhone"]');
         const search = sheetHeader?.querySelector('[data-testid="rail-search"]');
+        const hide = sheetHeader?.querySelector('[aria-label="Hide Sessions"]');
         const close = sheetHeader?.querySelector('[aria-label="Close"]');
         const filter = dialog?.querySelector('[data-testid="rail-filter"]');
-        const newSession = dialog?.querySelector('[data-testid="rail-new-session"]');
         return {
           mode: "sheet",
           hasBrand: brand !== null,
           hasSearch: search !== null,
+          hasClose: close !== null,
           hasFilter: filter !== null,
-          filterRight: filter?.getBoundingClientRect().right,
-          newSessionRight: newSession?.getBoundingClientRect().right,
           isDesktop: false,
+          finePointer,
           containerRight: dialog ? dialog.getBoundingClientRect().right : null,
-          items: [title, ...(${hosted} ? [hubs] : []), settings, close].map((el) => box(el, sheetHeader)),
+          items: [
+            hide,
+            title,
+            ...(${hosted} ? [hubs] : []),
+            settings,
+            ...(finePointer ? [search] : []),
+          ].map((el) => box(el, sheetHeader)),
         };
       }
       const settings = document.querySelector('[data-testid="rail-settings"]');
@@ -152,15 +163,25 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
       const hide = brand?.querySelector('[aria-label="Hide sidebar"]');
       const wordmark = document.querySelector('[data-testid="rail-wordmark"]');
       const filter = document.querySelector('[data-testid="rail-filter"]');
-      const isDesktop = window.innerWidth > 899;
+      const isDesktop =
+        window.innerWidth > 899 &&
+        !window.matchMedia(
+          "(pointer: coarse) and (hover: none) and (orientation: landscape) and (max-width: 1000px) and (max-height: 700px)",
+        ).matches;
       return {
         mode: "brand",
         hasBrand: brand !== null,
         hasSearch: search !== null,
         hasFilter: filter !== null,
         isDesktop,
+        finePointer,
         containerRight: null,
-        items: (isDesktop ? [wordmark, settings, search, hide] : [wordmark, settings]).map((el) => box(el, brand)),
+        items: [
+          wordmark,
+          settings,
+          ...(isDesktop || finePointer ? [search] : []),
+          ...(isDesktop ? [hide] : []),
+        ].map((el) => box(el, brand)),
       };
     })())`,
       ),
@@ -192,9 +213,15 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
     if (header.mode === "sheet" && header.hasBrand) {
       throw new Error(`rail header at ${viewport.width}px: unexpected rail-brand inside phone drawer`);
     }
+    if (header.mode === "sheet" && header.hasClose) {
+      throw new Error(`rail header at ${viewport.width}px: unexpected trailing Close button inside phone drawer`);
+    }
     if (header.mode === "sheet" || !header.isDesktop) {
-      if (header.hasSearch) {
+      if (header.hasSearch && !header.finePointer) {
         throw new Error(`rail header at ${viewport.width}px: unexpected duplicate rail-search button below 900px`);
+      }
+      if (!header.hasSearch && header.finePointer && !hosted) {
+        throw new Error(`rail header at ${viewport.width}px: missing rail-search button on fine-pointer viewport`);
       }
       if (!header.hasFilter) {
         throw new Error(`rail header at ${viewport.width}px: missing inline rail-filter input below 900px`);
@@ -204,17 +231,24 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
     }
     const labels =
       header.mode === "sheet"
-        ? ["title", ...(hosted ? ["Hubs"] : []), "Settings", "Close"]
-        : header.isDesktop
-          ? ["wordmark", "Settings", "Search", "Hide sidebar"]
-          : ["wordmark", "Settings"];
-    const containerRight = header.mode === "sheet" ? header.containerRight : railBox?.right ?? null;
+        ? [
+            "Hide Sessions",
+            "title",
+            ...(hosted ? ["Hubs"] : []),
+            "Settings",
+            ...(header.finePointer ? ["Search"] : []),
+          ]
+        : [
+            "wordmark",
+            "Settings",
+            ...(header.isDesktop || header.finePointer ? ["Search"] : []),
+            ...(header.isDesktop ? ["Hide sidebar"] : []),
+          ];
+    const containerRight = header.mode === "sheet" ? header.containerRight : (railBox?.right ?? null);
     for (let i = 0; i < header.items.length; i++) {
       const box = header.items[i];
       if (!box || box.width <= 0 || box.height <= 0) {
-        throw new Error(
-          `rail header at ${viewport.width}px: missing visible ${labels[i]}`,
-        );
+        throw new Error(`rail header at ${viewport.width}px: missing visible ${labels[i]}`);
       }
       if (box.left < 0 || box.right > viewport.width)
         throw new Error(`rail header escapes ${viewport.width}px viewport`);
@@ -227,15 +261,12 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
             `past the ${header.mode === "sheet" ? "drawer" : "rail"}'s ${containerRight.toFixed(1)}px edge`,
         );
       }
-      if ((standalone || hosted) && i > 0) {
-        const previous = header.items[i - 1];
-        const besideList = box.left >= Math.max(header.filterRight, header.newSessionRight);
-        const sameColumn = i === 1 || Math.abs(box.left + box.width / 2 - previous.left - previous.width / 2) <= 1;
-        if (!(besideList && sameColumn && box.width >= 44 && box.height >= 44 &&
-          box.top >= previous.bottom && box.bottom <= viewport.height)) {
-          throw new Error(`installed Sessions drawer: ${labels[i]} must fit its trailing column: ${JSON.stringify(header)}`);
-        }
-      } else if (i > 0) {
+      if (header.mode === "sheet" && labels[i] !== "title" && (box.width < 44 || box.height < 44)) {
+        throw new Error(
+          `rail header at ${viewport.width}px: ${labels[i]} is ${box.width.toFixed(1)}x${box.height.toFixed(1)}px (< 44x44px tap floor)`,
+        );
+      }
+      if (i > 0) {
         const previous = header.items[i - 1];
         if (
           previous.right > box.left ||
@@ -500,6 +531,237 @@ function assertTouchRailMinimum(result) {
   }
   if (result.wordmarkClipped) {
     failures.push(`the wordmark is clipped at the ${result.min}px touch minimum`);
+  }
+  return failures;
+}
+
+async function measureCollapsedChips(page) {
+  const { send } = page;
+  await evaluate(send, "window.overviewPane('other')");
+  await waitForDom(
+    send,
+    'Boolean(document.querySelector(\'[data-testid="workspace-column"] [data-pane-scaffold="session:local:p0-s1"]\') && document.querySelector(\'[data-testid="workspace-column"] button[aria-label="Find in session"]\'))',
+    "hydrated session pane in desktop workspace",
+  );
+  const createButtonClearance = await measureCreateButtonRowClearance(send, "desktop-rail");
+  await clickControl(send, '[data-testid="rail-brand"] button[aria-label="Hide sidebar"]');
+  await waitForDom(
+    send,
+    '!document.querySelector(\'[data-testid="rail"]\') && Boolean(document.querySelector(\'[data-rail-chip] [data-rail-toggle]\') && document.querySelector(\'[data-overview-chip] [data-overview-toggle]\'))',
+    "both desktop sidebars collapsed to corner controls",
+  );
+  await settleFiniteAnimations(send);
+  const single = await evaluate(
+    send,
+    `(() => {
+      const box = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      const hit = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        const target = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return Boolean(target && (target === el || el.contains(target)));
+      };
+      const workspace = document.querySelector('[data-testid="workspace-column"]');
+      const content = workspace?.parentElement ?? null;
+      const body = workspace?.querySelector('[data-pane-scaffold="session:local:p0-s1"]') ?? null;
+      const header = body?.previousElementSibling ?? null;
+      const title = header?.querySelector('h2') ?? null;
+      const actions = header?.querySelector('[data-testid="pane-actions"]') ?? null;
+      const find = header?.querySelector('button[aria-label="Find in session"]') ?? null;
+      const footer = workspace?.querySelector('[data-testid="pane-footer"]') ?? null;
+      const statusbar = workspace?.querySelector('[data-testid="statusbar"]') ?? null;
+      const showSidebar = document.querySelector('[data-rail-chip] [data-rail-toggle]')?.closest('button') ?? null;
+      const showOverview = document.querySelector('[data-overview-chip] [data-overview-toggle]')?.closest('button') ?? null;
+      const headerStyle = header ? getComputedStyle(header) : null;
+      const bodyStyle = body ? getComputedStyle(body) : null;
+      const footerStyle = footer ? getComputedStyle(footer) : null;
+      return {
+        viewport: { width: innerWidth, height: innerHeight, coarse: matchMedia('(any-pointer: coarse)').matches },
+        content: box(content),
+        workspace: box(workspace),
+        header: box(header),
+        headerBorderBottomWidth: headerStyle ? parseFloat(headerStyle.borderBottomWidth) : 0,
+        title: box(title),
+        actions: box(actions),
+        find: box(find),
+        body: box(body),
+        bodyPadding: bodyStyle ? [parseFloat(bodyStyle.paddingLeft), parseFloat(bodyStyle.paddingRight)] : null,
+        footer: box(footer),
+        footerPadding: footerStyle ? [parseFloat(footerStyle.paddingLeft), parseFloat(footerStyle.paddingRight)] : null,
+        statusbar: box(statusbar),
+        showSidebar: box(showSidebar),
+        showOverview: box(showOverview),
+        showSidebarHit: hit(showSidebar),
+        showOverviewHit: hit(showOverview),
+      };
+    })()`,
+  );
+  await evaluate(send, "window.overviewPane('duplicate')");
+  await waitForDom(
+    send,
+    'Boolean(document.querySelector(\'[data-testid="workspace-column"] [data-pane-scaffold="session:local:p0-s0"]\') && document.querySelector(\'[data-testid="workspace-column"] .dv-split-view-container.dv-horizontal\'))',
+    "horizontal split beside collapsed corner controls",
+  );
+  await settleFiniteAnimations(send);
+  const split = await evaluate(
+    send,
+    `(() => {
+      const box = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      const workspace = document.querySelector('[data-testid="workspace-column"]');
+      const leftBody = workspace?.querySelector('[data-pane-scaffold="session:local:p0-s1"]') ?? null;
+      const leftHeader = leftBody?.previousElementSibling ?? null;
+      const leftTitle = leftHeader?.querySelector('h2') ?? null;
+      const rightBody = workspace?.querySelector('[data-pane-scaffold="session:local:p0-s0"]') ?? null;
+      const rightHeader = rightBody?.previousElementSibling ?? null;
+      const rightGroup = rightBody?.closest('.dv-groupview') ?? null;
+      const rightTabBar = rightGroup?.querySelector(':scope > .dv-tabs-and-actions-container') ?? null;
+      const popout = rightTabBar?.querySelector('button[aria-label="Pop out"]') ?? null;
+      const showSidebar = document.querySelector('[data-rail-chip] [data-rail-toggle]')?.closest('button') ?? null;
+      const showOverview = document.querySelector('[data-overview-chip] [data-overview-toggle]')?.closest('button') ?? null;
+      const leftHeaderStyle = leftHeader ? getComputedStyle(leftHeader) : null;
+      const rightHeaderStyle = rightHeader ? getComputedStyle(rightHeader) : null;
+      return {
+        leftTitle: box(leftTitle),
+        leftHeaderPadding: leftHeaderStyle ? [parseFloat(leftHeaderStyle.paddingLeft), parseFloat(leftHeaderStyle.paddingRight)] : null,
+        rightTabBar: box(rightTabBar),
+        popout: box(popout),
+        rightHeaderPadding: rightHeaderStyle ? [parseFloat(rightHeaderStyle.paddingLeft), parseFloat(rightHeaderStyle.paddingRight)] : null,
+        showSidebar: box(showSidebar),
+        showOverview: box(showOverview),
+      };
+    })()`,
+  );
+  await evaluate(
+    send,
+    `(async () => {
+      const { navigate } = await import('/src/shell/routing.ts');
+      navigate('/new');
+    })()`,
+  );
+  await waitForDom(
+    send,
+    'Boolean(document.querySelector(\'[data-testid="workspace-column"] [data-pane-scaffold="spawn"]\'))',
+    "headerless spawn launcher beside collapsed rail control",
+  );
+  await settleFiniteAnimations(send);
+  const spawn = await evaluate(
+    send,
+    `(() => {
+      const box = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      const workspace = document.querySelector('[data-testid="workspace-column"]');
+      const body = workspace?.querySelector('[data-pane-scaffold="spawn"]') ?? null;
+      const pane = body?.closest('[data-pane-scaffold-root]') ?? null;
+      const showSidebar = document.querySelector('[data-rail-chip] [data-rail-toggle]')?.closest('button') ?? null;
+      const beforeStyle = pane ? getComputedStyle(pane, '::before') : null;
+      return {
+        body: box(body),
+        showSidebar: box(showSidebar),
+        beforeHeight: beforeStyle ? parseFloat(beforeStyle.height) : 0,
+        headings: pane ? pane.querySelectorAll('h1, h2').length : 0,
+      };
+    })()`,
+  );
+  return { single, split, spawn, createButtonClearance };
+}
+
+function assertCollapsedChips(result, label) {
+  const failures = [...assertCreateButtonRowClearance(result.createButtonClearance).map((f) => `${label}: ${f}`)];
+  const { single, split, spawn } = result;
+  const w = single.viewport.width;
+  const expectedInset = single.viewport.coarse ? 60 : 56;
+  if (!single.content || !single.workspace || Math.abs(single.workspace.width - single.content.width) > 1) {
+    failures.push(`${label}: workspaceColumn does not span .content: ${JSON.stringify({ content: single.content, workspace: single.workspace })}`);
+  }
+  for (const [name, box] of [
+    ["workspaceColumn", single.workspace],
+    ["header", single.header],
+    ["body", single.body],
+    ["footer", single.footer],
+    ["statusbar", single.statusbar],
+  ]) {
+    if (!box || Math.abs(box.left) > 1 || Math.abs(box.right - w) > 1) {
+      failures.push(`${label}: ${name} does not span full ${w}px viewport width: ${JSON.stringify(box)}`);
+    }
+  }
+  if (single.headerBorderBottomWidth !== 1) {
+    failures.push(`${label}: header bottom divider borderBottomWidth=${single.headerBorderBottomWidth}, want 1`);
+  }
+  if (JSON.stringify(single.bodyPadding) !== JSON.stringify([24, 24])) {
+    failures.push(`${label}: pane body inline padding squeezed: ${JSON.stringify(single.bodyPadding)}`);
+  }
+  if (JSON.stringify(single.footerPadding) !== JSON.stringify([24, 24])) {
+    failures.push(`${label}: pane footer inline padding squeezed: ${JSON.stringify(single.footerPadding)}`);
+  }
+  if (!single.showSidebar || !single.showOverview || !single.header || !single.title || !single.actions || !single.find) {
+    failures.push(`${label}: missing collapsed header controls: ${JSON.stringify(single)}`);
+    return failures;
+  }
+  const dividerTop = single.header.bottom - single.headerBorderBottomWidth;
+  for (const [name, button] of [
+    ["Show sidebar", single.showSidebar],
+    ["Show Overview", single.showOverview],
+  ]) {
+    if (button.top < single.header.top - 0.5 || button.bottom > dividerTop + 0.5) {
+      failures.push(`${label}: ${name} escapes header band above divider (${single.header.top}..${dividerTop}): ${JSON.stringify(button)}`);
+    }
+    const headerCenter = (single.header.top + dividerTop) / 2;
+    const buttonCenter = (button.top + button.bottom) / 2;
+    if (Math.abs(buttonCenter - headerCenter) > 1.5) {
+      failures.push(`${label}: ${name} center y=${buttonCenter.toFixed(1)} misaligned with header center y=${headerCenter.toFixed(1)}`);
+    }
+  }
+  if (single.showSidebar.right > single.title.left + 0.5) {
+    failures.push(`${label}: Show sidebar overlaps header title: ${JSON.stringify({ showSidebar: single.showSidebar, title: single.title })}`);
+  }
+  if (single.actions.right > single.showOverview.left + 0.5) {
+    failures.push(`${label}: trailing header actions overlap Show Overview: ${JSON.stringify({ actions: single.actions, showOverview: single.showOverview })}`);
+  }
+  if (!single.showSidebarHit || !single.showOverviewHit) {
+    failures.push(`${label}: collapsed corner control occluded (${JSON.stringify({ showSidebarHit: single.showSidebarHit, showOverviewHit: single.showOverviewHit })})`);
+  }
+  if (!split.leftTitle || !split.leftHeaderPadding || !split.rightTabBar || !split.popout || !split.rightHeaderPadding) {
+    failures.push(`${label}: split fixture incomplete: ${JSON.stringify(split)}`);
+    return failures;
+  }
+  if (split.showSidebar.right > split.leftTitle.left + 0.5 || Math.abs(split.leftHeaderPadding[0] - expectedInset) > 1) {
+    failures.push(`${label}: left split header failed to reserve ${expectedInset}px rail inset: ${JSON.stringify(split)}`);
+  }
+  if (Math.abs(split.leftHeaderPadding[1] - 24) > 1) {
+    failures.push(`${label}: non-right-edge split column retained overview inset: ${JSON.stringify(split.leftHeaderPadding)}`);
+  }
+  if (split.popout.right > split.showOverview.left + 0.5 || split.showOverview.bottom > split.rightTabBar.bottom + 0.5) {
+    failures.push(`${label}: right split tab strip collides with Show Overview: ${JSON.stringify(split)}`);
+  }
+  if (JSON.stringify(split.rightHeaderPadding) !== JSON.stringify([24, 24])) {
+    failures.push(`${label}: pane header beneath visible tab strip double-padded: ${JSON.stringify(split.rightHeaderPadding)}`);
+  }
+  if (!spawn?.body || !spawn.showSidebar) {
+    failures.push(`${label}: headerless spawn launcher missing under collapsed sidebar: ${JSON.stringify(spawn)}`);
+  } else {
+    if (Math.abs(spawn.beforeHeight - expectedInset) > 1 || spawn.body.top < expectedInset - 0.5) {
+      failures.push(`${label}: headerless spawn launcher lacks ${expectedInset}px top chrome band: ${JSON.stringify(spawn)}`);
+    }
+    if (spawn.showSidebar.bottom > spawn.body.top + 0.5) {
+      failures.push(`${label}: Show sidebar overlaps headerless spawn body: ${JSON.stringify(spawn)}`);
+    }
+    if (Math.abs(spawn.body.left) > 1 || Math.abs(spawn.body.right - w) > 1) {
+      failures.push(`${label}: headerless spawn body does not span full ${w}px width: ${JSON.stringify(spawn.body)}`);
+    }
+    if (spawn.headings > 1) {
+      failures.push(`${label}: headerless spawn rendered ${spawn.headings} headings (want <= 1)`);
+    }
   }
   return failures;
 }
@@ -789,6 +1051,7 @@ async function measurePhoneSearchPalette(page) {
     `Boolean((${dialogByTitleExpr})("Sessions") && document.querySelector('[data-testid="rail-filter"]'))`,
     "phone Sessions drawer and inline filter mounted",
   );
+  const phoneDrawerClearance = await measureCreateButtonRowClearance(send, "phone-drawer");
   await clickControl(send, '[data-testid="rail-filter"]');
   await pressKey(send, "k", "KeyK", 75, 2);
   await waitForDom(
@@ -832,7 +1095,11 @@ async function measurePhoneSearchPalette(page) {
       send,
       "import('/src/widgets/toast/store.ts').then(({ pushToast }) => pushToast('error', 'Palette toast check'))",
     );
-    await waitForDom(send, 'Boolean(document.querySelector(\'[aria-label="Notifications"] [data-kind="error"]\'))', "Toast rendered");
+    await waitForDom(
+      send,
+      'Boolean(document.querySelector(\'[aria-label="Notifications"] [data-kind="error"]\'))',
+      "Toast rendered",
+    );
     await settleFiniteAnimations(send);
     return evaluate(send, hitProbe);
   }
@@ -842,11 +1109,7 @@ async function measurePhoneSearchPalette(page) {
     "import('/src/widgets/toast/store.ts').then(({ resetToastStoreForTests }) => resetToastStoreForTests())",
   );
   await pressKey(send, "Escape", "Escape", 27);
-  await waitForDom(
-    send,
-    `!(${dialogByTitleExpr})("Command palette")`,
-    "Escape closes phone Command palette",
-  );
+  await waitForDom(send, `!(${dialogByTitleExpr})("Command palette")`, "Escape closes phone Command palette");
   await settleFiniteAnimations(send);
   const afterEscape = await evaluate(
     send,
@@ -862,17 +1125,136 @@ async function measurePhoneSearchPalette(page) {
       };
     })()`,
   );
+  await applyViewport(send, { ...MOBILE_VIEWPORT, width: 844, height: 390 });
+  await waitForDom(
+    send,
+    'innerWidth === 844 && innerHeight === 390 && Boolean(document.querySelector("[data-mobile]"))',
+    "regular iPhone landscape 844x390 mounted",
+  );
+  await settleFiniteAnimations(send);
+  const landscapePhoneBoard = await evaluate(send, 'document.querySelector(\'[data-testid="board-column"]\') !== null');
   await applyViewport(send, { ...MOBILE_VIEWPORT, width: 951, height: 669 });
-  await waitForDom(send, 'Boolean(document.querySelector("[data-desktop-workspace]"))', "Duo landscape workspace mounted");
+  await waitForDom(
+    send,
+    'Boolean(document.querySelector("[data-mobile] [data-testid=\\"board-split\\"]"))',
+    "Duo landscape tablet split mounted",
+  );
   const landscape = await measureToast();
+  await evaluate(send, "window.overviewPane('other')");
+  await waitForDom(
+    send,
+    'Boolean(document.querySelector("[data-mobile] [data-pane-scaffold^=\\"session:\\"]") && document.querySelector("[data-mobile] [data-composer]"))',
+    "Duo landscape session pane and composer mounted",
+  );
+  const tabletBoardClearance = await measureCreateButtonRowClearance(send, "tablet-board-951");
+  const landscapeSession = await evaluate(
+    send,
+    `(() => {
+      const topbar = document.querySelector('[data-testid="topbar"]');
+      const pane = document.querySelector('[data-pane-scaffold^="session:"]')?.closest('[data-pane-scaffold-root]');
+      const body = pane?.querySelector('[data-pane-scaffold^="session:"]');
+      const paneHeader = body?.previousElementSibling ?? null;
+      const paneFooter = pane?.querySelector('[data-testid="pane-footer"]') ?? null;
+      const unfocusedRow = [...document.querySelectorAll('[data-testid="board-column"] [data-session-ref]')].find(
+        (row) => row.getAttribute('data-row-focused') !== 'true' && row.querySelector('button[aria-haspopup="menu"]'),
+      );
+      const rowMenu = unfocusedRow?.querySelector('button[aria-haspopup="menu"]') ?? null;
+      const rowMenuRect = rowMenu?.getBoundingClientRect() ?? null;
+      const rowMenuStyle = rowMenu ? getComputedStyle(rowMenu) : null;
+      const rowMenuHit =
+        rowMenu && rowMenuRect && rowMenuRect.width > 0 && rowMenuRect.height > 0
+          ? (() => {
+              const target = document.elementFromPoint(
+                rowMenuRect.left + rowMenuRect.width / 2,
+                rowMenuRect.top + rowMenuRect.height / 2,
+              );
+              return Boolean(target && (target === rowMenu || rowMenu.contains(target)));
+            })()
+          : false;
+      return {
+        topbarHeight: topbar ? topbar.getBoundingClientRect().height : 0,
+        paneHeaderDisplay: paneHeader ? getComputedStyle(paneHeader).display : null,
+        paneFooterPosition: paneFooter ? getComputedStyle(paneFooter).position : null,
+        rowMenuVisible: Boolean(
+          rowMenuStyle && rowMenuStyle.visibility === 'visible' && parseFloat(rowMenuStyle.opacity) > 0.9,
+        ),
+        rowMenuHit,
+      };
+    })()`,
+  );
+  if (
+    landscapeSession.topbarHeight <= 0 ||
+    landscapeSession.paneHeaderDisplay !== "none" ||
+    landscapeSession.paneFooterPosition !== "absolute" ||
+    !landscapeSession.rowMenuVisible ||
+    !landscapeSession.rowMenuHit
+  ) {
+    throw new Error(
+      `951x669 Duo landscape Safari session did not hide PaneScaffold header, float composer, and keep unfocused board row actions visible/hittable: ${JSON.stringify(landscapeSession)}`,
+    );
+  }
+  await clickControl(send, '[data-session-overview-ref="local:p0-s1"][data-pane-id]');
+  await waitForOverviewOpen(send, "Duo landscape Safari 951x669 Overview open");
+  const landscapeOverview = await measureOverview(send);
+  const landscapeDesktopWorkspace = await evaluate(send, "Boolean(document.querySelector('[data-desktop-workspace]'))");
+  await clickControl(send, `${OVERVIEW} button[aria-label="Hide Overview"]`);
+  await waitForDom(send, `!document.querySelector(${JSON.stringify(OVERVIEW)})`, "Duo landscape Safari Overview closed");
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
-  await applyViewport(send, { width: 951, height: 669 });
+  await send("Emulation.clearDeviceMetricsOverride");
+  await applyViewport(send, { width: 951, height: 669, mobile: false });
+  await waitForDom(
+    send,
+    'Boolean(document.querySelector("[data-desktop-workspace]"))',
+    "desktop workspace mounted",
+  );
   const desktop = await measureToast();
-  return { ...beforeToast, toast: withToast.toast, afterEscape, landscape, desktop };
+  return {
+    ...beforeToast,
+    toast: withToast.toast,
+    afterEscape,
+    phoneDrawerClearance,
+    landscapePhoneBoard,
+    tabletBoardClearance,
+    landscapeOverview,
+    landscapeDesktopWorkspace,
+    landscape,
+    desktop,
+  };
 }
 
 function assertPhoneSearchPalette(result) {
-  const failures = [];
+  const failures = [
+    ...assertCreateButtonRowClearance(result.phoneDrawerClearance),
+    ...assertCreateButtonRowClearance(result.tabletBoardClearance),
+  ];
+  if (result.landscapePhoneBoard) {
+    failures.push('iPhone landscape 844x390 unexpectedly mounted [data-testid="board-column"]');
+  }
+  const overview = result.landscapeOverview;
+  const firstTabTop = overview?.categories?.[0]?.box?.top;
+  if (
+    result.landscapeDesktopWorkspace ||
+    !overview ||
+    overview.tablistScrollsX ||
+    overview.categories.length !== 6 ||
+    overview.categories.some(
+      (c) =>
+        c.box.left < -1 ||
+        c.box.right > 951 + 1 ||
+        Math.abs(c.box.top - firstTabTop) > 1 ||
+        !c.label?.fullText ||
+        c.label.clips.length > 0 ||
+        c.label.inlineOverflow,
+    )
+  ) {
+    failures.push(
+      `Duo inner landscape Safari 951x669 Overview tabs clipped or wrong host: ${JSON.stringify({
+        desktopWorkspace: result.landscapeDesktopWorkspace,
+        tablistScrollsX: overview?.tablistScrollsX,
+        categories: overview?.categories,
+      })}`,
+    );
+  }
   if (
     result.viewport.width !== PHONE_PALETTE_VIEWPORT.width ||
     result.viewport.height !== PHONE_PALETTE_VIEWPORT.height
@@ -892,7 +1274,9 @@ function assertPhoneSearchPalette(result) {
   }
   for (const { toast, viewport } of [result, result.landscape]) {
     if (!toast || toast.bottom > viewport.height / 2 || Math.abs(toast.x - viewport.width / 2) > 1)
-      failures.push(`phone toast outside the top center at ${viewport.width}x${viewport.height}: ${JSON.stringify(toast)}`);
+      failures.push(
+        `phone toast outside the top center at ${viewport.width}x${viewport.height}: ${JSON.stringify(toast)}`,
+      );
   }
   const { toast, viewport } = result.desktop;
   if (!toast || toast.bottom < viewport.height / 2 || toast.x < viewport.width / 2)
@@ -906,7 +1290,9 @@ function assertPhoneSearchPalette(result) {
 }
 
 async function assertTabletActionGeometry(send) {
-  const result = await evaluate(send, `(async () => {
+  const result = await evaluate(
+    send,
+    `(async () => {
     const root = document.documentElement;
     root.style.setProperty('--dock-clearance', '34px');
     try {
@@ -933,8 +1319,14 @@ async function assertTabletActionGeometry(send) {
     } finally {
       root.style.removeProperty('--dock-clearance');
     }
-  })()`);
-  if (Math.abs(result.newY - result.sendY) > 1 || !result.atEnd || !result.lastVisible || result.lastBottom > result.actionTop + 1) {
+  })()`,
+  );
+  if (
+    Math.abs(result.newY - result.sendY) > 1 ||
+    !result.atEnd ||
+    !result.lastVisible ||
+    result.lastBottom > result.actionTop + 1
+  ) {
     throw new Error(`tablet action alignment or final session clearance: ${JSON.stringify(result)}`);
   }
   if (result.newInkOffset > 1 || result.sendInkOffset > 1 || result.attachInkOffset > 1) {
@@ -942,12 +1334,15 @@ async function assertTabletActionGeometry(send) {
   }
   const settings = '[data-testid="rail-settings"]';
   await forcePseudoStates(send, [{ selector: settings, pseudoClasses: ["hover"] }]);
-  const feedback = await evaluate(send, `(() => {
+  const feedback = await evaluate(
+    send,
+    `(() => {
     const button = document.querySelector('${settings}');
     const { width, height } = button.getBoundingClientRect();
     const corner = getComputedStyle(button).borderTopLeftRadius;
     return { width, height, corner };
-  })()`);
+  })()`,
+  );
   await forcePseudoStates(send, [{ selector: settings, pseudoClasses: [] }]);
   const circularCorner = feedback.corner.endsWith("%") ? 50 : feedback.width / 2;
   if (!feedback.width || feedback.width !== feedback.height || parseFloat(feedback.corner) < circularCorner) {
@@ -957,10 +1352,156 @@ async function assertTabletActionGeometry(send) {
 }
 
 async function measureWideIPad({ send }) {
+  // Pin the motion preference the glass scene requires. iPhoneGlass skips
+  // creating the scene under prefers-reduced-motion: reduce while the body
+  // still reads glass mode as regular, so a host carrying the preference
+  // would pass the clip assert and then hang the drawn wait on a healthy
+  // build. The clear after the pass hands the shared tab back its host
+  // media for the next measurement.
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
   await evaluate(send, "window.overviewPane('other')");
-  await waitForDom(send, "document.querySelector('[data-iphone-composer] [data-testid=composer-submit]')", "wide iPad composer");
+  await waitForDom(
+    send,
+    "document.querySelector('[data-iphone-composer] [data-testid=composer-submit]')",
+    "wide iPad composer",
+  );
   await assertFocusedComposerClips(send);
+  await assertDrawnGlassCanvasContained(send);
   await assertTabletActionGeometry(send);
+  await send("Emulation.setEmulatedMedia", { features: [] });
+}
+
+// The drawn half of the glass containment contract (#7930). The SDK creates
+// each surface's canvas inside the surface, then its own pipeline - the frame
+// addSurface requests, the ResizeObserver's measure, the worker's paint -
+// moves the canvas to a positioned previous sibling when the card clips,
+// sizes it to the card plus its bleed, and flags the card
+// data-iphone-glass-drawn. Nothing drives that pipeline, so the guard only
+// waits for the drawn flag, then requires the canvas to be the card's previous
+// sibling (the placement the SDK maintains for a clipped card: an unclipped
+// card keeps the bleed-sized canvas in-card, widening the card's scrollable
+// content - the escape #7928 fixed), to cover the card it drew, and to add
+// no horizontal scroll range any user can reach.
+async function assertDrawnGlassCanvasContained(send) {
+  await waitForDom(
+    send,
+    "document.querySelector('[data-iphone-composer=\"focused\"] [data-prompt-card]')?.hasAttribute('data-iphone-glass-drawn')",
+    "focused composer card painted by the liquid-glass worker",
+  );
+  await settleFiniteAnimations(send);
+  const drawn = await evaluate(
+    send,
+    `(() => {
+      const card = document.querySelector('[data-iphone-composer="focused"] [data-prompt-card]');
+      if (!card) return { card: false };
+      const prev = card.previousElementSibling;
+      const canvas = prev && prev.matches('[data-lg-canvas]') ? prev : null;
+      const rect = (el) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      };
+      return {
+        card: true,
+        surface: card.hasAttribute('data-lg-surface'),
+        prevSiblingCanvas: Boolean(canvas),
+        inCard: Boolean(card.querySelector('[data-lg-canvas]')),
+        canvasRect: canvas ? rect(canvas) : null,
+        cardRect: rect(card),
+      };
+    })()`,
+  );
+  if (!drawn.card) {
+    throw new Error("the focused conversation card vanished after the liquid-glass worker painted");
+  }
+  if (!drawn.surface) {
+    throw new Error(
+      "the focused conversation card never registered as a liquid-glass surface - the drawn-canvas check would pass vacuously",
+    );
+  }
+  if (!drawn.prevSiblingCanvas || drawn.inCard) {
+    throw new Error(
+      `the drawn liquid-glass canvas is hosted inside the conversation card (prevSiblingCanvas=${drawn.prevSiblingCanvas}, inCard=${drawn.inCard}) - the SDK hosts the canvas in-card only when the card does not clip, and the in-card canvas widens the card's scrollable content`,
+    );
+  }
+  if (
+    !drawn.canvasRect ||
+    drawn.canvasRect.left > drawn.cardRect.left ||
+    drawn.canvasRect.right < drawn.cardRect.right ||
+    drawn.canvasRect.top > drawn.cardRect.top ||
+    drawn.canvasRect.bottom < drawn.cardRect.bottom
+  ) {
+    throw new Error(
+      `the drawn glass canvas does not cover the conversation card (canvas ${JSON.stringify(drawn.canvasRect)} card ${JSON.stringify(drawn.cardRect)}) - the SDK sizes the sibling canvas to the card plus its bleed, so a partial cover means the canvas is not this card's`,
+    );
+  }
+  const added = await evaluate(
+    send,
+    `(() => {
+      const card = document.querySelector('[data-iphone-composer="focused"] [data-prompt-card]');
+      if (!card) return { card: false };
+      const canvas = card.previousElementSibling && card.previousElementSibling.matches('[data-lg-canvas]') ? card.previousElementSibling : null;
+      const describe = (el) => {
+        let d = el.tagName.toLowerCase();
+        const classes = String(el.className).trim().split(/s+/).filter(Boolean);
+        if (classes.length) d += '.' + classes.slice(0, 3).join('.');
+        for (const attr of ['data-prompt-card', 'data-iphone-composer', 'data-pane-scaffold-root', 'data-reading-scroll-host', 'role', 'data-testid']) {
+          if (el.getAttribute(attr) !== null) d += '[' + attr + ']';
+        }
+        return d;
+      };
+      const read = () => {
+        const levels = [];
+        for (let el = card; el; el = el.parentElement) {
+          levels.push({ descriptor: describe(el), overhang: el.scrollWidth - el.clientWidth, overflowX: getComputedStyle(el).overflowX });
+        }
+        return levels;
+      };
+      // Both reads run in one synchronous evaluation, with the canvas hidden
+      // between them: renders ride rAF, so the SDK cannot react to the hide,
+      // and the finally restores the inline display before any frame. The
+      // difference is exactly what the canvas adds to each box.
+      const shown = read();
+      if (!canvas) return { card: true, canvas: false, levels: shown };
+      const display = canvas.style.display;
+      try {
+        canvas.style.display = 'none';
+        const hidden = read();
+        return {
+          card: true,
+          canvas: true,
+          levels: shown.map((level, i) => ({ ...level, added: level.overhang - hidden[i].overhang })),
+        };
+      } finally {
+        canvas.style.display = display;
+      }
+    })()`,
+  );
+  if (!added.card) {
+    throw new Error("the focused conversation card vanished before its overhang could be read");
+  }
+  if (!added.canvas) {
+    throw new Error("the drawn glass canvas is gone from beside the conversation card");
+  }
+  for (let i = 0; i < added.levels.length; i++) {
+    const level = added.levels[i];
+    // The canvas's contribution only fails the guard where the box actually
+    // scrolls: a visible box hands its growth up to the next scroller (which
+    // this walk also measures) and a clipped box discards it, while the
+    // document root is the viewport scroller whatever its computed overflow
+    // says. The SDK sizes the sibling canvas to the card plus its bleed, so
+    // its host boxes always report the bleed as overhang - invisible unless a
+    // scroller adopts it.
+    const scrolls =
+      (i === added.levels.length - 1 && level.overflowX !== "clip") ||
+      level.overflowX === "auto" ||
+      level.overflowX === "scroll" ||
+      level.overflowX === "hidden";
+    if (level.added > 0 && scrolls) {
+      throw new Error(
+        `the drawn glass canvas added horizontal scroll range at ${level.descriptor} (overflow-x: ${level.overflowX}): +${level.added}px`,
+      );
+    }
+  }
 }
 
 // The focused conversation card is the one surface the liquid-glass SDK draws:
@@ -976,11 +1517,20 @@ async function measureWideIPad({ send }) {
 // environment that loses glass mode fails by name instead of passing
 // vacuously.
 async function assertFocusedComposerClips(send) {
-  await evaluate(send, `(() => {
+  await evaluate(
+    send,
+    `(() => {
     document.querySelector('[data-composer] [role="textbox"]')?.focus();
-  })()`);
-  await waitForDom(send, "document.querySelector('[data-iphone-composer=\"focused\"] [data-prompt-card]')", "focused composer card");
-  const clip = await evaluate(send, `(() => {
+  })()`,
+  );
+  await waitForDom(
+    send,
+    "document.querySelector('[data-iphone-composer=\"focused\"] [data-prompt-card]')",
+    "focused composer card",
+  );
+  const clip = await evaluate(
+    send,
+    `(() => {
     const card = document.querySelector('[data-iphone-composer="focused"] [data-prompt-card]');
     if (!card) return { card: false };
     const style = getComputedStyle(card);
@@ -991,15 +1541,20 @@ async function assertFocusedComposerClips(send) {
       overflowY: style.overflowY,
       overflowClipMargin: style.overflowClipMargin,
     };
-  })()`);
+  })()`,
+  );
   if (!clip.card) {
     throw new Error('wide iPad composer card is missing under [data-iphone-composer="focused"]');
   }
-  if (clip.glass !== 'regular') {
-    throw new Error(`wide iPad pass is not in regular glass mode (data-iphone-glass=${clip.glass}) - the focused-card clip check would pass vacuously`);
+  if (clip.glass !== "regular") {
+    throw new Error(
+      `wide iPad pass is not in regular glass mode (data-iphone-glass=${clip.glass}) - the focused-card clip check would pass vacuously`,
+    );
   }
-  if (clip.overflowX !== 'clip' || clip.overflowY !== 'clip') {
-    throw new Error(`the focused conversation card does not clip its overflow in glass mode (x: ${clip.overflowX}, y: ${clip.overflowY}, margin: ${clip.overflowClipMargin}) - the liquid-glass SDK would host its canvas inside the card and extend the card's scroll range`);
+  if (clip.overflowX !== "clip" || clip.overflowY !== "clip") {
+    throw new Error(
+      `the focused conversation card does not clip its overflow in glass mode (x: ${clip.overflowX}, y: ${clip.overflowY}, margin: ${clip.overflowClipMargin}) - the liquid-glass SDK would host its canvas inside the card and extend the card's scroll range`,
+    );
   }
 }
 
@@ -1043,11 +1598,19 @@ async function measureTabletSplit(page) {
     const toggles = [...document.querySelectorAll('[data-testid="board-toggle"]')];
     const toggle = toggles[0] ?? null;
     const handle = board?.querySelector('[role="separator"]');
+    const boardStyle = board && getComputedStyle(board);
     return {
       viewport: { width: innerWidth, height: innerHeight },
       document: { scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight },
       dataBoard: split?.getAttribute('data-board') ?? null,
+      theme: document.documentElement.dataset.theme,
       board: box(board),
+      boardStyle: boardStyle ? {
+        background: boardStyle.backgroundColor,
+        borderRightWidth: boardStyle.borderRightWidth,
+        borderRightColor: boardStyle.borderRightColor,
+        boxShadow: boardStyle.boxShadow,
+      } : null,
       pane: box(pane),
       topbar: box(topbar),
       topbarInPane: Boolean(pane && topbar && pane.contains(topbar)),
@@ -1073,6 +1636,7 @@ async function measureTabletSplit(page) {
       settings: box(settings),
       settingsHit: hit(settings),
       search: box(search),
+      searchHit: hit(search),
       filter: box(filter),
       filterHit: hit(filter),
       toggleCount: toggles.length,
@@ -1128,7 +1692,9 @@ async function measureTabletSplit(page) {
       index: rows ? [...rows].indexOf(row) : -1,
       hit: Boolean(row && target && row.contains(target)), coveredByHeader: Boolean(target && header?.contains(target)) };
   })()`;
-  const startedAtVisibleRow = await evaluate(send, `(() => {
+  const startedAtVisibleRow = await evaluate(
+    send,
+    `(() => {
     const header = document.querySelector('[data-testid="rail-header"]');
     if (!header) return false;
     const bottom = header.getBoundingClientRect().bottom;
@@ -1140,7 +1706,8 @@ async function measureTabletSplit(page) {
       return document.activeElement === rows[index];
     }
     return false;
-  })()`);
+  })()`,
+  );
   const beforeArrowUp = await evaluate(send, rowFocusSample);
   const arrowUpRows = [];
   for (let step = 0; startedAtVisibleRow && step < Math.min(5, beforeArrowUp.index); step++) {
@@ -1157,22 +1724,97 @@ async function measureTabletSplit(page) {
     if (scroller) scroller.scrollTop = 0;
   })()`,
   );
-  async function dragDivider(handle, x) {
-    const cx = handle.left + handle.width / 2;
-    const cy = handle.top + handle.height / 2;
-    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: cx, y: cy });
-    await send("Input.dispatchMouseEvent", { type: "mousePressed", x: cx, y: cy, button: "left", clickCount: 1 });
-    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y: cy, button: "left", buttons: 1 });
-    await waitForDom(send, `(() => {
-      const board = document.querySelector('[data-testid="board-column"]');
-      return board?.getBoundingClientRect().width === Number(board?.querySelector('[role="separator"]')?.getAttribute('aria-valuenow'));
-    })()`, "tablet drag width published before pointerup");
-    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y: cy, button: "left", clickCount: 1 });
-    return evaluate(send, snapState);
+  // The separator strip is only 8px wide, and the Board can still be moving
+  // when a rect captured in an earlier round trip has gone stale, so each
+  // drag press samples the live, hittable handle center in the round trip
+  // before it goes down, and takes its destination from the same sample (a
+  // number x drags to that viewport coordinate; a function x gets the sample
+  // and returns one). The drag only counts once the Board's rendered width
+  // moved off the baseline captured with that sample and matches the
+  // published aria-valuenow; a press whose width never moved is retried
+  // with a fresh sample, so a mover between the sample and the press cannot
+  // fail the guard on the board it left behind. The advertised limits stay
+  // asserted in assertTabletSplit, so the gate only distinguishes a
+  // published resize from a missed press. The double-click reset below still
+  // presses a rect from the snapshot it is resetting; its one-round-trip
+  // window risks only its own loud width-restore assertion.
+  async function dragDivider(x) {
+    const missed = [];
+    for (let i = 0; i < 3; i++) {
+      const sample = await waitForValue(
+        send,
+        `(() => {
+      const board = document.querySelector('[data-testid="board-column"]:not([inert]):not([data-motion])');
+      const handle = board?.querySelector('[role="separator"]');
+      if (!board || !handle) return null;
+      const r = handle.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return null;
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!hit || !handle.contains(hit)) return null;
+      return { cx: r.left + r.width / 2, cy: r.top + r.height / 2,
+        boardWidth: board.getBoundingClientRect().width };
+    })()`,
+        "settled, hittable tablet divider",
+      );
+      const where = typeof x === "function" ? x(sample) : x;
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: sample.cx, y: sample.cy });
+      await send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: sample.cx,
+        y: sample.cy,
+        button: "left",
+        clickCount: 1,
+      });
+      await send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: where,
+        y: sample.cy,
+        button: "left",
+        buttons: 1,
+      });
+      let armed = false;
+      try {
+        await waitForDom(
+          send,
+          `(() => {
+        const board = document.querySelector('[data-testid="board-column"]:not([inert]):not([data-motion])');
+        const width = board?.getBoundingClientRect().width;
+        return width !== undefined && width !== ${sample.boardWidth}
+          && width === Number(board?.querySelector('[role="separator"]')?.getAttribute('aria-valuenow'));
+      })()`,
+          "tablet drag moved and published its width before pointerup",
+        );
+        armed = true;
+      } catch (error) {
+        missed.push(
+          JSON.stringify(
+            await evaluate(
+              send,
+              `(() => {
+        const board = document.querySelector('[data-testid="board-column"]:not([inert])');
+        const handle = board?.querySelector('[role="separator"]');
+        const r = handle?.getBoundingClientRect();
+        return { baseline: ${sample.boardWidth}, width: board?.getBoundingClientRect().width,
+          now: Number(handle?.getAttribute('aria-valuenow')), handle: r ? { left: r.left, width: r.width } : null };
+      })()`,
+            ),
+          ),
+        );
+      }
+      await send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: where,
+        y: sample.cy,
+        button: "left",
+        clickCount: 1,
+      });
+      if (armed) return evaluate(send, snapState);
+    }
+    throw new Error(`tablet divider drag never moved the Board width: ${JSON.stringify(missed)}`);
   }
   let resized = null;
   if (open.resizeHandle && open.resizeHandle.width > 0 && open.resizeHandle.height > 0) {
-    resized = await dragDivider(open.resizeHandle, open.resizeHandle.left + open.resizeHandle.width / 2 + 60);
+    resized = await dragDivider((sample) => sample.cx + 60);
     const resetHandle = resized.resizeHandle ?? open.resizeHandle;
     const rx = resetHandle.left + resetHandle.width / 2;
     const ry = resetHandle.top + resetHandle.height / 2;
@@ -1223,40 +1865,61 @@ async function measureTabletSplit(page) {
   await assertTabletActionGeometry(send);
   await evaluate(send, `document.querySelector('[data-testid="board-toggle"]').focus({ preventScroll: true })`);
   await pressKey(send, "Enter", "Enter", 13);
-  await waitForDom(send, "document.querySelector('[data-testid=\"board-split\"]')?.dataset.board === 'collapsed'", "tablet board collapsed");
+  await waitForDom(
+    send,
+    "document.querySelector('[data-testid=\"board-split\"]')?.dataset.board === 'collapsed'",
+    "tablet board collapsed",
+  );
   await settleFiniteAnimations(send);
   const collapsed = await evaluate(send, snapState);
   const paneScrollCollapsed = await evaluate(send, readPaneScroll);
   const focusedToggle = `document.activeElement === document.querySelector('[data-testid="board-toggle"]')`;
   if (!(await evaluate(send, focusedToggle))) throw new Error("collapsing the tablet board lost keyboard focus");
   await pressKey(send, "Enter", "Enter", 13);
-  await waitForDom(send, "document.querySelector('[data-testid=\"board-split\"]')?.dataset.board === 'visible'", "tablet board re-expanded");
+  await waitForDom(
+    send,
+    "document.querySelector('[data-testid=\"board-split\"]')?.dataset.board === 'visible'",
+    "tablet board re-expanded",
+  );
   await settleFiniteAnimations(send);
   const reopened = await evaluate(send, snapState);
   const paneScrollReopened = await evaluate(send, readPaneScroll);
   if (!(await evaluate(send, focusedToggle))) throw new Error("expanding the tablet board lost keyboard focus");
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await applyViewport(send, { width: 768, height: TABLET_VIEWPORT.height });
-  // The Board spring moves the separator after the browser's own animations finish.
-  const divider = await waitForValue(send, `(() => {
-    const handle = document.querySelector('[data-testid="board-column"]:not([inert]):not([data-motion]) [role="separator"]');
-    if (innerWidth !== 768 || !handle) return null;
-    const r = handle.getBoundingClientRect();
-    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-    return handle.contains(hit) && r.toJSON();
-  })()`, "settled, hittable tablet divider at 768px");
-  const pointer = await evaluate(send, `({ fine: matchMedia('(pointer: fine)').matches, coarse: matchMedia('(any-pointer: coarse)').matches })`);
-  const narrowest = await dragDivider(divider, 1);
-  const wideDrag = await dragDivider(narrowest.resizeHandle, 700);
-  await evaluate(send, `document.querySelector('[data-testid="board-column"] [role="separator"]').focus({ preventScroll: true })`);
+  // dragDivider samples the live, settled, hittable separator itself before
+  // each press, so this wait only needs the viewport change to have taken.
+  await waitForDom(
+    send,
+    `innerWidth === 768 && document.querySelector('[data-testid="board-column"] [role="separator"]')`,
+    "tablet viewport 768 with the board divider mounted",
+  );
+  const pointer = await evaluate(
+    send,
+    `({ fine: matchMedia('(pointer: fine)').matches, hoverFine: matchMedia('(hover: hover) and (pointer: fine)').matches, coarse: matchMedia('(any-pointer: coarse)').matches })`,
+  );
+  const narrowest = await dragDivider(1);
+  const wideDrag = await dragDivider(700);
+  await evaluate(
+    send,
+    `document.querySelector('[data-testid="board-column"] [role="separator"]').focus({ preventScroll: true })`,
+  );
   await pressKey(send, "Home", "Home", 36);
   const home = await evaluate(send, snapState);
   await pressKey(send, "End", "End", 35);
   await clickControl(send, '[data-testid="topbar"] button[aria-label="Find in session"]');
-  await waitForDom(send, `document.activeElement?.matches('[data-find-bar] input[type="search"]')`, "Find query focus at maximum board width");
+  await waitForDom(
+    send,
+    `document.activeElement?.matches('[data-find-bar] input[type="search"]')`,
+    "Find query focus at maximum board width",
+  );
   const findQuery = "session";
   await send("Input.insertText", { text: findQuery });
-  await waitForDom(send, `document.querySelector('[data-find-bar]:not([data-find-status="idle"])')`, "Find query result at maximum board width");
+  await waitForDom(
+    send,
+    `document.querySelector('[data-find-bar]:not([data-find-status="idle"])')`,
+    "Find query result at maximum board width",
+  );
   const widest = await evaluate(send, snapState);
   const largerText = [];
   for (const font of ["l", "xl"]) {
@@ -1267,8 +1930,11 @@ async function measureTabletSplit(page) {
   await evaluate(send, `window.configureOverview('light', 'm')`);
   await pressKey(send, "Escape", "Escape", 27);
   await applyViewport(send, { ...MOBILE_VIEWPORT, width: 400 });
-  await waitForDom(send, `innerWidth === 400 && !document.querySelector('[data-testid="board-split"]')`,
-    "400px uses the phone stack without the tablet board");
+  await waitForDom(
+    send,
+    `innerWidth === 400 && !document.querySelector('[data-testid="board-split"]')`,
+    "400px uses the phone stack without the tablet board",
+  );
   await settleFiniteAnimations(send);
   const paneScrollPhone = await evaluate(send, readPaneScroll);
   await checkNotesReadingPosition(send);
@@ -1286,7 +1952,11 @@ async function measureTabletSplit(page) {
   await pressKey(send, "End", "End", 35);
   const desktopBefore = await evaluate(send, desktopMeasure);
   await applyViewport(send, { ...TABLET_VIEWPORT, width: 768 });
-  await waitForDom(send, `innerWidth === 768 && document.querySelector('[data-testid="board-column"]')`, "narrow tablet restores the board");
+  await waitForDom(
+    send,
+    `innerWidth === 768 && document.querySelector('[data-testid="board-column"]')`,
+    "narrow tablet restores the board",
+  );
   const narrowRestored = await evaluate(send, snapState);
   const roomyViewport = { ...TABLET_VIEWPORT, width: 899 };
   await applyViewport(send, roomyViewport);
@@ -1300,12 +1970,39 @@ async function measureTabletSplit(page) {
   for (let step = 0; step < 4; step++) await pressKey(send, "ArrowLeft", "ArrowLeft", 37);
   const desktopFits = await evaluate(send, desktopMeasure);
   await applyViewport(send, roomyViewport);
-  await waitForDom(send, `innerWidth === 899 && document.querySelector('[data-testid="board-column"]')`, "wide tablet restores a fitting desktop width");
+  await waitForDom(
+    send,
+    `innerWidth === 899 && document.querySelector('[data-testid="board-column"]')`,
+    "wide tablet restores a fitting desktop width",
+  );
   const roomyFits = await evaluate(send, snapState);
-  return { open, scrolledBoard, resized, collapsed, reopened, sessionOpen,
-    paneScrollCapture, paneScrollCollapsed, paneScrollReopened, paneScrollPhone,
-    beforeArrowUp, arrowUpRows, pointer, narrowest, home, wideDrag, widest, findQuery, largerText,
-    desktopBefore, narrowRestored, roomy, desktopAfter, desktopFits, roomyFits };
+  return {
+    open,
+    scrolledBoard,
+    resized,
+    collapsed,
+    reopened,
+    sessionOpen,
+    paneScrollCapture,
+    paneScrollCollapsed,
+    paneScrollReopened,
+    paneScrollPhone,
+    beforeArrowUp,
+    arrowUpRows,
+    pointer,
+    narrowest,
+    home,
+    wideDrag,
+    widest,
+    findQuery,
+    largerText,
+    desktopBefore,
+    narrowRestored,
+    roomy,
+    desktopAfter,
+    desktopFits,
+    roomyFits,
+  };
 }
 
 async function checkNotesReadingPosition(send) {
@@ -1315,17 +2012,23 @@ async function checkNotesReadingPosition(send) {
   // input tells the transcript to give up following its initial end.
   await evaluate(send, `${port}.scrollTop = 0`);
   await waitForDom(send, `${port}.scrollTop < 1 && ${notes}?.offsetHeight > 0`, "Notes resting at the beginning");
-  const point = await evaluate(send, `(() => {
+  const point = await evaluate(
+    send,
+    `(() => {
     const r = ${port}.getBoundingClientRect();
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-  })()`);
+  })()`,
+  );
   const wheel = (deltaY) => send("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY });
   await wheel(240);
   await waitForDom(send, `${notes}.offsetHeight === 0`, "Notes tucked away while reading");
-  await evaluate(send, `window.__notesAnchor = [...${port}.querySelectorAll('p')].find(p => {
+  await evaluate(
+    send,
+    `window.__notesAnchor = [...${port}.querySelectorAll('p')].find(p => {
     const y = p.getBoundingClientRect().y;
     return y > innerHeight / 3 && y < innerHeight * 2 / 3;
-  })`);
+  })`,
+  );
   const geometry = `({ port: ${port}.getBoundingClientRect().y, line: window.__notesAnchor.getBoundingClientRect().y })`;
   const before = await evaluate(send, geometry);
   await wheel(-16);
@@ -1337,11 +2040,14 @@ async function checkNotesReadingPosition(send) {
   await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label="Find in session"]').click()`);
   const query = "document.querySelector('[data-find-bar] input')";
   await waitForDom(send, query, "Find opened from the phone header");
-  const visible = await evaluate(send, `(() => {
+  const visible = await evaluate(
+    send,
+    `(() => {
     const input = ${query};
     const r = input.getBoundingClientRect();
     return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === input;
-  })()`);
+  })()`,
+  );
   if (!visible) throw new Error("The returning header covers the Find query");
   await pressKey(send, "Escape", "Escape", 27);
   await waitForDom(send, `!${query}`, "Find dismissed");
@@ -1355,47 +2061,108 @@ function assertTabletSplit(result) {
     failures.push(`tablet split open missing required nodes: ${JSON.stringify(open)}`);
     return failures;
   }
+  {
+    const wantPage = open.theme === "dark" ? "rgb(17, 18, 20)" : "rgb(246, 247, 249)";
+    const wantEdge = open.theme === "dark" ? "rgb(51, 56, 66)" : "rgb(213, 217, 224)";
+    if (open.boardStyle?.background !== wantPage) {
+      failures.push(`tablet board ground ${open.boardStyle?.background}, want page ground ${wantPage} (${open.theme})`);
+    }
+    if (open.boardStyle.borderRightWidth !== "1px" || open.boardStyle.borderRightColor !== wantEdge) {
+      failures.push(
+        `tablet board hairline ${open.boardStyle.borderRightWidth} ${open.boardStyle.borderRightColor}, want 1px ${wantEdge} (${open.theme})`,
+      );
+    }
+    if (open.boardStyle.boxShadow === "none") {
+      failures.push(`tablet board casts no shadow, want the --shadow-rail cast (${open.theme})`);
+    }
+  }
   if (Math.abs(open.board.top) > 1 || Math.abs(open.board.bottom - TABLET_VIEWPORT.height) > 1) {
     failures.push(`tablet board does not span full height from y=0: ${JSON.stringify(open.board)}`);
   }
   if (!open.topbarInPane || open.topbar.left < open.board.right - 1 || Math.abs(open.topbar.top - open.board.top) > 1) {
-    failures.push(`tablet topbar is not beside board at y=0: board=${JSON.stringify(open.board)} topbar=${JSON.stringify(open.topbar)}`);
+    failures.push(
+      `tablet topbar is not beside board at y=0: board=${JSON.stringify(open.board)} topbar=${JSON.stringify(open.topbar)}`,
+    );
   }
   if (open.title.left < open.board.right - 1 || open.title.right > open.pane.right + 1 || open.title.width <= 0) {
-    failures.push(`tablet title is not beside board: board=${JSON.stringify(open.board)} title=${JSON.stringify(open.title)}`);
+    failures.push(
+      `tablet title is not beside board: board=${JSON.stringify(open.board)} title=${JSON.stringify(open.title)}`,
+    );
   }
   if (open.toggleCount !== 1 || !open.toggleInBoard || !open.toggleInBrand || open.toggleInTopbar) {
-    failures.push(`tablet open toggle must sit inside rail brand only: ${JSON.stringify({ count: open.toggleCount, inBoard: open.toggleInBoard, inBrand: open.toggleInBrand, inTopbar: open.toggleInTopbar })}`);
+    failures.push(
+      `tablet open toggle must sit inside rail brand only: ${JSON.stringify({ count: open.toggleCount, inBoard: open.toggleInBoard, inBrand: open.toggleInBrand, inTopbar: open.toggleInTopbar })}`,
+    );
   }
   if (open.search !== null) {
     failures.push(`tablet board header rendered duplicate rail-search button: ${JSON.stringify(open.search)}`);
   }
-  if (open.settings.right > open.toggle.left + 0.5 || open.toggle.right > open.board.right + 0.5 || Math.abs(centerY(open.settings) - centerY(open.toggle)) > 1.5) {
-    failures.push(`tablet open toggle misaligned or overlapping board header: settings=${JSON.stringify(open.settings)} toggle=${JSON.stringify(open.toggle)} board=${JSON.stringify(open.board)}`);
+  if (
+    open.settings.right > open.toggle.left + 0.5 ||
+    open.toggle.right > open.board.right + 0.5 ||
+    Math.abs(centerY(open.settings) - centerY(open.toggle)) > 1.5
+  ) {
+    failures.push(
+      `tablet open toggle misaligned or overlapping board header: settings=${JSON.stringify(open.settings)} toggle=${JSON.stringify(open.toggle)} board=${JSON.stringify(open.board)}`,
+    );
   }
   if (!open.settingsHit || !open.filterHit || !open.toggleHit) {
-    failures.push(`tablet open header control failed hit-test: ${JSON.stringify({ settings: open.settingsHit, filter: open.filterHit, toggle: open.toggleHit })}`);
+    failures.push(
+      `tablet open header control failed hit-test: ${JSON.stringify({ settings: open.settingsHit, filter: open.filterHit, toggle: open.toggleHit })}`,
+    );
   }
   if (open.toggle.width < 44 || open.toggle.height < 44) {
     failures.push(`tablet toggle below 44px touch floor: ${JSON.stringify(open.toggle)}`);
   }
-  if (!open.resizeHandle || Math.abs(open.resizeHandle.right - open.board.right) > 2 || open.resizeHandle.left < open.board.right - 20 || !open.resizeHandleHit) {
-    failures.push(`tablet divider resize handle not hit-testable at board seam: board=${JSON.stringify(open.board)} handle=${JSON.stringify(open.resizeHandle)} hit=${open.resizeHandleHit}`);
+  if (
+    !open.resizeHandle ||
+    Math.abs(open.resizeHandle.right - open.board.right) > 2 ||
+    open.resizeHandle.left < open.board.right - 20 ||
+    !open.resizeHandleHit
+  ) {
+    failures.push(
+      `tablet divider resize handle not hit-testable at board seam: board=${JSON.stringify(open.board)} handle=${JSON.stringify(open.resizeHandle)} hit=${open.resizeHandleHit}`,
+    );
   }
-  if (!scrolledBoard?.scrolled || scrolledBoard.brandTop === null || Math.abs(scrolledBoard.brandTop - open.brand.top) > 1 || !scrolledBoard.toggleHit) {
-    failures.push(`tablet board header did not stay sticky on scroll: openBrand=${JSON.stringify(open.brand)} scrolled=${JSON.stringify(scrolledBoard)}`);
+  if (
+    !scrolledBoard?.scrolled ||
+    scrolledBoard.brandTop === null ||
+    Math.abs(scrolledBoard.brandTop - open.brand.top) > 1 ||
+    !scrolledBoard.toggleHit
+  ) {
+    failures.push(
+      `tablet board header did not stay sticky on scroll: openBrand=${JSON.stringify(open.brand)} scrolled=${JSON.stringify(scrolledBoard)}`,
+    );
   }
   if (scrolledBoard?.handleTop !== null && Math.abs(scrolledBoard.handleTop - open.resizeHandle.top) > 1) {
-    failures.push(`tablet resize handle scrolled off seam top: open=${open.resizeHandle.top} scrolled=${scrolledBoard.handleTop}`);
+    failures.push(
+      `tablet resize handle scrolled off seam top: open=${open.resizeHandle.top} scrolled=${scrolledBoard.handleTop}`,
+    );
   }
   if (!resized?.board || resized.board.width <= open.board.width + 20 || !resized.toggleInBrand || !resized.toggleHit) {
-    failures.push(`tablet divider drag did not widen board cleanly: before=${open.board.width} after=${resized?.board?.width}`);
+    failures.push(
+      `tablet divider drag did not widen board cleanly: before=${open.board.width} after=${resized?.board?.width}`,
+    );
   }
-  if (collapsed.board !== null || collapsed.dataBoard !== "collapsed" || collapsed.toggleCount !== 1 || !collapsed.toggleInTopbar) {
+  if (
+    collapsed.board !== null ||
+    collapsed.dataBoard !== "collapsed" ||
+    collapsed.toggleCount !== 1 ||
+    !collapsed.toggleInTopbar
+  ) {
     failures.push(`tablet collapsed toggle must move into topbar leading edge: ${JSON.stringify(collapsed)}`);
   }
-  if (!collapsed.toggle || collapsed.toggle.left < collapsed.pane.left - 1 || collapsed.toggle.left > collapsed.pane.left + 20 || collapsed.toggle.right > collapsed.title.left + 0.5 || !collapsed.toggleHit || collapsed.title.height <= 0) {
-    failures.push(`tablet collapsed toggle overlaps or escapes leading conversation edge: ${JSON.stringify({ toggle: collapsed.toggle, title: collapsed.title, toggleHit: collapsed.toggleHit })}`);
+  if (
+    !collapsed.toggle ||
+    collapsed.toggle.left < collapsed.pane.left - 1 ||
+    collapsed.toggle.left > collapsed.pane.left + 20 ||
+    collapsed.toggle.right > collapsed.title.left + 0.5 ||
+    !collapsed.toggleHit ||
+    collapsed.title.height <= 0
+  ) {
+    failures.push(
+      `tablet collapsed toggle overlaps or escapes leading conversation edge: ${JSON.stringify({ toggle: collapsed.toggle, title: collapsed.title, toggleHit: collapsed.toggleHit })}`,
+    );
   }
   if (open.toggleExpanded !== "true" || collapsed.toggleExpanded !== "false" || reopened.toggleExpanded !== "true") {
     failures.push("tablet sidebar toggle does not report the open, collapsed and reopened states");
@@ -1403,9 +2170,15 @@ function assertTabletSplit(result) {
   if (!reopened.board || reopened.dataBoard !== "visible" || !reopened.toggleInBrand || !reopened.toggleHit) {
     failures.push(`tablet re-expanded board did not return toggle to board header: ${JSON.stringify(reopened)}`);
   } else if (Math.abs(reopened.board.width - open.board.width) > 1) {
-    failures.push(`tablet divider reset did not restore the initial width: ${reopened.board.width} vs ${open.board.width}`);
+    failures.push(
+      `tablet divider reset did not restore the initial width: ${reopened.board.width} vs ${open.board.width}`,
+    );
   }
-  if (!result.sessionOpen?.topbarInPane || !result.sessionOpen.overviewHit || result.sessionOpen.topbar.left < result.sessionOpen.board.right - 1) {
+  if (
+    !result.sessionOpen?.topbarInPane ||
+    !result.sessionOpen.overviewHit ||
+    result.sessionOpen.topbar.left < result.sessionOpen.board.right - 1
+  ) {
     failures.push(`tablet session pane topbar/overview geometry failed: ${JSON.stringify(result.sessionOpen)}`);
   }
   const { paneScrollCapture, paneScrollCollapsed, paneScrollReopened, paneScrollPhone } = result;
@@ -1418,40 +2191,87 @@ function assertTabletSplit(result) {
     ["phone", paneScrollPhone],
   ]) {
     if (!sample?.sameNode || sample.scrollTop === null || sample.scrollTop <= 0) {
-      failures.push(`tablet ${phase} remounted the active session scroller or lost its reading position: ${JSON.stringify({ capture: paneScrollCapture, sample })}`);
+      failures.push(
+        `tablet ${phase} remounted the active session scroller or lost its reading position: ${JSON.stringify({ capture: paneScrollCapture, sample })}`,
+      );
     }
   }
   const { beforeArrowUp, arrowUpRows, narrowest, widest, pointer, findQuery } = result;
-  if (!beforeArrowUp.hit || !arrowUpRows.length || arrowUpRows.some((row, i) => row.index !== beforeArrowUp.index - i - 1 || !row.hit || row.coveredByHeader)) {
-    failures.push(`tablet ArrowUp focus is not visible around the board header: ${JSON.stringify({ beforeArrowUp, arrowUpRows })}`);
+  if (
+    !beforeArrowUp.hit ||
+    !arrowUpRows.length ||
+    arrowUpRows.some((row, i) => row.index !== beforeArrowUp.index - i - 1 || !row.hit || row.coveredByHeader)
+  ) {
+    failures.push(
+      `tablet ArrowUp focus is not visible around the board header: ${JSON.stringify({ beforeArrowUp, arrowUpRows })}`,
+    );
   }
   for (const [label, sample, edge] of [
-    ["minimum drag", narrowest, "min"], ["Home", result.home, "min"],
-    ["maximum drag", result.wideDrag, "max"], ["End", widest, "max"],
+    ["minimum drag", narrowest, "min"],
+    ["Home", result.home, "min"],
+    ["maximum drag", result.wideDrag, "max"],
+    ["End", widest, "max"],
   ]) {
     if (sample.board.width !== sample.range?.[edge] || sample.range.now !== sample.range[edge]) {
-      failures.push(`tablet divider ${label} did not reach the advertised limit: ${JSON.stringify({ range: sample.range, width: sample.board.width })}`);
+      failures.push(
+        `tablet divider ${label} did not reach the advertised limit: ${JSON.stringify({ range: sample.range, width: sample.board.width })}`,
+      );
     }
   }
-  if (pointer.coarse || narrowest.search !== null || !narrowest.settingsHit || !narrowest.filterHit || !narrowest.toggleHit || narrowest.toggle?.right > narrowest.board.right) {
-    failures.push(`tablet minimum divider hides a header control: ${JSON.stringify({ pointer, board: narrowest.board, toggle: narrowest.toggle, toggleHit: narrowest.toggleHit, filterHit: narrowest.filterHit })}`);
+  if (
+    pointer.coarse ||
+    (pointer.hoverFine ? narrowest.search === null || !narrowest.searchHit : narrowest.search !== null) ||
+    !narrowest.settingsHit ||
+    !narrowest.filterHit ||
+    !narrowest.toggleHit ||
+    narrowest.toggle?.right > narrowest.board.right
+  ) {
+    failures.push(
+      `tablet minimum divider hides a header control: ${JSON.stringify({ pointer, board: narrowest.board, search: narrowest.search, searchHit: narrowest.searchHit, toggle: narrowest.toggle, toggleHit: narrowest.toggleHit, filterHit: narrowest.filterHit })}`,
+    );
   }
   for (const [font, sample] of [["m", widest], ...result.largerText]) {
     const { board, pane, range, find } = sample;
-    if (board.width !== range?.max || !find?.focused || !find.hit || find.value !== findQuery ||
-        find.editableWidth < find.queryWidth + find.clearAllowance) {
-      failures.push(`tablet maximum divider starves the focused Find query at font ${font}: ${JSON.stringify({ board, pane, range, find })}`);
+    if (
+      board.width !== range?.max ||
+      !find?.focused ||
+      !find.hit ||
+      find.value !== findQuery ||
+      find.editableWidth < find.queryWidth + find.clearAllowance
+    ) {
+      failures.push(
+        `tablet maximum divider starves the focused Find query at font ${font}: ${JSON.stringify({ board, pane, range, find })}`,
+      );
     }
   }
   const { desktopBefore, narrowRestored, roomy, desktopAfter, desktopFits, roomyFits } = result;
-  if (desktopBefore.width !== desktopBefore.max || narrowRestored.board.width !== widest.board.width ||
-      roomy.pane.width !== narrowRestored.pane.width || desktopAfter.width !== desktopBefore.width ||
-      desktopFits.width >= roomy.range.max || roomyFits.board.width !== desktopFits.width) {
-    failures.push(`tablet did not show the usable part of the saved desktop width: ${JSON.stringify({ desktopBefore,
-      narrow: narrowRestored.board.width, roomy: roomy.board.width, desktopAfter, desktopFits, roomyFits: roomyFits.board.width })}`);
+  if (
+    desktopBefore.width !== desktopBefore.max ||
+    narrowRestored.board.width !== widest.board.width ||
+    roomy.pane.width !== narrowRestored.pane.width ||
+    desktopAfter.width !== desktopBefore.width ||
+    desktopFits.width >= roomy.range.max ||
+    roomyFits.board.width !== desktopFits.width
+  ) {
+    failures.push(
+      `tablet did not show the usable part of the saved desktop width: ${JSON.stringify({
+        desktopBefore,
+        narrow: narrowRestored.board.width,
+        roomy: roomy.board.width,
+        desktopAfter,
+        desktopFits,
+        roomyFits: roomyFits.board.width,
+      })}`,
+    );
   }
-  for (const [label, sample] of [["open", open], ["collapsed", collapsed]]) {
-    if (sample.document.scrollWidth > TABLET_VIEWPORT.width + 1 || sample.document.scrollHeight > TABLET_VIEWPORT.height + 1) {
+  for (const [label, sample] of [
+    ["open", open],
+    ["collapsed", collapsed],
+  ]) {
+    if (
+      sample.document.scrollWidth > TABLET_VIEWPORT.width + 1 ||
+      sample.document.scrollHeight > TABLET_VIEWPORT.height + 1
+    ) {
       failures.push(`tablet ${label} document overflow: ${JSON.stringify(sample.document)}`);
     }
   }
@@ -1461,7 +2281,7 @@ function assertTabletSplit(result) {
 const OVERVIEW_VIEWPORTS = [VIEWPORT, MOBILE_VIEWPORT, { width: 320, height: 844, mobile: true, touch: true }];
 const OVERVIEW_THEMES = ["light", "dark"];
 const OVERVIEW = '[data-testid="activity-sidebar"][aria-label="Overview"]';
-const OVERVIEW_CHIP_HOST = '[data-overview-chip]';
+const OVERVIEW_CHIP_HOST = "[data-overview-chip]";
 const OVERVIEW_CHIP = `${OVERVIEW_CHIP_HOST} [data-overview-toggle]`;
 const OVERVIEW_SELECTED_TAB = '[role="tab"][aria-selected="true"]';
 const overviewTabSelector = (labelFilter) => `${OVERVIEW} [role="tab"]${labelFilter}`;
@@ -1649,7 +2469,9 @@ async function openPhoneOverview(send, selector, measure = false) {
   let headerFind;
   if (measure) {
     await waitForDom(send, `document.querySelector(${JSON.stringify(selector)})`, "mounted phone Overview trigger");
-    headerFind = await evaluate(send, `(() => {
+    headerFind = await evaluate(
+      send,
+      `(() => {
       const find = document.querySelector('[data-testid="topbar"] button[aria-label="Find in session"]');
       const overview = document.querySelector(${JSON.stringify(selector)})?.closest('button');
       if (!find || !overview) return { present: false };
@@ -1667,11 +2489,15 @@ async function openPhoneOverview(send, selector, measure = false) {
         findBox: findBox.toJSON(),
         overviewBox: overviewBox.toJSON(),
       };
-    })()`);
+    })()`,
+    );
     if (!headerFind.present || !headerFind.findFits || !headerFind.overviewFits) {
       throw new Error(`phone session header misses Find/Overview tap geometry: ${JSON.stringify(headerFind)}`);
     }
-    await evaluate(send, `document.querySelector(${JSON.stringify(selector)}).closest('button').focus({ preventScroll: true })`);
+    await evaluate(
+      send,
+      `document.querySelector(${JSON.stringify(selector)}).closest('button').focus({ preventScroll: true })`,
+    );
     await pressKey(send, "Enter", "Enter", 13);
   } else {
     await clickControl(send, selector);
@@ -1679,7 +2505,9 @@ async function openPhoneOverview(send, selector, measure = false) {
   await waitForOverviewOpen(send, "opened pane Overview");
   let inspection;
   if (measure) {
-    inspection = await evaluate(send, `(() => {
+    inspection = await evaluate(
+      send,
+      `(() => {
       const aside = document.querySelector(${JSON.stringify(OVERVIEW)});
       const rect = aside.getBoundingClientRect();
       const active = document.activeElement;
@@ -1706,7 +2534,8 @@ async function openPhoneOverview(send, selector, measure = false) {
         tabs,
         fits: rect.left >= -1 && rect.right <= innerWidth + 1 && rect.top >= -1 && rect.bottom <= innerHeight + 1,
       };
-    })()`);
+    })()`,
+    );
     if (!inspection.initialFocus.visible) {
       throw new Error(`phone Overview starts with clipped keyboard focus: ${JSON.stringify(inspection.initialFocus)}`);
     }
@@ -1843,13 +2672,32 @@ async function measureOverview(send) {
       return measure(element, expected);
     });
     const close = aside.querySelector('button[aria-label="Hide Overview"]');
+    const head = close?.parentElement ?? null;
+    const scope = close?.nextElementSibling ?? null;
+    const paneHeader = mobile
+      ? null
+      : Array.from(document.querySelectorAll('[data-pane-scaffold^="session:"]'))
+          .find(e => !e.closest('[data-pane-footer-fixture]'))
+          ?.previousElementSibling ?? null;
+    const asideStyle = getComputedStyle(aside);
     const resizeHandle = aside.querySelector('[data-testid="overview-resize-handle"]');
     const surface = mobile ? null : Array.from(document.querySelectorAll('[data-testid="statusbar"]'))
       .find(e => !e.closest('[data-pane-footer-fixture]')) ?? null;
     const chips = surface ? Array.from(surface.querySelectorAll('[data-activity-tab]')) : [];
     return {
       theme: document.documentElement.dataset.theme, font: document.body.dataset.fontSize,
-      sidebar: box(aside), tablistScrollsX, categories, values, close: close && box(close),
+      sidebar: box(aside),
+      sidebarStyle: {
+        background: asideStyle.backgroundColor,
+        borderLeftWidth: asideStyle.borderLeftWidth,
+        borderLeftColor: asideStyle.borderLeftColor,
+        boxShadow: asideStyle.boxShadow,
+      },
+      tablistScrollsX, categories, values,
+      close: close && box(close),
+      head: head && box(head),
+      scope: scope && box(scope),
+      paneHeader: paneHeader && box(paneHeader),
       resizeHandle: resizeHandle ? {
         role: resizeHandle.getAttribute('role'),
         min: Number(resizeHandle.getAttribute('aria-valuemin')),
@@ -1900,8 +2748,25 @@ async function measureOverviewTasks(send) {
     const aside = document.querySelector(${JSON.stringify(OVERVIEW)});
     const scroller = overviewScrollContainers(aside).find((el) => el.tagName === "DIV");
     const rows = document.querySelectorAll('[data-testid="task-row"]').length;
+    const settled = document.querySelector('[data-testid="task-settled-group"]');
+    const summary = settled?.querySelector(':scope > summary') ?? null;
+    const label = summary?.querySelector('[data-testid="task-settled-group-summary"]') ?? null;
+    const content = summary?.firstElementChild ?? null;
+    const chevron = content?.querySelector('svg') ?? null;
+    const center = (el) => {
+      const box = el.getBoundingClientRect();
+      return box.top + box.height / 2;
+    };
     return {
       rows,
+      settled:
+        content && label && chevron
+          ? {
+              display: getComputedStyle(content).display,
+              labelCenter: center(label),
+              chevronCenter: center(chevron),
+            }
+          : null,
       scroller: scroller && {
         clientHeight: scroller.clientHeight,
         scrollHeight: scroller.scrollHeight,
@@ -1919,6 +2784,18 @@ function assertOverviewTasks(result, viewport) {
   // a measurement of the loaded tab, not of an empty one that never fetched.
   if (result.rows < TALL_TASK_ROWS) {
     failures.push(`expected a tall task list in the Overview, found ${result.rows} rows`);
+  }
+  if (!result.settled) {
+    failures.push("the completed-tasks disclosure has no measurable content row");
+  } else {
+    if (result.settled.display !== "flex") {
+      failures.push(`the completed-tasks content row is ${result.settled.display}, not a flex row`);
+    }
+    if (Math.abs(result.settled.labelCenter - result.settled.chevronCenter) > 1) {
+      failures.push(
+        `the completed-tasks chevron is ${Math.abs(result.settled.labelCenter - result.settled.chevronCenter).toFixed(1)}px off its label center`,
+      );
+    }
   }
   // The list must actually overflow the tab, so the document check below is
   // a real measurement: a list shorter than the viewport would make it vacuous.
@@ -1945,6 +2822,21 @@ function assertOverview(result, viewport, theme) {
   if (result.theme !== theme || result.font !== "xl") failures.push("XL/theme preferences did not apply");
   if (!viewport.mobile && Math.abs(result.sidebar.width - 320) > 1)
     failures.push(`desktop sidebar width ${result.sidebar.width}`);
+  {
+    const wantPage = theme === "dark" ? "rgb(17, 18, 20)" : "rgb(246, 247, 249)";
+    const wantEdge = theme === "dark" ? "rgb(51, 56, 66)" : "rgb(213, 217, 224)";
+    if (result.sidebarStyle.background !== wantPage)
+      failures.push(`overview ground ${result.sidebarStyle.background}, want page ground ${wantPage} (${theme})`);
+    if (
+      result.sidebarStyle.borderLeftWidth !== (viewport.mobile ? "0px" : "1px") ||
+      (!viewport.mobile && result.sidebarStyle.borderLeftColor !== wantEdge)
+    )
+      failures.push(
+        `overview hairline ${result.sidebarStyle.borderLeftWidth} ${result.sidebarStyle.borderLeftColor} (${theme}, mobile=${viewport.mobile})`,
+      );
+    if ((result.sidebarStyle.boxShadow === "none") === !viewport.mobile)
+      failures.push(`overview shadow ${result.sidebarStyle.boxShadow} (${theme}, mobile=${viewport.mobile})`);
+  }
   if (result.sidebar.left < -1 || result.sidebar.right > viewport.width + 1) failures.push("sidebar escapes viewport");
   if (
     !result.close ||
@@ -1954,10 +2846,26 @@ function assertOverview(result, viewport, theme) {
     result.close.bottom > viewport.height + 1
   )
     failures.push(`close control escapes viewport: ${JSON.stringify(result.close)}`);
+  if (!viewport.mobile && result.close) {
+    const innerSeamOffset = result.close.left - result.sidebar.left;
+    const beforeScope =
+      !result.scope || (result.close.left < result.scope.left && result.close.right <= result.scope.left + 0.5);
+    if (innerSeamOffset < 0 || innerSeamOffset > 24 || !beforeScope) {
+      failures.push(
+        `desktop Hide Overview must sit at Overview's left inner seam before scope crumbs: sidebar=${JSON.stringify(result.sidebar)} close=${JSON.stringify(result.close)} scope=${JSON.stringify(result.scope)}`,
+      );
+    }
+    if (!result.head || !result.paneHeader || Math.abs(result.head.bottom - result.paneHeader.bottom) > 2) {
+      failures.push(
+        `desktop Overview header border must align with PaneScaffold header border within 2px: head=${JSON.stringify(result.head)} paneHeader=${JSON.stringify(result.paneHeader)}`,
+      );
+    }
+  }
   // Desktop activity retains its own pane footer. The trusted phone path
   // measures those rows at their replacement owner, the inspection sheet.
   if (
-    !viewport.mobile && (result.footerTabs.length !== 1 ||
+    !viewport.mobile &&
+    (result.footerTabs.length !== 1 ||
       JSON.stringify(result.footerTabs[0]) !== JSON.stringify(["agents", "jobs", "watches", "tasks"]))
   )
     failures.push(`actual pane footer identities ${JSON.stringify(result.footerTabs)}`);
@@ -1973,11 +2881,7 @@ function assertOverview(result, viewport, theme) {
   if (!viewport.mobile) {
     if (!result.resizeHandle || result.resizeHandle.role !== "separator") {
       failures.push(`desktop Overview missing resize handle: ${JSON.stringify(result.resizeHandle)}`);
-    } else if (
-      result.resizeHandle.min !== 280 ||
-      result.resizeHandle.max !== 640 ||
-      result.resizeHandle.now !== 320
-    ) {
+    } else if (result.resizeHandle.min !== 280 || result.resizeHandle.max !== 640 || result.resizeHandle.now !== 320) {
       failures.push(`desktop Overview resize handle bounds unexpected: ${JSON.stringify(result.resizeHandle)}`);
     }
   } else if (result.resizeHandle !== null) {
@@ -2262,10 +3166,7 @@ async function trustedOverviewFlow(send, viewport, childGesture) {
         return window.__overviewExitGeometry;
       })()`,
     );
-    const closedWorkspace = await evaluate(
-      send,
-      `window.__overviewWorkspace?.getBoundingClientRect().width ?? null`,
-    );
+    const closedWorkspace = await evaluate(send, `window.__overviewWorkspace?.getBoundingClientRect().width ?? null`);
     if (exiting) {
       if (!exiting.chip) throw new Error(`${gesture} removes the edge Show chip during Overview exit`);
       if (exiting.position !== "absolute")
@@ -2353,7 +3254,9 @@ async function trustedOverviewFlow(send, viewport, childGesture) {
   }
 
   if (viewport.width === MOBILE_VIEWPORT.width && childGesture === "close") {
-    await evaluate(send, `(() => {
+    await evaluate(
+      send,
+      `(() => {
       const button = window.__overviewExpectedButton;
       button.blur();
       // Keep the real click, but suppress Chromium's default mousedown focus.
@@ -2361,7 +3264,8 @@ async function trustedOverviewFlow(send, viewport, childGesture) {
       button.addEventListener('click', event => {
         window.__overviewUnfocusedClick = event.isTrusted && document.activeElement !== button;
       }, { once: true });
-    })()`);
+    })()`,
+    );
     await clickControl(send, overviewTrigger(pane));
     await waitForOverviewOpen(send, "pointer opens phone Overview");
     if (!(await evaluate(send, "window.__overviewUnfocusedClick")))
@@ -2508,7 +3412,14 @@ async function trustedOverviewFlow(send, viewport, childGesture) {
     );
     await settleOverview(send);
   }
-  return { tabStops, status: true, phoneTrap: !!viewport.mobile, childReturn: childGesture, originalPane: pane, inspection };
+  return {
+    tabStops,
+    status: true,
+    phoneTrap: !!viewport.mobile,
+    childReturn: childGesture,
+    originalPane: pane,
+    inspection,
+  };
 }
 
 async function measureActivityRowPadding(send, viewport) {
@@ -2538,8 +3449,10 @@ async function measureActivityRowPadding(send, viewport) {
       const row = kind === 'watch' || kind === 'task' ? container.querySelector('summary') : container.firstElementChild;
       // The watch row's own box is the ListRow inside its disclosure summary;
       // the summary contributes no inset, but the glyph inset is measured from
-      // the summary so it counts both boxes.
-      const rowBox = kind === 'watch' ? row.firstElementChild : row;
+      // the summary so it counts both boxes. The summary may interpose the
+      // Disclosure content wrapper, so find the ListRow rather than assuming
+      // it is the summary's first child.
+      const rowBox = kind === 'watch' ? row.querySelector('div') : row;
       let glyph = row.firstElementChild;
       let nested = null;
       if (kind === 'task') {
@@ -2724,6 +3637,323 @@ export async function overviewOnPage(cdpEndpoint, vitePort, viewport, theme, chi
   }
 }
 
+async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
+  const readCenter = (selector) => `(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      left: r.left,
+      right: r.right,
+      top: r.top,
+      bottom: r.bottom,
+      width: r.width,
+      height: r.height,
+      cx: r.left + r.width / 2,
+      cy: r.top + r.height / 2,
+      pressed: el.getAttribute('aria-pressed'),
+    };
+  })()`;
+
+  const assertGutterCenter = (name, actual, expected, minLeft, maxRight) => {
+    if (!actual || actual.width < 44 || actual.height < 44) {
+      throw new Error(`Duo gutter ${name}: missing or under-44px control: ${JSON.stringify(actual)}`);
+    }
+    if (actual.left < minLeft - 0.5 || actual.right > maxRight + 0.5) {
+      throw new Error(`Duo gutter ${name}: outside gutter [${minLeft}, ${maxRight}]: ${JSON.stringify(actual)}`);
+    }
+    if (expected) {
+      const dx = Math.abs(actual.cx - expected.cx);
+      const dy = Math.abs(actual.cy - expected.cy);
+      if (dx > 1 || dy > 1) {
+        throw new Error(
+          `Duo gutter ${name}: center shifted (dx=${dx.toFixed(1)}, dy=${dy.toFixed(1)}) from ${JSON.stringify(expected)} to ${JSON.stringify(actual)}`,
+        );
+      }
+    }
+  };
+
+  async function runViewport(viewport, edge, verify) {
+    const page = await connectPage(cdpEndpoint, sharedTabId);
+    const { send } = page;
+    const safeLeft = edge === "left" ? `${viewport.safeRight}px` : "0px";
+    const safeRight = edge === "right" ? `${viewport.safeRight}px` : "0px";
+    const minLeft = edge === "left" ? 0 : viewport.width - viewport.safeRight;
+    const maxRight = edge === "left" ? viewport.safeRight : viewport.width;
+    try {
+      await send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `try { localStorage.clear(); } catch {}
+          Object.defineProperty(navigator, 'standalone', { configurable: true, value: true });
+          const applySafeEdge = () => {
+            if (document.documentElement) {
+              document.documentElement.style.setProperty('--home-safe-left', ${JSON.stringify(safeLeft)});
+              document.documentElement.style.setProperty('--home-safe-right', ${JSON.stringify(safeRight)});
+            }
+          };
+          applySafeEdge();
+          document.addEventListener('readystatechange', applySafeEdge);`,
+      });
+      await send("Emulation.setEmulatedMedia", { features: [{ name: "display-mode", value: "standalone" }] });
+      await applyViewport(send, viewport);
+      await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, BOOT);
+      await evaluate(send, "window.settledShell");
+      await evaluate(
+        send,
+        `document.documentElement.style.setProperty('--home-safe-left', ${JSON.stringify(safeLeft)});
+         document.documentElement.style.setProperty('--home-safe-right', ${JSON.stringify(safeRight)});
+         window.dispatchEvent(new Event('resize'));`,
+      );
+      await waitForFonts(send);
+      await settleFiniteAnimations(send);
+      return await verify(send, minLeft, maxRight);
+    } finally {
+      try {
+        await send("Emulation.setEmulatedMedia", { features: [] });
+      } finally {
+        await clearViewportOverride(send);
+        page.close();
+      }
+    }
+  }
+
+  // 1. Duo outer Home Screen (466x678, 84px right AND left gutter): Sessions
+  // stays at one fixed center across open drawer, Welcome, Settings, session
+  // workspace, Overview modal (both mid-transition and settled), and reopened
+  // drawer; New session lives in the gutter without a dialog header or in-list
+  // duplicate; Overview stays fixed across workspace and Overview modal with no
+  // header Hide Overview duplicate.
+  const outerByEdge = {};
+  for (const edge of ["right", "left"]) {
+    outerByEdge[edge] = await runViewport(DUO_OUTER_HOME_SCREEN, edge, async (send, minLeft, maxRight) => {
+      const drawerToolbarSel = `[role="dialog"] [role="toolbar"][data-home-toolbar="${edge}"][aria-label="Sessions actions"]`;
+      const drawerSessionsSel = `${drawerToolbarSel} button[aria-label^="Sessions"]`;
+      const drawerNewSessionSel = `${drawerToolbarSel} button[aria-label="New session"]`;
+      const workspaceToolbarSel = `[role="toolbar"][data-home-toolbar="${edge}"]:not([hidden])`;
+      const workspaceSessionsSel = `${workspaceToolbarSel} button[aria-label^="Sessions"]`;
+      const workspaceBackSel = `${workspaceToolbarSel} button[aria-label="Back"]`;
+      const workspaceOverviewSel = `${workspaceToolbarSel} button[aria-label="Overview"]`;
+      const overviewToolbarSel = `[data-testid="activity-sidebar"] [role="toolbar"][data-home-toolbar="${edge}"][aria-label="Overview actions"]`;
+      const overviewModalOverviewSel = `${overviewToolbarSel} button[aria-label="Overview"]`;
+      const overviewModalSessionsSel = `${overviewToolbarSel} button[aria-label^="Sessions"]`;
+
+      await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(drawerSessionsSel)}))`, `Duo ${edge} drawer gutter Sessions`);
+      const drawerSessions = await evaluate(send, readCenter(drawerSessionsSel));
+      const drawerNewSession = await evaluate(send, readCenter(drawerNewSessionSel));
+      assertGutterCenter(`outer ${edge} drawer Sessions`, drawerSessions, null, minLeft, maxRight);
+      assertGutterCenter(`outer ${edge} drawer New session`, drawerNewSession, null, minLeft, maxRight);
+      const drawerLeaks = await evaluate(
+        send,
+        `({
+          inListNewSession: Boolean(document.querySelector('[data-testid="rail-new-session"]')),
+          hasDialogHeader: Boolean(document.querySelector('[role="dialog"] header')),
+        })`,
+      );
+      if (drawerLeaks.inListNewSession || drawerLeaks.hasDialogHeader) {
+        throw new Error(`Duo ${edge} drawer leaked in-list create or dialog header: ${JSON.stringify(drawerLeaks)}`);
+      }
+
+      await clickControl(send, drawerSessionsSel);
+      await waitForDom(
+        send,
+        `!document.querySelector('[role="dialog"]') && Boolean(document.querySelector(${JSON.stringify(workspaceSessionsSel)}))`,
+        `Duo ${edge} Welcome gutter`,
+      );
+      await settleFiniteAnimations(send);
+      const welcomeSessions = await evaluate(send, readCenter(workspaceSessionsSel));
+      assertGutterCenter(`outer ${edge} Welcome Sessions`, welcomeSessions, drawerSessions, minLeft, maxRight);
+
+      await evaluate(send, "import('/src/shell/routing.ts').then(({ navigate }) => navigate('/settings'))");
+      await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(workspaceBackSel)}))`, `Duo ${edge} Settings gutter Back`);
+      await settleFiniteAnimations(send);
+      const settingsSessions = await evaluate(send, readCenter(workspaceSessionsSel));
+      assertGutterCenter(`outer ${edge} Settings Sessions`, settingsSessions, drawerSessions, minLeft, maxRight);
+
+      await evaluate(send, "window.overviewPane('other')");
+      await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(workspaceOverviewSel)}))`, `Duo ${edge} workspace gutter Overview`);
+      await settleFiniteAnimations(send);
+      const workspaceSessions = await evaluate(send, readCenter(workspaceSessionsSel));
+      const workspaceOverview = await evaluate(send, readCenter(workspaceOverviewSel));
+      assertGutterCenter(`outer ${edge} workspace Sessions`, workspaceSessions, drawerSessions, minLeft, maxRight);
+      assertGutterCenter(`outer ${edge} workspace Overview`, workspaceOverview, null, minLeft, maxRight);
+
+      await clickControl(send, workspaceOverviewSel);
+      await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(overviewModalOverviewSel)}))`, `Duo ${edge} Overview gutter`);
+      const overviewImmediate = {
+        overview: await evaluate(send, readCenter(overviewModalOverviewSel)),
+        sessions: await evaluate(send, readCenter(overviewModalSessionsSel)),
+      };
+      assertGutterCenter(`outer ${edge} Overview modal Overview (immediate)`, overviewImmediate.overview, workspaceOverview, minLeft, maxRight);
+      assertGutterCenter(`outer ${edge} Overview modal Sessions (immediate)`, overviewImmediate.sessions, drawerSessions, minLeft, maxRight);
+      await settleFiniteAnimations(send);
+      const overviewSettled = {
+        overview: await evaluate(send, readCenter(overviewModalOverviewSel)),
+        sessions: await evaluate(send, readCenter(overviewModalSessionsSel)),
+        inHeaderClose: await evaluate(send, `Boolean(document.querySelector('[data-testid="activity-sidebar"] button[aria-label="Hide Overview"]'))`),
+      };
+      assertGutterCenter(`outer ${edge} Overview modal Overview (settled)`, overviewSettled.overview, workspaceOverview, minLeft, maxRight);
+      assertGutterCenter(`outer ${edge} Overview modal Sessions (settled)`, overviewSettled.sessions, drawerSessions, minLeft, maxRight);
+      if (overviewSettled.overview.pressed !== "true" || overviewSettled.inHeaderClose) {
+        throw new Error(`Duo ${edge} Overview modal pressed/header contract failed: ${JSON.stringify(overviewSettled)}`);
+      }
+
+      await clickControl(send, overviewModalSessionsSel);
+      await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(drawerSessionsSel)}))`, `Duo ${edge} reopened drawer Sessions`);
+      const reopenedImmediate = await evaluate(send, readCenter(drawerSessionsSel));
+      assertGutterCenter(`outer ${edge} reopened drawer Sessions (immediate)`, reopenedImmediate, drawerSessions, minLeft, maxRight);
+      await settleFiniteAnimations(send);
+      const reopenedSettled = await evaluate(send, readCenter(drawerSessionsSel));
+      assertGutterCenter(`outer ${edge} reopened drawer Sessions (settled)`, reopenedSettled, drawerSessions, minLeft, maxRight);
+
+      return { drawerSessions, workspaceSessions, workspaceOverview, overviewSettled, reopenedSettled };
+    });
+  }
+
+  // 2. Duo inner landscape Home Screen (951x669, 84px right gutter): Board stays
+  // at one fixed center across open, collapsed, and Overview modal, keeps
+  // aria-pressed accurate without duplicating inside rail-brand, and Overview
+  // stays fixed between workspace and Overview modal.
+  const landscape = await runViewport(DUO_INNER_LANDSCAPE_HOME_SCREEN, "right", async (send, minLeft, maxRight) => {
+    const workspaceToolbarSel = '[role="toolbar"][data-home-toolbar="right"]:not([hidden])';
+    const workspaceBoardSel = `${workspaceToolbarSel} button[aria-label^="Board"]`;
+    const workspaceOverviewSel = `${workspaceToolbarSel} button[aria-label="Overview"]`;
+    const overviewToolbarSel = '[data-testid="activity-sidebar"] [role="toolbar"][data-home-toolbar="right"]';
+    const overviewBoardSel = `${overviewToolbarSel} button[aria-label^="Board"]`;
+    const overviewOverviewSel = `${overviewToolbarSel} button[aria-label="Overview"]`;
+
+    await evaluate(send, "window.overviewPane('other')");
+    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(workspaceOverviewSel)}))`, "Duo landscape gutter Overview");
+    await settleFiniteAnimations(send);
+    const boardOpen = await evaluate(send, readCenter(workspaceBoardSel));
+    const workspaceOverview = await evaluate(send, readCenter(workspaceOverviewSel));
+    const inRailBrand = await evaluate(send, `Boolean(document.querySelector('[data-testid="rail-brand"] [data-testid="board-toggle"]'))`);
+    assertGutterCenter("landscape open Board", boardOpen, null, minLeft, maxRight);
+    assertGutterCenter("landscape workspace Overview", workspaceOverview, null, minLeft, maxRight);
+    if (inRailBrand || boardOpen.pressed !== "true") {
+      throw new Error(`Duo landscape open Board contract failed: inRailBrand=${inRailBrand} board=${JSON.stringify(boardOpen)}`);
+    }
+
+    await clickControl(send, workspaceBoardSel);
+    await waitForDom(send, `document.querySelector('[data-testid="board-split"]')?.getAttribute('data-board') === 'collapsed'`, "Duo landscape board collapsed");
+    await settleFiniteAnimations(send);
+    const boardCollapsed = await evaluate(send, readCenter(workspaceBoardSel));
+    assertGutterCenter("landscape collapsed Board", boardCollapsed, boardOpen, minLeft, maxRight);
+    if (boardCollapsed.pressed !== "false") {
+      throw new Error(`Duo landscape collapsed Board aria-pressed=${boardCollapsed.pressed}, want false`);
+    }
+
+    await clickControl(send, workspaceOverviewSel);
+    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(overviewOverviewSel)}))`, "Duo landscape Overview gutter");
+    await settleFiniteAnimations(send);
+    const overviewBoard = await evaluate(send, readCenter(overviewBoardSel));
+    const overviewOverview = await evaluate(send, readCenter(overviewOverviewSel));
+    assertGutterCenter("landscape Overview modal Board", overviewBoard, boardOpen, minLeft, maxRight);
+    assertGutterCenter("landscape Overview modal Overview", overviewOverview, workspaceOverview, minLeft, maxRight);
+
+    return { boardOpen, boardCollapsed, workspaceOverview, overviewBoard, overviewOverview };
+  });
+
+  console.log(`shellguard Duo Home Screen gutter: ${JSON.stringify({ outerRight: { sessions: outerByEdge.right.drawerSessions, overview: outerByEdge.right.workspaceOverview }, outerLeft: { sessions: outerByEdge.left.drawerSessions, overview: outerByEdge.left.workspaceOverview }, landscape: { board: landscape.boardOpen, overview: landscape.workspaceOverview } })}`);
+}
+
+async function measureCreateButtonRowClearance(send, label) {
+  return evaluate(
+    send,
+    `(() => {
+    const createButton = document.querySelector('[data-testid="rail-new-session"]');
+    const rail = document.querySelector('[data-sidebar-rail]');
+    if (!createButton || !rail) {
+      return { label: ${JSON.stringify(label)}, missing: true, hasCreate: Boolean(createButton), hasRail: Boolean(rail) };
+    }
+    const dialog = rail.closest('[role="dialog"]');
+    const scroller = dialog
+      ? rail.parentElement
+      : [...rail.children].find(el => ['auto', 'scroll'].includes(getComputedStyle(el).overflowY)) ?? null;
+    if (!scroller) {
+      return { label: ${JSON.stringify(label)}, missingScroller: true };
+    }
+    const insideScroller = scroller.contains(createButton);
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const originalScrollTop = scroller.scrollTop;
+    const createRect = createButton.getBoundingClientRect();
+    const markers = [...scroller.querySelectorAll('[data-session-actions-ref]')];
+    const overlaps = [];
+    let checkedTriggers = 0;
+    const intersects = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    for (const targetScroll of [0, Math.floor(maxScroll / 2), maxScroll]) {
+      scroller.scrollTop = targetScroll;
+      const scrollerRect = scroller.getBoundingClientRect();
+      for (const marker of markers) {
+        const button = marker.closest('button');
+        if (!button) continue;
+        const buttonRect = button.getBoundingClientRect();
+        if (buttonRect.width <= 0 || buttonRect.height <= 0) continue;
+        const visibleRect = {
+          left: Math.max(buttonRect.left, scrollerRect.left),
+          right: Math.min(buttonRect.right, scrollerRect.right),
+          top: Math.max(buttonRect.top, scrollerRect.top),
+          bottom: Math.min(buttonRect.bottom, scrollerRect.bottom),
+        };
+        if (visibleRect.right <= visibleRect.left || visibleRect.bottom <= visibleRect.top) continue;
+        checkedTriggers++;
+        if (intersects(createRect, visibleRect)) {
+          overlaps.push({
+            ref: marker.getAttribute('data-session-actions-ref'),
+            scrollTop: scroller.scrollTop,
+            createRect: createRect.toJSON(),
+            visibleRect,
+          });
+        }
+      }
+    }
+    scroller.scrollTop = originalScrollTop;
+    const finalScrollerRect = scroller.getBoundingClientRect();
+    const finalCreateRect = createButton.getBoundingClientRect();
+    const centerHit = document.elementFromPoint(
+      finalCreateRect.left + finalCreateRect.width / 2,
+      finalCreateRect.top + finalCreateRect.height / 2,
+    );
+    return {
+      label: ${JSON.stringify(label)},
+      insideScroller,
+      footerBelowScroller: finalCreateRect.top >= finalScrollerRect.bottom - 1,
+      createHitTestable: Boolean(centerHit && createButton.contains(centerHit)),
+      checkedTriggers,
+      overlaps,
+      scrollerBottom: finalScrollerRect.bottom,
+      createTop: finalCreateRect.top,
+    };
+  })()`,
+  );
+}
+
+function assertCreateButtonRowClearance(sample) {
+  const failures = [];
+  if (sample.missing || sample.missingScroller) {
+    failures.push(`${sample.label}: missing create button or rail scroller: ${JSON.stringify(sample)}`);
+    return failures;
+  }
+  if (sample.insideScroller) {
+    failures.push(`${sample.label}: rail-new-session is still rendered inside the scrollable container`);
+  }
+  if (!sample.footerBelowScroller) {
+    failures.push(
+      `${sample.label}: rail-new-session (top=${sample.createTop.toFixed(1)}) overlaps scroller (bottom=${sample.scrollerBottom.toFixed(1)})`,
+    );
+  }
+  if (!sample.createHitTestable) {
+    failures.push(`${sample.label}: rail-new-session center failed hit-test`);
+  }
+  if (sample.checkedTriggers === 0) {
+    failures.push(`${sample.label}: zero visible session row '...' triggers measured`);
+  }
+  if (sample.overlaps.length > 0) {
+    failures.push(
+      `${sample.label}: rail-new-session overlaps ${sample.overlaps.length} visible row '...' trigger(s): ${JSON.stringify(sample.overlaps[0])}`,
+    );
+  }
+  return failures;
+}
+
 async function main() {
   let guard;
   try {
@@ -2762,6 +3992,7 @@ async function main() {
     for (const duoClient of ["tab", "Home Screen", "hosted app"]) {
       await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, { ...DUO_INNER_PORTRAIT, duoClient }, "true");
     }
+    await measureDuoEdgeGutter(cdpEndpoint, sharedTab.id, vitePort);
     console.log(`shellguard click geometry: ${JSON.stringify(await checkMovingControls(cdpEndpoint, clickControl))}`);
     const result = await measureOnPage(
       cdpEndpoint,
@@ -2779,7 +4010,7 @@ async function main() {
       sharedTab.id,
       vitePort,
       MOBILE_VIEWPORT,
-      "JSON.stringify({ sidebar: { ...window.measureMobileSidebar(), railFilter: document.querySelector('[role=\"dialog\"] [data-testid=\"rail-filter\"][role=\"searchbox\"][type=\"text\"]') !== null }, tap: window.measureTapTargets() })",
+      'JSON.stringify({ sidebar: { ...window.measureMobileSidebar(), railFilter: document.querySelector(\'[role="dialog"] [data-testid="rail-filter"][role="searchbox"][type="text"]\') !== null }, tap: window.measureTapTargets() })',
     );
     const phoneSearchPalette = await measureOnPage(
       cdpEndpoint,
@@ -2822,20 +4053,73 @@ async function main() {
     // in the page the page-height measurement above reads.
     const focusScroll = await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, VIEWPORT, measureFocusScroll);
     const focusScrollFailures = assertFocusScroll(focusScroll);
+    const collapsedDesktop = await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, VIEWPORT, measureCollapsedChips);
+    const collapsedTouchDesktop = await measureOnPage(
+      cdpEndpoint,
+      sharedTab.id,
+      vitePort,
+      TOUCH_DESKTOP_VIEWPORT,
+      measureCollapsedChips,
+    );
+    const collapsedChipsFailures = [
+      ...assertCollapsedChips(collapsedDesktop, "collapsed chips 1400px"),
+      ...assertCollapsedChips(collapsedTouchDesktop, "collapsed chips 1180px touch"),
+    ];
     const tabletSplit = await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, TABLET_VIEWPORT, measureTabletSplit);
     const tabletSplitFailures = assertTabletSplit(tabletSplit);
     await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, IPAD_VIEWPORT, measureWideIPad);
-    const { pointer, narrowest, widest, beforeArrowUp, arrowUpRows, largerText, roomy, desktopBefore, desktopAfter, roomyFits, paneScrollCapture, paneScrollCollapsed, paneScrollReopened, paneScrollPhone } = tabletSplit;
-    console.log(`shellguard tablet usability: ${JSON.stringify({ pointer, min: narrowest.board.width, minToggleHit: narrowest.toggleHit,
-      max: widest.board.width, pane: widest.pane.width, find: widest.find, beforeArrowUp, arrowUpRows,
-      paneScroll: { capture: paneScrollCapture, collapsed: paneScrollCollapsed, reopened: paneScrollReopened, phone: paneScrollPhone },
-      largerText: largerText.map(([font, { find, pane }]) => ({ font, find, pane: pane.width })),
-      savedWidth: { desktopBefore, roomy: roomy.board.width, desktopAfter, fittingTablet: roomyFits.board.width } })}`);
+    const {
+      pointer,
+      narrowest,
+      widest,
+      beforeArrowUp,
+      arrowUpRows,
+      largerText,
+      roomy,
+      desktopBefore,
+      desktopAfter,
+      roomyFits,
+      paneScrollCapture,
+      paneScrollCollapsed,
+      paneScrollReopened,
+      paneScrollPhone,
+    } = tabletSplit;
+    console.log(
+      `shellguard tablet usability: ${JSON.stringify({
+        pointer,
+        min: narrowest.board.width,
+        minToggleHit: narrowest.toggleHit,
+        max: widest.board.width,
+        pane: widest.pane.width,
+        find: widest.find,
+        beforeArrowUp,
+        arrowUpRows,
+        paneScroll: {
+          capture: paneScrollCapture,
+          collapsed: paneScrollCollapsed,
+          reopened: paneScrollReopened,
+          phone: paneScrollPhone,
+        },
+        largerText: largerText.map(([font, { find, pane }]) => ({ font, find, pane: pane.width })),
+        savedWidth: { desktopBefore, roomy: roomy.board.width, desktopAfter, fittingTablet: roomyFits.board.width },
+      })}`,
+    );
     if (focusScrollFailures.length === 0) {
       console.log(
         `shellguard focus scroll: PASS - dismissed to rail row ${focusScroll.triggerRef}'s menu trigger ` +
           `with the row's actions reveal held by the fixture and the rail body's scrollTop unchanged at ` +
           `${focusScroll.pushed.scrollTopBefore}`,
+      );
+    }
+    if (collapsedChipsFailures.length === 0) {
+      console.log(
+        `shellguard collapsed chips: PASS - 1400px workspace=${collapsedDesktop.single.workspace.width}px/${collapsedDesktop.single.content.width}px ` +
+          `sidebar=${collapsedDesktop.single.showSidebar.top}..${collapsedDesktop.single.showSidebar.bottom}px ` +
+          `overview=${collapsedDesktop.single.showOverview.top}..${collapsedDesktop.single.showOverview.bottom}px ` +
+          `in header=${collapsedDesktop.single.header.top}..${collapsedDesktop.single.header.bottom}px; ` +
+          `1180px touch workspace=${collapsedTouchDesktop.single.workspace.width}px/${collapsedTouchDesktop.single.content.width}px ` +
+          `sidebar=${collapsedTouchDesktop.single.showSidebar.top}..${collapsedTouchDesktop.single.showSidebar.bottom}px ` +
+          `in header=${collapsedTouchDesktop.single.header.top}..${collapsedTouchDesktop.single.header.bottom}px`,
       );
     }
     if (tabletSplitFailures.length === 0) {
@@ -2857,6 +4141,7 @@ async function main() {
       ...assertPhoneSearchPalette(phoneSearchPalette),
       ...assertTouchRailMinimum(touchMin),
       ...focusScrollFailures,
+      ...collapsedChipsFailures,
       ...tabletSplitFailures,
     ];
     for (const viewport of OVERVIEW_VIEWPORTS) {

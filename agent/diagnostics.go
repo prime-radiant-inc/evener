@@ -42,16 +42,20 @@ func warningDataFromError(label string, err error) events.WarningData {
 	// a terminal, reads as a space; other whitespace controls (tab, NEL) read
 	// as a space and every other control (an ANSI sequence's ESC, backspace,
 	// DEL) is dropped, as text re-served to a terminal is (stripTextControls).
+	if cause := sanitizeWarningText(err.Error()); cause != "" {
+		data.Message += ": " + cause
+	}
+	return data
+}
+
+func sanitizeWarningText(raw string) string {
 	var lines []string
-	for line := range strings.SplitSeq(err.Error(), "\n") {
+	for line := range strings.SplitSeq(raw, "\n") {
 		if line = strings.TrimSpace(stripTextControls(strings.ReplaceAll(line, "\r", " "))); line != "" {
 			lines = append(lines, line)
 		}
 	}
-	if len(lines) > 0 {
-		data.Message += ": " + runetrim.Cut(strings.Join(lines, "; "), warningCauseLimit)
-	}
-	return data
+	return runetrim.Cut(strings.Join(lines, "; "), warningCauseLimit)
 }
 
 // warningDataFromErrorCode is warningDataFromError with a stable structured

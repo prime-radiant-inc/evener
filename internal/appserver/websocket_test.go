@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -54,6 +55,70 @@ func TestServeWebSocketHandlesAppWire(t *testing.T) {
 	}
 	if len(resp.Data) != 1 || resp.Data[0].ID != "th_1" {
 		t.Fatalf("resp=%+v", resp)
+	}
+}
+
+// TestServeWebSocketDeclinesPerMessageDeflate pins that the server never
+// negotiates RFC 7692 permessage-deflate, even when the peer offers it; see
+// ServeWebSocket for why. A payload larger than the dialer's compression
+// threshold still round-trips, so the assertion covers the transport rather
+// than whichever bytes a frame carried.
+func TestServeWebSocketDeclinesPerMessageDeflate(t *testing.T) {
+	largePreview := strings.Repeat("compressed scrollback line ", 256)
+	if len(largePreview) <= 2*appwire.WebSocketCompressionThreshold {
+		t.Fatalf("test payload (%d bytes) must exceed twice the compression threshold (%d bytes)", len(largePreview), appwire.WebSocketCompressionThreshold)
+	}
+
+	server := NewServer(ServerConfig{ServerName: "test-server", Version: "test", SourceID: "local"})
+	HandleTyped(server.Router(), appwire.MethodThreadRead, func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "th_large", Preview: largePreview}}, nil
+	})
+	httpServer := httptest.NewServer(http.HandlerFunc(server.ServeWebSocket))
+	defer httpServer.Close()
+	url := "ws" + httpServer.URL[len("http"):]
+
+	roundTrip := func(t *testing.T, wsConn *websocket.Conn) {
+		t.Helper()
+		ctx := context.Background()
+		transport := appwire.NewWSTransport(wsConn)
+		client := appwire.NewClient(transport)
+		client.Start(ctx)
+		defer transport.Close() //nolint:errcheck // test cleanup
+
+		if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
+			t.Fatalf("Initialize: %v", err)
+		}
+		resp, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:th_large"})
+		if err != nil {
+			t.Fatalf("ThreadRead: %v", err)
+		}
+		if resp.Thread.Preview != largePreview {
+			t.Fatalf("round-tripped preview differs: %d bytes, want %d", len(resp.Thread.Preview), len(largePreview))
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		mode websocket.CompressionMode
+	}{
+		{name: "offering permessage-deflate", mode: websocket.CompressionNoContextTakeover},
+		{name: "without permessage-deflate", mode: websocket.CompressionDisabled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			wsConn, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+				HTTPClient:           httpServer.Client(),
+				CompressionMode:      tc.mode,
+				CompressionThreshold: appwire.WebSocketCompressionThreshold,
+			})
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			if ext := resp.Header.Get("Sec-WebSocket-Extensions"); ext != "" {
+				t.Fatalf("Sec-WebSocket-Extensions = %q, want none", ext)
+			}
+			roundTrip(t, wsConn)
+		})
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/execsupport/shellquote"
 )
 
@@ -84,7 +85,7 @@ func TestDarwinOwnerDirectoryIdentity(t *testing.T) {
 				base := fr.runFn
 				probes := 0
 				fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					if strings.HasPrefix(remote, "CDPATH='' cd -P -- ") && strings.HasSuffix(remote, " && pwd -P") {
 						probes++
 						return exec.CommandContext(ctx, "/bin/sh", "-c", remote).Output()
@@ -139,5 +140,48 @@ func TestDarwinOwnerDirectoryIdentity(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestDarwinOwnerPreservesExecutableMismatch pins the diagnostic boundary: a
+// selected launchd service running a different executable keeps its typed
+// mismatch (and ErrRestart) through the ownership wrapper instead of
+// collapsing into the bare owner-evidence sentinel.
+func TestDarwinOwnerPreservesExecutableMismatch(t *testing.T) {
+	const program = "/Users/jesse/.local/bin/evener"
+	const configured = "/Users/jesse/git/prime-radiant/evener/evener"
+	host := hostreg.Host{Name: "m5max", SSH: "jesse@m5max", EvenerPath: configured, ConfigPath: "/srv/selected.toml"}
+	report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+	report.Running.PID = 4242
+	definition := "pid = 4242\nprogram = " + program + "\nworking directory = /srv\narguments = {\n" +
+		program + "\nhub\n--config=/srv/selected.toml\n}\nHOME => /home/dev\n"
+	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+		remote := strings.Join(argv, " ")
+		switch {
+		case strings.Contains(remote, "launchctl list"):
+			return []byte("4242\t0\tcom.example.evener-hub\n"), nil
+		case strings.Contains(remote, "launchctl print"):
+			return []byte(definition), nil
+		case classifyRemote(argv) == opResolveExec:
+			return resolveAnswers(argv, map[string]string{
+				program:    "/Users/jesse/.local/share/evener/bin/evener",
+				configured: configured,
+			})
+		}
+		return nil, fmt.Errorf("unexpected remote command: %v", argv)
+	}}
+	m := newTestManager(t, testRegistry(t, host), fr, Options{})
+	facts := selectedRestartFacts()
+	facts.OS, facts.UID = "darwin", "1000"
+	_, err := m.resolveDarwinOwner(t.Context(), host, facts, report)
+	var mismatch *ExecutableMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("resolveDarwinOwner err = %v, want *ExecutableMismatchError", err)
+	}
+	if !errors.Is(err, ErrRestart) || !errors.Is(err, errOwnerEvidence) {
+		t.Fatalf("resolveDarwinOwner err = %v, want ErrRestart and errOwnerEvidence", err)
+	}
+	if mismatch.RunningPath != program {
+		t.Fatalf("RunningPath = %q, want the launchd program %q", mismatch.RunningPath, program)
 	}
 }

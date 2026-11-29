@@ -213,8 +213,8 @@ test.each(TONE_GLYPH_PROBES)(
     const summary = screen.getByTestId("notification-card").querySelector("summary");
     const statusIcon = summary?.querySelector('[data-testid="notification-status-icon"]') ?? null;
     expect(statusIcon, `tone ${tone} rendered no status icon`).toBeTruthy();
-    // First child of the summary: the glyph precedes the chip and title.
-    expect(summary?.firstElementChild).toBe(statusIcon);
+    // The summary's content row opens with the glyph, before the chip and title.
+    expect(summary?.firstElementChild?.firstElementChild).toBe(statusIcon);
     // The glyph is the tone's own shape - the shared line-art widget for the
     // quiet tones, the FailureGlyph cross for error.
     const kindProbe = render(probe);
@@ -663,10 +663,12 @@ test("confirmed cancellation recedes while expanded diagnostics retain physical 
   expect(head?.textContent).toContain("Job cancelled");
   expect(head?.textContent).toContain("Run repository lint, vet, and test gates");
   // The fixture's exit code and reason stay out of the head, and no tone
-  // chip joins it: the glyph, the heading, and the Disclosure's chevron.
+  // chip joins it: the content row holds the glyph and heading, and the
+  // Disclosure's chevron follows it.
   expect(head?.textContent).not.toContain("-1");
   expect(head?.textContent).not.toContain("stopped_by_parent");
-  expect(head?.children).toHaveLength(3);
+  expect(head?.firstElementChild?.children).toHaveLength(3);
+  expect(head?.firstElementChild?.lastElementChild?.getAttribute("aria-hidden")).toBe("true");
   expect(chipKinds()).toEqual([]);
 
   expect(screen.getByTestId("notification-field-status").textContent).toContain("cancelled");

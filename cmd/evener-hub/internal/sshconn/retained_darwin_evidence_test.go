@@ -35,7 +35,7 @@ func TestRetainedDarwinReinstallOwnership(t *testing.T) {
 			var recorded *hubendpoint.Record
 			base := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if strings.HasPrefix(remote, "systemctl ") {
 					systemd++
 				}

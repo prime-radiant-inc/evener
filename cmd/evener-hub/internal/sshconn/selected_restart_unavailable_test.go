@@ -33,7 +33,7 @@ func TestSelectedRestartUnavailablePredecessorRecovers(t *testing.T) {
 			allowReplacement := false
 			effects, writes := 0, 0
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				// Retain an unexecuted intent by withholding independent birth
 				// evidence at the stop boundary, not by withholding health.
 				if !allowReplacement && m.pendingRestart(host.Name).active() && remote == ownerGenerationRemote("4242") {

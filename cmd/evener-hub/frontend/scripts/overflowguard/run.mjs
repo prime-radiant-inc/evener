@@ -77,6 +77,16 @@ const FRONTEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 // would have missed the original bug entirely.
 const DEFAULT_WIDTHS = [320, 390, 700, 899, 900, 1024, 1400];
 const GEOMETRY_TOLERANCE = 0.5;
+// Mirrors COMPOSER_RESTING_CHROME_QUERY + SHORT_HEIGHT_QUERY in src/shell/useIsMobile.ts.
+const COMPOSER_RESTING_CHROME_MIN_PX = 600;
+const MODEL_TRIGGER_MIN_WIDTH_PX = 28;
+
+function modelPickerFailure(measurement, context) {
+  if (!measurement.modelTrigger?.visible || measurement.modelTrigger.clientWidth < MODEL_TRIGGER_MIN_WIDTH_PX) {
+    return `${context} lost its model picker (${JSON.stringify(measurement.modelTrigger)})`;
+  }
+  return null;
+}
 const COMPOSER_SEND_STATES = [
   { theme: "dark", fontSize: "m" },
   { theme: "light", fontSize: "m" },
@@ -456,6 +466,14 @@ async function measureComposerFooter(
             }
             else textbox?.blur();
             await frame();
+            for (
+              let i = 0;
+              i < 60 && pane?.querySelector('[data-testid="composer-input-card"][data-animating]');
+              i += 1
+            ) {
+              await new Promise((resolve) => requestAnimationFrame(resolve));
+            }
+            await frame();
             const form = pane?.querySelector('[data-testid="composer-form"]');
             const attach = form?.querySelector('[data-testid="composer-attach"]');
             const submit = form?.querySelector('[data-testid="composer-submit"]');
@@ -480,10 +498,15 @@ async function measureComposerFooter(
                 width: box.width, height: box.height,
               };
             };
+            const mobile =
+              matchMedia('(max-width: 899px)').matches ||
+              matchMedia('(pointer: coarse) and (hover: none) and (orientation: landscape) and (max-width: 1000px) and (max-height: 700px)').matches;
             return {
               safeArea: ${safeArea}, keyboard: ${keyboard}, actualSafeArea, focus,
-              mobile: matchMedia('(max-width: 899px)').matches,
+              mobile,
+              compactPhone: mobile && !(window.innerWidth >= ${COMPOSER_RESTING_CHROME_MIN_PX} && window.innerHeight >= ${COMPOSER_RESTING_CHROME_MIN_PX}),
               viewportWidth: window.innerWidth,
+              viewportHeight: window.innerHeight,
               primaryTouch: matchMedia('(pointer: coarse) and (hover: none)').matches,
               paneBottom: pane?.getBoundingClientRect().bottom ?? null,
               cards: cards.length, footerBottom,
@@ -545,6 +568,7 @@ async function measureComposerFooter(
                     scrollWidth: modelTrigger.scrollWidth,
                   }
                 : null,
+              effortVisible: visible(form?.querySelector('[data-testid="status-row-effort"]')),
               pathBox: rect(path),
               statusChips: statusbar
                 ? [...statusbar.querySelectorAll('[data-activity-tab]')].map((element) => rect(element))
@@ -575,7 +599,7 @@ async function measureComposerFooter(
 
 function assertComposerFooter(measurement) {
   const failures = [];
-  const mobile = measurement.viewportWidth < 900;
+  const mobile = measurement.viewportWidth < 900 || (measurement.primaryTouch && measurement.viewportWidth <= 1000);
   const requiredClearance = Math.max(0, measurement.safeArea - measurement.keyboard);
   if (measurement.mobile !== mobile) {
     failures.push("realized footer viewport mismatch");
@@ -604,17 +628,12 @@ function assertComposerFooter(measurement) {
         `composer dock padding=${measurement.paddingBottom}px, expected safe-area clearance=${requiredClearance}px`,
       );
     }
-    // Empty focus keeps the same compact row as rest: Attach, Send/Stop and
-    // the session menu stay available without restoring the status chrome.
+    const compactPhone = measurement.compactPhone;
     if (!measurement.submitVisible && !measurement.stopVisible)
       failures.push("phone resting row lost its Send/Stop actions control");
     if (!measurement.attachVisible) failures.push("phone folded row lost Attach");
     if (measurement.editorMinLines !== "1lh") failures.push("empty focus expanded the one-line editor");
-    if (measurement.modelTrigger?.visible) failures.push("empty focus restored the model picker before content");
     if (measurement.hasPaneActivity) failures.push("phone activity counters belong in the Overview sheet");
-    // The folded row keeps Attach, the session menu, and Send/Stop as real
-    // 44px targets on every phone width, including the 320px card where the
-    // writing surface has the least room.
     for (const [label, box] of [
       ["Attach", measurement.attach],
       ["the session menu", measurement.sessionMenu],
@@ -626,25 +645,47 @@ function assertComposerFooter(measurement) {
         );
       }
     }
-    if (measurement.card !== null && measurement.field !== null) {
-      const fieldShare = measurement.field.width / measurement.card.width;
-      if (fieldShare < 0.5) {
+    if (compactPhone && measurement.focus !== "editor") {
+      if (measurement.modelTrigger?.visible) failures.push("resting narrow phone restored the model picker before focus");
+      if (measurement.effortVisible) failures.push("resting narrow phone restored the effort picker before focus");
+      if (measurement.card !== null && measurement.field !== null) {
+        const fieldShare = measurement.field.width / measurement.card.width;
+        if (fieldShare < 0.5) {
+          failures.push(
+            `resting field takes ${Math.round(fieldShare * 100)}% of the card (${JSON.stringify(measurement.field)} in ${JSON.stringify(measurement.card)})`,
+          );
+        }
+        failures.push(...assertCompactFoldedRow(measurement));
+      }
+    } else if (compactPhone && measurement.focus === "editor") {
+      if (measurement.foldedCompact) failures.push("editor-focused narrow phone stayed in compact mode");
+      const pickerFailure = modelPickerFailure(measurement, "editor-focused narrow phone");
+      if (pickerFailure) failures.push(pickerFailure);
+      if (!measurement.effortVisible) failures.push("editor-focused narrow phone lost its effort picker");
+      if (measurement.field === null || measurement.controls === null || measurement.field.bottom > measurement.controls.top + 1) {
         failures.push(
-          `resting field takes ${Math.round(fieldShare * 100)}% of the card (${JSON.stringify(measurement.field)} in ${JSON.stringify(measurement.card)})`,
+          `editor-focused narrow phone did not stack field above controls (${JSON.stringify({ field: measurement.field, controls: measurement.controls })})`,
         );
       }
-      failures.push(...assertCompactFoldedRow(measurement));
+    } else {
+      if (measurement.foldedCompact) failures.push("Duo/tablet composer incorrectly compacted its resting controls");
+      const pickerFailure = modelPickerFailure(measurement, "Duo/tablet resting row");
+      if (pickerFailure) failures.push(pickerFailure);
+      if (measurement.field === null || measurement.controls === null || foldedOneRowCenters(measurement) !== null) {
+        failures.push("Duo/tablet folded field and controls did not stay on one row");
+      }
+      const subThreshold = measurement.card !== null && measurement.card.width < 620;
+      if (subThreshold && measurement.focus !== "editor") {
+        if (measurement.effortVisible) failures.push("sub-620px tablet folded row kept its effort readout at rest");
+      } else if (!measurement.effortVisible) {
+        failures.push("Duo/tablet composer lost its effort picker");
+      }
     }
-    // An empty folded row must show the whole placeholder: the editor clips
-    // its own horizontal overflow, so a writing surface narrower than the
-    // placeholder spends the excess invisibly. At 320px this measured 82px
-    // (issue #7500); the real placeholder width is reported in the failure.
+    const expectUnclippedPlaceholder =
+      compactPhone || measurement.card === null || measurement.card.width >= 620 || measurement.focus !== "editor";
     if (measurement.textbox === null || measurement.textboxContent === null) {
       failures.push("the folded writing surface is missing");
-    } else if (measurement.textboxContent.empty) {
-      // The placeholder pseudo-element is absolutely positioned inside the
-      // editor, which is the scroll container: a placeholder wider than the
-      // writing surface wraps inside it and the second line is clipped away.
+    } else if (expectUnclippedPlaceholder && measurement.textboxContent.empty) {
       if (
         measurement.textboxContent.scrollWidth > measurement.textboxContent.clientWidth + GEOMETRY_TOLERANCE ||
         measurement.textboxContent.scrollHeight > measurement.textboxContent.clientHeight + GEOMETRY_TOLERANCE
@@ -683,11 +724,10 @@ function assertCompactFoldedRow(measurement) {
   if (measurement.field === null || measurement.controls === null) {
     failures.push("the folded field or control row is missing");
   } else {
-    const fieldCenter = (measurement.field.top + measurement.field.bottom) / 2;
-    const controlsCenter = (measurement.controls.top + measurement.controls.bottom) / 2;
-    if (!nearlyEqual(fieldCenter, controlsCenter)) {
+    const centers = foldedOneRowCenters(measurement);
+    if (centers !== null) {
       failures.push(
-        `folded field and controls remain stacked (centres ${fieldCenter}/${controlsCenter}, card ${JSON.stringify(measurement.card)})`,
+        `folded field and controls remain stacked (centres ${centers.fieldCenter}/${centers.controlsCenter}, card ${JSON.stringify(measurement.card)})`,
       );
     }
   }
@@ -695,26 +735,31 @@ function assertCompactFoldedRow(measurement) {
 }
 
 function assertDuoLandscapeComposer(measurement) {
-  const failures = assertCompactFoldedRow(measurement);
+  const failures = [];
   if (!measurement.primaryTouch)
     failures.push("the wide touch landscape fixture did not realize its primary touch pointer");
   if (measurement.card === null || measurement.card.width >= 620) {
     failures.push("the fixture no longer exercises a folded card below the desktop one-line threshold");
   }
-  if (!measurement.attachVisible) failures.push("the empty landscape phone lost Attach");
-  if (measurement.modelTrigger?.visible) failures.push("empty landscape focus restored the model picker");
-  if (measurement.editorMinLines !== "1lh") failures.push("empty landscape focus expanded the one-line field");
-  // A 951pt-wide coarse landscape phone is past the 899px phone boundary, so
-  // only the composer's own container query drops the Send/Stop words. The
-  // icon-only action still has to keep the 44px tap floor beside the other
-  // controls.
+  if (measurement.foldedCompact) failures.push("Duo inner landscape incorrectly compacted its controls");
+  if (!measurement.attachVisible) failures.push("the empty Duo landscape composer lost Attach");
+  const pickerFailure = modelPickerFailure(measurement, "Duo inner landscape");
+  if (pickerFailure) failures.push(pickerFailure);
+  if (measurement.editorMinLines !== "1lh") failures.push("empty Duo landscape focus expanded the one-line field");
+  if (measurement.field === null || measurement.controls === null || foldedOneRowCenters(measurement) !== null) {
+    failures.push("Duo inner landscape folded field and controls did not stay on one row");
+  }
+  if (measurement.focus === "editor") {
+    if (!measurement.effortVisible) failures.push("editor-focused Duo inner landscape lost its effort picker");
+  } else if (measurement.effortVisible) {
+    failures.push("sub-620px Duo inner landscape resting row kept its effort readout");
+  }
   const action = measurement.primaryAction;
   if (action === null || action.width < 44 - GEOMETRY_TOLERANCE || action.height < 44 - GEOMETRY_TOLERANCE) {
     failures.push(
       `the icon-only landscape Send/Stop is ${action === null ? "missing" : `${action.width.toFixed(1)}x${action.height.toFixed(1)}`}px, below the 44px tap floor`,
     );
   }
-  failures.push(...assertLandscapeEdgeFooter(measurement));
   return failures;
 }
 
@@ -744,6 +789,18 @@ function assertLandscapeEdgeFooter(measurement) {
   return failures;
 }
 
+// The folded card's one-row geometry, shared by the compact phone fixture
+// and the fine-pointer landscape one: the field and the control row must
+// share a line. Returns null when they do (or when either box is missing,
+// which the callers report in their own words), and the two measured centres
+// otherwise.
+function foldedOneRowCenters(measurement) {
+  if (measurement.field === null || measurement.controls === null) return null;
+  const fieldCenter = (measurement.field.top + measurement.field.bottom) / 2;
+  const controlsCenter = (measurement.controls.top + measurement.controls.bottom) / 2;
+  return nearlyEqual(fieldCenter, controlsCenter) ? null : { fieldCenter, controlsCenter };
+}
+
 function assertFinePointerLandscapeComposer(measurement) {
   const failures = [];
   if (measurement.primaryTouch) failures.push("the fine-pointer landscape fixture realized a touch pointer");
@@ -752,13 +809,28 @@ function assertFinePointerLandscapeComposer(measurement) {
   }
   if (measurement.foldedCompact) failures.push("a fine-pointer landscape desktop incorrectly compacted its controls");
   if (!measurement.modelTrigger?.visible) failures.push("the fine-pointer resting row lost its model picker");
+  // The model trigger's fully-compressed geometry (zero padding, 1rem value
+  // floor, chevron) is ~30px; below that the row is clipping the picker's
+  // chevron and hit area instead of compressing its facts in priority order.
+  if (measurement.modelTrigger !== null && measurement.modelTrigger.clientWidth < 28) {
+    failures.push(`the model trigger is clipped to ${measurement.modelTrigger.clientWidth}px, below its usable floor`);
+  }
   if (measurement.editorMinLines !== "1lh") failures.push("the fine-pointer folded field is not one line");
-  if (
-    measurement.field === null ||
-    measurement.controls === null ||
-    measurement.field.bottom > measurement.controls.top + GEOMETRY_TOLERANCE
-  ) {
-    failures.push("the fine-pointer folded field and controls did not stay stacked");
+  // The resting row holds ONE line below the old stacked threshold (Jesse's
+  // 2026-11-27 ruling): the field and the control row share the line and the
+  // effort readout drops before the model label yields, instead of the card
+  // growing a chrome-only second line. Editor focus does NOT resize the card
+  // (Composer.tsx's own ruling), but it returns the dropped effort picker so
+  // the writer can change effort before typing; content alone stacks the card.
+  if (measurement.field === null || measurement.controls === null || foldedOneRowCenters(measurement) !== null) {
+    failures.push("the fine-pointer folded field and controls did not stay on one row");
+  }
+  if (measurement.focus === "editor") {
+    if (!measurement.effortVisible) {
+      failures.push("the editor-focused sub-threshold row lost its effort picker");
+    }
+  } else if (measurement.effortVisible) {
+    failures.push("the sub-threshold folded row kept its effort readout");
   }
   failures.push(...assertLandscapeEdgeFooter(measurement));
   return failures;
@@ -780,7 +852,8 @@ async function measureComposerAsk(cdpEndpoint, url, width) {
         `(() => {
           const pane = document.getElementById('oh-pane');
           const mobile = matchMedia('(max-width: 899px)').matches;
-          const chrome = mobile
+          const compactPhone = mobile && !(window.innerWidth >= ${COMPOSER_RESTING_CHROME_MIN_PX} && window.innerHeight >= ${COMPOSER_RESTING_CHROME_MIN_PX});
+          const chrome = compactPhone
             ? pane?.querySelector('[data-session-actions-ref]')?.closest('button')
             : pane?.querySelector('[data-testid="session-chrome-inline"]');
           const model = pane?.querySelector('[data-testid="model-switch-trigger"]');
@@ -804,9 +877,10 @@ async function measureComposerAsk(cdpEndpoint, url, width) {
 function assertComposerAsk(measurement, width) {
   const failures = [];
   const mobile = width < 900;
+  const compactPhone = width < COMPOSER_RESTING_CHROME_MIN_PX;
   if (measurement.mobile !== mobile) failures.push("realized ask viewport mismatch");
   if (!measurement.askRendered) failures.push("pending ask never rendered its dock");
-  if (!measurement.chromeVisible || measurement.modelVisible !== !mobile) {
+  if (!measurement.chromeVisible || measurement.modelVisible !== !compactPhone) {
     failures.push(`pending-ask state lost its chrome (${JSON.stringify(measurement)})`);
   }
   // The pending-question mount stands alone in the composer's vertical
@@ -906,15 +980,21 @@ function assertDuoCompactStates(result) {
       `empty/live footer=${empty.totalFooterHeight}px, exceeds the 258.94px budget (306.94px baseline minus 48px)`,
     );
   }
-  if (!focused?.editing || focused.editorMinLines !== "1lh") failures.push("focus did not retain the one-line editor");
-  if (focused && (focused.cardGap !== "0px" || focused.cardPaddingBlock !== "0px 0px")) {
-    failures.push(`focus expanded the empty card: ${focused.cardGap}/${focused.cardPaddingBlock}`);
+  if (empty && (empty.modelVisible || empty.effortVisible)) {
+    failures.push(`empty Duo cover rendered model/effort before focus (${JSON.stringify({ modelVisible: empty.modelVisible, effortVisible: empty.effortVisible })})`);
   }
-  if (focused && empty && Math.abs(focused.totalFooterHeight - empty.totalFooterHeight) > 1) {
-    failures.push(`focus changed footer height=${empty.totalFooterHeight}/${focused.totalFooterHeight}`);
+  if (!focused?.editing || focused.editorMinLines !== "1lh") failures.push("focus did not retain the one-line editor");
+  if (focused && (!focused.modelVisible || !focused.effortVisible)) {
+    failures.push(`focused Duo cover did not reveal model and effort pickers (${JSON.stringify({ modelVisible: focused.modelVisible, effortVisible: focused.effortVisible })})`);
+  }
+  if (focused && empty && focused.totalFooterHeight <= empty.totalFooterHeight) {
+    failures.push(`focused Duo cover did not expand above resting pill (${empty.totalFooterHeight} -> ${focused.totalFooterHeight})`);
   }
   if (draft?.editorMinLines !== "2lh" || draft.editing)
     failures.push("a blurred draft did not retain its two-line resting state");
+  if (draft && (!draft.modelVisible || !draft.effortVisible)) {
+    failures.push(`draft Duo cover lost model/effort pickers (${JSON.stringify({ modelVisible: draft.modelVisible, effortVisible: draft.effortVisible })})`);
+  }
   for (const name of ["attach", "menu", "primary"]) {
     const emptyBox = empty?.controlPositions?.[name];
     const draftBox = draft?.controlPositions?.[name];
@@ -2050,34 +2130,40 @@ async function main() {
           );
         }
       }
-      const finePointerLandscapeMeasurements = await measureComposerFooter(
-        cdpEndpoint,
-        `http://127.0.0.1:${vitePort}/overflowharness.html?w=572&h=669`,
-        572,
-        safeAreaSupported,
-        {
-          width: 951,
-          height: 669,
-          mobile: false,
-          deviceScaleFactor: 3,
-          touch: false,
-          safeAreas: safeAreaSupported ? [34] : [0],
-          focusStates: ["none"],
-        },
-      );
-      for (const measurement of finePointerLandscapeMeasurements) {
-        const failures = [...assertComposerFooter(measurement), ...assertFinePointerLandscapeComposer(measurement)];
-        const label = `951x669 fine-pointer landscape composer safe-area=${measurement.safeArea}`;
-        if (failures.length > 0) {
-          failed++;
-          console.log(`${label} ... FAIL - ${failures.join("; ")}; ${JSON.stringify(measurement)}`);
-        } else {
-          console.log(
-            `${label} ... PASS - stacked controls and visible model, footer gap=${measurement.gap}px, status clearance=${measurement.safeArea}px`,
-          );
+      // A 572px pane puts the card at 524px; a 469px pane puts it just above
+      // the 420px field-floor yield - the band where the editor-focus effort
+      // exemption must not pay for the restored picker out of the model
+      // trigger's usable floor.
+      for (const paneWidth of [572, 469]) {
+        const finePointerLandscapeMeasurements = await measureComposerFooter(
+          cdpEndpoint,
+          `http://127.0.0.1:${vitePort}/overflowharness.html?w=${paneWidth}&h=669`,
+          paneWidth,
+          safeAreaSupported,
+          {
+            width: 951,
+            height: 669,
+            mobile: false,
+            deviceScaleFactor: 3,
+            touch: false,
+            safeAreas: safeAreaSupported ? [34] : [0],
+            focusStates: ["none", "editor"],
+          },
+        );
+        for (const measurement of finePointerLandscapeMeasurements) {
+          const failures = [...assertComposerFooter(measurement), ...assertFinePointerLandscapeComposer(measurement)];
+          const label = `951x669 fine-pointer ${paneWidth}px-pane landscape composer safe-area=${measurement.safeArea} focus=${measurement.focus}`;
+          if (failures.length > 0) {
+            failed++;
+            console.log(`${label} ... FAIL - ${failures.join("; ")}; ${JSON.stringify(measurement)}`);
+          } else {
+            console.log(
+              `${label} ... PASS - one folded row, ${measurement.focus === "editor" ? "effort picker back for the writer" : "model visible and the effort readout dropped"}, footer gap=${measurement.gap}px, status clearance=${measurement.safeArea}px`,
+            );
+          }
         }
       }
-      for (const width of [...new Set([320, 390, 430, 460, 540, 760, 899, 900, 1400, ...sweep])]) {
+      for (const width of [...new Set([320, 390, 430, 460, 540, 669, 760, 899, 900, 1400, ...sweep])]) {
         const measurements = await measureComposerFooter(
           cdpEndpoint,
           `http://127.0.0.1:${vitePort}/overflowharness.html?w=${width}`,
@@ -2363,7 +2449,9 @@ async function main() {
       failed++;
       console.log(`cold start skeleton ... FAIL - ${JSON.stringify(coldStartSkeleton)}`);
     } else {
-      console.log("cold start skeleton ... PASS - first-reply skeleton fills the wide reading column after its padding");
+      console.log(
+        "cold start skeleton ... PASS - first-reply skeleton fills the wide reading column after its padding",
+      );
       console.log(
         `  measured bar ${coldStartSkeleton.barWidth.toFixed(1)}px in column content ` +
           `${coldStartSkeleton.contentWidth.toFixed(1)}px, column ${coldStartSkeleton.skeletonWidth.toFixed(1)}px ` +
@@ -2492,9 +2580,7 @@ async function main() {
         assertComposerContainment(result.currentWork, width < 900);
       } catch (error) {
         widthFailed = true;
-        console.log(
-          `${width}px ... FAIL - ${error.message}: ${JSON.stringify(result.currentWork)}`,
-        );
+        console.log(`${width}px ... FAIL - ${error.message}: ${JSON.stringify(result.currentWork)}`);
       }
       if (
         width === 390 &&

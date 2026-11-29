@@ -114,10 +114,14 @@ type ProgressEntry struct {
 	Message string    `json:"message"`
 }
 
-// Result is a record's terminal result (spec §10).
+// Result is a record's terminal result (spec §10). Diagnostic is the
+// structured classification of a failure; Message carries its Summary, so a
+// reader that only knows Message still gets clean prose. The field is additive
+// and omitempty: records written before it existed decode without one.
 type Result struct {
-	OK      bool   `json:"ok"`
-	Message string `json:"message"`
+	OK         bool                    `json:"ok"`
+	Message    string                  `json:"message"`
+	Diagnostic *appwire.HostDiagnostic `json:"diagnostic,omitempty"`
 }
 
 // Record is the durable controller-side record of one `deploy`/`restart`, spec
@@ -297,6 +301,9 @@ func validateRecord(record Record) error {
 		if !utf8.ValidString(record.Result.Message) {
 			return fmt.Errorf("%w: record %q carries a terminal result that is not valid UTF-8", ErrInvalidRecord, record.ID)
 		}
+		if err := validateResult(record.Result, fmt.Sprintf("record %q", record.ID)); err != nil {
+			return err
+		}
 	}
 	switch {
 	case record.Sequence > 0 && !record.State.Terminal():
@@ -304,6 +311,34 @@ func validateRecord(record Record) error {
 			ErrInvalidRecord, record.ID, record.Sequence, record.State)
 	case record.Sequence == 0 && record.State.Terminal():
 		return fmt.Errorf("%w: terminal record %q carries no sequence stamp", ErrInvalidRecord, record.ID)
+	}
+	return nil
+}
+
+// validateResult checks a terminal result's structured diagnostic against the
+// store's schema: the published Summary and Detail are bounded like the result
+// message and must be valid UTF-8, because encoding/json would replace invalid
+// bytes on the way out and a reload would silently change what the store
+// accepted.
+func validateResult(result *Result, what string) error {
+	if result.Diagnostic == nil {
+		return nil
+	}
+	for _, text := range []struct {
+		value string
+		field string
+	}{
+		{result.Diagnostic.Summary, "summary"},
+		{result.Diagnostic.Detail, "detail"},
+	} {
+		if !utf8.ValidString(text.value) {
+			return fmt.Errorf("%w: %s carries a diagnostic %s that is not valid UTF-8",
+				ErrInvalidRecord, what, text.field)
+		}
+		if len(text.value) > MaxOperationMessageBytes {
+			return fmt.Errorf("%w: %s carries a %d-byte diagnostic %s, over the %d-byte bound",
+				ErrInvalidRecord, what, len(text.value), text.field, MaxOperationMessageBytes)
+		}
 	}
 	return nil
 }
@@ -333,8 +368,7 @@ func cloneRecord(record Record) Record {
 		out.Progress = append([]ProgressEntry(nil), record.Progress...)
 	}
 	if record.Result != nil {
-		result := *record.Result
-		out.Result = &result
+		out.Result = cloneResult(record.Result)
 	}
 	return out
 }

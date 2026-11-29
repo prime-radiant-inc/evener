@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/appwire"
 )
 
 // readTestRecord persists one pending deploy record pinned to the pair.
@@ -427,4 +429,205 @@ func TestOperationsReadSerializesUnderTheStoreMutex(t *testing.T) {
 	if len(page.Records) != 20 {
 		t.Fatalf("store holds %d records, want 20", len(page.Records))
 	}
+}
+
+// TestReadOperationsLatestReturnsNewestRecord pins the `latest` read: in-flight
+// operations supersede settled history, and among settled records the journal's
+// terminal sequence selects the latest settled outcome (for example, a parent
+// Restart that fails after a higher-ID attach-first install succeeds), while
+// the standard listing keeps ascending ID order.
+func TestReadOperationsLatestReturnsNewestRecord(t *testing.T) {
+	t.Run("highest id among in-flight records", func(t *testing.T) {
+		store, _ := openTestStore(t)
+		mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
+		readTestRecord(t, store, "m5max", "op-1", 2, "inc-m5max")
+		readTestRecord(t, store, "m5max", "op-2", 2, "inc-m5max")
+		third := readTestRecord(t, store, "m5max", "op-3", 2, "inc-m5max")
+
+		page, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
+		if err != nil {
+			t.Fatalf("ReadOperations(latest): %v", err)
+		}
+		if len(page.Records) != 1 || page.Records[0].ID != third.ID {
+			t.Fatalf("latest listing = %v, want only %q", recordIDs(page.Records), third.ID)
+		}
+	})
+
+	t.Run("parent restart settling after higher-id install wins over the install", func(t *testing.T) {
+		store, _ := openTestStore(t)
+		mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
+		parentRestart, err := store.Create(OperationCreateRequest{
+			ClientOperationID: "restart-1",
+			Host:              "m5max",
+			Kind:              KindRestart,
+			Pair:              OperationPair{Generation: 2, IncarnationID: "inc-m5max"},
+			BootID:            "test-boot",
+		})
+		if err != nil {
+			t.Fatalf("Create(restart): %v", err)
+		}
+		if _, err := store.Transition(parentRestart.Record.ID, StateRunning, nil); err != nil {
+			t.Fatalf("Transition(restart running): %v", err)
+		}
+		// Attach-first provisioning records a higher-ID deploy that completes first.
+		childInstall := readTestRecord(t, store, "m5max", "ensure-install-1", 2, "inc-m5max")
+		if _, err := store.Transition(childInstall.ID, StateComplete, func(r *Record) {
+			r.Result = &Result{OK: true, Message: "installed"}
+		}); err != nil {
+			t.Fatalf("Transition(install complete): %v", err)
+		}
+
+		// While the parent restart is still running, latest keeps the in-flight record.
+		livePage, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
+		if err != nil {
+			t.Fatalf("ReadOperations(latest live): %v", err)
+		}
+		if len(livePage.Records) != 1 || livePage.Records[0].ID != parentRestart.Record.ID {
+			t.Fatalf("live latest = %v, want in-flight parent restart %q", recordIDs(livePage.Records), parentRestart.Record.ID)
+		}
+
+		// When the parent restart fails afterward, it receives a higher terminal
+		// sequence than the completed install and must win latest reads.
+		diag := &appwire.HostDiagnostic{
+			Code:    appwire.HostDiagnosticCodeRestartFailed,
+			Summary: "restarting the hub on host \"m5max\" failed",
+			Detail:  "sshconn: hub restart failed: launch timed out",
+		}
+		if _, err := store.Transition(parentRestart.Record.ID, StateFailed, func(r *Record) {
+			r.Result = &Result{OK: false, Message: diag.Summary, Diagnostic: diag}
+		}); err != nil {
+			t.Fatalf("Transition(restart failed): %v", err)
+		}
+
+		settledPage, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
+		if err != nil {
+			t.Fatalf("ReadOperations(latest settled): %v", err)
+		}
+		if len(settledPage.Records) != 1 || settledPage.Records[0].ID != parentRestart.Record.ID {
+			t.Fatalf("settled latest = %v, want failed parent restart %q", recordIDs(settledPage.Records), parentRestart.Record.ID)
+		}
+		if settledPage.Records[0].Result == nil || settledPage.Records[0].Result.Diagnostic == nil ||
+			settledPage.Records[0].Result.Diagnostic.Code != appwire.HostDiagnosticCodeRestartFailed {
+			t.Fatalf("settled latest diagnostic = %+v, want restart-failed", settledPage.Records[0].Result)
+		}
+
+		// Standard listings preserve ascending ID order.
+		standardPage, err := store.ReadOperations(OperationsQuery{Host: "m5max"})
+		if err != nil {
+			t.Fatalf("ReadOperations(standard): %v", err)
+		}
+		if got := recordIDs(standardPage.Records); len(got) != 2 || got[0] != parentRestart.Record.ID || got[1] != childInstall.ID {
+			t.Fatalf("standard listing = %v, want ascending [%q %q]", got, parentRestart.Record.ID, childInstall.ID)
+		}
+	})
+
+	t.Run("historical orphan-unverified does not outrank a failed operation", func(t *testing.T) {
+		store, _ := openTestStore(t)
+		mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
+		orphan := readTestRecord(t, store, "m5max", "orphan-1", 2, "inc-m5max")
+		if _, err := store.Transition(orphan.ID, StateOrphanUnverified, nil); err != nil {
+			t.Fatalf("Transition(orphan-unverified): %v", err)
+		}
+		failed := readTestRecord(t, store, "m5max", "deploy-fail-1", 2, "inc-m5max")
+		if _, err := store.Transition(failed.ID, StateFailed, func(r *Record) {
+			r.Result = &Result{
+				OK:      false,
+				Message: "deploy failed",
+				Diagnostic: &appwire.HostDiagnostic{
+					Code:    appwire.HostDiagnosticCodeDeployFailed,
+					Summary: "deploy failed",
+					Detail:  "sshconn: deploy failed: push failed",
+				},
+			}
+		}); err != nil {
+			t.Fatalf("Transition(failed): %v", err)
+		}
+
+		page, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
+		if err != nil {
+			t.Fatalf("ReadOperations(latest): %v", err)
+		}
+		if len(page.Records) != 1 || page.Records[0].ID != failed.ID {
+			t.Fatalf("latest = %v, want failed record %q over historical orphan %q", recordIDs(page.Records), failed.ID, orphan.ID)
+		}
+
+		// A genuinely in-flight operation still takes precedence over both.
+		active := readTestRecord(t, store, "m5max", "deploy-live-1", 2, "inc-m5max")
+		livePage, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
+		if err != nil {
+			t.Fatalf("ReadOperations(latest active): %v", err)
+		}
+		if len(livePage.Records) != 1 || livePage.Records[0].ID != active.ID {
+			t.Fatalf("live latest = %v, want in-flight record %q", recordIDs(livePage.Records), active.ID)
+		}
+	})
+}
+
+// legacyTerminalRecordStoreJSON is a store file this build's writer would not
+// emit: a terminal record whose result carries no diagnostic. It pins the
+// additive-field compatibility rule — an older operations.json keeps decoding.
+const legacyTerminalRecordStoreJSON = `{"version":1,"sequence":1,"allocatorHighWaterMark":1,"records":[` +
+	`{"id":"00000000000000000001","clientOperationId":"op-legacy","host":"m5max","kind":"deploy",` +
+	`"state":"failed","generation":2,"incarnationId":"inc-m5max",` +
+	`"result":{"ok":false,"message":"legacy summary"},` +
+	`"createdAt":"2026-11-01T00:00:00Z","updatedAt":"2026-11-01T00:00:01Z",` +
+	`"hostRemoved":false,"sequence":1}]}`
+
+// TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords pins two halves of the
+// additive diagnostic field: a record's structured diagnostic survives a
+// reload intact, and a legacy record without the field decodes cleanly with no
+// diagnostic.
+func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
+	t.Run("diagnostic round-trips", func(t *testing.T) {
+		store, path := openTestStore(t)
+		mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
+		record := readTestRecord(t, store, "m5max", "op-diag", 2, "inc-m5max")
+		diagnostic := &appwire.HostDiagnostic{
+			Code:    appwire.HostDiagnosticCodeEvenerPathMismatch,
+			Summary: "summary",
+			Detail:  "raw",
+		}
+		if _, err := store.Transition(record.ID, StateFailed, func(r *Record) {
+			r.Result = &Result{OK: false, Message: "summary", Diagnostic: diagnostic}
+		}); err != nil {
+			t.Fatalf("Transition(%s): %v", record.ID, err)
+		}
+
+		// The store owns every value it adopts: mutating the caller's
+		// diagnostic must not reach the stored record.
+		diagnostic.Detail = "tampered"
+		stored, ok := store.Record(record.ID)
+		if !ok || stored.Result == nil || stored.Result.Diagnostic == nil {
+			t.Fatalf("stored record = %+v, want its diagnostic", stored)
+		}
+		if stored.Result.Diagnostic.Detail != "raw" {
+			t.Fatalf("stored diagnostic aliases the caller's value: %+v", stored.Result.Diagnostic)
+		}
+
+		reloaded := reopenFresh(t, path)
+		got, ok := reloaded.Record(record.ID)
+		if !ok || got.Result == nil || got.Result.Diagnostic == nil {
+			t.Fatalf("reloaded record = %+v, want its diagnostic", got)
+		}
+		if got.Result.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch ||
+			got.Result.Diagnostic.Summary != "summary" || got.Result.Diagnostic.Detail != "raw" {
+			t.Fatalf("reloaded diagnostic = %+v", got.Result.Diagnostic)
+		}
+	})
+
+	t.Run("legacy record without a diagnostic", func(t *testing.T) {
+		path := StorePath(t.TempDir())
+		writeRawStore(t, path, 0o600, legacyTerminalRecordStoreJSON)
+		store, err := Open(path, RetentionPolicy{})
+		if err != nil {
+			t.Fatalf("Open(legacy store): %v", err)
+		}
+		records := store.Records()
+		if len(records) != 1 || records[0].Result == nil {
+			t.Fatalf("legacy records = %+v, want one terminal record", records)
+		}
+		if records[0].Result.Diagnostic != nil {
+			t.Fatalf("legacy record decoded a diagnostic: %+v", records[0].Result.Diagnostic)
+		}
+	})
 }

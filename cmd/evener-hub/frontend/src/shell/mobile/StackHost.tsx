@@ -76,7 +76,11 @@ import {
 import { useTopNotesExpanded } from "../../stores/topNotes";
 import { Chevron, IconButton } from "../../widgets";
 import { ActivitySidebar } from "../activitybar/ActivitySidebar";
-import { useActivitySidebarStore } from "../activitybar/activitySidebarStore";
+import {
+  activitySidebarStore,
+  scheduleActivitySidebarReturnFocus,
+  useActivitySidebarStore,
+} from "../activitybar/activitySidebarStore";
 import { attentionEntryOwnsReader, goBackInAttentionHistory, publishFocusedPaneURL } from "../attentionHistory";
 import { ConversationHandoffBoundary } from "../ConversationHandoffBoundary";
 import { ReaderHeaderPinContext, useChromeStore } from "../chromeStore";
@@ -98,8 +102,9 @@ import { openSessionByRef } from "../sessionPlacement";
 import { isSinglePaneRoute } from "../singlePane";
 import {
   isHomeScreenWindow,
-  TABLET_QUERY,
+  useHasTabletHeight,
   useHomeScreenEdge,
+  useIsTabletViewport,
   useMediaQuery,
   useWorkspaceViewportWidth,
 } from "../useIsMobile";
@@ -112,6 +117,7 @@ import {
   useWorkspaceStore,
   workspaceStore,
 } from "../workspace";
+import { type EdgeGutterMode, EdgeGutterRail } from "./EdgeGutterRail";
 import { IPhoneSessionHeader } from "./IPhoneSessionHeader";
 import { IPhoneSessionsToolbar } from "./IPhoneSessionsToolbar";
 import { MobilePanel } from "./MobilePanel";
@@ -404,17 +410,19 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const [readerControlsPinned, setReaderControlsPinned] = useState(false);
   const fontSize = usePrefsStore((s) => s.fontSize);
   const viewportWidth = useWorkspaceViewportWidth();
-  const tabletViewport = useMediaQuery(TABLET_QUERY);
-  const roomForHostedBoard = useMediaQuery(
-    `(min-width: ${BOARD_MIN_WIDTH + READER_MIN_WIDTH[fontSize]}px) and (min-height: 600px)`,
-  );
+  const tabletViewport = useIsTabletViewport();
+  const hasTabletHeight = useHasTabletHeight();
+  const roomForHostedBoard = useMediaQuery(`(min-width: ${BOARD_MIN_WIDTH + READER_MIN_WIDTH[fontSize]}px)`);
   const homeScreenEdge = useHomeScreenEdge();
   const hosted = hasIPhoneSessionHeader();
   const installedWorkspace = hosted || isHomeScreenWindow();
   const edgeToolbar = useIPhoneEdgeToolbar();
   const tabletBand =
     tabletViewport ||
-    (installedWorkspace && roomForHostedBoard && viewportWidth >= BOARD_MIN_WIDTH + READER_MIN_WIDTH[fontSize]);
+    (installedWorkspace &&
+      roomForHostedBoard &&
+      hasTabletHeight &&
+      viewportWidth >= BOARD_MIN_WIDTH + READER_MIN_WIDTH[fontSize]);
   const tabletSplit = tabletBand && !singlePane;
   const [boardCollapsed, setBoardCollapsed] = useState(false);
   const boardVisible = tabletSplit && !boardCollapsed;
@@ -431,7 +439,13 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const welcomeLauncher =
     !singlePane && !tabletSplit && !routeDeferred && (focusedPane === null || focusedPane.type === "welcome");
   const sessionsEdge = !singlePane && edgeToolbar && hasIPhoneSessionsToolbar();
-  const webDrawerEdge = installedWorkspace && !singlePane ? (homeScreenEdge ?? "inside") : null;
+  const overviewReturnFrameRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (overviewReturnFrameRef.current !== null) cancelAnimationFrame(overviewReturnFrameRef.current);
+    },
+    [],
+  );
   const sidebarWidth = usePrefsStore((s) => s.sidebarWidth);
   const boardMaxWidth = Math.min(
     SIDEBAR_WIDTH_MAX,
@@ -440,6 +454,9 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const boardWidth = clampSidebarWidth(sidebarWidth, BOARD_MIN_WIDTH, boardMaxWidth);
   const boardRef = useRef<HTMLElement>(null);
   const boardToggleRef = useRef<HTMLButtonElement>(null);
+  const workspaceSessionsRef = useRef<HTMLButtonElement>(null);
+  const returnToWorkspaceSessionsRef = useRef(false);
+  const overviewAnchor = useRef<HTMLSpanElement>(null);
   const restoreToggleFocusRef = useRef(false);
   const boardTransition = useMemo(() => spatialTransition(), []);
   const boardExitTransition = useMemo(() => spatialExitTransition(), []);
@@ -1077,14 +1094,19 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       backStackRef.current.some((id) => id !== focusedPane.id && livePaneIds.has(id)));
   const showBack =
     focusedPane !== null && focusedPane.type !== "welcome" && (focusedSessionRef === undefined || sessionBackAvailable);
-  const paneEdge =
-    sessionsEdge && !hostedSession && hasIPhonePaneNavigation() && (showBack || (tabletSplit && !boardVisible));
+  const paneEdge = sessionsEdge && !hostedSession && hasIPhonePaneNavigation() && (showBack || tabletSplit);
   const homeEdge = !singlePane && !hosted ? homeScreenEdge : null;
   const systemEdge = (hostedSession && edgeToolbar) || (welcomeLauncher && sessionsEdge) || paneEdge;
   // An overlay can suspend edge actions, but only a change of layout moves them into the top bar.
   const actionsAtEdge = systemEdge || !!homeEdge;
+  const chromeAtEdge = homeEdge !== null || sessionsEdge;
   const Title = actionsAtEdge ? "h1" : "span";
-  const showAttention = publishHeader || (tabletSplit && !boardVisible) || (paneEdge && !tabletSplit);
+  const showAttention =
+    publishHeader ||
+    (tabletSplit && !boardVisible) ||
+    (paneEdge && !tabletSplit) ||
+    (homeEdge !== null && !boardVisible) ||
+    (sessionsEdge && activityOpen);
   const needsYou = useNavigationStore(
     useCallback((state: NavigationStoreState) => (showAttention ? selectNeedsYouCount(state) : 0), [showAttention]),
   );
@@ -1103,6 +1125,37 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   ) : null;
 
   const goBack = isPanelPane ? handlePanelBack : (paneBack ?? handleBack);
+  let workspaceGutterMode: EdgeGutterMode = "welcome";
+  if (focusedSessionRef !== undefined) workspaceGutterMode = "session";
+  else if (showBack) workspaceGutterMode = "navigation";
+  const closeOverviewFromGutter = () => {
+    activitySidebarStore.getState().close();
+    scheduleActivitySidebarReturnFocus(overviewReturnFrameRef);
+  };
+  useEffect(() => {
+    if (panelOpen || !returnToWorkspaceSessionsRef.current) return;
+    returnToWorkspaceSessionsRef.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body || active.closest('[inert], [data-motion="closing"]')) {
+      workspaceSessionsRef.current?.focus({ preventScroll: true });
+    }
+  }, [panelOpen]);
+
+  const openSessionsFromOverviewGutter = () => {
+    const focusInsideOverview = Boolean(document.activeElement?.closest('[data-testid="activity-sidebar"]'));
+    activitySidebarStore.getState().close();
+    if (tabletSplit) {
+      if (focusInsideOverview) restoreToggleFocusRef.current = true;
+      setBoardCollapsed(false);
+    } else {
+      returnToWorkspaceSessionsRef.current = true;
+      setPanelOpen(true);
+    }
+  };
+  const openNewSessionFromDrawerGutter = () => {
+    closePanel();
+    navigate("/new");
+  };
   const leading = (
     <div className={styles.leading}>
       {!boardVisible && boardToggle}
@@ -1153,7 +1206,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                   boardRef={boardRef}
                   boardWidth={boardWidth}
                   boardMaxWidth={boardMaxWidth}
-                  boardToggle={boardToggle}
+                  boardToggle={homeEdge || sessionsEdge ? null : boardToggle}
                   railSlot={railSlot}
                   transition={boardTransition}
                   exitTransition={boardExitTransition}
@@ -1193,7 +1246,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               mode="navigation"
               needsYou={needsYou}
               onBack={showBack ? goBack : undefined}
-              destination={!tabletSplit ? "open" : boardVisible ? null : "board"}
+              destination={!tabletSplit ? "open" : "board"}
               onToggle={tabletSplit ? toggleBoard : () => setPanelOpen(true)}
             />
           )}
@@ -1205,7 +1258,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               id={focusedPane.id}
               sessionRef={focusedSessionRef}
               title={paneTitle ?? ""}
-              leading={showBack ? "back" : boardVisible ? null : "sessions"}
+              leading={edgeToolbar ? "sessions" : showBack ? "back" : boardVisible ? null : "sessions"}
+              back={edgeToolbar && showBack ? true : undefined}
               needsYou={needsYou}
               collapsed={topBarCollapsed}
               onAction={(action) => {
@@ -1240,26 +1294,77 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
         </div>
       </div>
       {homeEdge && (
-        <div
-          role="toolbar"
-          aria-label={focusedSessionRef === undefined ? "Workspace actions" : "Conversation actions"}
+        <EdgeGutterRail
+          edge={homeEdge}
+          mode={workspaceGutterMode}
           hidden={activityOpen || panelOpen}
-          data-home-toolbar={homeEdge}
-          className={styles.homeToolbar}
-        >
-          {leading}
-          {trailing}
-        </div>
+          sessionsActive={tabletSplit ? boardVisible : false}
+          sessionsLabel={tabletSplit ? "Board" : "Sessions"}
+          sessionsTestId={tabletSplit ? "board-toggle" : undefined}
+          sessionsRef={tabletSplit ? boardToggleRef : workspaceSessionsRef}
+          needsYou={needsYou}
+          onToggleSessions={tabletSplit ? toggleBoard : () => setPanelOpen((v) => !v)}
+          onToggleOverview={
+            focusedSessionRef !== undefined
+              ? (opener) => openSessionOverview(focusedSessionRef, focusedPane?.id, true, opener)
+              : undefined
+          }
+          onFind={
+            focusedSessionRef !== undefined
+              ? () => requestFindInSession(focusedSessionRef, { target: focusedPane?.id })
+              : undefined
+          }
+          onBack={showBack ? goBack : undefined}
+        />
       )}
       <div className={styles.activityOverlay}>
-        <ActivitySidebar mobile />
+        <ActivitySidebar
+          mobile
+          hideHeaderClose={chromeAtEdge}
+          anchorRef={sessionsEdge ? overviewAnchor : undefined}
+          edgeGutter={
+            homeEdge ? (
+              <EdgeGutterRail
+                edge={homeEdge}
+                mode="overview"
+                sessionsActive={false}
+                sessionsLabel={tabletSplit ? "Board" : "Sessions"}
+                needsYou={needsYou}
+                onToggleOverview={closeOverviewFromGutter}
+                onToggleSessions={openSessionsFromOverviewGutter}
+              />
+            ) : undefined
+          }
+        />
       </div>
+      {sessionsEdge && activityOpen && (
+        <IPhoneSessionsToolbar
+          mode="overview"
+          panelAnchor={overviewAnchor}
+          needsYou={needsYou}
+          onToggle={closeOverviewFromGutter}
+          onOpenSessions={openSessionsFromOverviewGutter}
+        />
+      )}
       {!tabletSplit && (
         <MobilePanel
           rail={railSlot}
           open={panelOpen}
           onClose={closePanel}
-          toolbarEdge={sessionsEdge ? "system" : webDrawerEdge}
+          toolbarEdge={sessionsEdge ? "system" : null}
+          compactHeader={chromeAtEdge}
+          dismissPlacement={showBack ? "trailing" : "leading"}
+          edgeGutter={
+            homeEdge ? (
+              <EdgeGutterRail
+                edge={homeEdge}
+                mode="sessions-drawer"
+                sessionsActive
+                onToggleSessions={closePanel}
+                onNewSession={openNewSessionFromDrawerGutter}
+              />
+            ) : undefined
+          }
           onOpen={welcomeLauncher ? () => setPanelOpen(true) : undefined}
         />
       )}

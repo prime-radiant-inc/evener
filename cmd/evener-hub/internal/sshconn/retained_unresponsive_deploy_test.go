@@ -27,7 +27,7 @@ func TestRetainedUnresponsiveDeployment(t *testing.T) {
 			selected.initialUnavailable = !strings.HasPrefix(mode, "healthy-") && mode != "health-disappears"
 			base := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if remote == "/proc/4242/exe launch-check --json" {
 					imageProbes++
 					if repair && mode == "image-missing" {

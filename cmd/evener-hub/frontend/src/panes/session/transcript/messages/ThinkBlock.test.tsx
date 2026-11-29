@@ -413,7 +413,7 @@ test("the settled summary leads with the thought icon, ahead of the label text",
   const summary = document.querySelector("summary");
   const icon = screen.getByTestId("think-block-icon");
   expect(summary?.contains(icon)).toBe(true);
-  expect(summary?.firstElementChild).toBe(icon);
+  expect(summary?.firstElementChild?.firstElementChild).toBe(icon);
 });
 
 test("the thought icon is a centred flex-none glyph (baseline alignment would seat it on its bottom edge)", () => {

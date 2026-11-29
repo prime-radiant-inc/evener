@@ -533,7 +533,7 @@ it("sends a message when the agent is at rest", async () => {
 	expect(pressable(tree, "Stop")).toBeUndefined();
 	await type(tree, "first");
 	const send = pressable(tree, "Send");
-	expect(send?.findByType("SymbolView" as never).props.name).toBe("arrow.up");
+	expect(send?.findByType("SymbolView" as never).props.name).toBe("paperplane.fill");
 	playedHaptics.length = 0;
 	await press(tree, "Send");
 	expect(hub.mutations()).toEqual(["turn/start"]);

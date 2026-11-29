@@ -186,6 +186,8 @@ materials. Light and dark follow the active workspace. Reduce Transparency
 uses opaque surfaces with visible edges. Transcript text, code, documents,
 and the rows of a settings page sit on a legible reading surface.
 
+The [shared workspace design guide](../docs/web-ui/design-system.md) governs the iPhone Board, conversations, launcher, and settings. Hubs opens the saved connections list directly. The phone also presents the [share destination picker](#share-to-evener). The native Board, Session, and administration sheet specifications below describe the retained Android development client.
+
 **Creative North Star: "Attention is the product"** (spec principle 1)
 
 This records the native iPhone implementation, not visual or release acceptance. For on-device work the Board orders live sessions by who needs you, followed by the user’s own organization. The settled direction is a quiet native instrument: neutral light/dark surfaces, SF interface text, familiar native navigation and touch-sized controls. The current visual direction is `docs/superpowers/specs/2026-10-19-native-apple-design.md`; the interaction foundation remains `docs/superpowers/specs/2026-09-25-mobile-app-redesign-design.md`.
@@ -201,13 +203,13 @@ A row opens the Session, one conversation with its agent, recorded in "The Sessi
 
 ## Colors
 
-The implementation follows the phone’s appearance unless Display selects Light or Dark. `@evener/appwire-client/palette` is the one palette the web and the phone render, and owns the one OKLab mix the tints are derived with. `src/design/tokens.ts` aliases its roles onto the phone’s surface vocabulary; the frontmatter records the resulting values. The platform surfaces (page, grouped canvas, raised surface, inset field, pressed wash) take the shared values rather than a second transcription of iOS system colors. The pressed wash is the shared pressed/selected ground (`hover-2`); its light value and the light ink companions are tuned together so every ink clears 4.5:1 on it and the wash stays visibly distinct from the page. Only the reading ink and the filled-action pair are native-only roles. `useColors()` in `src/ui.tsx` retains compatibility aliases: its `surface` is `palette.inset`, and its `accent` is `palette.accentInk`; the guide’s `raised` tokens are `palette.surface`.
+The implementation follows the phone’s appearance unless Display selects Light or Dark. `@evener/appwire-client/palette` is the one palette the web and the phone render, and owns the one OKLab mix the tints are derived with. `src/design/tokens.ts` aliases its roles onto the phone’s surface vocabulary; the frontmatter records the resulting values. The platform surfaces (page, grouped canvas, raised surface, inset field, pressed wash) take the shared values rather than a second transcription of iOS system colors. The pressed wash is the shared pressed/selected ground (`hover-2`); its light value and the light ink companions are tuned together so every ink clears 4.5:1 on it and the wash stays visibly distinct from the page. Only the reading ink is a native-only role. `useColors()` in `src/ui.tsx` retains compatibility aliases: its `surface` is `palette.inset`, and its `accent` is `palette.accentInk`; the guide’s `raised` tokens are `palette.surface`.
 
 ### Primary
-- **Accent ink:** Links, actions and checks. Accent-fill with on-fill text is the primary button pair; the brighter accent mark identifies interactive or unread state.
+- **Accent ink:** Links, actions and checks. Accent-fill with on-fill text is the primary button and user message bubble pair; the brighter accent mark identifies interactive or unread state.
 
 ### Neutral
-- **Page:** Near-white in light appearance, near-black in dark; the reading and Board ground.
+- **Page:** Near-white in light appearance, near-black in dark; the reading and Board ground. On the Duo's split it is both panes' ground: the Board sidebar and the conversation share it, the 1-unit edge hairline divides them, and the sidebar casts the shared float-family shadow recipe (`design/floatingShadow.ts`, the one owner for the under-bar's, the transcript stack's and the sidebar's lifts) turned sideways (`duoSurfaceStyles`) so it reads as a layer over the detail.
 - **Inset surface:** A neutral gray well for fields and compact controls, distinct from the grouped canvas.
 - **Raised surface:** White in light appearance and charcoal in dark; grouped rows, the composer and ask dock.
 - **Grouped canvas:** Pale gray in light appearance and one step above the page in dark; behind sheet groups and their headers.
@@ -218,7 +220,7 @@ The implementation follows the phone’s appearance unless Display selects Light
 - **Attention:** Amber marks a need for the person. Attention ink carries state words, offline hosts and expired sign-in; attention-bg and attention-edge tint the surfaces that need them.
 - **Alive:** Green marks real work, including the activity meter; it is not the switch tint.
 - **Danger:** Red marks failure and destructive action; danger ink is the readable text variant.
-- **Accent tint:** Indigo selection and message backgrounds come from the shared OKLab mix in `@evener/appwire-client/palette`, the same computation the web’s `color-mix()` uses. Semantic backgrounds mix the hue at 15% over the shared raised surface; semantic edges mix it at 40% over the shared edge.
+- **Accent tint:** Indigo selection and find-match backgrounds come from the shared OKLab mix in `@evener/appwire-client/palette`, the same computation the web’s `color-mix()` uses. Semantic backgrounds mix the hue at 15% over the shared raised surface; semantic edges mix it at 40% over the shared edge.
 
 ### Named Rules
 **The Quiet Idle Rule.** Omit idle status noise from session rows; reserve state text for working, questions, warnings, and failures.
@@ -261,11 +263,11 @@ Board rows and section rows stay open on the page; no enclosing card. Section ch
 
 ## Components
 
-Use SF Symbols for the actions in the [shared design guide](../docs/web-ui/design-system.md) under **Action icons**. Apply them in native toolbars, the on-device Board and conversation, and the share flow. Keep the action's accessible name on the button and center the symbol in its tap target. Text-only commands such as Start in a sheet header keep their labels.
+Use SF Symbols for the actions in the [shared design guide](../docs/web-ui/design-system.md) under **Action icons**. Apply them in native toolbars, saved Hubs, and the share flow. Keep the action's accessible name on the button and center the symbol in its tap target. Text-only commands such as Start in a sheet header keep their labels.
 
-### The hub button
-- **Shape:** One glass capsule in the header's leading slot: the hub's name at 17px in ink-hi and a `chevron.down` glyph. It's a custom header view, because a native bar item given both a title and an image draws only the image.
-- **Behavior:** Opens the Hub sheet (below).
+### Hubs and Settings
+
+In Sessions, Hubs opens the saved connections sheet. A person can pair, switch, edit, or forget a hub there. Settings opens the selected hub’s web settings. Give each action its own accessible name and preserve its position when the Duo moves the controls to the side rail.
 
 ### Section chips
 - **Shape:** A horizontal row, sticky under the header; fully rounded capsules with a hairline border. The row fades at its trailing edge, so a cut-off chip reads as "there's more."
@@ -356,7 +358,7 @@ The Session is one conversation, what the agent is doing now, and the place you 
 
 #### The transcript
 - **Detail levels:** Chat (just the conversation), Intent (plus one line for each action, saying what it set out to do, as the web draws it), Tools (plus every command it ran; tap one for its output), Activity (plus every command's output, open as it arrives) and Full (everything, including the agent's reasoning). The level is chosen per session in the ⋯ menu and remembered on this device; with none chosen, the session shows the hub's display setting. A toast confirms a change, since it often lands above the visible part of the transcript.
-- **Your message:** A right-aligned bubble in the accent wash (`#E1E8FF` light, `#2B3041` dark), Source Serif 17/25. A message steered into a running turn carries "Steered in mid-turn" beneath it.
+- **Your message:** A right-aligned bubble in the solid brand accent fill (`#4F5BF5`) with white (`#FFFFFF`) text in both themes, Source Serif 17/25. A message steered into a running turn carries "Steered in mid-turn" beneath it.
 - **Agent message:** Source Serif 17/26 on the page, no bubble; headings in SF Pro, code in Menlo.
 - **Time markers:** A centered 13pt marker ("Today 3:00 PM") before the first turn, before a turn that starts after ten quiet minutes, and at a new day.
 - **Runs:** Consecutive steps fold into one line behind a chevron that points right folded and turns down open: "3 steps · 1m · read 1 file, edited 1 file, ran npm test", with "(1 failed)" in danger ink. The duration shows only when every step carries its times. Expanded, each step is a line with a check or `xmark.octagon.fill`, its intent and its target in Menlo; a step with evidence opens under its line: command output in a Menlo inset (the first 40 lines, then "Show all 60 lines"), an edit as a diff, the file a write wrote, an error, and the step's images. The step in progress is the live status line's, never the transcript's; the run still growing never folds.
@@ -389,8 +391,8 @@ The Session is one conversation, what the agent is doing now, and the place you 
 
 #### The composer
 - **Shape:** One rounded field (22-unit radius, 1pt border, raised fill). The input's minimum is one scaled 24pt line plus its vertical padding, never less than 44pt. Native intrinsic layout owns growth and shrinkage; no explicit height is derived from its last measurement. It stops at six scaled lines or one third of the window height, whichever is smaller, unless its minimum needs more room. Reaching that cap, a content measurement above it, or explicit lines above it exposes Expand editor. The inline input uses native font scaling with base 17/24 typography, so changing Dynamic Type remeasures an existing draft without remounting it. A controls row below holds +, the model chip, and the trailing slot - Stop or Send. Empty and unfocused the whole composer collapses to a single row - +, the field and Send (or Stop) - with the model chip stepping aside; touching it or typing opens it to the field over the full controls row. A field that cannot take focus (a draft that failed to load, so it is read-only) keeps the open shape: focus is the only way back to the controls row, so collapsing it would strand the model chip. An attached image keeps it open the same way: an image-only draft is a message, so it rests no more than typed text does. The card sits close to the screen's bottom edge: a 4pt margin under it, over the trimmed home-indicator room the bar reserves. The field, model control and Send/Stop slot each retain a 44pt minimum height. Add, Expand and Send/Stop keep 44pt targets; the Add and Expand symbols stay 20pt and 15pt rather than scaling with body text. Resting/open layout changes reuse the same input rather than remounting it.
-- **Send:** A 44pt upward arrow (`arrow.up`) on the accent fill. Its placeholder and VoiceOver label say what it will do: "Message" and Send, "Tell the agent something…" and Queue message while the agent works, "Message to resume" and Send and resume on a shut-down session, "Answer or ask…" and Send answer while a question is open.
-- **Stop:** While the agent works and the draft is empty (no text and no image), Stop (`stop.fill` on the danger fill, in the same 44pt slot) replaces Send: with nothing to send, stopping is the immediate action. Any text or an attached image brings Send back. Stop needs the hub, so it hides while disconnected, and is disabled while a stop is in flight.
+- **Send:** A 44pt paper airplane (`paperplane.fill`) on the accent fill. Its placeholder and VoiceOver label say what it will do: "Message" and Send, "Tell the agent something…" and Queue message while the agent works, "Message to resume" and Send and resume on a shut-down session, "Answer or ask…" and Send answer while a question is open.
+- **Stop:** While the agent works and the draft is empty (no text and no image), Stop (a stop-sign octagon, `octagon.fill`, on the danger fill, in the same 44pt slot) replaces Send: with nothing to send, stopping is the immediate action. Any text or an attached image brings Send back. Stop needs the hub, so it hides while disconnected, and is disabled while a stop is in flight.
 - **+ menu:** Photo library, Camera, and Commands and skills, which opens a sheet of the built-in commands, then skills and plugin commands grouped by plugin; a choice puts its "/name" at the start of the draft.
 - **Model chip:** "DeepSeek 4.1 Flash · XHigh ⌄" opens the model sheet with search pinned under its title. Effort choices (Low to Max, "Applies from the next turn") and errors scroll above Recent and each provider’s models, so stacked choices at large text sizes cannot consume the list's viewport. A rejected change brings its error into view above the effort choices, including repeated refusals. Choices reserve a 24pt leading check column: selected rows draw an accent check, unchecked rows keep the same space; selection does not tint the whole row. Provider headings use the shared 15/20 section role without case transformation. It steps aside while the composer answers an open question.
 - **In the composer's place:** A session that runs an older Evener and needs a restart, or one that is paused, shows plain text with its one button instead.
@@ -520,7 +522,7 @@ The iOS share sheet offers Evener for text and web links. The extension saves wh
 ### The Share target sheet
 - **Header:** the title "Share to Evener" and Cancel. Cancel asks before dropping the share.
 - **The shared text:** up to four lines at the top, in 15pt ink-mid, the same quiet inset the sheets use for a summary. It is the content being placed, not an editable field.
-- **New session:** a row under it with a `plus` glyph in accent ink and "New session" in 17pt semibold accent. It opens New session with the text already in the prompt, so the host, project, model and effort this phone remembers still apply.
+- **New session:** a row under it with a `plus` glyph opens the hub’s launcher with the shared text in its prompt. The extension keeps its copy until the session starts.
 - **The search field:** "Search sessions", the Board's own field and its 250ms debounce. A query replaces the live list with the Board's grouped results: live matches first, then past ones. A past session is a normal result and opens the same way.
 - **Live:** a LIVE band of the active hub's sessions in the Board's attention order (Needs you, Working, Idle), each row a title, its state word and its project. No swipes, no Row menu: this sheet chooses, it doesn't manage.
 - **States:** with no ready hub it says the session list waits for one and the share stays put. A share that can't be written to a draft stays in the sheet with the reason, and its file is kept.

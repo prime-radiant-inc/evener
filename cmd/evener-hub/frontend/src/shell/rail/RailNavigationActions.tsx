@@ -2,7 +2,7 @@ import { IconButton } from "../../widgets";
 import { iPhoneHost, tellIPhoneHost } from "../iPhoneHost";
 import { useDismissNavigationChrome } from "../navigationChrome";
 import { navigate } from "../routing";
-import { useIsMobile } from "../useIsMobile";
+import { FINE_HOVER_POINTER_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
 import { GearIcon, HostGlyph, SearchIcon } from "./railIcons";
 
 export function useOpenRailDestination() {
@@ -18,7 +18,9 @@ export function useOpenRailDestination() {
 
 export function RailNavigationActions() {
   const isMobile = useIsMobile();
+  const fineHover = useMediaQuery(FINE_HOVER_POINTER_QUERY);
   const openRailDestination = useOpenRailDestination();
+  const showSearch = !isMobile || fineHover;
   return (
     <>
       {iPhoneHost() && (
@@ -38,7 +40,7 @@ export function RailNavigationActions() {
         size="md"
         onClick={() => openRailDestination("settings")}
       />
-      {!isMobile && (
+      {showSearch && (
         <IconButton
           data-testid="rail-search"
           data-search-trigger="true"

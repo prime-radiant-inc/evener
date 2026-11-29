@@ -105,6 +105,7 @@ const (
 	MethodEvenerDaemonIdleTimeoutSet  = "evener/daemon/idle-timeout/set"
 	MethodEvenerThreadNameSet         = "evener/thread/name/set"
 	MethodEvenerThreadTranscriptsList = "evener/thread/transcripts/list"
+	MethodEvenerThreadMetadataRead    = "evener/thread/metadata/read"
 	MethodEvenerThreadActivityRead    = "evener/thread/activity/read"
 	MethodEvenerThreadDelegatesList   = "evener/thread/delegates/list"
 	MethodEvenerThreadJobsList        = "evener/thread/jobs/list"

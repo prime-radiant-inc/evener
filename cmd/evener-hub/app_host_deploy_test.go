@@ -752,6 +752,79 @@ func TestHostRestartRunsTheOperationAndCompletes(t *testing.T) {
 	}
 }
 
+// TestHostRestartPostVerifyUnhealthyClassifiesAsRestartFailed pins the
+// diagnostic classification of post-restart verification failures: when the
+// replacement reattaches and reports healthy=false, the saved diagnostic carries
+// code restart-failed while preserving the probe result in detail/message, and
+// a more specific preflight failure after restart keeps its own code.
+func TestHostRestartPostVerifyUnhealthyClassifiesAsRestartFailed(t *testing.T) {
+	t.Run("unhealthy post-restart probe classifies as restart-failed", func(t *testing.T) {
+		entry := deployTestHost()
+		entry.Generation = 2
+		entry.IncarnationID = "inc-unhealthy"
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		after := before.Add(time.Minute)
+		var calls int
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			restartVersion: "v1.2.3",
+			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				calls++
+				if calls == 1 {
+					return hubcore.HostRuntimeProbe{Version: "v1.2.3", RunningHealthy: true, ProcessStartTime: &before}, nil
+				}
+				return hubcore.HostRuntimeProbe{Version: "v1.2.3", RunningHealthy: false, ProcessStartTime: &after}, nil
+			},
+		})
+		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
+			Name: entry.Name, OperationID: "op-unhealthy", Generation: 2, IncarnationID: "inc-unhealthy",
+		})
+		if err != nil {
+			t.Fatalf("Restart: %v", err)
+		}
+		record := waitOperationState(t, store, response.ID, hostops.StateFailed)
+		if record.Result == nil || record.Result.Diagnostic == nil {
+			t.Fatalf("failed restart record = %+v, want structured diagnostic", record)
+		}
+		if record.Result.Diagnostic.Code != appwire.HostDiagnosticCodeRestartFailed {
+			t.Fatalf("diagnostic code = %q, want %q (detail=%q)",
+				record.Result.Diagnostic.Code, appwire.HostDiagnosticCodeRestartFailed, record.Result.Diagnostic.Detail)
+		}
+		if !strings.Contains(record.Result.Diagnostic.Detail, "unhealthy") || !strings.Contains(record.Result.Message, "unhealthy") {
+			t.Fatalf("detail=%q message=%q, want unhealthy probe outcome preserved",
+				record.Result.Diagnostic.Detail, record.Result.Message)
+		}
+	})
+
+	t.Run("more specific post-restart error keeps its own diagnostic code", func(t *testing.T) {
+		entry := deployTestHost()
+		entry.Generation = 2
+		entry.IncarnationID = "inc-preflight-decode"
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			restartVersion: "v1.2.3",
+			probe:          restartProbeScript(t, "v1.2.3", "v1.2.3", before, before.Add(time.Minute)),
+			facts: func(_ context.Context, _ hostreg.Host) (hubcore.HostPlanFacts, error) {
+				return hubcore.HostPlanFacts{}, fmt.Errorf("%w: bad json", sshconn.ErrPreflightDecode)
+			},
+		})
+		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
+			Name: entry.Name, OperationID: "op-preflight-decode", Generation: 2, IncarnationID: "inc-preflight-decode",
+		})
+		if err != nil {
+			t.Fatalf("Restart: %v", err)
+		}
+		record := waitOperationState(t, store, response.ID, hostops.StateFailed)
+		if record.Result == nil || record.Result.Diagnostic == nil {
+			t.Fatalf("failed restart record = %+v, want structured diagnostic", record)
+		}
+		if record.Result.Diagnostic.Code != appwire.HostDiagnosticCodePreflightFailed {
+			t.Fatalf("diagnostic code = %q, want %q", record.Result.Diagnostic.Code, appwire.HostDiagnosticCodePreflightFailed)
+		}
+	})
+}
+
 // TestHostRestartIncarnationPair pins §12's restart incarnation row at the
 // handler: a retry repeating the old pair replays the retained record, a pair
 // older than current with no record refuses stale-entry, and a reuse naming the
@@ -1297,8 +1370,10 @@ func TestHostRestartReattachFailsFastOnATerminalAttachFailure(t *testing.T) {
 	if record.Result == nil || record.Result.OK {
 		t.Fatalf("terminal-reattach restart record result = %+v, want a failure", record.Result)
 	}
-	if msg := record.Result.Message; !strings.Contains(msg, terminalDetail) {
-		t.Fatalf("the record does not carry the terminal cause the attach returned:\n%s", msg)
+	if diag := record.Result.Diagnostic; diag == nil || diag.Code != appwire.HostDiagnosticCodeProtocolIncompatible {
+		t.Fatalf("the record's diagnostic = %+v, want %q", diag, appwire.HostDiagnosticCodeProtocolIncompatible)
+	} else if !strings.Contains(diag.Detail, terminalDetail) {
+		t.Fatalf("the record does not carry the terminal cause the attach returned:\n%s", diag.Detail)
 	}
 	if progress := progressText(record); strings.Count(progress, "reattaching the host under the held host gate") != 1 {
 		t.Fatalf("the record does not show the reattach path exactly once:\n%s", progress)
@@ -1344,9 +1419,8 @@ func TestHostRestartReattachReportsAnExhaustedRefreshWindow(t *testing.T) {
 	if record.Result == nil || record.Result.OK {
 		t.Fatalf("exhausted-window restart record result = %+v, want a failure", record.Result)
 	}
-	msg := record.Result.Message
-	if !strings.Contains(msg, "connection refused") {
-		t.Fatalf("the last cause did not travel with the failure:\n%s", msg)
+	if record.Result.Diagnostic == nil || !strings.Contains(record.Result.Diagnostic.Detail, "connection refused") {
+		t.Fatalf("the last cause did not travel with the failure diagnostic:\n%+v", record.Result)
 	}
 	if progress := progressText(record); strings.Count(progress, "reattaching the host under the held host gate") != 1 {
 		t.Fatalf("the record does not show the reattach path exactly once:\n%s", progress)
@@ -2019,7 +2093,11 @@ func TestHostRestartRefusesFingerprintDriftBeforeTheRestart(t *testing.T) {
 		t.Fatalf("Restart: %v", err)
 	}
 	record := waitOperationState(t, store, response.ID, hostops.StateFailed)
-	if record.Result == nil || !strings.Contains(record.Result.Message, "stale-entry (hub.toml-fingerprint)") {
+	if record.Result == nil || record.Result.Diagnostic == nil {
+		t.Fatalf("failure = %+v, want the stale-entry hub.toml-fingerprint classification", record.Result)
+	}
+	if diag := record.Result.Diagnostic; diag.Code != appwire.HostDiagnosticCodeStaleEntry ||
+		!strings.Contains(diag.Detail, string(appwire.StaleEntryBindingHubTOMLFingerprint)) {
 		t.Fatalf("failure = %+v, want the stale-entry fingerprint note", record.Result)
 	}
 	if got := counters.restarts.Load(); got != 0 {

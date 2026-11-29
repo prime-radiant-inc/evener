@@ -1,12 +1,15 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { expect, test, vi } from "vitest";
 import { mediaBlock, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
+import type { SheetDismissControl } from "..";
+import iconButtonStyles from "../iconbutton/iconbutton.module.css";
 import { ownerWindowOf } from "../internal/documentRealm";
 import { appendPopout } from "../internal/popoutTestUtils";
 import { requireClass } from "../internal/requireClass";
+import visuallyHiddenStyles from "../visuallyhidden/visuallyhidden.module.css";
 import { Sheet } from "./index";
 import sheetStyles from "./sheet.module.css";
 
@@ -419,12 +422,18 @@ function withRunningExit(): { finish: () => Promise<void>; restore: () => void }
 test("retains a sheet's header action until its inert exit ends", async () => {
   const exit = withRunningExit();
   try {
-    const config = { side: "bottom", title: "Example", onClose: vi.fn() } as const;
+    const config = {
+      side: "left",
+      title: "Example",
+      onClose: vi.fn(),
+      dismissControl: { placement: "leading", label: "Hide Example" },
+    } as const;
     const { rerender } = render(
       <Sheet {...config} open headerActions={<button type="button">Save</button>}>
         Body
       </Sheet>,
     );
+    const hide = screen.getByRole("button", { name: "Hide Example" });
     const action = screen.getByRole("button", { name: "Save" });
 
     rerender(
@@ -433,14 +442,112 @@ test("retains a sheet's header action until its inert exit ends", async () => {
       </Sheet>,
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(hide.isConnected).toBe(true);
+    expect(hide.closest("[inert]")).not.toBeNull();
     expect(action.isConnected).toBe(true);
     expect(action.closest("[inert]")).not.toBeNull();
 
     await exit.finish();
+    expect(hide.isConnected).toBe(false);
     expect(action.isConnected).toBe(false);
   } finally {
     exit.restore();
   }
+});
+
+const VISUALLY_HIDDEN_CLASS = requireClass(
+  visuallyHiddenStyles.visuallyHidden,
+  "visuallyhidden.module.css",
+  "visuallyHidden",
+);
+
+const SQUARE_MD_CLASS = requireClass(iconButtonStyles.squareMd, "iconbutton.module.css", "squareMd");
+const SQUARE_XS_CLASS = requireClass(iconButtonStyles.squareXs, "iconbutton.module.css", "squareXs");
+
+test("default Sheet keeps a trailing Close button after the title and headerActions", () => {
+  render(
+    <Sheet open side="left" onClose={vi.fn()} title="Sessions" headerActions={<button type="button">Settings</button>}>
+      <p>List</p>
+    </Sheet>,
+  );
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  const heading = within(dialog).getByRole("heading", { level: 2, name: "Sessions" });
+  const settings = within(dialog).getByRole("button", { name: "Settings" });
+  const close = within(dialog).getByRole("button", { name: "Close" });
+  expect(close.className.split(/\s+/)).toContain(SQUARE_XS_CLASS);
+  expect(heading.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(settings.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+});
+
+test("leading dismissControl places a size=md dismiss button before h2, keeps headerActions after h2, omits trailing Close, and calls onClose", async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  const dismissControl: SheetDismissControl = {
+    placement: "leading",
+    icon: <span data-testid="custom-icon" />,
+    label: "Hide Sessions",
+  };
+  render(
+    <Sheet
+      open
+      side="left"
+      onClose={onClose}
+      title="Sessions"
+      dismissControl={dismissControl}
+      headerActions={<button type="button">Settings</button>}
+    >
+      <p>List</p>
+    </Sheet>,
+  );
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  const header = dialog.querySelector("header");
+  expect(header).not.toBeNull();
+  const hide = within(header!).getByRole("button", { name: "Hide Sessions" });
+  const heading = within(header!).getByRole("heading", { level: 2, name: "Sessions" });
+  const settings = within(header!).getByRole("button", { name: "Settings" });
+
+  expect(within(hide).getByTestId("custom-icon")).toBeTruthy();
+  expect(hide.className.split(/\s+/)).toContain(SQUARE_MD_CLASS);
+  expect(hide.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(heading.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+
+  await user.click(hide);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+test("leading dismissControl without headerActions or custom icon/label defaults to one leading Close button and aligns header padding with topBar", () => {
+  render(
+    <Sheet open side="left" onClose={vi.fn()} title="Sessions" dismissControl={{ placement: "leading" }}>
+      <p>List</p>
+    </Sheet>,
+  );
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  const closes = within(dialog).getAllByRole("button", { name: "Close" });
+  expect(closes).toHaveLength(1);
+  const heading = within(dialog).getByRole("heading", { level: 2, name: "Sessions" });
+  expect(closes[0]!.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+  const dialogCss = readModuleCss(import.meta.url, "../dialog/dialog.module.css");
+  expect(topRuleBlock(dialogCss, ".headerLeadingDismiss")).toContain("padding: var(--space-2)");
+});
+
+test("hideHeader omits the visible header and Close button while keeping aria-labelledby on a visually-hidden h2 heading", () => {
+  render(
+    <Sheet open side="left" onClose={vi.fn()} title="Sessions" hideHeader>
+      <p>List</p>
+    </Sheet>,
+  );
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  expect(dialog.getAttribute("aria-modal")).toBe("true");
+  expect(dialog.getAttribute("aria-label")).toBeNull();
+  const labelledBy = dialog.getAttribute("aria-labelledby");
+  expect(labelledBy).toBeTruthy();
+  const heading = within(dialog).getByRole("heading", { level: 2, name: "Sessions" });
+  expect(heading.id).toBe(labelledBy);
+  expect(heading.className.split(/\s+/)).toContain(VISUALLY_HIDDEN_CLASS);
+  expect(dialog.querySelector("header")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
 });
 
 test("slow downward drag past threshold writes live transform/opacity, preserves them for exit continuation, restores focus, and calls onClose once", async () => {

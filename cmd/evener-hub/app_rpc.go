@@ -1019,8 +1019,10 @@ var navigationStatsLogFor = hubLogFor
 // head-of-line block the browser's socket. forwardedHostRead admits a proxied
 // host read; forwardedFilesSearch admits order-free read-only evener/files/search
 // across remote refs (per-host pool), local refs, and explicit cwds (local
-// pool); forwardedDaemonControl admits a daemon retire forwarded to the local
-// daemon (#4080, #3921). Each predicate keeps malformed or invalid params
+// pool); forwardedThreadMetadataRead admits non-subscribing metadata previews
+// per ref host so a stalled peer fills only its own pool and fails fast with
+// Unavailable; forwardedDaemonControl admits a daemon retire forwarded to the
+// local daemon (#4080, #3921). Each predicate keeps malformed or invalid params
 // inline so error order stays deterministic.
 func concurrentForwardedRequest(method string, params json.RawMessage) (pool string, ok bool) {
 	if pool, ok := forwardedHostRead(method, params); ok {
@@ -1030,6 +1032,9 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 		return pool, true
 	}
 	if pool, ok := forwardedMutationStatus(method, params); ok {
+		return pool, true
+	}
+	if pool, ok := forwardedThreadMetadataRead(method, params); ok {
 		return pool, true
 	}
 	return forwardedDaemonControl(method, params)
@@ -1051,6 +1056,21 @@ func forwardedMutationStatus(method string, params json.RawMessage) (string, boo
 		return appwire.LocalSourceID, true
 	}
 	parsed, err := appwire.ParseRef(ref)
+	if err != nil || parsed.SourceID == "" {
+		return "", false
+	}
+	return parsed.SourceID, true
+}
+
+func forwardedThreadMetadataRead(method string, params json.RawMessage) (string, bool) {
+	if method != appwire.MethodEvenerThreadMetadataRead {
+		return "", false
+	}
+	var readParams appwire.ThreadMetadataReadParams
+	if json.Unmarshal(params, &readParams) != nil {
+		return "", false
+	}
+	parsed, err := appwire.ParseRef(strings.TrimSpace(readParams.Ref))
 	if err != nil || parsed.SourceID == "" {
 		return "", false
 	}
@@ -1453,6 +1473,7 @@ func registerThreadHandlers(
 
 	readThread := operations.Read
 	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, readThread)
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerThreadMetadataRead, operations.readMetadata)
 	operations.install()
 	registerSessionToolsPeer(server, cfg.HubID)
 	operations.registerRemoteInput()

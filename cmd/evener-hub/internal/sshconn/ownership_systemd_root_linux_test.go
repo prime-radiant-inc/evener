@@ -51,7 +51,7 @@ func TestSystemdFallbackRequiresSelectedRootEvidence(t *testing.T) {
 			currentRoot, fallback, effects, vnodeReads := initialRoot, false, 0, 0
 			birth := "12500"
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
 				report.HubStateRoot, report.Running.HubStateRoot, report.Running.PID = currentRoot, currentRoot, os.Getpid()
 				if fallback && name != "healthy-fallback" && name != "primary-lock-path" {

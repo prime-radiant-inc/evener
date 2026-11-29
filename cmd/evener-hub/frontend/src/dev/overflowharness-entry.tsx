@@ -1825,13 +1825,7 @@ async function measure() {
     // Focusing the editor expands the resting composer through a height
     // transition; measuring the mid-transition box would read controls that
     // are still moving outside the card.
-    for (
-      let frame = 0;
-      frame < 30 && pane.querySelector('[data-testid="composer-input-card"][data-animating]');
-      frame += 1
-    ) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-    }
+    await waitForComposerCardToSettle(pane, 30);
   }
   const status = pane.querySelector<HTMLElement>('[data-testid="status-row"]');
   const effort = pane.querySelector<HTMLElement>('[data-testid="status-row-effort"]');
@@ -1948,6 +1942,7 @@ async function measure() {
       geometry: {
         status: statusBox,
         identity: statusGeometry(pane.querySelector<HTMLElement>('[data-testid="status-row-identity"]')),
+        modelTrigger: statusGeometry(pane.querySelector<HTMLElement>('[data-testid="model-switch-trigger"]')),
         model: statusGeometry(model),
         effort: statusGeometry(effort),
         context: statusGeometry(context),
@@ -2183,6 +2178,23 @@ function duoControlPositions(pane: HTMLElement) {
   };
 }
 
+async function waitForComposerCardToSettle(pane: HTMLElement, maxFrames = 60): Promise<void> {
+  for (
+    let frame = 0;
+    frame < maxFrames && pane.querySelector('[data-testid="composer-input-card"][data-animating]');
+    frame += 1
+  ) {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+}
+
+function duoComposerChromeVisibility(pane: HTMLElement | null) {
+  return {
+    modelVisible: visible(pane?.querySelector<HTMLElement>('[data-testid="model-switch-trigger"]') ?? null),
+    effortVisible: visible(pane?.querySelector<HTMLElement>('[data-testid="status-row-effort"]') ?? null),
+  };
+}
+
 function measureDuoDraftState() {
   const pane = document.getElementById("oh-pane");
   const footer = pane?.querySelector('[data-testid="pane-footer"]');
@@ -2194,6 +2206,7 @@ function measureDuoDraftState() {
     totalFooterHeight: (footerBox?.height ?? 0) + (edgeBox?.height ?? 0),
     editorMinLines: pane?.querySelector<HTMLElement>('[data-composer] [role="textbox"]')?.style.minHeight ?? null,
     editing: pane?.querySelector("[data-composer]")?.hasAttribute("data-composer-editing") ?? false,
+    ...duoComposerChromeVisibility(pane),
     controlPositions: pane ? duoControlPositions(pane) : null,
     attachment: null,
     counters: Array.from(pane?.querySelectorAll<HTMLElement>("[data-activity-tab]") ?? []).map((counter) => ({
@@ -2227,6 +2240,7 @@ async function measureDuoCompactStates(phase: "focus" | "rest") {
       footerPaddingBottom: footer ? getComputedStyle(footer).paddingBottom : null,
       editorMinLines: editor.style.minHeight,
       editing: editor.closest("[data-composer]")?.hasAttribute("data-composer-editing") ?? false,
+      ...duoComposerChromeVisibility(pane),
       controlPositions: duoControlPositions(pane),
       cardHidden: card instanceof HTMLElement && card.hidden,
       question: duoBox(question),
@@ -2264,6 +2278,8 @@ async function measureDuoCompactStates(phase: "focus" | "rest") {
   const settle = async () => {
     await twoPaintedFrames();
     await document.fonts.ready;
+    await waitForComposerCardToSettle(pane);
+    await twoPaintedFrames();
   };
   // The typed Duo draft lives in this profile's storage and would rehydrate on
   // every later harness page in the same guard run, so later resting-row

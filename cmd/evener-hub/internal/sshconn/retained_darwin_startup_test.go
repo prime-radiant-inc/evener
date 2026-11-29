@@ -121,7 +121,7 @@ func TestRetainedDarwinStartupRecordRecovery(t *testing.T) {
 			recordRead := "if test -f " + shellquote.RemoteWord(file) + " && test ! -L " + shellquote.RemoteWord(file) + "; then head -c 65537 < " + shellquote.RemoteWord(file) + "; else exit 1; fi"
 			writes, records, postReads := 0, 0, 0
 			fr := &fakeRunner{runFn: func(ctx context.Context, command []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(command[12:], " ")
+				remote := sshRemoteCommand(command)
 				run := func() ([]byte, error) {
 					cmd := exec.CommandContext(ctx, "/bin/sh", "-c", remote)
 					cmd.Stdin = in

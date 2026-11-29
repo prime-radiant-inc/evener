@@ -906,6 +906,14 @@ func localDaemonInitialItemCandidates(response appwire.ThreadReadResponse) ([]ap
 	return localDaemonItemCandidates(response.Thread.Turns)
 }
 
+// ThreadMetadataReadSource is optionally implemented by federated sources that
+// can forward evener/thread/metadata/read directly to a peer hub so the peer
+// takes its own non-relaying snapshot path (falling back to non-subscribing
+// thread/read on older peers).
+type ThreadMetadataReadSource interface {
+	ReadThreadMetadata(ctx context.Context, ref string) (appwire.ThreadReadResponse, error)
+}
+
 // RelaySessionSource is implemented by the retained local-daemon source, which
 // preserves one ordered upstream snapshot-to-live stream.
 type RelaySessionSource interface {

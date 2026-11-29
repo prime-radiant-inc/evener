@@ -1,12 +1,29 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { homeSafeInsets } from "../widgets/internal/visibleViewport";
 
 export const MOBILE_QUERY = "(max-width: 899px)";
-// The Duo inner display can use the desktop workspace in landscape. Its touch
-// controls and notices still belong to a phone-sized window.
+/** Viewports up to 860px tall where a full hydrated hover card can exceed
+ * available height, so the non-interactive card trims secondary About rows
+ * to keep title, status, and primary facts inside the viewport. */
+export const SHORT_VIEWPORT_QUERY = "(max-height: 860px)";
+/** Very short viewports (such as a 390px landscape phone) where even six
+ * compact sections can exceed available height, so the hover card keeps only
+ * title, status, context ring, and core workspace/session facts. */
+export const TIGHT_VIEWPORT_QUERY = "(max-height: 560px)";
+// Primary-touch landscape phones (including the Duo's 951x669pt inner display)
+// route to StackHost rather than the 3-column desktop dock.
 export const LANDSCAPE_PHONE_QUERY =
   "(pointer: coarse) and (hover: none) and (orientation: landscape) and (max-width: 1000px) and (max-height: 700px)";
-// StackHost already owns the mobile ceiling, so this query only adds the floor.
+export const PRIMARY_TOUCH_QUERY = "(pointer: coarse) and (hover: none)";
+// Width-only tablet threshold; useIsTabletViewport pairs it with useHasTabletHeight
+// so short landscape phones stay single-pane without unmounting tablets on soft keyboard.
 export const TABLET_QUERY = "(min-width: 768px)";
+// Width floor for resting inline composer chrome (model and effort pickers
+// beside the folded field): covers Duo inner portrait (669px), Duo inner
+// landscape (951px), and tablets (768px+), while narrow phones (320-466px)
+// stay compact at rest and reveal model/effort on focus or draft.
+export const COMPOSER_RESTING_CHROME_QUERY = "(min-width: 600px)";
+export const SHORT_HEIGHT_QUERY = "(max-height: 599px)";
 /** The primary pointer's capability query: fine precision and hover. */
 export const FINE_HOVER_POINTER_QUERY = "(hover: hover) and (pointer: fine)";
 type ViewportListener = () => void;
@@ -85,11 +102,7 @@ let homeInsets: { left: number; right: number } | null = null;
 
 function homeScreenInsets() {
   if (homeInsets) return homeInsets;
-  const style = getComputedStyle(document.documentElement);
-  const insets = {
-    left: Number.parseFloat(style.getPropertyValue("--home-safe-left")) || 0,
-    right: Number.parseFloat(style.getPropertyValue("--home-safe-right")) || 0,
-  };
+  const insets = homeSafeInsets(window);
   if (homeSizeListeners.size) homeInsets = insets;
   return insets;
 }
@@ -149,9 +162,28 @@ export function useHomeScreenEdge(): "left" | "right" | null {
   return useSyncExternalStore(subscribeHomeScreenSize, homeScreenEdge, () => null);
 }
 
+const MOBILE_ROUTING_QUERIES = [MOBILE_QUERY, LANDSCAPE_PHONE_QUERY] as const;
+
+function isKeyboardIndependentLandscapePhone(): boolean {
+  if (!snapshot(LANDSCAPE_PHONE_QUERY)) return false;
+  if (typeof window !== "undefined" && window.screen) {
+    const { width, height } = window.screen;
+    // A wide touch tablet (900-1000px x >700px) only matches LANDSCAPE_PHONE_QUERY
+    // when interactive-widget=resizes-content shrinks the layout viewport below
+    // 700px for the soft keyboard; keep it on the desktop host while preserving
+    // the 951x669 Duo (short side 669 <= 700) and landscape phones (390/430).
+    if (width > 0 && height > 0 && Math.min(width, height) > 700) return false;
+  }
+  return true;
+}
+
 /** The exact layout query shared by the shell and transcript-display state. */
 export function isMobileViewport(): boolean {
-  return snapshot(MOBILE_QUERY) || (isHomeScreenWindow() && workspaceViewportWidth() < 900);
+  return (
+    snapshot(MOBILE_QUERY) ||
+    isKeyboardIndependentLandscapePhone() ||
+    (isHomeScreenWindow() && workspaceViewportWidth() < 900)
+  );
 }
 
 /** Whether the primary pointer hovers with fine precision, the input a pane
@@ -159,15 +191,15 @@ export function isMobileViewport(): boolean {
  * counts as capable, keeping the desktop default those environments render. */
 export function hasFineHoverPointer(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
-  return window.matchMedia(FINE_HOVER_POINTER_QUERY).matches;
+  return snapshot(FINE_HOVER_POINTER_QUERY);
 }
 
-/** Subscribe to the one shared MediaQueryList listener. */
+/** Subscribe to the shared mobile MediaQueryList and Home Screen inset listeners. */
 export function subscribeMobileViewport(listener: ViewportListener): () => void {
-  const stopQuery = subscribe(MOBILE_QUERY, listener);
+  const stops = MOBILE_ROUTING_QUERIES.map((query) => subscribe(query, listener));
   const stopResize = subscribeHomeScreenSize(listener);
   return () => {
-    stopQuery();
+    for (const stop of stops) stop();
     stopResize();
   };
 }
@@ -187,9 +219,45 @@ export function useIsMobile(): boolean {
 
 export type WebLayout = "phone" | "tablet" | "desktop";
 
+function hasKeyboardIndependentTabletHeight(): boolean {
+  if (typeof window === "undefined" || !window.screen) return false;
+  const { width, height } = window.screen;
+  return width > 0 && height > 0 && Math.min(width, height) >= 600;
+}
+
+/** Keyboard-independent height floor for tablet layouts: any viewport >= 600px
+ * tall qualifies, and primary-touch tablets whose soft keyboard shrinks the
+ * layout viewport below 600px stay qualified via their >= 600px screen short
+ * side (landscape phones stay < 600px even on iOS). */
+export function useHasTabletHeight(): boolean {
+  const shortViewport = useMediaQuery(SHORT_HEIGHT_QUERY);
+  const primaryTouch = useMediaQuery(PRIMARY_TOUCH_QUERY);
+  return !shortViewport || (primaryTouch && hasKeyboardIndependentTabletHeight());
+}
+
+/** Shared tablet viewport predicate composing the width-only tablet query with
+ * the single keyboard-independent height predicate. */
+export function useIsTabletViewport(): boolean {
+  const tabletWidth = useMediaQuery(TABLET_QUERY);
+  const hasTabletHeight = useHasTabletHeight();
+  return tabletWidth && hasTabletHeight;
+}
+
+/** Whether the composer rests as a compact menu-only pill and expands on
+ * tap/focus or draft to reveal Model and Effort. True on narrow phones
+ * (<600px wide) and short landscape phones (<600px tall); false on Duo inner
+ * views (669x951, 951x669), tablets, and desktop, which use the desktop
+ * one-line folded chrome ladder at rest. */
+export function useCompactPhoneComposer(): boolean {
+  const isMobile = useIsMobile();
+  const wideEnough = useMediaQuery(COMPOSER_RESTING_CHROME_QUERY);
+  const hasTabletHeight = useHasTabletHeight();
+  return isMobile && !(wideEnough && hasTabletHeight);
+}
+
 export function useWebLayout(): WebLayout {
   const mobile = useIsMobile();
-  const tablet = useMediaQuery(TABLET_QUERY);
+  const tablet = useIsTabletViewport();
   return mobile ? (tablet ? "tablet" : "phone") : "desktop";
 }
 

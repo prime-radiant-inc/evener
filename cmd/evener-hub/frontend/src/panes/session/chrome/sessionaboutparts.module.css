@@ -1,0 +1,312 @@
+/* Shared About building blocks (SessionAboutParts.tsx): the hairline-divided
+ * section stack, the 2x2 metric grid, and the value recipes the Overview About
+ * pane and the sidebar session summary hover card both compose. Presentational
+ * only, so the two surfaces cannot drift apart. */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+}
+
+.compact {
+  min-width: 220px;
+  max-width: 296px;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+}
+
+.group:first-child {
+  padding-top: var(--space-1);
+}
+
+.group + .group {
+  border-top: 1px solid var(--edge);
+}
+
+.headerTitle {
+  color: var(--ink-hi);
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-ui);
+  overflow-wrap: anywhere;
+}
+
+.headerDetail {
+  margin: 0;
+  color: var(--ink-mid);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-ui);
+  overflow-wrap: anywhere;
+}
+
+/* --- Goal --------------------------------------------------------------- */
+
+.goalHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.goalLabel {
+  font-size: var(--font-size-caption);
+  color: var(--ink-low);
+}
+
+.goalBlocked {
+  composes: toneAttention from "../../../styles/tone.module.css";
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+  color: var(--tone-ink);
+  text-transform: capitalize;
+}
+
+.goalNote {
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+  color: var(--ink-mid);
+  text-transform: capitalize;
+}
+
+.goalReadOnly {
+  margin: 0;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+  color: var(--ink-hi);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.goalReadOnlyClamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+/* --- Usage -------------------------------------------------------------- */
+
+.contextRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--font-size-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.contextLead {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.contextGauge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.contextPercent {
+  font-weight: var(--font-weight-semibold);
+  color: var(--ink-hi);
+}
+
+.contextRemaining {
+  font-size: var(--font-size-caption);
+  color: var(--ink-low);
+  margin-left: auto;
+}
+
+.dim {
+  color: var(--ink-mid);
+}
+
+.stateValue {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.stateDot {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-block-size: 1lh;
+}
+
+.stateText {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.stateAttention {
+  composes: toneAttention from "../../../styles/tone.module.css";
+  color: var(--tone-ink);
+}
+
+.stateDanger {
+  composes: toneDanger from "../../../styles/tone.module.css";
+  color: var(--tone-ink);
+}
+
+.metricGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+}
+
+.metricCell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-half);
+  min-inline-size: 0;
+}
+
+.metricLabel {
+  font-size: var(--font-size-caption);
+  color: var(--ink-low);
+}
+
+.metricLabelCapitalize {
+  composes: metricLabel;
+  text-transform: capitalize;
+}
+
+.metricValue {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-medium);
+  color: var(--ink-hi);
+  font-variant-numeric: tabular-nums;
+}
+
+.value {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  gap: var(--space-1) var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrapValue {
+  display: block;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.clampOneLine {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.clampTwoLines {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.copyableValue {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  width: 100%;
+}
+
+.modelLabelClamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.effortInline {
+  font-family: var(--font-sans);
+  font-size: var(--font-size-caption);
+  color: var(--ink-low);
+}
+
+.hostOffline {
+  composes: toneDanger from "../../../styles/tone.module.css";
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+  color: var(--tone-ink);
+}
+
+/* Compact non-interactive hover cards keep a tighter vertical rhythm and bound
+ * runaway status intents, goals, and machine identifiers so even a dense open
+ * session stays inside a 900px desktop viewport while Overview About stays
+ * full-height and scrollable. */
+.compact > .group {
+  gap: var(--space-1);
+  padding: var(--space-2) 0;
+}
+
+.compact > .group:first-child {
+  padding-top: 0;
+}
+
+.compact > .group:last-child {
+  padding-bottom: 0;
+}
+
+.compact .metricGrid {
+  gap: var(--space-1) var(--space-3);
+}
+
+.compact .headerDetail.clampTwoLines {
+  -webkit-line-clamp: 1;
+}
+
+.compact .goalReadOnlyClamp {
+  -webkit-line-clamp: 2;
+}
+
+.compact .stateText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+/* Short viewports (matching SHORT_VIEWPORT_QUERY): tighten the goal clamp
+ * further alongside the JS row trim so dense cards stay inside <= 860px. */
+@media (max-height: 860px) {
+  .compact .goalReadOnlyClamp {
+    -webkit-line-clamp: 1;
+  }
+}
+
+@media (max-height: 560px) {
+  .compact .clampTwoLines {
+    -webkit-line-clamp: 1;
+  }
+
+  .compact .stateText {
+    -webkit-line-clamp: 2;
+  }
+}

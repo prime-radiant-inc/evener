@@ -1,10 +1,11 @@
 import { type ReactNode, useRef } from "react";
 import dialogStyles from "../dialog/dialog.module.css";
-import { OverlayPanel } from "../dialog/OverlayPanel";
+import { OverlayPanel, type SheetDismissControl } from "../dialog/OverlayPanel";
 import { requireClass } from "../internal/requireClass";
 import styles from "./sheet.module.css";
 import { useSheetSwipe } from "./useSheetSwipe";
 
+export type { SheetDismissControl };
 export type SheetSide = "right" | "bottom" | "left";
 export type SheetSize = "standard" | "wide";
 
@@ -16,6 +17,15 @@ export interface SheetProps {
   title: string;
   /** Actions beside the title, before the sheet's Close control. */
   headerActions?: ReactNode;
+  /** Omits the visible header and Close button when an external edge gutter
+   * owns the sheet's dismiss and navigation controls, keeping a visually-hidden
+   * `<h2>` title wired to `aria-labelledby`. */
+  hideHeader?: boolean;
+  /** Customizes the sheet's header dismiss button. Defaults to a trailing
+   * `CloseIcon` named `"Close"`; `placement: "leading"` renders a `size="md"`
+   * button before the `<h2>` title so a left navigation drawer's toggle aligns
+   * with its top-bar opener. */
+  dismissControl?: SheetDismissControl;
   children: ReactNode;
   footer?: ReactNode;
   /** Optional extra class appended to the panel element after the side and
@@ -65,6 +75,8 @@ export function Sheet({
   onClose,
   title,
   headerActions,
+  hideHeader,
+  dismissControl,
   children,
   footer,
   panelClassName,
@@ -97,6 +109,8 @@ export function Sheet({
       onClose={onClose}
       title={title}
       headerActions={headerActions}
+      hideHeader={hideHeader}
+      dismissControl={dismissControl}
       footer={footer}
       panelClassName={composedPanelClassName}
       handle={

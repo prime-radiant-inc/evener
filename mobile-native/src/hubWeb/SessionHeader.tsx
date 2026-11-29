@@ -12,10 +12,15 @@ export interface SessionHeaderState {
 	sessionRef?: string;
 	title: string;
 	leading: "back" | "sessions" | null;
+	back?: boolean;
 	needsYou: number;
 	collapsed: boolean;
 	height: number;
 	split?: boolean;
+}
+
+export function isNeedsYouCount(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 export function isSessionHeader(value: unknown): value is SessionHeaderState {
@@ -27,9 +32,8 @@ export function isSessionHeader(value: unknown): value is SessionHeaderState {
 		(header.sessionRef === undefined || typeof header.sessionRef === "string") &&
 		typeof header.title === "string" &&
 		(header.leading === "back" || header.leading === "sessions" || header.leading === null) &&
-		typeof header.needsYou === "number" &&
-		Number.isSafeInteger(header.needsYou) &&
-		header.needsYou >= 0 &&
+		(header.back === undefined || typeof header.back === "boolean") &&
+		isNeedsYouCount(header.needsYou) &&
 		typeof header.collapsed === "boolean" &&
 		typeof header.height === "number" &&
 		Number.isFinite(header.height) &&
@@ -47,24 +51,34 @@ const readerControls = {
 export type HeaderAction = keyof typeof readerControls;
 
 const controls = {
-	...readerControls,
-	open: readerControls.sessions,
-	board: { symbol: "sidebar.leading", label: "Board" },
-	close: { symbol: "xmark", label: "Close" },
-	hubs: { symbol: "server.rack", label: "Hubs on this iPhone" },
-	settings: { symbol: "gearshape", label: "Settings" },
-} as const satisfies Record<string, { symbol: SFSymbol; label: string }>;
-export type EdgeAction = keyof typeof controls;
+	back: { action: "back", ...readerControls.back },
+	sessions: { action: "sessions", ...readerControls.sessions },
+	find: { action: "find", ...readerControls.find },
+	overview: { action: "overview", ...readerControls.overview },
+	open: { action: "open", ...readerControls.sessions },
+	board: { action: "board", ...readerControls.sessions, label: "Board" },
+	hideSessions: { action: "close", ...readerControls.sessions, label: "Hide Sessions" },
+	hideOverview: { action: "close", ...readerControls.overview, label: "Hide Overview" },
+	newSession: { action: "newSession", symbol: "plus", label: "New session" },
+	hubs: { action: "hubs", symbol: "server.rack", label: "Hubs on this iPhone" },
+	settings: { action: "settings", symbol: "gearshape", label: "Settings" },
+} as const satisfies Record<string, { action: string; symbol: SFSymbol; label: string }>;
+type EdgeControl = keyof typeof controls;
+export type EdgeAction = (typeof controls)[EdgeControl]["action"];
 
 const listActions = {
-	list: { leading: "close", trailing: ["hubs", "settings"] },
+	list: { leading: "hideSessions", trailing: ["newSession", "hubs", "settings"] },
 	launcher: { leading: "open", trailing: [] },
 } as const;
 const inspectionActions = ["find", "overview"] as const;
+const inspectionBackActions = ["back", "find", "overview"] as const;
+const overviewTrailing = ["hideOverview"] as const;
+const backTrailing = ["back"] as const;
+const emptyTrailing = [] as const;
 export type SessionsToolbar =
 	| { id: string; mode: keyof typeof listActions }
+	| { id: string; mode: "overview"; needsYou: number }
 	| { id: string; mode: "navigation"; back: boolean; destination: "open" | "board" | null; needsYou: number };
-const paneDestinations = { open: ["open"], board: ["board"], none: [] } as const;
 
 interface HeaderProps {
 	header: SessionHeaderState;
@@ -72,21 +86,31 @@ interface HeaderProps {
 	onAction(id: string, action: HeaderAction): void;
 }
 
-function edgeControls(header: SessionHeaderState | null, toolbar: SessionsToolbar | null) {
-	if (!toolbar) return { leading: header?.leading, trailing: inspectionActions, needsYou: header?.needsYou ?? 0 };
+function edgeControls(
+	header: SessionHeaderState | null,
+	toolbar: SessionsToolbar | null,
+): { leading: EdgeControl | null | undefined; trailing: readonly EdgeControl[]; needsYou: number } {
+	if (!toolbar)
+		return {
+			leading: header?.leading,
+			trailing: header?.back ? inspectionBackActions : inspectionActions,
+			needsYou: header?.needsYou ?? 0,
+		};
+	if (toolbar.mode === "overview")
+		return { leading: "sessions", trailing: overviewTrailing, needsYou: toolbar.needsYou };
 	if (toolbar.mode !== "navigation") return { ...listActions[toolbar.mode], needsYou: 0 };
 	return {
-		leading: toolbar.back ? ("back" as const) : null,
-		trailing: paneDestinations[toolbar.destination ?? "none"],
+		leading: toolbar.destination,
+		trailing: toolbar.back ? backTrailing : emptyTrailing,
 		needsYou: toolbar.needsYou,
 	};
 }
 
-function headerControl(action: EdgeAction, needsYou: number) {
-	const { symbol, label } = controls[action];
+function headerControl(control: EdgeControl, needsYou: number) {
+	const { action, symbol, label } = controls[control];
 	const count = action === "sessions" || action === "open" || action === "board" ? needsYou : 0;
 	const spoken = count ? `${label}, ${count} ${count === 1 ? "needs" : "need"} you` : label;
-	return { symbol, label, count, spoken };
+	return { action, symbol, label, count, spoken };
 }
 
 export function EdgeSessionToolbar({
@@ -104,8 +128,8 @@ export function EdgeSessionToolbar({
 	const { leading, trailing, needsYou } = edgeControls(header, sessionsToolbar);
 	const navigation = useNavigation<NativeStackNavigationProp<Routes, "Workspace">>();
 	useLayoutEffect(() => {
-		function button(action: EdgeAction): NativeStackHeaderItemButton {
-			const { symbol, label, spoken, count } = headerControl(action, needsYou);
+		function button(control: EdgeControl): NativeStackHeaderItemButton {
+			const { action, symbol, label, spoken, count } = headerControl(control, needsYou);
 			return {
 				type: "button",
 				label,

@@ -8,8 +8,8 @@
 //
 // Stop takes Send's slot when the session can stop and the draft is empty,
 // at every width. A sendable draft restores Send, with Stop still available
-// in the session menu. Steer stays inline on wide composers and in the menu
-// on narrow ones (narrowComposer.ts owns that gate).
+// in the session menu. Steer stays inline at every width as a steering wheel;
+// its word drops at the same pane rung the Send and Stop words do.
 //
 // T2 (this file): the skill editor, send-vs-steer-vs-queue-vs-drain routing via
 // the shared sendQueueGate (over protocol/sendQueueAvailability's table) +
@@ -36,6 +36,7 @@ import {
   memo,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
@@ -48,10 +49,11 @@ import {
 } from "react";
 import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
 import { isAppleTouchDevice } from "../../../shell/iPhoneGlass";
-import { iPhoneHost } from "../../../shell/iPhoneHost";
+import { iPhoneHost, tellIPhoneHost, useIPhoneShare } from "../../../shell/iPhoneHost";
 import { alignCreateWithComposer } from "../../../shell/rail/alignCreateWithComposer";
+import { paneToURL } from "../../../shell/routing";
 import type { SessionMenuTurnVerbs } from "../../../shell/sessionMenu/SessionMenu";
-import { useIsMobile } from "../../../shell/useIsMobile";
+import { useCompactPhoneComposer, useIsMobile } from "../../../shell/useIsMobile";
 import { useMountAutofocus } from "../../../shell/useMountAutofocus";
 import { useConnectionStore } from "../../../stores/connection";
 import {
@@ -94,7 +96,7 @@ import {
   submitTooltipLabel,
 } from "./controlTooltips";
 import { FileCompletionMenu } from "./FileCompletionMenu";
-import { useDuoCoverLayout, useLandscapePhoneLayout, useNarrowComposer } from "./narrowComposer";
+import { useDuoCoverLayout, useLandscapePhoneLayout } from "./narrowComposer";
 import {
   editQueuedPendingTurn,
   refreshPendingTurnsProjection,
@@ -110,6 +112,7 @@ import { consumeQuoteInsert, useQuoteInsertRequest } from "./quoteInsert";
 import { compositionIsEmpty } from "./recovery/recoveryDraft";
 import { SkillEditor, type SkillEditorHandle } from "./SkillEditor";
 import { SlashCompletionMenu } from "./SlashCompletionMenu";
+import { SteerIcon } from "./SteerIcon";
 import { StopIcon } from "./StopIcon";
 import { maskSkillAtoms, type SkillEditorValue } from "./skillDocument";
 import type { ComposerSourceState } from "./sourceState";
@@ -148,7 +151,7 @@ const CLASS = {
   menuSlot: requireClass(styles.menuSlot, "composer.module.css", "menuSlot"),
   chromeSlot: requireClass(styles.chromeSlot, "composer.module.css", "chromeSlot"),
   formAnchor: requireClass(styles.formAnchor, "composer.module.css", "formAnchor"),
-  submitLabel: requireClass(styles.submitLabel, "composer.module.css", "submitLabel"),
+  wordLabel: requireClass(styles.wordLabel, "composer.module.css", "wordLabel"),
   stopLabelStack: requireClass(styles.stopLabelStack, "composer.module.css", "stopLabelStack"),
   stopMeasure: requireClass(styles.stopMeasure, "composer.module.css", "stopMeasure"),
 };
@@ -287,6 +290,34 @@ function ComposerWithSubmission({
     adoptedImageRanges,
     stagedImageRanges,
   } = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+  const sharePath = paneToURL("session", { ref });
+  const [shareWriteFailure, setShareWriteFailure] = useState<{
+    id: string;
+    text: string;
+    path: string;
+    ownerId: string;
+  } | null>(null);
+  const compositionOwnerId = source.compositionOwnerId;
+  const shareFailureIsCurrent =
+    shareWriteFailure?.path === sharePath && shareWriteFailure.ownerId === compositionOwnerId;
+  useEffect(() => {
+    if (shareWriteFailure && (shareWriteFailure.path !== sharePath || shareWriteFailure.ownerId !== compositionOwnerId))
+      setShareWriteFailure(null);
+  }, [shareWriteFailure, sharePath, compositionOwnerId]);
+  function acknowledgeShare(id: string, path: string): void {
+    tellIPhoneHost({ type: "sharePlaced", id, path });
+    setShareWriteFailure((pending) => (pending?.id === id ? null : pending));
+  }
+  useIPhoneShare(focused && !activeRecoveryId ? sharePath : null, (id, text) => {
+    if (!sharePath) return;
+    if (source.placeShare(id, text)) acknowledgeShare(id, sharePath);
+    else setShareWriteFailure({ id, text, path: sharePath, ownerId: compositionOwnerId });
+  });
+  function retryShareWrite(): void {
+    if (!shareFailureIsCurrent || !shareWriteFailure || !sharePath) return;
+    const { id, text, path } = shareWriteFailure;
+    if (source.placeShare(id, text)) acknowledgeShare(id, path);
+  }
   // The anchors this composer read out of a draft it did not write and cannot
   // back with bytes: the source's adoption record intersected with the text as
   // it stands. Read once here so the refusal, the reason beside the draft, and
@@ -331,26 +362,17 @@ function ComposerWithSubmission({
   const mountedRef = useRef(false);
   const [pendingGoalReplacement, setPendingGoalReplacement] = useState<string | null>(null);
   // Content latches the expanded shape while its editor remains in use. Focus
-  // alone never sets this, so mount autofocus still gets the resting row.
+  // alone never resizes desktop or tablet cards, while narrow phones expand on
+  // explicit editor tap/focus so Model and Effort stay reachable before typing.
   const [contentEngaged, setContentEngaged] = useState(false);
+  const [focusEngaged, setFocusEngaged] = useState(false);
   const hasContentRef = useRef(false);
-  // Steer moves into the menu below the phone-width boundary.
-  // narrowComposer.ts measures the pane, not the viewport.
-  const [narrow, attachNarrowRef] = useNarrowComposer();
   const duoCoverLayout = useDuoCoverLayout();
   const landscapePhoneLayout = useLandscapePhoneLayout();
-  // The phone shell's control row is menu-only in every state; model and
-  // effort live in Overview and Settings (design-system.md section 12).
   const phoneShellLayout = isMobile || landscapePhoneLayout;
+  const compactPhoneComposer = useCompactPhoneComposer();
   const appleComposer = isAppleTouchDevice() || !!iPhoneHost();
   const composerRootRef = useRef<HTMLDivElement | null>(null);
-  const attachComposerRoot = useCallback(
-    (element: HTMLDivElement | null) => {
-      composerRootRef.current = element;
-      attachNarrowRef(element);
-    },
-    [attachNarrowRef],
-  );
 
   // The editor's own focus is the phone keyboard's signal. It is a DOM
   // attribute rather than React state so focus does not re-render the
@@ -374,9 +396,10 @@ function ComposerWithSubmission({
   };
   const reconcileContentEngagement = useCallback((): void => {
     const root = composerRootRef.current;
-    if (!root || outsidePressRef.current || hasContentRef.current) return;
+    if (!root || outsidePressRef.current) return;
     if (isComposerOwned(root, root.ownerDocument.activeElement)) return;
-    setContentEngaged(false);
+    setFocusEngaged(false);
+    if (!hasContentRef.current) setContentEngaged(false);
   }, []);
   const holdComposerPress = (event: ReactPointerEvent<HTMLDivElement>): void => {
     // Only the primary press can hold editing: a right or middle press fires
@@ -885,6 +908,13 @@ function ComposerWithSubmission({
     }
   }, [queueRowRestoreRequest, ref, actions.queueRowActions, source, toasts, attachments.refusalReason]);
 
+  // Reset empty focus expansion before consuming an explicit focus request so a
+  // Focus Composer shortcut queued prior to mount or session switch still expands.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: session ref or leaving compact phone mode resets empty focus expansion
+  useEffect(() => {
+    setFocusEngaged(false);
+  }, [ref, compactPhoneComposer]);
+
   // composerFocus.ts's own seam: a global chord (owned elsewhere) asks this
   // ref's Composer to move keyboard focus into its textarea. Exactly the
   // same shape as the quote-insert effect above - keyed on the request's own
@@ -898,6 +928,7 @@ function ComposerWithSubmission({
     const textarea = editorRef.current;
     if (!textarea) return;
     textarea.focus();
+    if (!askPending && compactPhoneComposer) setFocusEngaged(true);
     consumedComposerFocusIdRef.current = composerFocusRequest.id;
     consumeComposerFocus(ref);
   });
@@ -905,7 +936,7 @@ function ComposerWithSubmission({
   // Loading a session lands keyboard focus in its composer: writing the next
   // message is what the pane is for. Mount-only, gated by the seat's focus and
   // its general autofocus policy (see useMountAutofocus for the full rationale).
-  useMountAutofocus(editorRef, focused && mountAutofocus);
+  const mountAutofocusingRef = useMountAutofocus(editorRef, focused && mountAutofocus);
 
   const hasText = text.trim() !== "";
   const hasAttachments = attachments.items.length > 0;
@@ -923,12 +954,22 @@ function ComposerWithSubmission({
     }
     reconcileContentEngagement();
   }, [hasContent, reconcileContentEngagement]);
-  // Presence mirrors the row's capability gate. A folded empty row hides inline
-  // Steer, so Session actions keeps queue draining available at every width.
-  const resting = !contentEngaged && !hasContent && !mutationWriteStalled;
+  // Whether this session offers Steer right now: one derivation for every
+  // control surface (stores/liveControls.ts; the rationale - status alone,
+  // never activeTurnId - lives in @evener/appwire-client's submitRouting
+  // module). Read before the model's own guard because the session menu's
+  // verbs are built above it.
+  const showSteer = model !== undefined && controlsFor(model).steer;
+  const phoneFocusExpanded = compactPhoneComposer && focusEngaged;
+  const resting = !phoneFocusExpanded && !contentEngaged && !hasContent && !mutationWriteStalled;
   const folded = !askPending && resting;
   const queueDepth = model?.queue?.depth ?? 0;
-  const menuSteer = (narrow && hasContent) || ((narrow || folded) && queueDepth > 0);
+  const contentExpanded = !askPending && (contentEngaged || hasContent || mutationWriteStalled);
+  // Steer has one home: the row's own button once content engages the card.
+  // Resting and empty-focused narrow phone rows omit inline Steer so Model and
+  // Effort keep the row width, while SessionMenu keeps queue draining reachable.
+  const steerInline = showSteer && contentExpanded;
+  const menuSteer = showSteer && !steerInline && queueDepth > 0;
   const turnVerbs = useMemo<SessionMenuTurnVerbs>(() => {
     if (!model) return NO_TURN_VERBS;
     const available = controlsFor(model);
@@ -969,6 +1010,12 @@ function ComposerWithSubmission({
 
   if (!model) return null; // Session.tsx only mounts this once its own model is hydrated; defensive only.
 
+  // What this session may be asked to do now, for the row's own controls. The
+  // press handlers re-derive it from the store at the press (pressRefusal),
+  // not from this render.
+  const controls = controlsFor(model);
+  const canSendWhenEnded = controls.send;
+
   // Captured as plain consts (not read as `model.xyz` again below): a
   // closure that references `model` directly cannot inherit the `if
   // (!model) return null` narrowing above through a nested function
@@ -996,14 +1043,6 @@ function ComposerWithSubmission({
     mutationStateAuthoritative: mutationAuthoritative,
   };
   const fence = recoveryFence(model, recoveryRequired, resumeOnlySignals);
-  // What this session may be asked to do now: one derivation for every control
-  // surface (stores/liveControls.ts), with the rationale (status alone, never
-  // activeTurnId; capability is the harness's) in @evener/appwire-client's
-  // submitRouting module. The press handlers below re-derive it from the store
-  // at the press (pressRefusal), not from this render.
-  const controls = controlsFor(model);
-  const canSendWhenEnded = controls.send;
-  const showSteer = controls.steer;
   // The Steer control's own reading of the recovery fence (see
   // the send/queue gate's fence above): the hub refuses turn/steer for the
   // obligation's whole window, so the control must not offer a press that
@@ -1040,18 +1079,18 @@ function ComposerWithSubmission({
   // A resting composer folds to one line below; a draft or attachment keeps
   // the writing space it needs after blur.
   const followUpEngaged = fence.fencedLocal || fence.sendDriven || contentEngaged || hasContent;
-  // Focus alone never changes the composer's size: session autofocus and an
-  // explicit click keep the same resting row. Content restores the full card
-  // and keeps it stable until focus leaves an empty editor.
+  // Focus alone never resizes desktop or tablet cards; narrow phones expand on
+  // tap/focus so Model and Effort stay reachable while keeping a 1-line editor
+  // until content arrives.
   let minLines = 2;
   if (folded || (appleComposer && phoneShellLayout)) minLines = 1;
   else if (ended) minLines = followUpEngaged ? 3 : 1;
-  else if (duoCoverLayout && !followUpEngaged) minLines = 1;
+  else if ((compactPhoneComposer || duoCoverLayout) && !followUpEngaged) minLines = 1;
 
-  // Geometry keys stay keyed to the resting state so the folded card's
-  // measurements do not move. The actions slot never sheds, so Stop stays
-  // reachable while a turn runs.
-  const controlsCollapsed = phoneShellLayout && resting;
+  // Compact phones rest as a single menu-only pill and reveal the full Model
+  // and Effort status row on tap/focus or draft; Duo inner views, tablets, and
+  // desktop keep the inline status row mounted at rest.
+  const controlsCollapsed = compactPhoneComposer && resting;
 
   function updateCompletionTokens(
     masked: string,
@@ -1285,9 +1324,21 @@ function ComposerWithSubmission({
     // composer.md §G).
   }
 
+  function handleComposerClickCapture(event: ReactMouseEvent<HTMLDivElement>): void {
+    // Expand an already-focused narrow editor only on a completed click, never
+    // on pointerdown (which would shift a resting touch field out from under
+    // the finger before release).
+    if (compactPhoneComposer && isEditorEvent(event.target)) {
+      setFocusEngaged(true);
+    }
+  }
+
   function handleFollowUpFocus(event: ReactFocusEvent<HTMLDivElement>): void {
     if ((event.target as Element).closest('[role="textbox"]')) {
       formAnchorRef.current?.setAttribute("data-composer-editing", "");
+      if (compactPhoneComposer && !mountAutofocusingRef.current) {
+        setFocusEngaged(true);
+      }
     }
   }
 
@@ -1354,16 +1405,17 @@ function ComposerWithSubmission({
   // accessible name - the naming style follows StatusRow's own
   // status-row-* testids.
   //
-  // The phone shell's leading slot is Attach and the session menu in every
-  // state; the menu placement keeps activity discovery following the pane,
-  // and the status chrome never mounts.
+  // While a compact phone card rests (controlsCollapsed), the leading slot
+  // holds Attach and the session menu so the single-line input stays wide;
+  // focusing or drafting on phone, and every state on Duo inner/tablet/desktop,
+  // mounts leadingChrome with ModelSwitch, ReasoningEffortControl, and the menu.
   const leadingControls = (
     <div
       className={CLASS.leading}
       data-folded={folded ? "true" : undefined}
       data-compact={controlsCollapsed ? "true" : undefined}
     >
-      {phoneShellLayout ? (
+      {controlsCollapsed ? (
         <>
           {attachControl}
           {!askPending && menuChrome}
@@ -1379,9 +1431,10 @@ function ComposerWithSubmission({
   return (
     <div
       className={CLASS.composer}
-      ref={attachComposerRoot}
+      ref={composerRootRef}
       onFocusCapture={handleFollowUpFocus}
       onBlurCapture={handleFollowUpBlur}
+      onClickCapture={handleComposerClickCapture}
       onPointerDown={holdComposerPress}
     >
       {mutationWriteStalled && (
@@ -1416,7 +1469,7 @@ function ComposerWithSubmission({
           region (PendingRowStack, ConversationBody's trailingRow), so the
           composer's footer carries no message renderings. The queue count
           pill stays a count only (StatusRow's queue depth figure). */}
-      {askPending && (phoneShellLayout ? menuChrome : askChrome)}
+      {askPending && (compactPhoneComposer ? menuChrome : askChrome)}
       {/* Staged attachments. One rendering for every state, so nothing here
           swaps element types under a user mid-gesture - AttachmentTile.tsx's
           own header comment has the mechanism and the bug it closed. */}
@@ -1524,6 +1577,20 @@ function ComposerWithSubmission({
                   )} referred to here is not attached in this composer. Attach the replacement beside it first, then use Remove the reference once the preview appears, before sending.`}
               </InlineNotice>
             )}
+            {!askPending && shareFailureIsCurrent && (
+              <InlineNotice
+                tone="danger"
+                live="alert"
+                data-testid="composer-share-write-error"
+                action={
+                  <Button size="sm" type="button" onClick={retryShareWrite}>
+                    Retry
+                  </Button>
+                }
+              >
+                The share is saved on your iPhone. Retry to add it to this draft.
+              </InlineNotice>
+            )}
             <Dropzone onFiles={(files) => attachments.ingestFiles(files, (message) => toasts.push("error", message))}>
               <PromptCard
                 data-testid="composer-input-card"
@@ -1567,8 +1634,9 @@ function ComposerWithSubmission({
                   <>
                     {/* Steer enters to the LEFT of Send/Stop when expanded, keeping the
                         primary action's right edge fixed while leaving no blank gap beside
-                        Stop on an empty folded row. */}
-                    {showSteer && !narrow && !folded && (
+                        Stop on an empty folded row. It is a wheel at every width; the
+                        word drops at the same pane rung as Send's and Stop's. */}
+                    {steerInline && (
                       <Tooltip
                         label={steerTooltipLabel({
                           recoveryFenced: steerRecoveryFenced,
@@ -1581,6 +1649,9 @@ function ComposerWithSubmission({
                           size="xs"
                           type="button"
                           data-testid="composer-steer"
+                          aria-label="Steer"
+                          icon={<SteerIcon />}
+                          data-compact-action=""
                           onClick={handleSteerClick}
                           // Same as Stop above: busy + the steer capability
                           // already gate this control's existence. The recovery
@@ -1593,7 +1664,7 @@ function ComposerWithSubmission({
                           aria-disabled={steerRecoveryFenced || hasUnbackedImage || undefined}
                           disabled={actionPending}
                         >
-                          Steer
+                          <span className={CLASS.wordLabel}>Steer</span>
                         </Button>
                       </Tooltip>
                     )}
@@ -1664,7 +1735,7 @@ function ComposerWithSubmission({
                               : canCompose)
                           }
                         >
-                          <span className={CLASS.submitLabel}>Send</span>
+                          <span className={CLASS.wordLabel}>Send</span>
                         </Button>
                       </Tooltip>
                     )}
