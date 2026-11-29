@@ -24,6 +24,7 @@ import "./useSkillTool";
 import "./jobTools";
 import "./jobWatch";
 import "./memoryTools";
+import "./notesTools";
 import "./subagentModule";
 import "./askUser";
 import "./taskCard";

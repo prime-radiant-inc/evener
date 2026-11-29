@@ -71,3 +71,8 @@ native preserves the available row text. Web keeps snapshots separate from
 grouped lifecycle notices. Your saved note messages remain visible at every level,
 and the Notes panel stays available
 independently of transcript display settings.
+
+The agent's own whiteboard updates (`notes_agent_set`) are ordinary tool steps.
+On the web, opening one shows the saved note as written, with its line breaks,
+rather than the call's arguments and confirmation; a cleared note keeps its
+one-line row and has no body.
