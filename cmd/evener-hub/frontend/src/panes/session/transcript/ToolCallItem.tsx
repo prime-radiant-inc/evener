@@ -8,7 +8,7 @@ import { useEntityViews } from "../../../transcriptDisplay/entityViews";
 
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
 import { hasErrorText, isExitOnly, parseArgs, scopedDisclosureId, str, toolExitCode } from "@evener/appwire-client";
-import { memo, useId, useLayoutEffect, useState } from "react";
+import { memo, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useThreadsStore } from "../../../stores/threads";
 import {
   disclosureScopeForSession,
@@ -78,13 +78,16 @@ export function displayedIntentOf(item: ItemModel, projectedSummary?: string): s
 /** What Find is landed on in this row, when the row's own body folds or clips
  * the matching words away: the stretch of body text holding them, so the
  * words mount and can be painted. Nothing when they are already on the row's
- * visible lines, and nothing when Find is not landed here. */
+ * visible lines - including when the opened body itself paints them - and
+ * nothing when Find is not landed here. */
 function FindExcerpt({
   item,
   scope,
   intent,
   summary,
   cwd,
+  body,
+  bodyOpen,
 }: {
   item: ItemModel;
   scope: string;
@@ -94,9 +97,30 @@ function FindExcerpt({
   summary: string;
   /** The session's working directory, which the summary line reads at. */
   cwd: string | undefined;
+  /** The row's body element, mounted only while the body is open. */
+  body: RefObject<HTMLDivElement | null>;
+  bodyOpen: boolean;
 }) {
   const needle = useFindReveal(scope, item.id);
-  if (needle === "") return null;
+  // A body that folds or clips its text away mounts only the stretch it shows;
+  // once it is open and holds the needle, the excerpt would be a second copy
+  // of words already on screen, and Find would land on the copy. The observer
+  // follows a body that changes under a landing (a call still streaming).
+  const [bodyShowsNeedle, setBodyShowsNeedle] = useState(false);
+  useEffect(() => {
+    const element = bodyOpen ? body.current : null;
+    const view = element?.ownerDocument.defaultView;
+    if (element === null || view === null || view === undefined) {
+      setBodyShowsNeedle(false);
+      return;
+    }
+    const read = () => setBodyShowsNeedle(needle !== "" && holdsNeedle(element.textContent ?? "", needle));
+    read();
+    const observer = new view.MutationObserver(read);
+    observer.observe(element, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  }, [body, bodyOpen, needle]);
+  if (needle === "" || bodyShowsNeedle) return null;
   const texts = toolCallTexts(item, { intent, cwd });
   if (texts === null) return null;
   if (holdsNeedle(intent, needle) || (summary !== "" && holdsNeedle(summary, needle))) return null;
@@ -294,6 +318,7 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
 
   const disclosureKey = scopedDisclosureId(disclosureScope, item.id);
   const bodyId = useId();
+  const bodyRef = useRef<HTMLDivElement>(null);
   // foldByDefault opts the body out of every open-by-default posture: the
   // level's expand-details default (activity/full force-expand every body
   // otherwise), the full preset's open baseline - the strongest form of
@@ -411,6 +436,8 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
           intent={intent ?? ""}
           summary={summaryOpen ? rowSummaryText : ""}
           cwd={cwd}
+          body={bodyRef}
+          bodyOpen={false}
         />
       </div>
     );
@@ -475,13 +502,15 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
         intent={intent ?? ""}
         summary={summaryOpen ? rowSummaryText : ""}
         cwd={cwd}
+        body={bodyRef}
+        bodyOpen={expanded}
       />
       {/* The expanded content is one wrapper, so the open transition (A6) and
           the row-to-body spacing live in one rule rather than per-descriptor.
           Rendered only when open: an unmounted body can animate in on the next
           open, and a collapsed row costs nothing to render. */}
       {expanded && (
-        <div id={bodyId} className={CLASS.body} data-testid="tool-call-body">
+        <div ref={bodyRef} id={bodyId} className={CLASS.body} data-testid="tool-call-body">
           {showErrorText && <div className={CLASS.error}>{item.error}</div>}
           {Body && <Body item={item} live={live} sessionRef={sessionRef} cwd={cwd} />}
           <ImageGallery images={item.outputImages} size={descriptor.outputImageSize} />

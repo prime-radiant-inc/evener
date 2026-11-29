@@ -66,7 +66,9 @@ One new tool-renderer descriptor in the web frontend:
   (the compact-context label idiom).
 - Find in session: the body's painted text is searchable through the
   descriptor's `bodyTexts` hook (the note, a differing intent, and the argument
-  blocks), so the visible whiteboard is not invisible to Find.
+  blocks), so the visible whiteboard is not invisible to Find. Once the body is
+  open and paints the matching words, `ToolCallItem` skips its excerpt so Find
+  lands on the note rather than on a duplicate copy above it.
 
 ## Non-goals
 
@@ -104,8 +106,9 @@ recorded `call_notes_agent_set` wire fixtures):
 6. An `intent` equal to the row's description renders once (the row only);
    with no description or a different description it renders in the body.
 7. One `ToolCallItem` integration case proves the real row opens to the note.
-8. A Find test searches a word unique to the stored note and lands on it in
-   the mounted row (the descriptor's `bodyTexts`).
+8. A Find test searches a phrase spanning two lines of the stored note and
+   lands on the note itself in the mounted row (the descriptor's `bodyTexts`),
+   with no duplicate excerpt above it.
 
 Gates: Biome on touched files, `npm run typecheck`, targeted vitest, then
 `make test-web` from the repo root. No Go changes.
@@ -126,7 +129,7 @@ Gates: Biome on touched files, `npm run typecheck`, targeted vitest, then
 - A cleared note stays a one-line row; a body appears only when another
   argument block (a differing intent, unknown keys, undecodable text) renders.
 - Find in session finds the words the expanded body paints, including the
-  saved note.
+  saved note, and lands on the note itself rather than a duplicate excerpt.
 - The row's summary wording is unchanged from today (shared words), so native
   parity is preserved.
 - All existing tests still pass; `make test-web` green.

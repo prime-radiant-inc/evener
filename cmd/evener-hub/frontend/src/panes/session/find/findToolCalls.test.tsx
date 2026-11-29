@@ -37,6 +37,14 @@ let registry: Map<string, FakeHighlight>;
 const rangeRect = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
 const painted = (name: string) => (registry.get(name)?.ranges ?? []).map((range) => range.toString());
 
+// Whether the current hit's first range starts inside the element a test id
+// names: where Find actually lands, as opposed to what it paints.
+function landingIn(testId: string): boolean {
+  const start = registry.get("evener-find-current")?.ranges[0]?.startContainer;
+  const element = start?.nodeType === Node.ELEMENT_NODE ? (start as Element) : start?.parentElement;
+  return element?.closest(`[data-testid="${testId}"]`) != null;
+}
+
 function turn(items: TurnModel["items"], status: TurnModel["status"] = "completed"): TurnModel {
   return { id: "t1", status, items };
 }
@@ -240,12 +248,17 @@ test("a whiteboard note's words are searched through the descriptor's body text"
   ]);
   render(<Harness model={model} config={TOOLS} />);
 
-  act(() => requestFindInSession(REF, { query: "needle exporter" }));
+  // The query spans the note's own line break: the opened body paints the
+  // whole note, so Find lands on the note itself rather than on a duplicate
+  // excerpt above it.
+  act(() => requestFindInSession(REF, { query: "importer. Now: the needle" }));
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => {
     expect(callRow("c1")?.querySelector('[data-testid="tool-call-body"]')?.textContent).toContain("needle exporter");
-    expect(painted("evener-find-current")).toContain("needle exporter");
+    expect(painted("evener-find-current").some((text) => text.includes("Now: the needle"))).toBe(true);
   });
+  expect(callRow("c1")?.querySelector("[data-find-excerpt]")).toBeNull();
+  expect(landingIn("whiteboard-note")).toBe(true);
 
   // The body hides the confirmation while it renders the note, so Find does not
   // count words the row no longer paints.
