@@ -507,10 +507,19 @@ func (s *RemoteHubSource) translateItemRefs(item *appwire.ThreadItem) {
 	s.translateItemDelegateRefs(item)
 }
 
-func (s *RemoteHubSource) translateTurnActors(turn *appwire.Turn) {
-	for i := range turn.Items {
-		s.translateItemActor(&turn.Items[i])
+// translateRawTurnItems translates the item refs in a raw Turn. The enclosing
+// carrier rewrites the turn's images (rewriteRawTurnImageURLs), so this visits
+// refs only and each visitor runs once.
+func (s *RemoteHubSource) translateRawTurnItems(raw json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return raw
 	}
+	if items, ok := fields["items"]; ok {
+		fields["items"] = s.rewriteRawArray(items, s.translateRawItemRefs)
+	}
+	encoded, _ := json.Marshal(fields)
+	return encoded
 }
 
 // Visit only the typed item actor, preserving unknown fields and payload strings.
@@ -529,18 +538,6 @@ func (s *RemoteHubSource) translateRawItemActor(raw json.RawMessage) json.RawMes
 	}
 	actor["managerRef"], _ = json.Marshal(s.fromRemoteNestedRef(ref))
 	fields["actor"], _ = json.Marshal(actor)
-	encoded, _ := json.Marshal(fields)
-	return encoded
-}
-
-func (s *RemoteHubSource) translateRawTurnActors(raw json.RawMessage) json.RawMessage {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return raw
-	}
-	if items, ok := fields["items"]; ok {
-		fields["items"] = s.rewriteRawArray(items, s.translateRawThreadItem)
-	}
 	encoded, _ := json.Marshal(fields)
 	return encoded
 }
@@ -578,7 +575,7 @@ func (s *RemoteHubSource) translateThreadRaw(raw json.RawMessage, forwarded appw
 	}
 	fields["source"] = source
 	if turns, ok := fields["turns"]; ok {
-		fields["turns"] = s.rewriteRawArray(turns, s.translateRawTurnActors)
+		fields["turns"] = s.rewriteRawArray(turns, s.translateRawTurnItems)
 	}
 	if evener, ok := fields["evener"]; ok && len(evener) > 0 {
 		var evenerFields map[string]json.RawMessage
@@ -744,7 +741,6 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 			return err
 		}
 		response.Thread = thread
-		s.translateTurnActors(&response.Turn)
 		s.translateTurnItems(&response.Turn)
 	case *appwire.ThreadResumeResponse:
 		thread, err := s.fromRemoteThread(response.Thread, forwarded())
@@ -771,7 +767,6 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 		response.Ref = ref
 	case *appwire.ThreadTurnsListResponse:
 		for index := range response.Data {
-			s.translateTurnActors(&response.Data[index])
 			s.translateTurnItems(&response.Data[index])
 		}
 	case *appwire.ThreadTurnItemsListResponse:
@@ -780,7 +775,6 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 			rewriteItemImageURLs(s.id, &response.Data[index])
 		}
 	case *appwire.TurnStartResponse:
-		s.translateTurnActors(&response.Turn)
 		s.translateTurnItems(&response.Turn)
 	case *appwire.EvenerSubagentPreviewResponse:
 		for index := range response.Items {

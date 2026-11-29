@@ -1263,7 +1263,7 @@ func (s *RemoteHubSource) translateNotification(n appwire.Notification, client *
 	// OverlayItem whose "item" field is the ThreadItem. Both are image carriers,
 	// so the shared visitor runs on them here exactly as it runs on a thread.
 	if raw, ok := fields["turn"]; ok {
-		fields["turn"] = s.translateRawTurnAuthorship(s.rewriteRawTurnImageURLs(s.translateRawTurnActors(raw)))
+		fields["turn"] = s.translateRawTurnAuthorship(s.rewriteRawTurnImageURLs(s.translateRawTurnItems(raw)))
 	}
 	if raw, ok := fields["item"]; ok {
 		fields["item"] = s.translateRawItemCarrier(raw)
