@@ -14,6 +14,7 @@ import {
 import { revealControlStep, revealReadyExpr } from "./revealControl.mjs";
 import { pressRowExpr } from "./pressRow.mjs";
 import { retainsNewerReadingPoint } from "./releaseRetained.mjs";
+import { committedGeometryChanged } from "./committedGeometry.mjs";
 import { attentionJourney } from "./attention.mjs";
 import { isHistoryReadMethod } from "../lib/historyMethods.mjs";
 import { readerWheelDelta, repositionReader } from "./nativeWheel.mjs";
@@ -547,8 +548,13 @@ async function nativePositioningInterruption(input) {
         entries:entries.map(entry => ({ native:entry instanceof ResizeObserverEntry, connected:entry.target.isConnected,
           index:entry.target.dataset.index, width:entry.contentRect.width, height:entry.contentRect.height })) };
     })()`, "native input checkpoint has a connected selected row and genuine queued target measurements");
-    assert.ok(Math.abs(observation.prepared.rowHeight - before.rowBox.height) > 1.5,
-      "the prepared virtual row differs from the stable pre-hold measurement beyond committed-geometry tolerance");
+    assert.ok(
+      committedGeometryChanged(before.rowBox, {
+        width: observation.prepared.rowWidth,
+        height: observation.prepared.rowHeight,
+      }),
+      "the prepared virtual row differs from the stable pre-hold measurement beyond committed-geometry tolerance",
+    );
     await capture(`${input}-interruption-prepared`);
     if (input === "wheel") {
       await nativeReaderWheel(sourcePortExpr, -900);
