@@ -1142,9 +1142,7 @@ function NavigationRail({
   // even when it was the last thing the sections supplied.
   const displayed = nonEmpty(resources) || LIVE_BAND_ORDER.some((band) => liveBands[band].length > 0);
   const headerAction = useRailHeaderAction();
-  // The split board supplies the header action and scrolls rows below it.
-  // Only the Sheet lends the entire rail to its parent scrollport.
-  const parentOwnsScroll = scrollOwner === "parent" && headerAction === null;
+  const parentOwnsScroll = scrollOwner === "parent";
   const showBrand = dismissNavigationChrome === null;
   return (
     <div

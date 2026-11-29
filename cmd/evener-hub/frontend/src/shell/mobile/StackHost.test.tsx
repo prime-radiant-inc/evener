@@ -50,6 +50,8 @@ import { ClientProvider } from "../clientContext";
 import { type PaneProps, registerPaneForTests } from "../paneRegistry";
 import { usePaneVisible } from "../paneVisibility";
 import { Rail } from "../rail/Rail";
+import railStyles from "../rail/Rail.module.css";
+import { RailHost } from "../rail/RailHost";
 import { useRailHeaderAction } from "../rail/railHeaderAction";
 import { openSessionByRef, openTopLevelSession } from "../sessionPlacement";
 import {
@@ -2821,13 +2823,18 @@ test("Duo inner landscape PWA (tabletSplit + right gutter) owns the Board toggle
   Object.defineProperty(navigator, "standalone", { configurable: true, value: true });
   document.documentElement.style.setProperty("--home-safe-right", "84px");
   window.matchMedia = (query) =>
-    ({ matches: query === TABLET_QUERY || query.includes("min-height: 600px"), media: query }) as MediaQueryList;
+    ({
+      matches: query === TABLET_QUERY || query.includes("min-height: 600px"),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }) as unknown as MediaQueryList;
   try {
     workspaceStore.getState().openPane("session", { ref });
     render(
       <ClientProvider client={client}>
         <MotionProvider>
-          <StackHost railSlot={<Rail />} />
+          <StackHost railSlot={<RailHost />} />
         </MotionProvider>
       </ClientProvider>,
     );
@@ -2835,6 +2842,12 @@ test("Duo inner landscape PWA (tabletSplit + right gutter) owns the Board toggle
     const railHeader = within(board).getByTestId("rail-header");
     expect(within(railHeader).queryByRole("button", { name: /Board/ })).toBeNull();
     expect(within(board).queryByTestId("board-toggle")).toBeNull();
+    // Production RailHost keeps the docked Board scrollable on its own rail even
+    // when the Board toggle moves out of rail-header into the right gutter.
+    const boardRail = within(board).getByTestId("rail");
+    expect(boardRail.className.split(/\s+/)).not.toContain(railStyles.parentScrollRail);
+    const boardBody = boardRail.querySelector(`.${railStyles.body}`);
+    expect(boardBody?.className.split(/\s+/)).not.toContain(railStyles.parentScrollBody);
 
     const toolbar = screen.getByRole("toolbar");
     expect(toolbar.getAttribute("data-home-toolbar")).toBe("right");
@@ -2860,9 +2873,9 @@ test("Duo inner landscape PWA (tabletSplit + right gutter) owns the Board toggle
     await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
     expect(screen.getByTestId("board-split").getAttribute("data-board")).toBe("visible");
     expect(screen.getByTestId("board-column")).toBeTruthy();
-    expect(
-      within(screen.getByRole("toolbar")).getByRole("button", { name: "Board" }).getAttribute("aria-pressed"),
-    ).toBe("true");
+    const workspaceBoardButton = within(screen.getByRole("toolbar")).getByRole("button", { name: "Board" });
+    expect(workspaceBoardButton.getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(workspaceBoardButton);
   } finally {
     cleanup();
     window.matchMedia = originalMedia;

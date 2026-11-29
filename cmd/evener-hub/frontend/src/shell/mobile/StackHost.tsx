@@ -1137,9 +1137,12 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   }, [panelOpen]);
 
   const openSessionsFromOverviewGutter = () => {
+    const focusInsideOverview = Boolean(document.activeElement?.closest('[data-testid="activity-sidebar"]'));
     activitySidebarStore.getState().close();
-    if (tabletSplit) setBoardCollapsed(false);
-    else {
+    if (tabletSplit) {
+      if (focusInsideOverview) restoreToggleFocusRef.current = true;
+      setBoardCollapsed(false);
+    } else {
       returnToWorkspaceSessionsRef.current = true;
       setPanelOpen(true);
     }

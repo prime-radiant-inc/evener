@@ -37,10 +37,9 @@
   composes: slideLeft from "../../styles/motion.module.css";
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
+  min-height: 100%;
   width: 100%;
-  overflow: hidden;
+  box-sizing: border-box;
   padding-top: env(safe-area-inset-top, 0px);
   border-right: 1px solid var(--edge);
   box-shadow: var(--shadow-overlay);

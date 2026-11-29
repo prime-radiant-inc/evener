@@ -102,6 +102,8 @@ test("renders edgeGutter inside the modal dialog FocusScope and omits header/Clo
   const css = readModuleCss(import.meta.url, "MobilePanel.module.css");
   expect(css).toMatch(/\.gutterHost\s*\{[^}]*animation:\s*none;/);
   expect(css).toMatch(/\.drawerSurface\s*\{[^}]*composes:\s*slideLeft\b/);
+  expect(css).toMatch(/\.drawerSurface\s*\{[^}]*min-height:\s*100%;/);
+  expect(css).not.toMatch(/\.drawerSurface\s*\{[^}]*overflow:\s*hidden;/);
   expect(dialog.className.split(/\s+/)).toContain(styles.gutterHost);
   const surface = screen.getByTestId("rail-fixture").closest(`.${styles.drawerSurface}`);
   expect(surface).toBeTruthy();

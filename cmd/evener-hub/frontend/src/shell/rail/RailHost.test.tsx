@@ -9,6 +9,7 @@ import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { prefsStore, resetPrefsStoreForTests, SIDEBAR_WIDTH_MAX } from "../../stores/prefs";
 import { ClientProvider } from "../clientContext";
+import { NavigationChromeProvider } from "../navigationChrome";
 import { MOBILE_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import railStyles from "./Rail.module.css";
@@ -274,7 +275,11 @@ describe("resizable width", () => {
         removeEventListener: () => {},
       })),
     );
-    render(<RailHost />);
+    render(
+      <NavigationChromeProvider value={vi.fn()}>
+        <RailHost />
+      </NavigationChromeProvider>,
+    );
     expect(screen.getByTestId("rail")).toBeTruthy();
     expect(screen.queryByTestId("rail-search")).toBeNull();
     expect(screen.getByRole("searchbox")).toBeTruthy();
@@ -282,6 +287,23 @@ describe("resizable width", () => {
     const body = document.querySelector(`.${railStyles.body}`);
     expect(railStyles.parentScrollBody).toBeTruthy();
     expect(body?.className.split(/\s+/)).toContain(railStyles.parentScrollBody);
+  });
+
+  test("docked tablet board outside the drawer keeps the rail as its own scroll owner", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((media: string) => ({
+        media,
+        matches: media === MOBILE_QUERY,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })),
+    );
+    render(<RailHost />);
+    const rail = screen.getByTestId("rail");
+    const body = document.querySelector(`.${railStyles.body}`);
+    expect(rail.className.split(/\s+/)).not.toContain(railStyles.parentScrollRail);
+    expect(body?.className.split(/\s+/)).not.toContain(railStyles.parentScrollBody);
   });
 });
 
