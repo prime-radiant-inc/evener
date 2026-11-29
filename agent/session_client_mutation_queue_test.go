@@ -3090,6 +3090,98 @@ func TestClientMutationFileInFlightTakeoverPromotesIdempotently(t *testing.T) {
 	}
 }
 
+// TestClientMutationFilePromotionFailureRejectsAndReleasesReservations pins
+// that a known promotion failure after phase-1 reservation durably rejects the
+// mutation and releases its queue and budget reservations, leaving previously
+// queued entries available for execution, cancellation, promotion, or a fresh
+// drain (even across reload).
+func TestClientMutationFilePromotionFailureRejectsAndReleasesReservations(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	queued, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-queued-survivor",
+		Input:            []appwire.InputItem{{Type: "text", Text: "wait for me"}},
+	})
+	if err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	entryID := queued.Receipt.QueueEntryIDs[0]
+
+	// Occupy both the sanitized name and its SHA fallback with distinct bytes
+	// so staging succeeds and promotion fails deterministically.
+	data := []byte("cannot link me")
+	uploads, _, err := s.ensureUploadsDir()
+	if err != nil {
+		t.Fatalf("ensureUploadsDir: %v", err)
+	}
+	fallbackName := attachmentCollisionName("blocked.csv", sha256Hex(data))
+	for _, blocker := range []string{"blocked.csv", fallbackName} {
+		if err := os.WriteFile(filepath.Join(uploads, blocker), []byte("occupied-"+blocker), 0o600); err != nil {
+			t.Fatalf("write collision blocker %q: %v", blocker, err)
+		}
+	}
+
+	drainRev := s.clientMutations.snapshot().QueueRevision
+	_, drainErr := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+		ClientMutationID:      "cm-drain-promote-fail",
+		ExpectedQueueRevision: drainRev,
+		Input:                 fileInputMutation("drain with file", "blocked.csv", data, "1"),
+	})
+	if drainErr == nil {
+		t.Fatal("AcceptClientMutationDrainAsSteer succeeded despite blocked promotion targets, want error")
+	}
+	var wireErr appwire.WireError
+	if !errors.As(drainErr, &wireErr) {
+		t.Fatalf("drain promotion failure = %T (%v), want typed WireError", drainErr, drainErr)
+	}
+	errData, ok := appwire.ErrorDataOf(wireErr.Data)
+	if !ok || errData.Cause != appwire.JournaledRejectionCause {
+		t.Fatalf("drain promotion failure error data = %+v, want cause %q", errData, appwire.JournaledRejectionCause)
+	}
+
+	snap := s.clientMutations.snapshot()
+	failedRec := snap.Journal["cm-drain-promote-fail"]
+	if failedRec.OperationState != clientMutationOperationRejected {
+		t.Fatalf("failed drain operation state = %q, want %q", failedRec.OperationState, clientMutationOperationRejected)
+	}
+	if clientMutationQueueEntryReserved(&snap, entryID) {
+		t.Fatalf("queued entry %q stayed reserved after promotion failure", entryID)
+	}
+
+	// Also verify a failed turn/start releases its BudgetReservations slot.
+	_, startErr := s.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "cm-start-promote-fail",
+		Input:            fileInputMutation("start with file", "blocked.csv", data, "1"),
+	})
+	if startErr == nil {
+		t.Fatal("AcceptClientMutationStart succeeded despite blocked promotion targets, want error")
+	}
+	snap = s.clientMutations.snapshot()
+	if _, reserved := snap.BudgetReservations["cm-start-promote-fail"]; reserved {
+		t.Fatal("failed turn/start left a budget reservation behind")
+	}
+
+	// Simulate daemon restart by reloading persisted snapshot and confirming the
+	// queued entry can still be promoted or cancelled freely.
+	reloaded, err := loadClientMutationSnapshotFS(s.clientMutations.fs, s.stateDir, s.ID())
+	if err != nil {
+		t.Fatalf("reload mutation snapshot: %v", err)
+	}
+	if clientMutationQueueEntryReserved(&reloaded, entryID) {
+		t.Fatalf("queued entry %q stayed reserved after reload", entryID)
+	}
+	if _, err := s.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{
+		ClientMutationID: "cm-cancel-after-fail",
+		Index:            0,
+		ExpectedEntryID:  entryID,
+	}); err != nil {
+		t.Fatalf("cancel queued entry after failed drain promotion: %v", err)
+	}
+}
+
 // TestClientMutationFileDrainAndPromoteCarryFiles pins that attachments follow
 // queued input into steering, and that both status readers report the same
 // durable receipt for an ID-only reconnect.

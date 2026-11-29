@@ -414,10 +414,14 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		effectWithFiles = func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 			// Preconditions have passed, so this promotion is the mutation's
 			// durable effect. A crash takeover re-runs it, and promotion
-			// dedupes identical bytes.
+			// dedupes identical bytes. A known promotion failure rejects the
+			// record durably and releases phase-1 reservations so queued
+			// entries and turn budget never stay wedged in flight.
 			files, promoteErr := promoteClientMutationFiles(uploadsDir, staged)
 			if promoteErr != nil {
-				return promoteErr
+				delete(snapshot.BudgetReservations, record.ClientMutationID)
+				rejectClientMutation(record, appwire.InternalError("materialize attached files: "+promoteErr.Error()))
+				return nil
 			}
 			record.Files = append(record.Files, files...)
 			if effect == nil {
