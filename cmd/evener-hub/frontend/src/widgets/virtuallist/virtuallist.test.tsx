@@ -1809,6 +1809,128 @@ describe("anchorToEnd", () => {
     },
   );
 
+  test("a touch whose row leaves the tree ends on the pointer's own end", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      await act(async () => vi.advanceTimersByTime(200));
+      fireEvent.touchStart(scene.root);
+      await scene.grow(100, 30);
+      expect(scene.root.scrollTop).toBe(6100);
+      // The touched row unmounts mid-gesture, so its touchend bubbles through a
+      // detached subtree and never reaches the port. The touch pointer's own
+      // end is still delivered by hit-testing.
+      fireEvent.pointerUp(scene.root, { pointerType: "touch" });
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6130);
+      expect(scene.current().scrollOffset).toBe(6130);
+    } finally {
+      scene.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  // The reader can leave the deferred leaf without leaving its row: a row may
+  // hold several entries, and a fling can land on an earlier one.
+  test("a fling that lands on an earlier leaf in the same crossing row drops the deferred correction", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 1000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-first]": { top: 40, height: 40 },
+        "[data-second]": { top: 140, height: 40 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      const rowRect = rowElement.getBoundingClientRect();
+      return {
+        row: 1,
+        id: "entry-1",
+        offset: rowRect.top - element.getBoundingClientRect().top,
+        offsetInRow: 0,
+        height: rowRect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <div data-view-anchor-id={`entry-${index}`}>
+            <div data-message-body="">
+              <p data-first="">first {index}</p>
+              <p data-second="">second {index}</p>
+            </div>
+          </div>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      // The reader rests on the second paragraph at the top of the viewport.
+      await scroll(6140);
+      fireEvent.touchStart(root);
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) + 100;
+      geometry.entryBoxes["[data-second]"].top += 100;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6140);
+      // The fling lands on the earlier paragraph, still inside the same row.
+      await scroll(6040);
+      fireEvent.touchEnd(root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(root.scrollTop).toBe(6040);
+      expect(current().scrollOffset).toBe(6040);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
   // A turn row can hold several entries. The reading point names the entry
   // the reader is looking at, and a later entry's movement is content below
   // them, not growth above their reading line.

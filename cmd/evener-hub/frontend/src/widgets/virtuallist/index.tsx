@@ -316,22 +316,18 @@ export function VirtualList({
   // by the measurement wrapper immediately before upstream calls the rule.
   const measuredKeySnapshotRef = useRef<{ key: ItemKey; wasMeasured: boolean } | null>(null);
   // The leaf block the reader's eye rests on inside the recorded reading row,
-  // and its place relative to that row's top. Growth above it moves it down
-  // inside the row, however the row itself moved on screen.
+  // and its place relative to that row's top. Content above it changing size
+  // moves it inside the row, however the row itself moved on screen.
   const readingBlockRef = useRef<{ row: number; element: HTMLElement; offsetInRow: number } | null>(null);
-  // Compensation already written for the current reading layout, so several
-  // measurements in one commit do not each re-pay the earlier growth.
-  const pendingCrossingAdjustmentRef = useRef(0);
-  const pendingCrossingCommitRef = useRef(false);
-  const deferredPartialAdjustmentRef = useRef(0);
-  // The crossing row's top when its growth was deferred, so a reader who ends
-  // up above that row is not pulled back down to compensate content they left.
-  const deferredPartialRowStartRef = useRef<number | undefined>(undefined);
+  // The leaf a size change was deferred for during an iOS gesture, kept with
+  // the place it held before the change. Its identity is how the flush knows
+  // the reader is still on that content.
+  const deferredCrossingRef = useRef<{ element: HTMLElement; offsetInRow: number } | null>(null);
   const selfWriteRef = useRef<{ target: number } | null>(null);
   const iosTouchingRef = useRef(false);
   const iosJustTouchEndedRef = useRef(false);
   const layoutContextRef = useRef<{ widthBucket: number } | null>(null);
-  const flushDeferredPartialRef = useRef<() => void>(() => {});
+  const flushDeferredCrossingRef = useRef<() => void>(() => {});
   const recordReadingPointRef = useRef<() => void>(() => {});
 
   // The reading point is the one the reader had when they last moved. A
@@ -350,7 +346,6 @@ export function VirtualList({
     if (!force && !viewportChanged && recordedReadingTopRef.current === port.scrollTop) return;
     recordedReadingTopRef.current = port.scrollTop;
     readingPointRef.current = readingPoint?.();
-    pendingCrossingAdjustmentRef.current = 0;
     readingBlockRef.current = null;
     const point = readingPointRef.current;
     if (!point) return;
@@ -399,11 +394,8 @@ export function VirtualList({
       pendingProgrammaticScrollRef.current = true;
     }
     if (options.adjustments === undefined) {
-      // An absolute command supersedes any deferred or pending compensation.
-      deferredPartialAdjustmentRef.current = 0;
-      deferredPartialRowStartRef.current = undefined;
-      pendingCrossingAdjustmentRef.current = 0;
-      pendingCrossingCommitRef.current = false;
+      // An absolute command supersedes any deferred compensation.
+      deferredCrossingRef.current = null;
       selfWriteRef.current = null;
     }
     elementScroll(offset, options, instance);
@@ -421,45 +413,15 @@ export function VirtualList({
         : null;
   };
 
-  const applyPartialAdjustment = (
-    instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
-    offset: number,
-    delta: number,
-  ) => {
-    pendingCrossingAdjustmentRef.current += delta;
-    pendingCrossingCommitRef.current = true;
-    writeScroll(offset, { adjustments: delta, behavior: undefined }, instance);
-    // The rule decides from the intended offset, which includes adjustments
-    // the browser cannot accept until the sizer commits.
-    instance.scrollOffset = Math.max(0, offset + delta);
-  };
-
-  // The core reports a momentum fling through isScrolling until its own 150ms
-  // tail lapses, so a touch that ended long ago can still be moving the port.
-  const adjustCrossingRow = (
-    instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
-    offset: number,
-    delta: number,
-    rowStart: number,
-  ) => {
-    if (isIosWebKit() && (iosTouchingRef.current || iosJustTouchEndedRef.current || instance.isScrolling)) {
-      const starting = deferredPartialAdjustmentRef.current === 0;
-      deferredPartialAdjustmentRef.current += delta;
-      deferredPartialRowStartRef.current = starting
-        ? rowStart
-        : Math.min(deferredPartialRowStartRef.current ?? rowStart, rowStart);
-      pendingCrossingCommitRef.current = true;
-      return;
-    }
-    applyPartialAdjustment(instance, offset, delta);
-  };
-
-  // A partial adjustment deferred through an iOS touch gesture lands once the
+  // A crossing correction deferred through an iOS gesture lands once the
   // gesture and its momentum tail have settled, added to wherever the reader
-  // ended up.
-  const flushDeferredPartial = () => {
-    const deferred = deferredPartialAdjustmentRef.current;
-    if (deferred === 0) return;
+  // ended up. A reader who left the deferred leaf, or ended above its row, is
+  // reading something else and keeps their place. One correction is measured
+  // from the committed geometry, so several measurements in the gesture pay
+  // for the content above the leaf once.
+  const flushDeferredCrossing = () => {
+    const deferred = deferredCrossingRef.current;
+    if (deferred === null) return;
     const port = scrollRef.current;
     if (!port || !virtualizer.scrollElement) return;
     if (virtualizer.isScrolling || iosTouchingRef.current || iosJustTouchEndedRef.current) return;
@@ -468,24 +430,27 @@ export function VirtualList({
     // Rubber-banding and the overscroll restore themselves; writing there
     // fights the bounce and lands on the wrong offset.
     if (current < 0 || current > max) return;
-    const rowStart = deferredPartialRowStartRef.current;
-    if (rowStart !== undefined && current <= rowStart) {
-      // The fling carried the reader above the crossing row, so the growth it
-      // deferred is no longer above their reading line; pushing the delta
-      // would drag them back down into content they left.
-      deferredPartialAdjustmentRef.current = 0;
-      deferredPartialRowStartRef.current = undefined;
-      pendingCrossingCommitRef.current = false;
+    deferredCrossingRef.current = null;
+    const rowElement = deferred.element.closest<HTMLElement>("[data-index]");
+    if (
+      !deferred.element.isConnected ||
+      rowElement === null ||
+      readingBlockRef.current?.element !== deferred.element ||
+      rowElement.getBoundingClientRect().top >= port.getBoundingClientRect().top
+    ) {
       return;
     }
+    const inRow = deferred.element.getBoundingClientRect().top - rowElement.getBoundingClientRect().top;
+    const displacement = Math.round(inRow - deferred.offsetInRow);
+    if (displacement === 0) return;
     const pending = clampedScrollRef.current;
-    deferredPartialAdjustmentRef.current = 0;
-    deferredPartialRowStartRef.current = undefined;
-    applyPartialAdjustment(virtualizer, Math.max(current, pending?.offset ?? 0), deferred);
+    const target = Math.max(current, pending?.offset ?? 0);
+    writeScroll(target, { adjustments: displacement, behavior: undefined }, virtualizer);
+    virtualizer.scrollOffset = Math.max(0, target + displacement);
     if (hasCommittedGeometry(virtualizer, measuredHeightsRef.current)) recordReadingPoint(true);
   };
   useLayoutEffect(() => {
-    flushDeferredPartialRef.current = flushDeferredPartial;
+    flushDeferredCrossingRef.current = flushDeferredCrossing;
     recordReadingPointRef.current = () => recordReadingPoint();
   });
 
@@ -561,13 +526,22 @@ export function VirtualList({
                   const previous = instance.scrollOffset;
                   if (previous !== null && offset !== previous) backwardMovementRef.current = offset < previous;
                   recordReadingPointRef.current();
+                  // A deferred correction belongs to the leaf it was measured
+                  // for. A reader who moved onto other content, even inside
+                  // the same row, is not waiting for that content to settle.
+                  if (
+                    deferredCrossingRef.current !== null &&
+                    readingBlockRef.current?.element !== deferredCrossingRef.current.element
+                  ) {
+                    deferredCrossingRef.current = null;
+                  }
                   // A port move redefines where the reader is; the row pinned
                   // across a count change need not stay mounted off-window.
                   pinnedReadingKeyRef.current = undefined;
                 }
                 publish(offset, isScrolling);
               }
-              flushDeferredPartialRef.current();
+              flushDeferredCrossingRef.current();
             });
             return () => {
               if (publishOffsetRef.current === publish) publishOffsetRef.current = null;
@@ -640,9 +614,10 @@ export function VirtualList({
     getItemKey,
     rangeExtractor,
     onChange: (instance, sync) => {
-      // A clamped write and a crossing commit both name an offset the port
-      // cannot hold yet, so the committed geometry below is the baseline.
-      if (!pendingCrossingCommitRef.current && clampedScrollRef.current === null) recordReadingPoint();
+      // A clamped write and a deferred crossing correction both name an offset
+      // the port cannot hold yet, so the committed geometry below is the
+      // baseline.
+      if (deferredCrossingRef.current === null && clampedScrollRef.current === null) recordReadingPoint();
       onChange?.(instance, sync);
     },
     ...geometryOptions,
@@ -733,9 +708,10 @@ export function VirtualList({
     // Row translations and the viewport commit here, after any upstream
     // onChange already ran with the pre-commit geometry. A snapshot taken
     // mid-compensation names a position the reader never held, so replace it
-    // with the committed one.
+    // with the committed one. A deferred crossing correction owns its leaf
+    // until it lands, even if this commit inserted content above the leaf.
     if (
-      !pendingCrossingCommitRef.current &&
+      deferredCrossingRef.current === null &&
       clampedScrollRef.current === null &&
       hasCommittedGeometry(virtualizer, measuredHeightsRef.current)
     ) {
@@ -756,11 +732,10 @@ export function VirtualList({
       if (flushed) port.scrollTop = pending.offset;
     }
     if (
-      (flushed || pendingCrossingCommitRef.current) &&
+      flushed &&
+      deferredCrossingRef.current === null &&
       hasCommittedGeometry(virtualizer, measuredHeightsRef.current)
     ) {
-      pendingCrossingCommitRef.current = false;
-      pendingCrossingAdjustmentRef.current = 0;
       recordReadingPoint(true);
     }
   });
@@ -850,10 +825,10 @@ export function VirtualList({
   // A leaf block inside a backward crossing row moved because content above it
   // changed size, so compensate exactly that signed displacement. Content
   // below the reading line arrived after the reader and leaves their place
-  // alone.
+  // alone. During an iOS gesture the correction is deferred to the leaf's
+  // settled place instead of being written through the finger.
   const crossingDecision = (
     item: { index: number; key: ItemKey; start: number; end: number },
-    delta: number,
     instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
     offset: number,
   ): boolean | undefined => {
@@ -869,27 +844,21 @@ export function VirtualList({
     const rowElement = block.element.closest<HTMLElement>("[data-index]");
     if (!rowElement) return undefined;
     const displacement =
-      block.element.getBoundingClientRect().top -
-      rowElement.getBoundingClientRect().top -
-      block.offsetInRow -
-      pendingCrossingAdjustmentRef.current;
+      block.element.getBoundingClientRect().top - rowElement.getBoundingClientRect().top - block.offsetInRow;
     if (Math.abs(displacement) <= 1) return false;
-    // A size change entirely above the reading line is what the shared rule
-    // already compensates.
-    if (Math.abs(displacement - delta) <= 1.5) {
-      // During a touch or its momentum tail the core defers its own
-      // adjustment. Record the crossing row's start on this path too, so the
-      // deferred delta is dropped when the fling carries the reader above the
-      // row instead of dragging them back down.
-      if (isIosWebKit() && (iosTouchingRef.current || iosJustTouchEndedRef.current || instance.isScrolling)) {
-        adjustCrossingRow(instance, offset, Math.round(delta), item.start);
-        return false;
-      }
-      return true;
+    if (isIosWebKit() && (iosTouchingRef.current || iosJustTouchEndedRef.current || instance.isScrolling)) {
+      // Keep the first baseline for the whole gesture: later measurements in
+      // the same gesture measure the same leaf from the place it started.
+      deferredCrossingRef.current ??= { element: block.element, offsetInRow: block.offsetInRow };
+      return false;
     }
     const adjustment = Math.round(displacement);
     if (adjustment === 0) return false;
-    adjustCrossingRow(instance, offset, adjustment, item.start);
+    // Later changes in this batch measure against the place this leaf now
+    // holds, so the compensation is paid once.
+    block.offsetInRow += adjustment;
+    writeScroll(offset, { adjustments: adjustment, behavior: undefined }, instance);
+    instance.scrollOffset = Math.max(0, offset + adjustment);
     return false;
   };
 
@@ -908,7 +877,7 @@ export function VirtualList({
         const wasMeasured =
           snapshot?.wasMeasured ?? (instance.itemSizeCache.has(item.key) || measuredKeysRef.current.has(item.key));
         if (wasMeasured && backward && item.start < offset && item.end > offset) {
-          const decision = crossingDecision(item, _delta, instance, offset);
+          const decision = crossingDecision(item, instance, offset);
           if (decision !== undefined) return decision;
         }
         // With no leaf to follow, a shrinking crossing row keeps its top edge.
@@ -996,24 +965,34 @@ export function VirtualList({
       }
     };
     // A cancelled touch ends the gesture too; without this the deferral would
-    // outlive the gesture and hold a compensation until the next touch.
-    const onTouchEnd = () => {
+    // outlive the gesture and hold a compensation until the next touch. The
+    // touched row can also leave the tree mid-fling, and then touchend bubbles
+    // only through its detached subtree, never reaching this port: the touch
+    // pointer's own end is the one that still arrives.
+    const onTouchEnd = (event: Event) => {
+      if ("pointerType" in event && (event as PointerEvent).pointerType !== "touch") return;
+      if (!iosTouchingRef.current) return;
       iosTouchingRef.current = false;
       if (!isIosWebKit()) return;
+      if (timer !== null) window.clearTimeout(timer);
       iosJustTouchEndedRef.current = true;
       timer = window.setTimeout(() => {
         timer = null;
         iosJustTouchEndedRef.current = false;
-        flushDeferredPartialRef.current();
+        flushDeferredCrossingRef.current();
       }, IOS_TOUCH_SETTLE_MS);
     };
     port.addEventListener("touchstart", onTouchStart, { passive: true });
     port.addEventListener("touchend", onTouchEnd, { passive: true });
     port.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    port.addEventListener("pointerup", onTouchEnd);
+    port.addEventListener("pointercancel", onTouchEnd);
     return () => {
       port.removeEventListener("touchstart", onTouchStart);
       port.removeEventListener("touchend", onTouchEnd);
       port.removeEventListener("touchcancel", onTouchEnd);
+      port.removeEventListener("pointerup", onTouchEnd);
+      port.removeEventListener("pointercancel", onTouchEnd);
       if (timer !== null) window.clearTimeout(timer);
       iosTouchingRef.current = false;
       iosJustTouchEndedRef.current = false;
