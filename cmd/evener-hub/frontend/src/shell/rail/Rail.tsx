@@ -70,13 +70,14 @@ import {
 import { holdLiveBands, liveBandNodes, railLiveBands } from "./liveBands";
 import { comparePinSections } from "./PinSectionPicker";
 import styles from "./Rail.module.css";
+import { RailCreateButton } from "./RailCreateButton";
 import { RailNavigationActions } from "./RailNavigationActions";
 import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "./RailResizeHandle";
 import { RailFlatContext, RailRow, type RailRowActions } from "./RailRow";
 import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY, TEST_RUNS_SECTION_KEY } from "./railExpansion";
 import { countSessionNodes, createRailFilterContext, filterRailNodes } from "./railFilter";
 import { useHideRailCreateAction, useRailHeaderAction } from "./railHeaderAction";
-import { MoreIcon, PlusIcon, SidebarIcon, TuneIcon } from "./railIcons";
+import { MoreIcon, SidebarIcon, TuneIcon } from "./railIcons";
 import {
   archivedCount,
   archivedProjectNodes,
@@ -111,7 +112,6 @@ import {
   withArchivedLists,
 } from "./railResources";
 import { isTopLevelSession } from "./sessionKind";
-import { useIPhoneCreateButton } from "./useIPhoneCreateButton";
 import { usePinSectionDialogs } from "./usePinSectionDialogs";
 import { useProjectRootLoads } from "./useProjectRootLoads";
 import { useRailReveal } from "./useRailReveal";
@@ -130,7 +130,7 @@ const CLASS = {
   section: requireClass(styles.section, "Rail.module.css", "section"),
   organizeRow: requireClass(styles.organizeRow, "Rail.module.css", "organizeRow"),
   organizePanel: requireClass(styles.organizePanel, "Rail.module.css", "organizePanel"),
-  newSessionRow: requireClass(styles.newSessionRow, "Rail.module.css", "newSessionRow"),
+  railFooter: requireClass(styles.railFooter, "Rail.module.css", "railFooter"),
   archiveOverflowObserver: requireClass(styles.archiveOverflowObserver, "Rail.module.css", "archiveOverflowObserver"),
 };
 
@@ -567,7 +567,6 @@ function NavigationRail({
   const bodyRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const hideCreateAction = useHideRailCreateAction();
-  const createButton = useIPhoneCreateButton(railRef);
   const overflowPagesInFlight = useRef(new Set<string>());
   const state = { ...navigationStore.getState(), resources: resourcesState, expanded };
   const archivedLists = useArchivedLists();
@@ -1319,28 +1318,13 @@ function NavigationRail({
               )}
             </>
           )}
-          {/* The session list's floating New-session action. Last child of the
-              scroll body across desktop, tablet, and mobile so its sticky row
-              pins to whichever box owns scrolling while rows scroll beneath it
-              and clear it at maximum scroll. */}
-          {!hideCreateAction && (
-            <div className={CLASS.newSessionRow}>
-              <IconButton
-                variant="primary"
-                size="md"
-                data-testid="rail-new-session"
-                ref={createButton.ref}
-                aria-hidden={createButton.shown || undefined}
-                tabIndex={createButton.shown ? -1 : undefined}
-                style={createButton.shown ? { opacity: 0 } : undefined}
-                label="New session"
-                icon={<PlusIcon />}
-                onClick={() => navigate("/new")}
-              />
-            </div>
-          )}
         </div>
       </RailTickProvider>
+      {!hideCreateAction && !parentOwnsScroll && (
+        <div className={CLASS.railFooter}>
+          <RailCreateButton containerRef={railRef} onCreate={() => navigate("/new")} />
+        </div>
+      )}
       {pinSectionDialogs.dialogs}
       <ConfirmDialog
         open={deleteTarget !== null}

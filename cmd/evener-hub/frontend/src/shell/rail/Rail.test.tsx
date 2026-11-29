@@ -53,7 +53,7 @@ import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { archiveSessionIdentity, Rail } from "./Rail";
 import railStyles from "./Rail.module.css";
 import { EXPANSION_STORAGE_KEY, loadExpansion } from "./railExpansion";
-import { RailCreateActionProvider } from "./railHeaderAction";
+import { RailCreateActionProvider, RailHeaderActionProvider } from "./railHeaderAction";
 import * as railNodeExports from "./railNodes";
 import { projectNodes } from "./railNodes";
 import { RailRenderObserver } from "./railRenderObserver";
@@ -1004,55 +1004,80 @@ describe("resource-backed Rail", () => {
     expect(rule).toContain("padding-bottom: calc(var(--space-2) + var(--dock-clearance))");
   });
 
-  test.each(["rail", "parent"] as const)(
-    "the New-session action floats as the body's last row in %s scroll mode, not in the header",
-    (scrollOwner) => {
-      installState([sectionResource("live", [summary({ title: "Live resource" })])]);
-      const { container } = render(<Rail scrollOwner={scrollOwner} />);
+  test("renders New session in a sibling .railFooter after .body when rail owns scrolling, and omits it when parent owns scrolling", () => {
+    installState([sectionResource("live", [summary({ title: "Live resource" })])]);
+    const { container, unmount } = render(<Rail scrollOwner="rail" />);
 
-      const button = screen.getByRole("button", { name: "New session" });
-      expect(button.getAttribute("data-testid")).toBe("rail-new-session");
-      const body = container.querySelector(`.${railStyles.body}`);
-      expect(body?.contains(button)).toBe(true);
-      expect(body?.lastElementChild?.className.split(/\s+/)).toContain(railStyles.newSessionRow);
-      expect(container.querySelector(`.${railStyles.header}`)?.contains(button)).toBe(false);
-      expect(button.classList.contains(buttonStyles.primary ?? "")).toBe(true);
-      expect(button.classList.contains(buttonStyles.secondary ?? "")).toBe(false);
-      expect(button.querySelector("svg")).toBeTruthy();
-      expect(button.textContent).toBe("");
+    const rail = screen.getByTestId("rail");
+    const button = screen.getByRole("button", { name: "New session" });
+    expect(button.getAttribute("data-testid")).toBe("rail-new-session");
+    const body = container.querySelector(`.${railStyles.body}`);
+    const footer = container.querySelector(`.${railStyles.railFooter}`);
+    expect(body).not.toBeNull();
+    expect(footer).not.toBeNull();
+    expect(body?.contains(button)).toBe(false);
+    expect(footer?.contains(button)).toBe(true);
+    expect(footer?.parentElement).toBe(rail);
+    expect(body!.compareDocumentPosition(footer!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(container.querySelector(`.${railStyles.header}`)?.contains(button)).toBe(false);
+    expect(button.classList.contains(buttonStyles.primary ?? "")).toBe(true);
+    expect(button.classList.contains(buttonStyles.secondary ?? "")).toBe(false);
+    expect(button.querySelector("svg")).toBeTruthy();
+    expect(button.textContent).toBe("");
 
+    try {
       fireEvent.click(button);
       expect(`${window.location.pathname}${window.location.search}`).toBe("/new");
+    } finally {
       window.history.replaceState({}, "", "/");
-    },
-  );
+    }
+    unmount();
 
-  test("the floating New-session row stays sticky, pass-through, dock-aware, and glued to the bottom on short lists", () => {
+    // Docked tablet board keeps scrollOwner="rail" (via RailHost outside the drawer) and renders .railFooter beside .body.
+    const boardRender = render(
+      <RailHeaderActionProvider value={<button type="button">Board</button>}>
+        <Rail scrollOwner="rail" />
+      </RailHeaderActionProvider>,
+    );
+    const boardButton = screen.getByTestId("rail-new-session");
+    const boardBody = boardRender.container.querySelector(`.${railStyles.body}`);
+    expect(boardBody?.contains(boardButton)).toBe(false);
+    boardRender.unmount();
+
+    // Sheet drawer delegates both scrolling and footer ownership to MobilePanel.
+    render(<Rail scrollOwner="parent" />);
+    expect(screen.queryByTestId("rail-new-session")).toBeNull();
+  });
+
+  test("the non-overlapping .railFooter stays flex-none, right-aligned, dock-aware, and aligned with docked composer actions", () => {
     const railDir = dirname(fileURLToPath(import.meta.url));
     const css = readFileSync(join(railDir, "Rail.module.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
     const body = css.match(/\.body\s*\{([^}]*)\}/)?.[1];
     expect(body).toBeDefined();
     expect(body).toMatch(/display:\s*flex/);
     expect(body).toMatch(/flex-direction:\s*column/);
-    expect(body).toMatch(/padding:\s*var\(--space-2\)\s+0\s+calc\(var\(--space-2\)\s*\+\s*var\(--dock-clearance\)\)/);
+    expect(body).toMatch(/padding:\s*var\(--space-2\)\s+0\s*;/);
 
     const hostRail = css.match(/\.parentScrollRail\s*\{([^}]*)\}/)?.[1];
     expect(hostRail).toBeDefined();
     expect(hostRail).toMatch(/min-height:\s*100%/);
 
-    const row = css.match(/\.newSessionRow\s*\{([^}]*)\}/)?.[1];
-    expect(row).toBeDefined();
-    expect(row).toMatch(/position:\s*sticky/);
-    expect(row).toMatch(/bottom:\s*calc\(var\(--space-2\)\s*\+\s*var\(--dock-clearance\)\)/);
-    expect(row).toMatch(/flex:\s*none/);
-    expect(row).toMatch(/margin-top:\s*auto/);
-    expect(row).toMatch(/display:\s*flex/);
-    expect(row).toMatch(/justify-content:\s*flex-end/);
-    expect(row).toMatch(/z-index:\s*var\(--z-raised\)/);
-    expect(row).toMatch(/pointer-events:\s*none/);
-    const optIn = css.match(/\.newSessionRow\s*>\s*\*\s*\{([^}]*)\}/)?.[1];
-    expect(optIn).toBeDefined();
-    expect(optIn).toMatch(/pointer-events:\s*auto/);
+    const footer = css.match(/\.railFooter\s*\{([^}]*)\}/)?.[1];
+    expect(footer).toBeDefined();
+    expect(footer).toMatch(/flex:\s*none/);
+    expect(footer).toMatch(/display:\s*flex/);
+    expect(footer).toMatch(/justify-content:\s*flex-end/);
+    expect(footer).toMatch(
+      /padding:\s*var\(--space-2\)\s+var\(--space-2\)\s+calc\(var\(--space-2\)\s*\+\s*var\(--dock-clearance\)\)/,
+    );
+    const boardFooter = css.match(/:global\(\[data-board="visible"\]\)\s*\.railFooter\s*\{([^}]*)\}/)?.[1];
+    expect(boardFooter).toMatch(
+      /padding-bottom:\s*calc\(var\(--dock-clearance\)\s*\+\s*var\(--composer-action-inset\)\)/,
+    );
+    const dockedFooter = css.match(/:global\(body\[data-docked-composer-action\]\)\s*\.railFooter\s*\{([^}]*)\}/)?.[1];
+    expect(dockedFooter).toMatch(
+      /padding-bottom:\s*calc\(var\(--docked-composer-action-center\)\s*-\s*var\(--tap-min\)\s*\/\s*2\)/,
+    );
 
     const panelCss = readFileSync(join(railDir, "../mobile/MobilePanel.module.css"), "utf8").replace(
       /\/\*[\s\S]*?\*\//g,
@@ -1061,6 +1086,9 @@ describe("resource-backed Rail", () => {
     const flushBody = panelCss.match(/\.flushBody\s*\{([^}]*)\}/)?.[1];
     expect(flushBody).toMatch(/flex:\s*1 1 auto/);
     expect(flushBody).toMatch(/min-height:\s*0/);
+    const drawerFooter = panelCss.match(/\.drawerFooter\s*\{([^}]*)\}/)?.[1];
+    expect(drawerFooter).toMatch(/justify-content:\s*flex-end/);
+    expect(drawerFooter).toMatch(/padding-bottom:\s*var\(--dock-clearance\)/);
   });
   test("shows the settled empty state in v2 mode", () => {
     const empty = emptyManifest();
