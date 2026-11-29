@@ -14,8 +14,9 @@ import (
 type hostAttachRecord struct {
 	midAttach bool
 	lastErr   string
-	// lastDiagnostic is the structured classification of the last EventFailed,
-	// with lastErr carrying its Summary for readers of the plain field.
+	// lastDiagnostic is the structured classification of the last failed attach
+	// attempt (terminal EventFailed or retryable post-failure EventState), with
+	// lastErr carrying its Summary for readers of the plain field.
 	lastDiagnostic *appwire.HostDiagnostic
 	known          appwire.HostRow // only the fact fields are read back
 	// retiredThrough fences the retained state to the entry generations that are
@@ -97,6 +98,11 @@ func (s *hostAttachState) observe(ev sshconn.Event) {
 			rec.midAttach = true
 		default:
 			rec.midAttach = false
+		}
+		if ev.Err != nil {
+			diag := classifyHostError(ev.Host, ev.Err)
+			rec.lastErr = diag.Summary
+			rec.lastDiagnostic = &diag
 		}
 	}
 }

@@ -697,7 +697,7 @@ func (m *Manager) lostAfterPublish(name string, stale *Channel) error {
 	} else if m.isClosed() {
 		return ErrManagerClosed
 	} else {
-		m.stateAfterFailedAttach(name, generation)
+		m.stateAfterFailedAttach(name, generation, errChannelDropped(name))
 	}
 	return errChannelDropped(name)
 }
@@ -1760,6 +1760,10 @@ func (m *Manager) emit(ev Event) {
 
 func (m *Manager) stateEvent(name string, s State) {
 	m.emit(Event{Host: name, Kind: EventState, State: s})
+}
+
+func (m *Manager) stateEventWithErr(name string, s State, err error) {
+	m.emit(Event{Host: name, Kind: EventState, State: s, Err: err})
 }
 
 func (m *Manager) attachEvent(name string, ch *Channel, s State) {

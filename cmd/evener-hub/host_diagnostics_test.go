@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -361,12 +362,12 @@ func TestHostDiagnosticWiring(t *testing.T) {
 	if stored.Result.Diagnostic.Code != appwire.HostDiagnosticCodeProtocolIncompatible {
 		t.Fatalf("code = %q, want %q", stored.Result.Diagnostic.Code, appwire.HostDiagnosticCodeProtocolIncompatible)
 	}
-	if stored.Result.Message != stored.Result.Diagnostic.Summary {
-		t.Fatalf("message %q differs from the diagnostic summary %q",
-			stored.Result.Message, stored.Result.Diagnostic.Summary)
+	if stored.Result.Message != stored.Result.Diagnostic.Detail {
+		t.Fatalf("message %q differs from the bounded verbatim diagnostic detail %q",
+			stored.Result.Message, stored.Result.Diagnostic.Detail)
 	}
-	if strings.HasPrefix(stored.Result.Message, "sshconn:") {
-		t.Fatalf("message %q leaks an internal package prefix", stored.Result.Message)
+	if strings.HasPrefix(stored.Result.Diagnostic.Summary, "sshconn:") {
+		t.Fatalf("summary %q leaks an internal package prefix", stored.Result.Diagnostic.Summary)
 	}
 	if !strings.Contains(stored.Result.Diagnostic.Detail, "fixture protocol detail") {
 		t.Fatalf("detail %q lost the raw error text", stored.Result.Diagnostic.Detail)
@@ -436,9 +437,9 @@ func TestOperationsLatestWire(t *testing.T) {
 		t.Fatalf("latest diagnostic code = %q, want %q",
 			response.Operations[0].Result.Diagnostic.Code, appwire.HostDiagnosticCodeRestartFailed)
 	}
-	if response.Operations[0].Result.Message != response.Operations[0].Result.Diagnostic.Summary {
-		t.Fatalf("latest message %q differs from its diagnostic summary %q",
-			response.Operations[0].Result.Message, response.Operations[0].Result.Diagnostic.Summary)
+	if response.Operations[0].Result.Message != response.Operations[0].Result.Diagnostic.Detail {
+		t.Fatalf("latest message %q differs from its bounded diagnostic detail %q",
+			response.Operations[0].Result.Message, response.Operations[0].Result.Diagnostic.Detail)
 	}
 }
 
@@ -458,4 +459,121 @@ func seedDiagnosticOperation(t *testing.T, store *hostops.Store, entry hostreg.H
 		t.Fatalf("Create(%s): %v", clientOperationID, err)
 	}
 	return outcome.Record
+}
+
+type hostKeyRefusingRunner struct{}
+
+func (hostKeyRefusingRunner) Start(context.Context, []string, io.Writer) (sshconn.Stdio, error) {
+	return nil, errors.New("unexpected Start")
+}
+
+func (hostKeyRefusingRunner) Run(context.Context, []string, io.Reader) ([]byte, error) {
+	return []byte("Host key verification failed.\n"), errors.New("exit status 255")
+}
+
+// TestRetryableHostKeyEnsurePopulatesAttachDiagnostic proves that a retryable
+// SSH preflight failure (such as an untrusted host key, which emits no
+// EventFailed so reconnects can continue) still projects a structured
+// ssh-host-key diagnostic onto HostRow and clears it on EventAttached.
+func TestRetryableHostKeyEnsurePopulatesAttachDiagnostic(t *testing.T) {
+	reg, err := hostreg.New([]hostreg.Host{{Name: "flower-garden", SSH: "fg.example", Generation: 1, IncarnationID: "inc-1"}})
+	if err != nil {
+		t.Fatalf("hostreg.New: %v", err)
+	}
+	state := newHostAttachState()
+	var sawFailed bool
+	manager := sshconn.New(reg, sshconn.Options{
+		Runner: hostKeyRefusingRunner{},
+		OnEvent: func(ev sshconn.Event) {
+			if ev.Kind == sshconn.EventFailed {
+				sawFailed = true
+			}
+			state.observe(ev)
+		},
+	})
+	t.Cleanup(func() { _ = manager.Close() })
+
+	_, ensureErr := manager.Ensure(context.Background(), "flower-garden")
+	if !errors.Is(ensureErr, sshconn.ErrSSHAuth) && !errors.Is(ensureErr, sshconn.ErrSSHStart) {
+		t.Fatalf("Ensure = %v, want retryable SSH failure", ensureErr)
+	}
+	if sawFailed {
+		t.Fatal("retryable SSH host-key failure must not emit terminal EventFailed")
+	}
+
+	row := appwire.HostRow{Name: "flower-garden"}
+	state.apply(&row, 1)
+	if row.MidAttach {
+		t.Fatalf("row.MidAttach = true after disconnected Ensure refusal, want false")
+	}
+	if row.LastAttachDiagnostic == nil || row.LastAttachDiagnostic.Code != appwire.HostDiagnosticCodeSSHHostKey {
+		t.Fatalf("row.LastAttachDiagnostic = %+v, want code %q", row.LastAttachDiagnostic, appwire.HostDiagnosticCodeSSHHostKey)
+	}
+	if row.LastAttachErr != row.LastAttachDiagnostic.Summary || row.LastAttachErr == "" {
+		t.Fatalf("row.LastAttachErr = %q, want diagnostic summary %q", row.LastAttachErr, row.LastAttachDiagnostic.Summary)
+	}
+	if !strings.Contains(row.LastAttachDiagnostic.Detail, "Host key verification failed.") {
+		t.Fatalf("row.LastAttachDiagnostic.Detail = %q, want verbatim SSH refusal", row.LastAttachDiagnostic.Detail)
+	}
+
+	state.observe(sshconn.Event{Host: "flower-garden", Kind: sshconn.EventAttached})
+	cleared := appwire.HostRow{Name: "flower-garden", Attached: true}
+	state.apply(&cleared, 1)
+	if cleared.LastAttachDiagnostic != nil || cleared.LastAttachErr != "" {
+		t.Fatalf("attached row = %+v, want retryable diagnostic cleared", cleared)
+	}
+}
+
+// TestOperationFailureMessagePreservesActionableCauseBesideDiagnostic proves
+// that both explicit operations and Ensure-triggered operations preserve the
+// actionable target/cause in Result.Message for clients that do not consume
+// Result.Diagnostic, while persisting the concise Summary and bounded Detail
+// in Result.Diagnostic.
+func TestOperationFailureMessagePreservesActionableCauseBesideDiagnostic(t *testing.T) {
+	entry := deployTestHost()
+	entry.Generation = 2
+	entry.IncarnationID = "inc-msg"
+	configPath := deployTestConfigPath(t, entry)
+	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{})
+
+	pushErr := fmt.Errorf("%w: host %q push /opt/evener/evener: exit status 1: permission denied", sshconn.ErrDeploy, entry.Name)
+
+	t.Run("explicit failOperation", func(t *testing.T) {
+		record := seedDiagnosticOperation(t, store, entry, "op-explicit-push")
+		m.failOperation(context.Background(), record.ID, entry.Name, pushErr)
+		stored, ok := store.Record(record.ID)
+		if !ok || stored.Result == nil || stored.Result.Diagnostic == nil {
+			t.Fatalf("stored record = %+v, want result and diagnostic", stored)
+		}
+		if !strings.Contains(stored.Result.Message, "/opt/evener/evener") || !strings.Contains(stored.Result.Message, "permission denied") {
+			t.Fatalf("Result.Message = %q, want actionable target and cause preserved for existing clients", stored.Result.Message)
+		}
+		if stored.Result.Diagnostic.Code != appwire.HostDiagnosticCodeDeployFailed {
+			t.Fatalf("diagnostic code = %q, want %q", stored.Result.Diagnostic.Code, appwire.HostDiagnosticCodeDeployFailed)
+		}
+		if strings.Contains(stored.Result.Diagnostic.Summary, "sshconn:") || strings.Contains(stored.Result.Diagnostic.Summary, "exit status 1") {
+			t.Fatalf("diagnostic summary %q leaked transport jargon", stored.Result.Diagnostic.Summary)
+		}
+		if stored.Result.Diagnostic.Detail != pushErr.Error() {
+			t.Fatalf("diagnostic detail = %q, want verbatim %q", stored.Result.Diagnostic.Detail, pushErr.Error())
+		}
+	})
+
+	t.Run("Ensure-triggered finishEnsureOperation", func(t *testing.T) {
+		record := seedDiagnosticOperation(t, store, entry, "op-ensure-push")
+		m.finishEnsureOperation(record.ID, entry.Name, hostops.KindDeploy, pushErr)
+		stored, ok := store.Record(record.ID)
+		if !ok || stored.Result == nil || stored.Result.Diagnostic == nil {
+			t.Fatalf("stored record = %+v, want result and diagnostic", stored)
+		}
+		if !strings.Contains(stored.Result.Message, "/opt/evener/evener") || !strings.Contains(stored.Result.Message, "permission denied") {
+			t.Fatalf("Result.Message = %q, want actionable target and cause preserved for existing clients", stored.Result.Message)
+		}
+		if stored.Result.Diagnostic.Code != appwire.HostDiagnosticCodeDeployFailed {
+			t.Fatalf("diagnostic code = %q, want %q", stored.Result.Diagnostic.Code, appwire.HostDiagnosticCodeDeployFailed)
+		}
+		if stored.Result.Diagnostic.Detail != pushErr.Error() {
+			t.Fatalf("diagnostic detail = %q, want verbatim %q", stored.Result.Diagnostic.Detail, pushErr.Error())
+		}
+	})
 }

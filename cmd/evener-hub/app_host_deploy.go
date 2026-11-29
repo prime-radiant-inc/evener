@@ -1259,10 +1259,11 @@ func (m *hubHostManager) recordTerminal(id string, state hostops.State, ok bool,
 // failOperation records the terminal outcome of a worker step that did not
 // succeed: the failure is classified into the record's structured diagnostic
 // and recorded as `failed` (§6: the record carries what could not be verified),
-// with the diagnostic's summary as the human message every result consumer
-// reads. A failure whose cause is the controller's own cancellation is the
-// shutdown's `interrupted` — a client disconnect never reaches here, because
-// the worker's context is not the RPC's.
+// while keeping the bounded verbatim cause in Result.Message so existing
+// clients that do not read Result.Diagnostic still show what to fix. A failure
+// whose cause is the controller's own cancellation is the shutdown's
+// `interrupted` — a client disconnect never reaches here, because the worker's
+// context is not the RPC's.
 func (m *hubHostManager) failOperation(ctx context.Context, id, hostName string, err error) {
 	if ctx.Err() != nil {
 		// The controller-lifetime context ended: a controller shutdown, never a
@@ -1273,7 +1274,11 @@ func (m *hubHostManager) failOperation(ctx context.Context, id, hostName string,
 		return
 	}
 	diag := classifyHostError(hostName, err)
-	m.recordTerminalDiagnostic(id, hostops.StateFailed, false, diag.Summary, &diag)
+	message := diag.Detail
+	if message == "" {
+		message = diag.Summary
+	}
+	m.recordTerminalDiagnostic(id, hostops.StateFailed, false, message, &diag)
 }
 
 // recordProgress appends one progress line; a failure to write it is logged,
@@ -1393,7 +1398,11 @@ func (m *hubHostManager) finishEnsureOperation(id, name string, kind hostops.Kin
 		m.recordTerminal(id, hostops.StateInterrupted, false, operationsShutdownNote)
 	default:
 		diag := classifyHostError(name, err)
-		m.recordTerminalDiagnostic(id, hostops.StateFailed, false, diag.Summary, &diag)
+		message := diag.Detail
+		if message == "" {
+			message = diag.Summary
+		}
+		m.recordTerminalDiagnostic(id, hostops.StateFailed, false, message, &diag)
 	}
 }
 
