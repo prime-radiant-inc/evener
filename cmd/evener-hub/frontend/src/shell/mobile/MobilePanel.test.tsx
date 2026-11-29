@@ -92,6 +92,22 @@ test("renders leading Hide Sessions button before Sessions heading and Settings 
   expect(onClose).toHaveBeenCalledOnce();
 });
 
+test("places Hide Sessions at the trailing end after Settings when dismissPlacement is trailing", () => {
+  render(<MobilePanel rail={<RailFixture />} open onClose={vi.fn()} dismissPlacement="trailing" />);
+
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  const header = dialog.querySelector("header");
+  expect(header).not.toBeNull();
+
+  const heading = within(header!).getByRole("heading", { level: 2, name: "Sessions" });
+  const settings = within(header!).getByRole("button", { name: "Settings" });
+  const hide = within(header!).getByRole("button", { name: "Hide Sessions" });
+
+  expect(heading.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(settings.compareDocumentPosition(hide) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+});
+
 test("renders edgeGutter inside the modal dialog FocusScope and omits header/Close when compactHeader is set", () => {
   render(
     <MobilePanel

@@ -7,8 +7,14 @@ import { useWorkspaceStore } from "../workspace";
 import { IPhoneSessionsToolbar } from "./IPhoneSessionsToolbar";
 import styles from "./MobilePanel.module.css";
 
-const SESSIONS_DISMISS_CONTROL: SheetDismissControl = {
+const LEADING_SESSIONS_DISMISS: SheetDismissControl = {
   placement: "leading",
+  icon: <SidebarIcon />,
+  label: "Hide Sessions",
+};
+
+const TRAILING_SESSIONS_DISMISS: SheetDismissControl = {
+  placement: "trailing",
   icon: <SidebarIcon />,
   label: "Hide Sessions",
 };
@@ -40,6 +46,7 @@ export interface MobilePanelProps {
   toolbarEdge?: "system" | null;
   edgeGutter?: ReactNode;
   compactHeader?: boolean;
+  dismissPlacement?: "leading" | "trailing";
 }
 
 export function MobilePanel({
@@ -50,6 +57,7 @@ export function MobilePanel({
   toolbarEdge,
   edgeGutter,
   compactHeader = false,
+  dismissPlacement = "leading",
 }: MobilePanelProps) {
   const panelAnchor = useRef<HTMLSpanElement>(null);
   const focusedPaneId = useWorkspaceStore((s) => s.focusedPaneId);
@@ -93,7 +101,13 @@ export function MobilePanel({
           onClose={onClose}
           title="Sessions"
           hideHeader={compactHeader}
-          dismissControl={!edgeGutter && !compactHeader ? SESSIONS_DISMISS_CONTROL : undefined}
+          dismissControl={
+            !edgeGutter && !compactHeader
+              ? dismissPlacement === "trailing"
+                ? TRAILING_SESSIONS_DISMISS
+                : LEADING_SESSIONS_DISMISS
+              : undefined
+          }
           headerActions={compactHeader ? undefined : <RailNavigationActions />}
           size="wide"
           panelClassName={panelClassName}

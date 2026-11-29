@@ -79,6 +79,7 @@ const SCRIM_CLASS: Record<OverlayPanelProps["motion"], string> = {
 const CLASS = {
   header: requireClass(styles.header, "dialog.module.css", "header"),
   headerWithActions: requireClass(styles.headerWithActions, "dialog.module.css", "headerWithActions"),
+  headerTrailingDismiss: requireClass(styles.headerTrailingDismiss, "dialog.module.css", "headerTrailingDismiss"),
   headerLeadingDismiss: requireClass(styles.headerLeadingDismiss, "dialog.module.css", "headerLeadingDismiss"),
   leadingDismiss: requireClass(styles.leadingDismiss, "dialog.module.css", "leadingDismiss"),
   headerActions: requireClass(styles.headerActions, "dialog.module.css", "headerActions"),
@@ -168,11 +169,14 @@ export function OverlayPanel({
   const closing = phase === "closing";
   const hasHeaderActions = Boolean(shown.headerActions);
   const leadingDismiss = shown.dismissControl?.placement === "leading";
+  const customDismiss = shown.dismissControl !== undefined;
   const headerLayoutClass = leadingDismiss
     ? CLASS.headerLeadingDismiss
-    : hasHeaderActions
-      ? CLASS.headerWithActions
-      : undefined;
+    : customDismiss
+      ? CLASS.headerTrailingDismiss
+      : hasHeaderActions
+        ? CLASS.headerWithActions
+        : undefined;
   const headerClass = [CLASS.header, headerClassName, headerLayoutClass].filter(Boolean).join(" ");
   const heading = (
     <h2 id={titleId} className={shown.hideHeader ? CLASS.visuallyHidden : CLASS.title}>
@@ -184,7 +188,7 @@ export function OverlayPanel({
       label={shown.dismissControl?.label ?? "Close"}
       icon={shown.dismissControl?.icon ?? <CloseIcon />}
       variant="quiet"
-      size={leadingDismiss ? "md" : "xs"}
+      size={customDismiss ? "md" : "xs"}
       onClick={onClose}
     />
   );
@@ -256,7 +260,7 @@ export function OverlayPanel({
             <header className={headerClass} {...headerProps}>
               {leadingDismiss && <span className={CLASS.leadingDismiss}>{closeButton}</span>}
               {heading}
-              {hasHeaderActions && (
+              {(hasHeaderActions || (!leadingDismiss && customDismiss)) && (
                 <div className={CLASS.headerActions}>
                   {shown.headerActions}
                   {!leadingDismiss && closeButton}
@@ -268,7 +272,7 @@ export function OverlayPanel({
             {shown.children}
           </div>
           {shown.footer !== undefined && <div className={CLASS.footer}>{shown.footer}</div>}
-          {!shown.hideHeader && !leadingDismiss && !hasHeaderActions && (
+          {!shown.hideHeader && !leadingDismiss && !hasHeaderActions && !customDismiss && (
             <span className={CLASS.closeSeat}>{closeButton}</span>
           )}
         </div>

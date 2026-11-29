@@ -25,6 +25,23 @@ async function wait(send, predicate) {
   );
 }
 
+async function settle(send) {
+  await evaluate(
+    send,
+    `(async () => {
+    const deadline = performance.now() + 15000;
+    for (;;) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const running = document.getAnimations().filter(
+        a => a.effect?.getTiming().iterations !== Infinity && a.playState !== 'finished',
+      );
+      if (running.length === 0) return;
+      if (performance.now() > deadline) throw new Error('animations did not settle');
+    }
+  })()`,
+  );
+}
+
 async function measureTopBar(send) {
   return evaluate(
     send,
@@ -37,7 +54,7 @@ async function measureTopBar(send) {
     const titleRect = title.getBoundingClientRect();
     return {
       drawerLeads: bar.hasAttribute('data-drawer-leads'),
-      sessions: { left: sessionsRect.left, right: sessionsRect.right },
+      sessions: { left: sessionsRect.left, right: sessionsRect.right, top: sessionsRect.top, bottom: sessionsRect.bottom },
       title: { left: titleRect.left, right: titleRect.right },
       barWidth: bar.getBoundingClientRect().width,
     };
@@ -60,11 +77,12 @@ export async function checkTopBarDrawerPlacement(endpoint, vitePort) {
     await evaluate(send, "window.settledShell");
     await wait(send, `document.querySelector('[data-testid="topbar-title"]')?.textContent === 'Welcome'`);
     // The welcome backstop auto-opens the Sessions drawer (the rail lives
-    // inside it); a programmatic click on the trigger toggles it closed even
-    // under the sheet's scrim, so the top bar's geometry is measurable.
-    if (await evaluate(send, `!!document.querySelector('[role="dialog"][aria-label="Sessions"]')`)) {
-      await evaluate(send, `document.querySelector('button[aria-label="Sessions"]').click()`);
-      await wait(send, `!document.querySelector('[role="dialog"][aria-label="Sessions"]')`);
+    // inside it); close it first so the Welcome top bar's geometry is measurable.
+    await settle(send);
+    if (await evaluate(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`)) {
+      await evaluate(send, `document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]').click()`);
+      await wait(send, `!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+      await settle(send);
     }
     const welcome = await measureTopBar(send);
     console.log(`top bar welcome 390px: ${JSON.stringify(welcome)}`);
@@ -81,6 +99,25 @@ export async function checkTopBarDrawerPlacement(endpoint, vitePort) {
         Math.abs(titleCenter - welcome.barWidth / 2) <= 0.5,
         `the Welcome title stays centered (${titleCenter} vs ${welcome.barWidth / 2})`,
       );
+      await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label="Sessions"]').click()`);
+      await wait(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+      await settle(send);
+      const welcomeHide = await evaluate(
+        send,
+        `(() => {
+          const r = document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')?.getBoundingClientRect();
+          return r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null;
+        })()`,
+      );
+      assert.ok(
+        welcomeHide &&
+          Math.abs(welcomeHide.left - welcome.sessions.left) <= 1 &&
+          Math.abs(welcomeHide.top - welcome.sessions.top) <= 1,
+        `Welcome Hide Sessions (${JSON.stringify(welcomeHide)}) must align with top-left opener (${JSON.stringify(welcome.sessions)})`,
+      );
+      await evaluate(send, `document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]').click()`);
+      await wait(send, `!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+      await settle(send);
     } catch (error) {
       failures.push(`welcome: ${error.message}`);
     }
@@ -102,6 +139,25 @@ export async function checkTopBarDrawerPlacement(endpoint, vitePort) {
         settings.sessions.left >= settings.title.right - 0.5,
         `the Sessions trigger stays right of the title behind Back (${settings.sessions.left} < ${settings.title.right})`,
       );
+      await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label="Sessions"]').click()`);
+      await wait(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+      await settle(send);
+      const settingsHide = await evaluate(
+        send,
+        `(() => {
+          const r = document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')?.getBoundingClientRect();
+          return r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null;
+        })()`,
+      );
+      assert.ok(
+        settingsHide &&
+          Math.abs(settingsHide.right - settings.sessions.right) <= 1 &&
+          Math.abs(settingsHide.top - settings.sessions.top) <= 1,
+        `Settings Hide Sessions (${JSON.stringify(settingsHide)}) must align with top-right opener (${JSON.stringify(settings.sessions)})`,
+      );
+      await evaluate(send, `document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]').click()`);
+      await wait(send, `!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+      await settle(send);
     } catch (error) {
       failures.push(`settings: ${error.message}`);
     }
