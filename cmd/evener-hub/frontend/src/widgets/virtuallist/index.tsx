@@ -318,11 +318,11 @@ export function VirtualList({
   // The leaf block the reader's eye rests on inside the recorded reading row,
   // and its place relative to that row's top. Content above it changing size
   // moves it inside the row, however the row itself moved on screen.
-  const readingBlockRef = useRef<{ row: number; element: HTMLElement; offsetInRow: number } | null>(null);
+  const readingBlockRef = useRef<{ row: number; element: HTMLElement; offsetInRow: number; line: number } | null>(null);
   // The leaf a size change was deferred for during an iOS gesture, kept with
   // the place it held before the change. Its identity is how the flush knows
   // the reader is still on that content.
-  const deferredCrossingRef = useRef<{ element: HTMLElement; offsetInRow: number } | null>(null);
+  const deferredCrossingRef = useRef<{ element: HTMLElement; offsetInRow: number; minLine: number } | null>(null);
   const selfWriteRef = useRef<{ target: number } | null>(null);
   const iosTouchingRef = useRef(false);
   const iosJustTouchEndedRef = useRef(false);
@@ -366,6 +366,7 @@ export function VirtualList({
       row: point.row,
       element: visible,
       offsetInRow: visible.getBoundingClientRect().top - rowTop,
+      line: port.getBoundingClientRect().top - rowTop,
     };
   };
   const pendingMeasurementsRef = useRef<Set<HTMLDivElement> | null>(null);
@@ -414,14 +415,15 @@ export function VirtualList({
   };
 
   // A deferred correction belongs to the leaf it was measured for as long as
-  // the reading line stays within one leaf height of that leaf's recorded
-  // row-relative place. Growth above the line moves the leaf without moving
-  // the reader; a scroll that leaves the leaf more than its own height behind
-  // carried the reader onto other content. Returns the leaf's signed
-  // displacement from its recorded place, or null once the line has left it.
+  // the reading line stays between the line's own recorded place and the
+  // leaf's recorded bottom. Growth above the line moves the leaf without
+  // moving the reader; a scroll above the recorded line or past the leaf's
+  // bottom carried the reader onto other content, including a paragraph just
+  // above the leaf. Returns the leaf's signed displacement from its recorded
+  // place, or null once the line has left it.
   const deferredCrossingDisplacement = (
     port: HTMLElement,
-    deferred: { element: HTMLElement; offsetInRow: number },
+    deferred: { element: HTMLElement; offsetInRow: number; minLine: number },
   ): number | null => {
     const rowElement = deferred.element.closest<HTMLElement>("[data-index]");
     if (rowElement === null) return null;
@@ -431,7 +433,7 @@ export function VirtualList({
     // A line at or above the row's start reads the content before this turn.
     // Compensating a growth inside the row would pull the reader back into it.
     if (line <= 0) return null;
-    if (Math.abs(line - deferred.offsetInRow) > leaf.height) return null;
+    if (line < deferred.minLine || line > deferred.offsetInRow + leaf.height) return null;
     return leaf.top - rowTop - deferred.offsetInRow;
   };
 
@@ -872,7 +874,11 @@ export function VirtualList({
     if (isIosWebKit() && (iosTouchingRef.current || iosJustTouchEndedRef.current || instance.isScrolling)) {
       // Keep the first baseline for the whole gesture: later measurements in
       // the same gesture measure the same leaf from the place it started.
-      deferredCrossingRef.current ??= { element: block.element, offsetInRow: block.offsetInRow };
+      deferredCrossingRef.current ??= {
+        element: block.element,
+        offsetInRow: block.offsetInRow,
+        minLine: Math.min(block.line, block.offsetInRow),
+      };
       return false;
     }
     const adjustment = Math.round(displacement);

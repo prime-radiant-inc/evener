@@ -1962,6 +1962,106 @@ describe("anchorToEnd", () => {
     }
   });
 
+  // The flick landed inside the preceding paragraph, 20px above the deferred
+  // paragraph's original top and so within one paragraph height of it. The
+  // absolute-distance check treated that line as the deferred paragraph and
+  // moved the viewport by the growth once the flick ended.
+  test("a flick into the preceding paragraph within one leaf height drops the deferred correction", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 1000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-first]": { top: 40, height: 50 },
+        "[data-second]": { top: 100, height: 40 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      const rowRect = rowElement.getBoundingClientRect();
+      return {
+        row: 1,
+        id: "entry-1",
+        offset: rowRect.top - element.getBoundingClientRect().top,
+        offsetInRow: 0,
+        height: rowRect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <div data-view-anchor-id={`entry-${index}`}>
+            <div data-message-body="">
+              <p data-first="">first {index}</p>
+              <p data-second="">second {index}</p>
+            </div>
+          </div>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      // The reader rests on the second paragraph at the top of the viewport.
+      await scroll(6100);
+      fireEvent.touchStart(root);
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) + 100;
+      geometry.entryBoxes["[data-second]"].top += 100;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6100);
+      // The flick lands in the preceding paragraph, still within one leaf
+      // height of the deferred paragraph's recorded top.
+      await scroll(6080);
+      fireEvent.touchEnd(root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(root.scrollTop).toBe(6080);
+      expect(current().scrollOffset).toBe(6080);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
   // A message row holds a diagram entry above a paragraph entry. The diagram
   // grows into the reading line while the flick is still carrying the reader
   // inside the paragraph, and the producer's reading point then names the
