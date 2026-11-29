@@ -135,6 +135,16 @@
   }
 }
 
+/* On the narrowest touch draft rows (e.g. a 320px phone with both Send and
+ * inline Steer), yield the non-interactive context ring and queue count so
+ * Model and Effort keep usable tappable widths beside the draft actions. */
+@container (max-width: 132px) {
+  .context,
+  .queue {
+    display: none;
+  }
+}
+
 /* Above the phone floor the effort control keeps its fixed width: shrinking
  * the wrapper lets .identity clip the select even though its unclipped rect
  * still measures a full tap target. */

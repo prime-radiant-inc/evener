@@ -188,6 +188,21 @@ export function assertComposerPlacement(measurement, { contentWidth, primary, in
     );
   } else {
     assert.ok(work.verbCluster.top < work.verbCluster.statusRowBottom - 1, "verb row must not wrap");
+    const modelTrigger = measurement.footer?.geometry?.modelTrigger;
+    assert.ok(
+      modelTrigger && modelTrigger.clientWidth >= 28,
+      `model trigger fell below 28px usable floor (${JSON.stringify(modelTrigger)})`,
+    );
+    if (inlineSteer) {
+      assert.equal(measurement.footer?.effortVisible, true, "expanded draft row must keep effort picker visible");
+      const effortBox = measurement.footer?.geometry?.effort;
+      if (touch) {
+        assert.ok(
+          effortBox && effortBox.height >= TAP_MIN - GEOMETRY_TOLERANCE,
+          `effort picker fell below ${TAP_MIN}px tap floor (${JSON.stringify(effortBox)})`,
+        );
+      }
+    }
   }
   assertComposerContainment(work, touch);
   assert.equal(measurement.scrollers.length, 0, "no horizontal scroll containers");

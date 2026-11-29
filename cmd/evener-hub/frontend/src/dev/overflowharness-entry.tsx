@@ -1942,6 +1942,7 @@ async function measure() {
       geometry: {
         status: statusBox,
         identity: statusGeometry(pane.querySelector<HTMLElement>('[data-testid="status-row-identity"]')),
+        modelTrigger: statusGeometry(pane.querySelector<HTMLElement>('[data-testid="model-switch-trigger"]')),
         model: statusGeometry(model),
         effort: statusGeometry(effort),
         context: statusGeometry(context),
