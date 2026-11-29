@@ -1267,3 +1267,166 @@ func TestSharedStreamTransportInternalTimeoutLatchesNonContextError(t *testing.T
 		}
 	})
 }
+
+type blockingReadStream struct {
+	entered   chan struct{}
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func newBlockingReadStream() *blockingReadStream {
+	return &blockingReadStream{
+		entered: make(chan struct{}, 2),
+		closed:  make(chan struct{}),
+	}
+}
+
+func (s *blockingReadStream) Read([]byte) (int, error) {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	<-s.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (s *blockingReadStream) Write(p []byte) (int, error) { return len(p), nil }
+
+func (s *blockingReadStream) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+// On a shared transport, the read pump receives the channel context rather than
+// a per-request context. When that channel ends, Recv must latch ErrStreamClosed
+// rather than context.Canceled so in-flight remote mutations classify the event
+// as transport loss rather than caller cancellation.
+func TestSharedStreamTransportRecvChannelEndLatchesErrStreamClosed(t *testing.T) {
+	t.Run("mid-read channel end", func(t *testing.T) {
+		stream := newBlockingReadStream()
+		channelCtx, cancelChannel := context.WithCancel(context.Background())
+		tr := NewSharedStreamTransport(stream, channelCtx, time.Minute)
+		t.Cleanup(func() { _ = tr.Close() })
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := tr.Recv(channelCtx)
+			done <- err
+		}()
+		select {
+		case <-stream.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Recv never started reading")
+		}
+
+		cancelChannel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrStreamClosed) {
+				t.Fatalf("Recv err = %v, want ErrStreamClosed", err)
+			}
+			requireNotContextErr(t, err)
+			if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamClosed) {
+				t.Fatalf("Recv after channel end = %v, want latched ErrStreamClosed", err)
+			}
+		case <-time.After(streamCloseTestBound):
+			t.Fatal("Recv did not return after the shared channel ended")
+		}
+	})
+
+	t.Run("already-ended channel", func(t *testing.T) {
+		stream := newBlockingReadStream()
+		channelCtx, cancelChannel := context.WithCancel(context.Background())
+		cancelChannel()
+		tr := NewSharedStreamTransport(stream, channelCtx, time.Minute)
+		t.Cleanup(func() { _ = tr.Close() })
+
+		_, err := tr.Recv(channelCtx)
+		if !errors.Is(err, ErrStreamClosed) {
+			t.Fatalf("Recv err = %v, want ErrStreamClosed", err)
+		}
+		requireNotContextErr(t, err)
+	})
+}
+
+type pacedWriteStream struct {
+	bytesPerMs int
+	closed     chan struct{}
+	closeOnce  sync.Once
+	mu         sync.Mutex
+	buf        bytes.Buffer
+	writes     int
+}
+
+func newPacedWriteStream(bytesPerMs int) *pacedWriteStream {
+	return &pacedWriteStream{
+		bytesPerMs: bytesPerMs,
+		closed:     make(chan struct{}),
+	}
+}
+
+func (s *pacedWriteStream) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (s *pacedWriteStream) Write(p []byte) (int, error) {
+	ms := (len(p) + s.bytesPerMs - 1) / s.bytesPerMs
+	timer := time.NewTimer(time.Duration(ms) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-s.closed:
+		return 0, io.ErrClosedPipe
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writes++
+	return s.buf.Write(p)
+}
+
+func (s *pacedWriteStream) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+// A slow-but-progressing large frame on a shared SSH transport must complete
+// when each 256 KiB chunk makes progress within writeTimeout, even when the
+// cumulative frame duration exceeds writeTimeout.
+func TestSharedStreamTransportSlowProgressingLargeFrameCompletes(t *testing.T) {
+	// Rate-limited at 4 KiB/ms: a single unchunked 600 KiB write takes ~150ms
+	// (> 100ms writeTimeout), whereas 256 KiB chunks take <= 64ms each and
+	// restart the idle write deadline on every chunk.
+	stream := newPacedWriteStream(4 * 1024)
+	tr := NewSharedStreamTransport(stream, context.Background(), 100*time.Millisecond)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	payload := string(bytes.Repeat([]byte{'a'}, 600*1024))
+	raw, err := json.Marshal(map[string]string{"payload": payload})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	msg := ResponseMessage(NewIntID(7), json.RawMessage(raw))
+
+	if err := tr.Send(context.Background(), msg); err != nil {
+		t.Fatalf("Send slow-progressing large frame = %v, want nil", err)
+	}
+	stream.mu.Lock()
+	writes := stream.writes
+	written := append([]byte(nil), stream.buf.Bytes()...)
+	stream.mu.Unlock()
+	if writes < 3 {
+		t.Fatalf("Write call count = %d, want >= 3 chunked writes for 600 KiB frame", writes)
+	}
+	var got Message
+	if err := decodeFrame(&got, bytes.TrimSuffix(written, []byte{'\n'})); err != nil {
+		t.Fatalf("decodeFrame concatenated chunks: %v", err)
+	}
+	if got.Response == nil {
+		t.Fatalf("decoded message has nil Response")
+	}
+	gotResult, err := json.Marshal(got.Response.Result)
+	if err != nil {
+		t.Fatalf("marshal decoded result: %v", err)
+	}
+	if string(gotResult) != string(raw) {
+		t.Fatalf("decoded result length = %d, want %d", len(gotResult), len(raw))
+	}
+}

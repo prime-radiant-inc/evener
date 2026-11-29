@@ -33,6 +33,12 @@ var ErrStreamWriteTimeout = errors.New("appwire stream: write timed out")
 // NewStreamTransportWithLimit rather than mutating a package-level value.
 const defaultStreamFrameLimit = appWireWebSocketReadLimit
 
+// sharedStreamWriteChunkBytes bounds each Write on a shared transport so its
+// internal write timeout acts as a per-chunk progress deadline: a stalled link
+// still trips ErrStreamWriteTimeout while a slow-but-progressing 20+ MiB upload
+// completes without tearing down the host-wide bridge.
+const sharedStreamWriteChunkBytes = 256 * 1024
+
 // streamCloseDrainTimeout bounds every wait in Close: the underlying rw.Close()
 // and the admitted-write drain. The accepted-stream contract narrows the stream
 // to one whose Close interrupts a blocked Read and Write, but the transport
@@ -246,6 +252,19 @@ func (t *StreamTransport) Send(ctx context.Context, msg Message) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if t.sharedChannelCtx == nil || len(buf) <= sharedStreamWriteChunkBytes {
+		return t.writeChunk(ctx, buf)
+	}
+	for offset := 0; offset < len(buf); offset += sharedStreamWriteChunkBytes {
+		end := min(offset+sharedStreamWriteChunkBytes, len(buf))
+		if err := t.writeChunk(ctx, buf[offset:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *StreamTransport) writeChunk(ctx context.Context, buf []byte) error {
 	// Cancellation must be RECORDED before the close it performs is observable.
 	// Closing alone let a concurrent call observe the close first and latch the
 	// close error, so the transport then reported io.ErrClosedPipe for a teardown
@@ -372,6 +391,17 @@ func (t *StreamTransport) writeWatchErr(watchErr error) error {
 	return watchErr
 }
 
+// recvWatch mirrors writeWatch for Recv: an ordinary transport watches the
+// caller's context and latches ctx.Err(); a shared transport watches the
+// channel's lifetime and latches ErrStreamClosed so bridge teardown is
+// classified as transport loss rather than caller cancellation.
+func (t *StreamTransport) recvWatch(ctx context.Context) (context.Context, func() error) {
+	if t.sharedChannelCtx == nil {
+		return ctx, func() error { return ctx.Err() }
+	}
+	return t.sharedChannelCtx, func() error { return ErrStreamClosed }
+}
+
 func (t *StreamTransport) Recv(ctx context.Context) (Message, error) {
 	msg, _, err := t.recvBound(ctx, nil)
 	return msg, err
@@ -384,12 +414,22 @@ func (t *StreamTransport) recvBound(ctx context.Context, bind frameBinder) (Mess
 	if err := t.poisonErr(); err != nil {
 		return Message{}, nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return Message{}, nil, err
+	watch, recvCause := t.recvWatch(ctx)
+	if watchErr := watch.Err(); watchErr != nil {
+		if t.sharedChannelCtx != nil {
+			t.poison(recvCause())
+			return Message{}, nil, t.writeWatchErr(watchErr)
+		}
+		return Message{}, nil, watchErr
+	}
+	if t.sharedChannelCtx != nil && ctx != t.sharedChannelCtx {
+		if err := ctx.Err(); err != nil {
+			return Message{}, nil, err
+		}
 	}
 	// Same ordering as Send: record the cancellation before the close that
 	// unblocks this read can be observed by anyone else.
-	stop := context.AfterFunc(ctx, func() { t.poison(ctx.Err()) })
+	stop := context.AfterFunc(watch, func() { t.poison(recvCause()) })
 	defer stop()
 	line, err := t.readLine()
 	if err != nil {
@@ -401,18 +441,18 @@ func (t *StreamTransport) recvBound(ctx context.Context, bind frameBinder) (Mess
 		if pErr := t.poisonErr(); pErr != nil {
 			return Message{}, nil, pErr
 		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if watchErr := watch.Err(); watchErr != nil {
 			// Nothing was recorded yet, so this read was unblocked by something
 			// other than a teardown we know about. Latch the cancellation: the
 			// stream is closed underneath, so leaving it unset makes a later Recv
 			// report an orderly io.EOF for a local cancellation.
-			t.poison(ctxErr)
-			return Message{}, nil, ctxErr
+			t.poison(recvCause())
+			return Message{}, nil, t.writeWatchErr(watchErr)
 		}
 		// A cancellation landing after those checks but before the deferred stop
 		// must not be reported as a clean end of stream.
-		if err := t.latchLateCancel(ctx, stop); err != nil {
-			return Message{}, nil, err
+		if err := t.latchLateWatch(watch, stop, recvCause); err != nil {
+			return Message{}, nil, t.writeWatchErr(err)
 		}
 		// A read that consumed no bytes left the framing intact but the stream
 		// broken; a clean io.EOF is the stream simply ending. Latch the former
@@ -425,9 +465,9 @@ func (t *StreamTransport) recvBound(ctx context.Context, bind frameBinder) (Mess
 	// A complete line can still arrive after the context was canceled — bufio
 	// may have prefetched it — and cancellation still wins: the caller asked to
 	// stop and the stream is being closed under this call.
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		t.poison(ctxErr)
-		return Message{}, nil, ctxErr
+	if watchErr := watch.Err(); watchErr != nil {
+		t.poison(recvCause())
+		return Message{}, nil, t.writeWatchErr(watchErr)
 	}
 	msg, bound, err := decodeFrameBound(line, bind)
 	if err != nil {
@@ -435,16 +475,16 @@ func (t *StreamTransport) recvBound(ctx context.Context, bind frameBinder) (Mess
 		// close the stream, so the same latch applies before reporting a decode
 		// failure — otherwise later calls see a raw close error for a teardown
 		// the caller asked for.
-		if err := t.latchLateCancel(ctx, stop); err != nil {
-			return Message{}, nil, err
+		if err := t.latchLateWatch(watch, stop, recvCause); err != nil {
+			return Message{}, nil, t.writeWatchErr(err)
 		}
 		return Message{}, nil, err
 	}
 	// Same window on the read side: a cancellation after the check above and
 	// before the deferred stop closed the stream, so the message is not
 	// delivered and the cancellation is latched.
-	if err := t.latchLateCancel(ctx, stop); err != nil {
-		return Message{}, nil, err
+	if err := t.latchLateWatch(watch, stop, recvCause); err != nil {
+		return Message{}, nil, t.writeWatchErr(err)
 	}
 	// Same on the read side: a Close that landed while this frame was being read
 	// or decoded must not be answered with a message from a closed transport.
@@ -618,12 +658,6 @@ func (t *StreamTransport) latchLateWatch(watch context.Context, stop func() bool
 	causeErr := cause()
 	t.poison(causeErr)
 	return causeErr
-}
-
-// latchLateCancel is latchLateWatch for an operation that watches the caller's
-// context, which is every operation on an ordinary transport.
-func (t *StreamTransport) latchLateCancel(ctx context.Context, stop func() bool) error {
-	return t.latchLateWatch(ctx, stop, func() error { return ctx.Err() })
 }
 
 // Close ends the transport. The closed state is latched, so Send and Recv keep
