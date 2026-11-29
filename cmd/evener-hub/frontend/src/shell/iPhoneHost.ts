@@ -11,6 +11,7 @@ export interface IPhoneHeader {
   sessionRef: string;
   title: string;
   leading: "back" | "sessions" | null;
+  back?: boolean;
   needsYou: number;
   collapsed: boolean;
   height: number;

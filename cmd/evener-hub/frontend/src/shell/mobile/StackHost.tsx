@@ -1256,7 +1256,10 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               id={focusedPane.id}
               sessionRef={focusedSessionRef}
               title={paneTitle ?? ""}
-              leading={showBack ? "back" : boardVisible ? null : "sessions"}
+              leading={
+                edgeToolbar ? (boardVisible ? null : "sessions") : showBack ? "back" : boardVisible ? null : "sessions"
+              }
+              back={edgeToolbar && showBack ? true : undefined}
               needsYou={needsYou}
               collapsed={topBarCollapsed}
               onAction={(action) => {

@@ -13,7 +13,7 @@ function containsLayer(node: Node): boolean {
   );
 }
 
-type Props = Pick<IPhoneHeader, "id" | "sessionRef" | "title" | "leading" | "collapsed" | "needsYou"> & {
+type Props = Pick<IPhoneHeader, "id" | "sessionRef" | "title" | "leading" | "back" | "collapsed" | "needsYou"> & {
   bar: RefObject<HTMLDivElement | null>;
   edgeToolbar: boolean;
   split: boolean;
@@ -28,6 +28,7 @@ export function IPhoneSessionHeader({
   sessionRef,
   title,
   leading,
+  back,
   needsYou,
   collapsed,
   edgeToolbar,
@@ -59,6 +60,7 @@ export function IPhoneSessionHeader({
     if (command?.type !== "headerAction" || command.id !== id) return;
     const action = command.action;
     if (leading && action === leading) onAction(leading);
+    else if (back && action === "back") onAction("back");
     else if (action === "find" || action === "overview") onAction(action);
   });
   const shown = height > 0;
@@ -80,8 +82,8 @@ export function IPhoneSessionHeader({
     if (height)
       tellIPhoneHost({
         type: "sessionHeader",
-        header: { id, sessionRef, title, leading, needsYou, collapsed, height, split },
+        header: { id, sessionRef, title, leading, ...(back ? { back: true } : {}), needsYou, collapsed, height, split },
       });
-  }, [id, sessionRef, title, leading, needsYou, collapsed, height, split]);
+  }, [id, sessionRef, title, leading, back, needsYou, collapsed, height, split]);
   return null;
 }

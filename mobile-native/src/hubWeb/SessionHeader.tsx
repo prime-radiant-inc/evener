@@ -12,6 +12,7 @@ export interface SessionHeaderState {
 	sessionRef?: string;
 	title: string;
 	leading: "back" | "sessions" | null;
+	back?: boolean;
 	needsYou: number;
 	collapsed: boolean;
 	height: number;
@@ -31,6 +32,7 @@ export function isSessionHeader(value: unknown): value is SessionHeaderState {
 		(header.sessionRef === undefined || typeof header.sessionRef === "string") &&
 		typeof header.title === "string" &&
 		(header.leading === "back" || header.leading === "sessions" || header.leading === null) &&
+		(header.back === undefined || typeof header.back === "boolean") &&
 		isNeedsYouCount(header.needsYou) &&
 		typeof header.collapsed === "boolean" &&
 		typeof header.height === "number" &&
@@ -69,6 +71,7 @@ const listActions = {
 	launcher: { leading: "open", trailing: [] },
 } as const;
 const inspectionActions = ["find", "overview"] as const;
+const inspectionBackActions = ["back", "find", "overview"] as const;
 const overviewTrailing = ["hideOverview"] as const;
 const backTrailing = ["back"] as const;
 const emptyTrailing = [] as const;
@@ -87,7 +90,12 @@ function edgeControls(
 	header: SessionHeaderState | null,
 	toolbar: SessionsToolbar | null,
 ): { leading: EdgeControl | null | undefined; trailing: readonly EdgeControl[]; needsYou: number } {
-	if (!toolbar) return { leading: header?.leading, trailing: inspectionActions, needsYou: header?.needsYou ?? 0 };
+	if (!toolbar)
+		return {
+			leading: header?.leading,
+			trailing: header?.back ? inspectionBackActions : inspectionActions,
+			needsYou: header?.needsYou ?? 0,
+		};
 	if (toolbar.mode === "overview")
 		return { leading: "sessions", trailing: overviewTrailing, needsYou: toolbar.needsYou };
 	if (toolbar.mode !== "navigation") return { ...listActions[toolbar.mode], needsYou: 0 };

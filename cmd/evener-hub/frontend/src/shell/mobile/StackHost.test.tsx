@@ -3032,6 +3032,14 @@ test("native Duo edge toolbar owns Overview and drawer New session without dupli
     await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
     expect(await screen.findByRole("dialog", { name: "Sessions" })).toBeTruthy();
     await waitFor(() => expect(lastToolbar()?.mode).toBe("list"));
+
+    // Closing drawer and drilling into a child conversation (Back available) keeps Sessions leading and publishes back: true.
+    send({ type: "sessionsAction", id: lastToolbar()?.id, action: "close" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sessions" })).toBeNull());
+    const childPaneId = await act(async () => openConversation("remote:duo-native-child", ref));
+    await waitFor(() => expect(lastHeader()).toMatchObject({ id: childPaneId, leading: "sessions", back: true }));
+    send({ type: "headerAction", id: childPaneId, action: "back" });
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(sessionPaneId));
   } finally {
     restore();
   }

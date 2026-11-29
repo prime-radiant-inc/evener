@@ -698,6 +698,28 @@ it("keeps sidebar.leading in the same edge slot across all five toolbar modes an
 	expect(icons(toolbar()?.unstable_headerLeftItems?.({}))).toEqual(["sidebar.leading"]);
 	expect(icons(toolbar()?.unstable_headerRightItems?.({}))).toEqual(["magnifyingglass", "sidebar.trailing"]);
 
+	// 1b. session header with attention return (back: true): Sessions stays leading, Back joins trailing actions
+	message({
+		type: "sessionHeader",
+		header: {
+			id: "sess-1",
+			title: "Session",
+			leading: "sessions",
+			back: true,
+			needsYou: 2,
+			collapsed: false,
+			height: 58,
+		},
+	});
+	expect(icons(toolbar()?.unstable_headerLeftItems?.({}))).toEqual(["sidebar.leading"]);
+	const backRight = toolbar()?.unstable_headerRightItems?.({}) ?? [];
+	expect(icons(backRight)).toEqual(["chevron.backward", "magnifyingglass", "sidebar.trailing"]);
+	postMessage.mockClear();
+	if (backRight[0]?.type === "button") act(backRight[0].onPress);
+	expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([
+		{ type: "headerAction", id: "sess-1", action: "back" },
+	]);
+
 	// 2. launcher mode
 	message({ type: "sessionHeader", header: null });
 	message({ type: "sessionsToolbar", id: "launch-1", mode: "launcher" });
