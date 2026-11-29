@@ -89,8 +89,8 @@ try {
       bootLabel: "Device pairing fixture",
     });
     await wait("Pair using sound");
-    await wait("Copy pairing link");
-    await wait("Mobile app pairing QR code");
+    await wait("Copy link");
+    await wait("Pairing QR code");
     await captureScreenshot(`device-pairing-entry-${width}`);
     await click("Pair using sound");
     await wait("Create invitation");

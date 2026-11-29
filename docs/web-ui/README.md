@@ -83,7 +83,7 @@ Settings groups controls by task:
 - **Preferences:** Appearance, Conversation display, Input & shortcuts, Notifications.
 - **Agent setup:** Providers & credentials, Agents, AGENTS.md, Session defaults.
 - **Extensions:** Plugins, Skill directories (the host's full discovery order plus the editable extra list), MCP servers.
-- **System:** Hosts, Devices, Hub, Storage, About.
+- **System:** Hub, Hosts, Clients, Storage, About.
 
 Search matches destination names and control keywords, such as font, Enter,
 tokens, marketplace and plugin directory. Results open the owning page.
@@ -91,7 +91,11 @@ Session defaults and the New session form include a **Commit provenance**
 control for recording the Evener version, model, host and session ID in commit
 messages the model writes.
 Phone density opens Appearance; desktop or mobile layout opens Conversation
-display; desktop notifications or quiet opens Notifications. Pairing still opens Devices.
+display; desktop notifications or quiet opens Notifications. Pairing still opens Clients.
+Clients shows this hub's key-bearing link, copies it for another browser, offers the
+browser's install action (or the platform's Add to Home Screen steps), and pairs the
+native app by QR or sound. `/settings/mobile` is retired: no redirect, so an explicit
+old link resolves to Appearance like any other unknown section.
 Appearance is the default. Explicit unknown or retired `general`, `display`
 `plugins` and `inrepo` section URLs open Appearance, without aliases or a remembered
 section overriding that request. A host-qualified URL retains its host scope.

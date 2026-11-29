@@ -18,6 +18,7 @@ import { isKnownSettingsSection, resolveSettingsSection, settingsSectionLabel } 
 import { AboutSection } from "./sections/about";
 import { AgentsSection } from "./sections/agents";
 import { AgentsDocHostScope } from "./sections/agentsDoc";
+import { ClientsSection } from "./sections/clients";
 import { CredentialsHostScope } from "./sections/credentials/CredentialsHostScope";
 import { HostsSection } from "./sections/hosts";
 import { HubSection } from "./sections/hub";
@@ -25,7 +26,6 @@ import { InputShortcutsSection } from "./sections/inputShortcuts";
 import { LaunchServerHostScope } from "./sections/launchServer";
 import { MarketplacesPluginsHostScope } from "./sections/marketplacesPlugins";
 import { McpSectionHostScope } from "./sections/mcp";
-import { MobileSection } from "./sections/mobile";
 import { NotificationsSection } from "./sections/notifications";
 import { PlaceholderSection } from "./sections/PlaceholderSection";
 import { ProjectHostScope } from "./sections/project";
@@ -81,7 +81,7 @@ const SECTION_COMPONENTS: Record<string, ComponentType<{ sectionId: string }>> =
   keybindings: InputShortcutsSection,
   hosts: HostsSection,
   hub: HubSection,
-  mobile: MobileSection,
+  clients: ClientsSection,
   storage: StorageSection,
   about: AboutSection,
 };
