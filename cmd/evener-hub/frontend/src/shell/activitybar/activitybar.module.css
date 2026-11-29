@@ -45,15 +45,29 @@
   position: absolute;
 }
 
-/* Unstyled untransformed modal container for mobile Overview so fixed
- * edge-gutter controls inside FocusScope stay anchored to the viewport while
- * the reading surface beside them slides in and carries glass backdrop-filter. */
-.mobileModal {
-  width: 100%;
-  height: 100%;
+/* Full-viewport portaled modal host for mobile Overview with an edge gutter:
+ * mounted directly on document.body (outside .content's overflow-x: clip and
+ * .activityOverlay's stacking context) so WebKit paints the fixed gutter rail
+ * outside the inset reading area while keeping both inside one FocusScope. */
+.mobilePortal {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  pointer-events: none;
+}
+
+/* Inset reading-surface clip box for the sliding mobile Overview beside a
+ * fixed edge gutter. Clips the slide-in transform to the safe reading band so
+ * the surface never slides over or clips the sibling gutter rail. */
+.mobileSurface {
+  position: fixed;
+  top: 0;
+  bottom: var(--keyboard-inset, 0px);
+  left: var(--home-safe-left, 0px);
+  right: var(--home-safe-right, 0px);
   display: flex;
-  flex-direction: column;
-  min-height: 0;
+  overflow-x: clip;
+  pointer-events: auto;
 }
 
 /* The FocusScope root: it fills the aside and stacks the head, tabs and

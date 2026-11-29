@@ -940,30 +940,41 @@ test("mobile Overview renders edgeGutter inside its dialog FocusScope and omits 
   activitySidebarStore.getState().openWith("about");
   render(
     <MotionProvider>
-      <ActivitySidebarUnderTest
-        mobile
-        hideHeaderClose
-        edgeGutter={
-          <div role="toolbar" aria-label="Overview actions" data-home-toolbar="right">
-            <button type="button" aria-pressed="true">
-              Overview
-            </button>
-            <button type="button">Sessions</button>
-          </div>
-        }
-      />
+      <div data-testid="clipped-shell" style={{ overflowX: "clip" }}>
+        <ActivitySidebarUnderTest
+          mobile
+          hideHeaderClose
+          edgeGutter={
+            <div role="toolbar" aria-label="Overview actions" data-home-toolbar="right">
+              <button type="button" aria-pressed="true">
+                Overview
+              </button>
+              <button type="button">Sessions</button>
+            </div>
+          }
+        />
+      </div>
     </MotionProvider>,
   );
+  const clippedShell = screen.getByTestId("clipped-shell");
   const sidebar = await screen.findByTestId("activity-sidebar");
   expect(sidebar.getAttribute("role")).toBe("dialog");
   expect(within(sidebar).queryByRole("button", { name: "Hide Overview" })).toBeNull();
   const toolbar = within(sidebar).getByRole("toolbar", { name: "Overview actions" });
   expect(toolbar).toBeTruthy();
-  // The gutter stays outside the sliding/glass .sidebarMobile surface so fixed
-  // controls neither slide with the transform nor lose viewport anchoring.
+  // Portaling the mobile Overview + gutter to document.body keeps WebKit from
+  // clipping the fixed gutter rail against .content's overflow-x: clip boundary.
+  expect(clippedShell.contains(sidebar)).toBe(false);
+  expect(clippedShell.contains(toolbar)).toBe(false);
+  expect(document.body.contains(sidebar)).toBe(true);
+  // The gutter stays outside the sliding/glass .sidebarMobile surface and its
+  // clipped reading host so fixed controls neither slide with the transform nor
+  // inherit an overflow-x: clip ancestor.
   const tablist = within(sidebar).getByRole("tablist");
   expect(tablist.closest(`.${styles.sidebarMobile}`)).toBeTruthy();
+  expect(tablist.closest(`.${styles.mobileSurface}`)).toBeTruthy();
   expect(toolbar.closest(`.${styles.sidebarMobile}`)).toBeNull();
+  expect(toolbar.closest(`.${styles.mobileSurface}`)).toBeNull();
   expect(sidebar.className.split(/\s+/)).not.toContain(styles.sidebarMobile);
 });
 

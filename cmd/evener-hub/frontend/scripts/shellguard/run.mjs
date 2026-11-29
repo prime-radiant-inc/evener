@@ -3722,6 +3722,37 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
   // drawer; New session lives in the gutter without a dialog header or in-list
   // duplicate; Overview stays fixed across workspace and Overview modal with no
   // header Hide Overview duplicate.
+  // Unlike overflowguard/run.mjs's clipping walker, this intentionally does NOT
+  // stop at `position: fixed`: iOS WebKit visually clips a fixed gutter rail
+  // inside a stacking context under an `overflow-x: clip` ancestor even when
+  // Chromium still paints it.
+  const assertUnclippedByAncestors = async (send, label, selector) => {
+    const result = await evaluate(
+      send,
+      `(() => {
+        const bar = document.querySelector(${JSON.stringify(selector)});
+        if (!bar) return { found: false, hits: [] };
+        const r = bar.getBoundingClientRect();
+        const hits = [];
+        for (let el = bar.parentElement; el && el !== document.documentElement; el = el.parentElement) {
+          const ox = getComputedStyle(el).overflowX;
+          if (ox !== "clip" && ox !== "hidden") continue;
+          const er = el.getBoundingClientRect();
+          if (r.left < er.left - 1 || r.right > er.right + 1) {
+            hits.push({ tag: el.tagName, className: el.className, overflowX: ox, elRect: { left: er.left, right: er.right }, barRect: { left: r.left, right: r.right } });
+          }
+        }
+        return { found: true, hits };
+      })()`,
+    );
+    if (!result.found) {
+      throw new Error(`${label} gutter toolbar not found for selector: ${selector}`);
+    }
+    if (result.hits.length > 0) {
+      throw new Error(`${label} gutter toolbar is clipped by an ancestor: ${JSON.stringify(result.hits)}`);
+    }
+  };
+
   const outerByEdge = {};
   for (const edge of ["right", "left"]) {
     outerByEdge[edge] = await runViewport(DUO_OUTER_HOME_SCREEN, edge, async (send, minLeft, maxRight) => {
@@ -3785,6 +3816,7 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
       assertGutterCenter(`outer ${edge} Overview modal Overview (immediate)`, overviewImmediate.overview, workspaceOverview, minLeft, maxRight);
       assertGutterCenter(`outer ${edge} Overview modal Sessions (immediate)`, overviewImmediate.sessions, drawerSessions, minLeft, maxRight);
       await settleFiniteAnimations(send);
+      await assertUnclippedByAncestors(send, `Duo ${edge} Overview`, overviewToolbarSel);
       const overviewSettled = {
         overview: await evaluate(send, readCenter(overviewModalOverviewSel)),
         sessions: await evaluate(send, readCenter(overviewModalSessionsSel)),
@@ -3844,6 +3876,7 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
     await clickControl(send, workspaceOverviewSel);
     await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(overviewOverviewSel)}))`, "Duo landscape Overview gutter");
     await settleFiniteAnimations(send);
+    await assertUnclippedByAncestors(send, "Duo landscape Overview", overviewToolbarSel);
     const overviewBoard = await evaluate(send, readCenter(overviewBoardSel));
     const overviewOverview = await evaluate(send, readCenter(overviewOverviewSel));
     assertGutterCenter("landscape Overview modal Board", overviewBoard, boardOpen, minLeft, maxRight);
