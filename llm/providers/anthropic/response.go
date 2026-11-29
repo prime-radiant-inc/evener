@@ -2,7 +2,6 @@ package anthropic
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -110,7 +109,7 @@ func fromAnthropicResponse(raw map[string]any, requestedModel string, body []byt
 					},
 				})
 			case "fallback":
-				r.Warnings = append(r.Warnings, (&modelFallback{}).merge(it).warning())
+				r.Warnings = append(r.Warnings, fallbackWarning(it))
 			default:
 				// ignore
 			}
@@ -171,25 +170,18 @@ func refusalWarning(details map[string]any) *llm.Warning {
 	return &llm.Warning{Code: "refusal", Message: msg}
 }
 
-type modelFallback struct{ from, to string }
-
-func (f *modelFallback) merge(block map[string]any) modelFallback {
+func fallbackWarning(block map[string]any) llm.Warning {
 	read := func(key string) string {
 		sub, _ := block[key].(map[string]any)
 		m, _ := sub["model"].(string)
 		return strings.TrimSpace(m)
 	}
-	f.from, f.to = cmp.Or(read("from"), f.from), cmp.Or(read("to"), f.to)
-	return *f
-}
-
-func (f modelFallback) warning() llm.Warning {
 	msg := "provider fell back"
-	if f.from != "" {
-		msg += " from " + f.from
+	if from := read("from"); from != "" {
+		msg += " from " + from
 	}
-	if f.to != "" {
-		msg += " to " + f.to
+	if to := read("to"); to != "" {
+		msg += " to " + to
 	}
 	return llm.Warning{Code: llm.WarningCodeModelFallback, Message: msg}
 }
@@ -208,9 +200,8 @@ func HasRecordedFallback(body []byte) bool {
 	return errors.Is(llm.ParseSSE(context.Background(), bytes.NewReader(trimmed), func(ev llm.SSEEvent) error {
 		var p struct {
 			ContentBlock typed `json:"content_block"`
-			Delta        typed
 		}
-		if json.Unmarshal(ev.Data, &p) == nil && (p.ContentBlock.Type == "fallback" || p.Delta.Type == "fallback_delta") {
+		if (ev.Event == "" || ev.Event == "content_block_start") && json.Unmarshal(ev.Data, &p) == nil && p.ContentBlock.Type == "fallback" {
 			return io.EOF
 		}
 		return nil

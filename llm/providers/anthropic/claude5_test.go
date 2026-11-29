@@ -233,66 +233,151 @@ func TestStream_RefusalStopDetailsAndFallbackBlock(t *testing.T) {
 	}
 }
 
-func TestStream_FallbackBlockDeltaAndUnknownFutureBlock(t *testing.T) {
+func TestStream_FallbackBlockVariantsAndUnknownDelta(t *testing.T) {
 	t.Parallel()
-	sse := strings.Join([]string{
-		`event: message_start`,
-		`data: {"type":"message_start","message":{"id":"msg_f2","model":"claude-opus-5-5","usage":{"input_tokens":5}}}`,
-		``,
-		`event: content_block_start`,
-		`data: {"type":"content_block_start","index":0,"content_block":{"type":"future_block","x":1}}`,
-		``,
-		`event: content_block_stop`,
-		`data: {"type":"content_block_stop","index":0}`,
-		``,
-		`event: content_block_start`,
-		`data: {"type":"content_block_start","index":1,"content_block":{"type":"fallback","from":{"model":"claude-opus-5-5"}}}`,
-		``,
-		`event: content_block_delta`,
-		`data: {"type":"content_block_delta","index":1,"delta":{"type":"fallback_delta","to":{"model":"claude-opus-5"}}}`,
-		``,
-		`event: content_block_stop`,
-		`data: {"type":"content_block_stop","index":1}`,
-		``,
-		`event: content_block_start`,
-		`data: {"type":"content_block_start","index":2,"content_block":{"type":"text"}}`,
-		``,
-		`event: content_block_delta`,
-		`data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"ok"}}`,
-		``,
-		`event: content_block_stop`,
-		`data: {"type":"content_block_stop","index":2}`,
-		``,
-		`event: message_delta`,
-		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
-		``,
-		`event: message_stop`,
-		`data: {"type":"message_stop"}`,
-		``,
-		``,
-	}, "\n")
-	srv, _ := protoServer(t, func(*http.Request) (int, string) { return 200, sse })
-	stream, err := (&Protocol{Client: srv.Client()}).Stream(context.Background(), protoReq(""), protoLive(srv))
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name         string
+		events       []string
+		wantWarnings int
+		wantModels   []string
+	}{
+		{
+			name: "full from and to alongside unknown future block",
+			events: []string{
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"future_block","x":1}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":0}`,
+				``,
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":1,"content_block":{"type":"fallback","from":{"model":"claude-opus-5-5"},"to":{"model":"claude-opus-5"}}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":1}`,
+				``,
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":2,"content_block":{"type":"text"}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"ok"}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":2}`,
+			},
+			wantWarnings: 1,
+			wantModels:   []string{"claude-opus-5-5", "claude-opus-5"},
+		},
+		{
+			name: "missing from",
+			events: []string{
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"fallback","to":{"model":"claude-sonnet-5"}}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":0}`,
+				``,
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":1,"content_block":{"type":"text"}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ok"}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":1}`,
+			},
+			wantWarnings: 1,
+			wantModels:   []string{"claude-sonnet-5"},
+		},
+		{
+			name: "missing to",
+			events: []string{
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"fallback","from":{"model":"claude-fable-5"}}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":0}`,
+				``,
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":1,"content_block":{"type":"text"}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ok"}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":1}`,
+			},
+			wantWarnings: 1,
+			wantModels:   []string{"claude-fable-5"},
+		},
+		{
+			name: "unknown delta on text block does not reclassify it as fallback",
+			events: []string{
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"text"}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"fallback_delta","to":{"model":"claude-opus-5"}}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":0}`,
+			},
+			wantWarnings: 0,
+		},
 	}
-	defer stream.Close() //nolint:errcheck
 
-	var resp *llm.Response
-	for ev := range stream.Events() {
-		if ev.Response != nil {
-			resp = ev.Response
-		}
-	}
-	if resp == nil || resp.Text() != "ok" {
-		t.Fatalf("resp = %+v", resp)
-	}
-	if len(resp.Warnings) != 1 {
-		t.Fatalf("want 1 fallback warning (ignoring future_block), got %v", resp.Warnings)
-	}
-	w := resp.Warnings[0]
-	if w.Code != llm.WarningCodeModelFallback || !strings.Contains(w.Message, "claude-opus-5-5") || !strings.Contains(w.Message, "claude-opus-5") {
-		t.Fatalf("warning = %+v", w)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines := append([]string{
+				`event: message_start`,
+				`data: {"type":"message_start","message":{"id":"msg_f2","model":"claude-opus-5-5","usage":{"input_tokens":5}}}`,
+				``,
+			}, tc.events...)
+			lines = append(lines,
+				``,
+				`event: message_delta`,
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
+				``,
+				`event: message_stop`,
+				`data: {"type":"message_stop"}`,
+				``,
+				``,
+			)
+			sse := strings.Join(lines, "\n")
+			srv, _ := protoServer(t, func(*http.Request) (int, string) { return 200, sse })
+			stream, err := (&Protocol{Client: srv.Client()}).Stream(context.Background(), protoReq(""), protoLive(srv))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close() //nolint:errcheck
+
+			var resp *llm.Response
+			for ev := range stream.Events() {
+				if ev.Response != nil {
+					resp = ev.Response
+				}
+			}
+			if resp == nil || resp.Text() != "ok" {
+				t.Fatalf("resp = %+v, want text %q", resp, "ok")
+			}
+			if len(resp.Warnings) != tc.wantWarnings {
+				t.Fatalf("warnings = %v, want %d", resp.Warnings, tc.wantWarnings)
+			}
+			for _, w := range resp.Warnings {
+				if w.Code != llm.WarningCodeModelFallback || strings.TrimSpace(w.Message) == "" {
+					t.Fatalf("warning = %+v, want code %q and non-empty message", w, llm.WarningCodeModelFallback)
+				}
+				for _, model := range tc.wantModels {
+					if !strings.Contains(w.Message, model) {
+						t.Errorf("warning message %q missing model %q", w.Message, model)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -319,9 +404,9 @@ func TestHasRecordedFallback(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "streaming SSE fallback delta",
+			name: "streaming SSE unknown delta is ignored",
 			body: "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"fallback_delta\",\"to\":{\"model\":\"claude-opus-5\"}}}\n\n",
-			want: true,
+			want: false,
 		},
 		{
 			name: "streaming SSE text delta mentioning fallback is not a fallback block",
