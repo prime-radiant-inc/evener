@@ -404,13 +404,71 @@ func TestTruncateDocKeepsRuneBoundaries(t *testing.T) {
 	t.Parallel()
 	content := strings.Repeat("é", 8)
 	for _, remain := range []int{7, 6} {
-		got := truncateDoc(content, remain, userDocTruncMark)
+		got, kept := truncateDoc(content, remain, userDocTruncMark)
 		if !utf8.ValidString(got) {
 			t.Fatalf("truncateDoc(remain=%d) = %q, want valid UTF-8", remain, got)
+		}
+		if kept != 6 {
+			t.Fatalf("truncateDoc(remain=%d) kept = %d, want 6", remain, kept)
 		}
 		want := content[:6] + "\n" + userDocTruncMark + "\n"
 		if got != want {
 			t.Fatalf("truncateDoc(remain=%d) = %q, want %q (three whole runes plus the marker)", remain, got, want)
+		}
+	}
+	// When remaining budget is smaller than the first multi-byte rune, kept must be 0.
+	if _, kept := truncateDoc("é", 1, projectDocTruncMark); kept != 0 {
+		t.Fatalf("truncateDoc(remain=1 on 2-byte rune) kept = %d, want 0", kept)
+	}
+}
+
+func TestLoadProjectDocs_RecordsTruncatedAndOmittedEntries(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	markGitRoot(t, root)
+	mid := filepath.Join(root, "mid")
+	deep := filepath.Join(mid, "deep")
+	writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("a", 20_000))
+	writeTestFile(t, filepath.Join(mid, "AGENTS.md"), strings.Repeat("b", 18_000))
+	writeTestFile(t, filepath.Join(deep, "AGENTS.md"), strings.Repeat("c", 4_000))
+	// Empty trailing files lose no instructions and must not be reported as omitted.
+	writeTestFile(t, filepath.Join(deep, "EXTRA.md"), "")
+
+	docs, entries := loadProjectDocs(execenv.NewLocalExecutionEnvironment(deep), "AGENTS.md", "EXTRA.md")
+	if got, want := len(docs), 2; got != want {
+		t.Fatalf("loaded docs = %d, want %d (omitted trailing file must not be added to prompt)", got, want)
+	}
+	wantEntries := []instructionDocEntry{
+		{path: "AGENTS.md", size: 20_000, kept: 20_000},
+		{path: filepath.Join("mid", "AGENTS.md"), size: 18_000, kept: projectDocByteBudget - 20_000},
+		{path: filepath.Join("mid", "deep", "AGENTS.md"), size: 4_000, kept: 0},
+	}
+	if len(entries) != len(wantEntries) {
+		t.Fatalf("entries = %+v, want %+v", entries, wantEntries)
+	}
+	for i, want := range wantEntries {
+		if entries[i] != want {
+			t.Fatalf("entries[%d] = %+v, want %+v", i, entries[i], want)
+		}
+	}
+}
+
+func TestFormatByteCount(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   int
+		want string
+	}{
+		{0, "0 B"},
+		{512, "512 B"},
+		{999, "999 B"},
+		{1_000, "1,000 B"},
+		{32_768, "32,768 B"},
+		{1_048_576, "1,048,576 B"},
+	}
+	for _, tc := range cases {
+		if got := formatByteCount(tc.in); got != tc.want {
+			t.Fatalf("formatByteCount(%d) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
