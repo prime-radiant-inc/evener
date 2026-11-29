@@ -3,9 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { Component, lazy, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { holdChunk } from "../../lazyChunkTestUtils";
+import { MobilePanel } from "../mobile/MobilePanel";
 import { StackHost } from "../mobile/StackHost";
 import * as pageReload from "../pageReload";
 import { registerPaneForTests } from "../paneRegistry";
+import * as routing from "../routing";
 import { MOBILE_QUERY, TABLET_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import { RailHost, resetRailChunkForTests } from "./index";
@@ -307,4 +309,51 @@ test("desktop rail keeps an empty Suspense fallback while loading", () => {
   vi.mocked(loadRailHost).mockReturnValue(chunk.promise);
   const { container } = render(<RailHost />);
   expect(container.firstChild).toBeNull();
+});
+
+test("phone Sessions drawer keeps New session while the rail chunk loads or fails, without duplicating edge-gutter or native drawers", async () => {
+  const chunkError = new Error(CHUNK_ERROR);
+  const onCaughtError = captureExpectedError(chunkError);
+  const firstChunk = holdChunk<RailHostModule>();
+  vi.mocked(loadRailHost).mockReturnValue(firstChunk.promise);
+  const navigateSpy = vi.spyOn(routing, "navigate").mockImplementation(() => {});
+  onTestFinished(() => navigateSpy.mockRestore());
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+
+  const { unmount } = render(<MobilePanel rail={<RailHost />} open onClose={onClose} />, { onCaughtError });
+
+  // Loading state inside an ordinary phone drawer already exposes New session.
+  expect(screen.getByTestId("rail-chunk-loading")).toBeTruthy();
+  const loadingCreate = screen.getByTestId("rail-new-session");
+  await user.click(loadingCreate);
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(navigateSpy).toHaveBeenCalledWith("/new");
+
+  // A rejected chunk keeps Retry and New session together in the drawer fallback.
+  onClose.mockClear();
+  navigateSpy.mockClear();
+  await firstChunk.reject(chunkError);
+  const failure = screen.getByTestId("rail-chunk-failure");
+  expect(within(failure).getByRole("button", { name: "Retry" })).toBeTruthy();
+  await user.click(within(failure).getByTestId("rail-new-session"));
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(navigateSpy).toHaveBeenCalledWith("/new");
+  unmount();
+
+  // Edge-gutter and native-toolbar drawers own New session outside the rail and
+  // must not render a duplicate inside the chunk fallback.
+  render(
+    <MobilePanel
+      rail={<RailHost />}
+      open
+      onClose={vi.fn()}
+      compactHeader
+      edgeGutter={<div role="toolbar" aria-label="Sessions actions" />}
+    />,
+    { onCaughtError },
+  );
+  const gutterFailure = screen.getByTestId("rail-chunk-failure");
+  expect(within(gutterFailure).queryByTestId("rail-new-session")).toBeNull();
+  expect(onCaughtError).toHaveBeenCalledTimes(2);
 });
