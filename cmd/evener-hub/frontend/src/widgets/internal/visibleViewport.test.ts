@@ -42,9 +42,11 @@ test("a visual viewport supplies its own offset and size", () => {
 
 test("a rect and its placement translate into the visible viewport and back", () => {
   const bounds = { left: 40, top: 10, width: 320, height: 400 };
-  const rect = { left: 100, right: 180, top: 60, bottom: 100 } as DOMRect;
+  const rect = new DOMRect(100, 60, 80, 40);
   const local = rectInVisibleViewport(rect, bounds);
-  expect([local.left, local.right, local.top, local.bottom]).toEqual([60, 140, 50, 90]);
+  expect([local.left, local.right, local.top, local.bottom, local.width, local.height]).toEqual([
+    60, 140, 50, 90, 80, 40,
+  ]);
   expect(positionFromVisibleViewport({ left: 60, top: 50 }, bounds)).toEqual({ left: 100, top: 60 });
 });
 
@@ -82,5 +84,4 @@ test("narrows horizontal bounds by --home-safe-right and --home-safe-left and cl
   vi.stubGlobal("visualViewport", { offsetLeft: 400, offsetTop: 10, width: 66, height: 500 });
   const pastSafeEdge = visibleViewportBounds(window);
   expect(pastSafeEdge.width).toBe(0);
-  expect(pastSafeEdge.width).toBeGreaterThanOrEqual(0);
 });

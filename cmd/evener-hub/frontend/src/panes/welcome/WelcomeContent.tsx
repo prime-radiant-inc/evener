@@ -1,6 +1,6 @@
 import { CHORD_HINTS } from "../../shell/palette/helpRows";
 import { navigate, paneToURL } from "../../shell/routing";
-import { FINE_HOVER_POINTER_QUERY, hasFineHoverPointer, useMediaQuery } from "../../shell/useIsMobile";
+import { FINE_HOVER_POINTER_QUERY, useMediaQuery } from "../../shell/useIsMobile";
 import { selectLiveRows, selectNeedsYouRows } from "../../stores/navigation/selectors";
 import { type NavigationStoreState, useNavigationStore } from "../../stores/navigation/store";
 import { Button, KeyHint, ShortcutList } from "../../widgets";
@@ -46,17 +46,15 @@ function resumeCandidate(navigation: NavigationStoreState) {
 
 /**
  * Presentational body of the Welcome pane: a "Jump back in" resume candidate
- * when one exists, an optional "New session" action, and optional chord hints.
- * No example prompts, and no host-conditional ("am I mobile?") behavior.
+ * when one exists, an optional "New session" action, and optional chord hints
+ * gated on fine-hover pointer capability. No example prompts.
  */
 export function WelcomeContent({ showNewSession, showHints }: WelcomeContentProps) {
   const navigation = useNavigationStore();
   const candidate = resumeCandidate(navigation);
   const matchesFineHoverPointer = useMediaQuery(FINE_HOVER_POINTER_QUERY);
   const fineHoverPointer =
-    typeof window === "undefined" || typeof window.matchMedia !== "function"
-      ? hasFineHoverPointer()
-      : matchesFineHoverPointer;
+    typeof window === "undefined" || typeof window.matchMedia !== "function" ? true : matchesFineHoverPointer;
 
   return (
     <div className={CLASS.welcomeActions}>

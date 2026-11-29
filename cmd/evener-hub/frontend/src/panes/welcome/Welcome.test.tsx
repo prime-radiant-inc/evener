@@ -4,7 +4,8 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { FINE_HOVER_POINTER_QUERY, resetMobileViewportForTests } from "../../shell/useIsMobile";
+import { stubViewportCapabilities } from "../../shell/appShellTestUtils";
+import { resetMobileViewportForTests } from "../../shell/useIsMobile";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { resetCredentialsStoreForTests } from "../../stores/credentials";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
@@ -21,20 +22,6 @@ afterEach(() => {
   resetConnectionStoreForTests();
   resetCredentialsStoreForTests();
 });
-
-function stubFineHoverPointer(matches: boolean): void {
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: query === FINE_HOVER_POINTER_QUERY ? matches : false,
-    media: query,
-    onchange: null,
-    addListener: () => {},
-    removeListener: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => false,
-  }));
-  resetMobileViewportForTests();
-}
 
 test("automatic setup replaces Welcome so Back returns to the previous page", async () => {
   window.history.replaceState({}, "", "/settings");
@@ -225,14 +212,16 @@ describe("chord hints", () => {
   });
 
   test("omits keyboard chord hints on touch-only devices and renders them when a fine hover pointer is present", () => {
-    stubFineHoverPointer(false);
+    stubViewportCapabilities({ mobile: false, fineHover: false });
+    resetMobileViewportForTests();
     const { unmount } = render(<Welcome params={{}} paneId="welcome" focused={true} />);
     expect(screen.getByRole("button", { name: "New session" })).toBeTruthy();
     expect(screen.queryAllByRole("term")).toHaveLength(0);
     expect(document.querySelectorAll("kbd")).toHaveLength(0);
     unmount();
 
-    stubFineHoverPointer(true);
+    stubViewportCapabilities({ mobile: false, fineHover: true });
+    resetMobileViewportForTests();
     render(<Welcome params={{}} paneId="welcome" focused={true} />);
     expect(screen.getAllByRole("term")).toHaveLength(3);
     expect(document.querySelectorAll("kbd")).toHaveLength(7);

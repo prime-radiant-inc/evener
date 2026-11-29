@@ -15,6 +15,8 @@ const BLOCK = requireClass(styles.block, "hovercard.module.css", "block");
 
 afterEach(() => {
   cleanup();
+  document.documentElement.style.removeProperty("--home-safe-left");
+  document.documentElement.style.removeProperty("--home-safe-right");
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -773,6 +775,110 @@ test("places the portaled card from the trigger's rect and the card's own box", 
     expect(card.style.left).toBe(`${window.innerWidth - CARD_WIDTH - 8}px`);
     // Above the trigger: 300 - 8 (gap) - 96 (card).
     expect(card.style.top).toBe(`${TRIGGER.top - 8 - CARD_HEIGHT}px`);
+  } finally {
+    Element.prototype.getBoundingClientRect = originalRect;
+    restoreOwnProperty(HTMLElement.prototype, "offsetWidth", originalOffsetWidth);
+    restoreOwnProperty(HTMLElement.prototype, "offsetHeight", originalOffsetHeight);
+  }
+});
+
+test("clamps both regular and side-anchored cards inside --home-safe-right and --home-safe-left gutters", () => {
+  vi.useFakeTimers();
+  const CARD_WIDTH = 240;
+  const CARD_HEIGHT = 96;
+  const isBubble = (el: Element) => el.getAttribute("role") === "tooltip";
+  const originalRect = Element.prototype.getBoundingClientRect;
+  const originalOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+  const originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+
+  let triggerRect = new DOMRect(330, 300, 40, 20);
+  Element.prototype.getBoundingClientRect = function stubbedRect(this: Element) {
+    if (this.tagName === "SPAN" && !isBubble(this)) return triggerRect;
+    return originalRect.call(this);
+  };
+  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return isBubble(this) ? CARD_WIDTH : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return isBubble(this) ? CARD_HEIGHT : 0;
+    },
+  });
+
+  try {
+    // 1. Regular card with right gutter (--home-safe-right: 84px on 466px viewport -> safe right 382).
+    vi.stubGlobal("innerWidth", 466);
+    vi.stubGlobal("innerHeight", 678);
+    document.documentElement.style.setProperty("--home-safe-right", "84px");
+    const regularRight = render(
+      <HoverCard label={<div>Right-gutter safe</div>}>
+        <button type="button">Right trigger</button>
+      </HoverCard>,
+    );
+    fireEvent.focus(screen.getByRole("button", { name: "Right trigger" }));
+    act(() => vi.advanceTimersByTime(300));
+    // Safe width 382 - 240 - 8 = 134 (right edge 374 <= 382).
+    expect(screen.getByRole("tooltip").style.left).toBe("134px");
+    regularRight.unmount();
+
+    // 2. Regular card with left gutter (--home-safe-left: 84px on 466px viewport -> safe left 84).
+    document.documentElement.style.removeProperty("--home-safe-right");
+    document.documentElement.style.setProperty("--home-safe-left", "84px");
+    triggerRect = new DOMRect(92, 300, 40, 20);
+    const regularLeft = render(
+      <HoverCard label={<div>Left-gutter safe</div>}>
+        <button type="button">Left trigger</button>
+      </HoverCard>,
+    );
+    fireEvent.focus(screen.getByRole("button", { name: "Left trigger" }));
+    act(() => vi.advanceTimersByTime(300));
+    // Safe left 84 + 8 margin = 92.
+    expect(screen.getByRole("tooltip").style.left).toBe("92px");
+    regularLeft.unmount();
+
+    // 3. Side-anchored card with right gutter (--home-safe-right: 84px on 520px viewport -> safe right 436):
+    // sideRight (220) + 12 + 240 = 472 overflows safe right 436, so it flips above the row instead of entering [436, 520].
+    document.documentElement.style.removeProperty("--home-safe-left");
+    document.documentElement.style.setProperty("--home-safe-right", "84px");
+    vi.stubGlobal("innerWidth", 520);
+    const sideRightView = render(
+      <HoverCard
+        label={<div>Side right-gutter safe</div>}
+        sideAnchor={() => ({ rowRect: new DOMRect(16, 300, 204, 40), sideRight: 220 })}
+      >
+        <button type="button">Side right trigger</button>
+      </HoverCard>,
+    );
+    fireEvent.focus(screen.getByRole("button", { name: "Side right trigger" }));
+    act(() => vi.advanceTimersByTime(300));
+    const sideRightCard = screen.getByRole("tooltip");
+    expect(sideRightCard.style.left).toBe("8px");
+    expect(sideRightCard.style.top).toBe("192px");
+    sideRightView.unmount();
+
+    // 4. Side-anchored card with left gutter (--home-safe-left: 84px on 466px viewport -> safe left 84):
+    // fallback above-row centering (92 + 90 - 120 = 62) clamps to safe left 84 + 8 = 92.
+    document.documentElement.style.removeProperty("--home-safe-right");
+    document.documentElement.style.setProperty("--home-safe-left", "84px");
+    vi.stubGlobal("innerWidth", 466);
+    const sideLeftView = render(
+      <HoverCard
+        label={<div>Side left-gutter safe</div>}
+        sideAnchor={() => ({ rowRect: new DOMRect(92, 300, 180, 40), sideRight: 360 })}
+      >
+        <button type="button">Side left trigger</button>
+      </HoverCard>,
+    );
+    fireEvent.focus(screen.getByRole("button", { name: "Side left trigger" }));
+    act(() => vi.advanceTimersByTime(300));
+    const sideLeftCard = screen.getByRole("tooltip");
+    expect(sideLeftCard.style.left).toBe("92px");
+    expect(sideLeftCard.style.top).toBe("192px");
+    sideLeftView.unmount();
   } finally {
     Element.prototype.getBoundingClientRect = originalRect;
     restoreOwnProperty(HTMLElement.prototype, "offsetWidth", originalOffsetWidth);

@@ -11,7 +11,7 @@ export interface VisibleViewportBounds {
 
 function homeSafeInsets(ownerWindow: Window): { left: number; right: number } {
   const root = ownerWindow.document?.documentElement;
-  if (!root || typeof ownerWindow.getComputedStyle !== "function") return { left: 0, right: 0 };
+  if (!root) return { left: 0, right: 0 };
   const style = ownerWindow.getComputedStyle(root);
   return {
     left: Math.max(0, Number.parseFloat(style.getPropertyValue("--home-safe-left")) || 0),
@@ -35,12 +35,19 @@ export function visibleViewportBounds(ownerWindow: Window): VisibleViewportBound
  * flip-then-clamp math works in when the visible viewport is a panned
  * sub-rect of the layout viewport. */
 export function rectInVisibleViewport(rect: DOMRect, bounds: VisibleViewportBounds): DOMRect {
+  const left = rect.left - bounds.left;
+  const top = rect.top - bounds.top;
+  const right = rect.right - bounds.left;
+  const bottom = rect.bottom - bounds.top;
   return {
-    ...rect,
-    left: rect.left - bounds.left,
-    right: rect.right - bounds.left,
-    top: rect.top - bounds.top,
-    bottom: rect.bottom - bounds.top,
+    x: left,
+    y: top,
+    width: rect.width ?? right - left,
+    height: rect.height ?? bottom - top,
+    left,
+    right,
+    top,
+    bottom,
   } as DOMRect;
 }
 

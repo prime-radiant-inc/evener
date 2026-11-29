@@ -2,14 +2,9 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
+import { StubResizeObserver } from "../../resizeObserverTestUtils";
 import { Button, Dialog, Menu } from "../../widgets";
 import { IPhoneSessionHeader } from "./IPhoneSessionHeader";
-
-class StubResizeObserver {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-}
 
 afterEach(() => {
   cleanup();

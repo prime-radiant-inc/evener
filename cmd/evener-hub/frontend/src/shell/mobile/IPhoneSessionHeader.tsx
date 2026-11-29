@@ -41,9 +41,10 @@ export function IPhoneSessionHeader({
     resize.observe(element);
     const layers = new MutationObserver((records) => {
       if (
-        records.some(
-          (record) =>
-            record.type === "attributes" || [...record.addedNodes, ...record.removedNodes].some(containsModal),
+        records.some((record) =>
+          record.type === "attributes"
+            ? record.attributeName === "aria-modal" || containsModal(record.target)
+            : [...record.addedNodes, ...record.removedNodes].some(containsModal),
         )
       )
         measure();
