@@ -1,5 +1,6 @@
 import { type EntityIdMatch, findEntityIds } from "@evener/appwire-client";
 import { type FileReferenceSpan, findFileReferences, type ServedRoots } from "@evener/appwire-client/docContent";
+import { createRecencyMap, type RecencyMap } from "../../../../recencyMap";
 
 // The two enhancement passes scan TEXT, not DOM: what a block of prose names is
 // a pure function of that text and the roots it binds against. A streamed delta
@@ -29,32 +30,8 @@ const MAX_ENTRIES = 4096;
 const MAX_KEY_CHARACTERS = 128 * 1024;
 const MAX_CONTEXTS = 8;
 
-/** An insertion-ordered map that keeps the most recently used entries. */
-class RecentEntries<Value> {
-  private readonly entries = new Map<string, Value>();
-  private characters = 0;
-
-  get(key: string): Value | undefined {
-    const value = this.entries.get(key);
-    if (value === undefined) return undefined;
-    this.entries.delete(key);
-    this.entries.set(key, value);
-    return value;
-  }
-
-  set(key: string, value: Value): void {
-    if (this.entries.delete(key)) this.characters -= key.length;
-    this.entries.set(key, value);
-    this.characters += key.length;
-    // Keep the entry just written even when it alone exceeds the budget:
-    // dropping it would make the memo a no-op for a long block.
-    while (this.entries.size > 1 && (this.entries.size > MAX_ENTRIES || this.characters > MAX_KEY_CHARACTERS)) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest === undefined) return;
-      this.entries.delete(oldest);
-      this.characters -= oldest.length;
-    }
-  }
+function entryCache<Value>(): RecencyMap<Value> {
+  return createRecencyMap<Value>({ maxEntries: MAX_ENTRIES, maxKeyCharacters: MAX_KEY_CHARACTERS });
 }
 
 /** The analysis one enhancement pass reuses from the pass before it. */
@@ -66,16 +43,16 @@ export interface AnalysisCache {
 /** One cache per rendered prose root, so its entries live and die with the
  * message that produced them. */
 export function createAnalysisCache(): AnalysisCache {
-  const entities = new RecentEntries<EntityIdMatch[]>();
-  const byContext = new Map<string, RecentEntries<FileReferenceSpan[]>>();
+  const entities = entryCache<EntityIdMatch[]>();
+  const byContext = new Map<string, RecencyMap<FileReferenceSpan[]>>();
   // A pass runs block by block under one context, so the last one is memoized
   // and the composite key is built only when the context actually changes.
   let lastCwd: string | undefined;
   let lastArtifacts: string | undefined;
   let lastScratch: string | undefined;
-  let lastSpans: RecentEntries<FileReferenceSpan[]> | undefined;
+  let lastSpans: RecencyMap<FileReferenceSpan[]> | undefined;
 
-  function spansFor(cwd: string, served: ServedRoots | undefined): RecentEntries<FileReferenceSpan[]> {
+  function spansFor(cwd: string, served: ServedRoots | undefined): RecencyMap<FileReferenceSpan[]> {
     const artifacts = served?.artifactsDir ?? "";
     const scratch = served?.scratchDir ?? "";
     if (lastSpans !== undefined && cwd === lastCwd && artifacts === lastArtifacts && scratch === lastScratch) {
@@ -84,7 +61,7 @@ export function createAnalysisCache(): AnalysisCache {
     const context = JSON.stringify([cwd, artifacts, scratch]);
     let entries = byContext.get(context);
     if (entries === undefined) {
-      entries = new RecentEntries<FileReferenceSpan[]>();
+      entries = entryCache<FileReferenceSpan[]>();
       byContext.set(context, entries);
       if (byContext.size > MAX_CONTEXTS) {
         const oldest = byContext.keys().next().value;

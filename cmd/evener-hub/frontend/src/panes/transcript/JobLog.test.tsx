@@ -257,6 +257,8 @@ test("captures the complete glyph after a leading split UTF8 scalar", async () =
     jobOutputMetadata({ status: "completed", terminal: true }),
   );
   scroll(port(), 0);
+  // The virtual list commits the rows it remeasured in a queued microtask.
+  await act(async () => {});
   await peer.request("evener/jobs/output", 1);
   const pane = workspaceStore.getState().panes[0];
   if (!pane) throw new Error("job output pane is missing");

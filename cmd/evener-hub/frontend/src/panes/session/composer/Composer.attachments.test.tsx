@@ -584,6 +584,22 @@ test("a settled attachment tile draws exactly one image, not a stack of them (ka
   expect(tile.querySelectorAll("img")).toHaveLength(1);
 });
 
+// The tile is a fixed 80x80 box. Its image must carry that size rather than
+// being treated as intrinsically sized: the intrinsic-size path keeps the src,
+// a base64 payload here, in the shared dimension cache.
+test("a staged attachment tile reserves its fixed box on the image", async () => {
+  installCanvasStubs();
+  await mountComposer("ref_a");
+
+  pastePngInto(textarea(), "screenshot.png");
+  await waitFor(() => expect(textarea().textContent).toBe("[image 1]"));
+  const openButton = await screen.findByRole("button", { name: "View screenshot.png" });
+  const image = openButton.querySelector("img");
+  if (image === null) throw new Error("the attachment tile did not render its image");
+  expect(image.getAttribute("width")).toBe("80");
+  expect(image.getAttribute("height")).toBe("80");
+});
+
 // kata 39xe. A pending attachment and a settled one are the SAME element
 // tree at the same list position, differing only in what fills the tile -
 // so React updates the remove button rather than unmounting it, and a user
