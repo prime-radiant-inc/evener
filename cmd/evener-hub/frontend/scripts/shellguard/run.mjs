@@ -1304,6 +1304,12 @@ async function assertTabletActionGeometry(send) {
       const sendButton = document.querySelector('[data-composer] button[type="submit"]');
       const attachButton = document.querySelector('[data-testid="composer-attach"] svg').closest('button');
       const create = createButton.getBoundingClientRect(), send = sendButton.getBoundingClientRect();
+      const scroller = createButton.parentElement.parentElement;
+      scroller.scrollTop = Math.floor(scroll.maxScrollTop / 2);
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const midScrollTop = scroller.scrollTop;
+      const midCreate = createButton.getBoundingClientRect();
+      window.focusScrollFixture.scrollRailToEnd();
       function inkOffset(button, seat) {
         const svg = button.querySelector('svg'), box = svg.getBBox(), target = seat.getBoundingClientRect();
         const center = new DOMPoint(box.x + box.width / 2, box.y + box.height / 2).matrixTransform(svg.getScreenCTM());
@@ -1311,7 +1317,8 @@ async function assertTabletActionGeometry(send) {
       }
       const sendSeat = sendButton.firstElementChild;
       const labeled = [...sendButton.children].some(el => el !== sendSeat && el.getClientRects().length);
-      return { newY: create.top + create.height / 2, sendY: send.top + send.height / 2,
+      return { newY: create.top + create.height / 2, midNewY: midCreate.top + midCreate.height / 2,
+        sendY: send.top + send.height / 2, midScrollTop, maxScrollTop: scroll.maxScrollTop,
         newInkOffset: inkOffset(createButton, createButton), sendInkOffset: inkOffset(sendButton, labeled ? sendSeat : sendButton),
         attachInkOffset: inkOffset(attachButton, attachButton),
         atEnd: scroll.nearMax && scroll.scrollTop > 0, lastVisible: scroll.triggerVisible,
@@ -1323,6 +1330,8 @@ async function assertTabletActionGeometry(send) {
   );
   if (
     Math.abs(result.newY - result.sendY) > 1 ||
+    Math.abs(result.midNewY - result.sendY) > 1 ||
+    !(result.midScrollTop < result.maxScrollTop) ||
     !result.atEnd ||
     !result.lastVisible ||
     result.lastBottom > result.actionTop + 1
