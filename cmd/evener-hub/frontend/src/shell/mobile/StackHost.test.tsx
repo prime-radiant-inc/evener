@@ -740,24 +740,28 @@ test("the inner iPhone window keeps the Board and hands focused pane actions to 
     expect(bar.hasAttribute("inert")).toBe(false);
     // Rotation can present the already-scoped toolbar before a response from the web process.
     expect(lastHeader()).toMatchObject({ id, leading: null, split: true });
+    expect(within(board).getByTestId("board-toggle")).toBeTruthy();
     send({ type: "material", glass: true, edgeToolbar: true });
-    await waitFor(() => expect(lastHeader()).toMatchObject({ id, leading: null }));
+    await waitFor(() => expect(lastHeader()).toMatchObject({ id, leading: "sessions" }));
+    expect(within(board).queryByTestId("board-toggle")).toBeNull();
     expect(bar.hasAttribute("data-system-edge-actions")).toBe(true);
     expect(within(bar).getByRole("heading")).toBe(screen.getByTestId("topbar-title"));
-    await userEvent.click(within(board).getByTestId("board-toggle"));
-    await waitFor(() => expect(lastHeader()?.leading).toBe("sessions"));
     send({ type: "headerAction", id, action: "sessions" });
-    await waitFor(() => expect(lastHeader()?.leading).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("board-column")).toBeNull());
+    expect(lastHeader()?.leading).toBe("sessions");
+    send({ type: "headerAction", id, action: "sessions" });
+    expect(await screen.findByTestId("board-column")).toBeTruthy();
+    expect(lastHeader()?.leading).toBe("sessions");
     send({ type: "headerAction", id, action: "overview" });
     expect(await screen.findByRole("dialog")).toBeTruthy();
     await waitFor(() => expect(lastHeader()).toBeNull());
     expect(within(bar).queryAllByRole("button")).toHaveLength(0);
     await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(lastHeader()).toMatchObject({ id }));
+    await waitFor(() => expect(lastHeader()).toMatchObject({ id, leading: "sessions" }));
     send({ type: "material", glass: true, edgeToolbar: false });
     await waitFor(() => expect(bar.hasAttribute("data-system-edge-actions")).toBe(false));
     expect(within(bar).getAllByRole("button").length).toBeGreaterThan(0);
-    expect(screen.getByTestId("board-column")).toBeTruthy();
+    expect(within(screen.getByTestId("board-column")).getByTestId("board-toggle")).toBeTruthy();
     expect(workspaceStore.getState().focusedPaneId).toBe(id);
     act(() => {
       workspaceStore.getState().openPane("settings", {});
@@ -766,12 +770,14 @@ test("the inner iPhone window keeps the Board and hands focused pane actions to 
     const settingsId = workspaceStore.getState().focusedPaneId;
     send({ type: "material", glass: true, edgeToolbar: true });
     const paneToolbar = () => messages.filter(({ type }) => type === "sessionsToolbar").at(-1);
-    await waitFor(() => expect(paneToolbar()).toMatchObject({ mode: "navigation", destination: null }));
-    await userEvent.click(within(screen.getByTestId("board-column")).getByTestId("board-toggle"));
+    await waitFor(() => expect(paneToolbar()).toMatchObject({ mode: "navigation", destination: "board" }));
+    expect(within(screen.getByTestId("board-column")).queryByTestId("board-toggle")).toBeNull();
+    send({ type: "sessionsAction", id: paneToolbar()?.id, action: "board" });
+    await waitFor(() => expect(screen.queryByTestId("board-column")).toBeNull());
     await waitFor(() => expect(paneToolbar()).toMatchObject({ mode: "navigation", destination: "board", needsYou: 3 }));
     send({ type: "sessionsAction", id: paneToolbar()?.id, action: "board" });
-    await waitFor(() => expect(paneToolbar()).toMatchObject({ mode: "navigation", destination: null }));
-    expect(screen.getByTestId("board-column")).toBeTruthy();
+    expect(await screen.findByTestId("board-column")).toBeTruthy();
+    expect(paneToolbar()).toMatchObject({ mode: "navigation", destination: "board" });
     expect(workspaceStore.getState().focusedPaneId).toBe(settingsId);
   } finally {
     cleanup();

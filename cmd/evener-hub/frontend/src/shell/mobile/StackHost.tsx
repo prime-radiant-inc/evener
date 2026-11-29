@@ -1091,8 +1091,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       backStackRef.current.some((id) => id !== focusedPane.id && livePaneIds.has(id)));
   const showBack =
     focusedPane !== null && focusedPane.type !== "welcome" && (focusedSessionRef === undefined || sessionBackAvailable);
-  const paneEdge =
-    sessionsEdge && !hostedSession && hasIPhonePaneNavigation() && (showBack || (tabletSplit && !boardVisible));
+  const paneEdge = sessionsEdge && !hostedSession && hasIPhonePaneNavigation() && (showBack || tabletSplit);
   const homeEdge = !singlePane && !hosted ? homeScreenEdge : null;
   const systemEdge = (hostedSession && edgeToolbar) || (welcomeLauncher && sessionsEdge) || paneEdge;
   // An overlay can suspend edge actions, but only a change of layout moves them into the top bar.
@@ -1204,7 +1203,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                   boardRef={boardRef}
                   boardWidth={boardWidth}
                   boardMaxWidth={boardMaxWidth}
-                  boardToggle={homeEdge ? null : boardToggle}
+                  boardToggle={homeEdge || sessionsEdge ? null : boardToggle}
                   railSlot={railSlot}
                   transition={boardTransition}
                   exitTransition={boardExitTransition}
@@ -1244,7 +1243,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               mode="navigation"
               needsYou={needsYou}
               onBack={showBack ? goBack : undefined}
-              destination={!tabletSplit ? "open" : boardVisible ? null : "board"}
+              destination={!tabletSplit ? "open" : "board"}
               onToggle={tabletSplit ? toggleBoard : () => setPanelOpen(true)}
             />
           )}
@@ -1256,9 +1255,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               id={focusedPane.id}
               sessionRef={focusedSessionRef}
               title={paneTitle ?? ""}
-              leading={
-                edgeToolbar ? (boardVisible ? null : "sessions") : showBack ? "back" : boardVisible ? null : "sessions"
-              }
+              leading={edgeToolbar ? "sessions" : showBack ? "back" : boardVisible ? null : "sessions"}
               back={edgeToolbar && showBack ? true : undefined}
               needsYou={needsYou}
               collapsed={topBarCollapsed}
