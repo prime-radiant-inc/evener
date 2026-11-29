@@ -412,17 +412,17 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const viewportWidth = useWorkspaceViewportWidth();
   const tabletViewport = useIsTabletViewport();
   const hasTabletHeight = useHasTabletHeight();
-  const hostedBoardWidth = BOARD_MIN_WIDTH + READER_MIN_WIDTH[fontSize];
-  const roomForHostedBoardViewport = useMediaQuery(`(min-width: ${hostedBoardWidth}px) and (min-height: 600px)`);
-  const roomForHostedBoardWidth = useMediaQuery(`(min-width: ${hostedBoardWidth}px)`);
-  const roomForHostedBoard = roomForHostedBoardViewport || (roomForHostedBoardWidth && hasTabletHeight);
+  const roomForHostedBoard = useMediaQuery(`(min-width: ${BOARD_MIN_WIDTH + READER_MIN_WIDTH[fontSize]}px)`);
   const homeScreenEdge = useHomeScreenEdge();
   const hosted = hasIPhoneSessionHeader();
   const installedWorkspace = hosted || isHomeScreenWindow();
   const edgeToolbar = useIPhoneEdgeToolbar();
   const tabletBand =
     tabletViewport ||
-    (installedWorkspace && roomForHostedBoard && viewportWidth >= BOARD_MIN_WIDTH + READER_MIN_WIDTH[fontSize]);
+    (installedWorkspace &&
+      roomForHostedBoard &&
+      hasTabletHeight &&
+      viewportWidth >= BOARD_MIN_WIDTH + READER_MIN_WIDTH[fontSize]);
   const tabletSplit = tabletBand && !singlePane;
   const [boardCollapsed, setBoardCollapsed] = useState(false);
   const boardVisible = tabletSplit && !boardCollapsed;

@@ -22,7 +22,7 @@ import {
 import { makeTranscriptPreviewModel } from "../../transcriptDisplay/previewFixture";
 import type { VirtualListHandle } from "../../widgets";
 import { connectIPhoneHost } from "../iPhoneHost";
-import { MOBILE_QUERY, TABLET_QUERY } from "../useIsMobile";
+import { MOBILE_QUERY, PRIMARY_TOUCH_QUERY, SHORT_HEIGHT_QUERY, TABLET_QUERY } from "../useIsMobile";
 import "../../panes/transcript";
 import { cascadeClient, cascadeContext } from "../../panes/zoom/cascadeTestUtils";
 import { recordCascadeOrigin } from "../../panes/zoom/inspectionOrigin";
@@ -714,7 +714,7 @@ test("the iPhone controls stay above inline Find and follow the focused reader",
 });
 
 test("the inner iPhone window keeps the Board and hands focused pane actions to the system edge bar", async () => {
-  const restore = installMobileViewport([MOBILE_QUERY, "(min-width: 648px) and (min-height: 600px)"]);
+  const restore = installMobileViewport([MOBILE_QUERY, "(min-width: 648px)"]);
   const ua = vi
     .spyOn(navigator, "userAgent", "get")
     .mockReturnValue(
@@ -2456,9 +2456,22 @@ test.each(["phone", "tablet to phone"])("a slide discards the leaving scroller a
   const originalMedia = window.matchMedia;
   const tablet = new EventTarget();
   const tabletMedia = Object.assign(tablet, { matches: true, media: TABLET_QUERY });
+  const shortHeight = new EventTarget();
+  const shortHeightMedia = Object.assign(shortHeight, { matches: false, media: SHORT_HEIGHT_QUERY });
+  const primaryTouch = new EventTarget();
+  const primaryTouchMedia = Object.assign(primaryTouch, { matches: false, media: PRIMARY_TOUCH_QUERY });
   if (layout === "tablet to phone") {
     window.matchMedia = (query) =>
-      (query === TABLET_QUERY ? tabletMedia : { matches: query === MOBILE_QUERY, media: query }) as MediaQueryList;
+      (query === TABLET_QUERY
+        ? tabletMedia
+        : query === SHORT_HEIGHT_QUERY
+          ? shortHeightMedia
+          : query === PRIMARY_TOUCH_QUERY
+            ? primaryTouchMedia
+            : {
+                matches: query === MOBILE_QUERY,
+                media: query,
+              }) as MediaQueryList;
   }
   try {
     const user = userEvent.setup();
@@ -2490,7 +2503,7 @@ test.each(["phone", "tablet to phone"])("a slide discards the leaving scroller a
       expect(offsets.get(scroller)).toEqual([48, 0]);
 
       // On an 800x750 primary-touch Android tablet, opening the soft keyboard
-      // shrinks layout height below 600px (TABLET_QUERY -> false); the board
+      // shrinks layout height below 600px (SHORT_HEIGHT_QUERY -> true); the board
       // and its focused filter input must survive, while a short landscape
       // phone (390x844 screen) still drops to single-pane.
       const originalScreen = window.screen;
@@ -2501,35 +2514,25 @@ test.each(["phone", "tablet to phone"])("a slide discards the leaving scroller a
       filterInput.focus();
       expect(document.activeElement).toBe(filterInput);
       Object.defineProperty(window, "screen", { configurable: true, value: { width: 800, height: 750 } });
-      let primaryTouchMatches = true;
-      window.matchMedia = (query) =>
-        (query === TABLET_QUERY
-          ? tabletMedia
-          : {
-              matches:
-                query === MOBILE_QUERY ||
-                query === "(min-width: 768px)" ||
-                (primaryTouchMatches && query === "(pointer: coarse) and (hover: none)"),
-              media: query,
-            }) as MediaQueryList;
       try {
         await act(async () => {
-          tabletMedia.matches = false;
-          tabletMedia.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+          primaryTouchMedia.matches = true;
+          primaryTouchMedia.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
+          shortHeightMedia.matches = true;
+          shortHeightMedia.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
         });
         expect(screen.getByTestId("board-column")).toBeTruthy();
         expect(document.activeElement).toBe(filterInput);
 
         // Short landscape phone (screen 390x844) collapses to single pane.
         Object.defineProperty(window, "screen", { configurable: true, value: { width: 390, height: 844 } });
-        primaryTouchMatches = true;
         await act(async () => {
-          tabletMedia.matches = true;
-          tabletMedia.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
+          shortHeightMedia.matches = false;
+          shortHeightMedia.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
         });
         await act(async () => {
-          tabletMedia.matches = false;
-          tabletMedia.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+          shortHeightMedia.matches = true;
+          shortHeightMedia.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
         });
         expect(screen.queryByTestId("board-column")).toBeNull();
         expect(paneScroller("scrolled_from")).toBe(scroller);

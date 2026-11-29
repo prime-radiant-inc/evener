@@ -15,9 +15,10 @@ export const TIGHT_VIEWPORT_QUERY = "(max-height: 560px)";
 export const LANDSCAPE_PHONE_QUERY =
   "(pointer: coarse) and (hover: none) and (orientation: landscape) and (max-width: 1000px) and (max-height: 700px)";
 export const PRIMARY_TOUCH_QUERY = "(pointer: coarse) and (hover: none)";
-export const TABLET_WIDTH_QUERY = "(min-width: 768px)";
-// StackHost already owns the mobile ceiling; the 600px height floor keeps landscape phones single-pane.
-export const TABLET_QUERY = "(min-width: 768px) and (min-height: 600px)";
+// Width-only tablet threshold; useIsTabletViewport pairs it with useHasTabletHeight
+// so short landscape phones stay single-pane without unmounting tablets on soft keyboard.
+export const TABLET_QUERY = "(min-width: 768px)";
+export const SHORT_HEIGHT_QUERY = "(max-height: 599px)";
 /** The primary pointer's capability query: fine precision and hover. */
 export const FINE_HOVER_POINTER_QUERY = "(hover: hover) and (pointer: fine)";
 type ViewportListener = () => void;
@@ -219,23 +220,22 @@ function hasKeyboardIndependentTabletHeight(): boolean {
   return width > 0 && height > 0 && Math.min(width, height) >= 600;
 }
 
-/** Keyboard-independent height floor for primary-touch tablets under
- * interactive-widget=resizes-content (Android Chrome), where opening the soft
- * keyboard shrinks layout viewport height below 600px while screen's short side
- * stays >= 600px (landscape phones stay < 600px even on iOS). */
+/** Keyboard-independent height floor for tablet layouts: any viewport >= 600px
+ * tall qualifies, and primary-touch tablets whose soft keyboard shrinks the
+ * layout viewport below 600px stay qualified via their >= 600px screen short
+ * side (landscape phones stay < 600px even on iOS). */
 export function useHasTabletHeight(): boolean {
-  const viewportHeight = useMediaQuery("(min-height: 600px)");
+  const shortViewport = useMediaQuery(SHORT_HEIGHT_QUERY);
   const primaryTouch = useMediaQuery(PRIMARY_TOUCH_QUERY);
-  return viewportHeight || (primaryTouch && hasKeyboardIndependentTabletHeight());
+  return !shortViewport || (primaryTouch && hasKeyboardIndependentTabletHeight());
 }
 
-/** Shared tablet viewport predicate used by both StackHost and useWebLayout so
- * soft-keyboard resizes never unmount the tablet board or focused filter input. */
+/** Shared tablet viewport predicate composing the width-only tablet query with
+ * the single keyboard-independent height predicate. */
 export function useIsTabletViewport(): boolean {
-  const tabletViewport = useMediaQuery(TABLET_QUERY);
-  const tabletWidth = useMediaQuery(TABLET_WIDTH_QUERY);
-  const primaryTouch = useMediaQuery(PRIMARY_TOUCH_QUERY);
-  return tabletViewport || (primaryTouch && tabletWidth && hasKeyboardIndependentTabletHeight());
+  const tabletWidth = useMediaQuery(TABLET_QUERY);
+  const hasTabletHeight = useHasTabletHeight();
+  return tabletWidth && hasTabletHeight;
 }
 
 export function useWebLayout(): WebLayout {

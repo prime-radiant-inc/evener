@@ -12,7 +12,9 @@ import {
   isMobileViewport,
   LANDSCAPE_PHONE_QUERY,
   MOBILE_QUERY,
+  PRIMARY_TOUCH_QUERY,
   resetMobileViewportForTests,
+  SHORT_HEIGHT_QUERY,
   subscribeMobileViewport,
   TABLET_QUERY,
   useHomeScreenEdge,
@@ -397,24 +399,25 @@ test("hasFineHoverPointer treats a matchMedia-less environment as capable", () =
   expect(hasFineHoverPointer()).toBe(true);
 });
 
-test("TABLET_QUERY requires both 768px width and 600px height so landscape phones stay single-pane", () => {
-  expect(TABLET_QUERY).toBe("(min-width: 768px) and (min-height: 600px)");
+test("tablet layout requires both 768px width and keyboard-independent 600px height so landscape phones stay single-pane", () => {
+  expect(TABLET_QUERY).toBe("(min-width: 768px)");
+  expect(SHORT_HEIGHT_QUERY).toBe("(max-height: 599px)");
 
-  // 844x390 landscape phone: MOBILE_QUERY matches, TABLET_QUERY does not (height < 600px).
-  installMatchMediaStub({ [MOBILE_QUERY]: true, [TABLET_QUERY]: false });
+  // 844x390 landscape phone: MOBILE_QUERY, TABLET_QUERY, and SHORT_HEIGHT_QUERY match (height < 600px).
+  installMatchMediaStub({ [MOBILE_QUERY]: true, [TABLET_QUERY]: true, [SHORT_HEIGHT_QUERY]: true });
   const phoneLandscape = renderHook(() => useWebLayout());
   expect(phoneLandscape.result.current).toBe("phone");
   phoneLandscape.unmount();
 
-  // 951x669 Duo inner landscape: LANDSCAPE_PHONE_QUERY and TABLET_QUERY both match.
+  // 951x669 Duo inner landscape: LANDSCAPE_PHONE_QUERY and TABLET_QUERY match, SHORT_HEIGHT_QUERY is false.
   resetMobileViewportForTests();
-  installMatchMediaStub({ [LANDSCAPE_PHONE_QUERY]: true, [TABLET_QUERY]: true });
+  installMatchMediaStub({ [LANDSCAPE_PHONE_QUERY]: true, [TABLET_QUERY]: true, [SHORT_HEIGHT_QUERY]: false });
   const duoLandscape = renderHook(() => useWebLayout());
   expect(duoLandscape.result.current).toBe("tablet");
   duoLandscape.unmount();
 
   // 800x750 Android tablet whose virtual keyboard shrinks layout viewport height below 600px:
-  // primary touch + min-width 768px + keyboard-independent screen short side >= 600px stays tablet.
+  // primary touch + TABLET_QUERY + keyboard-independent screen short side >= 600px stays tablet.
   const originalScreen = window.screen;
   Object.defineProperty(window, "screen", {
     configurable: true,
@@ -424,9 +427,9 @@ test("TABLET_QUERY requires both 768px width and 600px height so landscape phone
     resetMobileViewportForTests();
     installMatchMediaStub({
       [MOBILE_QUERY]: true,
-      "(min-width: 768px)": true,
-      "(pointer: coarse) and (hover: none)": true,
-      [TABLET_QUERY]: false,
+      [TABLET_QUERY]: true,
+      [PRIMARY_TOUCH_QUERY]: true,
+      [SHORT_HEIGHT_QUERY]: true,
     });
     const androidTabletKeyboard = renderHook(() => useWebLayout());
     expect(androidTabletKeyboard.result.current).toBe("tablet");
@@ -440,9 +443,9 @@ test("TABLET_QUERY requires both 768px width and 600px height so landscape phone
     resetMobileViewportForTests();
     installMatchMediaStub({
       [MOBILE_QUERY]: true,
-      "(min-width: 768px)": true,
-      "(pointer: coarse) and (hover: none)": true,
-      [TABLET_QUERY]: false,
+      [TABLET_QUERY]: true,
+      [PRIMARY_TOUCH_QUERY]: true,
+      [SHORT_HEIGHT_QUERY]: true,
     });
     const iosLandscapePhone = renderHook(() => useWebLayout());
     expect(iosLandscapePhone.result.current).toBe("phone");

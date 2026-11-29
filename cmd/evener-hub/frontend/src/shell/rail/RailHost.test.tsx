@@ -483,17 +483,23 @@ describe("transient dual-sidebar yield for Overview", () => {
       expect(screen.getByTestId("rail-resize-handle").getAttribute("aria-valuenow")).toBe("360");
       expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
 
-      // Clicking Show sidebar while yielded closes Overview and clears railYieldedForOverview.
+      // Activating Show sidebar via keyboard while yielded closes Overview, clears
+      // railYieldedForOverview, and hands focus to Hide sidebar instead of body.
       act(() => activitySidebarStore.getState().openWith("about"));
       await screen.findByTestId("activity-sidebar");
       expect(chromeStore.getState().railYieldedForOverview).toBe(true);
-      await user.click(screen.getByRole("button", { name: /show sidebar/i }));
+      const showSidebarBtn = screen.getByRole("button", { name: /show sidebar/i });
+      showSidebarBtn.focus();
+      expect(document.activeElement).toBe(showSidebarBtn);
+      await user.keyboard("{Enter}");
       expect(activitySidebarStore.getState().open).toBe(false);
       expect(chromeStore.getState().railYieldedForOverview).toBe(false);
+      const restoredHideSidebar = screen.getByRole("button", { name: "Hide sidebar" });
       expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
       expect(prefsStore.getState().sidebarHidden).toBe(false);
       expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
       await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(restoredHideSidebar));
 
       // Firing ⌘B (ACTIONS.railToggle) while focus sits on Hide Overview restores focus instead of dropping to body.
       act(() => activitySidebarStore.getState().openWith("about"));
