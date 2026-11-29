@@ -4,29 +4,32 @@ import { navigate, refParam, urlToPane } from "./routing";
 import { openSessionByRef } from "./sessionPlacement";
 
 export const FLOATING_WEB_LAYER = ':is([data-focus-layer], [aria-modal="true"], [role="listbox"])';
-const MODAL_SELECTOR = '[aria-modal="true"]';
-const ACTIVE_MODAL_SELECTOR = `${MODAL_SELECTOR}:not([inert], [inert] *)`;
+export const MODAL_WEB_LAYER = '[aria-modal="true"]';
 const NEEDS_YOU_PATH = "/?attention=needs-you";
 
-function containsModal(node: Node): boolean {
-  return node instanceof Element && (node.matches(MODAL_SELECTOR) || node.querySelector(MODAL_SELECTOR) !== null);
+function containsLayer(node: Node, selector: string): boolean {
+  return node instanceof Element && (node.matches(selector) || node.querySelector(selector) !== null);
 }
 
-/** The active non-inert modal dialog or sheet currently covering the page, if any. */
-export function activeModalElement(root: ParentNode = document): Element | null {
-  return root.querySelector(ACTIVE_MODAL_SELECTOR);
+/** The active non-inert web layer matching `selector` currently covering the page, if any. */
+export function activeWebLayerElement(selector: string, root: ParentNode = document): Element | null {
+  return root.querySelector(`${selector}:not([inert], [inert] *)`);
 }
 
 /** Observe document.body for mount, removal, aria-modal, or inert transitions
- * that can change activeModalElement(). Returns a disconnect callback. */
-export function observeActiveModalChanges(onChange: () => void, isDisconnected?: () => boolean): () => void {
+ * that can change activeWebLayerElement(selector). Returns a disconnect callback. */
+export function observeWebLayerChanges(
+  selector: string,
+  onChange: () => void,
+  isDisconnected?: () => boolean,
+): () => void {
   const observer = new MutationObserver((records) => {
     if (
       isDisconnected?.() ||
       records.some((record) =>
         record.type === "attributes"
-          ? record.attributeName === "aria-modal" || containsModal(record.target)
-          : [...record.addedNodes, ...record.removedNodes].some(containsModal),
+          ? record.attributeName === "aria-modal" || containsLayer(record.target, selector)
+          : [...record.addedNodes, ...record.removedNodes].some((node) => containsLayer(node, selector)),
       )
     ) {
       onChange();
@@ -245,11 +248,13 @@ export function connectIPhoneHost(openNeedsYou: () => void): (() => void) | unde
   const onBlur = (event: FocusEvent) => trackEditor(event.relatedTarget);
   let modal: Element | null = null;
   const reportModal = () => {
-    const next = activeModalElement(document);
+    const next = activeWebLayerElement(MODAL_WEB_LAYER, document);
     if (Boolean(next) !== Boolean(modal)) tellIPhoneHost({ type: "covered", active: !!next });
     modal = next;
   };
-  const stopModalObserver = observeActiveModalChanges(reportModal, () => Boolean(modal && !modal.isConnected));
+  const stopModalObserver = observeWebLayerChanges(MODAL_WEB_LAYER, reportModal, () =>
+    Boolean(modal && !modal.isConnected),
+  );
   document.addEventListener("focusin", onFocus);
   document.addEventListener("focusout", onBlur);
   document.addEventListener("input", onInput);

@@ -1,10 +1,12 @@
 import { type RefObject, useEffectEvent, useLayoutEffect, useState } from "react";
 import {
-  activeModalElement,
+  activeWebLayerElement,
+  FLOATING_WEB_LAYER,
   type IPhoneHeader,
   type IPhoneHeaderAction,
   iPhoneCommand,
-  observeActiveModalChanges,
+  MODAL_WEB_LAYER,
+  observeWebLayerChanges,
   tellIPhoneHost,
 } from "../iPhoneHost";
 
@@ -33,18 +35,22 @@ export function IPhoneSessionHeader({
   useLayoutEffect(() => {
     const element = bar.current;
     if (!element) return;
+    // The Duo side toolbar sits outside the WebView so non-modal menus never
+    // collide with it; the in-content top header floats over the WebView and
+    // must still yield to floating menus and listboxes.
+    const suppressingSelector = edgeToolbar ? MODAL_WEB_LAYER : FLOATING_WEB_LAYER;
     const measure = () => {
-      setHeight(activeModalElement(document) ? 0 : element.offsetHeight);
+      setHeight(activeWebLayerElement(suppressingSelector, document) ? 0 : element.offsetHeight);
     };
     measure();
     const resize = new ResizeObserver(measure);
     resize.observe(element);
-    const stopModalObserver = observeActiveModalChanges(measure);
+    const stopLayerObserver = observeWebLayerChanges(suppressingSelector, measure);
     return () => {
       resize.disconnect();
-      stopModalObserver();
+      stopLayerObserver();
     };
-  }, [bar]);
+  }, [bar, edgeToolbar]);
 
   const receive = useEffectEvent((event: MessageEvent) => {
     const command = iPhoneCommand(event);

@@ -13,7 +13,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function HeaderHarness() {
+function HeaderHarness({ edgeToolbar = true }: { edgeToolbar?: boolean }) {
   const barRef = useRef<HTMLDivElement>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [listboxOpen, setListboxOpen] = useState(false);
@@ -30,7 +30,7 @@ function HeaderHarness() {
         leading="sessions"
         needsYou={0}
         collapsed={false}
-        edgeToolbar={true}
+        edgeToolbar={edgeToolbar}
         split={false}
         onAction={() => {}}
       />
@@ -109,6 +109,34 @@ test("keeps native sessionHeader mounted across non-modal menus and listboxes an
 
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Rename session" })).toBeNull());
+  await waitFor(() => expect(headerPayloads().at(-1)).toMatchObject({ id: "pane-1" }));
+});
+
+test("hides the in-content native sessionHeader (edgeToolbar=false) while a non-modal menu is open and restores it on close", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1 EvenerSessionHeader/1");
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(56);
+  const messages: Array<{ type: string; header?: { id: string } | null }> = [];
+  vi.stubGlobal("ReactNativeWebView", {
+    postMessage: (json: string) => {
+      messages.push(JSON.parse(json));
+    },
+  });
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+
+  render(<HeaderHarness edgeToolbar={false} />);
+
+  const headerPayloads = () => messages.filter((m) => m.type === "sessionHeader").map((m) => m.header);
+  await waitFor(() => expect(headerPayloads().at(-1)).toMatchObject({ id: "pane-1" }));
+
+  // In-content top SessionHeader floats over the WebView, so opening a web Menu
+  // must hide the native header so top menu items stay uncovered and tappable.
+  await user.click(screen.getByRole("button", { name: "Session actions" }));
+  expect(await screen.findByRole("menu")).toBeTruthy();
+  await waitFor(() => expect(headerPayloads().at(-1)).toBeNull());
+
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   await waitFor(() => expect(headerPayloads().at(-1)).toMatchObject({ id: "pane-1" }));
 });
 
