@@ -454,12 +454,14 @@ author, so it becomes unknown/inherited. Placement in a child transcript,
 the enclosing thread and prose that resembles a human message prove no author.
 
 Remote sources qualify structural author refs into their own namespaces;
-model-authored tool payloads and message text are unchanged. A delegate launch,
-status, or legacy job-send result is hub-authored JSON: its child
-`transcript_ref` is qualified with the rest of the routing refs, and the payload
-is re-encoded with every field preserved. A delegate send prints the delegate's
-own reply ahead of its footer, so that reply stays byte-for-byte and only the
-item's structured state carries the qualified handle. Live, reconnect, crash
+model-authored tool payloads and message text are unchanged. A delegate launch
+or status result is hub-authored JSON: its child `transcript_ref` is qualified
+with the rest of the routing refs, and the payload is re-encoded with every
+field preserved. A send result (`delegate_send`, or legacy `job_send_message`)
+prints the delegate's own reply ahead of its footer, so that reply text stays
+byte-for-byte; only a complete legacy `job_send_message` JSON receipt is
+translated, and in every send the qualified handle lives in the item's
+structured state. Live, reconnect, crash
 recovery and cold history reads use the same recorded evidence without extra
 subscriptions or context lookups. SDK normalization and cache codecs preserve
 valid metadata. Sparse updates preserve omitted attribution, but authoritative

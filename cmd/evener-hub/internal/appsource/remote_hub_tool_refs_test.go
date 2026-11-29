@@ -146,28 +146,7 @@ func TestRemoteHubPreservesDelegateSendReplyText(t *testing.T) {
 		Raw:      raw,
 	}
 
-	assertReplyAndState := func(t *testing.T, translated appwire.ThreadItem) {
-		t.Helper()
-		if translated.Output != output {
-			t.Fatalf("send output = %q, want the reply byte-for-byte %q", translated.Output, output)
-		}
-		if got := delegateResultRef(t, string(translated.Raw)); got != "host:child" {
-			t.Fatalf("raw transcript_ref = %q, want host:child", got)
-		}
-		var state struct {
-			Output string `json:"output"`
-		}
-		if err := json.Unmarshal(translated.Raw, &state); err != nil {
-			t.Fatalf("decode raw state: %v", err)
-		}
-		if state.Output != report {
-			t.Fatalf("raw output field = %q, want the reply byte-for-byte %q", state.Output, report)
-		}
-	}
-
-	t.Run("TranslateItem", func(t *testing.T) {
-		assertReplyAndState(t, source.TranslateItem(item))
-	})
+	assertPreservedReplyAndTranslatedState(t, source.TranslateItem(item), output, report)
 
 	t.Run("history/updated", func(t *testing.T) {
 		params, err := json.Marshal(appwire.HistoryUpdatedParams{ThreadID: "t1", Items: []appwire.ThreadItem{item}})
@@ -181,8 +160,64 @@ func TestRemoteHubPreservesDelegateSendReplyText(t *testing.T) {
 			t.Fatal("translateNotification dropped history/updated")
 		}
 		updated := decodeNotificationParams[appwire.HistoryUpdatedParams](t, translated)
-		assertReplyAndState(t, updated.Items[0])
+		assertPreservedReplyAndTranslatedState(t, updated.Items[0], output, report)
 	})
+}
+
+// Older hubs formatted a job_send_message reply as the delegate's text ahead of
+// a "[message to <target> · <action>]" footer (formatSendMessageDelegate in
+// b3c95bd2bc:agent/session_tools_jobs.go). Saved sessions still carry those
+// outputs, so a reply that parses as a delegate-shaped report must stay
+// byte-for-byte; only a complete JSON receipt is hub metadata.
+func TestRemoteHubPreservesLegacySendReplyText(t *testing.T) {
+	source := NewRemoteHubSource("host", nil, nil)
+	report := `{"delegate_id":"dlg_reported","transcript_ref":"local:reported_child","summary":"ok"}`
+	raw, err := json.Marshal(map[string]any{
+		"delegate_id":    "dlg_child",
+		"action":         "resumed",
+		"transcript_ref": "local:child",
+		"output":         report,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("reply ahead of footer", func(t *testing.T) {
+		output := report + "\n[message to dlg_child · resumed]"
+		item := appwire.ThreadItem{ID: "legacy_send_item", Type: "commandExecution", ToolName: "job_send_message", Output: output, Raw: raw}
+		assertPreservedReplyAndTranslatedState(t, source.TranslateItem(item), output, report)
+	})
+
+	t.Run("complete receipt", func(t *testing.T) {
+		output := `{"job_id":"job_new","type":"delegate","status":"running","action":"resumed","transcript_ref":"local:child"}`
+		item := appwire.ThreadItem{ID: "legacy_send_receipt", Type: "commandExecution", ToolName: "job_send_message", Output: output}
+		translated := source.TranslateItem(item)
+		if got := delegateResultRef(t, translated.Output); got != "host:child" {
+			t.Fatalf("output transcript_ref = %q, want host:child", got)
+		}
+	})
+}
+
+// assertPreservedReplyAndTranslatedState checks that a tool item's output is
+// the reply byte-for-byte while its structured raw state qualified the routing
+// ref and kept the reply field intact.
+func assertPreservedReplyAndTranslatedState(t *testing.T, translated appwire.ThreadItem, wantOutput, reply string) {
+	t.Helper()
+	if translated.Output != wantOutput {
+		t.Fatalf("send output = %q, want the reply byte-for-byte %q", translated.Output, wantOutput)
+	}
+	if got := delegateResultRef(t, string(translated.Raw)); got != "host:child" {
+		t.Fatalf("raw transcript_ref = %q, want host:child", got)
+	}
+	var state struct {
+		Output string `json:"output"`
+	}
+	if err := json.Unmarshal(translated.Raw, &state); err != nil {
+		t.Fatalf("decode raw state: %v", err)
+	}
+	if state.Output != reply {
+		t.Fatalf("raw output field = %q, want the reply byte-for-byte %q", state.Output, reply)
+	}
 }
 
 // The launch card reads its child handle from the item output, but the

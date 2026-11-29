@@ -43,8 +43,21 @@ const (
 // tool's output is the delegate's own reply text, which must survive verbatim
 // even when it parses as a delegate-shaped report.
 func (s *RemoteHubSource) translateDelegatePayloadRef(payload string) string {
+	return s.rewriteDelegatePayloadRef(payload, false)
+}
+
+// translateCompleteDelegatePayloadRef rewrites only a payload that is exactly
+// one JSON object, with no text after it. Older hubs formatted a
+// job_send_message reply as the delegate's text ahead of a bracketed footer,
+// and such a reply can itself parse as a delegate-shaped report; the footer
+// marks it as text, not a receipt.
+func (s *RemoteHubSource) translateCompleteDelegatePayloadRef(payload string) string {
+	return s.rewriteDelegatePayloadRef(payload, true)
+}
+
+func (s *RemoteHubSource) rewriteDelegatePayloadRef(payload string, completeOnly bool) string {
 	fields, suffix, ok := decodeLeadingJSONObject(payload)
-	if !ok || !delegatePayloadIdentity(fields) {
+	if !ok || (completeOnly && suffix != "") || !delegatePayloadIdentity(fields) {
 		return payload
 	}
 	raw, ok := fields["transcript_ref"]
@@ -108,17 +121,19 @@ func delegatePayloadTool(toolName string) bool {
 	}
 }
 
-// delegatePayloadReceiptOutputTool reports whether a tool's output is a
-// hub-authored JSON receipt. delegate_send is the exception: its output prints
-// the delegate's own reply ahead of a bracketed footer, so a reply that happens
-// to be a delegate-shaped JSON report must survive byte-for-byte (only its
-// item raw state is hub metadata).
-func delegatePayloadReceiptOutputTool(toolName string) bool {
+// translateDelegateOutputRef translates the output of a delegate-tool item.
+// The launch and status outputs are hub-authored JSON receipts, translated
+// even when the runtime appended text after them. A legacy job_send_message
+// output may be a reply ahead of a footer, so only a complete receipt is
+// translated. A delegate_send output is always the delegate's reply text.
+func (s *RemoteHubSource) translateDelegateOutputRef(toolName, payload string) string {
 	switch toolName {
-	case delegateToolName, jobSendMessageTool, jobStatusToolName:
-		return true
+	case delegateToolName, jobStatusToolName:
+		return s.translateDelegatePayloadRef(payload)
+	case jobSendMessageTool:
+		return s.translateCompleteDelegatePayloadRef(payload)
 	default:
-		return false
+		return payload
 	}
 }
 
@@ -129,8 +144,8 @@ func (s *RemoteHubSource) translateItemDelegateRefs(item *appwire.ThreadItem) {
 	if !delegatePayloadTool(item.ToolName) {
 		return
 	}
-	if item.Output != "" && delegatePayloadReceiptOutputTool(item.ToolName) {
-		item.Output = s.translateDelegatePayloadRef(item.Output)
+	if item.Output != "" {
+		item.Output = s.translateDelegateOutputRef(item.ToolName, item.Output)
 	}
 	if len(item.Raw) > 0 {
 		item.Raw = s.translateRawDelegatePayloadRef(item.Raw)
@@ -150,10 +165,10 @@ func (s *RemoteHubSource) translateRawItemDelegateRefs(raw json.RawMessage) json
 		return raw
 	}
 	changed := false
-	if rawOutput, ok := fields["output"]; ok && delegatePayloadReceiptOutputTool(toolName) {
+	if rawOutput, ok := fields["output"]; ok {
 		var output string
 		if json.Unmarshal(rawOutput, &output) == nil {
-			if translated := s.translateDelegatePayloadRef(output); translated != output {
+			if translated := s.translateDelegateOutputRef(toolName, output); translated != output {
 				fields["output"], _ = json.Marshal(translated)
 				changed = true
 			}
