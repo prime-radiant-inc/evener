@@ -136,19 +136,18 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
         const settings = sheetHeader?.querySelector('[data-testid="rail-settings"]');
         const hubs = sheetHeader?.querySelector('[aria-label="Hubs on this iPhone"]');
         const search = sheetHeader?.querySelector('[data-testid="rail-search"]');
+        const hide = sheetHeader?.querySelector('[aria-label="Hide Sessions"]');
         const close = sheetHeader?.querySelector('[aria-label="Close"]');
         const filter = dialog?.querySelector('[data-testid="rail-filter"]');
-        const newSession = dialog?.querySelector('[data-testid="rail-new-session"]');
         return {
           mode: "sheet",
           hasBrand: brand !== null,
           hasSearch: search !== null,
+          hasClose: close !== null,
           hasFilter: filter !== null,
-          filterRight: filter?.getBoundingClientRect().right,
-          newSessionRight: newSession?.getBoundingClientRect().right,
           isDesktop: false,
           containerRight: dialog ? dialog.getBoundingClientRect().right : null,
-          items: [title, ...(${hosted} ? [hubs] : []), settings, close].map((el) => box(el, sheetHeader)),
+          items: [hide, title, ...(${hosted} ? [hubs] : []), settings].map((el) => box(el, sheetHeader)),
         };
       }
       const settings = document.querySelector('[data-testid="rail-settings"]');
@@ -196,6 +195,9 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
     if (header.mode === "sheet" && header.hasBrand) {
       throw new Error(`rail header at ${viewport.width}px: unexpected rail-brand inside phone drawer`);
     }
+    if (header.mode === "sheet" && header.hasClose) {
+      throw new Error(`rail header at ${viewport.width}px: unexpected trailing Close button inside phone drawer`);
+    }
     if (header.mode === "sheet" || !header.isDesktop) {
       if (header.hasSearch) {
         throw new Error(`rail header at ${viewport.width}px: unexpected duplicate rail-search button below 900px`);
@@ -208,7 +210,7 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
     }
     const labels =
       header.mode === "sheet"
-        ? ["title", ...(hosted ? ["Hubs"] : []), "Settings", "Close"]
+        ? ["Hide Sessions", "title", ...(hosted ? ["Hubs"] : []), "Settings"]
         : header.isDesktop
           ? ["wordmark", "Settings", "Search", "Hide sidebar"]
           : ["wordmark", "Settings"];
@@ -227,6 +229,11 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
           `rail header at ${viewport.width}px (rail ${railBox?.width.toFixed(1) ?? "?"}px, min ${railBox?.ariaValueMin ?? null}): ` +
             `${labels[i]} ends at ${box.right.toFixed(1)}px, ` +
             `past the ${header.mode === "sheet" ? "drawer" : "rail"}'s ${containerRight.toFixed(1)}px edge`,
+        );
+      }
+      if (header.mode === "sheet" && labels[i] !== "title" && (box.width < 44 || box.height < 44)) {
+        throw new Error(
+          `rail header at ${viewport.width}px: ${labels[i]} is ${box.width.toFixed(1)}x${box.height.toFixed(1)}px (< 44x44px tap floor)`,
         );
       }
       if (i > 0) {

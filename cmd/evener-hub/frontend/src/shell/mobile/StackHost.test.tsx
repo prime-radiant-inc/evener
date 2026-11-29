@@ -2900,7 +2900,12 @@ test("non-gutter Duo inner portrait XL PWA does not apply the phantom .inside dr
     expect(panelCss).toMatch(/\.singleScrollPanel\s*\{[^}]*padding-top:\s*env\(safe-area-inset-top,\s*0px\);/);
     expect(dialog.className).not.toMatch(/inside/);
     expect(within(dialog).queryByRole("toolbar")).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "Close" })).toBeTruthy();
+    const hide = within(dialog).getByRole("button", { name: "Hide Sessions" });
+    const heading = within(dialog).getByRole("heading", { level: 2, name: "Sessions" });
+    const settings = within(dialog).getByRole("button", { name: "Settings" });
+    expect(hide.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(heading.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
   } finally {
     cleanup();
     Reflect.deleteProperty(navigator, "standalone");

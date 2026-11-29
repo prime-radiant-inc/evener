@@ -1,10 +1,23 @@
 import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from "react";
-import { Sheet } from "../../widgets";
+import { Sheet, type SheetDismissControl } from "../../widgets";
 import { NavigationChromeProvider } from "../navigationChrome";
 import { RailNavigationActions } from "../rail/RailNavigationActions";
+import { SidebarIcon } from "../rail/railIcons";
 import { useWorkspaceStore } from "../workspace";
 import { IPhoneSessionsToolbar } from "./IPhoneSessionsToolbar";
 import styles from "./MobilePanel.module.css";
+
+const LEADING_SESSIONS_DISMISS: SheetDismissControl = {
+  placement: "leading",
+  icon: <SidebarIcon />,
+  label: "Hide Sessions",
+};
+
+const TRAILING_SESSIONS_DISMISS: SheetDismissControl = {
+  placement: "trailing",
+  icon: <SidebarIcon />,
+  label: "Hide Sessions",
+};
 
 // Live open state read inside OverlayPanel's frozen exit subtree so the inner
 // reading surface plays slideLeft's closing animation and the modal gutter
@@ -33,6 +46,7 @@ export interface MobilePanelProps {
   toolbarEdge?: "system" | null;
   edgeGutter?: ReactNode;
   compactHeader?: boolean;
+  dismissPlacement?: "leading" | "trailing";
 }
 
 export function MobilePanel({
@@ -43,6 +57,7 @@ export function MobilePanel({
   toolbarEdge,
   edgeGutter,
   compactHeader = false,
+  dismissPlacement = "leading",
 }: MobilePanelProps) {
   const panelAnchor = useRef<HTMLSpanElement>(null);
   const focusedPaneId = useWorkspaceStore((s) => s.focusedPaneId);
@@ -86,6 +101,13 @@ export function MobilePanel({
           onClose={onClose}
           title="Sessions"
           hideHeader={compactHeader}
+          dismissControl={
+            !edgeGutter && !compactHeader
+              ? dismissPlacement === "trailing"
+                ? TRAILING_SESSIONS_DISMISS
+                : LEADING_SESSIONS_DISMISS
+              : undefined
+          }
           headerActions={compactHeader ? undefined : <RailNavigationActions />}
           size="wide"
           panelClassName={panelClassName}
