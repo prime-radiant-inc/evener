@@ -133,6 +133,10 @@ func (m *Manager) DeployForOperationWithSpec(ctx context.Context, host hostreg.H
 	}
 	if spec.ExpectedGitSHA != "" {
 		intent.expectedGitSHA = spec.ExpectedGitSHA
+	} else if spec.AllowChannelTip {
+		// A mutable channel tip may sit ahead of this controller's snapshot
+		// SHA; clear the controller pin so the accepted channel commit governs.
+		intent.expectedGitSHA = ""
 	}
 	if spec.PredecessorStartedAt != nil {
 		intent.replaced.startedAt = *spec.PredecessorStartedAt
@@ -195,7 +199,7 @@ func (m *Manager) deployForOperationWithSpec(ctx context.Context, host hostreg.H
 	if err != nil {
 		return "", facts, err
 	}
-	after, err := m.completeDeployLeg(deployCtx, &host, facts, target, intent.expectedVersion, intent.restart)
+	after, err := m.completeDeployLegWithSpec(deployCtx, &host, facts, target, intent.expectedVersion, intent.restart, &spec)
 	if err != nil {
 		return "", facts, err
 	}

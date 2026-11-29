@@ -669,6 +669,30 @@ test("Deploy opens the plan confirmation and renders the controller-minted plan"
   expect((within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+test("Deploy confirmation displays planned targetRevision and channel when they differ from controllerRevision", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "planned",
+    token: "tok-cross-platform",
+    plan: planFixture({
+      controllerRevision: "controller-rev-9",
+      targetRevision: "abcdef1",
+      channel: "snapshot",
+      strategy: "remote-installer",
+    }),
+  }));
+  render(<HostsSection sectionId="hosts" />);
+  const betaSheet = await openHost("beta");
+  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
+
+  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  await waitFor(() => expect(within(dialog).getByText("abcdef1")).toBeTruthy());
+  expect(within(dialog).getByText("snapshot")).toBeTruthy();
+  expect(within(dialog).getByText("controller-rev-9")).toBeTruthy();
+});
+
 test("the confirmation submits exactly the displayed plan's token and operation ID", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();

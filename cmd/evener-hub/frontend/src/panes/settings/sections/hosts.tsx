@@ -1163,7 +1163,15 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
           <PropertyList
             rows={[
               { label: "Target host", value: planned.plan.host, wrap: true },
-              { label: "Controller revision", value: planned.plan.controllerRevision, wrap: true },
+              {
+                label: "Target revision",
+                value: planned.plan.targetRevision || planned.plan.controllerRevision,
+                wrap: true,
+              },
+              ...(planned.plan.channel ? [{ label: "Channel", value: planned.plan.channel, wrap: true }] : []),
+              ...(planned.plan.targetRevision && planned.plan.targetRevision !== planned.plan.controllerRevision
+                ? [{ label: "Controller revision", value: planned.plan.controllerRevision, wrap: true }]
+                : []),
               { label: "Remote target path", value: planned.plan.targetPath, wrap: true },
               { label: "Restart follows", value: planned.plan.restartFollows ? "yes" : "no", wrap: true },
               { label: "Running build", value: planned.plan.runningVersion, wrap: true },

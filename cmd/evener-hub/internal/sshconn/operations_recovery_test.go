@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/internal/hubendpoint"
@@ -700,4 +701,141 @@ func TestHostServiceManagedDetectsSystemdAndLaunchd(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildsArbitraryTargets(t *testing.T) {
+	reg := testRegistry(t, hostreg.Host{Name: "alpha", SSH: "alpha.example"})
+	for _, tc := range []struct {
+		name string
+		opts Options
+		want bool
+	}{
+		{name: "no build source", opts: Options{}, want: false},
+		{name: "own executable only", opts: Options{BuildBinary: writeStageBinary, OwnExecutable: true}, want: false},
+		{name: "explicit non-own BuildBinary", opts: Options{BuildBinary: writeStageBinary, OwnExecutable: false}, want: true},
+		{name: "configured BuildSource checkout", opts: Options{BuildSource: "/srv/evener-src"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestManager(t, reg, &fakeRunner{}, tc.opts)
+			if got := m.BuildsArbitraryTargets(); got != tc.want {
+				t.Fatalf("BuildsArbitraryTargets() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
+	origChannel, origSHA, origDirty := buildinfo.Channel, buildinfo.GitSHA, buildinfo.GitDirty
+	t.Cleanup(func() {
+		buildinfo.Channel, buildinfo.GitSHA, buildinfo.GitDirty = origChannel, origSHA, origDirty
+	})
+	buildinfo.Channel = "snapshot"
+	buildinfo.GitSHA = "aaaaaaa"
+	buildinfo.GitDirty = ""
+
+	const targetPath = "/Users/dev/.local/bin/evener"
+	runInstallerCase := func(t *testing.T, installedContract []byte, spec DeployTargetSpec) (*Manager, Preflight, error) {
+		t.Helper()
+		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: targetPath}
+		reg := testRegistry(t, host)
+		host, _ = reg.Get(host.Name)
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			if stdin != nil {
+				_, _ = io.Copy(io.Discard, stdin)
+			}
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "EVENER_INSTALL_REF="):
+				return nil, nil
+			case strings.Contains(remote, "launch-check"):
+				if strings.Contains(remote, "--protocol") && strings.Contains(string(installedContract), "evener-appwire-v999") {
+					return installedContract, &RunError{Err: exitStatus(t, 1)}
+				}
+				return installedContract, nil
+			default:
+				return nil, nil
+			}
+		}}
+		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "aaaaaaa"})
+		_, after, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", Home: "/Users/dev"}, true, nil, nil, spec)
+		return m, after, err
+	}
+
+	t.Run("accepts planned snapshot tip without extra tip lookup", func(t *testing.T) {
+		tipCalls := 0
+		m, after, err := runInstallerCase(t, launchContract("bbbbbbb"), DeployTargetSpec{
+			TargetPath:      targetPath,
+			ExpectedVersion: "bbbbbbb",
+			AllowChannelTip: true,
+			Channel:         "snapshot",
+			SkipOwnerProbe:  true,
+			CheckChannelTip: func(context.Context, string) (string, error) {
+				tipCalls++
+				return "bbbbbbb1234567890", nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("DeployForOperationWithSpec = %v, want nil", err)
+		}
+		if after.Version != "bbbbbbb" || tipCalls != 0 {
+			t.Fatalf("after.Version=%q tipCalls=%d, want bbbbbbb and 0", after.Version, tipCalls)
+		}
+		if pending := m.pendingRestart("alpha"); pending.expectedVersion != "bbbbbbb" || pending.expectedGitSHA != "" {
+			t.Fatalf("pending = %+v, want expectedVersion=bbbbbbb and empty expectedGitSHA", pending)
+		}
+	})
+
+	t.Run("accepts moved snapshot tip verified by CheckChannelTip and stamps pending intent", func(t *testing.T) {
+		tipCalls := 0
+		m, after, err := runInstallerCase(t, launchContract("ccccccc"), DeployTargetSpec{
+			TargetPath:      targetPath,
+			ExpectedVersion: "bbbbbbb",
+			AllowChannelTip: true,
+			Channel:         "snapshot",
+			SkipOwnerProbe:  true,
+			CheckChannelTip: func(context.Context, string) (string, error) {
+				tipCalls++
+				return "ccccccc9876543210", nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("DeployForOperationWithSpec = %v, want nil", err)
+		}
+		if after.Version != "ccccccc" || tipCalls == 0 {
+			t.Fatalf("after.Version=%q tipCalls=%d, want ccccccc and >0", after.Version, tipCalls)
+		}
+		if pending := m.pendingRestart("alpha"); pending.expectedVersion != "ccccccc" || pending.expectedGitSHA != "" {
+			t.Fatalf("pending = %+v, want expectedVersion=ccccccc and empty expectedGitSHA", pending)
+		}
+	})
+
+	t.Run("rejects unverified commit with ErrVersionMismatch", func(t *testing.T) {
+		_, _, err := runInstallerCase(t, launchContract("ddddddd"), DeployTargetSpec{
+			TargetPath:      targetPath,
+			ExpectedVersion: "bbbbbbb",
+			AllowChannelTip: true,
+			Channel:         "snapshot",
+			SkipOwnerProbe:  true,
+			CheckChannelTip: func(context.Context, string) (string, error) {
+				return "ccccccc9876543210", nil
+			},
+		})
+		if !errors.Is(err, ErrVersionMismatch) {
+			t.Fatalf("DeployForOperationWithSpec = %v, want ErrVersionMismatch", err)
+		}
+	})
+
+	t.Run("refuses installed binary speaking newer AppWire protocol before restart", func(t *testing.T) {
+		newerContract := []byte(`{"protocol":"evener-appwire-v999","version":"bbbbbbb","hub_endpoint_schema":1,"launch_flags":["api-log"]}`)
+		_, _, err := runInstallerCase(t, newerContract, DeployTargetSpec{
+			TargetPath:      targetPath,
+			ExpectedVersion: "bbbbbbb",
+			AllowChannelTip: true,
+			Channel:         "snapshot",
+			SkipOwnerProbe:  true,
+		})
+		if !errors.Is(err, ErrHostProtocolNewer) {
+			t.Fatalf("DeployForOperationWithSpec = %v, want ErrHostProtocolNewer", err)
+		}
+	})
 }

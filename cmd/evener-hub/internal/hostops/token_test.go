@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/appwire"
 )
 
 // tokenEpoch is the fixed wall-clock instant these tests run at: every fixture
@@ -937,5 +938,68 @@ func TestTokenValidatePassIsARead(t *testing.T) {
 	}
 	if want := tokenEpoch.Add(30 * time.Second).Format(time.RFC3339); doc.Mark != want {
 		t.Fatalf("durable mark = %s, want the consume's %s", doc.Mark, want)
+	}
+}
+
+func TestTokenStrategyFieldsRoundTripLegacyDecodeAndValidation(t *testing.T) {
+	store, path, clock := openClockStore(t)
+	req := mintDefaults("m5max", tokenEpoch)
+	req.Strategy = appwire.HostDeployStrategyRemoteInstaller
+	req.TargetRevision = "abcdef1"
+	req.RestartFollows = true
+	req.Channel = "snapshot"
+	minted := mustMint(t, store, req)
+
+	clock.advance(time.Second)
+	reopened := reopenClockStore(t, path, clock)
+	validated, err := reopened.ValidateToken(req.Host, minted.Value)
+	if err != nil {
+		t.Fatalf("ValidateToken: %v", err)
+	}
+	if validated.Strategy != req.Strategy || validated.TargetRevision != req.TargetRevision ||
+		!validated.RestartFollows || validated.Channel != req.Channel {
+		t.Fatalf("reopened strategy token = %+v, want strategy=%q rev=%q restart=true channel=%q",
+			validated, req.Strategy, req.TargetRevision, req.Channel)
+	}
+
+	// Remove all optional strategy fields to verify older persisted tokens still decode.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	row := doc["tokens"].([]any)[0].(map[string]any)
+	for _, k := range []string{"strategy", "targetRevision", "restartFollows", "channel"} {
+		delete(row, k)
+	}
+	rewritten, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(path, rewritten, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	clock.advance(time.Second)
+	legacyStore := reopenClockStore(t, path, clock)
+	legacy, err := legacyStore.ValidateToken(req.Host, minted.Value)
+	if err != nil {
+		t.Fatalf("ValidateToken legacy row: %v", err)
+	}
+	if legacy.Strategy != "" || legacy.TargetRevision != "" || legacy.RestartFollows || legacy.Channel != "" {
+		t.Fatalf("legacy row decoded non-zero strategy fields: %+v", legacy)
+	}
+
+	badStrategy := mintDefaults("beta", clock.now())
+	badStrategy.Strategy = "unknown-strategy"
+	if _, err := legacyStore.MintToken(badStrategy); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("unknown strategy MintToken = %v, want ErrInvalidToken", err)
+	}
+	badChannel := mintDefaults("gamma", clock.now())
+	badChannel.Channel = "nightly"
+	if _, err := legacyStore.MintToken(badChannel); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("unknown channel MintToken = %v, want ErrInvalidToken", err)
 	}
 }

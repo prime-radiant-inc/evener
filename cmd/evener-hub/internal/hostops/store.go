@@ -1254,7 +1254,8 @@ var (
 	tokenKeys = []string{"host", "value", "generation", "incarnationId", "entryHash",
 		"hubTomlFingerprint", "factsRevision", "factsCapturedAt", "targetPath",
 		"controllerRevision", "runningVersion", "runningHealthy", "processStartTime",
-		"freshnessBoundSec", "mintedAt", "expiresAt"}
+		"freshnessBoundSec", "mintedAt", "expiresAt",
+		"strategy", "targetRevision", "restartFollows", "channel"}
 	attestationKeys = []string{"operator", "statement", "recordId", "boundaryRef", "observedAt", "unattributed"}
 	resultKeys      = []string{"ok", "message", "diagnostic"}
 	diagnosticKeys  = []string{"code", "summary", "detail"}

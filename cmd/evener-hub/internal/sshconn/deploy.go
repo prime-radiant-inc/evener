@@ -31,14 +31,19 @@ const buildinfoPkg = "primeradiant.com/evener/buildinfo"
 
 // DeployTargetSpec narrows one deploy call to a confirmed operation plan. Its
 // zero value is the ordinary deploy. TargetPath pins the planned destination,
-// ExpectedVersion/ExpectedGitSHA carry the build identity, SkipOwnerProbe lets
-// an online push deploy whose target positively matches the serving hub skip
-// redundant pre-write SSH process scraping, and PredecessorStartedAt seeds the
+// ExpectedVersion/ExpectedGitSHA carry the build identity, AllowChannelTip and
+// Channel/CheckChannelTip permit a published-channel installer deploy whose
+// mutable tip moved ahead of this controller, SkipOwnerProbe lets an online
+// deploy whose target positively matches the serving hub skip redundant
+// pre-write SSH process scraping, and PredecessorStartedAt seeds the
 // predecessor start time for post-restart verification.
 type DeployTargetSpec struct {
 	TargetPath           string
 	ExpectedVersion      string
 	ExpectedGitSHA       string
+	AllowChannelTip      bool
+	Channel              string
+	CheckChannelTip      func(ctx context.Context, channel string) (string, error)
 	SkipOwnerProbe       bool
 	PredecessorStartedAt *time.Time
 }
@@ -344,6 +349,10 @@ func (m *Manager) WillPush(facts Preflight) bool {
 // attach paths address the binary that was actually installed instead of a bare
 // `evener` a fresh host's non-interactive PATH may not carry.
 func (m *Manager) deploy(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, retainedTarget *string) (string, error) {
+	return m.deployWithSpec(ctx, host, facts, beforeWrite, retainedTarget, DeployTargetSpec{})
+}
+
+func (m *Manager) deployWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, retainedTarget *string, spec DeployTargetSpec) (string, error) {
 	// Deploying turned off wins over every deploy source: a hub started with
 	// -no-deploy installs nothing on a host, not even through the installer
 	// fallback a release or snapshot controller would otherwise use. The attach
@@ -428,7 +437,7 @@ func (m *Manager) deploy(ctx context.Context, host hostreg.Host, facts Preflight
 				ErrOwnExecutableCannotServe, host.Name, runtime.GOOS, runtime.GOARCH, facts.OS, facts.Arch, m.deployHelp())
 		}
 	}
-	return m.deployInstaller(ctx, host, facts, guardedWrite)
+	return m.deployInstallerWithSpec(ctx, host, facts, guardedWrite, spec)
 }
 
 // refuseNewerInstalledProtocol re-reads the executable at target immediately
@@ -1007,6 +1016,10 @@ func DeployRunTargetFor(host hostreg.Host, home string) (string, error) {
 // moved artifact is a failed verification (a terminal ErrVersionMismatch), never
 // a retry of the same pinned ref and never an attach.
 func (m *Manager) deployInstaller(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error) (string, error) {
+	return m.deployInstallerWithSpec(ctx, host, facts, beforeWrite, DeployTargetSpec{})
+}
+
+func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, spec DeployTargetSpec) (string, error) {
 	ref, err := installerRefFor(buildinfo.BuildChannel(), buildinfo.ReleaseTag, buildinfo.GitDirty, m.installerRemedy())
 	if err != nil {
 		return "", err
@@ -1058,7 +1071,13 @@ func (m *Manager) deployInstaller(ctx context.Context, host hostreg.Host, facts 
 	// clause names the path that does carry a provable identity, so the operator
 	// is told how to stop depending on the moved channel.
 	if want := m.opts.controllerVersion(); lc.Version != want {
-		return "", fmt.Errorf("%w: host %q installer installed version %q, want %q (the pinned artifact %q does not match the controller's build; a moved channel cannot be resolved by retrying); %s", ErrVersionMismatch, host.Name, lc.Version, want, ref, m.installerRemedy())
+		// A confirmed channel plan may be ahead of this controller: accept the
+		// installed commit when it matches the planned commit or the channel's
+		// current tip, then stamp that actual commit on the pending intent.
+		if !m.channelTipMatches(ctx, &spec, lc.Version) {
+			return "", fmt.Errorf("%w: host %q installer installed version %q, want %q (the pinned artifact %q does not match the controller's build; a moved channel cannot be resolved by retrying); %s", ErrVersionMismatch, host.Name, lc.Version, want, ref, m.installerRemedy())
+		}
+		m.stampPendingRestartVersion(host.Name, lc.Version)
 	}
 	return runTarget, nil
 }
@@ -1248,7 +1267,7 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 	if retainedDeployment || (skipOwner && opts.supersede == nil && opts.spec.TargetPath == "" && retained.deployment && retained.skipOwnerProbe && retained.installTarget != "") {
 		retainedTarget = &retained.installTarget
 	}
-	target, err := m.deploy(ctx, host, facts, beforeWrite, retainedTarget)
+	target, err := m.deployWithSpec(ctx, host, facts, beforeWrite, retainedTarget, opts.spec)
 	if err != nil {
 		return "", err
 	}

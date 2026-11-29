@@ -69,15 +69,16 @@ func (PlanHandlerAbsentError) Unwrap() error { return errPlanHandlerAbsent }
 // is a programming error in this package, refused rather than rendered with a
 // wrong flag.
 var planNoTokenTerminal = map[string]bool{
-	appwire.HostPlanReasonUnattached:          false,
-	appwire.HostPlanReasonRefreshFailed:       false,
-	appwire.HostPlanReasonProbeFailed:         false,
-	appwire.HostPlanReasonHandlerAbsent:       false,
-	appwire.HostPlanReasonRemnantOpen:         false,
-	appwire.HostPlanReasonControllerDirty:     true,
-	appwire.HostPlanReasonTargetUnwritable:    true,
-	appwire.HostPlanReasonTargetMissingPrereq: true,
-	appwire.HostPlanReasonTargetUnitFindings:  true,
+	appwire.HostPlanReasonUnattached:            false,
+	appwire.HostPlanReasonRefreshFailed:         false,
+	appwire.HostPlanReasonProbeFailed:           false,
+	appwire.HostPlanReasonHandlerAbsent:         false,
+	appwire.HostPlanReasonRemnantOpen:           false,
+	appwire.HostPlanReasonControllerDirty:       true,
+	appwire.HostPlanReasonTargetUnwritable:      true,
+	appwire.HostPlanReasonTargetMissingPrereq:   true,
+	appwire.HostPlanReasonTargetUnitFindings:    true,
+	appwire.HostPlanReasonCrossPlatformNoSource: true,
 }
 
 // planNoToken builds §10's no-token arm: the refusal reason, its prose, whether
@@ -348,6 +349,7 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 		target:         target,
 		epoch:          epoch,
 		sequenceBefore: sequenceBefore,
+		source:         m.deploySourceFor(facts.OS, facts.Arch),
 		// The attachment state the gate resolved, never the pre-gate read: the
 		// planned response and every under-gate refusal report what holds at the
 		// fence. (The early `!attachedNow` return below means this is always a
@@ -389,6 +391,14 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 			in.target = target
 		}
 	}
+	strategy, refusal, err := m.chooseAttachedStrategy(ctx, in)
+	if err != nil {
+		return appwire.HostPlanResult{}, err
+	}
+	if refusal != nil {
+		return *refusal, nil
+	}
+	in.strategy = strategy
 	return m.mintPlannedToken(name, in)
 }
 
@@ -481,6 +491,133 @@ type planMintInputs struct {
 	probe          hubcore.HostRuntimeProbe
 	sequenceBefore uint64
 	attached       bool
+	// source is the deploy source the controller can offer this host's
+	// OS/architecture, resolved once from the refreshed facts.
+	source   hostTargetSource
+	strategy *planStrategy
+}
+
+// hostTargetSource is the deploy source this controller can offer one host
+// OS/architecture: either its own build (push), or a published channel the
+// remote must install from. Neither means no source can serve the host.
+type hostTargetSource struct {
+	CanPush bool
+	Channel string
+}
+
+// planStrategy is the plan-time choice the token persists: the strategy, the
+// channel it follows, the revision the confirmation dialog displays, and the
+// restart decision the worker inherits.
+type planStrategy struct {
+	strategy          string
+	channel           string
+	targetRevision    string
+	runningLaunchPath string
+	restartFollows    bool
+}
+
+// deploySourceFor asks the deploy-source seam, defaulting to the own-build push
+// an embedder without the seam has always used.
+func (m *hubHostManager) deploySourceFor(goos, goarch string) hostTargetSource {
+	if m.cfg.planDeploySource == nil {
+		return hostTargetSource{CanPush: true}
+	}
+	return m.cfg.planDeploySource(goos, goarch)
+}
+
+// publishedChannel reports whether channel names a published build channel.
+func publishedChannel(channel string) bool {
+	return channel == "release" || channel == "snapshot"
+}
+
+// channelAllowsTipMove reports whether channel publishes mutable tips that may
+// advance between Plan and post-install verification.
+func channelAllowsTipMove(channel string) bool {
+	return channel == "snapshot"
+}
+
+func noCrossPlatformSourceMessage(name, goos, goarch string) string {
+	return fmt.Sprintf("this controller cannot build for host %q's %s/%s and has no published channel to install from", name, goos, goarch)
+}
+
+// shortCommit is the display form of an installation revision: the first seven
+// characters, the length builds and plans already use.
+func shortCommit(revision string) string {
+	if len(revision) <= 7 {
+		return revision
+	}
+	return revision[:7]
+}
+
+// chooseAttachedStrategy picks the deploy path for an attached, probed host.
+// A controller build that serves the host's platform is always the push path;
+// otherwise a published channel installs through the remote installer and
+// restarts in place via evener/hub/restart (with SSH fallback).
+func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMintInputs) (*planStrategy, *appwire.HostPlanResult, error) {
+	launch := runningLaunchPath(in.probe)
+	if in.source.CanPush {
+		return &planStrategy{
+			strategy:          appwire.HostDeployStrategyPush,
+			targetRevision:    buildinfo.Version(),
+			runningLaunchPath: launch,
+			restartFollows:    planRestartFollows(in.probe, buildinfo.Version()),
+		}, nil, nil
+	}
+	if !publishedChannel(in.source.Channel) {
+		refusal, err := planNoToken(appwire.HostPlanReasonCrossPlatformNoSource,
+			noCrossPlatformSourceMessage(in.entry.Name, in.facts.OS, in.facts.Arch),
+			true, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, &refusal, nil
+	}
+	revision, err := m.installerRevision(ctx, in.source.Channel)
+	if err != nil {
+		refusal, perr := planNoToken(appwire.HostPlanReasonRefreshFailed,
+			fmt.Sprintf("resolving host %q's %s channel tip failed: %v", in.entry.Name, in.source.Channel, err), true, "")
+		if perr != nil {
+			return nil, nil, perr
+		}
+		return nil, &refusal, nil
+	}
+	if revision == "" {
+		refusal, err := planNoToken(appwire.HostPlanReasonCrossPlatformNoSource,
+			fmt.Sprintf("host %q's %s channel cannot name the build to install", in.entry.Name, in.source.Channel), true, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, &refusal, nil
+	}
+	return &planStrategy{
+		strategy:          appwire.HostDeployStrategyRemoteInstaller,
+		channel:           in.source.Channel,
+		targetRevision:    revision,
+		runningLaunchPath: launch,
+		restartFollows:    true,
+	}, nil, nil
+}
+
+// installerRevision names the revision an installer deploy must install: the
+// stamped controller version on the release channel, and the current channel
+// tip on the snapshot channel.
+func (m *hubHostManager) installerRevision(ctx context.Context, channel string) (string, error) {
+	if channel == "release" {
+		if strings.TrimSpace(buildinfo.ReleaseTag) == "" {
+			return "", nil
+		}
+		return buildinfo.Version(), nil
+	}
+	if m.cfg.checkChannelTip == nil {
+		return "", errors.New("no channel-tip check is wired on this controller")
+	}
+	tipCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+	defer cancel()
+	tip, err := m.cfg.checkChannelTip(tipCtx, channel)
+	if err != nil {
+		return "", err
+	}
+	return shortCommit(strings.TrimSpace(tip)), nil
 }
 
 // acquireHostGate try-acquires the per-host gate for one holder and answers
@@ -605,6 +742,15 @@ func (m *hubHostManager) mintPlannedToken(name string, in planMintInputs) (appwi
 	}
 
 	now := time.Now().UTC()
+	strategy := in.strategy
+	if strategy == nil {
+		strategy = &planStrategy{
+			strategy:          appwire.HostDeployStrategyPush,
+			targetRevision:    buildinfo.Version(),
+			runningLaunchPath: runningLaunchPath(in.probe),
+			restartFollows:    planRestartFollows(in.probe, buildinfo.Version()),
+		}
+	}
 	// The terminal-operation guard rides the mint's own locked read
 	// (MintTokenIfQuiescent): a scan run here could not see a terminal transition
 	// landing between it and the mint, while the store's guard cannot miss one.
@@ -621,6 +767,10 @@ func (m *hubHostManager) mintPlannedToken(name string, in planMintInputs) (appwi
 		RunningVersion:     in.probe.Version,
 		RunningHealthy:     in.probe.RunningHealthy,
 		ProcessStartTime:   in.probe.ProcessStartTime,
+		Strategy:           strategy.strategy,
+		TargetRevision:     strategy.targetRevision,
+		RestartFollows:     strategy.restartFollows,
+		Channel:            strategy.channel,
 	}, in.sequenceBefore)
 	var concurrent *hostops.ConcurrentTerminalOpError
 	switch {
@@ -647,13 +797,17 @@ func (m *hubHostManager) mintPlannedToken(name string, in planMintInputs) (appwi
 		Generation:         token.Generation,
 		TargetPath:         token.TargetPath,
 		ControllerRevision: token.ControllerRevision,
-		RestartFollows:     planRestartFollows(in.probe, token.ControllerRevision),
+		RestartFollows:     token.RestartFollows,
 		FactsRevision:      token.FactsRevision,
 		HubTOMLFingerprint: token.HubTOMLFingerprint,
 		FactsCapturedAt:    token.FactsCapturedAt.Format(time.RFC3339),
 		FactsAgeSec:        planFactsAgeSec(now, token.FactsCapturedAt),
 		RunningVersion:     token.RunningVersion,
 		RunningHealthy:     token.RunningHealthy,
+		Strategy:           token.Strategy,
+		TargetRevision:     token.TargetRevision,
+		RunningLaunchPath:  strategy.runningLaunchPath,
+		Channel:            token.Channel,
 	}
 	if token.ProcessStartTime != nil {
 		// The same sub-second precision the probe carried: the plan re-renders

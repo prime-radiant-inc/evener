@@ -384,6 +384,14 @@ type HostPlanParams struct {
 	Name string `json:"name"`
 }
 
+// HostDeployStrategy names the deploy path evener/host/plan chose, so the
+// confirmation dialog and the worker dispatch on one value instead of
+// re-deriving it from host state.
+const (
+	HostDeployStrategyPush            = "push"
+	HostDeployStrategyRemoteInstaller = "remote-installer"
+)
+
 // HostPlan is what the human confirms before a deploy (deploy pipeline 08b
 // §10): the host, the registry generation the plan was built from, the resolved
 // deploy target, the controller's own revision, whether a restart follows the
@@ -405,6 +413,18 @@ type HostPlan struct {
 	RunningVersion          string `json:"runningVersion"`
 	RunningHealthy          bool   `json:"runningHealthy"`
 	RunningProcessStartTime string `json:"runningProcessStartTime,omitempty"`
+	// Strategy is the chosen deploy path, one of the HostDeployStrategy
+	// values. Absent on plans minted before the field existed.
+	Strategy string `json:"strategy,omitempty"`
+	// TargetRevision is the revision the deploy installs: the controller's own
+	// revision for push deploys, or the channel build observed at plan time
+	// for published-channel installer deploys.
+	TargetRevision string `json:"targetRevision,omitempty"`
+	// RunningLaunchPath is the remote hub's observed launch path when known.
+	RunningLaunchPath string `json:"runningLaunchPath,omitempty"`
+	// Channel is the published channel (release or snapshot) a channel-based
+	// strategy follows.
+	Channel string `json:"channel,omitempty"`
 }
 
 // HostPlanStaleFacts is the no-token arm's explanation (deploy pipeline 08b
@@ -514,6 +534,9 @@ const (
 	HostPlanReasonTargetUnwritable    = "target-unwritable"
 	HostPlanReasonTargetMissingPrereq = "target-missing-prereq"
 	HostPlanReasonTargetUnitFindings  = "target-unit-findings"
+	// HostPlanReasonCrossPlatformNoSource is the terminal arm for a host whose
+	// OS/architecture no configured deploy source can serve.
+	HostPlanReasonCrossPlatformNoSource = "cross-platform-no-source"
 )
 
 // FencingEpoch is the epoch wire shape (deploy pipeline 08b §10): the controller

@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/internal/hubendpoint"
+	"primeradiant.com/evener/internal/selfupdate"
 )
 
 // Ensure returns a connected, initialized channel for host, preflighting and
@@ -1021,6 +1022,10 @@ func (m *Manager) reReadLaunchContract(ctx context.Context, host hostreg.Host, f
 // leave the supervisor pushing and restarting forever without converging. A
 // deploy with no restart leg planned is over, so its pending intent is cleared.
 func (m *Manager) completeDeployLeg(ctx context.Context, host *hostreg.Host, facts Preflight, target, expectedVersion string, restart bool) (Preflight, error) {
+	return m.completeDeployLegWithSpec(ctx, host, facts, target, expectedVersion, restart, nil)
+}
+
+func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.Host, facts Preflight, target, expectedVersion string, restart bool, spec *DeployTargetSpec) (Preflight, error) {
 	m.acknowledgeDeployment(host.Name)
 	if target != "" {
 		// The installer fallback with an empty evener_path installed to its own
@@ -1030,16 +1035,56 @@ func (m *Manager) completeDeployLeg(ctx context.Context, host *hostreg.Host, fac
 		m.setResolvedTarget(host.Name, target)
 	}
 	after, err := m.reReadLaunchContract(ctx, *host, facts)
+	if after.LaunchCheckKnown && appwire.NewerProtocolVersion(after.Protocol) {
+		return facts, fmt.Errorf("%w: host %q's installed executable speaks %q, newer than this controller's %q; update the controller instead of downgrading the host",
+			ErrHostProtocolNewer, host.Name, after.Protocol, appwire.ProtocolVersion)
+	}
 	if err != nil {
 		return facts, err
 	}
-	if err := m.deployedBuildNotStamped(host.Name, after, expectedVersion); err != nil {
+	// A confirmed channel plan accepts the build the channel actually served:
+	// the plan named a commit or channel, and the installed commit is verified
+	// against it rather than against this controller's own build.
+	expected := expectedVersion
+	buildDiffers := hostBuildDiffers(after, expected)
+	tipAccepted := false
+	if buildDiffers {
+		tipAccepted = m.channelTipMatches(ctx, spec, after.Version)
+		if !tipAccepted {
+			return facts, m.deployedBuildNotStamped(host.Name, after, expected)
+		}
+		expected = after.Version
+	}
+	if err := m.deployedBuildNotStamped(host.Name, after, expected); err != nil {
 		return facts, err
+	}
+	// Only a build the plan did not already name supersedes the pin: an exact
+	// match keeps the snapshot commit the intent was minted with.
+	if tipAccepted && buildDiffers {
+		m.stampPendingRestartVersion(host.Name, after.Version)
 	}
 	if !restart {
 		m.clearPendingRestart(host.Name)
 	}
 	return after, nil
+}
+
+// channelTipMatches reports whether an installed build is the commit a
+// confirmed channel plan accepted: the planned commit itself, or the channel's
+// current tip resolved by the plan's own checker. Both compare a full latest
+// commit against the installed short commit with selfupdate.CommitIsCurrent.
+func (m *Manager) channelTipMatches(ctx context.Context, spec *DeployTargetSpec, installed string) bool {
+	if spec == nil || !spec.AllowChannelTip || installed == "" {
+		return false
+	}
+	if spec.ExpectedVersion != "" && selfupdate.CommitIsCurrent(spec.ExpectedVersion, installed) {
+		return true
+	}
+	if spec.CheckChannelTip == nil {
+		return false
+	}
+	tip, err := spec.CheckChannelTip(ctx, spec.Channel)
+	return err == nil && selfupdate.CommitIsCurrent(tip, installed)
 }
 
 // deployedBuildNotStamped is the terminal refusal a deploy that left the host on a

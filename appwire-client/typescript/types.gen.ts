@@ -1659,6 +1659,26 @@ export interface HostPlan {
   runningVersion: string;
   runningHealthy: boolean;
   runningProcessStartTime?: string;
+  /**
+   * Strategy is the chosen deploy path, one of the HostDeployStrategy
+   * values. Absent on plans minted before the field existed.
+   */
+  strategy?: string;
+  /**
+   * TargetRevision is the revision the deploy installs: the controller's own
+   * revision for push deploys, or the channel build observed at plan time
+   * for published-channel installer deploys.
+   */
+  targetRevision?: string;
+  /**
+   * RunningLaunchPath is the remote hub's observed launch path when known.
+   */
+  runningLaunchPath?: string;
+  /**
+   * Channel is the published channel (release or snapshot) a channel-based
+   * strategy follows.
+   */
+  channel?: string;
 }
 
 export interface HostPlanNoToken {
