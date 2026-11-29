@@ -18,7 +18,7 @@ function HeaderHarness({
   onAction = () => {},
 }: {
   edgeToolbar?: boolean;
-  onAction?: (action: "back" | "sessions" | "find" | "overview") => void;
+  onAction?: (action: "back" | "sessions" | "search" | "overview") => void;
 }) {
   const barRef = useRef<HTMLDivElement>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -132,6 +132,18 @@ test("keeps native sessionHeader mounted across non-modal menus and listboxes an
   });
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(onAction).toHaveBeenCalledWith("sessions");
+
+  await user.click(screen.getByRole("button", { name: "Session actions" }));
+  expect(await screen.findByRole("menu")).toBeTruthy();
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: JSON.stringify({ type: "headerAction", id: "pane-1", action: "search" }),
+      }),
+    );
+  });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(onAction).toHaveBeenCalledWith("search");
 
   // Opening a non-modal [role="listbox"] popup must not clear sessionHeader either.
   await user.click(screen.getByRole("button", { name: "Toggle listbox" }));

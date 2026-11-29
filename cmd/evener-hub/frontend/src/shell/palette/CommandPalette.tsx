@@ -16,11 +16,16 @@ import {
   sessionPluginNames,
 } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { useStore } from "zustand";
+import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { requestComposerFocus } from "../../panes/session/composer/composerFocus";
 import { requestQuoteInsert } from "../../panes/session/composer/quoteInsert";
 import { findableItemIds } from "../../panes/session/find/findHits";
+import { useOlderSearchDemand } from "../../panes/session/find/useOlderSearchDemand";
+import {
+  type TranscriptReader,
+  type UseTranscriptResult,
+  useTranscriptReader,
+} from "../../panes/session/transcript/useTranscript";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { useConnectionStore } from "../../stores/connection";
 import {
@@ -32,6 +37,7 @@ import { navigationStore, useNavigationStore } from "../../stores/navigation/sto
 import { threadsStore } from "../../stores/threads";
 import { transcriptDisplayStore } from "../../stores/transcriptDisplay";
 import {
+  Button,
   Chip,
   Dialog,
   EmptyState,
@@ -71,12 +77,14 @@ import {
 } from "./commands";
 import { useHelpRows } from "./helpRows";
 import { computeMode } from "./mode";
-import { buildPaletteContext, focusedModel } from "./paletteContext";
+import { buildPaletteContext, focusedModel, type PaletteContext } from "./paletteContext";
 import { closePalette, paletteStore, usePaletteStore } from "./paletteController";
 import { rememberCommand } from "./recentCommands";
 import { fetchSearch, findInSessionMatches, type HighlightPart, highlightParts, type InSessionMatch } from "./search";
 
 const CLASS = {
+  dialogPanel: requireClass(styles.dialogPanel, "commandpalette.module.css", "dialogPanel"),
+  dialogBody: requireClass(styles.dialogBody, "commandpalette.module.css", "dialogBody"),
   palette: requireClass(styles.palette, "commandpalette.module.css", "palette"),
   commandChip: requireClass(styles.commandChip, "commandpalette.module.css", "commandChip"),
   results: requireClass(styles.results, "commandpalette.module.css", "results"),
@@ -103,6 +111,7 @@ const CLASS = {
 // this palette even has a "/" command mode or a "?" shortcut view.
 const SEARCH_PLACEHOLDER = "search · / commands · ? help";
 const SEARCH_DEBOUNCE_MS = 150;
+const EMPTY_IN_SESSION: InSessionMatch[] = [];
 
 // Live-row status dot: the search API's normalized state (hubcore.
 // NormalizeState) mapped onto the StatusDot widget's CadenceState via the
@@ -121,6 +130,7 @@ type PaletteItem =
   // recedes greyed — both stay ordinary activatable rows.
   | { kind: "live" | "past"; row: GroupedSearchRow }
   | { kind: "insession"; match: InSessionMatch }
+  | { kind: "searchOlder"; searching: boolean; disabled: boolean }
   | { kind: "command"; command: ScopedCommand }
   | { kind: "arg"; item: CommandArgsEnumItem }
   // UX fix: the empty-query view's needs-you list (Mod+J's palette-visible
@@ -138,7 +148,10 @@ type PaletteItem =
 // A header's section is its stable identity (rendered as data-section); the
 // label is the copy shown for it.
 type Section = "needs-you" | "live" | "past" | "in-session" | "recent" | "handoff" | "commands";
-type Entry = { type: "header"; section: Section; label: string } | { type: "row"; item: PaletteItem; index: number };
+type HeaderAction = { label: string; testId: string; onClick: () => void };
+type Entry =
+  | { type: "header"; section: Section; label: string; action?: HeaderAction }
+  | { type: "row"; item: PaletteItem; index: number };
 
 interface ResultsView {
   entries: Entry[];
@@ -278,9 +291,15 @@ export function CommandPalette() {
     });
   };
   return (
-    <Dialog open={open} onClose={closePalette} title="Command palette">
+    <Dialog
+      open={open}
+      onClose={closePalette}
+      title="Command palette"
+      panelClassName={CLASS.dialogPanel}
+      bodyClassName={CLASS.dialogBody}
+    >
       {open ? (
-        <PaletteBody
+        <PaletteHost
           key={openSeq}
           initialQuery={query}
           needsYouChoices={snapshot.choices}
@@ -292,17 +311,60 @@ export function CommandPalette() {
   );
 }
 
-function PaletteBody({
-  initialQuery,
-  needsYouChoices,
-  onNeedsYouSelect,
-  onNeedsYouNext,
-}: {
+interface PaletteHostProps {
   initialQuery: string;
   needsYouChoices: readonly NeedsYouChoice[];
   onNeedsYouSelect: (ref: string) => void;
   onNeedsYouNext: () => void;
+}
+
+// The palette's context is fixed at open time - focus is trapped inside the
+// overlay, so the focused session can't change while it's open. Mounting the
+// standalone transcript reader only when a session is focused lets in-session
+// search share the session's HistoryPaging owner without registering a reader
+// for non-session screens.
+function PaletteHost(props: PaletteHostProps) {
+  const ctx = useMemo(() => buildPaletteContext(), []);
+  if (ctx.sessionRef !== null) {
+    return <PaletteWithSessionHistory {...props} ctx={ctx} sessionRef={ctx.sessionRef} />;
+  }
+  return <PaletteBody {...props} ctx={ctx} />;
+}
+
+function PaletteWithSessionHistory({
+  sessionRef,
+  ...props
+}: PaletteHostProps & { ctx: PaletteContext; sessionRef: string }) {
+  const readerId = useId();
+  const reader = useMemo<TranscriptReader>(
+    () => ({
+      id: `palette:${readerId}`,
+      alive: true,
+      readable: true,
+      membership: "standalone",
+      subscribe: () => () => {},
+    }),
+    [readerId],
+  );
+  const sessionHistory = useTranscriptReader(sessionRef, reader);
+  return <PaletteBody {...props} sessionHistory={sessionHistory} />;
+}
+
+function PaletteBody({
+  ctx,
+  sessionHistory,
+  initialQuery,
+  needsYouChoices,
+  onNeedsYouSelect,
+  onNeedsYouNext,
+}: PaletteHostProps & {
+  ctx: PaletteContext;
+  sessionHistory?: UseTranscriptResult;
 }) {
+  // OverlayPanel keeps children mounted during its closing exit transition
+  // (useShownWhileClosing), so reading open directly lets us cancel older-page
+  // demand immediately on closePalette() instead of waiting for unmount.
+  const paletteOpen = usePaletteStore((s) => s.open);
   const toasts = useToasts();
   const helpRows = useHelpRows();
   const catalogCommands = useCommandCatalog((state) => state.commands);
@@ -323,6 +385,10 @@ function PaletteBody({
   const [searchFailed, setSearchFailed] = useState(false);
   const [enumStatus, setEnumStatus] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const [enumItems, setEnumItems] = useState<CommandArgsEnumItem[]>([]);
+  const [olderSearch, setOlderSearch] = useState<{
+    query: string;
+    baselineItemIds: ReadonlySet<string>;
+  } | null>(null);
   const searchTokenRef = useRef(0);
   const requestedNeedsPages = useRef(new Set<string>());
 
@@ -342,17 +408,16 @@ function PaletteBody({
     void navigationStore.getState().loadSection("needs_you", offset);
   }, [activeIndex, mode, navigation, needsYouChoices.length, query]);
 
-  // The palette's context is fixed at open time - focus is trapped inside the
-  // overlay, so the focused session can't change while it's open. Computing it
-  // once on mount keeps a stable reference for the view memo below (a fresh
-  // object each render would defeat that memo and reset the active row on
-  // every keystroke). Command runs still read the live ThreadModel fresh via
-  // focusedModel(), so turn-state guards stay current. (buildPaletteContext is
-  // a stable module import, so the empty dep array needs no suppression.)
-  const ctx = useMemo(() => buildPaletteContext(), []);
-  const activeThread = useStore(threadsStore, (state) =>
-    ctx.sessionRef !== null ? state.threads.get(ctx.sessionRef) : undefined,
-  );
+  const activeThread = sessionHistory?.model;
+  const olderPageKey = sessionHistory?.olderPageKey;
+  const hasOlder = Boolean(sessionHistory?.hasOlder);
+  const olderLoading = Boolean(sessionHistory?.loadingOlder);
+  const olderError = sessionHistory?.olderError ?? null;
+  const olderPermanent = Boolean(sessionHistory?.olderPermanent);
+  const findOlder = sessionHistory?.findOlder;
+  const cancelFindOlder = sessionHistory?.cancelFindOlder;
+  const historyEnded = olderPageKey === null;
+
   const activePluginNames = useMemo<ReadonlySet<string> | null | undefined>(
     () => (ctx.sessionRef === null ? undefined : sessionPluginNames(activeThread?.diagnostics)),
     [activeThread, ctx.sessionRef],
@@ -464,6 +529,58 @@ function PaletteBody({
     };
   }, [selectedCommand]);
 
+  const trimmedQuery = query.trim();
+  const inSessionMatches = useMemo(() => {
+    if (mode !== "search" || !trimmedQuery || !activeThread) return EMPTY_IN_SESSION;
+    return findInSessionMatches(activeThread, trimmedQuery, transcriptDisplayStore.getState().effective());
+  }, [mode, trimmedQuery, activeThread]);
+
+  const handoffToFind = useCallback(
+    (sessionRef: string, landing: { query?: string; itemId?: string }) => {
+      closePalette();
+      showFindIn(sessionRef, ctx.sessionPaneId, landing);
+    },
+    [ctx.sessionPaneId],
+  );
+  const openFindInSession = useMemo(() => {
+    const ref = ctx.sessionRef;
+    if (ref === null) return undefined;
+    return () => handoffToFind(ref, trimmedQuery ? { query: trimmedQuery } : {});
+  }, [ctx.sessionRef, trimmedQuery, handoffToFind]);
+
+  const seekingOlder = paletteOpen && mode === "search" && olderSearch !== null && olderSearch.query === trimmedQuery;
+  const olderSearchMatched =
+    seekingOlder && inSessionMatches.some((match) => !olderSearch.baselineItemIds.has(match.itemId));
+  const olderSearchSettled = !seekingOlder || olderSearchMatched || historyEnded;
+
+  useEffect(() => {
+    if (olderSearch !== null && (!paletteOpen || mode !== "search" || olderSearch.query !== trimmedQuery)) {
+      setOlderSearch(null);
+    }
+  }, [olderSearch, paletteOpen, mode, trimmedQuery]);
+
+  useEffect(() => {
+    if (!seekingOlder) return;
+    if (olderSearchMatched) {
+      userMovedRef.current = false;
+      setOlderSearch(null);
+      return;
+    }
+    if (historyEnded) {
+      setOlderSearch(null);
+    }
+  }, [seekingOlder, olderSearchMatched, historyEnded]);
+
+  useOlderSearchDemand({
+    active: seekingOlder,
+    settled: olderSearchSettled,
+    olderPageKey,
+    olderLoading,
+    olderPermanent,
+    findOlder,
+    cancelFindOlder,
+  });
+
   // The results view (rows + parallel nav list), rebuilt only when its data
   // deps change - never on a bare activeIndex change, so arrow-key navigation
   // doesn't reset the selection (see the reset effect below).
@@ -474,13 +591,33 @@ function PaletteBody({
         query,
         ctx,
         searchResp,
+        inSessionMatches,
+        hasOlder,
+        seekingOlder,
+        olderPermanent,
+        onOpenFindInSession: openFindInSession,
         selectedCommand,
         enumItems,
         showingHelp,
         catalogCommands: visibleCatalog,
         needsYouChoices,
       }),
-    [mode, query, ctx, searchResp, selectedCommand, enumItems, showingHelp, visibleCatalog, needsYouChoices],
+    [
+      mode,
+      query,
+      ctx,
+      searchResp,
+      inSessionMatches,
+      hasOlder,
+      seekingOlder,
+      olderPermanent,
+      openFindInSession,
+      selectedCommand,
+      enumItems,
+      showingHelp,
+      visibleCatalog,
+      needsYouChoices,
+    ],
   );
 
   // Reset the active row whenever the row list is rebuilt (§2.3/§2.4): an
@@ -668,15 +805,28 @@ function PaletteBody({
       // hides it, and from there steps through the rest. A row Find cannot
       // land on (a call's plain text, a thought the view hides) stays a
       // listing and only closes the palette.
-      const { sessionRef, sessionPaneId } = runContext();
+      const { sessionRef } = runContext();
       const words = query.trim();
       const model = focusedModel(sessionRef);
       const landable =
         model !== undefined &&
         findableItemIds(model, transcriptDisplayStore.getState().effective(), words).has(item.match.itemId);
-      closePalette();
-      if (sessionRef !== null && landable)
-        showFindIn(sessionRef, sessionPaneId, { query: words, itemId: item.match.itemId });
+      if (sessionRef !== null && landable) handoffToFind(sessionRef, { query: words, itemId: item.match.itemId });
+      else closePalette();
+      return;
+    }
+    if (item.kind === "searchOlder") {
+      if (item.disabled) {
+        if (olderError) setError(olderError);
+        return;
+      }
+      if (item.searching || !hasOlder || !trimmedQuery) return;
+      setError(null);
+      setOlderSearch({
+        query: trimmedQuery,
+        baselineItemIds: new Set(inSessionMatches.map((match) => match.itemId)),
+      });
+      inputRef.current?.focus();
       return;
     }
     if (item.kind === "live" || item.kind === "past") {
@@ -806,6 +956,8 @@ function PaletteBody({
   const activeId = activeIndex >= 0 && activeIndex < view.items.length ? `palette-row-${activeIndex}` : undefined;
   const placeholder = selectedCommand?.args ? selectedCommand.args.placeholder : SEARCH_PLACEHOLDER;
 
+  const olderSearchError = seekingOlder && olderPermanent ? olderError : null;
+
   return (
     <div className={CLASS.palette}>
       {selectedCommand && (
@@ -823,6 +975,10 @@ function PaletteBody({
         aria-expanded="true"
         aria-controls="palette-results"
         aria-activedescendant={activeId}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint={mode === "search" ? "search" : "go"}
         placeholder={placeholder}
         value={query}
         onChange={(e) => {
@@ -840,6 +996,7 @@ function PaletteBody({
         onKeyDown={onKeyDown}
       />
       {error && <InlineNotice tone="danger">{error}</InlineNotice>}
+      {olderSearchError && <InlineNotice tone="danger">{olderSearchError}</InlineNotice>}
       <div className={CLASS.results} id="palette-results" role="listbox" aria-label="Palette results">
         {renderResults({
           mode,
@@ -888,14 +1045,33 @@ function buildView(args: {
   query: string;
   ctx: ReturnType<typeof buildPaletteContext>;
   searchResp: SearchResponse | null;
+  inSessionMatches: readonly InSessionMatch[];
+  hasOlder: boolean;
+  seekingOlder: boolean;
+  olderPermanent: boolean;
+  onOpenFindInSession?: () => void;
   selectedCommand: Command | null;
   enumItems: CommandArgsEnumItem[];
   showingHelp: boolean;
   catalogCommands: CommandDescriptor[];
   needsYouChoices: readonly NeedsYouChoice[];
 }): ResultsView {
-  const { mode, query, ctx, searchResp, selectedCommand, enumItems, showingHelp, catalogCommands, needsYouChoices } =
-    args;
+  const {
+    mode,
+    query,
+    ctx,
+    searchResp,
+    inSessionMatches,
+    hasOlder,
+    seekingOlder,
+    olderPermanent,
+    onOpenFindInSession,
+    selectedCommand,
+    enumItems,
+    showingHelp,
+    catalogCommands,
+    needsYouChoices,
+  } = args;
   const entries: Entry[] = [];
   const items: PaletteItem[] = [];
   const push = (item: PaletteItem) => {
@@ -953,8 +1129,6 @@ function buildView(args: {
     // arrives greyed, and a topLevel-less (older-hub) response stays flat.
     pushCommandMatches(query);
     const grouped = groupSearchResults(searchResp?.live ?? [], searchResp?.past ?? []);
-    const model = focusedModel(ctx.sessionRef);
-    const inSession = model ? findInSessionMatches(model, trimmed, transcriptDisplayStore.getState().effective()) : [];
     if (grouped.live.length) {
       entries.push({ type: "header", section: "live", label: "Live" });
       for (const row of grouped.live) {
@@ -967,9 +1141,21 @@ function buildView(args: {
         push({ kind: "past", row });
       }
     }
-    if (inSession.length) {
-      entries.push({ type: "header", section: "in-session", label: `In session · ${inSession.length}` });
-      for (const match of inSession) push({ kind: "insession", match });
+    if (inSessionMatches.length || hasOlder) {
+      const suffix = hasOlder ? "+" : "";
+      const label = inSessionMatches.length > 0 ? `In session · ${inSessionMatches.length}${suffix}` : "In session";
+      entries.push({
+        type: "header",
+        section: "in-session",
+        label,
+        action: onOpenFindInSession
+          ? { label: "Find in session", testId: "palette-open-find", onClick: onOpenFindInSession }
+          : undefined,
+      });
+      for (const match of inSessionMatches) push({ kind: "insession", match });
+      if (hasOlder) {
+        push({ kind: "searchOlder", searching: seekingOlder && !olderPermanent, disabled: olderPermanent });
+      }
     }
     return { entries, items };
   }
@@ -1045,6 +1231,11 @@ function renderResults(args: {
       entry.type === "header" ? (
         <div className={CLASS.sectionHeader} key={`h-${entry.section}`} data-section={entry.section}>
           <Eyebrow>{entry.label}</Eyebrow>
+          {entry.action && (
+            <Button variant="link" size="sm" data-testid={entry.action.testId} onClick={entry.action.onClick}>
+              {entry.action.label}
+            </Button>
+          )}
         </div>
       ) : (
         <Row
@@ -1117,7 +1308,8 @@ function Row({
   const unavailable =
     (item.kind === "command" && item.command.unavailableReason !== undefined) ||
     (item.kind === "handoff" && !item.hasFocusedSession) ||
-    (item.kind === "needsYou" && !item.choice.selectable);
+    (item.kind === "needsYou" && !item.choice.selectable) ||
+    (item.kind === "searchOlder" && item.disabled);
   const nested = item.kind === "past" && item.row.nested;
   const indirect = item.kind === "past" && item.row.indirect;
   const className = [
@@ -1141,6 +1333,7 @@ function Row({
       data-indirect={indirect || undefined}
       aria-selected={active}
       aria-disabled={unavailable || undefined}
+      aria-busy={item.kind === "searchOlder" && item.searching ? "true" : undefined}
       onClick={() => onActivate(index)}
     >
       <RowContent item={item} query={query} />
@@ -1218,6 +1411,19 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
           <Highlighted parts={item.match.snippet} />
         </span>
         <span className={CLASS.age}>turn {item.match.turn}</span>
+      </>
+    );
+  }
+  if (item.kind === "searchOlder") {
+    return (
+      <>
+        <span className={CLASS.glyph} aria-hidden="true">
+          ↑
+        </span>
+        <span className={CLASS.title}>
+          {item.searching ? "Searching older messages…" : "Search older messages in this session"}
+        </span>
+        {item.disabled && <span className={CLASS.unavailable}>unavailable</span>}
       </>
     );
   }

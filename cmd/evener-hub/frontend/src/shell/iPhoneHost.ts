@@ -56,7 +56,7 @@ export interface IPhoneHeader {
   split?: boolean;
 }
 
-export type IPhoneHeaderAction = NonNullable<IPhoneHeader["leading"]> | "find" | "overview";
+export type IPhoneHeaderAction = NonNullable<IPhoneHeader["leading"]> | "search" | "overview";
 
 type HostMessage =
   | { type: "ready"; capabilities: ("incomingShare" | "needsYouNavigation")[] }

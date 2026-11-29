@@ -1,14 +1,16 @@
 // SessionInspectionActions: the session pane's header entry to its
 // inspectors. Desktop renders Find in session alone, as the same icon-only
 // secondary square as the closed Overview's Show chip. Below 900px the header
-// renders Find in session then Overview as 44px icon buttons; Overview opens
-// the shared tabbed ActivitySidebar directly for that session.
+// renders Search (opening the command palette) then Overview as 44px icon
+// buttons; Overview opens the shared tabbed ActivitySidebar directly for that
+// session.
 
 import {
   activitySidebarOpenFor,
   activitySidebarStore,
   useActivitySidebarOpenFor,
 } from "../../../shell/activitybar/activitySidebarStore";
+import { openPalette } from "../../../shell/palette/paletteController";
 import { OverviewIcon, SearchIcon } from "../../../shell/rail/railIcons";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { workspaceStore } from "../../../shell/workspace";
@@ -73,7 +75,13 @@ export function SessionInspectionActions({ sessionRef, paneId }: { sessionRef: s
   if (isMobile) {
     return (
       <>
-        <FindInSessionButton sessionRef={sessionRef} paneId={paneId} variant="quiet" />
+        <IconButton
+          label="Search"
+          icon={<SearchIcon />}
+          variant="quiet"
+          data-pane-id={paneId}
+          onClick={() => openPalette()}
+        />
         <MobileOverviewButton sessionRef={sessionRef} paneId={paneId} />
       </>
     );

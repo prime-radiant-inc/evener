@@ -111,7 +111,7 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 			if (id !== null) {
 				const type = sessionsToolbar?.id === id ? "sessionsAction" : "headerAction";
 				web.current?.postMessage(JSON.stringify({ type, id, action }));
-			} else if (restoringSession && (action === "find" || action === "overview")) {
+			} else if (restoringSession && (action === "search" || action === "overview")) {
 				pendingHeaderAction.current = action;
 			}
 		},

@@ -500,3 +500,19 @@ test("the close button renders as the shared IconButton's quiet xs square", () =
   render(<IconButton label="Close" icon={<CloseIcon />} variant="quiet" size="xs" />);
   expect(closeButtonClasses).toEqual([...screen.getByRole("button", { name: "Close" }).classList].sort());
 });
+
+test("floating dialogs reserve --keyboard-inset and physical safe-area insets on the scrim and height cap", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const css = readFileSync(join(here, "dialog.module.css"), "utf8");
+  const scrimFloat = /\.scrimFloat\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(scrimFloat).toContain("--home-safe-left");
+  expect(scrimFloat).toContain("--home-safe-right");
+  expect(scrimFloat).toContain("--keyboard-inset");
+  expect(scrimFloat).toContain("safe-area-inset-top");
+  expect(scrimFloat).toContain("safe-area-inset-bottom");
+  expect(scrimFloat).toContain("padding-bottom");
+  const variant = /\.dialogVariant\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(variant).toContain("--dialog-vertical-gutters");
+  expect(css).toContain("@supports (height: 100dvh)");
+  expect(css).toMatch(/100dvh\s*-\s*var\(--dialog-vertical-gutters/);
+});

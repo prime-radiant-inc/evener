@@ -41,6 +41,7 @@ import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../stores/transcriptDisplay";
+import { readModuleCss } from "../../styles/cssBlock";
 import { chordLabel, Dialog, Toast } from "../../widgets";
 import chipStyles from "../../widgets/chip/chip.module.css";
 import { getToasts, resetToastStoreForTests } from "../../widgets/toast/store";
@@ -50,6 +51,7 @@ import { updateNeedsYouPage } from "../needsYouTestUtils";
 import { navigate } from "../routing";
 import { isPaneOpen, resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { CommandPalette, commandErrorMessage } from "./CommandPalette";
+import paletteStyles from "./commandpalette.module.css";
 import { closePalette, openPalette, paletteStore } from "./paletteController";
 import {
   helpChords,
@@ -2231,4 +2233,39 @@ test("mounting alongside a Toast region does not throw", () => {
   );
   act(() => openPalette("/"));
   expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+test("CommandPalette keeps its search input pinned above a scrollable results list and enforces coarse-pointer touch targets", () => {
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+  act(() => openPalette());
+
+  const dialog = screen.getByRole("dialog", { name: "Command palette" });
+  const dialogPanelClass = paletteStyles.dialogPanel ?? "";
+  const dialogBodyClass = paletteStyles.dialogBody ?? "";
+  expect(dialogPanelClass).not.toBe("");
+  expect(dialogBodyClass).not.toBe("");
+  expect(dialog.classList.contains(dialogPanelClass)).toBe(true);
+  const combobox = screen.getByRole("combobox", { name: "Command palette" });
+  expect(combobox.closest(`.${dialogBodyClass}`)).not.toBeNull();
+
+  // Touch keyboards should not auto-capitalize or spellcheck slash commands and search queries.
+  expect(combobox.getAttribute("autocapitalize")).toBe("none");
+  expect(combobox.getAttribute("autocorrect")).toBe("off");
+  expect(combobox.getAttribute("spellcheck")).toBe("false");
+  expect(combobox.getAttribute("enterkeyhint")).toBe("search");
+
+  const css = readModuleCss(import.meta.url, "commandpalette.module.css");
+  const dialogBodyRule = /\.dialogBody\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(dialogBodyRule).toContain("display: flex");
+  expect(dialogBodyRule).toContain("min-height: 0");
+  expect(dialogBodyRule).toContain("overflow: hidden");
+  const resultsRule = /\.results\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  expect(resultsRule).toContain("flex: 1 1 auto");
+  expect(resultsRule).toContain("min-height: 0");
+  expect(resultsRule).toContain("overscroll-behavior: contain");
+  expect(css).toMatch(/@media\s*\(any-pointer:\s*coarse\)\s*\{[^}]*\.row\s*\{[^}]*min-height:\s*var\(--tap-min\)/s);
 });
