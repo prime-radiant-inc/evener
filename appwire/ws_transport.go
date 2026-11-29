@@ -54,13 +54,13 @@ type WSTransport struct {
 const (
 	appWireWebSocketReadLimit = 128 << 20
 
-	// WebSocketCompressionMode is the RFC 7692 permessage-deflate mode both
-	// ends offer: no context takeover, so per-frame deflate buffers are pooled
-	// and an idle connection holds no zlib memory. A peer that declines
-	// permessage-deflate keeps the connection uncompressed.
+	// WebSocketCompressionMode is the RFC 7692 permessage-deflate mode the
+	// dialer offers: no context takeover, so per-frame deflate buffers are
+	// pooled and an idle connection holds no zlib memory. The hub's server
+	// declines the extension, so the transport is uncompressed in practice.
 	WebSocketCompressionMode = websocket.CompressionNoContextTakeover
-	// WebSocketCompressionThreshold is the frame size above which both ends
-	// compress, shared so the client and server cannot disagree about it.
+	// WebSocketCompressionThreshold is the frame size above which the dialer
+	// compresses.
 	WebSocketCompressionThreshold = 512
 )
 

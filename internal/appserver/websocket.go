@@ -131,10 +131,10 @@ func (s *Server) ServeWebSocket(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.ConnectionAdmissionContext != nil {
 		parent = s.cfg.ConnectionAdmissionContext(parent)
 	}
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		CompressionMode:      appwire.WebSocketCompressionMode,
-		CompressionThreshold: appwire.WebSocketCompressionThreshold,
-	})
+	// Leave compression off: iOS Safari offers permessage-deflate, then closes
+	// the connection with status 1002 after the first compressed frame from
+	// the server, which kills every browser connection during initialization.
+	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
