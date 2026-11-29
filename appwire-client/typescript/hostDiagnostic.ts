@@ -91,9 +91,41 @@ export function normalizeHostDiagnostic(
   return { code: "unknown", summary: legacySummary(raw), detail: message ?? raw, heal: null };
 }
 
+/** resolveAttachDiagnostic picks the diagnostic to show for a detached host
+ * when an explicit Connect attempt may also have just failed. With no active
+ * Connect error it returns the row's own diagnostic. With a Connect error it
+ * prefers the row's structured diagnostic when that diagnostic describes the
+ * same failure (its detail or summary matches the Connect refusal, or the row's
+ * structured diagnostic updated after Connect began), and otherwise normalizes
+ * the fresh Connect refusal so a stale row error never masks a new failure. */
+export function resolveAttachDiagnostic(
+  row: { lastAttachError?: string; lastAttachDiagnostic?: HostDiagnostic | null },
+  connectError?: string | null,
+  previousRowDiagnostic?: HostDiagnostic | null,
+): NormalizedHostDiagnostic | null {
+  const rowDiag = normalizeHostDiagnostic(row.lastAttachError, row.lastAttachDiagnostic);
+  const rawConnect = connectError?.trim() ?? "";
+  if (rawConnect === "") return rowDiag;
+  const rowDiagnosticChanged =
+    previousRowDiagnostic !== undefined &&
+    row.lastAttachDiagnostic !== undefined &&
+    row.lastAttachDiagnostic !== null &&
+    (row.lastAttachDiagnostic.summary !== previousRowDiagnostic?.summary ||
+      row.lastAttachDiagnostic.detail !== previousRowDiagnostic?.detail);
+  const rowMatchesConnect =
+    rowDiag !== null &&
+    ((rowDiag.detail !== null && (rowDiag.detail === rawConnect || rawConnect.includes(rowDiag.detail))) ||
+      rowDiag.summary === rawConnect ||
+      rowDiagnosticChanged);
+  if (rowMatchesConnect) return rowDiag;
+  return normalizeHostDiagnostic(connectError ?? undefined);
+}
+
 /** latestOperationFromPage reads the newest record off an operations page.
  * `latest: true` answers a single record; an older hub ignores the flag and
- * answers the ascending page, whose last entry is the newest record. */
+ * answers an ascending page up to the requested limit (callers pass the store's
+ * 200-record page maximum so a single host's full 50-terminal retained window
+ * plus any live operation fits on one page, making the tail the newest). */
 export function latestOperationFromPage(operations: readonly OperationRecord[]): OperationRecord | undefined {
   return operations.at(-1);
 }

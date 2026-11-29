@@ -1607,6 +1607,13 @@ describe("operations polling (S15)", () => {
     expect(
       hostOperationView({ ...base, state: "interrupted", result: { ok: false, message: "controller shutdown" } }),
     ).toMatchObject({ tone: "danger", label: "Restart interrupted", line: "controller shutdown" });
+    // An interrupted record with no result message leaves the line empty rather
+    // than presenting a stale mid-flight progress step as the interruption cause.
+    expect(hostOperationView({ ...base, state: "interrupted" })).toMatchObject({
+      tone: "danger",
+      label: "Restart interrupted",
+      line: null,
+    });
     // `orphan-unverified` is durable: render the state truthfully, nothing more.
     expect(hostOperationView({ ...base, state: "orphan-unverified" })).toMatchObject({
       tone: "attention",

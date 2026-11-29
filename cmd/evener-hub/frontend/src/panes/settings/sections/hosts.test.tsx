@@ -2353,7 +2353,7 @@ test("opening a host sheet without a locally tracked operation loads the host's 
   const sheet = await openHost("m5max");
 
   await waitFor(() => expect(within(sheet).getByTestId("host-operation")).toBeTruthy());
-  expect(opCalls).toContainEqual({ name: "m5max", latest: true, limit: 50 });
+  expect(opCalls).toContainEqual({ name: "m5max", latest: true, limit: 200 });
   expect(within(sheet).getByRole("alert").textContent).toBe(summary);
   const disclosure = sheet.querySelector('[data-testid="host-operation-diagnostic:m5max"]') as HTMLDetailsElement;
   expect(disclosure.open).toBe(false);

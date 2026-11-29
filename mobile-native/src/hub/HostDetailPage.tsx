@@ -8,10 +8,12 @@
 // host mutations.
 import {
 	friendlyErrorMessage,
+	type HostDiagnostic,
 	latestOperationFromPage,
 	normalizeHostDiagnostic,
 	operationShownInIncarnation,
 	type OperationRecord,
+	resolveAttachDiagnostic,
 } from "@evener/appwire-client";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useEffect, useState } from "react";
@@ -73,6 +75,7 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 	const [removeError, setRemoveError] = useState<string | null>(null);
 	const [lastOperation, setLastOperation] = useState<OperationRecord | null>(null);
 	const [operationRefreshSeq, setOperationRefreshSeq] = useState(0);
+	const [connectBaselineDiagnostic, setConnectBaselineDiagnostic] = useState<HostDiagnostic | null>(null);
 	const [attachDetailsOpen, setAttachDetailsOpen] = useState(false);
 	const [operationDetailsOpen, setOperationDetailsOpen] = useState(false);
 	const { palette } = useColors();
@@ -85,20 +88,21 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 	// Reset per-host disclosure state only when switching hosts or incarnations.
 	useEffect(() => {
 		setLastOperation(null);
+		setConnectBaselineDiagnostic(null);
 		setAttachDetailsOpen(false);
 		setOperationDetailsOpen(false);
 	}, [name, generation, incarnationId]);
 	// The newest operation for the row's current incarnation. `latest: true`
 	// asks the controller for one record; an older hub ignores the flag and
-	// answers the ascending page, whose tail is the newest. Re-runs when
-	// attachment changes or Connect settles so a successful provisioning clears
-	// a prior failure without requiring the page to be reopened.
+	// answers an ascending page up to the 200-record cap, whose tail is the
+	// newest. Re-runs when attachment changes or Connect settles so a
+	// successful provisioning clears a prior failure without reopening.
 	useEffect(() => {
 		if (client === null || generation === undefined || incarnationId === undefined) return;
 		let cancelled = false;
 		void (async () => {
 			try {
-				const response = await client.request("evener/host/operations", { name, latest: true, limit: 50 });
+				const response = await client.request("evener/host/operations", { name, latest: true, limit: 200 });
 				if (cancelled) return;
 				setLastOperation(
 					latestOperationFromPage(
@@ -125,12 +129,11 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 	const connectError = state.connectErrors.get(name);
 	// The last attach's failure explains why the host is detached; once it is
 	// attached, that error is stale and the page drops it (same rule as web).
-	// Prefer the row's structured diagnostic when present and fall back to
-	// normalizing the Connect RPC refusal so raw error chains stay folded behind
-	// Technical details instead of printing inline in the footer.
-	const attachDiagnostic = row.attached
-		? null
-		: (normalizeHostDiagnostic(row.lastAttachError, row.lastAttachDiagnostic) ?? normalizeHostDiagnostic(connectError));
+	// When Connect just failed, resolveAttachDiagnostic prefers the row's
+	// refreshed structured diagnostic when it describes that failure and
+	// otherwise surfaces the normalized fresh Connect refusal so a stale row
+	// error never hides a new refusal (for example a client timeout).
+	const attachDiagnostic = row.attached ? null : resolveAttachDiagnostic(row, connectError, connectBaselineDiagnostic);
 	const failedOperation =
 		lastOperation !== null && (lastOperation.state === "failed" || lastOperation.state === "interrupted")
 			? lastOperation
@@ -140,6 +143,7 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 			? null
 			: normalizeHostDiagnostic(failedOperation.result.message, failedOperation.result.diagnostic);
 	const connect = async () => {
+		setConnectBaselineDiagnostic(row.lastAttachDiagnostic ?? null);
 		try {
 			await hosts.connect(name);
 		} finally {

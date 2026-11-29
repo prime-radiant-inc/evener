@@ -652,7 +652,11 @@ export const hostsStore = create<HostsStoreState>((set) => ({
     try {
       await requireClient().request("evener/host/attach", { host: name }, { timeoutMs: HOST_GATE_TIMEOUT_MS });
     } finally {
-      await reReadAfterMutation();
+      try {
+        await reReadAfterMutation();
+      } catch {
+        // Keep the attach refusal authoritative even if the re-read fails.
+      }
     }
   },
 

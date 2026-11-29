@@ -9,6 +9,7 @@ import {
   hostFieldError,
   type NormalizedHostDiagnostic,
   normalizeHostDiagnostic,
+  resolveAttachDiagnostic,
   rootsFromText,
   rootsToText,
 } from "@evener/appwire-client";
@@ -321,21 +322,11 @@ export function HostsSection(_props: HostsSectionProps) {
       const currentLoad = hostsStore.getState().load;
       const latestRow =
         currentLoad.phase === "ready" ? currentLoad.hosts.find((candidate) => candidate.name === row.name) : undefined;
-      const rowDiag =
+      const diag =
         latestRow !== undefined && !latestRow.attached
-          ? normalizeHostDiagnostic(latestRow.lastAttachError, latestRow.lastAttachDiagnostic)
-          : null;
-      const diagChanged =
-        latestRow?.lastAttachDiagnostic?.summary !== row.lastAttachDiagnostic?.summary ||
-        latestRow?.lastAttachDiagnostic?.detail !== row.lastAttachDiagnostic?.detail;
-      const rowDiagMatches =
-        rowDiag !== null &&
-        (rowDiag.detail === raw ||
-          (rowDiag.detail !== null && raw.includes(rowDiag.detail)) ||
-          rowDiag.summary === raw ||
-          diagChanged);
-      const summary = (rowDiagMatches ? rowDiag.summary : null) ?? normalizeHostDiagnostic(raw)?.summary ?? raw;
-      toasts.push("error", `Connect ${row.name} failed: ${summary}`);
+          ? resolveAttachDiagnostic(latestRow, raw, row.lastAttachDiagnostic ?? null)
+          : normalizeHostDiagnostic(raw);
+      toasts.push("error", `Connect ${row.name} failed: ${diag?.summary ?? raw}`);
     } finally {
       setConnecting((current) => {
         if (!current.has(row.name)) return current;

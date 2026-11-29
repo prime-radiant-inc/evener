@@ -607,7 +607,7 @@ export function hostOperationView(ref: HostOperationRef): HostOperationView {
     case "interrupted":
       tone = "danger";
       label = `${kind} interrupted`;
-      line = outcome ?? latest;
+      line = outcome;
       break;
     case "orphan-unverified":
       tone = "attention";
@@ -1567,7 +1567,7 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
     try {
       const response = await client.request(
         "evener/host/operations",
-        { name: row.name, latest: true, limit: 50 },
+        { name: row.name, latest: true, limit: 200 },
         { timeoutMs: OPERATION_READ_TIMEOUT_MS },
       );
       if (connectionStore.getState().client !== client) return;

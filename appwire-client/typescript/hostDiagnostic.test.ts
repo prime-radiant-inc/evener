@@ -1,6 +1,12 @@
 // @vitest-environment node
 import { describe, expect, test } from "vitest";
-import { type HostDiagnostic, latestOperationFromPage, normalizeHostDiagnostic, type OperationRecord } from "./index";
+import {
+  type HostDiagnostic,
+  latestOperationFromPage,
+  normalizeHostDiagnostic,
+  type OperationRecord,
+  resolveAttachDiagnostic,
+} from "./index";
 
 const heal = {
   kind: "adopt-running-path",
@@ -149,5 +155,66 @@ describe("latestOperationFromPage", () => {
 
   test("returns undefined for an empty page", () => {
     expect(latestOperationFromPage([])).toBeUndefined();
+  });
+});
+
+describe("resolveAttachDiagnostic", () => {
+  test("prefers the refreshed row's structured diagnostic when it matches the Connect refusal", () => {
+    const rawDetail = 'sshconn: deployed build is not stamped by this controller: version "old", want "new"';
+    const rowDiag: HostDiagnostic = {
+      code: "deploy-failed",
+      summary: "deployed build did not match the expected revision",
+      detail: rawDetail,
+    };
+    const resolved = resolveAttachDiagnostic(
+      { lastAttachError: rowDiag.summary, lastAttachDiagnostic: rowDiag },
+      `host attach deploy failed: ${rawDetail}`,
+      null,
+    );
+    expect(resolved).toEqual({
+      code: "deploy-failed",
+      summary: rowDiag.summary,
+      detail: rawDetail,
+      heal: null,
+    });
+  });
+
+  test("surfaces a fresh Connect refusal when the row only carries an older unrelated attach error", () => {
+    const oldDiag: HostDiagnostic = {
+      code: "ssh-host-key",
+      summary: "old host key error",
+      detail: "sshconn: run failed: Host key verification failed.",
+    };
+    const resolved = resolveAttachDiagnostic(
+      { lastAttachError: oldDiag.summary, lastAttachDiagnostic: oldDiag },
+      "request timed out",
+      oldDiag,
+    );
+    expect(resolved).toEqual({
+      code: "unknown",
+      summary: "request timed out",
+      detail: null,
+      heal: null,
+    });
+  });
+
+  test("prefers a newly updated row diagnostic even when the RPC error was remapped to a transport summary", () => {
+    const oldDiag: HostDiagnostic = {
+      code: "unknown",
+      summary: "old error",
+      detail: "old detail",
+    };
+    const freshDiag: HostDiagnostic = {
+      code: "ssh-host-key",
+      summary: "host key verification failed",
+      detail: "sshconn: run failed: Host key verification failed.",
+    };
+    const resolved = resolveAttachDiagnostic(
+      { lastAttachError: freshDiag.summary, lastAttachDiagnostic: freshDiag },
+      "remote hub unavailable: attic",
+      oldDiag,
+    );
+    expect(resolved?.summary).toBe(freshDiag.summary);
+    expect(resolved?.detail).toBe(freshDiag.detail);
   });
 });

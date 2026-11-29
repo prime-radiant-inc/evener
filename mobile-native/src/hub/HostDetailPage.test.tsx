@@ -256,7 +256,7 @@ it("reads the newest operation for an online host and shows its failure behind T
 	expect(fleet.calls.find((call) => call.method === "evener/host/operations")?.params).toEqual({
 		name: "m5max",
 		latest: true,
-		limit: 50,
+		limit: 200,
 	});
 	expect(textOf(page.tree.root.findByProps({ testID: "host-last-operation" }))).toBe(diagnostic.summary);
 	expect(renderedText(page.tree)).not.toContain(diagnostic.detail);
@@ -510,4 +510,27 @@ it("normalizes a raw Connect RPC refusal and hides raw details behind Technical 
 	const detailsToggle = page.tree.root.findByProps({ testID: "host-last-error-details" });
 	await act(async () => detailsToggle.props.onPress());
 	expect(renderedText(page.tree)).toContain(raw);
+});
+
+it("surfaces a fresh Connect refusal even when the detached row already carried an older attach error", async () => {
+	const oldDiagnostic = {
+		code: "ssh-host-key",
+		summary: "old host key failure",
+		detail: "sshconn: run failed: Host key verification failed.",
+	};
+	const fleet = scriptedFleet([
+		hostRow("attic", {
+			attached: false,
+			lastAttachError: oldDiagnostic.summary,
+			lastAttachDiagnostic: oldDiagnostic,
+		}),
+	]);
+	fleet.attach.refuse = "request timed out waiting for host gate";
+	const page = await mount(fleet, "attic");
+	expect(renderedText(page.tree)).toContain(oldDiagnostic.summary);
+
+	await act(async () => page.button("Connect")?.props.onPress());
+	await settle();
+	expect(renderedText(page.tree)).toContain("request timed out waiting for host gate");
+	expect(renderedText(page.tree)).not.toContain(oldDiagnostic.summary);
 });
