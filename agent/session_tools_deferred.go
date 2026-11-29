@@ -51,9 +51,9 @@ func (s *Session) ensureToolSearchRegisteredLocked() bool {
 	return s.reg.Get("tool_search") != nil
 }
 
-// mergeTier1Tools returns saved plus any additional non-empty tool names from
+// mergePreloadTools returns saved plus any additional non-empty tool names from
 // extra, deduplicated while preserving order.
-func mergeTier1Tools(saved, extra []string) []string {
+func mergePreloadTools(saved, extra []string) []string {
 	merged := make([]string, 0, len(saved)+len(extra))
 	seen := make(map[string]bool, len(saved)+len(extra))
 	for _, list := range [][]string{saved, extra} {
@@ -88,9 +88,9 @@ func (s *Session) deferredToolDefinitionLocked(name string) (llm.ToolDefinition,
 	return def, ok
 }
 
-// advertisedUpfrontToolNameLocked reports the provider-visible wire name of an
-// advertised non-deferred tool in cachedToolDefs. Caller holds s.mu.
-func (s *Session) advertisedUpfrontToolNameLocked(canonical string, nameMap map[string]string) (string, bool) {
+// advertisedPreloadedToolNameLocked reports the provider-visible wire name of an
+// advertised preloaded tool in cachedToolDefs. Caller holds s.mu.
+func (s *Session) advertisedPreloadedToolNameLocked(canonical string, nameMap map[string]string) (string, bool) {
 	if _, deferred := s.cachedDeferredFullDefs[canonical]; deferred {
 		return "", false
 	}
@@ -104,7 +104,7 @@ func (s *Session) advertisedUpfrontToolNameLocked(canonical string, nameMap map[
 
 // wireDeferredToolDef renders a deferred tool's full schema in its
 // provider-visible wire form with the required intent parameter, matching
-// Tier-1 work tools.
+// preloaded work tools.
 func wireDeferredToolDef(td llm.ToolDefinition, nameMap map[string]string) llm.ToolDefinition {
 	wired := tool.WithIntentParameterRequired(td)
 	wired.Name = providerToolName(wired.Name, nameMap)
@@ -247,7 +247,7 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 		matchedCanonicals = append(matchedCanonicals, canonical)
 	}
 
-	var alreadyTier1 []string
+	var alreadyPreloaded []string
 	var unknown []string
 	for _, raw := range reqNames {
 		canonical := canonicalToolName(raw, nameMap)
@@ -255,9 +255,9 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 			addMatch(canonical, def)
 			continue
 		}
-		if visible, ok := s.advertisedUpfrontToolNameLocked(canonical, nameMap); ok {
-			if !slices.Contains(alreadyTier1, visible) {
-				alreadyTier1 = append(alreadyTier1, visible)
+		if visible, ok := s.advertisedPreloadedToolNameLocked(canonical, nameMap); ok {
+			if !slices.Contains(alreadyPreloaded, visible) {
+				alreadyPreloaded = append(alreadyPreloaded, visible)
 			}
 			continue
 		}
@@ -316,9 +316,9 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 				IsError: true,
 			}, nil
 		}
-		if len(alreadyTier1) > 0 {
+		if len(alreadyPreloaded) > 0 {
 			return tool.StateResult{
-				Output: "Already loaded upfront in full (call directly): " + strings.Join(alreadyTier1, ", "),
+				Output: "Already preloaded in full (call directly): " + strings.Join(alreadyPreloaded, ", "),
 			}, nil
 		}
 		return tool.StateResult{
@@ -327,21 +327,14 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 	}
 
 	var suffix strings.Builder
-	if len(alreadyTier1) > 0 {
-		fmt.Fprintf(&suffix, "\nAlready loaded upfront in full (call directly): %s", strings.Join(alreadyTier1, ", "))
+	if len(alreadyPreloaded) > 0 {
+		fmt.Fprintf(&suffix, "\nAlready preloaded in full (call directly): %s", strings.Join(alreadyPreloaded, ", "))
 	}
 	if len(unknown) > 0 {
 		fmt.Fprintf(&suffix, "\nUnknown tool(s): %s (available deferred tools: %s)", strings.Join(unknown, ", "), strings.Join(visibleNames, ", "))
 	}
 	output, includedCanonicals := fitToolSearchOutput(matched, matchedCanonicals, suffix.String(), s.toolSearchMaxCharsLocked())
-	if len(includedCanonicals) > 0 {
-		if s.disclosedToolSchemas == nil {
-			s.disclosedToolSchemas = make(map[string]bool)
-		}
-		for _, canonical := range includedCanonicals {
-			s.disclosedToolSchemas[canonical] = true
-		}
-	}
+	s.markToolSchemasDisclosedLocked(includedCanonicals)
 	return tool.StateResult{Output: output}, nil
 }
 
@@ -381,13 +374,20 @@ func (s *Session) markToolSchemasDisclosed(names []string) {
 		return
 	}
 	s.mu.Lock()
+	s.markToolSchemasDisclosedLocked(names)
+	s.mu.Unlock()
+}
+
+func (s *Session) markToolSchemasDisclosedLocked(names []string) {
+	if s == nil || len(names) == 0 {
+		return
+	}
 	if s.disclosedToolSchemas == nil {
 		s.disclosedToolSchemas = make(map[string]bool)
 	}
 	for _, name := range names {
 		s.disclosedToolSchemas[name] = true
 	}
-	s.mu.Unlock()
 }
 
 func formatDeferredToolSchemas(defs []llm.ToolDefinition) string {

@@ -1763,7 +1763,7 @@ func TestServeCompactAtPercentFlagReachesTheSessionConfig(t *testing.T) {
 	}
 }
 
-func TestServeTier1ToolFlagReachesTheSessionConfig(t *testing.T) {
+func TestServePreloadToolFlagReachesTheSessionConfig(t *testing.T) {
 	installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
 	deps := defaultServeDeps()
 	deps.ensureConfigDirs = func() error { return nil }
@@ -1778,14 +1778,14 @@ func TestServeTier1ToolFlagReachesTheSessionConfig(t *testing.T) {
 		"--model", "openai/gpt-test",
 		"--dir", t.TempDir(),
 		"--state-dir", t.TempDir(),
-		"--tier1-tool", "manage_worktree",
-		"--tier1-tool", "task_list",
+		"--preload-tool", "manage_worktree",
+		"--preload-tool", "task_list",
 	}
 	if err := runServeWithDeps(args, deps); !errors.Is(err, errNoSessionToday) {
 		t.Fatalf("serve error = %v, want session-creation sentinel", err)
 	}
-	if len(got.Tier1Tools) != 2 || got.Tier1Tools[0] != "manage_worktree" || got.Tier1Tools[1] != "task_list" {
-		t.Fatalf("SessionConfig.Tier1Tools = %v, want [manage_worktree task_list]", got.Tier1Tools)
+	if len(got.PreloadTools) != 2 || got.PreloadTools[0] != "manage_worktree" || got.PreloadTools[1] != "task_list" {
+		t.Fatalf("SessionConfig.PreloadTools = %v, want [manage_worktree task_list]", got.PreloadTools)
 	}
 
 	stateDir := t.TempDir()
@@ -1798,17 +1798,17 @@ func TestServeTier1ToolFlagReachesTheSessionConfig(t *testing.T) {
 	}
 	var gotRestore []string
 	deps.restoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, _ schema.SessionMeta, restoreCfg agent.RestoreSessionConfig) (*agent.Session, error) {
-		gotRestore = restoreCfg.Tier1Tools
+		gotRestore = restoreCfg.PreloadTools
 		return nil, errNoSessionToday
 	}
 	if err := runServeWithDeps([]string{
 		"--resume", sessionID, "--dir", stateDir, "--state-dir", stateDir, "--run-dir", t.TempDir(),
-		"--tier1-tool", "manage_worktree",
+		"--preload-tool", "manage_worktree",
 	}, deps); !errors.Is(err, errNoSessionToday) {
 		t.Fatalf("serve resume error = %v, want session-creation sentinel", err)
 	}
 	if len(gotRestore) != 1 || gotRestore[0] != "manage_worktree" {
-		t.Fatalf("RestoreSessionConfig.Tier1Tools = %v, want [manage_worktree]", gotRestore)
+		t.Fatalf("RestoreSessionConfig.PreloadTools = %v, want [manage_worktree]", gotRestore)
 	}
 }
 

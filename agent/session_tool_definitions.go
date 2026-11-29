@@ -306,37 +306,38 @@ func (s *Session) profileWireToolDefs() []llm.ToolDefinition {
 	return defs
 }
 
-// rebuildToolDefsCache builds the cached tool definition lists from the
-// current profile, MCP tools, and registry state. Called once at session init
-// and again if tools are added at runtime (e.g. MCP or custom tools).
-var tier2DeferredGroups = map[string]string{
-	"job_list":                 "jobs",
-	"job_status":               "jobs",
-	"job_stop":                 "jobs",
-	"job_watch":                "jobs",
-	"manage_worktree":          "worktrees",
-	"read_transcript":          "transcripts",
-	"find_session_transcripts": "transcripts",
-	"doctor_evener":            "doctor",
-	"compact_context":          "compact",
-	"model_list":               "secondary",
-	"notes_agent_set":          "secondary",
-	"notes_read":               "secondary",
-	"urls_add":                 "secondary",
-	"urls_remove":              "secondary",
-	"memory_read":              "secondary",
-	"memory_write":             "secondary",
-	"memory_edit":              "secondary",
-	"memory_delete":            "secondary",
-	"memory_search":            "secondary",
+// defaultPreloadedTools is the set of built-in tools sent with full schemas
+// upfront by default. Any other built-in tool in s.coreToolNames is deferred
+// to a minimal stub until loaded via tool_search or reactive schema disclosure,
+// unless preloaded by session role or SessionConfig.PreloadTools. Non-built-in
+// tools (MCP, plugin, Manager-only session_control, and custom caller tools)
+// are always sent in full.
+var defaultPreloadedTools = map[string]bool{
+	"read_file":       true,
+	"write_file":      true,
+	"edit_file":       true,
+	"apply_patch":     true,
+	"grep":            true,
+	"glob":            true,
+	"list_dir":        true,
+	"shell":           true,
+	"web_fetch":       true,
+	"use_skill":       true,
+	"task_list":       true,
+	"delegate":        true,
+	"delegate_send":   true,
+	"ask_user":        true,
+	"communicate":     true,
+	"update_goal":     true,
+	"tool_search":     true,
+	"session_control": true,
 }
 
-func (s *Session) isTier1PromotedLocked(canonicalName string) bool {
-	if s == nil || len(s.cfg.Tier1Tools) == 0 {
+func (s *Session) isConfiguredPreloadToolLocked(canonicalName string, nameMap map[string]string) bool {
+	if s == nil || len(s.cfg.PreloadTools) == 0 {
 		return false
 	}
-	nameMap := s.toolNameMap()
-	for _, raw := range s.cfg.Tier1Tools {
+	for _, raw := range s.cfg.PreloadTools {
 		if canonicalToolName(raw, nameMap) == canonicalName {
 			return true
 		}
@@ -344,31 +345,41 @@ func (s *Session) isTier1PromotedLocked(canonicalName string) bool {
 	return false
 }
 
-// isDeferredToolLocked reports whether canonicalName is deferred to a minimal
-// Tier-2 stub in req.Tools (with full schemas discoverable via tool_search and
-// JIT disclosures). Manager sessions, parent observers, configured Tier1Tools,
-// and the configured result tool keep full Tier-1 schemas upfront.
-func (s *Session) isDeferredToolLocked(canonicalName string) bool {
+// isPreloadedToolLocked reports whether canonicalName is sent with its full
+// schema upfront rather than deferred as a minimal stub. Built-in tools in
+// defaultPreloadedTools, non-built-in tools (MCP, plugin, custom), configured
+// PreloadTools, the configured result tool, and role-required tools for Manager
+// and parent-observer sessions are preloaded in full.
+func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string]string) bool {
 	if s == nil || s.resultToolOwnsToolSearch() || canonicalName == s.resultToolName() {
-		return false
+		return true
 	}
-	group, ok := tier2DeferredGroups[canonicalName]
-	if !ok {
-		return false
+	if !s.coreToolNames[canonicalName] {
+		return true
 	}
-	if s.isTier1PromotedLocked(canonicalName) {
-		return false
+	if defaultPreloadedTools[canonicalName] || s.isConfiguredPreloadToolLocked(canonicalName, nameMap) {
+		return true
 	}
-	if group == "jobs" && (s.hubEnabled || s.cfg.spawn.parentWatchGranted) {
-		return false
-	}
-	if canonicalName == "read_transcript" && (s.hubEnabled || s.cfg.spawn.parentWatchGranted) {
-		return false
+	if s.hubEnabled || s.cfg.spawn.parentWatchGranted {
+		switch canonicalName {
+		case "job_list", "job_status", "job_stop", "job_watch", "read_transcript":
+			return true
+		}
 	}
 	if s.hubEnabled && canonicalName == "model_list" {
+		return true
+	}
+	return false
+}
+
+// isDeferredToolLocked reports whether canonicalName is deferred to a minimal
+// stub in req.Tools (with full schemas discoverable via tool_search and
+// reactive disclosures) rather than preloaded upfront.
+func (s *Session) isDeferredToolLocked(canonicalName string) bool {
+	if s == nil {
 		return false
 	}
-	return true
+	return !s.isPreloadedToolLocked(canonicalName, s.toolNameMap())
 }
 
 func (s *Session) hasDeferredToolsLocked() bool {
@@ -378,8 +389,7 @@ func (s *Session) hasDeferredToolsLocked() bool {
 	return len(s.cachedDeferredFullDefs) > 0
 }
 
-// deferredToolStub returns the minimal static open-object stub for a
-// deferred Tier-2 tool.
+// deferredToolStub returns the minimal static open-object stub for a deferred tool.
 func deferredToolStub(canonicalName string, nameMap map[string]string) llm.ToolDefinition {
 	strictFalse := false
 	return llm.ToolDefinition{
@@ -394,6 +404,9 @@ func deferredToolStub(canonicalName string, nameMap map[string]string) llm.ToolD
 	}
 }
 
+// rebuildToolDefsCache builds the cached tool definition lists from the
+// current profile, MCP tools, and registry state. Called once at session init
+// and again if tools are added at runtime (e.g. MCP or custom tools).
 func (s *Session) rebuildToolDefsCache() {
 	if s == nil || s.reg == nil {
 		if s != nil {
@@ -536,7 +549,7 @@ func (s *Session) rebuildToolDefsCache() {
 	deferredFull := make(map[string]llm.ToolDefinition)
 	for i := range defs {
 		canonical := canonicalToolName(defs[i].Name, nameMap)
-		if s.isDeferredToolLocked(canonical) {
+		if !s.isPreloadedToolLocked(canonical, nameMap) {
 			full := defs[i]
 			full.Name = canonical
 			deferredFull[canonical] = wireDeferredToolDef(full, nameMap)

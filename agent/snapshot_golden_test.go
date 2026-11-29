@@ -191,18 +191,18 @@ func TestConfigSnapshot_VisionModelRoundTrip(t *testing.T) {
 	}
 }
 
-func TestConfigSnapshot_Tier1ToolsRoundTrip(t *testing.T) {
+func TestConfigSnapshot_PreloadToolsRoundTrip(t *testing.T) {
 	t.Parallel()
-	cfg := SessionConfig{Tier1Tools: []string{"manage_worktree", "task_list"}}
+	cfg := SessionConfig{PreloadTools: []string{"manage_worktree", "task_list"}}
 	out := configFromSnapshot(cfg.toSnapshot())
-	if len(out.Tier1Tools) != 2 || out.Tier1Tools[0] != "manage_worktree" || out.Tier1Tools[1] != "task_list" {
-		t.Fatalf("Tier1Tools did not round-trip: got %v, want %v", out.Tier1Tools, cfg.Tier1Tools)
+	if len(out.PreloadTools) != 2 || out.PreloadTools[0] != "manage_worktree" || out.PreloadTools[1] != "task_list" {
+		t.Fatalf("PreloadTools did not round-trip: got %v, want %v", out.PreloadTools, cfg.PreloadTools)
 	}
 	snapJSON, err := json.Marshal(cfg.toSnapshot())
 	if err != nil {
 		t.Fatalf("marshal snapshot: %v", err)
 	}
-	if !strings.Contains(string(snapJSON), `"tier1_tools"`) {
-		t.Fatalf("snapshot JSON missing tier1_tools field: %s", snapJSON)
+	if !strings.Contains(string(snapJSON), `"preload_tools"`) {
+		t.Fatalf("snapshot JSON missing preload_tools field: %s", snapJSON)
 	}
 }

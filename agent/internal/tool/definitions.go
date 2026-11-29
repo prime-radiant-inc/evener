@@ -102,8 +102,8 @@ func defReadFile(visionSuffix, visionParamDesc string) llm.ToolDefinition {
 	}
 }
 
-// DefToolSearch defines the compact Tier-1 read-only discovery tool that
-// loads full parameter schemas for deferred Tier-2 tools without mutating req.Tools.
+// DefToolSearch defines the compact read-only discovery tool that loads full
+// parameter schemas for deferred tools without mutating req.Tools.
 func DefToolSearch() llm.ToolDefinition {
 	strictFalse := false
 	return llm.ToolDefinition{

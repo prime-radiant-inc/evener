@@ -49,14 +49,14 @@ func assertDeferredStubDef(t *testing.T, td llm.ToolDefinition, wantDesc string)
 	}
 }
 
-func assertFullTier1Def(t *testing.T, td llm.ToolDefinition) {
+func assertPreloadedToolDef(t *testing.T, td llm.ToolDefinition) {
 	t.Helper()
 	if strings.TrimSpace(td.Description) == "" {
-		t.Errorf("Tier-1 tool %q has empty Description", td.Name)
+		t.Errorf("preloaded tool %q has empty Description", td.Name)
 	}
 	props, ok := td.Parameters["properties"].(map[string]any)
 	if !ok || len(props) == 0 {
-		t.Errorf("Tier-1 tool %q has empty properties: %#v", td.Name, td.Parameters)
+		t.Errorf("preloaded tool %q has empty properties: %#v", td.Name, td.Parameters)
 	}
 }
 
@@ -149,37 +149,33 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 	for _, td := range captured.Tools {
 		byName[td.Name] = td
 	}
-	// Core Tier-1 includes web_fetch, task_list, delegate, delegate_send, and tool_search upfront with full schemas.
-	for _, tier1 := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "use_skill", "web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
-		td, ok := byName[tier1]
+	// Default preloaded tools include web_fetch, task_list, delegate, delegate_send, and tool_search upfront with full schemas.
+	for _, preloaded := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "use_skill", "web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
+		td, ok := byName[preloaded]
 		if !ok {
-			t.Errorf("Turn 1 req.Tools missing Tier-1 tool %q", tier1)
+			t.Errorf("Turn 1 req.Tools missing preloaded tool %q", preloaded)
 			continue
 		}
-		assertFullTier1Def(t, td)
+		assertPreloadedToolDef(t, td)
 	}
 	if sess.isDeferredTool("web_fetch") {
-		t.Errorf("isDeferredTool(\"web_fetch\") = true, want false (Tier-1 upfront)")
+		t.Errorf("isDeferredTool(\"web_fetch\") = true, want false (preloaded upfront)")
 	}
 	if rt := sess.reg.Get("tool_search"); rt == nil || !rt.ReadOnly {
 		t.Fatalf("tool_search must be registered as ReadOnly=true, got %+v", rt)
 	}
 
 	stubCount := 0
-	for tier2 := range tier2DeferredGroups {
-		if sess.reg.Get(tier2) == nil {
-			continue
-		}
-		td, ok := byName[tier2]
-		if !ok {
-			t.Errorf("Turn 1 req.Tools missing deferred stub for %q", tier2)
+	for _, td := range captured.Tools {
+		canonical := canonicalToolName(td.Name, sess.toolNameMap())
+		if !sess.isDeferredTool(canonical) {
 			continue
 		}
 		assertDeferredStubDef(t, td, "")
 		stubCount++
 	}
 	if stubCount == 0 {
-		t.Fatal("expected at least one deferred Tier-2 stub on Turn 1")
+		t.Fatal("expected at least one deferred stub on Turn 1")
 	}
 
 	data, _ := sess.buildPromptData(sess.currentEnv())
@@ -191,9 +187,9 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			t.Errorf("promptData.HasTool(%q) = false for advertised deferred stub, want true", deferred)
 		}
 	}
-	for _, tier1 := range []string{"web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
-		if !data.HasTool(tier1) {
-			t.Errorf("promptData.HasTool(%q) = false, want true for Tier-1 tool", tier1)
+	for _, preloaded := range []string{"web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
+		if !data.HasTool(preloaded) {
+			t.Errorf("promptData.HasTool(%q) = false, want true for preloaded tool", preloaded)
 		}
 	}
 	if !slices.Contains(data.CallableToolNames, "job_watch") {
@@ -204,10 +200,10 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 			t.Errorf("skillAvailableToSession(%q) = false, want true while deferred tools are registered", skillName)
 		}
 	}
-	// Turn-1 system prompt renders delegate guidance when delegate is Tier-1 without mentioning tool_search indirection.
+	// Turn-1 system prompt renders delegate guidance when delegate is preloaded without mentioning tool_search indirection.
 	promptBody, _, _ := strings.Cut(sess.cachedSystemPrompt, "\n<environment>\n")
 	if strings.Contains(promptBody, "`tool_search`") {
-		t.Errorf("Turn 1 prompt body must not tell the model to load Tier-1 delegate via tool_search:\n%s", promptBody)
+		t.Errorf("Turn 1 prompt body must not tell the model to load preloaded delegate via tool_search:\n%s", promptBody)
 	}
 	if !data.CanDelegate || !strings.Contains(promptBody, "delegate") {
 		t.Errorf("Turn 1 prompt missing delegation guidance (CanDelegate=%v):\n%s", data.CanDelegate, promptBody)
@@ -224,7 +220,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 		}
 	}
 
-	// Headless OpenAI session keeps 14 Tier-1 tools upfront (including web_fetch, task_list, delegate, delegate_send, tool_search) plus minimal stubs.
+	// Headless OpenAI session keeps 14 preloaded tools upfront (including web_fetch, task_list, delegate, delegate_send, tool_search) plus minimal stubs.
 	var headlessReq llm.Request
 	hc := llm.NewClient()
 	hc.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
@@ -253,13 +249,13 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 	for _, td := range headlessReq.Tools {
 		headlessByName[td.Name] = td
 	}
-	for _, tier1 := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "list_dir", "use_skill", "web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
-		td, ok := headlessByName[tier1]
+	for _, preloaded := range []string{"communicate", "exec_command", "read_file", "apply_patch", "write_file", "grep_files", "find_files", "list_dir", "use_skill", "web_fetch", "tool_search", "delegate", "delegate_send", "task_list"} {
+		td, ok := headlessByName[preloaded]
 		if !ok {
-			t.Errorf("headless Turn 1 req.Tools missing Tier-1 tool %q", tier1)
+			t.Errorf("headless Turn 1 req.Tools missing preloaded tool %q", preloaded)
 			continue
 		}
-		assertFullTier1Def(t, td)
+		assertPreloadedToolDef(t, td)
 	}
 	headlessStubs := 0
 	for _, td := range headlessReq.Tools {
@@ -269,10 +265,10 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 		}
 	}
 	if got, want := len(headlessReq.Tools), 14+headlessStubs; got != want {
-		t.Errorf("headless Turn 1 req.Tools count = %d (%v), want %d (14 Tier-1 + %d stubs)",
+		t.Errorf("headless Turn 1 req.Tools count = %d (%v), want %d (14 preloaded + %d stubs)",
 			got, toolNamesFromDefinitions(headlessReq.Tools), want, headlessStubs)
 	}
-	t.Logf("openai headless Turn 1: tools=%d (tier1=14 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
+	t.Logf("openai headless Turn 1: tools=%d (preloaded=14 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
 		len(headlessReq.Tools), headlessStubs, llm.ToolsJSONBytes(headlessReq.Tools), len(headless.cachedSystemPrompt),
 		llm.ToolsJSONBytes(headlessReq.Tools)+len(headless.cachedSystemPrompt), toolNamesFromDefinitions(headlessReq.Tools))
 
@@ -304,10 +300,10 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 		}
 	}
 	if got, want := len(dsReq.Tools), 14+dsStubs; got != want {
-		t.Errorf("deepseek headless Turn 1 req.Tools count = %d (%v), want %d (14 Tier-1 + %d stubs)",
+		t.Errorf("deepseek headless Turn 1 req.Tools count = %d (%v), want %d (14 preloaded + %d stubs)",
 			got, toolNamesFromDefinitions(dsReq.Tools), want, dsStubs)
 	}
-	t.Logf("deepseek headless Turn 1: tools=%d (tier1=14 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
+	t.Logf("deepseek headless Turn 1: tools=%d (preloaded=14 stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
 		len(dsReq.Tools), dsStubs, llm.ToolsJSONBytes(dsReq.Tools), len(dsSess.cachedSystemPrompt),
 		llm.ToolsJSONBytes(dsReq.Tools)+len(dsSess.cachedSystemPrompt), toolNamesFromDefinitions(dsReq.Tools))
 
@@ -339,12 +335,109 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 		}
 	}
 	if got, want := len(antReq.Tools), 14+antStubs; got != want {
-		t.Errorf("anthropic headless Turn 1 req.Tools count = %d (%v), want %d (14 Tier-1 + %d stubs)",
+		t.Errorf("anthropic headless Turn 1 req.Tools count = %d (%v), want %d (14 preloaded + %d stubs)",
 			got, toolNamesFromDefinitions(antReq.Tools), want, antStubs)
 	}
-	t.Logf("anthropic headless Turn 1: tools=%d (tier1=%d stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
+	t.Logf("anthropic headless Turn 1: tools=%d (preloaded=%d stubs=%d) tools_B=%d sys_B=%d tot_B=%d names=%v",
 		len(antReq.Tools), len(antReq.Tools)-antStubs, antStubs, llm.ToolsJSONBytes(antReq.Tools), len(antSess.cachedSystemPrompt),
 		llm.ToolsJSONBytes(antReq.Tools)+len(antSess.cachedSystemPrompt), toolNamesFromDefinitions(antReq.Tools))
+
+	t.Run("exact_default_preloaded_and_deferred_builtin_split", func(t *testing.T) {
+		t.Parallel()
+		models := make([]registry.Model, modelavailability.DefaultInlineMaxCount)
+		for i := range models {
+			models[i].ID = fmt.Sprintf("model-%03d-%s", i, strings.Repeat("x", 12))
+		}
+		fullAdapter := &modelAvailabilityAdapter{models: models}
+		fullAdapter.name = "openai"
+		fc := llm.NewClient()
+		fc.Register(fullAdapter)
+		fullSess, err := NewSession(fc, withTestSessionNamer(fc, NewOpenAIProfile(models[0].ID)), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:         t.TempDir(),
+			MemoryStateRoot:  t.TempDir(),
+			MaxSubagentDepth: 2,
+			AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+			testOnly:         testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession(full capabilities): %v", err)
+		}
+		defer fullSess.Close()
+		if _, err := fullSess.SetGoal(tripwireCtx(t), "verify default preload vs deferred split"); err != nil {
+			t.Fatalf("SetGoal: %v", err)
+		}
+		fullSess.registerTool("custom_probe", "custom caller tool", map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"arg": map[string]any{"type": "string"}},
+		}, func(context.Context, any) (any, error) { return "ok", nil })
+		fullSess.registerTool("plugin_demo_svc__echo", "plugin MCP tool", map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"text": map[string]any{"type": "string"}},
+		}, func(context.Context, any) (any, error) { return "ok", nil })
+
+		var gotDeferred, gotPreloaded []string
+		nameMap := fullSess.toolNameMap()
+		for _, td := range fullSess.ToolDefinitions() {
+			canonical := canonicalToolName(td.Name, nameMap)
+			if fullSess.isDeferredTool(canonical) {
+				assertDeferredStubDef(t, td, "")
+				gotDeferred = append(gotDeferred, canonical)
+			} else {
+				assertPreloadedToolDef(t, td)
+				gotPreloaded = append(gotPreloaded, canonical)
+			}
+		}
+		slices.Sort(gotDeferred)
+		slices.Sort(gotPreloaded)
+
+		wantDeferred := []string{
+			"compact_context",
+			"doctor_evener",
+			"find_session_transcripts",
+			"job_list",
+			"job_status",
+			"job_stop",
+			"job_watch",
+			"manage_worktree",
+			"memory_delete",
+			"memory_edit",
+			"memory_read",
+			"memory_search",
+			"memory_write",
+			"model_list",
+			"notes_agent_set",
+			"notes_read",
+			"read_transcript",
+			"urls_add",
+			"urls_remove",
+		}
+		if !slices.Equal(gotDeferred, wantDeferred) {
+			t.Fatalf("default deferred tools (%d) = %v\nwant (%d) = %v", len(gotDeferred), gotDeferred, len(wantDeferred), wantDeferred)
+		}
+		wantPreloaded := []string{
+			"apply_patch",
+			"ask_user",
+			"communicate",
+			"custom_probe",
+			"delegate",
+			"delegate_send",
+			"glob",
+			"grep",
+			"list_dir",
+			"plugin_demo_svc__echo",
+			"read_file",
+			"shell",
+			"task_list",
+			"tool_search",
+			"update_goal",
+			"use_skill",
+			"web_fetch",
+			"write_file",
+		}
+		if !slices.Equal(gotPreloaded, wantPreloaded) {
+			t.Fatalf("default preloaded tools (%d) = %v\nwant (%d) = %v", len(gotPreloaded), gotPreloaded, len(wantPreloaded), wantPreloaded)
+		}
+	})
 }
 
 func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
@@ -425,7 +518,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		assertParamsRequireIntent(t, "tool_search "+item.Name, item.Parameters)
 	}
 
-	// 2. Query modes: keyword query, "all", omitted, already-Tier-1, and unknown names.
+	// 2. Query modes: keyword query, "all", omitted, already-preloaded, and unknown names.
 	qRes := sess.execTool(tripwireCtx(t), llm.ToolCallData{
 		ID:        "ts-query",
 		Name:      "tool_search",
@@ -457,7 +550,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		}
 		for _, upfront := range []string{"read_file", "web_fetch", "delegate", "delegate_send", "task_list"} {
 			if strings.Contains(listRes.Output, "- "+upfront+":") {
-				t.Errorf("tool_search(%s) listed Tier-1 %q as deferred:\n%s", args, upfront, listRes.Output)
+				t.Errorf("tool_search(%s) listed preloaded %q as deferred:\n%s", args, upfront, listRes.Output)
 			}
 		}
 	}
@@ -477,15 +570,15 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 	}
 	assertParamsRequireIntent(t, "tool_search model_list", mlSchemas[0].Parameters)
 
-	t1Res := sess.execTool(tripwireCtx(t), llm.ToolCallData{
-		ID:        "ts-t1",
+	preloadedRes := sess.execTool(tripwireCtx(t), llm.ToolCallData{
+		ID:        "ts-preloaded",
 		Name:      "tool_search",
 		Type:      "function",
-		Arguments: json.RawMessage(`{"names":["read_file","web_fetch","delegate","delegate_send","task_list"],"intent":"Checking Tier-1 tools"}`),
+		Arguments: json.RawMessage(`{"names":["read_file","web_fetch","delegate","delegate_send","task_list"],"intent":"Checking preloaded tools"}`),
 	}, "")
 	for _, upfront := range []string{"read_file", "web_fetch", "delegate", "delegate_send", "task_list"} {
-		if t1Res.IsError || !strings.Contains(t1Res.Output, upfront) {
-			t.Fatalf("tool_search(names=[Tier-1]) = isErr:%v out:%q, want non-error naming %s", t1Res.IsError, t1Res.Output, upfront)
+		if preloadedRes.IsError || !strings.Contains(preloadedRes.Output, upfront) {
+			t.Fatalf("tool_search(names=[preloaded]) = isErr:%v out:%q, want non-error naming %s", preloadedRes.IsError, preloadedRes.Output, upfront)
 		}
 	}
 
@@ -761,7 +854,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s: provider request missing model_list result tool", label)
 			}
-			assertFullTier1Def(t, td)
+			assertPreloadedToolDef(t, td)
 			props, _ := td.Parameters["properties"].(map[string]any)
 			for _, want := range []string{"message", "next", "output"} {
 				if _, present := props[want]; !present {
@@ -1173,7 +1266,7 @@ func TestDelegationCueAbsentWhenDelegateUnregistered(t *testing.T) {
 	}
 }
 
-func TestTier1ToolsConfigPromotionRespectsCeilings(t *testing.T) {
+func TestPreloadToolsConfigRespectsCeilings(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	initGitRepo(t, dir)
@@ -1185,7 +1278,7 @@ func TestTier1ToolsConfigPromotionRespectsCeilings(t *testing.T) {
 		MaxSubagentDepth: 2,
 		NonInteractive:   true,
 		TurnEndsProcess:  true,
-		Tier1Tools:       []string{"manage_worktree", "read_transcript", "compact_context", "notes_agent_set", "delegate"},
+		PreloadTools:     []string{"manage_worktree", "read_transcript", "compact_context", "notes_agent_set", "delegate"},
 		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	}
 	cfg.spawn.deniedToolNames = []string{"delegate"}
@@ -1200,52 +1293,55 @@ func TestTier1ToolsConfigPromotionRespectsCeilings(t *testing.T) {
 		byName[td.Name] = td
 	}
 
-	// Promoted registered tools receive full Tier-1 schemas upfront.
-	for _, promoted := range []string{"manage_worktree", "read_transcript", "compact_context"} {
-		td, ok := byName[promoted]
+	// Configured preloaded registered tools receive full schemas upfront.
+	for _, preloaded := range []string{"manage_worktree", "read_transcript", "compact_context"} {
+		td, ok := byName[preloaded]
 		if !ok {
-			t.Fatalf("promoted tool %q missing from ToolDefinitions", promoted)
+			t.Fatalf("preloaded tool %q missing from ToolDefinitions", preloaded)
 		}
-		assertFullTier1Def(t, td)
-		if sess.isDeferredTool(promoted) {
-			t.Errorf("isDeferredTool(%q) = true, want false after Tier1Tools promotion", promoted)
+		assertPreloadedToolDef(t, td)
+		if sess.isDeferredTool(preloaded) {
+			t.Errorf("isDeferredTool(%q) = true, want false after PreloadTools configuration", preloaded)
 		}
 	}
-	// Non-promoted deferred tools remain empty stubs.
+	// Unconfigured deferred tools remain empty stubs.
 	assertDeferredStubDef(t, byName["job_watch"], "")
 
-	// Denied or one-shot-omitted tools MUST NEVER be revealed by Tier1Tools!
+	// Denied or one-shot-omitted tools MUST NEVER be revealed by PreloadTools!
 	for _, forbidden := range []string{"delegate", "notes_agent_set"} {
 		if _, ok := byName[forbidden]; ok {
-			t.Errorf("Tier1Tools revealed unavailable/denied tool %q", forbidden)
+			t.Errorf("PreloadTools revealed unavailable/denied tool %q", forbidden)
 		}
 		if sess.reg.Get(forbidden) != nil {
-			t.Errorf("Tier1Tools registered unavailable/denied tool %q", forbidden)
+			t.Errorf("PreloadTools registered unavailable/denied tool %q", forbidden)
 		}
 	}
 
-	// Promoting ALL registered deferred tools omits tool_search completely.
-	allDeferred := make([]string, 0, len(tier2DeferredGroups))
-	for name := range tier2DeferredGroups {
-		allDeferred = append(allDeferred, name)
+	// Preloading ALL registered deferred tools omits tool_search completely.
+	allSecondaryBuiltins := []string{
+		"job_list", "job_status", "job_stop", "job_watch",
+		"manage_worktree", "read_transcript", "find_session_transcripts",
+		"doctor_evener", "compact_context", "model_list",
+		"notes_agent_set", "notes_read", "urls_add", "urls_remove",
+		"memory_read", "memory_write", "memory_edit", "memory_delete", "memory_search",
 	}
 	fullSess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		StateDir:         t.TempDir(),
 		MaxSubagentDepth: 2,
 		NonInteractive:   true,
 		TurnEndsProcess:  true,
-		Tier1Tools:       allDeferred,
+		PreloadTools:     allSecondaryBuiltins,
 		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	})
 	if err != nil {
-		t.Fatalf("NewSession(all Tier1): %v", err)
+		t.Fatalf("NewSession(all preloaded): %v", err)
 	}
 	defer fullSess.Close()
 	if fullSess.reg.Get("tool_search") != nil || hasToolDef(fullSess.ToolDefinitions(), "tool_search") {
-		t.Fatal("tool_search must be omitted when Tier1Tools promotes every registered deferred tool")
+		t.Fatal("tool_search must be omitted when PreloadTools preloads every registered deferred tool")
 	}
 
-	// Provider-visible alias promotion: passing a provider-visible name in Tier1Tools resolves via ToolNameMap.
+	// Provider-visible alias lookup: passing a provider-visible name in PreloadTools resolves via ToolNameMap.
 	if got := canonicalToolName("exec_command", NewOpenAIProfile("gpt-5.2").ToolNameMap()); got != "shell" {
 		t.Fatalf("canonicalToolName(exec_command) = %q, want shell", got)
 	}
@@ -1259,7 +1355,7 @@ func TestTier1ToolsConfigPromotionRespectsCeilings(t *testing.T) {
 	}
 	assertParamsRequireIntent(t, "wireDeferredToolDef exec_command", wired.Parameters)
 
-	t.Run("restore merges explicit Tier1Tools with saved promotions and preserves saved when omitted", func(t *testing.T) {
+	t.Run("restore merges explicit PreloadTools with saved preloads and preserves saved when omitted", func(t *testing.T) {
 		t.Parallel()
 		rdir := t.TempDir()
 		initGitRepo(t, rdir)
@@ -1273,7 +1369,7 @@ func TestTier1ToolsConfigPromotionRespectsCeilings(t *testing.T) {
 		orig, err := NewSession(c0, withTestSessionNamer(c0, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(rdir), SessionConfig{
 			StateDir:         stateDir,
 			MaxSubagentDepth: 2,
-			Tier1Tools:       []string{"compact_context"},
+			PreloadTools:     []string{"compact_context"},
 			AgentsDocPath:    noAgents,
 		})
 		if err != nil {
@@ -1291,7 +1387,7 @@ func TestTier1ToolsConfigPromotionRespectsCeilings(t *testing.T) {
 			t.Fatalf("LoadSessionMeta: %v", err)
 		}
 
-		// Omitting Tier1Tools on restore preserves saved compact_context and keeps manage_worktree deferred.
+		// Omitting PreloadTools on restore preserves saved compact_context and keeps manage_worktree deferred.
 		var reqOmitted llm.Request
 		c1 := llm.NewClient()
 		c1.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
@@ -1314,10 +1410,10 @@ func TestTier1ToolsConfigPromotionRespectsCeilings(t *testing.T) {
 		for _, td := range reqOmitted.Tools {
 			omittedByName[td.Name] = td
 		}
-		assertFullTier1Def(t, omittedByName["compact_context"])
+		assertPreloadedToolDef(t, omittedByName["compact_context"])
 		assertDeferredStubDef(t, omittedByName["manage_worktree"], "")
 
-		// Passing manage_worktree on restore promotes manage_worktree while preserving saved compact_context.
+		// Passing manage_worktree on restore preloads manage_worktree while preserving saved compact_context.
 		var reqMerged llm.Request
 		c2 := llm.NewClient()
 		c2.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
@@ -1327,7 +1423,7 @@ func TestTier1ToolsConfigPromotionRespectsCeilings(t *testing.T) {
 		restoredMerged, err := RestoreSessionFromMetaWithConfig(c2, withTestSessionNamer(c2, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(rdir), meta, RestoreSessionConfig{
 			StateDir:      stateDir,
 			AgentsDocPath: noAgents,
-			Tier1Tools:    []string{"manage_worktree"},
+			PreloadTools:  []string{"manage_worktree"},
 		})
 		if err != nil {
 			t.Fatalf("RestoreSession (merged): %v", err)
@@ -1341,8 +1437,8 @@ func TestTier1ToolsConfigPromotionRespectsCeilings(t *testing.T) {
 		for _, td := range reqMerged.Tools {
 			mergedByName[td.Name] = td
 		}
-		assertFullTier1Def(t, mergedByName["compact_context"])
-		assertFullTier1Def(t, mergedByName["manage_worktree"])
+		assertPreloadedToolDef(t, mergedByName["compact_context"])
+		assertPreloadedToolDef(t, mergedByName["manage_worktree"])
 	})
 }
 
@@ -1509,8 +1605,8 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 
 	for skillName, toolNames := range skillDeferredToolGroups {
 		for _, name := range toolNames {
-			if _, ok := tier2DeferredGroups[name]; !ok {
-				t.Errorf("skillDeferredToolGroups[%q] includes non-deferred tool %q", skillName, name)
+			if defaultPreloadedTools[name] {
+				t.Errorf("skillDeferredToolGroups[%q] includes default-preloaded tool %q", skillName, name)
 			}
 		}
 	}
@@ -1546,7 +1642,7 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 		t.Fatalf("second use_skill(using-worktrees) re-steered schema: %+v", msgs2)
 	}
 
-	// use_skill("running-jobs") discloses deferred job tools without re-disclosing Tier-1 delegate or <available_agents>.
+	// use_skill("running-jobs") discloses deferred job tools without re-disclosing preloaded delegate or <available_agents>.
 	jobsRes := sess.execTool(tripwireCtx(t), useSkillCall("s3", "running-jobs"), "")
 	if jobsRes.IsError {
 		t.Fatalf("use_skill(running-jobs) failed: %s", jobsRes.Output)
@@ -1851,14 +1947,14 @@ func TestManagerAndWatchParentKeepJobsUpfront(t *testing.T) {
 	for _, td := range mgr.ToolDefinitions() {
 		mgrByName[td.Name] = td
 	}
-	for _, want := range []string{"job_list", "job_status", "job_watch", "job_stop", "delegate", "delegate_send", "task_list", "read_transcript"} {
+	for _, want := range []string{"job_list", "job_status", "job_watch", "job_stop", "delegate", "delegate_send", "task_list", "read_transcript", "model_list", "session_control"} {
 		if !mgrTools[want] {
 			t.Errorf("Manager session missing upfront tool %q", want)
 			continue
 		}
-		assertFullTier1Def(t, mgrByName[want])
+		assertPreloadedToolDef(t, mgrByName[want])
 	}
-	assertFullTier1Def(t, mgrByName["web_fetch"])
+	assertPreloadedToolDef(t, mgrByName["web_fetch"])
 	assertDeferredStubDef(t, mgrByName["compact_context"], "")
 
 	obsCfg := SessionConfig{
@@ -1896,15 +1992,15 @@ func TestManagerAndWatchParentKeepJobsUpfront(t *testing.T) {
 			t.Errorf("watch_parent observer missing upfront tool %q", want)
 			continue
 		}
-		assertFullTier1Def(t, obsByName[want])
+		assertPreloadedToolDef(t, obsByName[want])
 		reqTD, ok := obsReqByName[want]
 		if !ok {
 			t.Errorf("watch_parent observer first request missing %q", want)
 			continue
 		}
-		assertFullTier1Def(t, reqTD)
+		assertPreloadedToolDef(t, reqTD)
 	}
-	assertFullTier1Def(t, obsByName["web_fetch"])
+	assertPreloadedToolDef(t, obsByName["web_fetch"])
 	assertDeferredStubDef(t, obsByName["compact_context"], "")
 
 	// When read_transcript is denied/unregistered, observer must not advertise it.

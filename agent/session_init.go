@@ -848,10 +848,10 @@ type RestoreSessionConfig struct {
 	// CommitProvenance replaces the persisted mode when non-empty. Empty keeps
 	// the session's saved value, which may itself be empty (default on).
 	CommitProvenance string
-	// Tier1Tools lists extra canonical or provider-visible tool names promoted
-	// to Tier-1 upfront schemas on resume, merged with any saved Tier1Tools.
+	// PreloadTools lists extra canonical or provider-visible tool names
+	// preloaded in full on resume, merged with any saved PreloadTools.
 	// Empty preserves the saved list unchanged.
-	Tier1Tools              []string
+	PreloadTools            []string
 	LLMRetryPolicy          *llm.RetryPolicy
 	LLMSleep                llm.SleepFunc
 	spawn                   spawnConfig
@@ -1055,8 +1055,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if restoreCfg.ModelFallbacks != nil {
 		cfg.ModelFallbacks = append([]string(nil), restoreCfg.ModelFallbacks...)
 	}
-	if len(restoreCfg.Tier1Tools) > 0 {
-		cfg.Tier1Tools = mergeTier1Tools(cfg.Tier1Tools, restoreCfg.Tier1Tools)
+	if len(restoreCfg.PreloadTools) > 0 {
+		cfg.PreloadTools = mergePreloadTools(cfg.PreloadTools, restoreCfg.PreloadTools)
 	}
 	if strings.TrimSpace(restoreCfg.ProviderIdleTimeout) != "" {
 		cfg.ProviderIdleTimeout = restoreCfg.ProviderIdleTimeout
