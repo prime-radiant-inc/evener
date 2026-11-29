@@ -1227,7 +1227,18 @@ async function sourceAnswersReleasedAncestor(ref, releasedAfter) {
       items.push(...(frame.params.items ?? []));
       for (const turn of frame.params.turns ?? []) if (turn.status === "completed") completed.add(turn.id);
     }
-    const report = items.find(item => item.type === "steering" && item.text?.includes(reportToken));
+    // A report's notification repeats the delegate prompt in metadata.task,
+    // so the role token must come from the packet's own message field; the
+    // first report would otherwise match before the final one is answered.
+    const report = items.find(item => {
+      if (item.type !== "steering" || !item.text?.includes(reportToken)) return false;
+      const open = item.text.indexOf(">");
+      const close = item.text.lastIndexOf("</delegate-notification>");
+      try {
+        const packet = JSON.parse(item.text.slice(open + 1, close > open ? close : undefined));
+        return typeof packet.message === "string" && packet.message.includes(reportToken);
+      } catch { return false; }
+    });
     answer = report ? items.find(item => item.type === "agentMessage" && item.position?.entry > report.position.entry) ?? null : null;
     return answer !== null && completed.has(answer.turnId);
   }, "the source completes its answer to the released ancestor's final report");
