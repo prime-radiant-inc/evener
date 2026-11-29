@@ -1,0 +1,117 @@
+# Shepherding a PR through RoboRev and the merge queue
+
+This runbook covers pre-PR preparation, review rounds, RoboRev triage, merge-queue handling, and post-squash follow-up branching. For frontend formatting and gate rules before pushing, see [frontend-gates.md](frontend-gates.md).
+
+## Pre-PR quality and skills
+
+- Run `/simplify-code` before submitting a PR to improve code quality.
+- Use `/shepherd-pr` while shepherding a PR whenever the skill is installed.
+- Run `par` once on the finished change before opening the PR. Once the PR is open, RoboRev is the review; skip extra reviewer fan-out on subsequent rounds.
+- Run `make` targets from the repository root. When touching web or AppWire TypeScript files, run Biome autofix from `cmd/evener-hub/frontend` across every touched file before running `make test-web` (see [frontend-gates.md](frontend-gates.md#running-biome-safely)).
+
+## One push, one CI run, one review, one wait
+
+Batch the whole round's edits under the triage and proportion rules below, push once, and wait once with the `shepherd-pr` settle detector. The detector exits once the PR head stops moving, all checks settle, and RoboRev's combined review names your exact head SHA.
+
+Run the settle detector as its own background job. Avoid trailing `&` inside a shell job, which orphans the process when the parent command exits.
+
+## Dropped CI runs
+
+GitHub occasionally drops `pull_request` events, leaving a push with zero CI runs. After a push expected to trigger a workflow, run:
+
+```sh
+scripts/ops/pr-ci-watchdog.sh --pr <N>
+```
+
+The watchdog verifies that an expected run appeared on the pushed head and dispatches the workflow itself if GitHub dropped the event, without double-dispatching when GitHub delivered it. Its default workflow (`ios-qualification.yml`) fires only on native-path pushes; pass `--workflow <file>` for other dispatchable workflows.
+
+## Reading every RoboRev surface
+
+`roborev_check=SUCCESS` confirms that the review ran; it does not mean the review is clean. Every round, inspect both review surfaces:
+
+1. **Combined review comment on the PR:** read the full comment body for findings. RoboRev edits its combined review comment in place, reusing the same comment ID across heads. Any custom watcher must deduplicate on the comment body and reviewed head SHA, never on comment ID or a coarse CI-state string.
+2. **Per-commit reviews in the checkout:** run `roborev list --open` to catch findings attached to individual commits. Close a per-commit review only after its findings are genuinely resolved. Never blanket-close reviews, and leave other lanes' reviews untouched.
+
+## Triaging findings by evidence
+
+Triage every finding from evidence rather than reflex:
+
+- **Valid findings:** fix at the root red-test-first. Extend the nearest existing test or table with the reviewer's scenario, watch it fail, fix the cause, and watch it pass. Add a new test function only when no existing test reaches that code path.
+- **Evidence comment:** post one PR comment per round covering every finding, showing both failing and passing runs and stating whether an existing test was extended or a new test function was added.
+- **Wrong findings:** refute them directly using the code's own construction or the pinned toolchain. For example, verify any claimed TypeScript failure against `make test-web` under the repository's pinned `tsc` version before changing code.
+- **Conflicting reviewers:** check whether each reviewer is right about a distinct scenario and pin both scenarios with tests.
+
+## Proportion, size budget, and filing unfixed findings
+
+Keep review fixes proportional to the change and avoid designing for speculative future cases nobody reported:
+
+- **Blocking findings (medium or above):** every valid finding at medium severity or higher blocks merge until fixed. Refute wrong findings with evidence.
+- **Non-blocking findings:** fix a non-blocking finding in the PR only when it invalidates the change's own behavior, even when the fix looks small and local. File every other real finding as an issue.
+- **Size budget:** the filing default applies only while the PR stays inside the size budget Jesse set (default: a couple hundred production lines). Escalate to Jesse if a PR outgrows its budget or review rounds instead of absorbing more findings.
+- **New machinery:** a finding whose fix requires new machinery is a scope decision for Jesse at any severity, never an automatic review-round addition.
+- **Round-five stop check:** if findings are still arriving at round five, re-verify the root diagnosis against current `main` and bring the scope to Jesse. A growing round count on a large diff signals a design issue rather than polish.
+
+Before enqueuing a PR, search existing GitHub issues and file every real unfixed finding in this repository with five details: location, trigger, impact, why it was left unfixed, and a link to the PR. Refuted findings receive the refutation comment and no issue. Because this repository is public, never file details of an exploitable security issue publicly; raise security problems directly with the developer.
+
+## Merging through the merge queue
+
+`main` requires one approving review, supplied by the `roborev-primeradiant` app a few minutes after its combined review names the PR head (approving when nothing is medium or above, and requesting changes otherwise). Pushing a new commit dismisses approval until RoboRev reviews the new head.
+
+Once every CI check is green and `gh pr view <N> --json reviewDecision` reports `APPROVED`, enqueue the PR and wait for the result:
+
+```sh
+scripts/ops/merge-enqueue.sh --pr <N> --wait 570
+```
+
+Repeat the command while it prints `MERGEQ timeout`.
+
+- Never use `gh pr merge --squash` for ordinary merges; it falls back to auto-merge, which this repository disallows.
+- Avoid merging `origin/main` into the PR branch merely to catch up. The merge queue tests your PR on top of `main` and any PRs ahead of it.
+- Pushing to a queued PR removes it from the queue.
+
+## Handling merge-queue drops
+
+When the queue removes a PR, `MERGEQ dropped` prints the removal reason and the PR's merge-group run:
+
+- **`failed_checks`:** inspect the named merge-group run. Another candidate in the group or a transient lane may have caused the failure; re-enqueue when the failing lanes are unrelated to your change or transient.
+- **`checks_timed_out`:** confirm that the named merge-group run completed green, then re-enqueue the same head.
+- **Cancelled merge group:** a cancelled group posts no failure comment. Inspect the merge-group run before acting on any other removal reason.
+
+### Repeated drops on an ambient base flake
+
+When every lane on the PR head is green, the failing check lies outside your diff, and `main`'s own latest run fails the same row, the queue is retesting a flake already present on `main`:
+
+1. Post the comparison linking the green PR run and failing `main` run on the PR.
+2. Retry the enqueue once.
+3. If the identical drop repeats, confirm RoboRev's review is current for `<head>` and merge with admin override instead of spending further queue cycles:
+
+```sh
+gh pr merge <N> --repo prime-radiant-inc/evener --squash --admin --match-head-commit <head>
+```
+
+Never use admin override for a red check on the PR head, a stale review, or a failure your diff can reach.
+
+## Admin merge for conclusively refuted findings
+
+RoboRev never reads rebuttals, so a PR whose only remaining medium-or-above findings have been conclusively refuted on the PR keeps requested changes. To land it:
+
+1. Merge `origin/main` if the branch is behind.
+2. Wait for every CI check to finish green on that head.
+3. Merge with admin override:
+
+```sh
+gh pr merge <N> --repo prime-radiant-inc/evener --squash --admin
+```
+
+## Branching follow-ups after a squash merge
+
+After a squash merge, the feature branch's commits still exist locally and on `origin`, with no ancestry link to `main`'s squash commit. Always branch follow-up work from `origin/main`, never from the merged branch's tip (which re-opens already-landed changes and conflicts with the squash commit).
+
+If a follow-up branch was already cut from the old tip, repair it with:
+
+```sh
+git rebase --onto origin/main <old-tip> <branch>
+git diff --stat origin/main...HEAD
+```
+
+Confirm from `git diff --stat origin/main...HEAD` that only the new work appears.
