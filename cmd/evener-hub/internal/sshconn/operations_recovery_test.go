@@ -328,3 +328,216 @@ func TestIsTerminalDrift(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelLost(t *testing.T) {
+	ch := &Channel{lost: make(chan struct{})}
+	select {
+	case <-ch.Lost():
+		t.Fatal("a fresh channel reported its link lost")
+	default:
+	}
+	ch.markLost()
+	select {
+	case <-ch.Lost():
+	default:
+		t.Fatal("markLost did not close Lost()")
+	}
+	ch.markLost()
+	select {
+	case <-ch.Lost():
+	default:
+		t.Fatal("a repeated markLost reopened Lost()")
+	}
+}
+
+func TestInPlaceRestartLifecycle(t *testing.T) {
+	host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+	m := newTestManager(t, testRegistry(t, host), &fakeRunner{startFn: goodStartFn(t)}, Options{})
+	holder := attachUnderGateCaller()
+	if err := m.MarkInPlaceRestartDispatched(host.Name, holder); !errors.Is(err, hostops.ErrGateNotHeld) {
+		t.Fatalf("MarkInPlaceRestartDispatched without the gate = %v, want ErrGateNotHeld", err)
+	}
+	if err := m.ClearPendingRestartForOperation(host.Name, holder); !errors.Is(err, hostops.ErrGateNotHeld) {
+		t.Fatalf("ClearPendingRestartForOperation without the gate = %v, want ErrGateNotHeld", err)
+	}
+	if err := m.RetainStartupRecoveryForOperation(host.Name, holder); !errors.Is(err, hostops.ErrGateNotHeld) {
+		t.Fatalf("RetainStartupRecoveryForOperation without the gate = %v, want ErrGateNotHeld", err)
+	}
+	release, err := m.TryAcquire(host.Name, holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	seed := func() {
+		m.storePendingRestart(host.Name, pendingRestartState{
+			deployment: true, restart: true, expectedVersion: "tipsha1234",
+			installTarget: host.EvenerPath,
+		})
+	}
+	attempt := &ensureAttempt{
+		m:      m,
+		ctx:    t.Context(),
+		host:   host,
+		facts:  Preflight{OS: "linux", Arch: "amd64", Protocol: appwire.ProtocolVersion},
+		report: hubendpoint.Report{State: "running"},
+	}
+	seed()
+	if ch, err := attempt.attachLive(); err != nil || ch != nil {
+		t.Fatalf("attachLive before an in-place dispatch = (%v, %v), want the pending effect to block the attach", ch, err)
+	}
+	if err := m.MarkInPlaceRestartDispatched(host.Name, holder); err != nil {
+		t.Fatal(err)
+	}
+	if pending := m.pendingRestart(host.Name); !pending.inPlaceDispatched || !pending.active() || !pending.deployment {
+		t.Fatalf("after MarkInPlaceRestartDispatched: %+v, want the intent preserved and marked dispatched", pending)
+	}
+	ch, err := attempt.attachLive()
+	if err != nil || ch == nil {
+		t.Fatalf("attachLive after an in-place dispatch = (%v, %v), want a direct attach", ch, err)
+	}
+	t.Cleanup(func() { _ = ch.Close() })
+	if !m.pendingRestart(host.Name).active() {
+		t.Fatal("attaching cleared the in-place restart intent before verification")
+	}
+	if err := m.ClearPendingRestartForOperation(host.Name, holder); err != nil {
+		t.Fatal(err)
+	}
+	if m.pendingRestart(host.Name).active() {
+		t.Fatal("ClearPendingRestartForOperation left the verified intent active")
+	}
+
+	seed()
+	if err := m.RetainStartupRecoveryForOperation(host.Name, holder); err != nil {
+		t.Fatal(err)
+	}
+	if pending := m.pendingRestart(host.Name); !pending.start || pending.deployment || pending.inPlaceDispatched || !pending.active() {
+		t.Fatalf("after RetainStartupRecoveryForOperation: %+v, want start recovery retained and the deployment cleared", pending)
+	}
+	if err := m.ClearPendingRestartForOperation(host.Name, holder); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.MarkInPlaceRestartDispatched(host.Name, holder); err != nil {
+		t.Fatal(err)
+	}
+	if pending := m.pendingRestart(host.Name); pending.active() || pending.inPlaceDispatched {
+		t.Fatalf("MarkInPlaceRestartDispatched without prior intent fabricated %+v", pending)
+	}
+	if err := m.RetainStartupRecoveryForOperation(host.Name, holder); err != nil {
+		t.Fatal(err)
+	}
+	if pending := m.pendingRestart(host.Name); pending.active() {
+		t.Fatalf("RetainStartupRecoveryForOperation without prior intent fabricated %+v", pending)
+	}
+}
+
+func TestDeployWithSpec(t *testing.T) {
+	const targetPath = "/srv/evener/evener"
+	newRunner := func() *fakeRunner {
+		return &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			switch classifyRemote(argv) {
+			case opInstallDirProbe:
+				return nil, nil
+			case opResolveExec:
+				return []byte(targetPath + "\n"), nil
+			case opBinaryInstall:
+				if stdin != nil {
+					_, _ = io.Copy(io.Discard, stdin)
+				}
+				return nil, nil
+			case opPresenceProbe:
+				return nil, nil
+			case opLaunchCheck:
+				return launchContract("newsha"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %v", argv)
+			}
+		}}
+	}
+	seedRetained := func(t *testing.T, m *Manager, host hostreg.Host) {
+		t.Helper()
+		m.storePendingRestart(host.Name, pendingRestartState{
+			deployment: true, restart: true, command: "evener hub start --config x",
+			expectedVersion: "oldsha", installTarget: targetPath,
+			selected: &selectedOwner{host: host, report: hubendpoint.Report{State: "running"}},
+		})
+	}
+
+	t.Run("skip-owner-probe supersedes an ensure intent", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
+		registry := testRegistry(t, host)
+		host, _ = registry.Get(host.Name)
+		fr := newRunner()
+		m := newTestManager(t, registry, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		seedRetained(t, m, host)
+		target, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
+			TargetPath: targetPath, ExpectedVersion: "newsha", SkipOwnerProbe: true,
+		})
+		if err != nil || target != targetPath {
+			t.Fatalf("DeployForOperationWithSpec = (%q, %v), want %q", target, err, targetPath)
+		}
+		pending := m.pendingRestart(host.Name)
+		if pending.selected != nil || pending.command != "" || !pending.deployment || !pending.restart {
+			t.Fatalf("pending after a skip-owner-probe deploy = %+v, want no selected owner or command", pending)
+		}
+		if pending.installTarget != targetPath || pending.expectedVersion != "newsha" {
+			t.Fatalf("pending write identity = %+v, want target %q and version %q", pending, targetPath, "newsha")
+		}
+		if got := m.resolvedTarget(host.Name); got != targetPath {
+			t.Fatalf("resolved target = %q, want the spec target %q", got, targetPath)
+		}
+		requireNoRemoteOps(t, fr, "skip-owner-probe deploy", opHubEndpoint, opProcessFiles, opProcessArgv, opLaunchdList, opUserName, opSystemdUnits)
+	})
+
+	t.Run("skip-owner-probe supersedes an explicit operation", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "alpha.example"}
+		registry := testRegistry(t, host)
+		host, _ = registry.Get(host.Name)
+		fr := newRunner()
+		m := newTestManager(t, registry, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		prior := pendingRestartState{
+			deployment: true, restart: true, command: "evener hub start --config x",
+			expectedVersion: "oldsha", installTarget: targetPath,
+			selected: &selectedOwner{host: host, report: hubendpoint.Report{State: "running"}},
+			binding:  &effectBinding{registration: host, operationID: "op-1"},
+		}
+		m.storePendingRestart(host.Name, prior)
+		superseded := ""
+		journal := &DeploymentJournal{OperationID: "op-2", Supersede: func(priorOperationID string) error {
+			superseded = priorOperationID
+			return nil
+		}}
+		target, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, func() error { return nil }, journal, DeployTargetSpec{
+			TargetPath: targetPath, ExpectedVersion: "newsha", SkipOwnerProbe: true,
+		})
+		if err != nil || target != targetPath || superseded != "op-1" {
+			t.Fatalf("DeployForOperationWithSpec = (%q, %v, superseded %q), want %q and op-1", target, err, superseded, targetPath)
+		}
+		if pending := m.pendingRestart(host.Name); pending.selected != nil || pending.command != "" {
+			t.Fatalf("pending after an explicit skip-owner-probe supersession = %+v, want no selected owner or command", pending)
+		}
+		requireNoRemoteOps(t, fr, "skip-owner-probe explicit deploy", opHubEndpoint, opProcessFiles, opProcessArgv, opLaunchdList, opUserName, opSystemdUnits)
+	})
+}
+
+func TestCheckInstalledProtocolRefusesNewerProtocol(t *testing.T) {
+	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+	t.Run("newer staged protocol refused", func(t *testing.T) {
+		fr := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+			return []byte(`{"protocol":"evener-appwire-v999","version":"v9.9.9","hub_endpoint_schema":1}`), nil
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		if err := m.CheckInstalledProtocol(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}); !errors.Is(err, ErrHostProtocolNewer) {
+			t.Fatalf("CheckInstalledProtocol = %v, want ErrHostProtocolNewer", err)
+		}
+	})
+	t.Run("compatible staged protocol accepted", func(t *testing.T) {
+		fr := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+			return launchContract("v1.0.0"), nil
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		if err := m.CheckInstalledProtocol(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}); err != nil {
+			t.Fatalf("CheckInstalledProtocol = %v, want nil", err)
+		}
+	})
+}

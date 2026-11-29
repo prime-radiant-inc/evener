@@ -228,6 +228,12 @@ const (
 	// envelope (notAccepted plus retryDisposition automatic) and a cause
 	// naming why.
 	ErrorConnectionBackpressure ErrorInfo = "connectionBackpressure"
+	// ErrorUpdateInProgress marks `evener/hub/restart` refused because another
+	// update or restart is already running on the remote hub.
+	ErrorUpdateInProgress ErrorInfo = "update-in-progress"
+	// ErrorInPlaceRestartUnsupported marks `evener/hub/restart` refused because
+	// this build or launch environment cannot exec its replacement in place.
+	ErrorInPlaceRestartUnsupported ErrorInfo = "in-place-restart-unsupported"
 )
 
 // StaleEntryBinding names which binding a stale-entry refusal fired on, exactly
@@ -560,6 +566,26 @@ func InvalidHostField(field, message string) WireError {
 			ErrorData: ErrorData{EvenerErrorInfo: ErrorInvalidHostField},
 			Field:     field,
 		},
+	}
+}
+
+// UpdateInProgress is the conflict refusal a hub emits when another update or
+// in-place restart already holds the update lock.
+func UpdateInProgress(message string) WireError {
+	return WireError{
+		Code:    CodeConflict,
+		Message: message,
+		Data:    ErrorData{EvenerErrorInfo: ErrorUpdateInProgress},
+	}
+}
+
+// InPlaceRestartUnsupported is the refusal a hub emits when this platform or
+// launch path cannot exec a replacement binary in place.
+func InPlaceRestartUnsupported(message string) WireError {
+	return WireError{
+		Code:    CodeInvalidRequest,
+		Message: message,
+		Data:    ErrorData{EvenerErrorInfo: ErrorInPlaceRestartUnsupported},
 	}
 }
 

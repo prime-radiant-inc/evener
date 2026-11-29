@@ -121,6 +121,11 @@ func (c *Channel) markLost() {
 	c.lostOnce.Do(func() { close(c.lost) })
 }
 
+// Lost returns a channel that closes when the link drops or Close runs. A
+// caller waiting for an in-place restart watches it to know the old process's
+// channel is gone before reattaching.
+func (c *Channel) Lost() <-chan struct{} { return c.lost }
+
 func (c *Channel) isClosed() bool {
 	select {
 	case <-c.done:

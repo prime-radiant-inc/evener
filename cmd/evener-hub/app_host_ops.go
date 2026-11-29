@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -383,7 +384,76 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 			fmt.Sprintf("probing host %q's running state failed: %v", name, err), in.attached, "")
 	}
 	in.probe = probe
+	if target, err := resolvedDeployTarget(in.entry, in.facts.Home, probe.LaunchPath); err == nil {
+		in.target = target
+	}
 	return m.mintPlannedToken(name, in)
+}
+
+// runningLaunchPath is the remote hub's observed invocation path, preferring
+// the symlink-preserving one the probe reports.
+func runningLaunchPath(probe hubcore.HostRuntimeProbe) string {
+	if probe.LaunchPath != "" {
+		return probe.LaunchPath
+	}
+	return probe.ResolvedLaunchPath
+}
+
+// resolvedDeployTarget binds the install target path consistently across Plan
+// and Deploy revalidation. An explicit evener_path wins; otherwise an absolute
+// installable launch path reported by the running hub (basename "evener") is
+// bound so pushes replace the serving binary instead of installing beside it
+// at ~/.local/bin/evener.
+func resolvedDeployTarget(entry hostreg.Host, home, runningLaunchPath string) (string, error) {
+	if strings.TrimSpace(entry.EvenerPath) != "" {
+		return sshconn.DeployRunTargetFor(entry, home)
+	}
+	if lp := strings.TrimSpace(runningLaunchPath); lp != "" && path.IsAbs(lp) {
+		if target, err := sshconn.DeployRunTargetFor(hostreg.Host{Name: entry.Name, EvenerPath: lp}, home); err == nil {
+			return target, nil
+		}
+	}
+	return sshconn.DeployRunTargetFor(entry, home)
+}
+
+// inPlaceTargetMatches reports whether an in-place operation (or pre-write
+// owner-probe skip) acts on the same executable that targetPath selects. It
+// requires positive evidence from the serving hub's reported launch path:
+// when an older hub omits both LaunchPath and ResolvedLaunchPath, it returns
+// false so both deploy and restart keep the existing SSH ownership checks.
+func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg.Host, targetPath, launchPath, resolvedLaunchPath string) bool {
+	launch := strings.TrimSpace(launchPath)
+	resolved := strings.TrimSpace(resolvedLaunchPath)
+	if launch == "" && resolved == "" {
+		return false
+	}
+	want := strings.TrimSpace(targetPath)
+	if want == "" {
+		want = strings.TrimSpace(entry.EvenerPath)
+	}
+	if want == "" {
+		return true
+	}
+	if want == launch || want == resolved {
+		return true
+	}
+	if m.cfg.resolveRemotePath == nil {
+		return false
+	}
+	resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+	defer cancel()
+	wantCanonical, err := m.cfg.resolveRemotePath(resolveCtx, entry, want)
+	if err != nil || strings.TrimSpace(wantCanonical) == "" {
+		return false
+	}
+	servingCanonical := resolved
+	if servingCanonical == "" {
+		servingCanonical, err = m.cfg.resolveRemotePath(resolveCtx, entry, launch)
+		if err != nil || strings.TrimSpace(servingCanonical) == "" {
+			return false
+		}
+	}
+	return strings.TrimSpace(wantCanonical) == strings.TrimSpace(servingCanonical)
 }
 
 // planMintInputs is everything the fenced final block needs: the resolution,
@@ -538,6 +608,7 @@ func (m *hubHostManager) mintPlannedToken(name string, in planMintInputs) (appwi
 		RunningVersion:     in.probe.Version,
 		RunningHealthy:     in.probe.RunningHealthy,
 		ProcessStartTime:   in.probe.ProcessStartTime,
+		RunningLaunchPath:  runningLaunchPath(in.probe),
 	}, in.sequenceBefore)
 	var concurrent *hostops.ConcurrentTerminalOpError
 	switch {

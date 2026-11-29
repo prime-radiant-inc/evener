@@ -28,9 +28,11 @@ func TestHubRestartRefusesUnsupportedPlatform(t *testing.T) {
 	hubRestartSupported = func() bool { return false }
 	t.Cleanup(func() { hubRestartSupported = previous })
 
-	if _, err := hubRestart(context.Background(), appwire.HubRestartParams{}); !errors.Is(err, errInPlaceRestartUnsupported) {
+	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if !errors.Is(err, errInPlaceRestartUnsupported) {
 		t.Fatalf("hubRestart error = %v, want %v", err, errInPlaceRestartUnsupported)
 	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorInPlaceRestartUnsupported)
 }
 
 func TestHubRestartRefusesMissingLaunchPath(t *testing.T) {
@@ -41,10 +43,15 @@ func TestHubRestartRefusesMissingLaunchPath(t *testing.T) {
 	previousPath := hubLaunchEntrypoint
 	hubLaunchEntrypoint = ""
 	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	previousLaunchErr := errHubLaunchEntrypoint
+	errHubLaunchEntrypoint = nil
+	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
 
-	if _, err := hubRestart(context.Background(), appwire.HubRestartParams{}); err == nil {
-		t.Fatal("hubRestart accepted an empty launch path")
+	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if !errors.Is(err, errHubRestartLaunchPath) {
+		t.Fatalf("hubRestart error = %v, want %v", err, errHubRestartLaunchPath)
 	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorInPlaceRestartUnsupported)
 }
 
 func TestHubRestartRefusesNonEvenerTarget(t *testing.T) {
@@ -158,9 +165,11 @@ func TestHubRestartRefusesWhenUpdateInProgress(t *testing.T) {
 	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
 
 	hubUpdateMu.Lock()
-	if _, err := hubRestart(context.Background(), appwire.HubRestartParams{}); !errors.Is(err, errHubUpdateInProgress) {
+	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if !errors.Is(err, errHubUpdateInProgress) {
 		t.Fatalf("hubRestart error = %v, want %v", err, errHubUpdateInProgress)
 	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorUpdateInProgress)
 }
 
 func TestHubRestartAbortsWhenTargetChangesDuringProbe(t *testing.T) {
@@ -638,4 +647,61 @@ func writeProbeScript(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// assertEvenerErrorInfo asserts err carries the appwire discriminator the
+// controller branches on, without matching the refusal's prose.
+func assertEvenerErrorInfo(t *testing.T, err error, want appwire.ErrorInfo) {
+	t.Helper()
+	_, data := wireErrorData(t, err)
+	if data.EvenerErrorInfo != want {
+		t.Fatalf("evenerErrorInfo = %q, want %q", data.EvenerErrorInfo, want)
+	}
+}
+
+// TestHubRestartEntrypointFailureCarriesItsInPlaceRefusal pins the refusal
+// discriminator for a controller whose launch entrypoint could not be resolved:
+// the remote must read it as the in-place-restart arm it falls back from.
+func TestHubRestartEntrypointFailureCarriesItsInPlaceRefusal(t *testing.T) {
+	previousSupported := hubRestartSupported
+	hubRestartSupported = func() bool { return true }
+	previousEntrypoint, previousErr := hubLaunchEntrypoint, errHubLaunchEntrypoint
+	hubLaunchEntrypoint, errHubLaunchEntrypoint = "/opt/evener/bin/evener", errors.New("entrypoint resolution failed")
+	t.Cleanup(func() {
+		hubRestartSupported = previousSupported
+		hubLaunchEntrypoint, errHubLaunchEntrypoint = previousEntrypoint, previousErr
+	})
+	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if !errors.Is(err, errHubLaunchEntrypoint) {
+		t.Fatalf("hubRestart err = %v, want the entrypoint failure preserved", err)
+	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorInPlaceRestartUnsupported)
+}
+
+// TestHubRestartRefusalCarriesItsDiscriminatorOverRPC pins the bytes a remote
+// controller actually reads: the in-place-restart refusal crosses JSON-RPC with
+// its evenerErrorInfo discriminator intact.
+func TestHubRestartRefusalCarriesItsDiscriminatorOverRPC(t *testing.T) {
+	previousSupported := hubRestartSupported
+	hubRestartSupported = func() bool { return false }
+	t.Cleanup(func() { hubRestartSupported = previousSupported })
+
+	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), appsource.NewRegistry())
+	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+
+	var resp appwire.HubRestartResponse
+	err := client.Request(context.Background(), appwire.MethodEvenerHubRestart, appwire.HubRestartParams{}, &resp)
+	var wire appwire.WireError
+	if !errors.As(err, &wire) {
+		t.Fatalf("error = %T %v, want an appwire.WireError", err, err)
+	}
+	data, ok := wire.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("wire data = %#v, want the decoded error data object", wire.Data)
+	}
+	if data["evenerErrorInfo"] != string(appwire.ErrorInPlaceRestartUnsupported) {
+		t.Fatalf("evenerErrorInfo = %#v, want %q", data["evenerErrorInfo"], appwire.ErrorInPlaceRestartUnsupported)
+	}
 }

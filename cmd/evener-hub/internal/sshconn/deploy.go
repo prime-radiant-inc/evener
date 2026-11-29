@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
@@ -27,6 +28,20 @@ import (
 // deployed binary, so its launch-check version equals this process's
 // buildinfo.Version().
 const buildinfoPkg = "primeradiant.com/evener/buildinfo"
+
+// DeployTargetSpec narrows one deploy call to a confirmed operation plan. Its
+// zero value is the ordinary deploy. TargetPath pins the planned destination,
+// ExpectedVersion/ExpectedGitSHA carry the build identity, SkipOwnerProbe lets
+// an online push deploy whose target positively matches the serving hub skip
+// redundant pre-write SSH process scraping, and PredecessorStartedAt seeds the
+// predecessor start time for post-restart verification.
+type DeployTargetSpec struct {
+	TargetPath           string
+	ExpectedVersion      string
+	ExpectedGitSHA       string
+	SkipOwnerProbe       bool
+	PredecessorStartedAt *time.Time
+}
 
 // deployTempSuffix precedes the mktemp XXXXXX template that names the file the
 // push writes before the atomic mv. A fresh name is created atomically on the
@@ -1073,6 +1088,8 @@ type deployOpts struct {
 	supersede func() error
 	// record runs at the write boundary with the install target.
 	record func(target string) error
+	// spec carries the confirmed plan's target, build, and owner-probe choice.
+	spec DeployTargetSpec
 }
 
 func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts Preflight, opts deployOpts) (string, error) {
@@ -1081,7 +1098,8 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 		return m.deploy(ctx, host, facts, nil, nil)
 	}
 	retained := m.pendingRestart(host.Name)
-	retainedDeployment := opts.realEndpointAuthority && retained.deployment && retained.selected != nil
+	skipOwner := opts.spec.SkipOwnerProbe
+	retainedDeployment := opts.realEndpointAuthority && !skipOwner && retained.deployment && retained.selected != nil
 	if retainedDeployment && (facts.ExecutableMissing || facts.HubEndpointSchema != 1) {
 		// A failed executable probe, not unreadable metadata, authorizes only the
 		// retained operation's original write. The post-write contract stays strict.
@@ -1098,7 +1116,7 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 		readEndpoint = m.readHostEndpoint
 	}
 	var owner selectedOwner
-	if !facts.ExecutableMissing {
+	if !skipOwner && !facts.ExecutableMissing {
 		if host.EvenerPath == "" {
 			target, err := m.evenerOnPath(ctx, host)
 			if err != nil {
@@ -1150,43 +1168,50 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 		}
 		return nil
 	}
-	if err := checkRetained(owner); err != nil {
-		return "", err
+	if !skipOwner {
+		if err := checkRetained(owner); err != nil {
+			return "", err
+		}
 	}
 	beforeWrite := func(target string) error {
-		if retainedDeployment && (retained.installTarget == "" || target != retained.installTarget) {
+		if !skipOwner && retainedDeployment && (retained.installTarget == "" || target != retained.installTarget) {
 			return errOwnerSelectionMismatch
 		}
 		previous := m.pendingRestart(host.Name)
 		var fresh pendingRestartState
-		if facts.ExecutableMissing {
-			probeHost := host
-			if target != "" {
-				probeHost.EvenerPath = target
-			}
-			_, err := m.probeLaunchCheck(ctx, probeHost)
-			if !errors.Is(err, ErrExecutableMissing) {
+		if !skipOwner {
+			if facts.ExecutableMissing {
+				probeHost := host
+				if target != "" {
+					probeHost.EvenerPath = target
+				}
+				_, err := m.probeLaunchCheck(ctx, probeHost)
+				if retained.deployment && retained.selected == nil && retained.installTarget != "" && probeHost.EvenerPath == retained.installTarget {
+					err = m.launchCheckOrRetainedMissing(ctx, probeHost, retained, err)
+				}
+				if !errors.Is(err, ErrExecutableMissing) {
+					if err != nil {
+						return err
+					}
+					return fmt.Errorf("%w: executable appeared before fresh install", errOwnerEvidence)
+				}
+			} else {
+				current, err := m.revalidateOwnedEndpointUsing(ctx, host, facts, owner, readEndpoint)
 				if err != nil {
 					return err
 				}
-				return fmt.Errorf("%w: executable appeared before fresh install", errOwnerEvidence)
-			}
-		} else {
-			current, err := m.revalidateOwnedEndpointUsing(ctx, host, facts, owner, readEndpoint)
-			if err != nil {
-				return err
-			}
-			if err := checkRetained(current); err != nil {
-				return err
-			}
-			if opts.supersede != nil {
-				fresh, err = m.selectedRestartIntentUsing(ctx, host, facts, owner, m.opts.controllerVersion(), snapshotPinGitSHA(), readEndpoint)
-				if err != nil {
+				if err := checkRetained(current); err != nil {
 					return err
 				}
-			} else if m.pendingRestart(host.Name).selected == nil {
-				if _, err := m.prepareSelectedRestartUsing(ctx, host, facts, owner, m.opts.controllerVersion(), snapshotPinGitSHA(), readEndpoint); err != nil {
-					return err
+				if opts.supersede != nil {
+					fresh, err = m.selectedRestartIntentUsing(ctx, host, facts, owner, m.opts.controllerVersion(), snapshotPinGitSHA(), readEndpoint)
+					if err != nil {
+						return err
+					}
+				} else if m.pendingRestart(host.Name).selected == nil {
+					if _, err := m.prepareSelectedRestartUsing(ctx, host, facts, owner, m.opts.controllerVersion(), snapshotPinGitSHA(), readEndpoint); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -1212,7 +1237,7 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 		return nil
 	}
 	var retainedTarget *string
-	if retainedDeployment {
+	if !skipOwner && retainedDeployment {
 		retainedTarget = &retained.installTarget
 	}
 	target, err := m.deploy(ctx, host, facts, beforeWrite, retainedTarget)
@@ -1232,6 +1257,19 @@ func (m *Manager) recordedTargetUnusable(ctx context.Context, host hostreg.Host)
 		return true, nil
 	}
 	return false, err
+}
+
+// launchCheckOrRetainedMissing turns a nonexecutable retained install target
+// into ErrExecutableMissing so an unfinished SkipOwnerProbe deployment can be
+// repaired by Restart instead of refusing on the nonexecutable binary it wrote.
+func (m *Manager) launchCheckOrRetainedMissing(ctx context.Context, host hostreg.Host, pending pendingRestartState, err error) error {
+	if !errors.Is(err, ErrLaunchCheckFailed) || !pending.deployment || pending.installTarget == "" {
+		return err
+	}
+	if unusable, probeErr := m.recordedTargetUnusable(ctx, host); probeErr == nil && unusable {
+		return fmt.Errorf("%w: retained target is nonexecutable", ErrExecutableMissing)
+	}
+	return err
 }
 
 // reinstallRetainedTarget has no discovery or fresh-operation authority. It

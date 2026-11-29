@@ -939,3 +939,49 @@ func TestTokenValidatePassIsARead(t *testing.T) {
 		t.Fatalf("durable mark = %s, want the consume's %s", doc.Mark, want)
 	}
 }
+
+func TestTokenRunningLaunchPathRoundTripAndLegacyDecode(t *testing.T) {
+	store, path, clock := openClockStore(t)
+	req := mintDefaults("m5max", tokenEpoch)
+	req.RunningLaunchPath = "/Users/jesse/.local/bin/evener"
+	minted := mustMint(t, store, req)
+
+	clock.advance(time.Second)
+	reopened := reopenClockStore(t, path, clock)
+	validated, err := reopened.ValidateToken(req.Host, minted.Value)
+	if err != nil {
+		t.Fatalf("ValidateToken: %v", err)
+	}
+	if validated.RunningLaunchPath != req.RunningLaunchPath {
+		t.Fatalf("RunningLaunchPath = %q, want %q", validated.RunningLaunchPath, req.RunningLaunchPath)
+	}
+
+	// Remove runningLaunchPath from the persisted JSON row to verify legacy
+	// token rows written before Slice 2b still decode cleanly.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	tokens := doc["tokens"].([]any)
+	delete(tokens[0].(map[string]any), "runningLaunchPath")
+	rewritten, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(path, rewritten, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	clock.advance(time.Second)
+	legacyStore := reopenClockStore(t, path, clock)
+	legacy, err := legacyStore.ValidateToken(req.Host, minted.Value)
+	if err != nil {
+		t.Fatalf("ValidateToken legacy row: %v", err)
+	}
+	if legacy.RunningLaunchPath != "" {
+		t.Fatalf("legacy RunningLaunchPath = %q, want empty", legacy.RunningLaunchPath)
+	}
+}

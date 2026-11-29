@@ -111,8 +111,15 @@ func (m *hubHostManager) HostRunning(ctx context.Context, params appwire.HostRun
 		return appwire.HostRunningResponse{}, err
 	}
 	response := appwire.HostRunningResponse{
-		BuildRevision: m.cfg.running.buildRevision,
-		Healthy:       m.runningHealthy(),
+		BuildRevision:    m.cfg.running.buildRevision,
+		Healthy:          m.runningHealthy(),
+		LaunchPath:       hubLaunchEntrypoint,
+		RestartSupported: hubRestartUsable(),
+	}
+	if hubLaunchEntrypoint != "" {
+		if resolved, err := filepath.EvalSymlinks(hubLaunchEntrypoint); err == nil {
+			response.ResolvedLaunchPath = resolved
+		}
 	}
 	if !m.cfg.running.processStart.IsZero() {
 		// RFC3339Nano, not RFC3339: this instant is the sole same-clock proof

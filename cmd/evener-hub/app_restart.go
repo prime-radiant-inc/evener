@@ -61,13 +61,13 @@ const hubProbeOutputLimit = 4 << 10
 // launch path in place, after verifying it is a working Evener binary.
 func hubRestart(ctx context.Context, _ appwire.HubRestartParams) (appwire.HubRestartResponse, error) {
 	if !hubRestartSupported() {
-		return appwire.HubRestartResponse{}, errInPlaceRestartUnsupported
+		return appwire.HubRestartResponse{}, wireRefusal(appwire.InPlaceRestartUnsupported, errInPlaceRestartUnsupported)
 	}
 	if errHubLaunchEntrypoint != nil {
-		return appwire.HubRestartResponse{}, errHubLaunchEntrypoint
+		return appwire.HubRestartResponse{}, wireRefusal(appwire.InPlaceRestartUnsupported, errHubLaunchEntrypoint)
 	}
 	if hubLaunchEntrypoint == "" {
-		return appwire.HubRestartResponse{}, errHubRestartLaunchPath
+		return appwire.HubRestartResponse{}, wireRefusal(appwire.InPlaceRestartUnsupported, errHubRestartLaunchPath)
 	}
 	if _, err := regularLaunchTarget(hubLaunchEntrypoint); err != nil {
 		return appwire.HubRestartResponse{}, err
@@ -88,9 +88,9 @@ func hubRestart(ctx context.Context, _ appwire.HubRestartParams) (appwire.HubRes
 	}
 	pin.shareBinDir = hubLaunchShareBinDir
 	if err := tryLockHubUpdate(); err != nil {
-		return appwire.HubRestartResponse{}, err
+		return appwire.HubRestartResponse{}, wireRefusal(appwire.UpdateInProgress, err)
 	}
-	scheduleHubRestartOnly(ctx, pin, hubLaunchEntrypoint, hubRestartArgs(hubProcessArgs()))
+	scheduleHubRestartOnly(ctx, pin, hubLaunchEntrypoint, hubRestartArgsForOrigin(ctx, hubProcessArgs()))
 	return appwire.HubRestartResponse{
 		Restarting:     true,
 		Incarnation:    hubProcessStartedAt,

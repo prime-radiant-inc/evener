@@ -667,9 +667,12 @@ type HostRunningParams struct {
 // per the absent-when-unknown rule. An unverifiable revision ("dev" or a dirty
 // "<sha>-dirty") never proves currency by revision equality.
 type HostRunningResponse struct {
-	BuildRevision    string `json:"buildRevision"`
-	Healthy          bool   `json:"healthy"`
-	ProcessStartTime string `json:"processStartTime,omitempty"`
+	BuildRevision      string `json:"buildRevision"`
+	Healthy            bool   `json:"healthy"`
+	ProcessStartTime   string `json:"processStartTime,omitempty"`
+	LaunchPath         string `json:"launchPath,omitempty"`
+	ResolvedLaunchPath string `json:"resolvedLaunchPath,omitempty"`
+	RestartSupported   bool   `json:"restartSupported,omitempty"`
 }
 
 // HostNotificationParams is the evener/host/notification payload (component

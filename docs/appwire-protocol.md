@@ -1940,6 +1940,9 @@ Underlying Go kind: `string` (no struct fields).
 | `buildRevision` | string |  |  |
 | `healthy` | bool |  |  |
 | `processStartTime` | string | yes |  |
+| `launchPath` | string | yes |  |
+| `resolvedLaunchPath` | string | yes |  |
+| `restartSupported` | bool | yes |  |
 
 
 ### `HostStatusParams`

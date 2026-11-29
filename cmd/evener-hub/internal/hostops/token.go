@@ -112,6 +112,9 @@ type Token struct {
 	// ProcessStartTime is the probed process start time when the probe carried
 	// one; absent when it did not.
 	ProcessStartTime *time.Time `json:"processStartTime,omitempty"`
+	// RunningLaunchPath is the remote hub's observed launch path at plan time,
+	// absent on pre-2b tokens and older remote hubs.
+	RunningLaunchPath string `json:"runningLaunchPath,omitempty"`
 	// FreshnessBoundSec is the effective freshness bound in force at mint, in
 	// seconds.
 	FreshnessBoundSec int64     `json:"freshnessBoundSec"`
@@ -135,6 +138,7 @@ type MintRequest struct {
 	RunningVersion     string
 	RunningHealthy     bool
 	ProcessStartTime   *time.Time
+	RunningLaunchPath  string
 	FreshnessBound     time.Duration
 	TTL                time.Duration
 }
@@ -278,6 +282,7 @@ func (s *Store) mintToken(req MintRequest, quiescentSince *uint64) (Token, error
 		RunningVersion:     req.RunningVersion,
 		RunningHealthy:     req.RunningHealthy,
 		ProcessStartTime:   utcPointer(req.ProcessStartTime),
+		RunningLaunchPath:  req.RunningLaunchPath,
 	}
 	if err := validateTokenBindings(row); err != nil {
 		return Token{}, err
@@ -874,6 +879,7 @@ type tokenFile struct {
 	RunningVersion     *string    `json:"runningVersion"`
 	RunningHealthy     *bool      `json:"runningHealthy"`
 	ProcessStartTime   *time.Time `json:"processStartTime"`
+	RunningLaunchPath  *string    `json:"runningLaunchPath"`
 	FreshnessBoundSec  *int64     `json:"freshnessBoundSec"`
 	MintedAt           *time.Time `json:"mintedAt"`
 	ExpiresAt          *time.Time `json:"expiresAt"`
@@ -919,6 +925,7 @@ func (f tokenFile) token() (Token, error) {
 		RunningVersion:     *f.RunningVersion,
 		RunningHealthy:     *f.RunningHealthy,
 		ProcessStartTime:   utcPointer(f.ProcessStartTime),
+		RunningLaunchPath:  optionalString(f.RunningLaunchPath),
 		FreshnessBoundSec:  *f.FreshnessBoundSec,
 		MintedAt:           f.MintedAt.UTC(),
 		ExpiresAt:          f.ExpiresAt.UTC(),
@@ -927,4 +934,11 @@ func (f tokenFile) token() (Token, error) {
 		return Token{}, err
 	}
 	return row, nil
+}
+
+func optionalString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }

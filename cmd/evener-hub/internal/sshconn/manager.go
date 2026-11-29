@@ -502,6 +502,10 @@ type pendingRestartState struct {
 	// distinct from selected.host.EvenerPath, which may be a launch symlink.
 	installTarget string
 	restart       bool
+	// inPlaceDispatched records that the remote hub's own restart RPC was
+	// dispatched for this intent. Until verification settles it, ensureOnce may
+	// attach to the restarted hub without running a second SSH restart leg.
+	inPlaceDispatched bool
 	// start records that this command STARTS a hub where none was serving (the
 	// bootstrap path, which refuses to run while a listener holds the address)
 	// rather than replacing a process. A recovered start has no predecessor to
@@ -1611,7 +1615,10 @@ func (m *Manager) pendingRestart(name string) pendingRestartState {
 }
 
 func (p pendingRestartState) active() bool {
-	return p.selected != nil || p.command != "" || p.deployment
+	// start is retained on its own by RetainStartupRecoveryForOperation: an
+	// ad-hoc hub that crashed after an in-place restart has no selected owner
+	// or command left to record, but the next reconnect must still recover it.
+	return p.selected != nil || p.command != "" || p.deployment || p.start
 }
 
 // Equal build labels do not prove an interrupted write installed its bytes.
@@ -1663,26 +1670,45 @@ func (m *Manager) deploymentIntent(restart bool, replaced hubIdentity) pendingRe
 // Record only once source validation has reached a remote write. Source refusal
 // cannot leave a compatible host waiting for an operation that never began.
 func (m *Manager) deploymentRecorder(name string, intent pendingRestartState) func(string) error {
+	return m.deploymentRecorderWithSpec(name, intent, false)
+}
+
+func (m *Manager) deploymentRecorderWithSpec(name string, intent pendingRestartState, skipOwnerProbe bool) func(string) error {
 	return func(target string) error {
 		if err := m.checkEffectBinding(intent.binding); err != nil {
 			return err
 		}
-		m.recordDeployment(name, intent, target)
+		m.recordDeploymentWithSpec(name, intent, target, skipOwnerProbe)
 		return nil
 	}
 }
 
-func (m *Manager) recordDeployment(name string, intent pendingRestartState, target string) {
+// DeployDisabled reports whether this manager was configured with deploying
+// turned off (--no-deploy), so every deploy path enforces the same policy.
+func (m *Manager) DeployDisabled() bool {
+	return m != nil && m.opts.DeployDisabled
+}
+
+// recordDeploymentWithSpec records a write at the boundary. A skipOwnerProbe
+// intent carries no selected owner: an in-place restart was requested from the
+// live hub, so inheriting an earlier Ensure owner would make a fallback SSH
+// restart replay stale ownership instead of resolving the running hub afresh.
+func (m *Manager) recordDeploymentWithSpec(name string, intent pendingRestartState, target string, skipOwnerProbe bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	previous := m.pendingRestarts[name]
-	intent.selected = previous.selected
-	if intent.replaced.startedAt.IsZero() && previous.selected != nil && previous.command != "" {
-		intent.replaced, _ = identityFromReport(previous.selected.report)
-	}
-	if intent.restart && previous.selected != nil {
-		intent.command = previous.command
-		intent.start = previous.start
+	if skipOwnerProbe {
+		intent.selected = nil
+		intent.command = ""
+	} else {
+		intent.selected = previous.selected
+		if intent.replaced.startedAt.IsZero() && previous.selected != nil && previous.command != "" {
+			intent.replaced, _ = identityFromReport(previous.selected.report)
+		}
+		if intent.restart && previous.selected != nil {
+			intent.command = previous.command
+			intent.start = previous.start
+		}
 	}
 	intent.writeAcknowledged = false
 	intent.installTarget = target

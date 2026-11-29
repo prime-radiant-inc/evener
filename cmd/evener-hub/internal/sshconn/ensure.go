@@ -665,7 +665,11 @@ func (a *ensureAttempt) attachLive() (*Channel, error) {
 	// Pending effects must settle before a usable old process can satisfy
 	// Connect. Otherwise the live handshake is the connection authority: disk
 	// build labels and optional startup flags do not justify replacing it.
-	if m.pendingRestart(host.Name).active() || facts.ExecutableMissing || a.report.State == "stopped" {
+	pending := m.pendingRestart(host.Name)
+	// An in-place restart already replaced the process over the live channel;
+	// reattaching is the verification step, so it must not be blocked as a
+	// duplicate effect. Every other active intent still settles first.
+	if (pending.active() && !pending.inPlaceDispatched) || facts.ExecutableMissing || a.report.State == "stopped" {
 		return nil, nil
 	}
 	m.stateEvent(host.Name, StateAttaching)

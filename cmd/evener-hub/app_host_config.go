@@ -191,6 +191,34 @@ type hostManagerConfig struct {
 	// worker with the refusal the missing seam means.
 	deployHost  func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal) (string, sshconn.Preflight, error)
 	restartHost func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (string, error)
+	// deployHostWithSpec narrows deploy to the plan's confirmed target and
+	// owner-probe decision. Nil falls back to deployHost for tests/embedders.
+	deployHostWithSpec func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error)
+	// checkInstalledProtocol verifies the on-disk remote executable's launch
+	// contract before a standalone in-place Restart replaces a compatible
+	// running process. Nil skips the pre-check for embedders/tests without SSH.
+	checkInstalledProtocol func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) error
+	// resolveRemotePath canonicalizes a path on the remote host so aliased
+	// executables (symlinks) match while distinct installations stay distinct.
+	resolveRemotePath func(ctx context.Context, host hostreg.Host, p string) (string, error)
+	// markInPlaceDispatched, clearPendingRestart, and retainStartupRecovery are
+	// the in-place restart lifecycle primitives: the dispatch proof ensure
+	// reads, the verified-success clear, and the crash-recovery retention after
+	// an unverified replacement. Nil is a no-op for hubs without a manager.
+	markInPlaceDispatched func(name string, holder hostops.Holder) error
+	clearPendingRestart   func(name string, holder hostops.Holder) error
+	retainStartupRecovery func(name string, holder hostops.Holder) error
+	// channelLost returns the attached channel's lost signal: closed once the
+	// process behind the channel is gone. Nil refuses the hub-assisted restart
+	// and leaves the SSH restart path.
+	channelLost func(name string) (<-chan struct{}, bool)
+	// restartHub invokes evener/hub/restart over the attached AppWire channel.
+	restartHub func(ctx context.Context, client *appwire.Client) (appwire.HubRestartResponse, error)
+	// deployDisabled reports whether deploying is turned off (--no-deploy).
+	deployDisabled func() bool
+	// restartDropTimeout bounds both the evener/hub/restart RPC and waiting for
+	// the attached channel to drop afterwards; zero uses hubRestartDropTimeout.
+	restartDropTimeout time.Duration
 	// recoverDeployment renews and recovers an unfinished deployment or saved
 	// command before Restart attaches. Execution revalidates the bound entry
 	// before each mutation phase. Nil result leaves ordinary attach-first intact.
@@ -368,6 +396,19 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		// unit decision and the proven-replacement wait — run under the same gate.
 		m.cfg.deployHost = manager.DeployForOperation
 		m.cfg.restartHost = manager.RestartForOperation
+		m.cfg.deployHostWithSpec = manager.DeployForOperationWithSpec
+		m.cfg.checkInstalledProtocol = manager.CheckInstalledProtocol
+		m.cfg.resolveRemotePath = manager.ResolveRemotePath
+		m.cfg.markInPlaceDispatched = manager.MarkInPlaceRestartDispatched
+		m.cfg.clearPendingRestart = manager.ClearPendingRestartForOperation
+		m.cfg.retainStartupRecovery = manager.RetainStartupRecoveryForOperation
+		m.cfg.channelLost = func(name string) (<-chan struct{}, bool) {
+			channel, ok := manager.ChannelIfAttached(name)
+			if !ok || channel == nil {
+				return nil, false
+			}
+			return channel.Lost(), true
+		}
 		m.cfg.recoverDeployment = manager.RecoverDeploymentForRestart
 		// attachUnderGate is the operation-owned reattach (§6 seam (d)): the
 		// manager's gate-aware attach primitive, which accepts the already-held
@@ -384,7 +425,17 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		// source (deploy runs no fresh preflight of its own) and the attach-first
 		// restart's probe source. PreflightIfAttached never dials.
 		m.cfg.attachedFacts = manager.PreflightIfAttached
+		m.cfg.deployDisabled = manager.DeployDisabled
 	}
+	m.cfg.restartHub = hubRestartWireRequest
 	m.bootRecords()
 	return m
+}
+
+func hubRestartWireRequest(ctx context.Context, client *appwire.Client) (appwire.HubRestartResponse, error) {
+	var response appwire.HubRestartResponse
+	if err := client.Request(ctx, appwire.MethodEvenerHubRestart, appwire.HubRestartParams{}, &response); err != nil {
+		return appwire.HubRestartResponse{}, err
+	}
+	return response, nil
 }
