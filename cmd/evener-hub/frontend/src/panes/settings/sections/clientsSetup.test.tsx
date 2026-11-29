@@ -113,3 +113,12 @@ test("seeds device setup from the discovered destination and submits an edited a
     tailnet: window.location.protocol === "http:",
   });
 });
+
+test("opens sound setup while the pairing request is still pending", async () => {
+  client.on("evener/mobile/pairing", () => new Promise<never>(() => {}));
+
+  renderClientsSection();
+  fireEvent.click(screen.getByRole("button", { name: "Pair using sound" }));
+
+  expect(await screen.findByRole("textbox", { name: "Hub address" })).toBeTruthy();
+});

@@ -90,21 +90,8 @@ export function ClientsSection() {
     [client],
   );
 
-  if (state.kind === "loading") {
-    // Only the link waits on the pairing request. The install action and sound
-    // pairing already know everything they need.
-    return (
-      <div className={CLASS.root}>
-        <Card>
-          <h3 className={HEADING}>This hub</h3>
-          <Skeleton lines={4} />
-        </Card>
-        <InstallCard />
-        <SoundPairing onSetup={() => setSetup("sound")} />
-      </div>
-    );
-  }
-
+  // Setup wins over the pending lookup: sound pairing does not need the
+  // link, and the form falls back to this browser's origin.
   const origin = state.kind === "ready" ? state.origin : window.location.origin;
   if (setup !== null) {
     return (
@@ -124,6 +111,21 @@ export function ClientsSection() {
           Close setup
         </Button>
       </>
+    );
+  }
+
+  if (state.kind === "loading") {
+    // Only the link waits on the pairing request. The install action and sound
+    // pairing already know everything they need.
+    return (
+      <div className={CLASS.root}>
+        <Card>
+          <h3 className={HEADING}>This hub</h3>
+          <Skeleton lines={4} />
+        </Card>
+        <InstallCard />
+        <SoundPairing onSetup={() => setSetup("sound")} />
+      </div>
     );
   }
 
