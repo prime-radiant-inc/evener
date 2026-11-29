@@ -451,17 +451,13 @@ func (s *RemoteHubSource) fromRemoteThread(thread appwire.Thread, forwarded appw
 		mutation.Actor = s.projectManagerActor(mutation.Actor)
 	}
 	s.fromRemoteDiagnostics(thread.Evener.Diagnostics)
-	for i := range thread.Turns {
-		s.translateTurnActors(&thread.Turns[i])
-	}
 	// The remote hub stamps its own origin-relative image URLs into the thread;
 	// the shared visitor moves every one of them onto the host-qualified
 	// controller route the browser fetches them from.
 	rewriteThreadImageURLs(s.id, &thread)
 	for i := range thread.Turns {
 		for j := range thread.Turns[i].Items {
-			s.translateItemAuthorship(&thread.Turns[i].Items[j])
-			s.translateItemDelegateRefs(&thread.Turns[i].Items[j])
+			s.translateItemRefs(&thread.Turns[i].Items[j])
 		}
 	}
 	return thread, nil
@@ -502,6 +498,15 @@ func (s *RemoteHubSource) projectManagerActor(actor appwire.SessionActor) appwir
 	return projected
 }
 
+// translateItemRefs applies the ref translation every remote item receives: its
+// manager actor, its authorship refs, and a hub-authored delegate payload's
+// child ref.
+func (s *RemoteHubSource) translateItemRefs(item *appwire.ThreadItem) {
+	s.translateItemActor(item)
+	s.translateItemAuthorship(item)
+	s.translateItemDelegateRefs(item)
+}
+
 func (s *RemoteHubSource) translateTurnActors(turn *appwire.Turn) {
 	for i := range turn.Items {
 		s.translateItemActor(&turn.Items[i])
@@ -534,9 +539,7 @@ func (s *RemoteHubSource) translateRawTurnActors(raw json.RawMessage) json.RawMe
 		return raw
 	}
 	if items, ok := fields["items"]; ok {
-		fields["items"] = s.rewriteRawArray(items, func(item json.RawMessage) json.RawMessage {
-			return s.translateRawItemDelegateRefs(s.translateRawItemActor(item))
-		})
+		fields["items"] = s.rewriteRawArray(items, s.translateRawThreadItem)
 	}
 	encoded, _ := json.Marshal(fields)
 	return encoded
@@ -723,21 +726,15 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 		}
 		response.Thread = thread
 		for i := range response.Overlay {
-			s.translateItemActor(&response.Overlay[i].Item)
-			s.translateItemAuthorship(&response.Overlay[i].Item)
-			s.translateItemDelegateRefs(&response.Overlay[i].Item)
+			s.translateItemRefs(&response.Overlay[i].Item)
 		}
 		if response.Changes != nil {
 			for i := range response.Changes.Items {
-				s.translateItemActor(&response.Changes.Items[i])
-				s.translateItemAuthorship(&response.Changes.Items[i])
-				s.translateItemDelegateRefs(&response.Changes.Items[i])
+				s.translateItemRefs(&response.Changes.Items[i])
 			}
 			for i := range response.Changes.Turns {
 				for j := range response.Changes.Turns[i].Items {
-					s.translateItemActor(&response.Changes.Turns[i].Items[j])
-					s.translateItemAuthorship(&response.Changes.Turns[i].Items[j])
-					s.translateItemDelegateRefs(&response.Changes.Turns[i].Items[j])
+					s.translateItemRefs(&response.Changes.Turns[i].Items[j])
 				}
 			}
 		}
@@ -779,20 +776,16 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 		}
 	case *appwire.ThreadTurnItemsListResponse:
 		for index := range response.Data {
-			s.translateItemActor(&response.Data[index])
+			s.translateItemRefs(&response.Data[index])
 			rewriteItemImageURLs(s.id, &response.Data[index])
-			s.translateItemAuthorship(&response.Data[index])
-			s.translateItemDelegateRefs(&response.Data[index])
 		}
 	case *appwire.TurnStartResponse:
 		s.translateTurnActors(&response.Turn)
 		s.translateTurnItems(&response.Turn)
 	case *appwire.EvenerSubagentPreviewResponse:
 		for index := range response.Items {
-			s.translateItemActor(&response.Items[index])
+			s.translateItemRefs(&response.Items[index])
 			rewriteItemImageURLs(s.id, &response.Items[index])
-			s.translateItemAuthorship(&response.Items[index])
-			s.translateItemDelegateRefs(&response.Items[index])
 		}
 	case *appwire.SessionActivitySummary:
 		page := appwire.SessionActivityPage{Issues: response.Issues}

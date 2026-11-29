@@ -1,6 +1,7 @@
 package appsource
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -50,8 +51,8 @@ func (s *RemoteHubSource) translateDelegatePayloadRef(payload string) string {
 	if err := json.Unmarshal(raw, &ref); err != nil || ref == "" {
 		return payload
 	}
-	translated, err := s.fromRemoteRefString(ref)
-	if err != nil || translated == ref {
+	translated := s.translateNestedRef(ref)
+	if translated == ref {
 		return payload
 	}
 	encoded, err := json.Marshal(translated)
@@ -141,7 +142,7 @@ func (s *RemoteHubSource) translateRawItemDelegateRefs(raw json.RawMessage) json
 		}
 	}
 	if rawState, ok := fields["raw"]; ok {
-		if translated := s.translateRawDelegatePayloadRef(rawState); string(translated) != string(rawState) {
+		if translated := s.translateRawDelegatePayloadRef(rawState); !bytes.Equal(translated, rawState) {
 			fields["raw"] = translated
 			changed = true
 		}
@@ -165,28 +166,32 @@ func (s *RemoteHubSource) translateRawItemCarrier(raw json.RawMessage) json.RawM
 		return s.translateRawThreadItem(raw)
 	}
 	translated := s.translateRawThreadItem(nested)
-	if string(translated) == string(nested) {
+	if bytes.Equal(translated, nested) {
 		return raw
 	}
 	fields["item"] = translated
 	return encodeRawObject(raw, fields)
 }
 
-// translateRawThreadItem applies the item-level visitors to one raw ThreadItem.
+// translateRawItemRefs applies the ref visitors to one raw ThreadItem. Image
+// rewriting stays with the callers that own a whole item carrier.
+func (s *RemoteHubSource) translateRawItemRefs(raw json.RawMessage) json.RawMessage {
+	return s.translateRawItemDelegateRefs(s.translateRawItemActor(raw))
+}
+
+// translateRawThreadItem applies every item-level visitor to one raw
+// ThreadItem.
 func (s *RemoteHubSource) translateRawThreadItem(raw json.RawMessage) json.RawMessage {
-	return s.rewriteRawItemImageURLs(s.translateRawItemDelegateRefs(s.translateRawItemActor(raw)))
+	return s.rewriteRawItemImageURLs(s.translateRawItemRefs(raw))
 }
 
 // translateRawDelegatePayloadRef decodes, translates, and re-encodes one raw
 // JSON state value, falling back to the value it walked when anything fails.
 func (s *RemoteHubSource) translateRawDelegatePayloadRef(raw json.RawMessage) json.RawMessage {
-	translated := s.translateDelegatePayloadRef(string(raw))
-	if translated == string(raw) {
+	original := string(raw)
+	translated := s.translateDelegatePayloadRef(original)
+	if translated == original || !json.Valid([]byte(translated)) {
 		return raw
 	}
-	var decoded json.RawMessage
-	if err := json.Unmarshal([]byte(translated), &decoded); err != nil {
-		return raw
-	}
-	return decoded
+	return json.RawMessage(translated)
 }

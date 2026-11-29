@@ -220,14 +220,8 @@ func TestRemoteHubTranslatesDelegateResultBeforeAppendedText(t *testing.T) {
 		if !strings.HasSuffix(translated, suffix) {
 			t.Fatalf("appended text lost from %q", translated)
 		}
-		var parsed struct {
-			TranscriptRef string `json:"transcript_ref"`
-		}
-		if err := json.Unmarshal([]byte(strings.TrimSuffix(translated, suffix)), &parsed); err != nil {
-			t.Fatalf("decode translated output %q: %v", translated, err)
-		}
-		if parsed.TranscriptRef != "host:child" {
-			t.Fatalf("transcript_ref = %q, want host:child", parsed.TranscriptRef)
+		if got := delegateResultRef(t, strings.TrimSuffix(translated, suffix)); got != "host:child" {
+			t.Fatalf("transcript_ref = %q, want host:child", got)
 		}
 	}
 }

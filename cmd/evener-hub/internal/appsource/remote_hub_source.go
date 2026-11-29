@@ -1142,9 +1142,7 @@ func (s *RemoteHubSource) FetchRetainedItem(
 // encoding directly, rather than reading a whole thread, use it so the bytes
 // they keep are the encoding the window showed.
 func (s *RemoteHubSource) TranslateItem(item appwire.ThreadItem) appwire.ThreadItem {
-	s.translateItemActor(&item)
-	s.translateItemAuthorship(&item)
-	s.translateItemDelegateRefs(&item)
+	s.translateItemRefs(&item)
 	rewriteItemImageURLs(s.id, &item)
 	return item
 }
