@@ -282,19 +282,21 @@ func readOperationsLocked(state *snapshot, q OperationsQuery) (OperationsPage, e
 	return page, nil
 }
 
-// recordNewerForLatest orders matching records for Latest reads: an in-flight
-// (non-terminal) operation supersedes settled history so active tracking is
-// never hidden by an earlier child install; among settled records the journal's
-// monotonic terminal Sequence selects the latest settled outcome (so a parent
-// Restart that fails after an attach-first install wins over the higher-ID
-// install record), with ID breaking ties.
+// recordNewerForLatest orders matching records for Latest reads: genuinely
+// in-flight (pending/running) operations supersede settled and historical
+// orphan-unverified records so active tracking is never hidden by an earlier
+// child install; among non-in-flight records the journal's monotonic terminal
+// Sequence selects the latest settled outcome (outranking historical
+// orphan-unverified records whose Sequence is 0, and letting a failed parent
+// Restart win over an earlier higher-ID attach-first install), with ID
+// breaking ties.
 func recordNewerForLatest(candidate, best Record) bool {
-	candTerminal := candidate.State.Terminal()
-	bestTerminal := best.State.Terminal()
-	if candTerminal != bestTerminal {
-		return !candTerminal
+	candInFlight := candidate.State.InFlight()
+	bestInFlight := best.State.InFlight()
+	if candInFlight != bestInFlight {
+		return candInFlight
 	}
-	if candTerminal && candidate.Sequence != best.Sequence {
+	if !candInFlight && candidate.Sequence != best.Sequence {
 		return candidate.Sequence > best.Sequence
 	}
 	return candidate.ID > best.ID

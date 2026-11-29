@@ -38,6 +38,7 @@ import type {
 import {
   friendlyErrorMessage,
   latestOperationFromPage,
+  lifecycleStateClass,
   lifecycleStateIsTerminal,
   normalizeHostDiagnostic,
   operationShownInIncarnation,
@@ -1575,7 +1576,9 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
 
   loadLatestOperation: async (row) => {
     const trackedInFlight = (ref: HostOperationRef | undefined): boolean =>
-      ref !== undefined && operationShownOnHost(ref, row) && !operationStateSettled(ref.state);
+      ref !== undefined &&
+      operationShownOnHost(ref, row) &&
+      lifecycleStateClass("hostOperation", ref.state) === "active";
     if (trackedInFlight(get().operations[row.name])) return;
     const client = connectionStore.getState().client;
     if (client === null) return;

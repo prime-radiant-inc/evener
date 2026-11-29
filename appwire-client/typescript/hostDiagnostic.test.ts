@@ -109,6 +109,16 @@ describe("normalizeHostDiagnostic", () => {
     expect(normalized?.summary.length).toBeLessThan(120);
   });
 
+  test("a remoteHubUnavailable-wrapped preflight command host-key refusal keeps the host-key cause inline", () => {
+    const raw =
+      'remote hub unavailable: flower-garden: sshconn: ssh channel start failed: host "flower-garden" command "uname -s": run failed: exit status 255: Host key verification failed.';
+
+    const normalized = normalizeHostDiagnostic(raw);
+    expect(normalized).not.toBeNull();
+    expect(normalized?.detail).toBe(raw);
+    expect(normalized?.summary).toBe("Host key verification failed.");
+  });
+
   test("a remoteHubUnavailable-wrapped SSH host-key refusal keeps the host-key cause inline", () => {
     const raw =
       'remote hub unavailable: flower-garden: sshconn: ssh channel start failed: host "flower-garden" preflight: exit status 255: Host key verification failed.';

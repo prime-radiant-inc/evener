@@ -16,7 +16,7 @@ export interface NormalizedHostDiagnostic {
  * boundaries. They are transport jargon, never prose a reader needs. */
 const TRANSPORT_MARKER = /sshconn:|run failed:|exit status \d+/i;
 const WRAPPER_PREFIX =
-  /^(?:host attach refused:|host attach deploy failed:|sshconn:|run failed:|ssh channel start failed:|ssh authentication failed:|deployed build is not stamped by this controller:|remote hub endpoint migration required:|run target cannot serve a hub:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|preflight|launch-check|deploy|restart|attach):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|deploy failed:|preflight exited:)\s*/i;
+  /^(?:host attach refused:|host attach deploy failed:|sshconn:|run failed:|ssh channel start failed:|ssh authentication failed:|deployed build is not stamped by this controller:|remote hub endpoint migration required:|run target cannot serve a hub:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|start bridge|initialize|preflight|launch-check|deploy|restart|attach|command\s+"[^"]*"):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|deploy failed:|preflight exited:)\s*/i;
 const EMBEDDED_TRANSPORT_SUFFIX = /:\s*(?:run failed:|exit status \d+|command\s+"[^"]*":)/i;
 
 /** leadingPrefixSegments counts how many `scope: ` wrappers lead the text.

@@ -520,6 +520,47 @@ func TestReadOperationsLatestReturnsNewestRecord(t *testing.T) {
 			t.Fatalf("standard listing = %v, want ascending [%q %q]", got, parentRestart.Record.ID, childInstall.ID)
 		}
 	})
+
+	t.Run("historical orphan-unverified does not outrank a failed operation", func(t *testing.T) {
+		store, _ := openTestStore(t)
+		mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
+		orphan := readTestRecord(t, store, "m5max", "orphan-1", 2, "inc-m5max")
+		if _, err := store.Transition(orphan.ID, StateOrphanUnverified, nil); err != nil {
+			t.Fatalf("Transition(orphan-unverified): %v", err)
+		}
+		failed := readTestRecord(t, store, "m5max", "deploy-fail-1", 2, "inc-m5max")
+		if _, err := store.Transition(failed.ID, StateFailed, func(r *Record) {
+			r.Result = &Result{
+				OK:      false,
+				Message: "deploy failed",
+				Diagnostic: &appwire.HostDiagnostic{
+					Code:    appwire.HostDiagnosticCodeDeployFailed,
+					Summary: "deploy failed",
+					Detail:  "sshconn: deploy failed: push failed",
+				},
+			}
+		}); err != nil {
+			t.Fatalf("Transition(failed): %v", err)
+		}
+
+		page, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
+		if err != nil {
+			t.Fatalf("ReadOperations(latest): %v", err)
+		}
+		if len(page.Records) != 1 || page.Records[0].ID != failed.ID {
+			t.Fatalf("latest = %v, want failed record %q over historical orphan %q", recordIDs(page.Records), failed.ID, orphan.ID)
+		}
+
+		// A genuinely in-flight operation still takes precedence over both.
+		active := readTestRecord(t, store, "m5max", "deploy-live-1", 2, "inc-m5max")
+		livePage, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
+		if err != nil {
+			t.Fatalf("ReadOperations(latest active): %v", err)
+		}
+		if len(livePage.Records) != 1 || livePage.Records[0].ID != active.ID {
+			t.Fatalf("live latest = %v, want in-flight record %q", recordIDs(livePage.Records), active.ID)
+		}
+	})
 }
 
 // legacyTerminalRecordStoreJSON is a store file this build's writer would not
