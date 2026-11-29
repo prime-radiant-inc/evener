@@ -413,12 +413,31 @@ export function VirtualList({
         : null;
   };
 
+  // A deferred correction belongs to the leaf it was measured for as long as
+  // the reading line stays within one leaf height of that leaf's recorded
+  // row-relative place. Growth above the line moves the leaf without moving
+  // the reader; a scroll that leaves the leaf more than its own height behind
+  // carried the reader onto other content. Returns the leaf's signed
+  // displacement from its recorded place, or null once the line has left it.
+  const deferredCrossingDisplacement = (
+    port: HTMLElement,
+    deferred: { element: HTMLElement; offsetInRow: number },
+  ): number | null => {
+    const rowElement = deferred.element.closest<HTMLElement>("[data-index]");
+    if (rowElement === null) return null;
+    const leaf = deferred.element.getBoundingClientRect();
+    const rowTop = rowElement.getBoundingClientRect().top;
+    const line = port.getBoundingClientRect().top - rowTop;
+    if (Math.abs(line - deferred.offsetInRow) > leaf.height) return null;
+    return leaf.top - rowTop - deferred.offsetInRow;
+  };
+
   // A crossing correction deferred through an iOS gesture lands once the
   // gesture and its momentum tail have settled, added to wherever the reader
-  // ended up. A reader who left the deferred leaf, or ended above its row, is
-  // reading something else and keeps their place. One correction is measured
-  // from the committed geometry, so several measurements in the gesture pay
-  // for the content above the leaf once.
+  // ended up. A reader whose line left the deferred leaf is reading something
+  // else and keeps their place. One correction is measured from the committed
+  // geometry, so several measurements in the gesture pay for the content above
+  // the leaf once.
   const flushDeferredCrossing = () => {
     const deferred = deferredCrossingRef.current;
     if (deferred === null) return;
@@ -431,17 +450,10 @@ export function VirtualList({
     // fights the bounce and lands on the wrong offset.
     if (current < 0 || current > max) return;
     deferredCrossingRef.current = null;
-    const rowElement = deferred.element.closest<HTMLElement>("[data-index]");
-    if (
-      !deferred.element.isConnected ||
-      rowElement === null ||
-      readingBlockRef.current?.element !== deferred.element ||
-      rowElement.getBoundingClientRect().top >= port.getBoundingClientRect().top
-    ) {
-      return;
-    }
-    const inRow = deferred.element.getBoundingClientRect().top - rowElement.getBoundingClientRect().top;
-    const displacement = Math.round(inRow - deferred.offsetInRow);
+    if (!deferred.element.isConnected) return;
+    const measured = deferredCrossingDisplacement(port, deferred);
+    if (measured === null) return;
+    const displacement = Math.round(measured);
     if (displacement === 0) return;
     const pending = clampedScrollRef.current;
     const target = Math.max(current, pending?.offset ?? 0);
@@ -527,11 +539,17 @@ export function VirtualList({
                   if (previous !== null && offset !== previous) backwardMovementRef.current = offset < previous;
                   recordReadingPointRef.current();
                   // A deferred correction belongs to the leaf it was measured
-                  // for. A reader who moved onto other content, even inside
-                  // the same row, is not waiting for that content to settle.
+                  // for, judged by that leaf's recorded place rather than the
+                  // reading point this scroll re-recorded from the shifted
+                  // layout: growth above the line moves the leaf there without
+                  // moving the reader. A reader who moved onto other content,
+                  // even inside the same row, is not waiting for that content
+                  // to settle.
+                  const deferred = deferredCrossingRef.current;
+                  const deferredPort = deferred === null ? null : instance.scrollElement;
                   if (
-                    deferredCrossingRef.current !== null &&
-                    readingBlockRef.current?.element !== deferredCrossingRef.current.element
+                    deferred !== null &&
+                    (deferredPort === null || deferredCrossingDisplacement(deferredPort, deferred) === null)
                   ) {
                     deferredCrossingRef.current = null;
                   }
@@ -956,23 +974,24 @@ export function VirtualList({
     const port = scrollRef.current;
     if (!port) return;
     let timer: number | null = null;
-    const onTouchStart = () => {
-      iosTouchingRef.current = true;
-      iosJustTouchEndedRef.current = false;
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
+    let touchTarget: HTMLElement | null = null;
+    const detachTouchTarget = () => {
+      if (touchTarget === null) return;
+      touchTarget.removeEventListener("touchend", onTouchEnd);
+      touchTarget.removeEventListener("touchcancel", onTouchEnd);
+      touchTarget = null;
     };
     // A cancelled touch ends the gesture too; without this the deferral would
     // outlive the gesture and hold a compensation until the next touch. The
-    // touched row can also leave the tree mid-fling, and then touchend bubbles
-    // only through its detached subtree, never reaching this port: the touch
-    // pointer's own end is the one that still arrives.
-    const onTouchEnd = (event: Event) => {
-      if ("pointerType" in event && (event as PointerEvent).pointerType !== "touch") return;
+    // touched row can leave the tree mid-fling, and then touchend bubbles only
+    // through its detached subtree, never reaching this port: the touch keeps
+    // the target it started on, whose own end still arrives. A pointercancel
+    // is not a finger lift: WebKit sends it when it takes the drag over for
+    // native scrolling, and the touch is still down.
+    const onTouchEnd = () => {
       if (!iosTouchingRef.current) return;
       iosTouchingRef.current = false;
+      detachTouchTarget();
       if (!isIosWebKit()) return;
       if (timer !== null) window.clearTimeout(timer);
       iosJustTouchEndedRef.current = true;
@@ -982,17 +1001,29 @@ export function VirtualList({
         flushDeferredCrossingRef.current();
       }, IOS_TOUCH_SETTLE_MS);
     };
+    const onTouchStart = (event: TouchEvent) => {
+      iosTouchingRef.current = true;
+      iosJustTouchEndedRef.current = false;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      detachTouchTarget();
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        touchTarget = target;
+        target.addEventListener("touchend", onTouchEnd, { passive: true });
+        target.addEventListener("touchcancel", onTouchEnd, { passive: true });
+      }
+    };
     port.addEventListener("touchstart", onTouchStart, { passive: true });
     port.addEventListener("touchend", onTouchEnd, { passive: true });
     port.addEventListener("touchcancel", onTouchEnd, { passive: true });
-    port.addEventListener("pointerup", onTouchEnd);
-    port.addEventListener("pointercancel", onTouchEnd);
     return () => {
       port.removeEventListener("touchstart", onTouchStart);
       port.removeEventListener("touchend", onTouchEnd);
       port.removeEventListener("touchcancel", onTouchEnd);
-      port.removeEventListener("pointerup", onTouchEnd);
-      port.removeEventListener("pointercancel", onTouchEnd);
+      detachTouchTarget();
       if (timer !== null) window.clearTimeout(timer);
       iosTouchingRef.current = false;
       iosJustTouchEndedRef.current = false;

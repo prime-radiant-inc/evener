@@ -1809,7 +1809,7 @@ describe("anchorToEnd", () => {
     },
   );
 
-  test("a touch whose row leaves the tree ends on the pointer's own end", async () => {
+  test("a touch whose row leaves the tree ends on the touch target's own end", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const restoreUserAgent = installIosUserAgent();
     const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
@@ -1817,13 +1817,44 @@ describe("anchorToEnd", () => {
       await scene.scroll(6500);
       await scene.scroll(6100);
       await act(async () => vi.advanceTimersByTime(200));
-      fireEvent.touchStart(scene.root);
+      const leaf = scene.root.querySelector<HTMLElement>('[data-index="1"] p');
+      if (!leaf) throw new Error("the reading leaf did not render");
+      fireEvent.touchStart(leaf);
       await scene.grow(100, 30);
       expect(scene.root.scrollTop).toBe(6100);
       // The touched row unmounts mid-gesture, so its touchend bubbles through a
-      // detached subtree and never reaches the port. The touch pointer's own
-      // end is still delivered by hit-testing.
-      fireEvent.pointerUp(scene.root, { pointerType: "touch" });
+      // detached subtree and never reaches the port. The touch keeps the target
+      // it started on, and that target still receives the end.
+      fireEvent.touchEnd(leaf, { bubbles: false });
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6130);
+      expect(scene.current().scrollOffset).toBe(6130);
+    } finally {
+      scene.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  test("a WebKit pointercancel during native-scroll takeover does not end the touch deferral", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      await act(async () => vi.advanceTimersByTime(200));
+      const leaf = scene.root.querySelector<HTMLElement>('[data-index="1"] p');
+      if (!leaf) throw new Error("the reading leaf did not render");
+      fireEvent.touchStart(leaf);
+      await scene.grow(100, 30);
+      expect(scene.root.scrollTop).toBe(6100);
+      // WebKit cancels the pointer because it took the drag over for native
+      // scrolling; the finger is still down, so the correction keeps waiting.
+      fireEvent.pointerCancel(scene.root, { pointerType: "touch" });
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6100);
+      fireEvent.touchEnd(leaf, { bubbles: false });
       await act(async () => vi.advanceTimersByTime(200));
       expect(scene.root.scrollTop).toBe(6130);
       expect(scene.current().scrollOffset).toBe(6130);
@@ -1922,6 +1953,123 @@ describe("anchorToEnd", () => {
       await act(async () => vi.advanceTimersByTime(200));
       expect(root.scrollTop).toBe(6040);
       expect(current().scrollOffset).toBe(6040);
+    } finally {
+      cleanup();
+      external.restore();
+      frames.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  // A message row holds a diagram entry above a paragraph entry. The diagram
+  // grows into the reading line while the flick is still carrying the reader
+  // inside the paragraph, and the producer's reading point then names the
+  // diagram. The correction belongs to the paragraph the reader never left.
+  test("a fling that stays on the deferred paragraph while a diagram above it grows keeps the correction", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 1000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-diagram-entry]": { top: 20, height: 60 },
+        "[data-diagram]": { top: 20, height: 60 },
+        "[data-paragraph-entry]": { top: 100, height: 40 },
+        "[data-paragraph]": { top: 100, height: 40 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      if (!rowElement) return undefined;
+      const viewportTop = element.getBoundingClientRect().top;
+      const entries = Array.from(rowElement.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.bottom > viewportTop;
+      });
+      const crossing = entries.filter((node) => node.getBoundingClientRect().top <= viewportTop);
+      const entry = crossing[0] ?? entries[0];
+      if (!entry) return undefined;
+      const rect = entry.getBoundingClientRect();
+      return {
+        row: 1,
+        id: entry.dataset.viewAnchorId ?? "",
+        offset: rect.top - viewportTop,
+        offsetInRow: rect.top - rowElement.getBoundingClientRect().top,
+        height: rect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <>
+            <div data-view-anchor-id={`diagram-${index}`} data-diagram-entry="">
+              <p data-diagram="">diagram {index}</p>
+            </div>
+            <div data-view-anchor-id={`paragraph-${index}`} data-paragraph-entry="">
+              <p data-paragraph="">text {index}</p>
+            </div>
+          </>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    try {
+      await act(async () => external.notify());
+      // The reader rests on the paragraph at the top of the viewport.
+      await scroll(6120);
+      fireEvent.touchStart(root);
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) + 120;
+      // The diagram above the paragraph grows, moving the paragraph down the row
+      // without moving the reader.
+      geometry.entryBoxes["[data-diagram-entry]"].height += 120;
+      geometry.entryBoxes["[data-diagram]"].height += 120;
+      geometry.entryBoxes["[data-paragraph-entry]"].top += 120;
+      geometry.entryBoxes["[data-paragraph]"].top += 120;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+      expect(root.scrollTop).toBe(6120);
+      // The remaining momentum moves the reader ten pixels, still inside the
+      // paragraph, though the shifted layout now puts the diagram at the line.
+      await scroll(6110);
+      fireEvent.touchEnd(root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(root.scrollTop).toBe(6230);
+      expect(current().scrollOffset).toBe(6230);
     } finally {
       cleanup();
       external.restore();
