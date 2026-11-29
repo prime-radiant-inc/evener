@@ -15,6 +15,7 @@ import {
 } from "@evener/appwire-client";
 import { useEffect, useRef, useState } from "react";
 import { useIsMobile } from "../../../shell/useIsMobile";
+import { connectionStore, readyConnectionTransition } from "../../../stores/connection";
 import {
   clearedOutcomeLine,
   deployRefusalAction,
@@ -631,10 +632,19 @@ function HostSheet({
   const focusRoot = useRef<HTMLDivElement>(null);
   useFocusRehome(focusRoot);
   useEffect(() => {
-    void hostOpsStore.getState().loadLatestOperation({
-      name: row.name,
-      generation: row.generation,
-      incarnationId: row.incarnationId,
+    const hydrate = () => {
+      void hostOpsStore.getState().loadLatestOperation({
+        name: row.name,
+        generation: row.generation,
+        incarnationId: row.incarnationId,
+      });
+    };
+    const initial = connectionStore.getState();
+    if (initial.state === "ready" && initial.client !== null) {
+      hydrate();
+    }
+    return connectionStore.subscribe((next, previous) => {
+      if (readyConnectionTransition(next, previous)) hydrate();
     });
   }, [row.name, row.generation, row.incarnationId]);
   // The remnant repair affordance (registry spec 08 §13): a host whose name

@@ -17,7 +17,8 @@ export interface NormalizedHostDiagnostic {
  * boundaries. They are transport jargon, never prose a reader needs. */
 const TRANSPORT_MARKER = /sshconn:|run failed:|exit status \d+/i;
 const WRAPPER_PREFIX =
-  /^(?:host attach refused:|host attach deploy failed:|sshconn:|run failed:|ssh channel start failed:|ssh authentication failed:|deployed build is not stamped by this controller:|remote hub endpoint migration required:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|preflight|launch-check|deploy|restart|attach):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|preflight exited:)\s*/i;
+  /^(?:host attach refused:|host attach deploy failed:|sshconn:|run failed:|ssh channel start failed:|ssh authentication failed:|deployed build is not stamped by this controller:|remote hub endpoint migration required:|exit status \d+:|command\s+"[^"]*":|host\s+"[^"]*"\s+(?:endpoint inspection|preflight|launch-check|deploy|restart|attach):|selected owner evidence missing:|different selected owner:|hub restart failed:|hub deploy failed:|deploy failed:|preflight exited:)\s*/i;
+const EMBEDDED_TRANSPORT_SUFFIX = /:\s*(?:sshconn:|run failed:|exit status \d+|command\s+"[^"]*":)/i;
 
 /** leadingPrefixSegments counts how many `scope: ` wrappers lead the text.
  * Two or more is the stacked-prefix shape of a raw internal error, distinct
@@ -54,7 +55,13 @@ function legacySummary(message: string): string {
     stripped = true;
     text = next.trimStart();
   }
-  if (!stripped) {
+  const embedded = EMBEDDED_TRANSPORT_SUFFIX.exec(text);
+  if (embedded !== null) {
+    const step = text.slice(0, embedded.index).trim();
+    if (step !== "") {
+      text = /\bfailed\b|does not exist|cannot\b/i.test(step) ? step : `${step} failed`;
+    }
+  } else if (!stripped) {
     const clauses = text.split(/:\s+/);
     const tail = clauses[clauses.length - 1]?.trim() ?? "";
     if (tail !== "") text = tail;

@@ -2515,3 +2515,88 @@ test("a failed Connect toast falls back to normalizing the raw RPC refusal when 
   expect(toastText).not.toContain("host attach deploy failed");
   expect(toastText).not.toContain("set -deploy-binary");
 });
+
+test("HostSheet reissues latest-operation hydration when a reconnecting connection recovers", async () => {
+  const fake = connectReadyFakeClient();
+  const savedSummary = "saved deploy failure on m5max";
+  const savedDetail = 'sshconn: deploy failed: host "m5max" push /opt/evener: exit status 1: disk full';
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "m5max", address: "m5.example", attached: true, generation: 2, incarnationId: "inc-2" })],
+  }));
+  let allowOperations = false;
+  fake.on("evener/host/operations", () => {
+    if (!allowOperations) throw new Error("socket reconnecting");
+    return {
+      operations: [
+        operationRecord({
+          id: "op-9",
+          host: "m5max",
+          generation: 2,
+          incarnationId: "inc-2",
+          state: "failed",
+          result: {
+            ok: false,
+            message: savedSummary,
+            diagnostic: { code: "deploy-failed", summary: savedSummary, detail: savedDetail },
+          },
+        }),
+      ],
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  await screen.findByText("m5max");
+
+  // Drop into reconnecting before opening the host sheet.
+  act(() => {
+    connectionStore.setState({ state: "reconnecting" });
+  });
+  const sheet = await openHost("m5max");
+  expect(within(sheet).queryByTestId("host-operation")).toBeNull();
+
+  // Recover the connection without changing the host's registration pair.
+  allowOperations = true;
+  act(() => {
+    connectionStore.setState({ state: "ready" });
+  });
+  await waitFor(() => expect(within(sheet).getByTestId("host-operation")).toBeTruthy());
+  expect(within(sheet).getByRole("alert").textContent).toBe(savedSummary);
+  expect(sheet.textContent).not.toContain("disk full");
+});
+
+test("DeployDialog Connect-and-plan folds raw sshconn deploy push failures behind Technical details", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawPushFailure =
+    'host attach deploy failed: sshconn: deploy failed: host "m5max" push /opt/evener/evener: run failed: exit status 1: mv: permission denied';
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "m5max", address: "m5.example", attached: false })],
+  }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
+    terminal: false,
+  }));
+  fake.on("evener/host/attach", () => {
+    throw new WireError(rawPushFailure, -32001, { evenerErrorInfo: "hub-launch-failed" });
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert.textContent).toContain("push /opt/evener/evener");
+  expect(alert.textContent).not.toContain("deploy failed:");
+  expect(alert.textContent).not.toContain("exit status 1");
+  expect(alert.textContent).not.toContain("permission denied");
+  expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
+
+  const disclosure = dialog.querySelector('[data-testid="deploy-error-diagnostic:m5max"]') as HTMLDetailsElement;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawPushFailure));
+});

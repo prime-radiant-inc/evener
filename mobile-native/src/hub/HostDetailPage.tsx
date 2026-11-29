@@ -98,7 +98,7 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 	// newest. Re-runs when attachment changes or Connect settles so a
 	// successful provisioning clears a prior failure without reopening.
 	useEffect(() => {
-		if (client === null || generation === undefined || incarnationId === undefined) return;
+		if (!ready || client === null || generation === undefined || incarnationId === undefined) return;
 		let cancelled = false;
 		void (async () => {
 			try {
@@ -118,7 +118,7 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 		return () => {
 			cancelled = true;
 		};
-	}, [client, name, generation, incarnationId, attached, operationRefreshSeq]);
+	}, [ready, client, name, generation, incarnationId, attached, operationRefreshSeq]);
 	useLeavesWithHost(state ? !!row : null, navigation.goBack);
 	if (!state || !row || !hosts) return <HostsNotListed hubName={hubName} error={loadError} />;
 	const connecting = state.connecting.has(name);

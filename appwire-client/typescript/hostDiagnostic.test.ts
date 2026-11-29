@@ -121,6 +121,36 @@ describe("normalizeHostDiagnostic", () => {
     expect(normalized?.summary.length).toBeLessThan(120);
   });
 
+  test("a raw attach deploy push failure drops deploy/transport wrappers and raw stderr from the summary", () => {
+    const raw =
+      'host attach deploy failed: sshconn: deploy failed: host "m5max" push /Users/jesse/.local/bin/evener: run failed: exit status 1: mv: /Users/jesse/.local/bin/evener: permission denied';
+
+    const normalized = normalizeHostDiagnostic(raw);
+    expect(normalized).not.toBeNull();
+    expect(normalized?.code).toBe("unknown");
+    expect(normalized?.detail).toBe(raw);
+    expect(normalized?.summary).toContain("push /Users/jesse/.local/bin/evener");
+    expect(normalized?.summary).not.toContain("host attach deploy failed");
+    expect(normalized?.summary).not.toContain("sshconn:");
+    expect(normalized?.summary).not.toContain("deploy failed:");
+    expect(normalized?.summary).not.toContain("run failed:");
+    expect(normalized?.summary).not.toContain("exit status 1");
+    expect(normalized?.summary).not.toContain("permission denied");
+  });
+
+  test("a legacy journal deploy installer failure keeps the step concise and folds exit status and stderr", () => {
+    const raw =
+      'sshconn: deploy failed: host "m5max" installer (snapshot): exit status 22: curl: (22) The requested URL returned error: 404';
+
+    const normalized = normalizeHostDiagnostic(raw);
+    expect(normalized).not.toBeNull();
+    expect(normalized?.detail).toBe(raw);
+    expect(normalized?.summary).toContain("installer (snapshot)");
+    expect(normalized?.summary).not.toContain("deploy failed:");
+    expect(normalized?.summary).not.toContain("exit status 22");
+    expect(normalized?.summary).not.toContain("curl:");
+  });
+
   test("a clean short message is already the summary and needs no disclosure", () => {
     const message = "deploy failed: the remote evener service exited with status 1 after the swap";
 
