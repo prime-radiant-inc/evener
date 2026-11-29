@@ -347,7 +347,7 @@
   1. Go tests: `go test -race ./internal/appserver/... ./appwire/... ./cmd/evener-hub/internal/sshconn/...`
   2. Web unit + typecheck + Biome gate: `make test-web`
   3. Real Chromium browser guard gate: `make test-web-browser`
-  - Expected: All three exit 0 with 0 failures. Note in the final report that real iOS `WKWebView` momentum deferral (`partial-only` and mixed/full flush orders during a flick) remains to be qualified on an iOS simulator/device.
+  - Expected: All three exit 0 with 0 failures. `make test-web-browser` runs Chromium and gates the code merge; real iOS `WKWebView` momentum-deferral qualification (verifying an active flick continues uninterrupted and the correction lands once after momentum settles for both `partial-only` resizes and mixed/full flush orders in either order) is a separate simulator/device qualification track (tracked in issue #7979) rather than a blocking requirement of this Linux Chromium gate, and should be noted as such in the final report.
 
 - [ ] **Step 5: Commit**
   - Stage exact modified files and commit: `test(web): migrate browser guards and add item-level scrollback Playwright checks`.
