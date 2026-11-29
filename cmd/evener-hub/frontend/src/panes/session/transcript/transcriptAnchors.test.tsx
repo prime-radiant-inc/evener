@@ -581,7 +581,9 @@ test("a settled run's disclosure id joins the Full-baseline inventory; a live tu
     const projection = turnProjection(items, status, ["a", "b", "c"]);
     return transcriptEligibleDisclosureIdsForRows(transcriptRowsForProjection(projection), projection);
   };
-  expect(inventory("completed")).toEqual(["run:a"]);
+  // The run owns its folded id, and each member owns the body id its renderer
+  // keys by plus the summary id a command execution adds.
+  expect(inventory("completed")).toEqual(["run:a", "a", "summary:a", "b", "summary:b", "c", "summary:c"]);
   expect(inventory("inProgress").some((id) => id.startsWith("run:"))).toBe(false);
 });
 

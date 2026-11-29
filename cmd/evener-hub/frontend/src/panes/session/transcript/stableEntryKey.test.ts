@@ -218,6 +218,21 @@ describe("createStreamSettlementMap", () => {
     expect(map.resolveAnchorId("stream:r1/1:agentMessage")).toBe("key-rep2");
   });
 
+  test("a discarded attempt never settles the reply its retry recorded", () => {
+    const map = createStreamSettlementMap();
+    const reply = recordedReply("recorded-reply", "key-reply");
+    const discarded = "stream:r1/0:agentMessage";
+    const retry = "stream:r1/1:agentMessage";
+
+    map.reconcile([streamEntry("agentMessage", discarded)]);
+    // overlay/reset discards the first attempt; the retry mounts alone.
+    map.reconcile([streamEntry("agentMessage", retry)]);
+    map.reconcile([reply]);
+
+    expect(map.reactKeyFor(reply)).toBe(retry);
+    expect(map.resolveAnchorId(retry)).toBe("key-reply");
+  });
+
   test("reset clears every settlement mapping", () => {
     const map = createStreamSettlementMap();
     const rep1 = recordedReply("recorded-rep1", "key-rep1");

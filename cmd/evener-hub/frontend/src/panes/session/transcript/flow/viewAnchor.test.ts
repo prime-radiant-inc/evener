@@ -52,6 +52,18 @@ describe("positionForAnchor", () => {
     // Without the handoff map the stale stream id resolves to nothing.
     expect(positionForAnchor({ id: "stream:r1/0:agentMessage" }, positions)).toBeUndefined();
   });
+
+  test("resolves an action anchor to the recorded item its view key differs from", () => {
+    // Intent names the action `intent:<item id>`; Tools names the same source
+    // item by its recorded transcript key.
+    const positions: ViewAnchorPosition[] = [
+      { id: "key-tool-a", sourceIndex: 4, index: 2, offset: 0, isMessage: false },
+      { id: "key-reply", sourceIndex: 5, index: 3, offset: 0, isMessage: true },
+    ];
+
+    expect(positionForAnchor({ id: "intent:tool_a", sourceIndex: 4 }, positions)).toBe(positions[0]);
+    expect(positionForAnchor({ id: "intent:tool_a" }, positions)).toBeUndefined();
+  });
 });
 
 describe("unseenReplyLandingOffset", () => {

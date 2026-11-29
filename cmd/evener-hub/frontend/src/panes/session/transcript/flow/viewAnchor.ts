@@ -74,6 +74,14 @@ export function positionForAnchor(
       (anchor.sourceIndex === undefined || position.sourceIndex === anchor.sourceIndex),
   );
   if (sameSource) return sameSource;
+  // A view change renames one source item: Intent names an action
+  // `intent:<item id>` while Tools names the recorded item by its transcript
+  // key. The projection's source index names the source item in every
+  // representation, so it resolves the pair their ids cannot.
+  if (anchor.sourceIndex !== undefined) {
+    const sameIndex = positions.find((position) => position.sourceIndex === anchor.sourceIndex);
+    if (sameIndex) return sameIndex;
+  }
   return positions.find((position) =>
     position.members?.some((member) => member === anchorId || sourceIdentity(member) === identity),
   );

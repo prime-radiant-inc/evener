@@ -140,9 +140,26 @@ export function createStreamSettlementMap(): StreamSettlementMap {
     reconcile(entries) {
       if (entries === lastEntries && lastResult !== undefined) return lastResult;
       const present = streamSlots(entries);
+      const departed: PendingStream[] = [];
       for (const [streamId, slot] of active) {
-        if (present.has(streamId) || bindings.has(streamId)) continue;
-        pending.set(streamId, slot);
+        if (!present.has(streamId) && !bindings.has(streamId)) departed.push(slot);
+      }
+      // overlay/reset discards a retried attempt under a new stream id, so an
+      // attempt that left the projection in an earlier reconcile can never be
+      // the counterpart of the record its retry produces.
+      for (const slot of departed) {
+        for (const [streamId, waiting] of pending) {
+          if (
+            waiting.roundId === slot.roundId &&
+            waiting.itemType === slot.itemType &&
+            waiting.attempt < slot.attempt
+          ) {
+            pending.delete(streamId);
+          }
+        }
+      }
+      for (const slot of departed) {
+        pending.set(slot.streamId, slot);
       }
       active = present;
 

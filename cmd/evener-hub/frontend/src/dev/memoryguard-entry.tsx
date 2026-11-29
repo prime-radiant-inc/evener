@@ -3,10 +3,11 @@
 // WHAT THIS PROVES THAT jsdom CANNOT: jsdom runs no cascade and reports zero
 // for every box, and it does not run the browser's native <summary> keyboard
 // activation. This guard mounts the REAL production path - hydrateThread (the
-// reducer) -> projectThread (the shared projector) -> TurnBlock -> the memory
-// renderer - in a real headless Chrome and measures real geometry at desktop
-// and phone widths, drives a trusted pointer click and a trusted Space key,
-// and reads the formatted body and the folded literal Source.
+// reducer) -> projectThread (the shared projector) -> TranscriptBody's
+// item-level rows -> the memory renderer - in a real headless Chrome and
+// measures real geometry at desktop and phone widths, drives a trusted pointer
+// click and a trusted Space key, and reads the formatted body and the folded
+// literal Source.
 //
 // The fixture is the frozen wire contract: type systemMessage, eventKind
 // "memory-context", id item_memory_context_0, Text the exact recorded section,
@@ -21,7 +22,7 @@ import {
   type Thread,
   type ThreadItem,
 } from "@evener/appwire-client";
-import { TurnBlock } from "../panes/session/transcript/TurnBlock";
+import { TranscriptBody } from "../panes/session/transcript/TranscriptBody";
 import { TranscriptRenderProvider } from "../transcriptDisplay/renderContext";
 import { mountHarness } from "./mountHarness";
 
@@ -62,8 +63,7 @@ const thread = {
 const model = hydrateThread({ thread }, "memoryguard", 0);
 const config = makeTranscriptDisplayConfig({ kind: "preset", level }, level === "full" ? { systemEvents: true } : {});
 const projected = projectThread(model, config);
-const turn = projected.turns[0];
-if (!turn) throw new Error("memoryguard fixture projected no turn");
+if (!projected.turns[0]) throw new Error("memoryguard fixture projected no turn");
 
 function summaryEl(): HTMLElement {
   const details = document.querySelector<HTMLDetailsElement>('[data-testid="memory-context-item"]');
@@ -123,7 +123,13 @@ mountHarness(
   "memoryguard",
   <div id="mg-pane" style={{ width, minHeight: 900 }}>
     <TranscriptRenderProvider config={config} surface="readOnly" disclosureScope="memoryguard" sessionRef="memoryguard">
-      <TurnBlock turn={turn} sessionRef="memoryguard" />
+      <TranscriptBody
+        model={model}
+        config={config}
+        surface="readOnly"
+        disclosureScope="memoryguard"
+        sessionRef="memoryguard"
+      />
     </TranscriptRenderProvider>
   </div>,
 );

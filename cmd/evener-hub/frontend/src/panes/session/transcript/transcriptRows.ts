@@ -731,9 +731,11 @@ export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[
 }
 
 /**
- * The disclosure ids the rendered rows actually own, named by immutable
- * recorded identity. Full-view's explicit-close baseline resets these; a
- * stale `round:<id>:<type>` key would reach no rendered row after a prepend.
+ * The disclosure ids the rendered rows actually own. Full-view's
+ * explicit-close baseline resets these, so each row contributes every id its
+ * renderers key a disclosure by: the immutable recorded identity, the item id
+ * a tool body and its summary use, and the keys of a folded run's members.
+ * A stale `round:<id>:<type>` key reaches no rendered row after a prepend.
  */
 export function transcriptEligibleDisclosureIdsForRows(
   rows: readonly TranscriptBodyRow[],
@@ -747,23 +749,35 @@ export function transcriptEligibleDisclosureIdsForRows(
     seen.add(id);
     ids.push(id);
   };
+  const pushEntry = (entry: Exclude<ProjectedEntry, { kind: "intent" }>) => {
+    push(stableEntryKey(entry));
+    push(entry.item.id);
+    if (entry.item.type === "commandExecution") push(`summary:${entry.item.id}`);
+  };
   for (const row of rows) {
     switch (row.kind) {
       case "item": {
         const entry = row.entry;
         if (!eligible.has(entryDisplayKey(entry))) break;
-        push(stableEntryKey(entry));
-        if (entry.item.type === "commandExecution") push(`summary:${entry.item.id}`);
+        pushEntry(entry);
         break;
       }
       case "toolRun": {
         const first = row.run.entries[0];
-        if (first !== undefined && eligible.has(entryDisplayKey(first))) push(row.run.id);
+        if (first === undefined || !eligible.has(entryDisplayKey(first))) break;
+        push(row.run.id);
+        for (const entry of row.run.entries) {
+          if (eligible.has(entryDisplayKey(entry))) pushEntry(entry);
+        }
         break;
       }
       case "systemGroup": {
         const leader = row.entries[0];
-        if (leader !== undefined && eligible.has(entryDisplayKey(leader))) push(row.disclosureKey);
+        if (leader === undefined || !eligible.has(entryDisplayKey(leader))) break;
+        push(row.disclosureKey);
+        for (const entry of row.entries) {
+          if (eligible.has(entryDisplayKey(entry))) pushEntry(entry);
+        }
         break;
       }
       default:

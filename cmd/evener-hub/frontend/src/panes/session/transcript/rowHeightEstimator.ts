@@ -11,7 +11,7 @@
 // and the row's disclosure state, because each of those changes the height of
 // the same row.
 import { type ItemModel, joinedReasoningParagraphs } from "@evener/appwire-client";
-import { createRecencyMap } from "../../../widgets/internal/recencyMap";
+import { createRecencyMap } from "../../../recencyMap";
 import { widthBucketFor } from "../../../widgets/internal/widthBucket";
 import type { TranscriptBodyRow } from "./transcriptRows";
 
@@ -177,7 +177,7 @@ export interface RowHeightCache {
  * use, so rows a reader scrolls back over keep their measurements while the
  * ones they left behind fall out. */
 export function createRowHeightCache(maxEntries = 1000): RowHeightCache {
-  const entries = createRecencyMap<string, number>(maxEntries);
+  const entries = createRecencyMap<number>({ maxEntries });
   return {
     get(key) {
       return entries.get(keyString(key));

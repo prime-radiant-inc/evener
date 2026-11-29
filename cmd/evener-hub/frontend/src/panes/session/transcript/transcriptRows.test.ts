@@ -430,7 +430,11 @@ describe("transcript row indexes and disclosure ids", () => {
   });
 
   test("anchors a folded tool run once and its members together, and names the run's disclosure", () => {
-    const calls = [readCall("run_a", "turn_1"), readCall("run_b", "turn_1"), readCall("run_c", "turn_1")];
+    const calls = [
+      readCall("run_a", "turn_1", { transcriptKey: "key-run-a" }),
+      readCall("run_b", "turn_1"),
+      readCall("run_c", "turn_1"),
+    ];
     const model = threadWith([turn("turn_1", calls)]);
     const projection = projectThread(model, preset("tools"));
     const rows = transcriptRowsForProjection(projection);
@@ -441,9 +445,14 @@ describe("transcript row indexes and disclosure ids", () => {
     expect(runRow?.kind).toBe("toolRun");
     if (runRow?.kind !== "toolRun") throw new Error("expected a folded tool run");
     expect(ids).toContain(runRow.id);
+    // A member's body and summary are keyed by the item id its renderer uses,
+    // which a transcript key can differ from.
+    expect(ids).toContain("key-run-a");
+    expect(ids).toContain("run_a");
+    expect(ids).toContain("summary:run_a");
 
     const runAnchors = anchors.filter((anchor) => anchor.id === runRow.id);
     expect(runAnchors).toHaveLength(1);
-    expect(runAnchors[0]?.members).toEqual(calls.map((call) => call.id));
+    expect(runAnchors[0]?.members).toEqual(calls.map((call) => call.transcriptKey ?? call.id));
   });
 });
