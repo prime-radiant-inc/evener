@@ -18,23 +18,6 @@ function fixtureItem(turnId: string, id: string, type: string, text: string, fie
 }
 
 function Fixture({ activityOnly = false }: { activityOnly?: boolean }) {
-  const conversation = makeTranscriptPreviewModel();
-  conversation.turns = [
-    {
-      id: "first",
-      status: "completed",
-      items: [
-        fixtureItem("first", "opener", "userMessage", "Please inspect the headers."),
-        fixtureItem("first", "reply", "agentMessage", "The header declarations are consistent."),
-        fixtureItem("first", "continuation", "agentMessage", "The narrow layout is ready to review."),
-      ],
-    },
-    {
-      id: "next",
-      status: "completed",
-      items: [fixtureItem("next", "next-exchange", "userMessage", "Check the other theme too.")],
-    },
-  ];
   const mixed = makeTranscriptPreviewModel();
   mixed.cwd = "/repo";
   mixed.turns = [
@@ -113,6 +96,24 @@ function Fixture({ activityOnly = false }: { activityOnly?: boolean }) {
     </div>
   );
   if (activityOnly) return activity;
+
+  const conversation = makeTranscriptPreviewModel();
+  conversation.turns = [
+    {
+      id: "first",
+      status: "completed",
+      items: [
+        fixtureItem("first", "opener", "userMessage", "Please inspect the headers."),
+        fixtureItem("first", "reply", "agentMessage", "The header declarations are consistent."),
+        fixtureItem("first", "continuation", "agentMessage", "The narrow layout is ready to review."),
+      ],
+    },
+    {
+      id: "next",
+      status: "completed",
+      items: [fixtureItem("next", "next-exchange", "userMessage", "Check the other theme too.")],
+    },
+  ];
 
   return (
     <>
@@ -251,9 +252,10 @@ export async function measureTranscriptSpacing() {
         printed: rows.map((row) => Number(element("p", row).textContent?.match(/\d+\s*$/)?.[0] ?? Number.NaN)),
       };
     });
+    const coarse = matchMedia("(pointer: coarse)").matches;
     return {
       width: window.innerWidth,
-      coarse: matchMedia("(pointer: coarse)").matches,
+      coarse,
       fine: matchMedia("(pointer: fine)").matches,
       fontsLoaded: Array.from(document.fonts).some(
         (face) => face.family === "Schibsted Grotesk Variable" && face.status === "loaded",
@@ -261,7 +263,7 @@ export async function measureTranscriptSpacing() {
       conversation: measureConversation(),
       specimen,
       staticCalls: measureStaticCalls(),
-      activity: matchMedia("(pointer: coarse)").matches ? measureActivity() : null,
+      activity: coarse ? measureActivity() : null,
     };
   } finally {
     root.unmount();
