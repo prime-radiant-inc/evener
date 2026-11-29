@@ -8,11 +8,12 @@ import {
   useCallback,
   useContext,
   useId,
+  useLayoutEffect,
   useRef,
 } from "react";
 import { createPortal } from "react-dom";
 import { LayerFocusScope } from "../focusscope";
-import { useFocusRehome } from "../focusscope/rehome";
+import { registerPortalHost, useFocusRehome } from "../focusscope/rehome";
 import { IconButton } from "../iconbutton";
 import { requireClass } from "../internal/requireClass";
 import { usePortalDocument } from "../internal/usePortalDocument";
@@ -28,9 +29,8 @@ import styles from "./dialog.module.css";
 export const OverlayPortalContext = createContext(true);
 
 /** Internal overlay seam: opted into by ConfirmDialog so disabling its focused
- * action buttons while a write is pending keeps keyboard focus inside the
- * portaled modal without overriding form-focused Dialog/Sheet callers that own
- * their own field focus across saves. */
+ * action buttons while a write is pending keeps keyboard focus inside a
+ * standalone portaled modal that has no enclosing useFocusRehome ancestor. */
 export const OverlayFocusRehomeContext = createContext(false);
 
 export interface SheetDismissControl {
@@ -163,7 +163,13 @@ export function OverlayPanel({
     exit: motion === "slide" ? "--motion-duration-spatial-exit" : "--motion-duration-exit",
   });
   const portalDocument = usePortalDocument(hostRef, portal && mounted);
-  useFocusRehome(internalPanelRef, rehomeFocus ? (portal ? portalDocument : undefined) : null);
+  useLayoutEffect(() => {
+    const scrim = internalScrimRef.current;
+    if (!portal || !mounted || portalDocument === null || scrim === null) return;
+    registerPortalHost(scrim, hostRef.current);
+    return () => registerPortalHost(scrim, null);
+  }, [portal, mounted, portalDocument]);
+  useFocusRehome(internalPanelRef, rehomeFocus && open && mounted ? (portal ? portalDocument : undefined) : null);
   // While the layer leaves it renders what it showed when it closed: a caller
   // that clears its own state on close must not see its dialog empty out
   // mid-exit.
@@ -268,6 +274,7 @@ export function OverlayPanel({
       ref={setScrimNode}
       className={SCRIM_CLASS[motion]}
       data-motion={phase}
+      data-overlay-portal-root={portal ? "" : undefined}
       inert={closing}
       onMouseDown={handleScrimMouseDown}
       onClick={handleScrimClick}
