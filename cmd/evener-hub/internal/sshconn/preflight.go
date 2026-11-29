@@ -313,7 +313,11 @@ func (m *Manager) collectPreflight(ctx context.Context, host hostreg.Host) (pref
 	if err != nil {
 		pf.ExecutableMissing = errors.Is(err, ErrExecutableMissing)
 		if pf.ExecutableMissing {
-			err = fmt.Errorf("%w: %s", err, m.deployHelp())
+			if m.opts.DeployDisabled {
+				err = fmt.Errorf("%w: %w: %s", err, ErrDeployDisabled, m.deployHelp())
+			} else {
+				err = fmt.Errorf("%w: %s", err, m.deployHelp())
+			}
 		}
 		if pf.ExecutableMissing || errors.Is(err, ErrProtocolIncompatible) || errors.Is(err, ErrPreflightDecode) || errors.Is(err, errLaunchCheckFailed) {
 			return preflightResult{facts: pf, launchErr: err}, nil

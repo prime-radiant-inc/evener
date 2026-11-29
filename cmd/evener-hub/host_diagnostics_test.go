@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -383,9 +384,9 @@ func TestHostDiagnosticWiring(t *testing.T) {
 	if row.LastAttachDiagnostic.Code != appwire.HostDiagnosticCodeProtocolIncompatible {
 		t.Fatalf("row diagnostic code = %q, want %q", row.LastAttachDiagnostic.Code, appwire.HostDiagnosticCodeProtocolIncompatible)
 	}
-	if row.LastAttachErr != row.LastAttachDiagnostic.Summary {
-		t.Fatalf("last attach error %q differs from the diagnostic summary %q",
-			row.LastAttachErr, row.LastAttachDiagnostic.Summary)
+	if row.LastAttachErr != row.LastAttachDiagnostic.Detail {
+		t.Fatalf("last attach error %q differs from the bounded diagnostic detail %q",
+			row.LastAttachErr, row.LastAttachDiagnostic.Detail)
 	}
 
 	state.observe(sshconn.Event{Host: entry.Name, Kind: sshconn.EventAttached})
@@ -509,8 +510,8 @@ func TestRetryableHostKeyEnsurePopulatesAttachDiagnostic(t *testing.T) {
 	if row.LastAttachDiagnostic == nil || row.LastAttachDiagnostic.Code != appwire.HostDiagnosticCodeSSHHostKey {
 		t.Fatalf("row.LastAttachDiagnostic = %+v, want code %q", row.LastAttachDiagnostic, appwire.HostDiagnosticCodeSSHHostKey)
 	}
-	if row.LastAttachErr != row.LastAttachDiagnostic.Summary || row.LastAttachErr == "" {
-		t.Fatalf("row.LastAttachErr = %q, want diagnostic summary %q", row.LastAttachErr, row.LastAttachDiagnostic.Summary)
+	if row.LastAttachErr != row.LastAttachDiagnostic.Detail || row.LastAttachErr == "" {
+		t.Fatalf("row.LastAttachErr = %q, want bounded verbatim detail %q", row.LastAttachErr, row.LastAttachDiagnostic.Detail)
 	}
 	if !strings.Contains(row.LastAttachDiagnostic.Detail, "Host key verification failed.") {
 		t.Fatalf("row.LastAttachDiagnostic.Detail = %q, want verbatim SSH refusal", row.LastAttachDiagnostic.Detail)
@@ -576,4 +577,67 @@ func TestOperationFailureMessagePreservesActionableCauseBesideDiagnostic(t *test
 			t.Fatalf("diagnostic detail = %q, want verbatim %q", stored.Result.Diagnostic.Detail, pushErr.Error())
 		}
 	})
+}
+
+type missingEvenerRunner struct{}
+
+func (missingEvenerRunner) Start(context.Context, []string, io.Writer) (sshconn.Stdio, error) {
+	return nil, errors.New("unexpected Start")
+}
+
+func (missingEvenerRunner) Run(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+	cmd := argv[len(argv)-1]
+	switch {
+	case cmd == "uname -s":
+		return []byte("Linux\n"), nil
+	case cmd == "uname -m":
+		return []byte("x86_64\n"), nil
+	case cmd == "id -u":
+		return []byte("1000\n"), nil
+	case strings.Contains(cmd, "XDG_CONFIG_HOME"):
+		return []byte("HOME=/home/ops\nXDG_CONFIG_HOME=\nXDG_STATE_HOME=\n"), nil
+	case strings.Contains(cmd, ".local/bin/evener"):
+		return nil, nil
+	case strings.Contains(cmd, "launch-check"):
+		return []byte("evener: command not found\n"), exec.Command("sh", "-c", "exit 127").Run()
+	default:
+		return nil, exec.Command("sh", "-c", "exit 1").Run()
+	}
+}
+
+// TestExecutableMissingWithDeployDisabledPreservesActionableAttachErrorAndSummary
+// proves that an unprovisioned host attached under --no-deploy keeps the
+// actionable policy/recovery text in LastAttachErr for existing clients while
+// publishing a distinct --no-deploy summary in LastAttachDiagnostic.
+func TestExecutableMissingWithDeployDisabledPreservesActionableAttachErrorAndSummary(t *testing.T) {
+	reg, err := hostreg.New([]hostreg.Host{{Name: "fresh", SSH: "fresh.example", EvenerPath: "/opt/evener/evener", Generation: 1, IncarnationID: "inc-1"}})
+	if err != nil {
+		t.Fatalf("hostreg.New: %v", err)
+	}
+	state := newHostAttachState()
+	manager := sshconn.New(reg, sshconn.Options{
+		Runner:         missingEvenerRunner{},
+		DeployDisabled: true,
+		DeployHelp:     hubDeployHelp,
+		OnEvent:        state.observe,
+	})
+	t.Cleanup(func() { _ = manager.Close() })
+
+	_, ensureErr := manager.Ensure(context.Background(), "fresh")
+	if !errors.Is(ensureErr, sshconn.ErrExecutableMissing) {
+		t.Fatalf("Ensure = %v, want ErrExecutableMissing", ensureErr)
+	}
+
+	row := appwire.HostRow{Name: "fresh"}
+	state.apply(&row, 1)
+	if row.LastAttachDiagnostic == nil || row.LastAttachDiagnostic.Code != appwire.HostDiagnosticCodeExecutableMissing {
+		t.Fatalf("row.LastAttachDiagnostic = %+v, want code %q", row.LastAttachDiagnostic, appwire.HostDiagnosticCodeExecutableMissing)
+	}
+	if !strings.Contains(row.LastAttachErr, "-no-deploy") {
+		t.Fatalf("row.LastAttachErr = %q, want actionable --no-deploy recovery text preserved for existing clients", row.LastAttachErr)
+	}
+	noSourceDiag := classifyHostError("fresh", sshconn.ErrExecutableMissing)
+	if row.LastAttachDiagnostic.Summary == noSourceDiag.Summary {
+		t.Fatalf("disabled summary %q must differ from no-deploy-source summary %q", row.LastAttachDiagnostic.Summary, noSourceDiag.Summary)
+	}
 }

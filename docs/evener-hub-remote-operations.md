@@ -196,7 +196,7 @@ confirmed Deploy can replace the unfinished request at its first authorized writ
 
 ### Structured host failure diagnostics
 
-The controller classifies every deploy, restart, and attach failure (both terminal `EventFailed` and retryable post-failure `EventState` attach errors) into a structured `HostDiagnostic` (`code`, concise `summary`, and bounded verbatim `detail`) persisted on `OperationResult` (including compacted dedup tombstones) and projected on `HostRow.lastAttachDiagnostic`. `HostRow.lastAttachError` carries `summary` for concise attach status display, while `OperationResult.message` retains the bounded verbatim failure text so existing clients that do not read `diagnostic` keep the actionable target and failure cause while updated clients render `diagnostic.summary` inline and `diagnostic.detail` on demand.
+The controller classifies every deploy, restart, and attach failure (both terminal `EventFailed` and retryable post-failure `EventState` attach errors) into a structured `HostDiagnostic` (`code`, concise `summary`, and bounded verbatim `detail`) persisted on `OperationResult` (including compacted dedup tombstones) and projected on `HostRow.lastAttachDiagnostic`. Both `HostRow.lastAttachError` and `OperationResult.message` retain the bounded verbatim failure text so existing clients that do not read `diagnostic` keep the actionable target, policy, and failure cause while updated clients render `diagnostic.summary` inline and `diagnostic.detail` on demand.
 
 Notable classification rules:
 
