@@ -369,12 +369,12 @@ test("genuine wheel admission drops queued clamp work without a scroll event", a
 });
 
 test("temporary end clamping during reflow does not replace the restored reading point with bottom-follow", async () => {
-  // Rows are item-level: each turn contributes its item row and a zero-height
-  // footer row, so the three turns occupy rows 0-5 with the reading row at 2.
-  const scene = await act(async () => mountReaderScene("hook-transient-end", [500, 0, 1600, 0, 1000, 0, 0]));
+  // Rows are item-level, so each turn contributes one row and the reading row
+  // is the second turn's item.
+  const scene = await act(async () => mountReaderScene("hook-transient-end", [500, 1600, 1000, 0]));
   try {
     await scene.start(1400);
-    const readingRowTop = () => scene.port().querySelector('[data-index="2"]')?.getBoundingClientRect().top;
+    const readingRowTop = () => scene.port().querySelector('[data-index="1"]')?.getBoundingClientRect().top;
     expect(scene.capture()).toMatchObject({
       anchorId: "tail-1-entry",
       anchorOffset: -900,
@@ -563,6 +563,41 @@ test("upward wheel, touch, and key input at the top requests older history after
     handle.el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
   });
   expect(loadOlder).toHaveBeenCalledTimes(3);
+});
+
+test("a wheel the compositor applies before the passive handler arms older-history lookahead", () => {
+  const handle = makeListHandle();
+  const m = makeMeasure({ scrollTop: 50, scrollHeight: 2000, clientHeight: 100 });
+  const loadOlder = vi.fn().mockResolvedValue(undefined);
+  renderHook(() =>
+    useTranscriptScroll({
+      ref: "ref_a",
+      model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+      listRef: handle.ref,
+      loadOlder,
+      measure: m.measure,
+    }),
+  );
+  // Establish the geometry the wheel starts from.
+  act(() => {
+    handle.el.scrollTop = 50;
+    handle.el.dispatchEvent(new Event("scroll"));
+  });
+  expect(loadOlder).not.toHaveBeenCalled();
+
+  // The reader wheels up; the compositor moves the port to the top before the
+  // passive handler runs, so the handler sees the movement already applied.
+  act(() => {
+    m.set({ scrollTop: 0 });
+    handle.el.scrollTop = 0;
+    handle.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+  });
+  // The scroll event that movement produces cannot attribute it to the marker,
+  // which records the port's post-wheel offset.
+  act(() => {
+    handle.el.dispatchEvent(new Event("scroll"));
+  });
+  expect(loadOlder).toHaveBeenCalledTimes(1);
 });
 
 test("an append's in-flight end target survives an ungestured measurement scroll", () => {

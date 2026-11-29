@@ -26,6 +26,7 @@ import {
   steeringNotificationFragments,
 } from "@evener/appwire-client";
 import { renderSystemRunFor, type SystemRun, shouldGroup } from "./messages/systemGrouping";
+import { hasVisibleTurnMeta } from "./messages/turnMeta";
 import { stableEntryKey } from "./stableEntryKey";
 import { foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
 import { asTurnError } from "./turnFailure";
@@ -452,7 +453,10 @@ function planTurn(
   // A turn whose entire content continues into a later turn's intent run keeps
   // no separator of its own: the run's last turn carries it once, at the end.
   const separatorSuppressed = lastSegment !== undefined && lastSegment.lastTurnIndex !== turnIndex;
-  const showTurnSeparator = !separatorSuppressed;
+  // A separator renders nothing while none of its metadata is enabled or the
+  // turn carries none of it, so no footer row is reserved for it. A failure
+  // still needs its footer for the end cap.
+  const showTurnSeparator = !separatorSuppressed && hasVisibleTurnMeta(displayed, projection.metadata);
   const footer: TranscriptTurnFooterRow | undefined =
     showTurnSeparator || failure !== undefined
       ? {
@@ -489,6 +493,16 @@ function systemGroupRow(
     entries,
     disclosureKey,
   };
+}
+
+/** The virtual row key of a system notice group. A prepend can insert older
+ * notices ahead of the leader, moving the group's id, while the last notice
+ * does not move: keying the row by that entry keeps the mounted row in place
+ * so the reading point inside it survives the prepend, exactly as
+ * toolRunRowKey does for a folded run. */
+export function systemGroupRowKey(row: TranscriptSystemGroupRow): string {
+  const last = row.entries[row.entries.length - 1];
+  return last === undefined ? `system-group-tail:${row.disclosureKey}` : `system-group-tail:${stableEntryKey(last)}`;
 }
 
 // ---- quiet-yield coalescing ------------------------------------------------
@@ -715,7 +729,6 @@ export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[
           },
         ];
       }
-      case "systemGroup":
       case "intentGroup":
       case "quietYieldGroup":
         return row.entries.map((entry) => ({
@@ -724,6 +737,22 @@ export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[
           index,
           isMessage: false,
         }));
+      case "systemGroup": {
+        // One row anchor for the group, exactly like a folded run: the
+        // rendered wrapper carries the leader's key, and the member list lets
+        // a capture on the old leader still resolve after a prepend changes it.
+        const leader = row.entries[0];
+        if (leader === undefined) return [];
+        return [
+          {
+            id: row.disclosureKey,
+            sourceIndex: leader.sourceIndex,
+            index,
+            isMessage: false,
+            members: row.entries.map((entry) => stableEntryKey(entry)),
+          },
+        ];
+      }
       default:
         return [];
     }

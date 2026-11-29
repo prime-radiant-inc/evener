@@ -46,6 +46,7 @@ import {
 import { Disclosure, disclosureDefault, FailureGlyph, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { stableItemKey } from "../stableEntryKey";
+import type { MemberAnchorAttributes } from "../ToolRunGroup";
 import { SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
 import { FAILURE_FALLBACK_LABEL, failureText } from "../turnFailure";
 import { type ItemRenderProps, registerItemRenderer } from "../types";
@@ -305,11 +306,13 @@ function SystemGroup({
   turn,
   sessionRef,
   metadata,
+  memberAnchorFor,
 }: {
   run: SystemRun;
   turn: TurnModel;
   sessionRef?: string;
   metadata: TranscriptMetadataVisibility;
+  memberAnchorFor?: (item: ItemModel) => MemberAnchorAttributes | undefined;
 }) {
   const count = run.items.length;
   // Every SystemGroup caller already checked shouldGroup(run), i.e.
@@ -341,9 +344,16 @@ function SystemGroup({
       }
     >
       <div className={CLASS.groupBody} data-message-body="">
-        {run.items.map((it) => (
-          <SystemLine key={it.id} item={it} turn={turn} sessionRef={sessionRef} metadata={metadata} />
-        ))}
+        {run.items.map((it) => {
+          const anchor = memberAnchorFor?.(it);
+          return anchor ? (
+            <div key={it.id} {...anchor}>
+              <SystemLine item={it} turn={turn} sessionRef={sessionRef} metadata={metadata} />
+            </div>
+          ) : (
+            <SystemLine key={it.id} item={it} turn={turn} sessionRef={sessionRef} metadata={metadata} />
+          );
+        })}
       </div>
     </Disclosure>
   );
@@ -357,14 +367,22 @@ export function SystemNoticeGroup({
   items,
   turn,
   sessionRef,
+  memberAnchorFor,
 }: {
   items: readonly ItemModel[];
   turn: TurnModel;
   sessionRef?: string;
+  memberAnchorFor?: (item: ItemModel) => MemberAnchorAttributes | undefined;
 }) {
   const { metadata } = useTranscriptRenderContext();
   return (
-    <SystemGroup run={{ items: [...items], isFirst: true }} turn={turn} sessionRef={sessionRef} metadata={metadata} />
+    <SystemGroup
+      run={{ items: [...items], isFirst: true }}
+      turn={turn}
+      sessionRef={sessionRef}
+      metadata={metadata}
+      memberAnchorFor={memberAnchorFor}
+    />
   );
 }
 

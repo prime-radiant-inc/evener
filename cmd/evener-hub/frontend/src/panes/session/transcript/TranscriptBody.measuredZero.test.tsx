@@ -1,22 +1,22 @@
-// N1 (second task-1c browser review): a legitimately zero-height turn row must
-// not veto older-history paging.
+// N1 (second task-1c browser review): a legitimately zero-height row must not
+// veto older-history paging.
 //
 // This is a renderer-level regression: the model carries one ordinary turn
 // whose content projects to real rows AND one interrupted daemon-steer turn
-// that `projectThread` legitimately projects to zero entries at Chat (the
-// shape transcriptProjector.test.ts pins). The real TranscriptBody -> VirtualList
-// pipeline is mounted, so the empty turn keeps a real zero-height wrapper (a
-// rendered .turn with no content) exactly as it does in the browser - not the
-// bare synthetic divs the older scrollMetrics/LoadOlderRow tests use, which
-// model hidden content as "no wrappers".
+// that `projectThread` legitimately projects to zero rows at Chat (the shape
+// transcriptProjector.test.ts pins): the empty turn reserves no footer, so it
+// renders no wrapper at all. The real TranscriptBody -> VirtualList pipeline is
+// mounted, and the desktop end inset gives it a real row that measures zero -
+// not the bare synthetic divs the older scrollMetrics/LoadOlderRow tests use,
+// which model hidden content as "no wrappers".
 //
 // The assertion reads the production paging predicate (shouldAutoLoadOlder)
 // against that real port. jsdom performs no layout, so heights are supplied
 // the way this repo's other transcript suites supply them (Session.test.tsx,
 // virtuallist.test.tsx): a prototype offsetHeight that makes every element
-// measure 500 during mount, then a per-element override of the empty turn's
-// wrapper to 0. So this proves the predicate over a real rendered empty-turn
-// wrapper whose OBSERVED height is zero with the virtualizer's ownership stamp
+// measure 500 during mount, then a per-element override of the inset row's
+// wrapper to 0. So this proves the predicate over a real rendered row
+// whose OBSERVED height is zero with the virtualizer's ownership stamp
 // present; it does not claim the virtualizer's own measurement callback read
 // zero for that element. It does not weaken the transient hold - a bare
 // unmeasured row still vetoes (the sibling scrollMetrics tests).
@@ -88,7 +88,7 @@ afterEach(() => {
   if (offsetHeightDescriptor) Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
 });
 
-test("a rendered empty turn alongside a visible turn does not veto short-page paging", async () => {
+test("a measured zero-height row alongside a visible turn does not veto short-page paging", async () => {
   await act(async () =>
     render(<TranscriptBody model={model} config={CHAT} surface="readOnly" disclosureScope="measured-zero:test" />),
   );
@@ -97,18 +97,16 @@ test("a rendered empty turn alongside a visible turn does not veto short-page pa
   const port = section.firstElementChild as HTMLElement;
   const sizer = port.firstElementChild as HTMLElement;
 
-  // Rows are item-level now: an empty turn renders no item row, only its
-  // footer row. That row is a real wrapper, not "no wrapper"; at Chat the
-  // footer's separator has no timing segment to show, so the row renders
-  // empty.
-  const emptyRow = sizer.querySelector('[data-row-id="turn-footer:turn_empty"]') as HTMLElement | null;
-  expect(emptyRow).not.toBeNull();
-  const emptyWrapper = emptyRow?.parentElement as HTMLElement;
-  // Model the settled empty turn's height: zero (turnblock.module.css has no
-  // vertical padding, border or minimum height). The wrapper still carries the
-  // virtualizer's `data-measured` stamp from its mount measurement.
-  expect(emptyWrapper.hasAttribute("data-measured")).toBe(true);
-  Object.defineProperty(emptyWrapper, "offsetHeight", { configurable: true, value: 0 });
+  // The empty turn reserves no footer row, so it contributes no wrapper.
+  expect(sizer.querySelector('[data-row-id="turn-footer:turn_empty"]')).toBeNull();
+  // The desktop end inset is a real row that measures zero height (no floating
+  // composer to clear). It still carries the virtualizer's `data-measured`
+  // stamp from its mount measurement.
+  const insetRow = sizer.querySelector('[data-row-id="transcript-end-inset"]') as HTMLElement | null;
+  expect(insetRow).not.toBeNull();
+  const insetWrapper = insetRow?.parentElement as HTMLElement;
+  expect(insetWrapper.hasAttribute("data-measured")).toBe(true);
+  Object.defineProperty(insetWrapper, "offsetHeight", { configurable: true, value: 0 });
 
   // A short page: the content does not fill the scroll port, so older history
   // should load. The visible turn keeps its positive measured height.

@@ -470,6 +470,7 @@ export function useTranscriptScroll({
     pendingBottomJumpRef,
     pendingInitialEndRef,
     requestOlderRef: requestOlderAtTopRef,
+    readerScrolledUpRef,
   });
 
   const firstTurnIdRef = useRef<string | undefined>(undefined);

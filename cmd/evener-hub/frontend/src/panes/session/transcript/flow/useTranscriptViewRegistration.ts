@@ -83,6 +83,9 @@ export function useTranscriptViewRegistration(
   optionsRef.current = options;
   const latestCaptureRef = useRef<CapturedTranscriptView | undefined>(undefined);
   const previousAnchorEntriesRef = useRef(options.anchorEntries);
+  const observedPlanRef = useRef(false);
+  const heldForOpeningRef = useRef(false);
+  if ((options.anchorEntries?.length ?? 0) > 0) observedPlanRef.current = true;
   const foldedRunCaptureRef = useRef<CapturedTranscriptView | undefined>(undefined);
   const committedLayoutRef = useRef<CommittedVirtualListLayout | undefined>(undefined);
   const pendingRef = useRef<PendingTranscriptViewRestore | null>(
@@ -151,7 +154,12 @@ export function useTranscriptViewRegistration(
       return;
     }
     if (!currentOptions.enabled || !el || !committed?.isCurrent() || committed.virtualizer.scrollElement !== el) return;
-    if (currentOptions.logicalRef !== undefined && isEntryTranscriptLocalOpening(currentOptions.logicalRef)) return;
+    if (currentOptions.logicalRef !== undefined && isEntryTranscriptLocalOpening(currentOptions.logicalRef)) {
+      // An opening delays the restore by design; once it settles, an empty
+      // plan is the answer the reader gets, not a plan still to come.
+      heldForOpeningRef.current = true;
+      return;
+    }
 
     const confirmScrollOffset = () => {
       if (Math.abs(el.scrollTop - (committed.virtualizer.scrollOffset ?? 0)) > 1.5) {
@@ -206,7 +214,11 @@ export function useTranscriptViewRegistration(
       const capturedAnchorId =
         anchor === undefined ? undefined : (currentOptions.settlement?.resolveAnchorId(anchor.id) ?? anchor.id);
       const mountedMember =
-        capturedAnchorId === undefined ? undefined : measured.find((position) => position.id === capturedAnchorId);
+        capturedAnchorId === undefined
+          ? undefined
+          : measured.find(
+              (position) => position.id === capturedAnchorId && position.height !== undefined && position.height > 0,
+            );
       const restored =
         mountedMember !== undefined
           ? {
@@ -216,6 +228,14 @@ export function useTranscriptViewRegistration(
             }
           : (pending.target ?? (anchor ? restoreTopAnchor(anchor, candidates, currentOptions.settlement) : undefined));
       if (!restored) {
+        // A mount can measure before its first row plan commits: the port is
+        // empty, so no candidate can answer for the captured row yet. When
+        // the capture names a row and this view has never committed a plan,
+        // keep the restore armed instead of falling back to a proportion of
+        // an empty port, which would land at the end once content arrives. A
+        // positional capture or a plan without the row still falls back.
+        const namesRow = anchor !== undefined || pending.captured.anchorId !== undefined;
+        if (candidates.length === 0 && namesRow && !observedPlanRef.current && !heldForOpeningRef.current) return;
         const metrics = measure(el);
         const scrollable = Math.max(0, metrics.scrollHeight - metrics.clientHeight);
         const offset = Math.max(0, Math.min(1, pending.captured.normalizedOffset)) * scrollable;
@@ -347,6 +367,7 @@ export function useTranscriptViewRegistration(
   const restore = useCallback((captured: CapturedTranscriptView): void => {
     const readView = optionsRef.current.readView;
     if (!captureIsCurrent(captured, readView)) return;
+    heldForOpeningRef.current = false;
     pendingRef.current = {
       captured,
       readView,
@@ -456,6 +477,7 @@ export function useTranscriptViewRegistration(
     if (!currentOptions.enabled || currentOptions.readView?.alive === false) return;
     if (currentOptions.followingBottom?.() === true) return;
     if (!captureIsCurrent(captured, currentOptions.readView)) return;
+    heldForOpeningRef.current = false;
     pendingRef.current = {
       captured,
       readView: currentOptions.readView,

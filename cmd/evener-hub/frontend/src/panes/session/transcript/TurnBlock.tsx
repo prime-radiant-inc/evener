@@ -414,9 +414,22 @@ export function TranscriptSystemGroupRowView({
 }: TranscriptRowViewProps & { row: TranscriptSystemGroupRow }) {
   const leader = row.entries[0];
   const anchor = leader ? projectedEntryAnchor(leader, index, row.disclosureKey) : undefined;
+  const entriesById = new Map(row.entries.map((entry) => [entry.item.id, entry] as const));
   return (
     <div {...anchor} data-view-anchor-members={row.entries.map((entry) => stableEntryKey(entry)).join(",")}>
-      <SystemNoticeGroup items={row.items} turn={row.turn} sessionRef={sessionRef} />
+      <SystemNoticeGroup
+        items={row.items}
+        turn={row.turn}
+        sessionRef={sessionRef}
+        // The group's own anchor covers the closed summary and the first
+        // notice. Every later notice is anchored too, so a prepend that
+        // changes the leader can resolve the line the reader was on.
+        memberAnchorFor={(item) => {
+          const entry = entriesById.get(item.id);
+          if (entry === undefined || entry === leader) return undefined;
+          return projectedEntryAnchor(entry, index);
+        }}
+      />
     </div>
   );
 }

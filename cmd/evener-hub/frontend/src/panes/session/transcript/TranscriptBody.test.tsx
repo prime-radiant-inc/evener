@@ -951,11 +951,7 @@ describe("TranscriptBody", () => {
     expect(screen.getAllByTestId("tool-call-item")).toHaveLength(3);
     const bodyRows = screen.getAllByTestId("transcript-row");
     // The coalesced group is its own virtual row, ahead of the turn's reply.
-    expect(bodyRows.map((row) => row.getAttribute("data-row-id"))).toEqual([
-      "intent-group:intent:tool_a",
-      "agent_c",
-      "turn-footer:turn_c",
-    ]);
+    expect(bodyRows.map((row) => row.getAttribute("data-row-id"))).toEqual(["intent-group:intent:tool_a", "agent_c"]);
     expect(
       document.querySelector('[data-view-anchor-id="intent:tool_b"]')?.getAttribute("data-view-anchor-turn-id"),
     ).toBe("turn_b");
@@ -1283,13 +1279,7 @@ describe("trailingRow", () => {
     );
 
     const rows = screen.getAllByTestId("transcript-row");
-    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual([
-      "user_1",
-      "tool_1",
-      "agent_1",
-      "turn-footer:turn_1",
-      "live-edge",
-    ]);
+    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual(["user_1", "tool_1", "agent_1", "live-edge"]);
     const last = rows.at(-1);
     expect(last?.getAttribute("data-row-id")).toBe("live-edge");
     const sentinel = screen.getByTestId("trailing-sentinel");
@@ -1330,12 +1320,7 @@ describe("trailingRow", () => {
       ),
     );
     const rows = screen.getAllByTestId("transcript-row");
-    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual([
-      "user_1",
-      "tool_1",
-      "agent_1",
-      "turn-footer:turn_1",
-    ]);
+    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual(["user_1", "tool_1", "agent_1"]);
     expect(rows.some((row) => row.getAttribute("data-row-id") === "live-edge")).toBe(false);
   });
 });

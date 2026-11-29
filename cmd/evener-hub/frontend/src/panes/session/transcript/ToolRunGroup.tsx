@@ -48,7 +48,7 @@ export interface ToolRunGroupProps {
   memberAnchorFor?: (entry: ProjectedEntry) => MemberAnchorAttributes | undefined;
 }
 
-type MemberAnchorAttributes = HTMLAttributes<HTMLDivElement> & {
+export type MemberAnchorAttributes = HTMLAttributes<HTMLDivElement> & {
   readonly [key: `data-${string}`]: string | number | boolean | undefined;
 };
 

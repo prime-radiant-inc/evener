@@ -39,6 +39,7 @@ import {
 import { toolRunRowKey } from "./toolRuns";
 import type { TranscriptReadView } from "./transcriptReadView";
 import {
+  systemGroupRowKey,
   type TranscriptAnchorEntry,
   type TranscriptBodyRow,
   transcriptAnchorEntriesForRows,
@@ -586,6 +587,7 @@ export function TranscriptBody({
           // remounted mid-read; every other row uses its immutable key.
           if (row.kind === "item") return settlement.reactKeyFor(row.entry);
           if (row.kind === "toolRun") return toolRunRowKey(row.run);
+          if (row.kind === "systemGroup") return systemGroupRowKey(row);
           return row.id;
         }}
         renderRow={(index) =>

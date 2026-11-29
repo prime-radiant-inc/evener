@@ -218,8 +218,8 @@ test("hits are the messages holding the words, oldest first, each on its row", (
   ];
   expect(findHits(rows, "  the  NEEDLE ").map((hit) => [hit.key, hit.itemId, hit.rowIndex])).toEqual([
     ["u1", "u1", 0],
-    // Rows are items and their turn footers now: u1, a1, footer, u2, a2.
-    ["a2", "a2", 4],
+    // Rows are items now: u1, a1, u2, a2.
+    ["a2", "a2", 3],
   ]);
   expect(findHits(rows, "   ")).toEqual([]);
   expect(findHits(rows, "absent")).toEqual([]);

@@ -37,6 +37,8 @@ export interface UseReaderGesturesOptions {
    * port. The port cannot move, so no scroll event will carry the request.
    */
   requestOlderRef: RefObject<(() => void) | undefined>;
+  /** The lookahead latch: an upward read of history that may page older turns. */
+  readerScrolledUpRef: RefObject<boolean>;
 }
 
 /**
@@ -57,6 +59,7 @@ export function useReaderGestures({
   pendingBottomJumpRef,
   pendingInitialEndRef,
   requestOlderRef,
+  readerScrolledUpRef,
 }: UseReaderGesturesOptions) {
   const gestureClearFrameRef = useRef<number | null>(null);
   const pointerDraggingRef = useRef(false);
@@ -306,6 +309,17 @@ export function useReaderGestures({
       }
       if (!verticalInputCanMovePort(port, reachedTopBeforeHandler ? previous : metrics, event.target, direction))
         return;
+      // The compositor can apply the wheel before this passive handler runs,
+      // so the scroll event that follows sees no movement from the marker's
+      // offset and would not arm lookahead. The wheel itself records the read
+      // when the offset fell on geometry that did not change height.
+      if (
+        direction === -1 &&
+        metrics.scrollTop < previous.scrollTop &&
+        metrics.scrollHeight === previous.scrollHeight &&
+        metrics.clientHeight === previous.clientHeight
+      )
+        readerScrolledUpRef.current = true;
       // An upward wheel from the end is the reader leaving it, and says so
       // before the browser's own scroll event reaches the listener. Record the
       // position the previous measurement saw, not the live offset: the

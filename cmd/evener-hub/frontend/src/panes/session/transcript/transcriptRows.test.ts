@@ -56,7 +56,7 @@ function rowId(prefix: string): string {
 }
 
 describe("transcriptRowsForProjection item rows", () => {
-  test("flattens a multi-item turn into item rows, one folded tool run, and a turn footer", () => {
+  test("flattens a multi-item turn into item rows and one folded tool run", () => {
     const first = readCall(rowId("read"), "turn_1");
     const second = readCall(rowId("read"), "turn_1");
     const third = readCall(rowId("read"), "turn_1");
@@ -73,7 +73,7 @@ describe("transcriptRowsForProjection item rows", () => {
     const projection = projectThread(model, preset("tools"));
     const rows = transcriptRowsForProjection(projection);
 
-    expect(rows.map((row) => row.kind)).toEqual(["item", "toolRun", "item", "turnFooter"]);
+    expect(rows.map((row) => row.kind)).toEqual(["item", "toolRun", "item"]);
 
     const run = rows[1];
     expect(run?.kind).toBe("toolRun");
@@ -82,7 +82,26 @@ describe("transcriptRowsForProjection item rows", () => {
     expect(run.run.entries.map((entry) => entry.item.id)).toEqual([first.id, second.id, third.id]);
     expect(run.toolCardPosition).toBe("only");
 
-    const footer = rows[3];
+    // The footer exists only when its separator has something to show.
+    const metaRows = transcriptRowsForProjection(
+      projectThread(
+        threadWith([
+          turn(
+            "turn_1",
+            [
+              item("user_1", "userMessage", { text: "please read" }),
+              first,
+              second,
+              third,
+              item("agent_1", "agentMessage", { text: "read them" }),
+            ],
+            { durationMs: 1234 },
+          ),
+        ]),
+        preset("tools", { roundTimings: true }),
+      ),
+    );
+    const footer = metaRows.at(-1);
     expect(footer?.kind).toBe("turnFooter");
     if (footer?.kind !== "turnFooter") throw new Error("expected a turn footer");
     expect(footer.id).toBe("turn-footer:turn_1");
@@ -148,7 +167,7 @@ describe("transcriptRowsForProjection system groups", () => {
     let projection = projectThread(threadWith([turn("turn_1", [first, second, third])]), preset("full"));
     let rows = transcriptRowsForProjection(projection);
 
-    expect(rows.map((row) => row.kind)).toEqual(["systemGroup", "turnFooter"]);
+    expect(rows.map((row) => row.kind)).toEqual(["systemGroup"]);
     const group = rows[0];
     expect(group?.kind).toBe("systemGroup");
     if (group?.kind !== "systemGroup") throw new Error("expected a system group");
@@ -159,7 +178,7 @@ describe("transcriptRowsForProjection system groups", () => {
     // Below three members the notices stay individual item rows.
     projection = projectThread(threadWith([turn("turn_1", [first, second])]), preset("full"));
     rows = transcriptRowsForProjection(projection);
-    expect(rows.map((row) => row.kind)).toEqual(["item", "item", "turnFooter"]);
+    expect(rows.map((row) => row.kind)).toEqual(["item", "item"]);
   });
 
   test("groups visible notices over the displayed turn, never a hidden prompt", () => {
@@ -187,7 +206,7 @@ describe("transcriptRowsForProjection system groups", () => {
     );
     expect(leading.turns[0]?.visibleItems.some((visible) => visible.id === prompt.id)).toBe(false);
     const leadingRows = transcriptRowsForProjection(leading);
-    expect(leadingRows.map((row) => row.kind)).toEqual(["item", "item", "turnFooter"]);
+    expect(leadingRows.map((row) => row.kind)).toEqual(["item", "item"]);
     expect(leadingRows.flatMap((row) => (row.kind === "item" ? [row.item.id] : []))).toEqual([
       firstNotice.id,
       secondNotice.id,
@@ -208,7 +227,7 @@ describe("transcriptRowsForProjection system groups", () => {
 });
 
 describe("transcriptRowsForProjection turn footers", () => {
-  test("carries the failure end cap on a failed turn's footer", () => {
+  test("carries the failure end cap on a failed turn's footer even when its separator is hidden", () => {
     const model = threadWith([
       turn("turn_1", [item("user_1", "userMessage", { text: "go" })], {
         status: "failed",
@@ -220,7 +239,22 @@ describe("transcriptRowsForProjection turn footers", () => {
     expect(footer?.kind).toBe("turnFooter");
     if (footer?.kind !== "turnFooter") throw new Error("expected a turn footer");
     expect(footer.showFailureEndCap).toBe(true);
-    expect(footer.showTurnSeparator).toBe(true);
+    expect(footer.showTurnSeparator).toBe(false);
+
+    const withMeta = transcriptRowsForProjection(
+      projectThread(
+        threadWith([
+          turn("turn_1", [item("user_1", "userMessage", { text: "go" })], {
+            status: "failed",
+            error: { message: "the provider exploded" },
+            durationMs: 12,
+          }),
+        ]),
+        preset("chat", { roundTimings: true }),
+      ),
+    );
+    const metaFooter = withMeta.find((row) => row.kind === "turnFooter");
+    expect(metaFooter?.kind === "turnFooter" && metaFooter.showTurnSeparator).toBe(true);
   });
 });
 
@@ -268,7 +302,7 @@ describe("transcriptRowsForProjection seen divider", () => {
     const before = rows[dividerIndex - 1];
     const after = rows[dividerIndex + 1];
     expect(before?.kind === "item" && before.item.id === "user_2b").toBe(true);
-    expect(after?.kind).toBe("turnFooter");
+    expect(after).toBeUndefined();
     expect(transcriptSeenDividerRowIndex(rows, "turn_2")).toBe(dividerIndex);
     expect(transcriptSeenDividerRowIndex(rows, "turn_1")).toBe(-1);
     expect(transcriptSeenDividerRowIndex(rows, undefined)).toBe(-1);
@@ -280,11 +314,10 @@ describe("transcriptRowsForProjection seen divider", () => {
     const projection = projectThread(model, preset("chat"));
     const rows = transcriptRowsForProjection(projection, "turn_2");
 
-    // A lone wake never coalesces: it renders as the turn's own item and
-    // footer, exactly as it did before row-level virtualization.
-    expect(rows.map((row) => row.kind)).toEqual(["item", "turnFooter", "seenDivider", "item", "turnFooter"]);
+    // A lone wake never coalesces: it renders as the turn's own item.
+    expect(rows.map((row) => row.kind)).toEqual(["item", "seenDivider", "item"]);
     const firstItem = rows[0];
-    const secondItem = rows[3];
+    const secondItem = rows[2];
     expect(firstItem?.kind === "item" && firstItem.item.id).toBe("quiet_1");
     expect(secondItem?.kind === "item" && secondItem.item.id).toBe("quiet_2");
   });
@@ -299,18 +332,11 @@ describe("transcriptRowsForProjection seen divider", () => {
     const projection = projectThread(model, preset("chat"));
     const rows = transcriptRowsForProjection(projection, "turn_2");
 
-    expect(rows.map((row) => row.kind)).toEqual([
-      "item",
-      "turnFooter",
-      "seenDivider",
-      "turnFooter",
-      "item",
-      "turnFooter",
-    ]);
-    expect(transcriptFirstRowIndexForTurn(rows, "turn_2")).toBe(3);
+    expect(rows.map((row) => row.kind)).toEqual(["item", "seenDivider", "item"]);
+    expect(transcriptFirstRowIndexForTurn(rows, "turn_2")).toBe(-1);
   });
 
-  test("does not duplicate a hidden empty turn's footer when the boundary lands on the quiet turn after it", () => {
+  test("does not emit rows for a hidden empty turn when the boundary lands on the quiet turn after it", () => {
     const quiet = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
     const model = threadWith([
       turn("turn_1", [quiet("quiet_1")]),
@@ -322,20 +348,11 @@ describe("transcriptRowsForProjection seen divider", () => {
 
     const ids = rows.map((row) => row.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(rows.map((row) => row.kind)).toEqual([
-      "item",
-      "turnFooter",
-      "turnFooter",
-      "seenDivider",
-      "item",
-      "turnFooter",
-    ]);
-    expect(rows[1]?.kind === "turnFooter" && rows[1].turn.id).toBe("turn_1");
-    expect(rows[2]?.kind === "turnFooter" && rows[2].turn.id).toBe("turn_2");
-    expect(transcriptFirstRowIndexForTurn(rows, "turn_3")).toBe(4);
+    expect(rows.map((row) => row.kind)).toEqual(["item", "seenDivider", "item"]);
+    expect(transcriptFirstRowIndexForTurn(rows, "turn_3")).toBe(2);
   });
 
-  test("leaves a trailing empty turn after a quiet run to emit its own footer", () => {
+  test("leaves a trailing empty turn after a quiet run with no rows of its own", () => {
     const quiet = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
     const model = threadWith([
       turn("turn_1", [quiet("quiet_1")]),
@@ -345,13 +362,9 @@ describe("transcriptRowsForProjection seen divider", () => {
     const projection = projectThread(model, preset("chat"));
     const rows = transcriptRowsForProjection(projection);
 
-    expect(rows.map((row) => row.kind)).toEqual(["quietYieldGroup", "turnFooter"]);
-    const footer = rows[1];
-    expect(footer?.kind).toBe("turnFooter");
-    if (footer?.kind !== "turnFooter") throw new Error("expected the empty turn's footer");
-    expect(footer.turn.id).toBe("turn_3");
-    expect(transcriptFirstRowIndexForTurn(rows, "turn_3")).toBe(1);
-    expect(transcriptSourceTurnRowIndexesForRows(rows).get("turn_3")).toBe(1);
+    expect(rows.map((row) => row.kind)).toEqual(["quietYieldGroup"]);
+    expect(transcriptFirstRowIndexForTurn(rows, "turn_3")).toBe(-1);
+    expect(transcriptSourceTurnRowIndexesForRows(rows).get("turn_3")).toBeUndefined();
   });
 
   test("splits a cross-turn intent group at the boundary turn", () => {
@@ -366,15 +379,9 @@ describe("transcriptRowsForProjection seen divider", () => {
     const projection = projectThread(model, preset("intent"));
     const rows = transcriptRowsForProjection(projection, "turn_2");
 
-    expect(rows.map((row) => row.kind)).toEqual([
-      "intentGroup",
-      "turnFooter",
-      "seenDivider",
-      "intentGroup",
-      "turnFooter",
-    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "seenDivider", "intentGroup"]);
     const firstGroup = rows[0];
-    const secondGroup = rows[3];
+    const secondGroup = rows[2];
     if (firstGroup?.kind !== "intentGroup" || secondGroup?.kind !== "intentGroup") {
       throw new Error("expected two intent groups");
     }
@@ -384,7 +391,7 @@ describe("transcriptRowsForProjection seen divider", () => {
 });
 
 describe("transcript row indexes and disclosure ids", () => {
-  test("maps each turn to its last row, using the footer when present", () => {
+  test("maps each turn to its last row", () => {
     const model = threadWith([
       turn("turn_1", [item("user_1", "userMessage", { text: "one" })]),
       turn("turn_2", [item("user_2", "userMessage", { text: "two" })]),
@@ -393,10 +400,10 @@ describe("transcript row indexes and disclosure ids", () => {
     const rows = transcriptRowsForProjection(projection);
     const indexes = transcriptSourceTurnRowIndexesForRows(rows);
 
-    expect(indexes.get("turn_1")).toBe(1);
-    expect(indexes.get("turn_2")).toBe(3);
-    expect(rows[indexes.get("turn_1") ?? -1]?.kind).toBe("turnFooter");
-    expect(transcriptFirstRowIndexForTurn(rows, "turn_2")).toBe(2);
+    expect(indexes.get("turn_1")).toBe(0);
+    expect(indexes.get("turn_2")).toBe(1);
+    expect(rows[indexes.get("turn_1") ?? -1]?.kind).toBe("item");
+    expect(transcriptFirstRowIndexForTurn(rows, "turn_2")).toBe(1);
     expect(transcriptFirstRowIndexForTurn(rows, "turn_missing")).toBe(-1);
   });
 
