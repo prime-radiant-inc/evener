@@ -102,8 +102,9 @@ import { openSessionByRef } from "../sessionPlacement";
 import { isSinglePaneRoute } from "../singlePane";
 import {
   isHomeScreenWindow,
-  TABLET_QUERY,
+  useHasTabletHeight,
   useHomeScreenEdge,
+  useIsTabletViewport,
   useMediaQuery,
   useWorkspaceViewportWidth,
 } from "../useIsMobile";
@@ -409,10 +410,12 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const [readerControlsPinned, setReaderControlsPinned] = useState(false);
   const fontSize = usePrefsStore((s) => s.fontSize);
   const viewportWidth = useWorkspaceViewportWidth();
-  const tabletViewport = useMediaQuery(TABLET_QUERY);
-  const roomForHostedBoard = useMediaQuery(
-    `(min-width: ${BOARD_MIN_WIDTH + READER_MIN_WIDTH[fontSize]}px) and (min-height: 600px)`,
-  );
+  const tabletViewport = useIsTabletViewport();
+  const hasTabletHeight = useHasTabletHeight();
+  const hostedBoardWidth = BOARD_MIN_WIDTH + READER_MIN_WIDTH[fontSize];
+  const roomForHostedBoardViewport = useMediaQuery(`(min-width: ${hostedBoardWidth}px) and (min-height: 600px)`);
+  const roomForHostedBoardWidth = useMediaQuery(`(min-width: ${hostedBoardWidth}px)`);
+  const roomForHostedBoard = roomForHostedBoardViewport || (roomForHostedBoardWidth && hasTabletHeight);
   const homeScreenEdge = useHomeScreenEdge();
   const hosted = hasIPhoneSessionHeader();
   const installedWorkspace = hosted || isHomeScreenWindow();

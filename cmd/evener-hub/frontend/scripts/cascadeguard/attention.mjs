@@ -570,17 +570,26 @@ export async function attentionJourney(ctx) {
   }
 
   async function openSessionFromRail(ref) {
-    // At compact desktop widths (1000px), an open Overview transiently yields
-    // the rail to the Show sidebar control; activate it when present so the
-    // rail row becomes visible and uncovered.
-    const yielded = await read(`(() => {
-      const btn = document.querySelector('[data-rail-toggle]');
+    // Wait for the desktop host to mount after any phone->desktop resize. At
+    // compact desktop widths (1000px), an open Overview transiently yields the
+    // rail to the Show sidebar control; activate Show sidebar specifically
+    // (matching both "Show sidebar" and its badge-count variant) so we never
+    // match Hide sidebar inside the open or inert rail.
+    await wait(
+      `document.querySelector('[data-desktop-workspace]') !== null && (document.querySelector('[data-sidebar-rail]')?.closest('[inert]') === null || document.querySelector('button[aria-label^="Show sidebar"]') !== null)`,
+      "desktop rail or Show sidebar control is ready",
+    );
+    const showed = await read(`(() => {
+      const btn = document.querySelector('button[aria-label^="Show sidebar"]');
       if (!btn) return false;
       btn.click();
       return true;
     })()`);
-    if (yielded) {
-      await wait(`document.querySelector('[data-sidebar-rail]') !== null && document.querySelector('[data-sidebar-rail]')?.closest('[inert]') === null`, "restored desktop rail is interactive before selecting a session");
+    if (showed) {
+      await wait(
+        `document.querySelector('[data-sidebar-rail]') !== null && document.querySelector('[data-sidebar-rail]')?.closest('[inert]') === null`,
+        "restored desktop rail is interactive before selecting a session",
+      );
     }
     await driver.openSession(ref);
   }

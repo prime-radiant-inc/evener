@@ -2489,14 +2489,55 @@ test.each(["phone", "tablet to phone"])("a slide discards the leaving scroller a
       expect(scroller.scrollTop).toBe(48);
       expect(offsets.get(scroller)).toEqual([48, 0]);
 
-      await act(async () => {
-        tabletMedia.matches = false;
-        tabletMedia.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
-      });
-      expect(screen.queryByTestId("board-column")).toBeNull();
-      expect(paneScroller("scrolled_from")).toBe(scroller);
-      expect(scroller.scrollTop).toBe(48);
-      expect(offsets.get(scroller)).toEqual([48, 0]);
+      // On an 800x750 primary-touch Android tablet, opening the soft keyboard
+      // shrinks layout height below 600px (TABLET_QUERY -> false); the board
+      // and its focused filter input must survive, while a short landscape
+      // phone (390x844 screen) still drops to single-pane.
+      const originalScreen = window.screen;
+      const filterInput = document.createElement("input");
+      filterInput.type = "search";
+      filterInput.setAttribute("aria-label", "Filter sessions");
+      screen.getByTestId("board-column").appendChild(filterInput);
+      filterInput.focus();
+      expect(document.activeElement).toBe(filterInput);
+      Object.defineProperty(window, "screen", { configurable: true, value: { width: 800, height: 750 } });
+      let primaryTouchMatches = true;
+      window.matchMedia = (query) =>
+        (query === TABLET_QUERY
+          ? tabletMedia
+          : {
+              matches:
+                query === MOBILE_QUERY ||
+                query === "(min-width: 768px)" ||
+                (primaryTouchMatches && query === "(pointer: coarse) and (hover: none)"),
+              media: query,
+            }) as MediaQueryList;
+      try {
+        await act(async () => {
+          tabletMedia.matches = false;
+          tabletMedia.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+        });
+        expect(screen.getByTestId("board-column")).toBeTruthy();
+        expect(document.activeElement).toBe(filterInput);
+
+        // Short landscape phone (screen 390x844) collapses to single pane.
+        Object.defineProperty(window, "screen", { configurable: true, value: { width: 390, height: 844 } });
+        primaryTouchMatches = true;
+        await act(async () => {
+          tabletMedia.matches = true;
+          tabletMedia.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
+        });
+        await act(async () => {
+          tabletMedia.matches = false;
+          tabletMedia.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+        });
+        expect(screen.queryByTestId("board-column")).toBeNull();
+        expect(paneScroller("scrolled_from")).toBe(scroller);
+        expect(scroller.scrollTop).toBe(48);
+        expect(offsets.get(scroller)).toEqual([48, 0]);
+      } finally {
+        Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
+      }
     }
 
     await showDoc("scrolled_to");

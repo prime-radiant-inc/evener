@@ -207,16 +207,28 @@ function hasKeyboardIndependentTabletHeight(): boolean {
   return width > 0 && height > 0 && Math.min(width, height) >= 600;
 }
 
-export function useWebLayout(): WebLayout {
-  const mobile = useIsMobile();
+/** Keyboard-independent height floor for primary-touch tablets under
+ * interactive-widget=resizes-content (Android Chrome), where opening the soft
+ * keyboard shrinks layout viewport height below 600px while screen's short side
+ * stays >= 600px (landscape phones stay < 600px even on iOS). */
+export function useHasTabletHeight(): boolean {
+  const viewportHeight = useMediaQuery("(min-height: 600px)");
+  const primaryTouch = useMediaQuery(PRIMARY_TOUCH_QUERY);
+  return viewportHeight || (primaryTouch && hasKeyboardIndependentTabletHeight());
+}
+
+/** Shared tablet viewport predicate used by both StackHost and useWebLayout so
+ * soft-keyboard resizes never unmount the tablet board or focused filter input. */
+export function useIsTabletViewport(): boolean {
   const tabletViewport = useMediaQuery(TABLET_QUERY);
   const tabletWidth = useMediaQuery(TABLET_WIDTH_QUERY);
   const primaryTouch = useMediaQuery(PRIMARY_TOUCH_QUERY);
-  // Under interactive-widget=resizes-content (Android Chrome), the soft keyboard
-  // shrinks layout height below 600px on tablets; screen's short side stays >= 600px
-  // on tablets while staying < 600px on landscape phones (even on iOS where screen
-  // dimensions do not swap on rotation).
-  const tablet = tabletViewport || (primaryTouch && tabletWidth && hasKeyboardIndependentTabletHeight());
+  return tabletViewport || (primaryTouch && tabletWidth && hasKeyboardIndependentTabletHeight());
+}
+
+export function useWebLayout(): WebLayout {
+  const mobile = useIsMobile();
+  const tablet = useIsTabletViewport();
   return mobile ? (tablet ? "tablet" : "phone") : "desktop";
 }
 
