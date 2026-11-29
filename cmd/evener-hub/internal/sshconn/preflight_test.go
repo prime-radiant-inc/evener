@@ -491,7 +491,7 @@ func TestPreflightPresentFileIsNotFreshInstall(t *testing.T) {
 				}
 				base := cannedRun(nil)
 				fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					if strings.Contains(remote, "launch-check") || strings.HasPrefix(remote, "if ") {
 						return (execRunner{}).Run(ctx, []string{"/bin/sh", "-c", remote}, in)
 					}
@@ -516,7 +516,7 @@ func TestPreflightPresentFileIsNotFreshInstall(t *testing.T) {
 					t.Fatal("present file must get one read-only bridge attempt")
 				}
 				for _, argv := range fr.recordedRuns() {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					if strings.Contains(remote, "api/health") || strings.Contains(remote, "systemctl") || strings.Contains(remote, "kill") || strings.Contains(remote, "mktemp") {
 						t.Fatalf("present file reached lifecycle: %v", argv)
 					}
@@ -547,7 +547,7 @@ func TestPreflightGenuinelyMissingFileCanInstall(t *testing.T) {
 			}
 			base := cannedRun(nil)
 			fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if strings.Contains(remote, "launch-check") || strings.HasPrefix(remote, "if ") {
 					out, err := (execRunner{}).Run(ctx, []string{"/bin/sh", "-c", remote}, in)
 					if selection == "fallback disappeared" && strings.HasPrefix(remote, `if [ -n "${HOME-}" ]`) {

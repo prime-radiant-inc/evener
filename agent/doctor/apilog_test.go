@@ -1430,3 +1430,206 @@ func TestClassifyAPIErrorClass_AllBranches(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIHealth_SurfacesProviderRefusals(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+
+	// 1. Normal JSON response whose text mentions "refusal" must not count.
+	proseMention := apiHealthAttempt("ag_prose", 1, apilog.AttemptSuccess)
+	proseMention.Request.EndpointFamily = "anthropic_messages"
+	proseMention.Response = &apilog.APIAttemptResponse{
+		StatusCode:    new(200),
+		Body:          apilog.EncodeBody([]byte(`{"id":"msg_prose","model":"claude-fable-5","content":[{"type":"text","text":"stop_reason can be \"refusal\""}],"stop_reason":"end_turn"}`)),
+		Model:         "claude-fable-5",
+		FinishReason:  llm.FinishReasonStop,
+		TextLength:    new(28),
+		ToolCallCount: new(0),
+	}
+
+	// 2. Non-streaming Anthropic JSON refusal with category and explanation.
+	jsonRefusal := apiHealthAttempt("ag_json_refusal", 1, apilog.AttemptSuccess)
+	jsonRefusal.Request.EndpointFamily = "anthropic_messages"
+	jsonRefusal.Response = &apilog.APIAttemptResponse{
+		StatusCode:    new(200),
+		Body:          apilog.EncodeBody([]byte(`{"id":"msg_r_json","model":"claude-fable-5","content":[{"type":"text","text":"no"}],"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber","explanation":"malware-sentinel"}}`)),
+		Model:         "claude-fable-5",
+		FinishReason:  llm.FinishReasonContentFilter,
+		TextLength:    new(2),
+		ToolCallCount: new(0),
+	}
+
+	// 3. Streaming Anthropic SSE refusal with category and explanation.
+	sseBody := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"msg_r_sse","model":"claude-sonnet-5"}}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"bio","explanation":"bio-sentinel"}},"usage":{"output_tokens":3}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+		``,
+	}, "\n")
+	sseRefusal := apiHealthAttempt("ag_sse_refusal", 1, apilog.AttemptSuccess)
+	sseRefusal.Request.EndpointFamily = "anthropic_messages"
+	sseRefusal.Response = &apilog.APIAttemptResponse{
+		StatusCode:    new(200),
+		Body:          apilog.EncodeBody([]byte(sseBody)),
+		Model:         "claude-sonnet-5",
+		FinishReason:  llm.FinishReasonContentFilter,
+		TextLength:    new(0),
+		ToolCallCount: new(0),
+	}
+
+	// 4. Bare content_filter finish reason without stop_details (e.g. Google/OpenAI or omitted body).
+	bareFilter := apiHealthAttempt("ag_bare_filter", 1, apilog.AttemptSuccess)
+	bareFilter.Response = &apilog.APIAttemptResponse{
+		StatusCode:    new(200),
+		Body:          apilog.EncodeBody([]byte(`{}`)),
+		Model:         "gemini-3-pro",
+		FinishReason:  llm.FinishReasonContentFilter,
+		TextLength:    new(0),
+		ToolCallCount: new(0),
+	}
+
+	// 5. Normal SSE response whose text_delta mentions "refusal" must not count.
+	sseNormal := apiHealthAttempt("ag_sse_ok", 1, apilog.AttemptSuccess)
+	sseNormal.Request.EndpointFamily = "anthropic_messages"
+	sseNormal.Response = &apilog.APIAttemptResponse{
+		StatusCode: new(200),
+		Body: apilog.EncodeBody([]byte(strings.Join([]string{
+			`event: content_block_delta`,
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\"refusal\""}}`,
+			``,
+			`event: message_delta`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+			``,
+			`event: message_stop`,
+			`data: {"type":"message_stop"}`,
+			``,
+			``,
+		}, "\n"))),
+		Model:         "claude-sonnet-5",
+		FinishReason:  llm.FinishReasonStop,
+		TextLength:    new(9),
+		ToolCallCount: new(0),
+	}
+
+	// 6. HTTP 400 content_filter provider rejection belongs in errors_by_class, not Refusals.
+	httpReject := apiHealthAttempt("ag_400_cf", 1, apilog.AttemptProviderReject)
+	httpReject.ErrorClass = llm.KindContentFilter.String()
+	httpReject.Response = &apilog.APIAttemptResponse{
+		StatusCode: new(400),
+		Body:       apilog.EncodeBody([]byte(`{"type":"error","error":{"type":"invalid_request_error"}}`)),
+	}
+
+	// 7. Anthropic JSON refusal with null category / non-string explanation still counts without failing.
+	nullCatRefusal := apiHealthAttempt("ag_null_cat", 1, apilog.AttemptSuccess)
+	nullCatRefusal.Request.EndpointFamily = "anthropic_messages"
+	nullCatRefusal.Response = &apilog.APIAttemptResponse{
+		StatusCode:    new(200),
+		Body:          apilog.EncodeBody([]byte(`{"stop_reason":"refusal","stop_details":{"type":"refusal","category":null,"explanation":7}}`)),
+		Model:         "claude-sonnet-5",
+		TextLength:    new(0),
+		ToolCallCount: new(0),
+	}
+
+	records := []apilog.APILogRecord{
+		proseMention, doctorSettlement(proseMention, 1),
+		jsonRefusal, doctorSettlement(jsonRefusal, 1),
+		sseRefusal, doctorSettlement(sseRefusal, 1),
+		bareFilter, doctorSettlement(bareFilter, 1),
+		sseNormal, doctorSettlement(sseNormal, 1),
+		httpReject, doctorSettlement(httpReject, 1),
+		nullCatRefusal, doctorSettlement(nullCatRefusal, 1),
+	}
+	writeRichSession(t, bucket, sidA, nil, records, schema.SessionMeta{})
+
+	res, err := APIHealth(context.Background(), base, sidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Refusals != 4 {
+		t.Fatalf("refusals = %d, want 4", res.Refusals)
+	}
+	wantCats := map[string]int{"bio": 1, "cyber": 1}
+	if !reflect.DeepEqual(res.RefusalCategories, wantCats) {
+		t.Fatalf("refusal_categories = %+v, want %+v", res.RefusalCategories, wantCats)
+	}
+	if res.ErrorsByClass[apiErrorClassPermanent] != 1 {
+		t.Errorf("permanent errors = %d, want 1", res.ErrorsByClass[apiErrorClassPermanent])
+	}
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "malware-sentinel") || strings.Contains(string(encoded), "bio-sentinel") {
+		t.Errorf("APIHealth JSON leaked provider body prose: %s", encoded)
+	}
+
+	human := RenderAPIHealth(res)
+	if !strings.Contains(human, "refusals=4(bio=1,cyber=1)") {
+		t.Errorf("RenderAPIHealth missing refusal summary:\n%s", human)
+	}
+	if strings.Count(human, "\n") != 2 {
+		t.Errorf("RenderAPIHealth must stay two lines, got:\n%s", human)
+	}
+}
+
+func TestAPIHealth_RefusalBoundsAndCategorySanitization(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	const total = doctorAPILogMaxRefusalCategories + 4
+	records := make([]apilog.APILogRecord, 0, total*2)
+	for i := range total {
+		a := apiHealthAttempt(fmt.Sprintf("ag_ref_%02d", i), 1, apilog.AttemptSuccess)
+		cat := fmt.Sprintf("cat_%02d", i)
+		if i == 0 {
+			cat = "cat_00\n\x1b[2Kinjected"
+		}
+		body, err := json.Marshal(map[string]any{
+			"stop_reason": "refusal",
+			"stop_details": map[string]any{
+				"type":        "refusal",
+				"category":    cat,
+				"explanation": "exp",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Response = &apilog.APIAttemptResponse{
+			StatusCode:    new(200),
+			Body:          apilog.EncodeBody(body),
+			FinishReason:  llm.FinishReasonContentFilter,
+			TextLength:    new(0),
+			ToolCallCount: new(0),
+		}
+		records = append(records, a, doctorSettlement(a, 1))
+	}
+	writeRichSession(t, bucket, sidA, nil, records, schema.SessionMeta{})
+
+	res, err := APIHealth(context.Background(), base, sidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Refusals != total {
+		t.Fatalf("refusals = %d, want %d", res.Refusals, total)
+	}
+	if len(res.RefusalCategories) != doctorAPILogMaxRefusalCategories {
+		t.Fatalf("refusal_categories len = %d, want bounded %d (%+v)", len(res.RefusalCategories), doctorAPILogMaxRefusalCategories, res.RefusalCategories)
+	}
+	if res.RefusalCategories["cat_00 [2Kinjected"] != 1 {
+		t.Fatalf("sanitized category missing: %+v", res.RefusalCategories)
+	}
+	if res.RefusalCategories[doctorAPILogOtherEndpointFamily] != total-(doctorAPILogMaxRefusalCategories-1) {
+		t.Fatalf("other refusal category count = %d, want %d", res.RefusalCategories[doctorAPILogOtherEndpointFamily], total-(doctorAPILogMaxRefusalCategories-1))
+	}
+	if human := RenderAPIHealth(res); strings.Count(human, "\n") != 2 {
+		t.Fatalf("RenderAPIHealth broke two-line invariant on newline category:\n%s", human)
+	}
+}

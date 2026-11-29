@@ -82,6 +82,20 @@
   background: none;
 }
 
+/* The summary's natural content, centered as a block inside the summary's
+ * tap-floor min-height. Keeping the chevron's first-line pin inside this row
+ * is what lets a taller-than-text row center its text without lifting the
+ * chevron off that text. The rule variant and a caller that supplies its own
+ * leading slot keep their direct children, so the caller's alignment applies;
+ * neither uses this wrapper. */
+.summaryContent {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 /* Seats the shared widgets/chevron icon rather than a text triangle. The
  * icon's box is square, so the rotation it owns in widgets/chevron's own
  * stylesheet cannot widen its painted box - a `▸` glyph's 6x18 line box,

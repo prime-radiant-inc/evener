@@ -27,7 +27,7 @@ func TestEnsureSelectedConfigOnly(t *testing.T) {
 			commands := []ownerCommand{{"uname -s", "Linux\n"}, {"uname -m", "x86_64\n"}, {envProbeScript, "HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"}, {"id -u", "1000\n"}, {exe + " launch-check --json", goodLaunchCheck}, {exe + " hub endpoint --json --config /srv/selected.toml", mustOwnerJSON(t, report)}}
 			fr, index := ownerRunner(t, commands)
 			fr.startFn = func(_ context.Context, argv []string, _ io.Writer) (Stdio, error) {
-				if got := strings.Join(argv[12:], " "); got != exe+" hub attach --stdio --config /srv/selected.toml" {
+				if got := sshRemoteCommand(argv); got != exe+" hub attach --stdio --config /srv/selected.toml" {
 					t.Fatalf("attach = %s", got)
 				}
 				return newFakeBridge(appwire.ProtocolVersion).stdio, nil
@@ -55,7 +55,7 @@ func TestEnsureSelectedDeployPreservesRunTarget(t *testing.T) {
 	launchCalls, pushes := 0, 0
 	fr := &fakeRunner{startFn: goodStartFn(t)}
 	fr.runFn = func(_ context.Context, argv []string, in io.Reader) ([]byte, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		switch remote {
 		case "uname -s":
 			return []byte("Linux\n"), nil
@@ -86,7 +86,7 @@ func TestEnsureSelectedDeployPreservesRunTarget(t *testing.T) {
 	modelSelectedProcess(t, fr, link, "oldsha", "newsha")
 	base := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		if remote == resolveDeployCommand(link) || remote == resolveDeployCommand(target) {
 			return []byte(target + "\n"), nil
 		}
@@ -106,7 +106,7 @@ func TestEnsureSelectedDeployPreservesRunTarget(t *testing.T) {
 		t.Fatalf("channel=%v pushes=%d pending=%+v", ch, pushes, m.pendingRestart(host.Name))
 	}
 	starts := fr.recordedStarts()
-	if len(starts) != 2 || strings.Join(starts[1][12:], " ") != link+" hub attach --stdio" {
+	if len(starts) != 2 || sshRemoteCommand(starts[1]) != link+" hub attach --stdio" {
 		t.Fatalf("attach commands=%v", starts)
 	}
 }

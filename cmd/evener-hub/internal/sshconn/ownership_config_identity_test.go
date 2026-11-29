@@ -106,7 +106,7 @@ func TestOwnerConfigFileIdentity(t *testing.T) {
 					ownerResolutions := 0
 					var selectedJSON []byte
 					fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-						remote := strings.Join(argv[12:], " ")
+						remote := sshRemoteCommand(argv)
 						if strings.HasPrefix(remote, ownerContext(root, env)) && strings.Contains(remote, " hub endpoint --json") {
 							ownerResolutions++
 							// This one negative fixtures a misleading owner report. Its
@@ -197,7 +197,7 @@ func TestSystemdConfigFileIdentity(t *testing.T) {
 				serviceStarts, adHocStarts := 0, 0
 				stop := errors.New("intercepted selected service start")
 				fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-					remote := strings.Join(argv[12:], " ")
+					remote := sshRemoteCommand(argv)
 					switch {
 					case remote == "systemctl start evener-hub.service":
 						serviceStarts++

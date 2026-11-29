@@ -38,8 +38,8 @@ func TestFromAnthropicResponse_RefusalStopDetails(t *testing.T) {
 		t.Fatalf("want 1 refusal warning, got %v", r.Warnings)
 	}
 	w := r.Warnings[0]
-	if w.Code != "refusal" {
-		t.Errorf("warning code = %q, want refusal", w.Code)
+	if w.Code != llm.WarningCodeRefusal {
+		t.Errorf("warning code = %q, want %q", w.Code, llm.WarningCodeRefusal)
 	}
 	if !strings.Contains(w.Message, "cyber") || !strings.Contains(w.Message, "malware development") {
 		t.Errorf("warning message missing category/explanation: %q", w.Message)
@@ -63,8 +63,47 @@ func TestFromAnthropicResponse_RefusalNullCategory(t *testing.T) {
 	if r.Finish.Reason != llm.FinishReasonContentFilter || r.Finish.Raw != "refusal" {
 		t.Fatalf("Finish = %+v", r.Finish)
 	}
-	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0].Message, "declined") {
+	if len(r.Warnings) != 1 || r.Warnings[0].Code != llm.WarningCodeRefusal || !strings.Contains(r.Warnings[0].Message, "declined") {
 		t.Fatalf("Warnings = %v", r.Warnings)
+	}
+}
+
+func TestFromAnthropicResponse_RefusalWithoutStopDetails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		raw  map[string]any
+	}{
+		{
+			name: "null stop_details",
+			raw: map[string]any{
+				"id":           "msg_r_null",
+				"model":        "claude-sonnet-5",
+				"content":      []any{map[string]any{"type": "text", "text": "no"}},
+				"stop_reason":  "refusal",
+				"stop_details": nil,
+			},
+		},
+		{
+			name: "absent stop_details",
+			raw: map[string]any{
+				"id":          "msg_r_absent",
+				"model":       "claude-sonnet-5",
+				"content":     []any{map[string]any{"type": "text", "text": "no"}},
+				"stop_reason": "refusal",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := fromAnthropicResponse(tc.raw, "claude-sonnet-5", nil)
+			if r.Finish.Reason != llm.FinishReasonContentFilter || r.Finish.Raw != "refusal" {
+				t.Fatalf("Finish = %+v", r.Finish)
+			}
+			if len(r.Warnings) != 1 || r.Warnings[0].Code != llm.WarningCodeRefusal || strings.TrimSpace(r.Warnings[0].Message) == "" {
+				t.Fatalf("Warnings = %+v, want 1 refusal warning with non-empty message", r.Warnings)
+			}
+		})
 	}
 }
 
@@ -228,7 +267,7 @@ func TestStream_RefusalStopDetailsAndFallbackBlock(t *testing.T) {
 		t.Fatalf("fallback warning = %+v", fb)
 	}
 	ref := resp.Warnings[1]
-	if ref.Code != "refusal" || !strings.Contains(ref.Message, "bio") || !strings.Contains(ref.Message, "bio risk") {
+	if ref.Code != llm.WarningCodeRefusal || !strings.Contains(ref.Message, "bio") || !strings.Contains(ref.Message, "bio risk") {
 		t.Fatalf("refusal warning = %+v", ref)
 	}
 }
@@ -429,6 +468,78 @@ func TestHasRecordedFallback(t *testing.T) {
 			t.Parallel()
 			if got := HasRecordedFallback([]byte(tc.body)); got != tc.want {
 				t.Errorf("HasRecordedFallback() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStream_RefusalWithoutStopDetails(t *testing.T) {
+	t.Parallel()
+	sse := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"msg_r4","model":"claude-fable-5","usage":{"input_tokens":10}}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text"}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"declined"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":null},"usage":{"output_tokens":2}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+		``,
+	}, "\n")
+	srv, _ := protoServer(t, func(*http.Request) (int, string) { return 200, sse })
+	stream, err := (&Protocol{Client: srv.Client()}).Stream(context.Background(), protoReq(""), protoLive(srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close() //nolint:errcheck
+
+	var resp *llm.Response
+	for ev := range stream.Events() {
+		if ev.Response != nil {
+			resp = ev.Response
+		}
+	}
+	if resp == nil {
+		t.Fatal("no response in finish event")
+	}
+	if resp.Finish.Reason != llm.FinishReasonContentFilter || resp.Finish.Raw != "refusal" {
+		t.Fatalf("Finish = %+v", resp.Finish)
+	}
+	if len(resp.Warnings) != 1 || resp.Warnings[0].Code != llm.WarningCodeRefusal || strings.TrimSpace(resp.Warnings[0].Message) == "" {
+		t.Fatalf("Warnings = %+v, want 1 refusal warning with non-empty message", resp.Warnings)
+	}
+}
+
+func TestParseRefusalBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantCat string
+		wantOK  bool
+	}{
+		{name: "empty", body: "", wantOK: false},
+		{name: "json refusal with category", body: `{"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber"}}`, wantCat: "cyber", wantOK: true},
+		{name: "json bare refusal", body: `{"stop_reason":"refusal","stop_details":null}`, wantCat: "", wantOK: true},
+		{name: "json prose mentioning refusal", body: `{"stop_reason":"end_turn","content":[{"type":"text","text":"refusal"}]}`, wantOK: false},
+		{name: "sse refusal with category", body: "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\",\"stop_details\":{\"type\":\"refusal\",\"category\":\"bio\"}}}\n\n", wantCat: "bio", wantOK: true},
+		{name: "sse prose mentioning refusal", body: "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"refusal\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n", wantOK: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cat, ok := ParseRefusalBody([]byte(tc.body))
+			if ok != tc.wantOK || cat != tc.wantCat {
+				t.Fatalf("ParseRefusalBody() = (%q, %v), want (%q, %v)", cat, ok, tc.wantCat, tc.wantOK)
 			}
 		})
 	}

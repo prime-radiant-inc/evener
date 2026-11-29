@@ -38,7 +38,7 @@ func modelSelectedProcess(t *testing.T, fr *fakeRunner, exe, before, after strin
 	f := &selectedProcessFixture{exe: exe, before: before, after: after}
 	base := fr.runFn
 	fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		if f.observe != nil && (remote == f.exe+" hub endpoint --json" || (f.endpointAlias != "" && remote == f.endpointAlias)) {
 			f.observe(f)
 		}

@@ -112,7 +112,7 @@ func TestRemoteRestartRecoversStoppedReplacement(t *testing.T) {
 			run := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
 				out, err := run(ctx, argv, in)
-				if *index == failAt && !strings.Contains(strings.Join(argv[12:], " "), " launch-check ") {
+				if *index == failAt && !strings.Contains(sshRemoteCommand(argv), " launch-check ") {
 					return out, errReplacementFixture
 				}
 				return out, err

@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -129,7 +128,7 @@ func TestRemoteRestartActualDisposableHub(t *testing.T) {
 	})
 	host := hostreg.Host{Name: "actual", SSH: "root@disposable", EvenerPath: binary}
 	fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		cmd := exec.CommandContext(ctx, "/bin/bash", "-c", remote)
 		cmd.Dir, cmd.Env, cmd.Stdin = root, env, in
 		return cmd.CombinedOutput()
@@ -155,7 +154,7 @@ func TestRemoteRestartActualDisposableHub(t *testing.T) {
 	// Only the SSH transport boundary is replaced. Ensure runs its actual
 	// preflight, selected endpoint command and real credential-bearing bridge.
 	fr.startFn = func(ctx context.Context, argv []string, stderr io.Writer) (Stdio, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		local := append([]string{"/usr/bin/env", "-i"}, env...)
 		local = append(local, "/bin/bash", "-c", "CDPATH='' cd -P -- "+strconv.Quote(root)+" && "+remote)
 		return (execRunner{}).Start(ctx, local, stderr)

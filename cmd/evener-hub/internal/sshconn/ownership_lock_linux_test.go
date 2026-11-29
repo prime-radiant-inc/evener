@@ -119,7 +119,7 @@ awk() {
 					calls := 0
 					fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
 						calls++
-						args := []string{"-c", prefix + strings.Join(argv[12:], " ")}
+						args := []string{"-c", prefix + sshRemoteCommand(argv)}
 						if shell == "/usr/bin/busybox" {
 							args = append([]string{"sh"}, args...)
 						}
@@ -389,7 +389,7 @@ func testSelectedLockRealTools(t *testing.T, binary, container, root string) {
 	var stdout, stderr []byte
 	var status error
 	m := newTestManager(t, testRegistry(t), &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		cmd := command(t.Context(), "/bin/sh", "-c", strings.Join(argv[12:], " "))
+		cmd := command(t.Context(), "/bin/sh", "-c", sshRemoteCommand(argv))
 		var errout bytes.Buffer
 		cmd.Stderr = &errout
 		stdout, status = cmd.Output()

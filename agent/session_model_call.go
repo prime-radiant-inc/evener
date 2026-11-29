@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2303,24 +2304,32 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 		})
 	}
 	for _, warning := range warnings {
-		var title, hint string
 		switch warning.Code {
 		case llm.WarningCodeImageColorUnmanaged:
-			title = "Image recovered with reduced color fidelity"
-			hint = "The turn continued automatically. Exact colors may be inaccurate; the original attachment is unchanged."
+			s.emit(events.WarningData{
+				Code:    warning.Code,
+				Source:  string(diagnostic.SourceProvider),
+				Message: warning.Message,
+				Title:   "Image recovered with reduced color fidelity",
+				Hint:    "The turn continued automatically. Exact colors may be inaccurate; the original attachment is unchanged.",
+			})
 		case llm.WarningCodeModelFallback:
-			title = "Provider fell back to another model"
-			hint = "The provider substituted a different model for this response. Review the output if model capabilities matter."
-		default:
-			continue
+			s.emit(events.WarningData{
+				Code:    warning.Code,
+				Source:  string(diagnostic.SourceProvider),
+				Message: warning.Message,
+				Title:   "Provider fell back to another model",
+				Hint:    "The provider substituted a different model for this response. Review the output if model capabilities matter.",
+			})
+		case llm.WarningCodeRefusal:
+			s.emitDiagnosticWarning(events.WarningData{
+				Code:    warning.Code,
+				Source:  string(diagnostic.SourceProvider),
+				Message: cmp.Or(sanitizeWarningText(warning.Message), "model refused to continue"),
+				Title:   "Model refused to continue",
+				Hint:    "The provider stopped generation with a refusal. Adjust or rephrase the request if needed.",
+			})
 		}
-		s.emit(events.WarningData{
-			Code:    warning.Code,
-			Source:  string(diagnostic.SourceProvider),
-			Message: warning.Message,
-			Title:   title,
-			Hint:    hint,
-		})
 	}
 	return withPreviews(modelResp), req, attempt, usedProfile, nil
 }

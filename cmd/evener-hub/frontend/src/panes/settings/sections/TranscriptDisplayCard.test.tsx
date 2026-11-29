@@ -85,7 +85,7 @@ test("keeps the preview available while technical inventories are folded", async
   expect(preview.style.width).toBe("");
   expect(canvas.contains(exampleHeading)).toBe(true);
   expect(card.querySelector('[data-inventory="shown"]')).toBeNull();
-  await userEvent.setup().click(screen.getByText("Technical details", { selector: "summary" }));
+  await userEvent.setup().click(screen.getByText("Technical details"));
   expect(inventoryCategories(card, "shown")).toEqual(
     expect.arrayContaining(["userMessages", "agentMessages", "criticalRows"]),
   );

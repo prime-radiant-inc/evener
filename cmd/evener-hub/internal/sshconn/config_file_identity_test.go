@@ -77,7 +77,7 @@ func TestConfigFileIdentityAssociation(t *testing.T) {
 					endpoint := "/opt/evener hub endpoint --json --config " + shellquote.RemoteWord(strings.TrimSpace(host.ConfigPath))
 					ownerEndpoint := prefix + "/opt/evener hub endpoint --json --config " + shellquote.RemoteWord(strings.TrimPrefix(argv[2], "--config="))
 					fr := &fakeRunner{runFn: func(ctx context.Context, args []string, _ io.Reader) ([]byte, error) {
-						remote := strings.Join(args[12:], " ")
+						remote := sshRemoteCommand(args)
 						if remote == endpoint || remote == ownerEndpoint {
 							return []byte(mustOwnerJSON(t, report)), nil
 						}
@@ -116,7 +116,7 @@ func TestConfigFileIdentityStatEvidence(t *testing.T) {
 		t.Run(strings.ReplaceAll(value, "\n", "_"), func(t *testing.T) {
 			host, _ := ownerCommands(t)
 			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				if remote == resolveDeployCommand("/srv/alias.toml") {
 					return []byte("/srv/alias.toml\n"), nil
 				}
@@ -147,7 +147,7 @@ func TestConfigFileIdentityBSDFallback(t *testing.T) {
 	stub := "stat() { printf '%s\\n' \"$1\" >> " + shellquote.RemoteWord(log) + "; [ \"$1\" != -Lc ] || return 1; [ \"$#\" -eq 4 ] && [ \"$1\" = -L ] && [ \"$2\" = -f ] && [ \"$3\" = '%d %i' ] || return 1; command stat -Lc \"$3\" \"$4\" 2>/dev/null || command stat -L -f \"$3\" \"$4\"; }; "
 	host, _ := ownerCommands(t)
 	fr := &fakeRunner{runFn: func(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		remote := strings.Join(argv[12:], " ")
+		remote := sshRemoteCommand(argv)
 		for _, path := range []string{alias, canonical} {
 			quoted := shellquote.RemoteWord(path)
 			if remote == resolveDeployCommand(path) || remote == "stat -Lc '%d %i' "+quoted+" 2>/dev/null || stat -L -f '%d %i' "+quoted {

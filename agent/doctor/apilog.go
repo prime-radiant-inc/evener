@@ -7,11 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/apilog"
@@ -47,6 +51,7 @@ const doctorAPILogMaxCalls = 100
 const doctorAPILogMaxSettlements = 100
 const doctorAPILogMaxEndpointFamilies = 16
 const doctorAPILogOtherEndpointFamily = "other"
+const doctorAPILogMaxRefusalCategories = 16
 
 const (
 	SettlementSettled             = "settled"
@@ -323,6 +328,10 @@ type APIHealthResult struct {
 	// ModelFallbacks counts attempts with an Anthropic fallback block or model-family shift.
 	ModelFallbacks int `json:"model_fallbacks"`
 
+	// Refusals counts settled provider refusals; RefusalCategories buckets by category.
+	Refusals          int            `json:"refusals"`
+	RefusalCategories map[string]int `json:"refusal_categories,omitempty"`
+
 	// ErrorsByClass buckets every non-success attempt into one of three
 	// retry-disposition classes -- see classifyAPIErrorClass's doc comment
 	// for the recorded-field mapping and its judgment calls. Always carries
@@ -417,6 +426,8 @@ func APIHealth(ctx context.Context, stateBase, selector string) (APIHealthResult
 				}
 				if row.Outcome != apilog.AttemptSuccess {
 					res.ErrorsByClass[classifyAPIErrorClass(row.Outcome, row.StatusCode, row.ErrorClass)]++
+				} else if record.Response != nil {
+					recordAPIHealthRefusal(&res, record.Response)
 				}
 				if attemptHasModelFallback(record) {
 					res.ModelFallbacks++
@@ -548,14 +559,23 @@ func classifyAPIErrorClass(outcome apilog.AttemptOutcomeClass, statusCode *int, 
 // "quota=0" for "no quota errors occurred" rather than the narrower "no quota
 // the provider surfaced as a rejection, in a log new enough to record it."
 func RenderAPIHealth(r APIHealthResult) string {
-	apiLogPrefix := ""
+	var b strings.Builder
+	prefix := ""
 	if (r.Unrecorded || r.Status == "not_recorded") && r.Attempts == 0 {
-		apiLogPrefix = "api_log=not_recorded "
+		prefix = "api_log=not_recorded "
 	}
-	return fmt.Sprintf("session %s: %sattempts=%d recorded_empty=%d retry_storm_groups=%d unsettled_groups=%d model_fallbacks=%d errors_by_class(quota=%d* permanent=%d retryable=%d)\n* %s\n",
-		r.SessionID, apiLogPrefix, r.Attempts, r.RecordedEmpty, r.RetryStormGroups, r.UnsettledGroups, r.ModelFallbacks,
-		r.ErrorsByClass[apiErrorClassQuota], r.ErrorsByClass[apiErrorClassPermanent], r.ErrorsByClass[apiErrorClassRetryable],
-		r.ErrorsByClassQuotaCaveat)
+	fmt.Fprintf(&b, "session %s: %sattempts=%d recorded_empty=%d retry_storm_groups=%d unsettled_groups=%d model_fallbacks=%d refusals=%d",
+		r.SessionID, prefix, r.Attempts, r.RecordedEmpty, r.RetryStormGroups, r.UnsettledGroups, r.ModelFallbacks, r.Refusals)
+	if len(r.RefusalCategories) > 0 {
+		parts := make([]string, 0, len(r.RefusalCategories))
+		for _, cat := range slices.Sorted(maps.Keys(r.RefusalCategories)) {
+			parts = append(parts, fmt.Sprintf("%s=%d", runetrim.OneLine(cat), r.RefusalCategories[cat]))
+		}
+		fmt.Fprintf(&b, "(%s)", strings.Join(parts, ","))
+	}
+	fmt.Fprintf(&b, " errors_by_class(quota=%d* permanent=%d retryable=%d)\n* %s\n",
+		r.ErrorsByClass[apiErrorClassQuota], r.ErrorsByClass[apiErrorClassPermanent], r.ErrorsByClass[apiErrorClassRetryable], r.ErrorsByClassQuotaCaveat)
+	return b.String()
 }
 
 func attemptHasModelFallback(record apilog.APIAttemptRecord) bool {
@@ -576,6 +596,40 @@ func attemptHasModelFallback(record apilog.APIAttemptRecord) bool {
 		return registry.ModelFamilyShifted(wire.Model, record.Response.Model)
 	}
 	return true
+}
+
+func recordAPIHealthRefusal(res *APIHealthResult, resp *apilog.APIAttemptResponse) {
+	refusalFinish := resp.FinishReason == llm.FinishReasonContentFilter || resp.FinishReason == llm.WarningCodeRefusal
+	if !refusalFinish && resp.Body.Encoding != apilog.BodyBase64 && !strings.Contains(resp.Body.Data, `"refusal"`) {
+		return
+	}
+	rawCategory, refused := "", false
+	if body, err := apilog.DecodeBody(resp.Body); err == nil {
+		rawCategory, refused = anthropic.ParseRefusalBody(body)
+	}
+	if !refused && !refusalFinish {
+		return
+	}
+	res.Refusals++
+	cat := runetrim.Cut(strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) {
+			return -1
+		}
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, rawCategory)), 64)
+	if cat == "" {
+		return
+	}
+	if res.RefusalCategories == nil {
+		res.RefusalCategories = map[string]int{}
+	}
+	if _, exists := res.RefusalCategories[cat]; !exists && len(res.RefusalCategories) >= doctorAPILogMaxRefusalCategories-1 {
+		cat = doctorAPILogOtherEndpointFamily
+	}
+	res.RefusalCategories[cat]++
 }
 
 // doctorAPILogValidationMaxProblems bounds retained validation problems, like

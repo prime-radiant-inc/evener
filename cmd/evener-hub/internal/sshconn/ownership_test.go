@@ -48,7 +48,7 @@ func ownerCommands(t *testing.T) (hostreg.Host, []ownerCommand) {
 func ownerRunner(t *testing.T, commands []ownerCommand) (*fakeRunner, *int) {
 	index := 0
 	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		got := strings.Join(argv[12:], " ")
+		got := sshRemoteCommand(argv)
 		got = strings.Replace(got, " launch-check --protocol "+appwire.ProtocolVersion+" --json", " launch-check --json", 1)
 		if got == "/opt/evener launch-check --json" && (index >= len(commands) || commands[index].command != got) {
 			return launchContract("release-selected"), nil
@@ -148,7 +148,7 @@ func TestRemoteOwnerImageCapability(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			host := hostreg.Host{Name: "selected", SSH: "dev@remote"}
 			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-				if got := strings.Join(argv[12:], " "); got != "/proc/4242/exe launch-check --json" {
+				if got := sshRemoteCommand(argv); got != "/proc/4242/exe launch-check --json" {
 					return nil, fmt.Errorf("unexpected command %s", got)
 				}
 				return []byte(tc.output), tc.runErr

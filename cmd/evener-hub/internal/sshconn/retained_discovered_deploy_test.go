@@ -71,7 +71,7 @@ func TestRetainedDiscoveredSymlinkDeployment(t *testing.T) {
 			lostReply := errors.New("push completed, reply lost")
 			base := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, in io.Reader) ([]byte, error) {
-				remote := strings.Join(argv[12:], " ")
+				remote := sshRemoteCommand(argv)
 				run := func(input io.Reader) ([]byte, error) {
 					cmd := exec.CommandContext(ctx, "/bin/sh", "-c", remote)
 					cmd.Stdin = input
