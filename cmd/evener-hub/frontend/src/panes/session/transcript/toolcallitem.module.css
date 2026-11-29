@@ -696,6 +696,11 @@
     padding-block: 0;
   }
 
+  /* Text-only calls need separation without taking a control's height. */
+  .call:not(:has(> .row :is(button, a[href]))) {
+    padding-block: var(--rhythm-line);
+  }
+
   .body {
     margin-block: 0;
   }
