@@ -264,6 +264,80 @@ func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
 			t.Fatalf("legacy daemon read subscribed: daemon=%v hubSubs=%d", sawSubscribe.Load(), legacyHub.SubscriberCount(legacyRef))
 		}
 	})
+
+	t.Run("skips-past-diagnostics-rebuild-when-live-daemon-supplies-diagnostics", func(t *testing.T) {
+		const liveID = "02wMz5Txv5aIxgf9yMeta5"
+		const liveRef = "local:" + liveID
+		liveCfg, liveTranscriptPath := seedPastMetadataSession(t, liveID)
+		stateDir := filepath.Dir(filepath.Dir(liveTranscriptPath))
+		// Place a directory at the delegate journal path so any saved-history
+		// diagnostics rebuild fails immediately if readCore clears daemon
+		// diagnostics before mergePastThreadForRead runs.
+		journalPath := schema.SessionDelegateJournalPath(stateDir, liveID)
+		if err := os.MkdirAll(journalPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		liveDaemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
+		liveDaemon.Router().Handle(appwire.MethodThreadRead, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return appwire.ThreadReadResponse{
+				Thread: appwire.Thread{
+					ID:        liveID,
+					SessionID: liveID,
+					Source:    "local",
+					CWD:       "/work/live-diag",
+					Turns:     []appwire.Turn{{ID: "turn_live", Status: appwire.TurnStatusCompleted}},
+					Evener: appwire.EvenerThread{
+						Ref:         liveRef,
+						Usage:       &appwire.EvenerUsage{InputTokens: 999},
+						Diagnostics: &appwire.EvenerDiagnostics{Plugins: []appwire.EvenerPluginInfo{{Name: "superpowers"}}},
+					},
+				},
+			}, nil
+		})
+		liveHTTP := httptest.NewServer(http.HandlerFunc(liveDaemon.ServeWebSocket))
+		defer liveHTTP.Close()
+		liveSource := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+			return []appsource.LocalDaemonEntry{{
+				Entry: rendezvous.Entry{
+					Protocol:     appwire.ProtocolVersion,
+					Endpoint:     "ws" + strings.TrimPrefix(liveHTTP.URL, "http"),
+					SourceID:     "local",
+					SessionID:    liveID,
+					ThreadID:     liveID,
+					WorkspaceRef: liveRef,
+					InstanceID:   liveID,
+				},
+				SessionID: liveID,
+			}}
+		}, liveHTTP.Client())
+		liveSources := appsource.NewRegistry()
+		liveSources.Add(liveSource)
+
+		liveHub := newHubAppServer(liveCfg, liveSources)
+		defer liveHub.Shutdown(ctx)
+		tr, err := liveHub.NewInProcessTransport(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rpc := appwire.NewClient(tr)
+		rpc.Start(ctx)
+		defer rpc.Close()
+		if _, err := rpc.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+			t.Fatal(err)
+		}
+
+		var liveResp appwire.ThreadReadResponse
+		if err := rpc.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: liveRef}, &liveResp); err != nil {
+			t.Fatalf("evener/thread/metadata/read rebuilt past diagnostics instead of preserving live diagnostics through merge: %v", err)
+		}
+		if liveResp.Thread.Evener.Usage == nil || liveResp.Thread.Evener.Usage.InputTokens != 999 {
+			t.Fatalf("live usage = %+v, want InputTokens=999", liveResp.Thread.Evener.Usage)
+		}
+		if len(liveResp.Thread.Turns) != 0 || liveResp.Thread.Evener.Diagnostics != nil {
+			t.Fatalf("metadata read leaked turns (%d) or diagnostics (%+v)", len(liveResp.Thread.Turns), liveResp.Thread.Evener.Diagnostics)
+		}
+	})
 }
 
 func TestHubRPCThreadMetadataReadSavedAndValidation(t *testing.T) {

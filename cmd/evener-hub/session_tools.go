@@ -1150,9 +1150,6 @@ func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.Thr
 	if ref == "" {
 		return appwire.ThreadReadResponse{}, appwire.InvalidParams("ref required")
 	}
-	if _, err := appwire.ParseRef(ref); err != nil {
-		return appwire.ThreadReadResponse{}, appwire.InvalidParams(err.Error())
-	}
 	// Omit ThreadContentParams (such as includeDiagnostics) from the wire read:
 	// older daemons decode ThreadReadParams strictly and reject unknown fields,
 	// while the response filter below strips turns, overlays, and diagnostics.
@@ -1345,7 +1342,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			readParams.Subscribe = false
 			var response appwire.ThreadReadResponse
 			var err error
-			if metaSource, ok := target.(appsource.ThreadMetadataReadSource); ok && !readParams.IncludeTurns {
+			if metaSource, ok := target.(appsource.ThreadMetadataReadSource); ok {
 				response, err = metaSource.ReadThreadMetadata(readCtx, readParams.Ref)
 			} else {
 				response, err = target.ReadThread(readCtx, readParams)
@@ -1356,12 +1353,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			if err := deletionFenceError(cfg, readParams.Ref, response.Thread.ID, ""); err != nil {
 				return nil, err
 			}
-			if !readParams.IncludeTurns {
-				response.Thread.Turns = nil
-				response.Overlay = nil
-				response.Thread.Evener.Diagnostics = nil
-				response.Thread.Evener.LatestExecutionTurnID = ""
-			}
+			// Strip turns early so metadata previews skip turn validation and
+			// image enrichment, while preserving diagnostics through
+			// mergePastThreadForRead so it does not rebuild them from disk only
+			// for readMetadata to discard them.
+			response.Thread.Turns = nil
 			return &hubThreadReadResult{response: response}, nil
 		}
 		return relays.readThreadWithSubscription(readCtx, target, readParams, capture)
