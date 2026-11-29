@@ -1856,7 +1856,8 @@ describe("session row", () => {
     await user.click(screen.getByRole("menuitem", { name: "Rename" }));
 
     const dialog = screen.getByRole("dialog");
-    expect(row.contains(dialog)).toBe(true);
+    expect(row.contains(dialog)).toBe(false);
+    expect(document.body.contains(dialog)).toBe(true);
     expect(dialog.contains(document.activeElement)).toBe(true);
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(row.getAttribute("aria-describedby")).toBeNull();

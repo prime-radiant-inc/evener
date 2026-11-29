@@ -26,6 +26,7 @@ export interface UseSheetSwipeOptions {
   side: "right" | "bottom" | "left";
   onClose: () => void;
   panelRef: RefObject<HTMLDivElement | null>;
+  panelNode: HTMLDivElement | null;
   bodyRef: RefObject<HTMLDivElement | null>;
   scrimRef: RefObject<HTMLDivElement | null>;
 }
@@ -230,6 +231,7 @@ export function useSheetSwipe({
   side,
   onClose,
   panelRef,
+  panelNode,
   bodyRef,
   scrimRef,
 }: UseSheetSwipeOptions): UseSheetSwipeResult {
@@ -261,7 +263,7 @@ export function useSheetSwipe({
 
   useEffect(() => {
     if (!open || side !== "bottom") return;
-    const panel = panelRef.current;
+    const panel = panelNode;
     if (panel === null) return;
     const doc = ownerDocumentOf(panel);
     const ctrl = ctrlRef.current;
@@ -382,7 +384,7 @@ export function useSheetSwipe({
       doc.removeEventListener("touchcancel", onTouchCancel, { capture: true });
       panel.removeEventListener("scroll", onScroll, { capture: true });
     };
-  }, [open, side, panelRef, bodyRef, scrimRef]);
+  }, [open, side, panelNode, bodyRef, scrimRef]);
 
   const startPointerDrag = useCallback(
     (e: ReactPointerEvent, origin: "handle" | "header") => {

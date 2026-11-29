@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "../../widgets/button";
 import { Dialog } from "../../widgets/dialog";
+import { OverlayPortalContext } from "../../widgets/dialog/OverlayPanel";
 import { GallerySection } from "../GallerySection";
 import styles from "./dialog.module.css";
 
@@ -26,35 +27,37 @@ function DialogDemo({ title, danger, customClasses }: DialogDemoProps) {
           Reopen
         </Button>
       )}
-      <Dialog
-        open={open}
-        onClose={() => setOpen(false)}
-        title={title}
-        panelClassName={customClasses ? styles.customPanel : undefined}
-        bodyClassName={customClasses ? styles.customBody : undefined}
-        footer={
-          danger ? (
-            <>
-              <Button variant="quiet" onClick={() => setOpen(false)}>
-                Cancel
+      <OverlayPortalContext.Provider value={false}>
+        <Dialog
+          open={open}
+          onClose={() => setOpen(false)}
+          title={title}
+          panelClassName={customClasses ? styles.customPanel : undefined}
+          bodyClassName={customClasses ? styles.customBody : undefined}
+          footer={
+            danger ? (
+              <>
+                <Button variant="quiet" onClick={() => setOpen(false)}>
+                  Cancel
+                </Button>
+                <Button variant="danger" onClick={() => setOpen(false)}>
+                  Delete session
+                </Button>
+              </>
+            ) : (
+              <Button variant="primary" onClick={() => setOpen(false)}>
+                Done
               </Button>
-              <Button variant="danger" onClick={() => setOpen(false)}>
-                Delete session
-              </Button>
-            </>
-          ) : (
-            <Button variant="primary" onClick={() => setOpen(false)}>
-              Done
-            </Button>
-          )
-        }
-      >
-        <p>
-          {danger
-            ? "This permanently deletes the session and its transcript. This cannot be undone."
-            : "This is the dialog body. It can hold any content - text, forms, lists."}
-        </p>
-      </Dialog>
+            )
+          }
+        >
+          <p>
+            {danger
+              ? "This permanently deletes the session and its transcript. This cannot be undone."
+              : "This is the dialog body. It can hold any content - text, forms, lists."}
+          </p>
+        </Dialog>
+      </OverlayPortalContext.Provider>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { expect, test, vi } from "vitest";
 import { mediaBlock, readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import type { SheetDismissControl } from "..";
+import dialogStyles from "../dialog/dialog.module.css";
 import iconButtonStyles from "../iconbutton/iconbutton.module.css";
 import { ownerWindowOf } from "../internal/documentRealm";
 import { appendPopout } from "../internal/popoutTestUtils";
@@ -12,6 +13,14 @@ import { requireClass } from "../internal/requireClass";
 import visuallyHiddenStyles from "../visuallyhidden/visuallyhidden.module.css";
 import { Sheet } from "./index";
 import sheetStyles from "./sheet.module.css";
+
+const SCRIM_CLASS = requireClass(dialogStyles.scrim, "dialog.module.css", "scrim");
+
+function scrimOf(dialog: HTMLElement): HTMLElement {
+  const scrim = dialog.closest<HTMLElement>(`.${SCRIM_CLASS}`);
+  if (!scrim) throw new Error("expected sheet dialog inside scrim");
+  return scrim;
+}
 
 test("renders nothing when closed", () => {
   render(
@@ -106,12 +115,12 @@ test("Escape calls onClose", async () => {
 test("clicking the scrim calls onClose", async () => {
   const user = userEvent.setup();
   const onClose = vi.fn();
-  const { container } = render(
+  render(
     <Sheet open onClose={onClose} title="t">
       Body
     </Sheet>,
   );
-  await user.click(container.firstElementChild!);
+  await user.click(scrimOf(screen.getByRole("dialog")));
   expect(onClose).toHaveBeenCalledOnce();
 });
 
@@ -119,12 +128,12 @@ test("clicking the scrim calls onClose", async () => {
 // OverlayPanel, so this confirms the fix there applies here too.
 test("a mousedown inside the panel followed by a click landing on the scrim (a drag out) does not close it", () => {
   const onClose = vi.fn();
-  const { container } = render(
+  render(
     <Sheet open onClose={onClose} title="t">
       <p>Body text</p>
     </Sheet>,
   );
-  const scrim = container.firstElementChild!;
+  const scrim = scrimOf(screen.getByRole("dialog"));
   fireEvent.mouseDown(screen.getByText("Body text"));
   fireEvent.click(scrim);
   expect(onClose).not.toHaveBeenCalled();
@@ -577,8 +586,8 @@ test("slow downward drag past threshold writes live transform/opacity, preserves
     }
 
     const { container } = render(<Controlled />);
-    const scrim = container.firstElementChild as HTMLElement;
     const panel = screen.getByRole("dialog");
+    const scrim = scrimOf(panel);
     mockPanelHeight(panel, 400);
     const content = screen.getByText("Content");
 
@@ -607,6 +616,7 @@ test("slow downward drag past threshold writes live transform/opacity, preserves
     expect(panel.style.transform).toBe("translateY(150px)");
 
     await exit.finish();
+    expect(scrim.isConnected).toBe(false);
     expect(container.firstElementChild).toBeNull();
   } finally {
     vi.useRealTimers();
@@ -891,13 +901,13 @@ test("drag below threshold clears data-swiping, inline transform, and scrim opac
   vi.useFakeTimers();
   try {
     const onClose = vi.fn();
-    const { container } = render(
+    render(
       <Sheet open side="bottom" onClose={onClose} title="t">
         <p>Body</p>
       </Sheet>,
     );
-    const scrim = container.firstElementChild as HTMLElement;
     const panel = screen.getByRole("dialog");
+    const scrim = scrimOf(panel);
     mockPanelHeight(panel, 400);
     const body = screen.getByText("Body");
 
@@ -1031,13 +1041,13 @@ test("touchcancel, pointercancel, and declined close (open stays true after onCl
   vi.useFakeTimers();
   try {
     const onClose = vi.fn();
-    const { container } = render(
+    render(
       <Sheet open side="bottom" onClose={onClose} title="Header title">
         <p>Body</p>
       </Sheet>,
     );
-    const scrim = container.firstElementChild as HTMLElement;
     const panel = screen.getByRole("dialog");
+    const scrim = scrimOf(panel);
     mockPanelHeight(panel, 400);
     const body = screen.getByText("Body");
     const header = screen.getByText("Header title").parentElement!;
@@ -1368,13 +1378,13 @@ test("reopening (open false -> true) clears inline transform and scrim opacity",
   const exit = withRunningExit();
   try {
     const onClose = vi.fn();
-    const { rerender, container } = render(
+    const { rerender } = render(
       <Sheet open side="bottom" onClose={onClose} title="t">
         <p>Body</p>
       </Sheet>,
     );
-    const scrim = container.firstElementChild as HTMLElement;
     const panel = screen.getByRole("dialog");
+    const scrim = scrimOf(panel);
     const body = screen.getByText("Body");
 
     dispatchTouch(body, "touchstart", { touches: [{ identifier: 1, clientY: 100 }] });
@@ -1444,4 +1454,20 @@ test("grab pill ignores pointerdown while closing (open=false during exit)", () 
     addSpy.mockRestore();
     exit.restore();
   }
+});
+
+test("portals to the owning document body so isolated pane stacking contexts cannot trap a Sheet under sidebars", () => {
+  render(
+    <div data-testid="isolated-pane" style={{ isolation: "isolate" }}>
+      <Sheet open side="bottom" onClose={vi.fn()} title="Host actions">
+        <p>Body</p>
+      </Sheet>
+    </div>,
+  );
+  const pane = screen.getByTestId("isolated-pane");
+  const dialog = screen.getByRole("dialog");
+  const scrim = scrimOf(dialog);
+  expect(pane.contains(dialog)).toBe(false);
+  expect(document.body.contains(dialog)).toBe(true);
+  expect(scrim.parentElement).toBe(document.body);
 });

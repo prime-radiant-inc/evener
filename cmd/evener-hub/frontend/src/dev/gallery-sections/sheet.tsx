@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { SidebarIcon } from "../../shell/rail/railIcons";
 import { Button, IconButton, Sheet, type SheetSide, ToolIcon } from "../../widgets";
+import { OverlayPortalContext } from "../../widgets/dialog/OverlayPanel";
 import { GallerySection } from "../GallerySection";
 import styles from "./sheet.module.css";
 
@@ -46,35 +47,37 @@ function SheetDemo({
           Reopen
         </Button>
       )}
-      <Sheet
-        side={side}
-        open={open}
-        onClose={() => setOpen(false)}
-        title={title}
-        hideHeader={hideHeader}
-        dismissControl={
-          leadingDismiss ? { placement: "leading", icon: <SidebarIcon />, label: "Hide Sessions" } : undefined
-        }
-        headerActions={
-          side === "left" && !hideHeader ? (
-            <IconButton
-              label="Sheet details"
-              icon={<ToolIcon kind="info" />}
-              variant="quiet"
-              aria-pressed={showDetails}
-              onClick={() => setShowDetails((shown) => !shown)}
-            />
-          ) : undefined
-        }
-        footer={
-          <Button variant="primary" onClick={() => setOpen(false)}>
-            Done
-          </Button>
-        }
-      >
-        <p>{description}</p>
-        {side === "left" && !hideHeader && showDetails && <p>Header actions share the title row with Close.</p>}
-      </Sheet>
+      <OverlayPortalContext.Provider value={false}>
+        <Sheet
+          side={side}
+          open={open}
+          onClose={() => setOpen(false)}
+          title={title}
+          hideHeader={hideHeader}
+          dismissControl={
+            leadingDismiss ? { placement: "leading", icon: <SidebarIcon />, label: "Hide Sessions" } : undefined
+          }
+          headerActions={
+            side === "left" && !hideHeader ? (
+              <IconButton
+                label="Sheet details"
+                icon={<ToolIcon kind="info" />}
+                variant="quiet"
+                aria-pressed={showDetails}
+                onClick={() => setShowDetails((shown) => !shown)}
+              />
+            ) : undefined
+          }
+          footer={
+            <Button variant="primary" onClick={() => setOpen(false)}>
+              Done
+            </Button>
+          }
+        >
+          <p>{description}</p>
+          {side === "left" && !hideHeader && showDetails && <p>Header actions share the title row with Close.</p>}
+        </Sheet>
+      </OverlayPortalContext.Provider>
     </div>
   );
 }
