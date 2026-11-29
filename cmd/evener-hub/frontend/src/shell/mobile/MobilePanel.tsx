@@ -63,7 +63,6 @@ export function MobilePanel({
   dismissPlacement = "leading",
 }: MobilePanelProps) {
   const panelAnchor = useRef<HTMLSpanElement>(null);
-  const footerHostRef = useRef<HTMLDivElement>(null);
   const focusedPaneId = useWorkspaceStore((s) => s.focusedPaneId);
   const showFooterCreate = !edgeGutter && !compactHeader;
 
@@ -116,9 +115,8 @@ export function MobilePanel({
           headerActions={compactHeader ? undefined : <RailNavigationActions />}
           footer={
             showFooterCreate ? (
-              <div ref={footerHostRef} className={styles.drawerFooter}>
+              <div className={styles.drawerFooter}>
                 <RailCreateButton
-                  containerRef={footerHostRef}
                   onCreate={() => {
                     onClose();
                     navigate("/new");

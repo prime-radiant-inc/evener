@@ -1322,7 +1322,7 @@ function NavigationRail({
       </RailTickProvider>
       {!hideCreateAction && !parentOwnsScroll && (
         <div className={CLASS.railFooter}>
-          <RailCreateButton containerRef={railRef} onCreate={() => navigate("/new")} />
+          <RailCreateButton onCreate={() => navigate("/new")} />
         </div>
       )}
       {pinSectionDialogs.dialogs}

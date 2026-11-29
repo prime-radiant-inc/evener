@@ -543,6 +543,7 @@ async function measureCollapsedChips(page) {
     'Boolean(document.querySelector(\'[data-testid="workspace-column"] [data-pane-scaffold="session:local:p0-s1"]\') && document.querySelector(\'[data-testid="workspace-column"] button[aria-label="Find in session"]\'))',
     "hydrated session pane in desktop workspace",
   );
+  const createButtonClearance = await measureCreateButtonRowClearance(send, "desktop-rail");
   await clickControl(send, '[data-testid="rail-brand"] button[aria-label="Hide sidebar"]');
   await waitForDom(
     send,
@@ -672,11 +673,11 @@ async function measureCollapsedChips(page) {
       };
     })()`,
   );
-  return { single, split, spawn };
+  return { single, split, spawn, createButtonClearance };
 }
 
 function assertCollapsedChips(result, label) {
-  const failures = [];
+  const failures = [...assertCreateButtonRowClearance(result.createButtonClearance).map((f) => `${label}: ${f}`)];
   const { single, split, spawn } = result;
   const w = single.viewport.width;
   const expectedInset = single.viewport.coarse ? 60 : 56;
@@ -1050,6 +1051,7 @@ async function measurePhoneSearchPalette(page) {
     `Boolean((${dialogByTitleExpr})("Sessions") && document.querySelector('[data-testid="rail-filter"]'))`,
     "phone Sessions drawer and inline filter mounted",
   );
+  const phoneDrawerClearance = await measureCreateButtonRowClearance(send, "phone-drawer");
   await clickControl(send, '[data-testid="rail-filter"]');
   await pressKey(send, "k", "KeyK", 75, 2);
   await waitForDom(
@@ -1123,6 +1125,14 @@ async function measurePhoneSearchPalette(page) {
       };
     })()`,
   );
+  await applyViewport(send, { ...MOBILE_VIEWPORT, width: 844, height: 390 });
+  await waitForDom(
+    send,
+    'innerWidth === 844 && innerHeight === 390 && Boolean(document.querySelector("[data-mobile]"))',
+    "regular iPhone landscape 844x390 mounted",
+  );
+  await settleFiniteAnimations(send);
+  const landscapePhoneBoard = await evaluate(send, 'document.querySelector(\'[data-testid="board-column"]\') !== null');
   await applyViewport(send, { ...MOBILE_VIEWPORT, width: 951, height: 669 });
   await waitForDom(
     send,
@@ -1136,6 +1146,7 @@ async function measurePhoneSearchPalette(page) {
     'Boolean(document.querySelector("[data-mobile] [data-pane-scaffold^=\\"session:\\"]") && document.querySelector("[data-mobile] [data-composer]"))',
     "Duo landscape session pane and composer mounted",
   );
+  const tabletBoardClearance = await measureCreateButtonRowClearance(send, "tablet-board-951");
   const landscapeSession = await evaluate(
     send,
     `(() => {
@@ -1182,6 +1193,12 @@ async function measurePhoneSearchPalette(page) {
       `951x669 Duo landscape Safari session did not hide PaneScaffold header, float composer, and keep unfocused board row actions visible/hittable: ${JSON.stringify(landscapeSession)}`,
     );
   }
+  await clickControl(send, '[data-session-overview-ref="local:p0-s1"][data-pane-id]');
+  await waitForOverviewOpen(send, "Duo landscape Safari 951x669 Overview open");
+  const landscapeOverview = await measureOverview(send);
+  const landscapeDesktopWorkspace = await evaluate(send, "Boolean(document.querySelector('[data-desktop-workspace]'))");
+  await clickControl(send, `${OVERVIEW} button[aria-label="Hide Overview"]`);
+  await waitForDom(send, `!document.querySelector(${JSON.stringify(OVERVIEW)})`, "Duo landscape Safari Overview closed");
   await send("Emulation.setTouchEmulationEnabled", { enabled: false });
   await send("Emulation.clearDeviceMetricsOverride");
   await applyViewport(send, { width: 951, height: 669, mobile: false });
@@ -1191,11 +1208,53 @@ async function measurePhoneSearchPalette(page) {
     "desktop workspace mounted",
   );
   const desktop = await measureToast();
-  return { ...beforeToast, toast: withToast.toast, afterEscape, landscape, desktop };
+  return {
+    ...beforeToast,
+    toast: withToast.toast,
+    afterEscape,
+    phoneDrawerClearance,
+    landscapePhoneBoard,
+    tabletBoardClearance,
+    landscapeOverview,
+    landscapeDesktopWorkspace,
+    landscape,
+    desktop,
+  };
 }
 
 function assertPhoneSearchPalette(result) {
-  const failures = [];
+  const failures = [
+    ...assertCreateButtonRowClearance(result.phoneDrawerClearance),
+    ...assertCreateButtonRowClearance(result.tabletBoardClearance),
+  ];
+  if (result.landscapePhoneBoard) {
+    failures.push('iPhone landscape 844x390 unexpectedly mounted [data-testid="board-column"]');
+  }
+  const overview = result.landscapeOverview;
+  const firstTabTop = overview?.categories?.[0]?.box?.top;
+  if (
+    result.landscapeDesktopWorkspace ||
+    !overview ||
+    overview.tablistScrollsX ||
+    overview.categories.length !== 6 ||
+    overview.categories.some(
+      (c) =>
+        c.box.left < -1 ||
+        c.box.right > 951 + 1 ||
+        Math.abs(c.box.top - firstTabTop) > 1 ||
+        !c.label?.fullText ||
+        c.label.clips.length > 0 ||
+        c.label.inlineOverflow,
+    )
+  ) {
+    failures.push(
+      `Duo inner landscape Safari 951x669 Overview tabs clipped or wrong host: ${JSON.stringify({
+        desktopWorkspace: result.landscapeDesktopWorkspace,
+        tablistScrollsX: overview?.tablistScrollsX,
+        categories: overview?.categories,
+      })}`,
+    );
+  }
   if (
     result.viewport.width !== PHONE_PALETTE_VIEWPORT.width ||
     result.viewport.height !== PHONE_PALETTE_VIEWPORT.height
@@ -3592,6 +3651,7 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
       height: r.height,
       cx: r.left + r.width / 2,
       cy: r.top + r.height / 2,
+      pressed: el.getAttribute('aria-pressed'),
     };
   })()`;
 
@@ -3613,94 +3673,146 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
     }
   };
 
-  async function runViewport(viewport, verify) {
+  async function runViewport(viewport, edge, verify) {
     const page = await connectPage(cdpEndpoint, sharedTabId);
     const { send } = page;
+    const safeLeft = edge === "left" ? `${viewport.safeRight}px` : "0px";
+    const safeRight = edge === "right" ? `${viewport.safeRight}px` : "0px";
+    const minLeft = edge === "left" ? 0 : viewport.width - viewport.safeRight;
+    const maxRight = edge === "left" ? viewport.safeRight : viewport.width;
     try {
       await send("Page.addScriptToEvaluateOnNewDocument", {
         source: `try { localStorage.clear(); } catch {}
-          Object.defineProperty(navigator, 'standalone', { value: true });
-          const applySafeRight = () => {
+          Object.defineProperty(navigator, 'standalone', { configurable: true, value: true });
+          const applySafeEdge = () => {
             if (document.documentElement) {
-              document.documentElement.style.setProperty('--home-safe-right', '${viewport.safeRight}px');
+              document.documentElement.style.setProperty('--home-safe-left', ${JSON.stringify(safeLeft)});
+              document.documentElement.style.setProperty('--home-safe-right', ${JSON.stringify(safeRight)});
             }
           };
-          applySafeRight();
-          document.addEventListener('readystatechange', applySafeRight);`,
+          applySafeEdge();
+          document.addEventListener('readystatechange', applySafeEdge);`,
       });
+      await send("Emulation.setEmulatedMedia", { features: [{ name: "display-mode", value: "standalone" }] });
       await applyViewport(send, viewport);
       await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, BOOT);
       await evaluate(send, "window.settledShell");
       await evaluate(
         send,
-        `document.documentElement.style.setProperty('--home-safe-right', '${viewport.safeRight}px');
+        `document.documentElement.style.setProperty('--home-safe-left', ${JSON.stringify(safeLeft)});
+         document.documentElement.style.setProperty('--home-safe-right', ${JSON.stringify(safeRight)});
          window.dispatchEvent(new Event('resize'));`,
       );
       await waitForFonts(send);
       await settleFiniteAnimations(send);
-      return await verify(send, viewport.width - viewport.safeRight, viewport.width);
+      return await verify(send, minLeft, maxRight);
     } finally {
-      await clearViewportOverride(send);
-      page.close();
+      try {
+        await send("Emulation.setEmulatedMedia", { features: [] });
+      } finally {
+        await clearViewportOverride(send);
+        page.close();
+      }
     }
   }
 
-  // 1. Duo outer Home Screen (466x678, 84px right gutter): Sessions stays at one
-  // fixed center across drawer open, session workspace, Overview modal (both
-  // mid-transition and settled), and reopened drawer; Overview stays fixed across
-  // workspace and Overview modal (mid-transition and settled).
-  const outer = await runViewport(DUO_OUTER_HOME_SCREEN, async (send, minLeft, maxRight) => {
-    const drawerSessionsSel = '[role="dialog"] [role="toolbar"][data-home-toolbar="right"] button[aria-label^="Sessions"]';
-    const workspaceToolbarSel = '[role="toolbar"][data-home-toolbar="right"]:not([hidden])';
-    const workspaceSessionsSel = `${workspaceToolbarSel} button[aria-label^="Sessions"]`;
-    const workspaceOverviewSel = `${workspaceToolbarSel} button[aria-label="Overview"]`;
-    const overviewToolbarSel = '[data-testid="activity-sidebar"] [role="toolbar"][data-home-toolbar="right"]';
-    const overviewModalOverviewSel = `${overviewToolbarSel} button[aria-label="Overview"]`;
-    const overviewModalSessionsSel = `${overviewToolbarSel} button[aria-label^="Sessions"]`;
+  // 1. Duo outer Home Screen (466x678, 84px right AND left gutter): Sessions
+  // stays at one fixed center across open drawer, Welcome, Settings, session
+  // workspace, Overview modal (both mid-transition and settled), and reopened
+  // drawer; New session lives in the gutter without a dialog header or in-list
+  // duplicate; Overview stays fixed across workspace and Overview modal with no
+  // header Hide Overview duplicate.
+  const outerByEdge = {};
+  for (const edge of ["right", "left"]) {
+    outerByEdge[edge] = await runViewport(DUO_OUTER_HOME_SCREEN, edge, async (send, minLeft, maxRight) => {
+      const drawerToolbarSel = `[role="dialog"] [role="toolbar"][data-home-toolbar="${edge}"][aria-label="Sessions actions"]`;
+      const drawerSessionsSel = `${drawerToolbarSel} button[aria-label^="Sessions"]`;
+      const drawerNewSessionSel = `${drawerToolbarSel} button[aria-label="New session"]`;
+      const workspaceToolbarSel = `[role="toolbar"][data-home-toolbar="${edge}"]:not([hidden])`;
+      const workspaceSessionsSel = `${workspaceToolbarSel} button[aria-label^="Sessions"]`;
+      const workspaceBackSel = `${workspaceToolbarSel} button[aria-label="Back"]`;
+      const workspaceOverviewSel = `${workspaceToolbarSel} button[aria-label="Overview"]`;
+      const overviewToolbarSel = `[data-testid="activity-sidebar"] [role="toolbar"][data-home-toolbar="${edge}"][aria-label="Overview actions"]`;
+      const overviewModalOverviewSel = `${overviewToolbarSel} button[aria-label="Overview"]`;
+      const overviewModalSessionsSel = `${overviewToolbarSel} button[aria-label^="Sessions"]`;
 
-    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(drawerSessionsSel)}))`, "Duo drawer gutter Sessions");
-    const drawerSessions = await evaluate(send, readCenter(drawerSessionsSel));
-    assertGutterCenter("outer drawer Sessions", drawerSessions, null, minLeft, maxRight);
+      await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(drawerSessionsSel)}))`, `Duo ${edge} drawer gutter Sessions`);
+      const drawerSessions = await evaluate(send, readCenter(drawerSessionsSel));
+      const drawerNewSession = await evaluate(send, readCenter(drawerNewSessionSel));
+      assertGutterCenter(`outer ${edge} drawer Sessions`, drawerSessions, null, minLeft, maxRight);
+      assertGutterCenter(`outer ${edge} drawer New session`, drawerNewSession, null, minLeft, maxRight);
+      const drawerLeaks = await evaluate(
+        send,
+        `({
+          inListNewSession: Boolean(document.querySelector('[data-testid="rail-new-session"]')),
+          hasDialogHeader: Boolean(document.querySelector('[role="dialog"] header')),
+        })`,
+      );
+      if (drawerLeaks.inListNewSession || drawerLeaks.hasDialogHeader) {
+        throw new Error(`Duo ${edge} drawer leaked in-list create or dialog header: ${JSON.stringify(drawerLeaks)}`);
+      }
 
-    await evaluate(send, "window.overviewPane('other')");
-    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(workspaceOverviewSel)}))`, "Duo workspace gutter Overview");
-    await settleFiniteAnimations(send);
-    const workspaceSessions = await evaluate(send, readCenter(workspaceSessionsSel));
-    const workspaceOverview = await evaluate(send, readCenter(workspaceOverviewSel));
-    assertGutterCenter("outer workspace Sessions", workspaceSessions, drawerSessions, minLeft, maxRight);
-    assertGutterCenter("outer workspace Overview", workspaceOverview, null, minLeft, maxRight);
+      await clickControl(send, drawerSessionsSel);
+      await waitForDom(
+        send,
+        `!document.querySelector('[role="dialog"]') && Boolean(document.querySelector(${JSON.stringify(workspaceSessionsSel)}))`,
+        `Duo ${edge} Welcome gutter`,
+      );
+      await settleFiniteAnimations(send);
+      const welcomeSessions = await evaluate(send, readCenter(workspaceSessionsSel));
+      assertGutterCenter(`outer ${edge} Welcome Sessions`, welcomeSessions, drawerSessions, minLeft, maxRight);
 
-    await clickControl(send, workspaceOverviewSel);
-    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(overviewModalOverviewSel)}))`, "Duo Overview gutter");
-    const overviewImmediate = {
-      overview: await evaluate(send, readCenter(overviewModalOverviewSel)),
-      sessions: await evaluate(send, readCenter(overviewModalSessionsSel)),
-    };
-    assertGutterCenter("outer Overview modal Overview (immediate)", overviewImmediate.overview, workspaceOverview, minLeft, maxRight);
-    assertGutterCenter("outer Overview modal Sessions (immediate)", overviewImmediate.sessions, drawerSessions, minLeft, maxRight);
-    await settleFiniteAnimations(send);
-    const overviewSettled = {
-      overview: await evaluate(send, readCenter(overviewModalOverviewSel)),
-      sessions: await evaluate(send, readCenter(overviewModalSessionsSel)),
-    };
-    assertGutterCenter("outer Overview modal Overview (settled)", overviewSettled.overview, workspaceOverview, minLeft, maxRight);
-    assertGutterCenter("outer Overview modal Sessions (settled)", overviewSettled.sessions, drawerSessions, minLeft, maxRight);
+      await evaluate(send, "import('/src/shell/routing.ts').then(({ navigate }) => navigate('/settings'))");
+      await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(workspaceBackSel)}))`, `Duo ${edge} Settings gutter Back`);
+      await settleFiniteAnimations(send);
+      const settingsSessions = await evaluate(send, readCenter(workspaceSessionsSel));
+      assertGutterCenter(`outer ${edge} Settings Sessions`, settingsSessions, drawerSessions, minLeft, maxRight);
 
-    await clickControl(send, overviewModalSessionsSel);
-    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(drawerSessionsSel)}))`, "Duo reopened drawer Sessions");
-    const reopenedImmediate = await evaluate(send, readCenter(drawerSessionsSel));
-    assertGutterCenter("outer reopened drawer Sessions (immediate)", reopenedImmediate, drawerSessions, minLeft, maxRight);
-    await settleFiniteAnimations(send);
-    const reopenedSettled = await evaluate(send, readCenter(drawerSessionsSel));
-    assertGutterCenter("outer reopened drawer Sessions (settled)", reopenedSettled, drawerSessions, minLeft, maxRight);
+      await evaluate(send, "window.overviewPane('other')");
+      await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(workspaceOverviewSel)}))`, `Duo ${edge} workspace gutter Overview`);
+      await settleFiniteAnimations(send);
+      const workspaceSessions = await evaluate(send, readCenter(workspaceSessionsSel));
+      const workspaceOverview = await evaluate(send, readCenter(workspaceOverviewSel));
+      assertGutterCenter(`outer ${edge} workspace Sessions`, workspaceSessions, drawerSessions, minLeft, maxRight);
+      assertGutterCenter(`outer ${edge} workspace Overview`, workspaceOverview, null, minLeft, maxRight);
 
-    return { drawerSessions, workspaceSessions, workspaceOverview, overviewSettled, reopenedSettled };
-  });
+      await clickControl(send, workspaceOverviewSel);
+      await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(overviewModalOverviewSel)}))`, `Duo ${edge} Overview gutter`);
+      const overviewImmediate = {
+        overview: await evaluate(send, readCenter(overviewModalOverviewSel)),
+        sessions: await evaluate(send, readCenter(overviewModalSessionsSel)),
+      };
+      assertGutterCenter(`outer ${edge} Overview modal Overview (immediate)`, overviewImmediate.overview, workspaceOverview, minLeft, maxRight);
+      assertGutterCenter(`outer ${edge} Overview modal Sessions (immediate)`, overviewImmediate.sessions, drawerSessions, minLeft, maxRight);
+      await settleFiniteAnimations(send);
+      const overviewSettled = {
+        overview: await evaluate(send, readCenter(overviewModalOverviewSel)),
+        sessions: await evaluate(send, readCenter(overviewModalSessionsSel)),
+        inHeaderClose: await evaluate(send, `Boolean(document.querySelector('[data-testid="activity-sidebar"] button[aria-label="Hide Overview"]'))`),
+      };
+      assertGutterCenter(`outer ${edge} Overview modal Overview (settled)`, overviewSettled.overview, workspaceOverview, minLeft, maxRight);
+      assertGutterCenter(`outer ${edge} Overview modal Sessions (settled)`, overviewSettled.sessions, drawerSessions, minLeft, maxRight);
+      if (overviewSettled.overview.pressed !== "true" || overviewSettled.inHeaderClose) {
+        throw new Error(`Duo ${edge} Overview modal pressed/header contract failed: ${JSON.stringify(overviewSettled)}`);
+      }
+
+      await clickControl(send, overviewModalSessionsSel);
+      await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(drawerSessionsSel)}))`, `Duo ${edge} reopened drawer Sessions`);
+      const reopenedImmediate = await evaluate(send, readCenter(drawerSessionsSel));
+      assertGutterCenter(`outer ${edge} reopened drawer Sessions (immediate)`, reopenedImmediate, drawerSessions, minLeft, maxRight);
+      await settleFiniteAnimations(send);
+      const reopenedSettled = await evaluate(send, readCenter(drawerSessionsSel));
+      assertGutterCenter(`outer ${edge} reopened drawer Sessions (settled)`, reopenedSettled, drawerSessions, minLeft, maxRight);
+
+      return { drawerSessions, workspaceSessions, workspaceOverview, overviewSettled, reopenedSettled };
+    });
+  }
 
   // 2. Duo inner landscape Home Screen (951x669, 84px right gutter): Board stays
-  // at one fixed center across open, collapsed, and Overview modal, and Overview
+  // at one fixed center across open, collapsed, and Overview modal, keeps
+  // aria-pressed accurate without duplicating inside rail-brand, and Overview
   // stays fixed between workspace and Overview modal.
-  const landscape = await runViewport(DUO_INNER_LANDSCAPE_HOME_SCREEN, async (send, minLeft, maxRight) => {
+  const landscape = await runViewport(DUO_INNER_LANDSCAPE_HOME_SCREEN, "right", async (send, minLeft, maxRight) => {
     const workspaceToolbarSel = '[role="toolbar"][data-home-toolbar="right"]:not([hidden])';
     const workspaceBoardSel = `${workspaceToolbarSel} button[aria-label^="Board"]`;
     const workspaceOverviewSel = `${workspaceToolbarSel} button[aria-label="Overview"]`;
@@ -3713,14 +3825,21 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
     await settleFiniteAnimations(send);
     const boardOpen = await evaluate(send, readCenter(workspaceBoardSel));
     const workspaceOverview = await evaluate(send, readCenter(workspaceOverviewSel));
+    const inRailBrand = await evaluate(send, `Boolean(document.querySelector('[data-testid="rail-brand"] [data-testid="board-toggle"]'))`);
     assertGutterCenter("landscape open Board", boardOpen, null, minLeft, maxRight);
     assertGutterCenter("landscape workspace Overview", workspaceOverview, null, minLeft, maxRight);
+    if (inRailBrand || boardOpen.pressed !== "true") {
+      throw new Error(`Duo landscape open Board contract failed: inRailBrand=${inRailBrand} board=${JSON.stringify(boardOpen)}`);
+    }
 
     await clickControl(send, workspaceBoardSel);
     await waitForDom(send, `document.querySelector('[data-testid="board-split"]')?.getAttribute('data-board') === 'collapsed'`, "Duo landscape board collapsed");
     await settleFiniteAnimations(send);
     const boardCollapsed = await evaluate(send, readCenter(workspaceBoardSel));
     assertGutterCenter("landscape collapsed Board", boardCollapsed, boardOpen, minLeft, maxRight);
+    if (boardCollapsed.pressed !== "false") {
+      throw new Error(`Duo landscape collapsed Board aria-pressed=${boardCollapsed.pressed}, want false`);
+    }
 
     await clickControl(send, workspaceOverviewSel);
     await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(overviewOverviewSel)}))`, "Duo landscape Overview gutter");
@@ -3733,7 +3852,7 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
     return { boardOpen, boardCollapsed, workspaceOverview, overviewBoard, overviewOverview };
   });
 
-  console.log(`shellguard Duo Home Screen gutter: ${JSON.stringify({ outer: { sessions: outer.drawerSessions, overview: outer.workspaceOverview }, landscape: { board: landscape.boardOpen, overview: landscape.workspaceOverview } })}`);
+  console.log(`shellguard Duo Home Screen gutter: ${JSON.stringify({ outerRight: { sessions: outerByEdge.right.drawerSessions, overview: outerByEdge.right.workspaceOverview }, outerLeft: { sessions: outerByEdge.left.drawerSessions, overview: outerByEdge.left.workspaceOverview }, landscape: { board: landscape.boardOpen, overview: landscape.workspaceOverview } })}`);
 }
 
 async function measureCreateButtonRowClearance(send, label) {
@@ -3831,412 +3950,6 @@ function assertCreateButtonRowClearance(sample) {
     failures.push(
       `${sample.label}: rail-new-session overlaps ${sample.overlaps.length} visible row '...' trigger(s): ${JSON.stringify(sample.overlaps[0])}`,
     );
-  }
-  return failures;
-}
-
-async function withIsolatedShellPage(cdpEndpoint, vitePort, viewport, options, fn) {
-  const browser = await connectBrowser(cdpEndpoint);
-  let browserContextId;
-  let page;
-  try {
-    ({ browserContextId } = (await browser.send("Target.createBrowserContext", { disposeOnDetach: true })).result);
-    const { targetId } = (await browser.send("Target.createTarget", { url: "about:blank", browserContextId })).result;
-    page = await connectPage(cdpEndpoint, targetId);
-    const { send } = page;
-    const standalone = Boolean(options?.standalone);
-    const safeLeft = options?.edge === "left" ? "84px" : "0px";
-    const safeRight = options?.edge === "right" ? "84px" : "0px";
-    await send("Page.addScriptToEvaluateOnNewDocument", {
-      source: `
-        try { localStorage.clear(); } catch {}
-        ${
-          standalone
-            ? `
-          Object.defineProperty(navigator, 'standalone', { configurable: true, value: true });
-          const applySafe = () => {
-            if (!document.documentElement) return false;
-            document.documentElement.style.setProperty('--home-safe-left', ${JSON.stringify(safeLeft)});
-            document.documentElement.style.setProperty('--home-safe-right', ${JSON.stringify(safeRight)});
-            return true;
-          };
-          if (!applySafe()) {
-            new MutationObserver((_, obs) => {
-              if (applySafe()) obs.disconnect();
-            }).observe(document, { childList: true });
-          }
-        `
-            : ""
-        }
-      `,
-    });
-    await applyViewport(send, viewport);
-    if (standalone) {
-      await send("Emulation.setEmulatedMedia", { features: [{ name: "display-mode", value: "standalone" }] });
-    }
-    await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, BOOT);
-    await evaluate(send, "window.settledShell");
-    await waitForFonts(send);
-    await settleFiniteAnimations(send);
-    return await fn(page);
-  } finally {
-    try {
-      if (page) {
-        try {
-          await clearViewportOverride(page.send);
-        } finally {
-          page.close();
-        }
-      }
-    } finally {
-      try {
-        if (browserContextId) await browser.send("Target.disposeBrowserContext", { browserContextId });
-      } finally {
-        browser.close();
-      }
-    }
-  }
-}
-
-async function checkDuoGutterSymmetry(cdpEndpoint, vitePort) {
-  const failures = [];
-  for (const edge of ["right", "left"]) {
-    const duoOuter = { width: 466, height: 678, mobile: true, touch: true };
-    try {
-      const sample = await withIsolatedShellPage(
-        cdpEndpoint,
-        vitePort,
-        duoOuter,
-        { standalone: true, edge },
-        async ({ send }) => {
-          const toolbarLabel = {
-            "sessions-drawer": "Sessions actions",
-            welcome: "Workspace actions",
-            navigation: "Workspace actions",
-            session: "Conversation actions",
-            overview: "Overview actions",
-          };
-          const gutterSel = (mode) =>
-            `[role="toolbar"][data-home-toolbar="${edge}"][aria-label="${toolbarLabel[mode]}"]:not([hidden])`;
-          const readButton = (selector) =>
-            evaluate(
-              send,
-              `(() => {
-                const el = document.querySelector(${JSON.stringify(selector)});
-                if (!el) return null;
-                const r = el.getBoundingClientRect();
-                return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, pressed: el.getAttribute('aria-pressed') };
-              })()`,
-            );
-          await waitForDom(
-            send,
-            `document.querySelector(${JSON.stringify(gutterSel("sessions-drawer"))})`,
-            `Duo ${edge} open drawer gutter`,
-          );
-          await settleFiniteAnimations(send);
-          const openDrawer = {
-            sessions: await readButton(`${gutterSel("sessions-drawer")} button[aria-label^="Sessions"]`),
-            newSession: await readButton(`${gutterSel("sessions-drawer")} button[aria-label="New session"]`),
-            inListNewSession: await evaluate(
-              send,
-              `Boolean(document.querySelector('[data-testid="rail-new-session"]'))`,
-            ),
-            hasDialogHeader: await evaluate(send, `Boolean(document.querySelector('[role="dialog"] header'))`),
-          };
-          await clickControl(send, `${gutterSel("sessions-drawer")} button[aria-label^="Sessions"]`);
-          await waitForDom(
-            send,
-            `!document.querySelector('[role="dialog"]') && document.querySelector(${JSON.stringify(gutterSel("welcome"))})`,
-            `Duo ${edge} Welcome gutter`,
-          );
-          await settleFiniteAnimations(send);
-          const welcomeSessions = await readButton(`${gutterSel("welcome")} button[aria-label^="Sessions"]`);
-          await evaluate(send, `import('/src/shell/routing.ts').then(({ navigate }) => navigate('/settings'))`);
-          await waitForDom(
-            send,
-            `document.querySelector(${JSON.stringify(`${gutterSel("navigation")} button[aria-label="Back"]`)})`,
-            `Duo ${edge} Settings gutter`,
-          );
-          await settleFiniteAnimations(send);
-          const settingsSessions = await readButton(`${gutterSel("navigation")} button[aria-label^="Sessions"]`);
-          await evaluate(send, "window.overviewPane('other')");
-          await waitForDom(
-            send,
-            `document.querySelector(${JSON.stringify(`${gutterSel("session")} button[aria-label="Overview"]`)})`,
-            `Duo ${edge} Session gutter`,
-          );
-          await settleFiniteAnimations(send);
-          const closedSession = {
-            sessions: await readButton(`${gutterSel("session")} button[aria-label^="Sessions"]`),
-            overview: await readButton(`${gutterSel("session")} button[aria-label="Overview"]`),
-          };
-          await clickControl(send, `${gutterSel("session")} button[aria-label="Overview"]`);
-          await waitForOverviewOpen(send, `Duo ${edge} Overview open`);
-          await waitForDom(
-            send,
-            `document.querySelector(${JSON.stringify(gutterSel("overview"))}) && getComputedStyle(document.querySelector('[data-testid="activity-sidebar"]')).transform === 'none'`,
-            `Duo ${edge} Overview gutter`,
-          );
-          await settleFiniteAnimations(send);
-          const openOverview = {
-            sessions: await readButton(`${gutterSel("overview")} button[aria-label^="Sessions"]`),
-            overview: await readButton(`${gutterSel("overview")} button[aria-label="Overview"]`),
-            inHeaderClose: await evaluate(
-              send,
-              `Boolean(document.querySelector('[data-testid="activity-sidebar"] button[aria-label="Hide Overview"]'))`,
-            ),
-          };
-          return { openDrawer, welcomeSessions, settingsSessions, closedSession, openOverview };
-        },
-      );
-      const inGutter = (box) =>
-        Boolean(box) && (edge === "right" ? box.left >= duoOuter.width - 84 - 1 : box.right <= 84 + 1);
-      if (
-        !inGutter(sample.openDrawer.newSession) ||
-        sample.openDrawer.inListNewSession ||
-        sample.openDrawer.hasDialogHeader
-      ) {
-        failures.push(
-          `Duo PWA ${edge} drawer New session/header contract failed: ${JSON.stringify(sample.openDrawer)}`,
-        );
-      }
-      if (
-        !inGutter(sample.openOverview.overview) ||
-        sample.openOverview.overview.pressed !== "true" ||
-        sample.openOverview.inHeaderClose ||
-        Math.abs(sample.openOverview.overview.top - sample.closedSession.overview.top) > 2
-      ) {
-        failures.push(
-          `Duo PWA ${edge} Overview gutter slot drifted or leaked header close: closed=${JSON.stringify(sample.closedSession.overview)} open=${JSON.stringify(sample.openOverview)}`,
-        );
-      }
-      const base = sample.closedSession.sessions;
-      for (const [stateName, rect] of [
-        ["openDrawer", sample.openDrawer.sessions],
-        ["welcome", sample.welcomeSessions],
-        ["settings", sample.settingsSessions],
-        ["openOverview", sample.openOverview.sessions],
-      ]) {
-        if (
-          !inGutter(base) ||
-          !inGutter(rect) ||
-          Math.abs(rect.top - base.top) > 2 ||
-          Math.abs(rect.left - base.left) > 2
-        ) {
-          failures.push(
-            `Duo PWA ${edge} Sessions slot jumped >2px between closedSession and ${stateName}: base=${JSON.stringify(base)} ${stateName}=${JSON.stringify(rect)}`,
-          );
-        }
-      }
-      console.log(`shellguard Duo PWA ${edge} gutter: PASS`);
-    } catch (error) {
-      failures.push(`Duo PWA ${edge} gutter: ${error.message}`);
-    }
-  }
-
-  const duoInnerLandscape = { width: 951, height: 669, mobile: true, touch: true };
-  try {
-    const innerSample = await withIsolatedShellPage(
-      cdpEndpoint,
-      vitePort,
-      duoInnerLandscape,
-      { standalone: true, edge: "right" },
-      async ({ send }) => {
-        await evaluate(send, "window.overviewPane('other')");
-        const boardBtnSel =
-          '[role="toolbar"][data-home-toolbar="right"][aria-label="Conversation actions"]:not([hidden]) [data-testid="board-toggle"]';
-        await waitForDom(
-          send,
-          `document.querySelector('[data-testid="board-split"][data-board="visible"]') && document.querySelector(${JSON.stringify(boardBtnSel)})`,
-          "duo-inner-landscape-pwa split board and right-gutter Board toggle",
-        );
-        await settleFiniteAnimations(send);
-        const open = await evaluate(
-          send,
-          `(() => {
-            const btn = document.querySelector(${JSON.stringify(boardBtnSel)});
-            const r = btn.getBoundingClientRect();
-            return {
-              rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
-              pressed: btn.getAttribute('aria-pressed'),
-              inRailBrand: Boolean(document.querySelector('[data-testid="rail-brand"] [data-testid="board-toggle"]')),
-            };
-          })()`,
-        );
-        await clickControl(send, boardBtnSel);
-        await waitForDom(
-          send,
-          `document.querySelector('[data-testid="board-split"][data-board="collapsed"]')`,
-          "duo-inner-landscape-pwa board collapsed",
-        );
-        await settleFiniteAnimations(send);
-        const collapsed = await evaluate(
-          send,
-          `(() => {
-            const btn = document.querySelector(${JSON.stringify(boardBtnSel)});
-            const r = btn.getBoundingClientRect();
-            return {
-              rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
-              pressed: btn.getAttribute('aria-pressed'),
-            };
-          })()`,
-        );
-        return { open, collapsed };
-      },
-    );
-    if (
-      innerSample.open.inRailBrand ||
-      innerSample.open.pressed !== "true" ||
-      innerSample.collapsed.pressed !== "false" ||
-      innerSample.open.rect.left < duoInnerLandscape.width - 84 - 1 ||
-      Math.abs(innerSample.open.rect.top - innerSample.collapsed.rect.top) > 2 ||
-      Math.abs(innerSample.open.rect.left - innerSample.collapsed.rect.left) > 2
-    ) {
-      failures.push(`duo-inner-landscape-pwa right-gutter Board toggle drifted: ${JSON.stringify(innerSample)}`);
-    } else {
-      console.log(`shellguard duo-inner-landscape-pwa gutter: PASS`);
-    }
-  } catch (error) {
-    failures.push(`duo-inner-landscape-pwa gutter: ${error.message}`);
-  }
-  return failures;
-}
-
-async function checkNavigationAndFooterLocks(cdpEndpoint, vitePort) {
-  const failures = [];
-  try {
-    await withIsolatedShellPage(cdpEndpoint, vitePort, VIEWPORT, {}, async ({ send }) => {
-      // 1. Desktop non-gutter Rail + New session clearance.
-      failures.push(...assertCreateButtonRowClearance(await measureCreateButtonRowClearance(send, "desktop-1400")));
-
-      // 2. Phone web drawer top-left Hide Sessions symmetry on Welcome & Session + footer row clearance.
-      await applyViewport(send, MOBILE_VIEWPORT);
-      await waitForDom(
-        send,
-        `innerWidth === ${MOBILE_VIEWPORT.width} && document.querySelector('[role="dialog"]:not([data-motion="opening"]) header button[aria-label="Hide Sessions"]')`,
-        "phone Welcome auto-opened drawer with Hide Sessions",
-      );
-      await settleFiniteAnimations(send);
-      failures.push(...assertCreateButtonRowClearance(await measureCreateButtonRowClearance(send, "phone-drawer-390")));
-      const readBox = (sel) =>
-        evaluate(
-          send,
-          `(() => {
-            const el = document.querySelector(${JSON.stringify(sel)});
-            if (!el) return null;
-            const r = el.getBoundingClientRect();
-            return { left: r.left, top: r.top, width: r.width, height: r.height, hasSvg: Boolean(el.querySelector('svg')) };
-          })()`,
-        );
-      const checkHideMatchesOpener = (surface, openBox, hideBox) => {
-        if (
-          !hideBox?.hasSvg ||
-          !openBox ||
-          Math.abs(hideBox.left - openBox.left) > 4 ||
-          Math.abs(hideBox.top - openBox.top) > 4
-        ) {
-          failures.push(
-            `phone ${surface} Hide Sessions top-left drifted >4px from opener: open=${JSON.stringify(openBox)} hide=${JSON.stringify(hideBox)}`,
-          );
-        }
-      };
-      const hideOnWelcome = await readBox('[role="dialog"] header button[aria-label="Hide Sessions"]');
-      await clickControl(send, '[role="dialog"] header button[aria-label="Hide Sessions"]');
-      await waitForDom(
-        send,
-        `!document.querySelector('[role="dialog"]') && document.querySelector('[data-testid="topbar"] button[aria-label^="Sessions"]')`,
-        "phone Welcome drawer closed",
-      );
-      await settleFiniteAnimations(send);
-      const openOnWelcome = await readBox('[data-testid="topbar"] button[aria-label^="Sessions"]');
-      checkHideMatchesOpener("Welcome", openOnWelcome, hideOnWelcome);
-
-      await evaluate(send, "window.overviewPane('other')");
-      await waitForDom(
-        send,
-        `document.querySelector('[data-testid="topbar"][data-session="true"] button[aria-label^="Sessions"]')`,
-        "phone Session topbar Sessions button",
-      );
-      await settleFiniteAnimations(send);
-      const openOnSession = await readBox('[data-testid="topbar"] button[aria-label^="Sessions"]');
-      await clickControl(send, '[data-testid="topbar"] button[aria-label^="Sessions"]');
-      await waitForDom(
-        send,
-        `document.querySelector('[role="dialog"]:not([data-motion="opening"]) header button[aria-label="Hide Sessions"]')`,
-        "phone Session drawer opened",
-      );
-      await settleFiniteAnimations(send);
-      const hideOnSession = await readBox('[role="dialog"] header button[aria-label="Hide Sessions"]');
-      checkHideMatchesOpener("Session", openOnSession, hideOnSession);
-      await clickControl(send, '[role="dialog"] header button[aria-label="Hide Sessions"]');
-      await waitForDom(send, `!document.querySelector('[role="dialog"]')`, "phone Session drawer closed");
-
-      // 3. Regular iPhone landscape (844x390) stays single-pane (no split board).
-      await applyViewport(send, { width: 844, height: 390, mobile: true, touch: true });
-      await waitForDom(
-        send,
-        `innerWidth === 844 && innerHeight === 390 && document.querySelector('[data-mobile]')`,
-        "iPhone landscape 844x390",
-      );
-      await settleFiniteAnimations(send);
-      const hasLandscapeBoard = await evaluate(send, `document.querySelector('[data-testid="board-column"]') !== null`);
-      if (hasLandscapeBoard) {
-        failures.push('iPhone landscape 844x390 unexpectedly mounted [data-testid="board-column"]');
-      }
-
-      // 4. Duo inner landscape Safari (951x669) enters Tablet Split with zero Overview tab clipping + Board footer clearance.
-      await applyViewport(send, { width: 951, height: 669, mobile: true, touch: true });
-      await waitForDom(
-        send,
-        `innerWidth === 951 && innerHeight === 669 && document.querySelector('[data-mobile] [data-testid="board-split"][data-board="visible"] [data-testid="board-column"]')`,
-        "Duo inner landscape Safari 951x669 Tablet Split",
-      );
-      await settleFiniteAnimations(send);
-      failures.push(...assertCreateButtonRowClearance(await measureCreateButtonRowClearance(send, "tablet-board-951")));
-      await clickControl(send, '[data-session-overview-ref="local:p0-s1"][data-pane-id]');
-      await waitForOverviewOpen(send, "Duo inner landscape Safari Overview open");
-      const safariTabs = await evaluate(
-        send,
-        `(() => {
-          const aside = document.querySelector(${JSON.stringify(OVERVIEW)});
-          const measure = ${fullTextMeasurement.toString()};
-          const tablist = aside.querySelector('[role="tablist"]');
-          const tabs = [...aside.querySelectorAll('[role="tab"]')];
-          const boxes = tabs.map(el => {
-            const r = el.getBoundingClientRect();
-            return { left: r.left, right: r.right, top: r.top, width: r.width };
-          });
-          const labels = tabs.map(el => {
-            const line = (el.firstElementChild?.children ?? el.children)[0];
-            return measure(line, line?.textContent);
-          });
-          return {
-            desktopWorkspace: Boolean(document.querySelector('[data-desktop-workspace]')),
-            scrollsX: Boolean(tablist && tablist.scrollWidth > tablist.clientWidth + 1),
-            boxes,
-            labels,
-          };
-        })()`,
-      );
-      if (
-        safariTabs.desktopWorkspace ||
-        safariTabs.scrollsX ||
-        safariTabs.boxes.length !== 6 ||
-        safariTabs.boxes.some(
-          (b) => b.left < -1 || b.right > 951 + 1 || Math.abs(b.top - safariTabs.boxes[0].top) > 1,
-        ) ||
-        safariTabs.labels.some((l) => !l.fullText || l.clips.length > 0 || l.inlineOverflow)
-      ) {
-        failures.push(
-          `Duo inner landscape Safari 951x669 Overview tabs clipped or wrong host: ${JSON.stringify(safariTabs)}`,
-        );
-      }
-    });
-    if (failures.length === 0) {
-      console.log("shellguard navigation & footer clearance locks: PASS");
-    }
-  } catch (error) {
-    failures.push(`navigation & footer clearance locks: ${error.message}`);
   }
   return failures;
 }
@@ -4457,8 +4170,6 @@ async function main() {
     failures.push(...(await checkSessionHoverCards(cdpEndpoint, vitePort)));
     failures.push(...(await checkSettingsGeometry(cdpEndpoint, vitePort)));
     failures.push(...(await checkTopBarDrawerPlacement(cdpEndpoint, vitePort)));
-    failures.push(...(await checkDuoGutterSymmetry(cdpEndpoint, vitePort)));
-    failures.push(...(await checkNavigationAndFooterLocks(cdpEndpoint, vitePort)));
     if (failures.length === 0) {
       console.log(
         `shellguard ok: document ${result.document.scrollHeight}px in a ${result.viewport.height}px viewport, ` +
