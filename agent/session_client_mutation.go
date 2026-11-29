@@ -421,7 +421,7 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 			if promoteErr != nil {
 				delete(snapshot.BudgetReservations, record.ClientMutationID)
 				rejectClientMutation(record, appwire.InternalError("materialize attached files: "+promoteErr.Error()))
-				return nil
+				return nil //nolint:nilerr // promotion failure is committed as a durable journaled rejection
 			}
 			record.Files = append(record.Files, files...)
 			if effect == nil {

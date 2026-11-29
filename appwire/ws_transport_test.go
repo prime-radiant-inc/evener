@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -501,6 +502,55 @@ func newGatedConnGate() *gatedConnGate {
 	return &gatedConnGate{entered: make(chan int, 16), release: make(chan struct{})}
 }
 
+// pipeListener is an in-memory net.Listener backed by net.Pipe so websocket
+// tests can run inside testing/synctest with fully durable blocking.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{conns: make(chan net.Conn, 1), closed: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+func (l *pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.closed:
+		_ = client.Close()
+		_ = server.Close()
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		_ = client.Close()
+		_ = server.Close()
+		return nil, ctx.Err()
+	}
+}
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
 // admit releases one held payload write.
 func (g *gatedConnGate) admit() { g.release <- struct{}{} }
 
@@ -561,131 +611,143 @@ func (c *gatedWriteConn) Write(p []byte) (int, error) {
 // ping's pong past its 5s bound. Writing in wsSendChunkBytes frames releases
 // the lock between frames while still sending one WebSocket message.
 func TestWSTransportSendFragmentsLargePayloadAndAllowsPing(t *testing.T) {
-	const payloadBytes = 3 << 20
-	gate := newGatedConnGate()
-	sendResult := make(chan error, 1)
-	want := ResponseMessage(NewIntID(7), json.RawMessage(`{"pad":"`+strings.Repeat("x", payloadBytes)+`"}`))
+	synctest.Test(t, func(t *testing.T) {
+		const payloadBytes = 3 << 20
+		gate := newGatedConnGate()
+		sendResult := make(chan error, 1)
+		recvDone := make(chan struct{})
+		want := ResponseMessage(NewIntID(7), json.RawMessage(`{"pad":"`+strings.Repeat("x", payloadBytes)+`"}`))
 
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			sendResult <- err
-			return
-		}
-		transport := NewWSTransport(conn)
-		// The client's ping is answered by this read loop's pong, which needs
-		// the connection's write lock.
-		go func() {
-			for {
-				if _, err := transport.Recv(context.Background()); err != nil {
-					return
-				}
+		pipes := newPipeListener()
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				sendResult <- err
+				close(recvDone)
+				return
 			}
+			transport := NewWSTransport(conn)
+			// The client's ping is answered by this read loop's pong, which needs
+			// the connection's write lock.
+			go func() {
+				defer close(recvDone)
+				for {
+					if _, err := transport.Recv(context.Background()); err != nil {
+						return
+					}
+				}
+			}()
+			sendResult <- transport.Send(context.Background(), want)
+		}))
+		server.Listener = &gatedConnListener{Listener: pipes, gate: gate}
+		server.Start()
+		defer func() {
+			server.Close()
+			<-recvDone
 		}()
-		sendResult <- transport.Send(context.Background(), want)
-	}))
-	server.Listener = &gatedConnListener{Listener: server.Listener, gate: gate}
-	server.Start()
-	defer server.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	clientConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	clientConn.SetReadLimit(appWireWebSocketReadLimit)
-	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		httpClient := &http.Client{Transport: &http.Transport{DialContext: pipes.dial, DisableKeepAlives: true}}
+		clientConn, _, err := websocket.Dial(ctx, "ws://pipe", &websocket.DialOptions{HTTPClient: httpClient})
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		clientConn.SetReadLimit(appWireWebSocketReadLimit)
+		defer func() {
+			gate.admitAll()
+			_ = clientConn.CloseNow()
+		}()
+
+		readDone := make(chan []byte, 1)
+		readErr := make(chan error, 1)
+		go func() {
+			// Read drains the unbuffered pipe so the initial header flush reaches
+			// the payload write gate, and also processes the pong for Ping.
+			_, data, err := clientConn.Read(ctx)
+			if err != nil {
+				readErr <- err
+				return
+			}
+			readDone <- data
+		}()
+
+		// The first frame's payload is inside the connection's write lock here.
+		var firstFrame int
+		select {
+		case firstFrame = <-gate.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the transport never started writing the message")
+		}
+		if firstFrame >= wsSendChunkBytes {
+			t.Fatalf("one frame carried %d payload bytes, want at most one %d-byte chunk: the message was not fragmented", firstFrame, wsSendChunkBytes)
+		}
+
+		pingCtx, cancelPing := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancelPing()
+		pingDone := make(chan error, 1)
+		go func() { pingDone <- clientConn.Ping(pingCtx) }()
+
+		// Wait until every goroutine in the bubble is durably blocked: the first
+		// fragment is held on gate.release, the server's read loop has read the
+		// ping, and its pong is queued on coder/websocket's writeFrameLock.
+		synctest.Wait()
+		select {
+		case err := <-pingDone:
+			t.Fatalf("the peer ping completed while one frame still held the write lock: %v", err)
+		default:
+		}
+
+		// Admit exactly one frame. The queued pong takes the write lock ahead of
+		// the next frame, so the ping completes while the message is still being
+		// written.
+		gate.admit()
+		select {
+		case err := <-pingDone:
+			if err != nil {
+				t.Fatalf("peer ping during a fragmented write: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the peer ping did not complete between frame writes: the write lock was held for the whole message")
+		}
+		select {
+		case err := <-sendResult:
+			t.Fatalf("the send completed before the ping: %v", err)
+		default:
+		}
+
 		gate.admitAll()
-		_ = clientConn.Close(websocket.StatusNormalClosure, "")
-	}()
-
-	// The first frame's payload is inside the connection's write lock here.
-	var firstFrame int
-	select {
-	case firstFrame = <-gate.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the transport never started writing the message")
-	}
-	if firstFrame >= wsSendChunkBytes {
-		t.Fatalf("one frame carried %d payload bytes, want at most one %d-byte chunk: the message was not fragmented", firstFrame, wsSendChunkBytes)
-	}
-
-	readDone := make(chan []byte, 1)
-	readErr := make(chan error, 1)
-	go func() {
-		// Read also processes the pong for the concurrent Ping.
-		_, data, err := clientConn.Read(ctx)
-		if err != nil {
-			readErr <- err
-			return
+		select {
+		case err := <-sendResult:
+			if err != nil {
+				t.Fatalf("send: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("send did not complete")
 		}
-		readDone <- data
-	}()
-
-	pingCtx, cancelPing := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancelPing()
-	pingDone := make(chan error, 1)
-	go func() { pingDone <- clientConn.Ping(pingCtx) }()
-
-	// Let the ping reach the peer and its pong queue on the write lock the
-	// in-flight frame holds.
-	time.Sleep(50 * time.Millisecond)
-	select {
-	case err := <-pingDone:
-		t.Fatalf("the peer ping completed while one frame still held the write lock: %v", err)
-	default:
-	}
-
-	// Admit exactly one frame. The queued pong takes the write lock ahead of
-	// the next frame, so the ping completes while the message is still being
-	// written.
-	gate.admit()
-	select {
-	case err := <-pingDone:
-		if err != nil {
-			t.Fatalf("peer ping during a fragmented write: %v", err)
+		select {
+		case data := <-readDone:
+			var got struct {
+				ID     int64 `json:"id"`
+				Result struct {
+					Pad string `json:"pad"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if got.ID != 7 {
+				t.Fatalf("client got a %d-byte frame with id %d, want the one sent response", len(data), got.ID)
+			}
+			if len(got.Result.Pad) != payloadBytes {
+				t.Fatalf("client read %d payload bytes, want the whole %d", len(got.Result.Pad), payloadBytes)
+			}
+		case err := <-readErr:
+			t.Fatalf("client read: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the client never read the message")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the peer ping did not complete between frame writes: the write lock was held for the whole message")
-	}
-	select {
-	case err := <-sendResult:
-		t.Fatalf("the send completed before the ping: %v", err)
-	default:
-	}
-
-	gate.admitAll()
-	select {
-	case err := <-sendResult:
-		if err != nil {
-			t.Fatalf("send: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("send did not complete")
-	}
-	select {
-	case data := <-readDone:
-		var got struct {
-			ID     int64 `json:"id"`
-			Result struct {
-				Pad string `json:"pad"`
-			} `json:"result"`
-		}
-		if err := json.Unmarshal(data, &got); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		if got.ID != 7 {
-			t.Fatalf("client got a %d-byte frame with id %d, want the one sent response", len(data), got.ID)
-		}
-		if len(got.Result.Pad) != payloadBytes {
-			t.Fatalf("client read %d payload bytes, want the whole %d", len(got.Result.Pad), payloadBytes)
-		}
-	case err := <-readErr:
-		t.Fatalf("client read: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the client never read the message")
-	}
+	})
 }
 
 // TestWSTransportSendClosesConnectionAfterAFailedChunkedWrite pins the
