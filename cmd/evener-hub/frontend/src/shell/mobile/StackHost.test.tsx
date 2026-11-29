@@ -2908,7 +2908,7 @@ test("non-gutter Duo inner portrait XL PWA does not apply the phantom .inside dr
   }
 });
 
-test("native Duo edge toolbar owns Overview and drawer New session without duplicate chrome", async () => {
+function installNativeEdgeHost({ edgeToolbar }: { edgeToolbar: boolean }) {
   const restoreViewport = installMobileViewport();
   const ua = vi
     .spyOn(navigator, "userAgent", "get")
@@ -2925,7 +2925,7 @@ test("native Duo edge toolbar owns Overview and drawer New session without dupli
   });
   const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 320, 44, 44));
   const messages: Array<{ type: string; id?: string; mode?: string | null; needsYou?: number; frame?: unknown }> = [];
-  vi.stubGlobal("evenerEdgeToolbar", true);
+  vi.stubGlobal("evenerEdgeToolbar", edgeToolbar);
   vi.stubGlobal("ReactNativeWebView", {
     postMessage(json: string) {
       messages.push(JSON.parse(json));
@@ -2935,6 +2935,23 @@ test("native Duo edge toolbar owns Overview and drawer New session without dupli
   vi.stubGlobal("IntersectionObserver", StubResizeObserver);
   const send = (command: unknown) =>
     act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(command) })));
+  const restore = () => {
+    cleanup();
+    vi.unstubAllGlobals();
+    ua.mockRestore();
+    height.mockRestore();
+    rect.mockRestore();
+    if (prevGetAnimations) Object.defineProperty(Element.prototype, "getAnimations", prevGetAnimations);
+    else Reflect.deleteProperty(Element.prototype, "getAnimations");
+    if (prevElementFromPoint) Object.defineProperty(document, "elementFromPoint", prevElementFromPoint);
+    else Reflect.deleteProperty(document, "elementFromPoint");
+    restoreViewport();
+  };
+  return { messages, send, restore };
+}
+
+test("native Duo edge toolbar owns Overview and drawer New session without duplicate chrome", async () => {
+  const { messages, send, restore } = installNativeEdgeHost({ edgeToolbar: true });
   const lastToolbar = () => messages.filter((m) => m.type === "sessionsToolbar").at(-1);
   const lastHeader = () =>
     (messages.filter((m) => m.type === "sessionHeader").at(-1) as { header?: { id: string } | null } | undefined)
@@ -3016,46 +3033,12 @@ test("native Duo edge toolbar owns Overview and drawer New session without dupli
     expect(await screen.findByRole("dialog", { name: "Sessions" })).toBeTruthy();
     await waitFor(() => expect(lastToolbar()?.mode).toBe("list"));
   } finally {
-    cleanup();
-    vi.unstubAllGlobals();
-    ua.mockRestore();
-    height.mockRestore();
-    rect.mockRestore();
-    if (prevGetAnimations) Object.defineProperty(Element.prototype, "getAnimations", prevGetAnimations);
-    else Reflect.deleteProperty(Element.prototype, "getAnimations");
-    if (prevElementFromPoint) Object.defineProperty(document, "elementFromPoint", prevElementFromPoint);
-    else Reflect.deleteProperty(document, "elementFromPoint");
-    restoreViewport();
+    restore();
   }
 });
 
 test("non-edge native iPhone keeps in-header Hide Overview and in-list Rail New session", async () => {
-  const restoreViewport = installMobileViewport();
-  const ua = vi
-    .spyOn(navigator, "userAgent", "get")
-    .mockReturnValue(
-      "EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1",
-    );
-  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(58);
-  const prevGetAnimations = Object.getOwnPropertyDescriptor(Element.prototype, "getAnimations");
-  const prevElementFromPoint = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
-  Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
-  Object.defineProperty(document, "elementFromPoint", {
-    configurable: true,
-    value: () => document.querySelector('[data-testid="rail-new-session"]'),
-  });
-  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 320, 44, 44));
-  const messages: Array<{ type: string; mode?: string | null; frame?: unknown }> = [];
-  vi.stubGlobal("evenerEdgeToolbar", false);
-  vi.stubGlobal("ReactNativeWebView", {
-    postMessage(json: string) {
-      messages.push(JSON.parse(json));
-    },
-  });
-  vi.stubGlobal("ResizeObserver", StubResizeObserver);
-  vi.stubGlobal("IntersectionObserver", StubResizeObserver);
-  const send = (command: unknown) =>
-    act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(command) })));
+  const { messages, send, restore } = installNativeEdgeHost({ edgeToolbar: false });
   const client = activityClient();
   const ref = "remote:iphone-non-edge";
   client.on("thread/read", ({ ref: requested }) => activityDetailsThread(requested, { name: "iPhone session" }));
@@ -3083,16 +3066,7 @@ test("non-edge native iPhone keeps in-header Hide Overview and in-list Rail New 
     expect(within(overview).getByRole("button", { name: "Hide Overview" })).toBeTruthy();
     expect(messages.filter((m) => m.type === "sessionsToolbar" && m.mode === "overview")).toEqual([]);
   } finally {
-    cleanup();
-    vi.unstubAllGlobals();
-    ua.mockRestore();
-    height.mockRestore();
-    rect.mockRestore();
-    if (prevGetAnimations) Object.defineProperty(Element.prototype, "getAnimations", prevGetAnimations);
-    else Reflect.deleteProperty(Element.prototype, "getAnimations");
-    if (prevElementFromPoint) Object.defineProperty(document, "elementFromPoint", prevElementFromPoint);
-    else Reflect.deleteProperty(document, "elementFromPoint");
-    restoreViewport();
+    restore();
   }
 });
 

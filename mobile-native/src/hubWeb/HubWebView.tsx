@@ -22,6 +22,7 @@ import {
 	type EdgeAction,
 	EdgeSessionToolbar,
 	type HeaderAction,
+	isNeedsYouCount,
 	isSessionHeader,
 	SessionHeader,
 	type SessionHeaderState,
@@ -372,20 +373,13 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 				if (data.mode === "list" || data.mode === "launcher") {
 					endRestore();
 					setSessionsToolbar({ id: data.id, mode: data.mode });
-				} else if (
-					data.mode === "overview" &&
-					typeof data.needsYou === "number" &&
-					Number.isSafeInteger(data.needsYou) &&
-					data.needsYou >= 0
-				) {
+				} else if (data.mode === "overview" && isNeedsYouCount(data.needsYou)) {
 					endRestore();
 					setSessionsToolbar({ id: data.id, mode: data.mode, needsYou: data.needsYou });
 				} else if (
 					data.mode === "navigation" &&
 					typeof data.back === "boolean" &&
-					typeof data.needsYou === "number" &&
-					Number.isSafeInteger(data.needsYou) &&
-					data.needsYou >= 0 &&
+					isNeedsYouCount(data.needsYou) &&
 					(data.destination === null || data.destination === "open" || data.destination === "board")
 				) {
 					endRestore();

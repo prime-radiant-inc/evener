@@ -18,6 +18,10 @@ export interface SessionHeaderState {
 	split?: boolean;
 }
 
+export function isNeedsYouCount(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 export function isSessionHeader(value: unknown): value is SessionHeaderState {
 	if (!value || typeof value !== "object") return false;
 	const header = value as Partial<SessionHeaderState>;
@@ -27,9 +31,7 @@ export function isSessionHeader(value: unknown): value is SessionHeaderState {
 		(header.sessionRef === undefined || typeof header.sessionRef === "string") &&
 		typeof header.title === "string" &&
 		(header.leading === "back" || header.leading === "sessions" || header.leading === null) &&
-		typeof header.needsYou === "number" &&
-		Number.isSafeInteger(header.needsYou) &&
-		header.needsYou >= 0 &&
+		isNeedsYouCount(header.needsYou) &&
 		typeof header.collapsed === "boolean" &&
 		typeof header.height === "number" &&
 		Number.isFinite(header.height) &&
@@ -52,9 +54,9 @@ const controls = {
 	find: { action: "find", ...readerControls.find },
 	overview: { action: "overview", ...readerControls.overview },
 	open: { action: "open", ...readerControls.sessions },
-	board: { action: "board", symbol: "sidebar.leading", label: "Board" },
-	hideSessions: { action: "close", symbol: "sidebar.leading", label: "Hide Sessions" },
-	hideOverview: { action: "close", symbol: "sidebar.trailing", label: "Hide Overview" },
+	board: { action: "board", ...readerControls.sessions, label: "Board" },
+	hideSessions: { action: "close", ...readerControls.sessions, label: "Hide Sessions" },
+	hideOverview: { action: "close", ...readerControls.overview, label: "Hide Overview" },
 	newSession: { action: "newSession", symbol: "plus", label: "New session" },
 	hubs: { action: "hubs", symbol: "server.rack", label: "Hubs on this iPhone" },
 	settings: { action: "settings", symbol: "gearshape", label: "Settings" },

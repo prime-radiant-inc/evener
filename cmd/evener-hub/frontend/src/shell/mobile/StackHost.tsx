@@ -1097,6 +1097,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const systemEdge = (hostedSession && edgeToolbar) || (welcomeLauncher && sessionsEdge) || paneEdge;
   // An overlay can suspend edge actions, but only a change of layout moves them into the top bar.
   const actionsAtEdge = systemEdge || !!homeEdge;
+  const chromeAtEdge = homeEdge !== null || sessionsEdge;
   const Title = actionsAtEdge ? "h1" : "span";
   const showAttention =
     publishHeader ||
@@ -1316,7 +1317,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       <div className={styles.activityOverlay}>
         <ActivitySidebar
           mobile
-          hideHeaderClose={Boolean(homeEdge || sessionsEdge)}
+          hideHeaderClose={chromeAtEdge}
+          anchorRef={sessionsEdge ? overviewAnchor : undefined}
           edgeGutter={
             homeEdge ? (
               <EdgeGutterRail
@@ -1328,8 +1330,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                 onToggleOverview={closeOverviewFromGutter}
                 onToggleSessions={openSessionsFromOverviewGutter}
               />
-            ) : sessionsEdge ? (
-              <span ref={overviewAnchor} hidden />
             ) : undefined
           }
         />
@@ -1345,17 +1345,11 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       )}
       {!tabletSplit && (
         <MobilePanel
-          rail={
-            homeEdge || sessionsEdge ? (
-              <RailCreateActionProvider value={true}>{railSlot}</RailCreateActionProvider>
-            ) : (
-              railSlot
-            )
-          }
+          rail={chromeAtEdge ? <RailCreateActionProvider value={true}>{railSlot}</RailCreateActionProvider> : railSlot}
           open={panelOpen}
           onClose={closePanel}
           toolbarEdge={sessionsEdge ? "system" : null}
-          compactHeader={Boolean(homeEdge || sessionsEdge)}
+          compactHeader={chromeAtEdge}
           edgeGutter={
             homeEdge ? (
               <EdgeGutterRail
