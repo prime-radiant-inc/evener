@@ -217,9 +217,12 @@ func TestSessionGoogleSettlement_ContentFilterSuppressesToolsAndFallsThroughToNo
 		t.Fatalf("NewSession: %v", err)
 	}
 	defer sess.Close()
+	eventsDone := captureSessionEvents(sess)
 	registerProbeTool(t, sess, &toolCalls)
 
 	out, runErr := sess.ProcessInput(context.Background(), "trigger safety", nil)
+	sess.Close()
+	captured := <-eventsDone
 	if runErr != nil {
 		t.Fatalf("ProcessInput: %v", runErr)
 	}
@@ -231,6 +234,9 @@ func TestSessionGoogleSettlement_ContentFilterSuppressesToolsAndFallsThroughToNo
 	}
 	if got := modelCalls.Load(); got != 2 {
 		t.Fatalf("model calls = %d, want 2 (fell through to handleNoToolCalls recovery)", got)
+	}
+	if got := refusalWarnings(captured); len(got) != 0 {
+		t.Fatalf("google content_filter emitted unexpected refusal warnings: %+v", got)
 	}
 
 	entries := readPersistedTranscriptEntries(t, stateDir, sess.ID())

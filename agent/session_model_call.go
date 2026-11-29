@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2295,13 +2296,22 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	attempt.Protocol = group.Protocol()
 	group.SettleResult(callCtx, nil)
 	for _, warning := range modelResp.Response.Warnings {
-		if warning.Code == llm.WarningCodeImageColorUnmanaged {
+		switch warning.Code {
+		case llm.WarningCodeImageColorUnmanaged:
 			s.emit(events.WarningData{
 				Code:    warning.Code,
 				Source:  string(diagnostic.SourceProvider),
 				Message: warning.Message,
 				Title:   "Image recovered with reduced color fidelity",
 				Hint:    "The turn continued automatically. Exact colors may be inaccurate; the original attachment is unchanged.",
+			})
+		case llm.WarningCodeRefusal:
+			s.emitDiagnosticWarning(events.WarningData{
+				Code:    warning.Code,
+				Source:  string(diagnostic.SourceProvider),
+				Message: cmp.Or(sanitizeWarningText(warning.Message), "model refused to continue"),
+				Title:   "Model refused to continue",
+				Hint:    "The provider stopped generation with a refusal. Adjust or rephrase the request if needed.",
 			})
 		}
 	}
