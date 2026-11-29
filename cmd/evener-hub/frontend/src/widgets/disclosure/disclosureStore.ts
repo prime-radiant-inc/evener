@@ -107,24 +107,6 @@ export const toggleDisclosure = store.toggle;
 export const beginDisclosureBaseline = store.beginBaseline;
 export const disclosureDefault = store.defaultFor;
 
-/**
- * Move the reader's explicit choice for one disclosure id to another. A row
- * that settles into a recorded item, or a coalesced group whose leader changes
- * when older members prepend into it, keeps the expansion the reader chose.
- * A choice already recorded on the destination is newer and wins.
- */
-export function migrateDisclosureChoice(from: string, to: string): void {
-  if (from === to) return;
-  store.setState((state) => {
-    const choice = state.open.get(from);
-    if (choice === undefined) return state;
-    const open = new Map(state.open);
-    open.delete(from);
-    if (!open.has(to)) open.set(to, { open: choice.open, revision: state.revision + 1 });
-    return { open, revision: state.revision + 1 };
-  });
-}
-
 export function resetDisclosureStoreForTests(): void {
   store.setState(store.getInitialState());
   savedRaw = null;

@@ -14,6 +14,7 @@ import { flushSync } from "react-dom";
 import { requireClass } from "../internal/requireClass";
 import { widthBucketFor } from "../internal/widthBucket";
 import { MERMAID_DIAGRAM_ATTR } from "../mermaid/markers";
+import { pruneKeyedBookkeeping } from "./keyedBookkeeping";
 import styles from "./virtuallist.module.css";
 
 export interface CommittedVirtualListLayout {
@@ -513,7 +514,11 @@ export function VirtualList({
           },
         }
       : {}),
-    ...(onLayout
+    // A dynamic list (job output) re-estimates offscreen rows on a width
+    // bucket change, and the core does not notify when a rectangle change
+    // leaves its range alone. Observe the rectangle for those lists too, so
+    // the re-seed effect gets its commit.
+    ...(dynamic || onLayout
       ? {
           observeElementRect: (
             instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
@@ -862,7 +867,17 @@ export function VirtualList({
     if (Math.abs(displacement) <= 1) return false;
     // Growth entirely above the reading line is what the shared rule already
     // compensates.
-    if (Math.abs(displacement - delta) <= 1.5) return true;
+    if (Math.abs(displacement - delta) <= 1.5) {
+      // During a touch or its momentum tail the core defers its own
+      // adjustment. Record the crossing row's start on this path too, so the
+      // deferred delta is dropped when the fling carries the reader above the
+      // row instead of dragging them back down.
+      if (isIosWebKit() && (iosTouchingRef.current || iosJustTouchEndedRef.current || instance.isScrolling)) {
+        adjustCrossingRow(instance, offset, Math.round(delta), item.start);
+        return false;
+      }
+      return true;
+    }
     const growth = Math.round(displacement);
     if (growth <= 0) return false;
     adjustCrossingRow(instance, offset, growth, item.start);
@@ -1079,6 +1094,18 @@ export function VirtualList({
     } finally {
       virtualizer.shouldAdjustScrollPositionOnItemSizeChange = sizeChangeRule;
     }
+  });
+
+  // A rolling window replaces the item set without changing the count, so
+  // bookkeeping keyed by row identity would grow with the stream's lifetime.
+  // Rows that remain in the list keep their entries, even off-window.
+  useLayoutEffect(() => {
+    if (!(dynamic || onLayout)) return;
+    pruneKeyedBookkeeping(
+      { estimates: estimateSnapshotRef.current, measured: measuredKeysRef.current },
+      (index) => virtualizer.options.getItemKey(index),
+      count,
+    );
   });
 
   return (

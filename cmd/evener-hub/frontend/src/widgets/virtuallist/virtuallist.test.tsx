@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { _resetIOSDetectionForTests, type Virtualizer } from "@tanstack/react-virtual";
+import { _resetIOSDetectionForTests, observeElementRect, type Virtualizer } from "@tanstack/react-virtual";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef, type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -1743,35 +1743,38 @@ describe("anchorToEnd", () => {
     }
   });
 
-  test("a deferred crossing-row growth is dropped when the fling carries the reader above the row", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const restoreUserAgent = installIosUserAgent();
-    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
-    try {
-      await scene.scroll(6500);
-      await scene.scroll(6100);
-      fireEvent.touchStart(scene.root);
-      fireEvent.touchEnd(scene.root);
-      await act(async () => vi.advanceTimersByTime(200));
-      // The growth is deferred while the fling still owns the port.
-      await scene.scroll(6090);
-      await scene.grow(100, 30);
-      expect(scene.root.scrollTop).toBe(6090);
-      // The reader flings past the crossing row's top: it now sits below the
-      // viewport, so compensating its growth would drag them back down.
-      await scene.scroll(5900);
-      expect(scene.root.scrollTop).toBe(5900);
-      expect(scene.current().isScrolling).toBe(true);
+  test.each(["mixed", "full"] as const)(
+    "a deferred %s crossing-row growth is dropped when the fling carries the reader above the row",
+    async (growth) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const restoreUserAgent = installIosUserAgent();
+      const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+      try {
+        await scene.scroll(6500);
+        await scene.scroll(6100);
+        fireEvent.touchStart(scene.root);
+        fireEvent.touchEnd(scene.root);
+        await act(async () => vi.advanceTimersByTime(200));
+        // The growth is deferred while the fling still owns the port.
+        await scene.scroll(6090);
+        await scene.grow(100, growth === "full" ? 100 : 30);
+        expect(scene.root.scrollTop).toBe(6090);
+        // The reader flings past the crossing row's top: it now sits below the
+        // viewport, so compensating its growth would drag them back down.
+        await scene.scroll(5900);
+        expect(scene.root.scrollTop).toBe(5900);
+        expect(scene.current().isScrolling).toBe(true);
 
-      await act(async () => vi.advanceTimersByTime(200));
-      expect(scene.root.scrollTop).toBe(5900);
-      expect(scene.current().scrollOffset).toBe(5900);
-    } finally {
-      scene.restore();
-      restoreUserAgent();
-      vi.useRealTimers();
-    }
-  });
+        await act(async () => vi.advanceTimersByTime(200));
+        expect(scene.root.scrollTop).toBe(5900);
+        expect(scene.current().scrollOffset).toBe(5900);
+      } finally {
+        scene.restore();
+        restoreUserAgent();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   // TanStack keeps its own itemSizeCache across estimateSize callback changes.
   // A cached size from another width bucket or estimator must not survive, or
@@ -1903,6 +1906,24 @@ describe("anchorToEnd", () => {
       // change must not discard it and fall back to the estimate.
       expect(scene.current().itemSizeCache.get(target.key)).toBe(120);
       expect(scene.current().measurementsCache[0]?.size).toBe(96);
+    } finally {
+      cleanup();
+      scene.external.restore();
+    }
+  });
+
+  test("a dynamic list observes its rectangle so a width change commits a re-seed", async () => {
+    // The core only notifies when a rectangle change moves its range, so a
+    // dynamic list without onLayout would never re-seed offscreen rows after a
+    // width change in a browser. The widget's own rectangle observer requests
+    // that commit; the option must not fall back to the plain one.
+    const scene = await renderInvalidationList({
+      rowHeights: Array.from({ length: 200 }, () => 120),
+      estimate: () => 96,
+      count: 200,
+    });
+    try {
+      expect(scene.current().options.observeElementRect).not.toBe(observeElementRect);
     } finally {
       cleanup();
       scene.external.restore();

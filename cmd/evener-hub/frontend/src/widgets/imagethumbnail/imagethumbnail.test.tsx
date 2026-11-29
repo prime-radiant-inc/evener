@@ -137,7 +137,9 @@ test("a remounted image reserves its last rendered box until it loads", () => {
   expect(reserved.getAttribute("height")).toBeNull();
   expect(reserved.style.width).toBe("600px");
   expect(reserved.style.aspectRatio).toBe("1200 / 800");
-  expect(reserved.style.maxWidth).toBe("100%");
+  // The reservation adds no constraint the loaded image lacks, so the caller's
+  // own class caps both states.
+  expect(reserved.style.maxWidth).toBe("");
 
   loadWithGeometry(reserved, { width: 1200, height: 800 }, { width: 600, height: 400 });
 
@@ -161,4 +163,31 @@ test("a mutable image URL refreshes the cache when it reloads at new dimensions"
   const reserved = currentImage();
   expect(reserved.style.width).toBe("200px");
   expect(reserved.style.aspectRatio).toBe("400 / 800");
+});
+
+test("a remounted image records the box it occupies after the reservation clears", () => {
+  const src = "/doc/image?path=narrow.png";
+  const first = render(<ImageThumbnail src={src} alt="Chart" onOpen={() => {}} />);
+  loadWithGeometry(currentImage(), { width: 1200, height: 800 }, { width: 600, height: 400 });
+  first.unmount();
+
+  const second = render(<ImageThumbnail src={src} alt="Chart" onOpen={() => {}} />);
+  const reserved = currentImage();
+  expect(reserved.style.width).toBe("600px");
+  Object.defineProperty(reserved, "naturalWidth", { value: 1200, configurable: true });
+  Object.defineProperty(reserved, "naturalHeight", { value: 800, configurable: true });
+  // The pending box is the cached reservation; the loaded box is the caller's
+  // class-sized image, which a narrow pane makes narrower. jsdom reports what
+  // the test says, so report the loaded size only once the inline reservation
+  // is gone.
+  vi.spyOn(reserved, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, reserved.style.width === "" ? 200 : 600, reserved.style.width === "" ? 133 : 400),
+  );
+  fireEvent.load(reserved);
+  second.unmount();
+
+  render(<ImageThumbnail src={src} alt="Chart" onOpen={() => {}} />);
+  const remounted = currentImage();
+  expect(remounted.style.width).toBe("200px");
+  expect(remounted.style.aspectRatio).toBe("1200 / 800");
 });

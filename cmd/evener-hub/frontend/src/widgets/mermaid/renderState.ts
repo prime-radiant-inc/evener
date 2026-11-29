@@ -18,7 +18,7 @@ const listeners = new Set<() => void>();
  * while the async render runs, so scrolling away and back never collapses the
  * diagram's row to nothing. */
 const SIZE_CACHE_LIMIT = 256;
-const sizes = createRecencyMap<string, { height: number; aspectRatio?: number }>(SIZE_CACHE_LIMIT);
+const sizes = createRecencyMap<string, { height: number }>(SIZE_CACHE_LIMIT);
 
 /** The segment text a diagram is drawn from, without the trailing newline the
  * fence's text carries, so the widget and the find layer name it identically. */
@@ -32,22 +32,13 @@ function sizeKey(source: string, scheme: string, widthBucket: number): string {
 
 /** Record a rendered diagram's measured height. Insertion order is recency, so
  * the oldest entry is evicted once the cache is full. */
-export function noteMermaidSize(
-  source: string,
-  scheme: string,
-  widthBucket: number,
-  size: { height: number; aspectRatio?: number },
-): void {
+export function noteMermaidSize(source: string, scheme: string, widthBucket: number, size: { height: number }): void {
   sizes.set(sizeKey(source, scheme, widthBucket), size);
 }
 
 /** The height a previous mount measured at this exact geometry, if any. A hit
  * refreshes the entry's recency. */
-export function cachedMermaidSize(
-  source: string,
-  scheme: string,
-  widthBucket: number,
-): { height: number; aspectRatio?: number } | undefined {
+export function cachedMermaidSize(source: string, scheme: string, widthBucket: number): { height: number } | undefined {
   return sizes.get(sizeKey(source, scheme, widthBucket));
 }
 
