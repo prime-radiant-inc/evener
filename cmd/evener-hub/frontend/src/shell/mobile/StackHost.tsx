@@ -1157,7 +1157,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     closePanel();
     navigate("/new");
   };
-  const drawerLeads = drawer !== null && !showBack && focusedSessionRef === undefined;
+  const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && focusedSessionRef === undefined;
   const paletteTrigger = !singlePane ? (
     <IconButton label="Search" icon={<SearchIcon />} variant="quiet" onClick={() => openPalette()} />
   ) : null;
@@ -1192,7 +1192,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     workspaceStore.getState().openPane("session", { ref });
   }
 
-  const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && focusedSessionRef === undefined;
   return (
     <div
       className={styles.host}
