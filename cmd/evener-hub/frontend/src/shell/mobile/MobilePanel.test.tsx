@@ -100,7 +100,7 @@ test("renders edgeGutter inside the modal dialog FocusScope and omits header/Clo
   // The slide transform lives on the inner reading surface beside the gutter so
   // fixed gutter buttons stay anchored to the viewport during enter/exit motion.
   const css = readModuleCss(import.meta.url, "MobilePanel.module.css");
-  expect(css).toMatch(/\.gutterHost\s*\{[^}]*animation:\s*none;/);
+  expect(css).toMatch(/\.singleScrollPanel\.gutterHost[^{]*\{[^}]*animation:\s*none;/);
   expect(css).toMatch(/\.drawerSurface\s*\{[^}]*composes:\s*slideLeft\b/);
   expect(css).toMatch(/\.drawerSurface\s*\{[^}]*min-height:\s*100%;/);
   expect(css).not.toMatch(/\.drawerSurface\s*\{[^}]*overflow:\s*hidden;/);

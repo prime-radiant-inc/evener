@@ -15,10 +15,12 @@
 }
 
 /* Untransformed dialog shell when a fixed edge gutter shares the modal
- * FocusScope: removing the slide transform and panel chrome from the dialog
- * wrapper keeps fixed gutter controls viewport-anchored during enter/exit,
- * while .drawerSurface carries the slideLeft motion and reading surface. */
-.gutterHost {
+ * FocusScope: compound specificity beats Sheet's .slideLeft (0,1,0) and
+ * .slideLeft[data-motion="closing"] (0,2,0) regardless of CSS chunk order,
+ * keeping fixed gutter controls viewport-anchored during enter/exit while
+ * .drawerSurface carries the slideLeft motion and reading surface. */
+.singleScrollPanel.gutterHost,
+.singleScrollPanel.gutterHost[data-motion="closing"] {
   animation: none;
   background: transparent;
   background-image: none;

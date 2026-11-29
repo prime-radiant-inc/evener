@@ -54,6 +54,8 @@ const VIEWPORT = { width: 1400, height: 900 };
 const MOBILE_VIEWPORT = { width: 390, height: 844, mobile: true, touch: true };
 const PHONE_PALETTE_VIEWPORT = { ...MOBILE_VIEWPORT, width: 400 };
 const DUO_INNER_PORTRAIT = { ...MOBILE_VIEWPORT, width: 669, height: 951, fontSize: "xl" };
+const DUO_OUTER_HOME_SCREEN = { ...MOBILE_VIEWPORT, width: 466, height: 678, safeRight: 84 };
+const DUO_INNER_LANDSCAPE_HOME_SCREEN = { ...MOBILE_VIEWPORT, width: 951, height: 669, safeRight: 84 };
 
 // Inside the 768-899px tablet band: StackHost keeps mobile/touch emulation
 // while splitting the board column beside the conversation.
@@ -3224,6 +3226,164 @@ export async function overviewOnPage(cdpEndpoint, vitePort, viewport, theme, chi
   }
 }
 
+async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
+  const readCenter = (selector) => `(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      left: r.left,
+      right: r.right,
+      top: r.top,
+      bottom: r.bottom,
+      width: r.width,
+      height: r.height,
+      cx: r.left + r.width / 2,
+      cy: r.top + r.height / 2,
+    };
+  })()`;
+
+  const assertGutterCenter = (name, actual, expected, minLeft, maxRight) => {
+    if (!actual || actual.width < 44 || actual.height < 44) {
+      throw new Error(`Duo gutter ${name}: missing or under-44px control: ${JSON.stringify(actual)}`);
+    }
+    if (actual.left < minLeft - 0.5 || actual.right > maxRight + 0.5) {
+      throw new Error(`Duo gutter ${name}: outside gutter [${minLeft}, ${maxRight}]: ${JSON.stringify(actual)}`);
+    }
+    if (expected) {
+      const dx = Math.abs(actual.cx - expected.cx);
+      const dy = Math.abs(actual.cy - expected.cy);
+      if (dx > 1 || dy > 1) {
+        throw new Error(
+          `Duo gutter ${name}: center shifted (dx=${dx.toFixed(1)}, dy=${dy.toFixed(1)}) from ${JSON.stringify(expected)} to ${JSON.stringify(actual)}`,
+        );
+      }
+    }
+  };
+
+  async function runViewport(viewport, verify) {
+    const page = await connectPage(cdpEndpoint, sharedTabId);
+    const { send } = page;
+    try {
+      await send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `try { localStorage.clear(); } catch {}
+          Object.defineProperty(navigator, 'standalone', { value: true });
+          const applySafeRight = () => {
+            if (document.documentElement) {
+              document.documentElement.style.setProperty('--home-safe-right', '${viewport.safeRight}px');
+            }
+          };
+          applySafeRight();
+          document.addEventListener('readystatechange', applySafeRight);`,
+      });
+      await applyViewport(send, viewport);
+      await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, BOOT);
+      await evaluate(send, "window.settledShell");
+      await evaluate(
+        send,
+        `document.documentElement.style.setProperty('--home-safe-right', '${viewport.safeRight}px');
+         window.dispatchEvent(new Event('resize'));`,
+      );
+      await waitForFonts(send);
+      await settleFiniteAnimations(send);
+      return await verify(send, viewport.width - viewport.safeRight, viewport.width);
+    } finally {
+      await clearViewportOverride(send);
+      page.close();
+    }
+  }
+
+  // 1. Duo outer Home Screen (466x678, 84px right gutter): Sessions stays at one
+  // fixed center across drawer open, session workspace, Overview modal (both
+  // mid-transition and settled), and reopened drawer; Overview stays fixed across
+  // workspace and Overview modal (mid-transition and settled).
+  const outer = await runViewport(DUO_OUTER_HOME_SCREEN, async (send, minLeft, maxRight) => {
+    const drawerSessionsSel = '[role="dialog"] [role="toolbar"][data-home-toolbar="right"] button[aria-label^="Sessions"]';
+    const workspaceToolbarSel = '[role="toolbar"][data-home-toolbar="right"]:not([hidden])';
+    const workspaceSessionsSel = `${workspaceToolbarSel} button[aria-label^="Sessions"]`;
+    const workspaceOverviewSel = `${workspaceToolbarSel} button[aria-label="Overview"]`;
+    const overviewToolbarSel = '[data-testid="activity-sidebar"] [role="toolbar"][data-home-toolbar="right"]';
+    const overviewModalOverviewSel = `${overviewToolbarSel} button[aria-label="Overview"]`;
+    const overviewModalSessionsSel = `${overviewToolbarSel} button[aria-label^="Sessions"]`;
+
+    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(drawerSessionsSel)}))`, "Duo drawer gutter Sessions");
+    const drawerSessions = await evaluate(send, readCenter(drawerSessionsSel));
+    assertGutterCenter("outer drawer Sessions", drawerSessions, null, minLeft, maxRight);
+
+    await evaluate(send, "window.overviewPane('other')");
+    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(workspaceOverviewSel)}))`, "Duo workspace gutter Overview");
+    await settleFiniteAnimations(send);
+    const workspaceSessions = await evaluate(send, readCenter(workspaceSessionsSel));
+    const workspaceOverview = await evaluate(send, readCenter(workspaceOverviewSel));
+    assertGutterCenter("outer workspace Sessions", workspaceSessions, drawerSessions, minLeft, maxRight);
+    assertGutterCenter("outer workspace Overview", workspaceOverview, null, minLeft, maxRight);
+
+    await clickControl(send, workspaceOverviewSel);
+    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(overviewModalOverviewSel)}))`, "Duo Overview gutter");
+    const overviewImmediate = {
+      overview: await evaluate(send, readCenter(overviewModalOverviewSel)),
+      sessions: await evaluate(send, readCenter(overviewModalSessionsSel)),
+    };
+    assertGutterCenter("outer Overview modal Overview (immediate)", overviewImmediate.overview, workspaceOverview, minLeft, maxRight);
+    assertGutterCenter("outer Overview modal Sessions (immediate)", overviewImmediate.sessions, drawerSessions, minLeft, maxRight);
+    await settleFiniteAnimations(send);
+    const overviewSettled = {
+      overview: await evaluate(send, readCenter(overviewModalOverviewSel)),
+      sessions: await evaluate(send, readCenter(overviewModalSessionsSel)),
+    };
+    assertGutterCenter("outer Overview modal Overview (settled)", overviewSettled.overview, workspaceOverview, minLeft, maxRight);
+    assertGutterCenter("outer Overview modal Sessions (settled)", overviewSettled.sessions, drawerSessions, minLeft, maxRight);
+
+    await clickControl(send, overviewModalSessionsSel);
+    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(drawerSessionsSel)}))`, "Duo reopened drawer Sessions");
+    const reopenedImmediate = await evaluate(send, readCenter(drawerSessionsSel));
+    assertGutterCenter("outer reopened drawer Sessions (immediate)", reopenedImmediate, drawerSessions, minLeft, maxRight);
+    await settleFiniteAnimations(send);
+    const reopenedSettled = await evaluate(send, readCenter(drawerSessionsSel));
+    assertGutterCenter("outer reopened drawer Sessions (settled)", reopenedSettled, drawerSessions, minLeft, maxRight);
+
+    return { drawerSessions, workspaceSessions, workspaceOverview, overviewSettled, reopenedSettled };
+  });
+
+  // 2. Duo inner landscape Home Screen (951x669, 84px right gutter): Board stays
+  // at one fixed center across open, collapsed, and Overview modal, and Overview
+  // stays fixed between workspace and Overview modal.
+  const landscape = await runViewport(DUO_INNER_LANDSCAPE_HOME_SCREEN, async (send, minLeft, maxRight) => {
+    const workspaceToolbarSel = '[role="toolbar"][data-home-toolbar="right"]:not([hidden])';
+    const workspaceBoardSel = `${workspaceToolbarSel} button[aria-label^="Board"]`;
+    const workspaceOverviewSel = `${workspaceToolbarSel} button[aria-label="Overview"]`;
+    const overviewToolbarSel = '[data-testid="activity-sidebar"] [role="toolbar"][data-home-toolbar="right"]';
+    const overviewBoardSel = `${overviewToolbarSel} button[aria-label^="Board"]`;
+    const overviewOverviewSel = `${overviewToolbarSel} button[aria-label="Overview"]`;
+
+    await evaluate(send, "window.overviewPane('other')");
+    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(workspaceOverviewSel)}))`, "Duo landscape gutter Overview");
+    await settleFiniteAnimations(send);
+    const boardOpen = await evaluate(send, readCenter(workspaceBoardSel));
+    const workspaceOverview = await evaluate(send, readCenter(workspaceOverviewSel));
+    assertGutterCenter("landscape open Board", boardOpen, null, minLeft, maxRight);
+    assertGutterCenter("landscape workspace Overview", workspaceOverview, null, minLeft, maxRight);
+
+    await clickControl(send, workspaceBoardSel);
+    await waitForDom(send, `document.querySelector('[data-testid="board-split"]')?.getAttribute('data-board') === 'collapsed'`, "Duo landscape board collapsed");
+    await settleFiniteAnimations(send);
+    const boardCollapsed = await evaluate(send, readCenter(workspaceBoardSel));
+    assertGutterCenter("landscape collapsed Board", boardCollapsed, boardOpen, minLeft, maxRight);
+
+    await clickControl(send, workspaceOverviewSel);
+    await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(overviewOverviewSel)}))`, "Duo landscape Overview gutter");
+    await settleFiniteAnimations(send);
+    const overviewBoard = await evaluate(send, readCenter(overviewBoardSel));
+    const overviewOverview = await evaluate(send, readCenter(overviewOverviewSel));
+    assertGutterCenter("landscape Overview modal Board", overviewBoard, boardOpen, minLeft, maxRight);
+    assertGutterCenter("landscape Overview modal Overview", overviewOverview, workspaceOverview, minLeft, maxRight);
+
+    return { boardOpen, boardCollapsed, workspaceOverview, overviewBoard, overviewOverview };
+  });
+
+  console.log(`shellguard Duo Home Screen gutter: ${JSON.stringify({ outer: { sessions: outer.drawerSessions, overview: outer.workspaceOverview }, landscape: { board: landscape.boardOpen, overview: landscape.workspaceOverview } })}`);
+}
+
 async function main() {
   let guard;
   try {
@@ -3262,6 +3422,7 @@ async function main() {
     for (const duoClient of ["tab", "Home Screen", "hosted app"]) {
       await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, { ...DUO_INNER_PORTRAIT, duoClient }, "true");
     }
+    await measureDuoEdgeGutter(cdpEndpoint, sharedTab.id, vitePort);
     console.log(`shellguard click geometry: ${JSON.stringify(await checkMovingControls(cdpEndpoint, clickControl))}`);
     const result = await measureOnPage(
       cdpEndpoint,
