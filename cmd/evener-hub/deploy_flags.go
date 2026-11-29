@@ -3,14 +3,18 @@ package hub
 import (
 	"bytes"
 	"context"
-	"debug/buildinfo"
+	"crypto/sha256"
+	stdbuildinfo "debug/buildinfo"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/selfupdate"
 )
 
 // The deploy flags are validated where they are read (parseHubOptions), so a bad
@@ -52,7 +56,7 @@ var errArtifactNotEvener = errors.New("artifact is not the evener runtime")
 // evener; the post-push version comparison then only has to judge the one thing
 // buildinfo cannot: whether a genuine evener artifact was built from this
 // controller's tree.
-func verifyDeployArtifactIdentity(subject string, info *buildinfo.BuildInfo) error {
+func verifyDeployArtifactIdentity(subject string, info *stdbuildinfo.BuildInfo) error {
 	if info.Path == evenerMainPackage {
 		return nil
 	}
@@ -384,7 +388,7 @@ func validateDeployBinary(path string) (string, error) {
 	if info.Mode().Perm()&0o111 == 0 {
 		return "", fmt.Errorf("%s %q is not executable (mode %v), want a pre-built evener executable", deployBinaryFlag, path, info.Mode().Perm())
 	}
-	buildInfo, err := buildinfo.ReadFile(abs)
+	buildInfo, err := stdbuildinfo.ReadFile(abs)
 	if err != nil {
 		return "", fmt.Errorf("%s %q is not a readable Go executable: %w", deployBinaryFlag, path, err)
 	}
@@ -430,15 +434,10 @@ func (a deployArtifact) remedy() string {
 // ownExecutableBuild is the Options.BuildBinary seam for the defaulted source:
 // the hub's own executable, adopted by validateDeployFlags. It is
 // deployBinaryBuild plus the marker that says these bytes are this hub's own
-// build, which sshconn's dirty-controller rule reads. The file is read at deploy
-// time, so a hub whose executable is replaced under it deploys the replacement:
-// a cross-commit replacement is caught after the push (ErrDeployUnstamped — the
-// host reports a version this controller did not stamp), and a replacement that
-// is itself a dirty build at this controller's own commit reports the same
-// "<sha>-dirty" and is not detectable. That residual is accepted rather than
-// closed with hash plumbing: such a hub is a locally built dirty controller, and
-// the operator who wants the running build's bytes rather than whatever is on
-// disk already has the exact artifact by passing no flag at all.
+// build, which sshconn's dirty-controller rule reads and copyDeployBinary uses
+// to refuse a file that no longer matches the running controller. Deploying a
+// replacement this process never ran would stage bytes it cannot vouch for, so
+// that case is a terminal restart requirement instead.
 func ownExecutableBuild(path string) func(ctx context.Context, goos, goarch, out string) error {
 	art := deployArtifact{path: path, ownExecutable: true}
 	return func(ctx context.Context, goos, goarch, out string) error {
@@ -470,7 +469,7 @@ func copyDeployBinary(ctx context.Context, art deployArtifact, goos, goarch, out
 	if err != nil {
 		return fmt.Errorf("%s: %w", art.subject(), err)
 	}
-	info, err := buildinfo.Read(bytes.NewReader(data))
+	info, err := stdbuildinfo.Read(bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("%s is not a readable Go executable: %w", art.subject(), err)
 	}
@@ -492,6 +491,24 @@ func copyDeployBinary(ctx context.Context, art deployArtifact, goos, goarch, out
 		return fmt.Errorf("%w: %s targets %s/%s, but the host needs %s/%s; supply an evener built for %s/%s, or set %s instead%s",
 			sshconn.ErrDeployArtifactUnusable, art.subject(), gotOS, gotArch, goos, goarch, goos, goarch, buildSourceFlag, art.remedy())
 	}
+	// The own-executable source deploys the bytes this process runs. When the
+	// startup launch digest was captured, refuse any byte mismatch on disk; also
+	// refuse any buildinfo commit mismatch against buildinfo.GitSHA. When the
+	// startup launch digest is unavailable, drift detection relies on the commit
+	// check alone.
+	if art.ownExecutable {
+		if hubLaunchBinarySHA256 != "" {
+			sum := sha256.Sum256(data)
+			if hex.EncodeToString(sum[:]) != hubLaunchBinarySHA256 {
+				return fmt.Errorf("%w: %s is no longer the executable this controller is running", sshconn.ErrControllerRestartRequired, art.subject())
+			}
+		}
+		if buildinfo.GitSHA != "" {
+			if rev := buildSetting(info, "vcs.revision"); rev != "" && !selfupdate.CommitIsCurrent(rev, buildinfo.GitSHA) {
+				return fmt.Errorf("%w: %s was built from commit %s, but this controller runs %s", sshconn.ErrControllerRestartRequired, art.subject(), rev, buildinfo.GitSHA)
+			}
+		}
+	}
 	src, err := os.Stat(art.path)
 	if err != nil {
 		return fmt.Errorf("%s: %w", art.subject(), err)
@@ -506,7 +523,7 @@ func copyDeployBinary(ctx context.Context, art deployArtifact, goos, goarch, out
 }
 
 // buildSetting reads one buildinfo setting (GOOS/GOARCH) from a Go artifact.
-func buildSetting(info *buildinfo.BuildInfo, key string) string {
+func buildSetting(info *stdbuildinfo.BuildInfo, key string) string {
 	for _, s := range info.Settings {
 		if s.Key == key {
 			return s.Value

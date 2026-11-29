@@ -201,6 +201,7 @@ The controller classifies every deploy, restart, and attach failure (both termin
 Notable classification rules:
 
 - Executable path mismatches (`sshconn.ExecutableMismatchError`) map to `evener-path-mismatch`.
+- Controller on-disk binary drift (`sshconn.ErrControllerRestartRequired`, when the controller's own-executable deploy source changed digest against the startup launch digest or changed commit against `buildinfo.GitSHA`) maps to `controller-restart-required`.
 - Pending-launch executable drift (`sshconn.ErrPendingLaunchDrift`) maps to `restart-failed`, separate from installer channel movement (`snapshot-channel-moved`).
 - Dirty controller refusals (`sshconn.ErrControllerDirty`) identify the unverified selected deploy source while preserving the documented recovery paths (rebuilding from a clean checkout or using this controller's own executable for same-platform hosts).
 - Unusable supplied artifacts (`sshconn.ErrDeployArtifactUnusable`) map to `deploy-failed` and direct the operator to `-deploy-binary`, separate from cross-platform own-executable refusals (`ErrOwnExecutableCannotServe`, `cross-platform-no-source`).
@@ -215,6 +216,8 @@ Web Settings -> Hosts (`HostSheet`, `DeployDialog`, `RestartDialog`, and remnant
 It reads the newest persisted operation via `evener/host/operations` with `latest: true` and `limit: 200` (matching the store's single-page maximum, so an older hub that ignores `latest` still returns a host's full 50-terminal retained window plus any live record on one page, which `latestOperationFromPage` ranks active-first and then by `updatedAt` with ID breaking ties), refreshing when opening a host, on connection recovery or replacement, on attachment changes, and after Connect settles while preserving locally tracked in-flight operations.
 
 Client-side `normalizeHostDiagnostic` and `resolveAttachDiagnostic` in `@evener/appwire-client` strip recognized transport wrappers and embedded exit-status/stderr tails from legacy or unannotated raw errors without splitting meaningful colons inside the cause, and keep fresh Connect failures visible over stale row diagnostics.
+
+Unattended `Ensure` stops retry loops immediately and publishes the structured diagnostic on `HostRow` for three unretryable drift classes: `ExecutableMismatchError` (`evener-path-mismatch`), `ErrControllerRestartRequired` (`controller-restart-required`), and `ErrEndpointMigration` (`old-remote-binary`, including an older remote binary exiting with unsupported `endpoint --json` arguments). Explicit `Connect` retries fresh after the operator heals the drift. Each hub also shares one process-start instant across `/api/health`, `hub-endpoint.json`, `evener/hub/restart`, and `evener/host/running`.
 
 ## Restart and upgrade safely
 

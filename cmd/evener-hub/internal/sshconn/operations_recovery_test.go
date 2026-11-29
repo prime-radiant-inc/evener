@@ -310,3 +310,21 @@ func TestOperationRestartReconcilesDeployment(t *testing.T) {
 		})
 	}
 }
+
+func TestIsTerminalDrift(t *testing.T) {
+	mismatch := &ExecutableMismatchError{Host: "alpha"}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "typed executable mismatch", err: fmt.Errorf("%w: %w", ErrRestart, mismatch), want: true},
+		{name: "controller restart required", err: ErrControllerRestartRequired, want: true},
+		{name: "controller restart required wrapped in a restart", err: fmt.Errorf("%w: %w", ErrRestart, ErrControllerRestartRequired), want: true},
+		{name: "plain restart", err: ErrRestart, want: false},
+	} {
+		if got := isTerminal(tc.err); got != tc.want {
+			t.Fatalf("%s: isTerminal(%v) = %t, want %t", tc.name, tc.err, got, tc.want)
+		}
+	}
+}
