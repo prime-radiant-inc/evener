@@ -431,23 +431,95 @@ func TestOperationsReadSerializesUnderTheStoreMutex(t *testing.T) {
 	}
 }
 
-// TestReadOperationsLatestReturnsNewestRecord pins the `latest` read: the
-// newest matching record is the highest controller-assigned id, regardless of
-// where the listed page would have stopped.
+// TestReadOperationsLatestReturnsNewestRecord pins the `latest` read: in-flight
+// operations supersede settled history, and among settled records the journal's
+// terminal sequence selects the latest settled outcome (for example, a parent
+// Restart that fails after a higher-ID attach-first install succeeds), while
+// the standard listing keeps ascending ID order.
 func TestReadOperationsLatestReturnsNewestRecord(t *testing.T) {
-	store, _ := openTestStore(t)
-	mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
-	readTestRecord(t, store, "m5max", "op-1", 2, "inc-m5max")
-	readTestRecord(t, store, "m5max", "op-2", 2, "inc-m5max")
-	third := readTestRecord(t, store, "m5max", "op-3", 2, "inc-m5max")
+	t.Run("highest id among in-flight records", func(t *testing.T) {
+		store, _ := openTestStore(t)
+		mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
+		readTestRecord(t, store, "m5max", "op-1", 2, "inc-m5max")
+		readTestRecord(t, store, "m5max", "op-2", 2, "inc-m5max")
+		third := readTestRecord(t, store, "m5max", "op-3", 2, "inc-m5max")
 
-	page, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
-	if err != nil {
-		t.Fatalf("ReadOperations(latest): %v", err)
-	}
-	if len(page.Records) != 1 || page.Records[0].ID != third.ID {
-		t.Fatalf("latest listing = %v, want only %q", recordIDs(page.Records), third.ID)
-	}
+		page, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
+		if err != nil {
+			t.Fatalf("ReadOperations(latest): %v", err)
+		}
+		if len(page.Records) != 1 || page.Records[0].ID != third.ID {
+			t.Fatalf("latest listing = %v, want only %q", recordIDs(page.Records), third.ID)
+		}
+	})
+
+	t.Run("parent restart settling after higher-id install wins over the install", func(t *testing.T) {
+		store, _ := openTestStore(t)
+		mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
+		parentRestart, err := store.Create(OperationCreateRequest{
+			ClientOperationID: "restart-1",
+			Host:              "m5max",
+			Kind:              KindRestart,
+			Pair:              OperationPair{Generation: 2, IncarnationID: "inc-m5max"},
+			BootID:            "test-boot",
+		})
+		if err != nil {
+			t.Fatalf("Create(restart): %v", err)
+		}
+		if _, err := store.Transition(parentRestart.Record.ID, StateRunning, nil); err != nil {
+			t.Fatalf("Transition(restart running): %v", err)
+		}
+		// Attach-first provisioning records a higher-ID deploy that completes first.
+		childInstall := readTestRecord(t, store, "m5max", "ensure-install-1", 2, "inc-m5max")
+		if _, err := store.Transition(childInstall.ID, StateComplete, func(r *Record) {
+			r.Result = &Result{OK: true, Message: "installed"}
+		}); err != nil {
+			t.Fatalf("Transition(install complete): %v", err)
+		}
+
+		// While the parent restart is still running, latest keeps the in-flight record.
+		livePage, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
+		if err != nil {
+			t.Fatalf("ReadOperations(latest live): %v", err)
+		}
+		if len(livePage.Records) != 1 || livePage.Records[0].ID != parentRestart.Record.ID {
+			t.Fatalf("live latest = %v, want in-flight parent restart %q", recordIDs(livePage.Records), parentRestart.Record.ID)
+		}
+
+		// When the parent restart fails afterward, it receives a higher terminal
+		// sequence than the completed install and must win latest reads.
+		diag := &appwire.HostDiagnostic{
+			Code:    appwire.HostDiagnosticCodeRestartFailed,
+			Summary: "restarting the hub on host \"m5max\" failed",
+			Detail:  "sshconn: hub restart failed: launch timed out",
+		}
+		if _, err := store.Transition(parentRestart.Record.ID, StateFailed, func(r *Record) {
+			r.Result = &Result{OK: false, Message: diag.Summary, Diagnostic: diag}
+		}); err != nil {
+			t.Fatalf("Transition(restart failed): %v", err)
+		}
+
+		settledPage, err := store.ReadOperations(OperationsQuery{Host: "m5max", Latest: true})
+		if err != nil {
+			t.Fatalf("ReadOperations(latest settled): %v", err)
+		}
+		if len(settledPage.Records) != 1 || settledPage.Records[0].ID != parentRestart.Record.ID {
+			t.Fatalf("settled latest = %v, want failed parent restart %q", recordIDs(settledPage.Records), parentRestart.Record.ID)
+		}
+		if settledPage.Records[0].Result == nil || settledPage.Records[0].Result.Diagnostic == nil ||
+			settledPage.Records[0].Result.Diagnostic.Code != appwire.HostDiagnosticCodeRestartFailed {
+			t.Fatalf("settled latest diagnostic = %+v, want restart-failed", settledPage.Records[0].Result)
+		}
+
+		// Standard listings preserve ascending ID order.
+		standardPage, err := store.ReadOperations(OperationsQuery{Host: "m5max"})
+		if err != nil {
+			t.Fatalf("ReadOperations(standard): %v", err)
+		}
+		if got := recordIDs(standardPage.Records); len(got) != 2 || got[0] != parentRestart.Record.ID || got[1] != childInstall.ID {
+			t.Fatalf("standard listing = %v, want ascending [%q %q]", got, parentRestart.Record.ID, childInstall.ID)
+		}
+	})
 }
 
 // legacyTerminalRecordStoreJSON is a store file this build's writer would not

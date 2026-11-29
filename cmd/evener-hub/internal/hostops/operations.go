@@ -62,9 +62,12 @@ type OperationsQuery struct {
 	// Limit is the page size: 0 reads the default, values above the cap are
 	// capped, and a negative limit is refused.
 	Limit int
-	// Latest asks for at most the newest matching record: the scan runs in
-	// reverse controller-assigned id order and stops at the first match, so a
-	// caller never has to page to the tail to learn the latest outcome.
+	// Latest asks for at most the newest matching record: an active in-flight
+	// operation supersedes settled history, and among settled records the
+	// journal's monotonic terminal Sequence selects the latest settled outcome
+	// (with controller-assigned id breaking ties), so a caller learns the
+	// latest outcome even when an older parent Restart settles after a
+	// higher-id attach-first install.
 	Latest bool
 }
 
@@ -194,12 +197,22 @@ func readOperationsLocked(state *snapshot, q OperationsQuery) (OperationsPage, e
 		return pageHosts[record.Host] && matchesOperationsQuery(record, q, windowPairs, detailOnly)
 	}
 	if q.Latest {
-		for _, record := range slices.Backward(state.Records) {
+		var (
+			best    Record
+			hasBest bool
+		)
+		for i := range state.Records {
+			record := state.Records[i]
 			if !matches(record) {
 				continue
 			}
-			records = append(records, cloneRecord(record))
-			break
+			if !hasBest || recordNewerForLatest(record, best) {
+				best = record
+				hasBest = true
+			}
+		}
+		if hasBest {
+			records = append(records, cloneRecord(best))
 		}
 	} else {
 		for i := range state.Records {
@@ -267,6 +280,24 @@ func readOperationsLocked(state *snapshot, q OperationsQuery) (OperationsPage, e
 		page.IncarnationID = incarnation
 	}
 	return page, nil
+}
+
+// recordNewerForLatest orders matching records for Latest reads: an in-flight
+// (non-terminal) operation supersedes settled history so active tracking is
+// never hidden by an earlier child install; among settled records the journal's
+// monotonic terminal Sequence selects the latest settled outcome (so a parent
+// Restart that fails after an attach-first install wins over the higher-ID
+// install record), with ID breaking ties.
+func recordNewerForLatest(candidate, best Record) bool {
+	candTerminal := candidate.State.Terminal()
+	bestTerminal := best.State.Terminal()
+	if candTerminal != bestTerminal {
+		return !candTerminal
+	}
+	if candTerminal && candidate.Sequence != best.Sequence {
+		return candidate.Sequence > best.Sequence
+	}
+	return candidate.ID > best.ID
 }
 
 // matchesOperationsQuery reports whether a stored identity satisfies the
