@@ -1459,7 +1459,8 @@ func (r *restartRecoveryRunner) Run(ctx context.Context, argv []string, stdin io
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	command := strings.Join(argv, " ")
-	if out, handled, err := r.selectedEvidenceLocked(strings.Join(argv[12:], " ")); handled {
+	remote := sshRemoteCommand(argv)
+	if out, handled, err := r.selectedEvidenceLocked(remote); handled {
 		return out, err
 	}
 	switch {
@@ -1473,8 +1474,8 @@ func (r *restartRecoveryRunner) Run(ctx context.Context, argv []string, stdin io
 			return []byte("arm64\n"), nil
 		}
 		return []byte("x86_64\n"), nil
-	case strings.Join(argv[12:], " ") == hostFixtureEnvironmentProbe:
-		return runHostFixtureEnvironmentProbe(ctx, strings.Join(argv[12:], " "), []string{"HOME=/home/ops", "XDG_STATE_HOME=", "XDG_CONFIG_HOME="})
+	case remote == hostFixtureEnvironmentProbe:
+		return runHostFixtureEnvironmentProbe(ctx, remote, []string{"HOME=/home/ops", "XDG_STATE_HOME=", "XDG_CONFIG_HOME="})
 	case strings.HasSuffix(command, "id -u"):
 		return []byte("1000\n"), nil
 	case strings.Contains(command, "launch-check"):

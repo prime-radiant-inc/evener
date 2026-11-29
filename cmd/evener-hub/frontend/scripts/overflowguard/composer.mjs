@@ -243,10 +243,13 @@ export async function measureComposerPlacement(endpoint, url, { viewportWidth, c
     for (const primary of ["stop", "submit", "stop"]) {
       if (primary === "submit") await typeComposerDraft(send);
       else if (results.length) await clearDraft(send);
-      // The first empty Stop is folded. After a focused clear, the card keeps
-      // its expanded geometry and inline Steer remains in place beside Stop.
-      const inlineSteer = steer && contentWidth > 399 && (primary === "submit" || results.length > 0);
-      const menuSteer = steer && (contentWidth <= 399 || results.length === 0);
+      // The first empty row is folded and has no inline Steer, so the session
+      // menu carries it to drain the queued work. A draft, and the focused
+      // clear that keeps the card expanded, hold Steer in the row at every
+      // width; the menu then names it nowhere.
+      const folded = results.length === 0;
+      const inlineSteer = steer && !folded;
+      const menuSteer = steer && folded;
       if (results.length > 0) {
         assert.ok(
           await evaluate(send, `document.activeElement === document.querySelector('${editor}')`),

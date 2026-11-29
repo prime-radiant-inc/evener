@@ -20,6 +20,7 @@
   position: fixed;
   z-index: var(--z-menu);
   background: var(--surface-1);
+  max-width: calc(100dvw - var(--home-safe-left, 0px) - var(--home-safe-right, 0px) - var(--space-4));
 }
 
 /* stretchTrigger: the wrapper fills its container instead of hugging, for a

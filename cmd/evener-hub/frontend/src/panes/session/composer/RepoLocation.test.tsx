@@ -359,3 +359,12 @@ test("the head and tail spans carry the middle-truncation grammar", () => {
 test("the repository link keeps its focus ring inside clipped pane footers", () => {
   expect(locationCss()).toMatch(/\.link:focus-visible \{[^}]*outline-offset: -2px;/);
 });
+
+test("the repository link composes the shared 44px tap floor with a zero-specificity desktop min-width fallback", () => {
+  const css = locationCss();
+  expect(css).toMatch(/:where\(\.link\)\s*\{[^}]*min-width:\s*0;/);
+  expect(css).toMatch(
+    /\.link\s*\{[^}]*composes:\s*tapFloorSquare from "\.\.\/\.\.\/\.\.\/styles\/tapfloor\.module\.css";/,
+  );
+  expect(css).not.toMatch(/\.link\s*\{[^}]*min-width:\s*0;/);
+});

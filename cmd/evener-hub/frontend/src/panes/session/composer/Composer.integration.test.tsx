@@ -272,24 +272,7 @@ function selectImageFile(file: File): void {
   fireEvent.change(picker, { target: { files: [file] } });
 }
 
-function installComposerWidth(width: number): void {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class implements ResizeObserver {
-      constructor(private readonly callback: ResizeObserverCallback) {}
-      observe(target: Element): void {
-        if (target.querySelector('[data-testid="composer-input-card"]')) {
-          this.callback([{ contentRect: { width } } as ResizeObserverEntry], this);
-        }
-      }
-      unobserve(): void {}
-      disconnect(): void {}
-    },
-  );
-}
-
-test.each([399, 400])("restored skill-only and command-only drafts keep Send at width %s", async (width) => {
-  installComposerWidth(width);
+test("restored skill-only and command-only drafts keep Send", async () => {
   let fake: FakeClient | undefined;
   for (const kind of ["skill", "command"] as const) {
     writeComposerDraft("root", {
@@ -313,8 +296,7 @@ test.each([399, 400])("restored skill-only and command-only drafts keep Send at 
   expect(fake?.calls.filter((call) => call.method === "turn/interrupt")).toEqual([]);
 });
 
-test.each([399, 400])("pending and restored image-only drafts keep Send until removal at width %s", async (width) => {
-  installComposerWidth(width);
+test("pending and restored image-only drafts keep Send until removal", async () => {
   const source = createTestComposerSource("root");
   await mountComposer("root", {}, source);
   const encoding = installControlledImageEncoding();
@@ -2255,13 +2237,7 @@ function idleNoTurnOverrides(): Partial<Thread> {
   };
 }
 
-test.each([
-  { width: 399, draft: "" },
-  { width: 400, draft: "" },
-  { width: 399, draft: "preserved draft" },
-  { width: 400, draft: "preserved draft" },
-])("a pending ask restores the slot at width $width with draft '$draft'", async ({ width, draft }) => {
-  installComposerWidth(width);
+test.each(["", "preserved draft"])("a pending ask restores the slot with draft '%s'", async (draft) => {
   const fake = await mountComposer("ref_a", idleNoTurnOverrides());
   expect(textarea()).toBeTruthy(); // sanity: visible before any ask arrives
   act(() => replaceEditorText(screen.getByRole("textbox", { name: "Message" }), draft));

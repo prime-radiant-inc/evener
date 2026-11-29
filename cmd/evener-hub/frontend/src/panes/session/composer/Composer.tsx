@@ -8,8 +8,8 @@
 //
 // Stop takes Send's slot when the session can stop and the draft is empty,
 // at every width. A sendable draft restores Send, with Stop still available
-// in the session menu. Steer stays inline on wide composers and in the menu
-// on narrow ones (narrowComposer.ts owns that gate).
+// in the session menu. Steer stays inline at every width as a steering wheel;
+// its word drops at the same pane rung the Send and Stop words do.
 //
 // T2 (this file): the skill editor, send-vs-steer-vs-queue-vs-drain routing via
 // the shared sendQueueGate (over protocol/sendQueueAvailability's table) +
@@ -95,7 +95,7 @@ import {
   submitTooltipLabel,
 } from "./controlTooltips";
 import { FileCompletionMenu } from "./FileCompletionMenu";
-import { useDuoCoverLayout, useLandscapePhoneLayout, useNarrowComposer } from "./narrowComposer";
+import { useDuoCoverLayout, useLandscapePhoneLayout } from "./narrowComposer";
 import {
   editQueuedPendingTurn,
   refreshPendingTurnsProjection,
@@ -111,6 +111,7 @@ import { consumeQuoteInsert, useQuoteInsertRequest } from "./quoteInsert";
 import { compositionIsEmpty } from "./recovery/recoveryDraft";
 import { SkillEditor, type SkillEditorHandle } from "./SkillEditor";
 import { SlashCompletionMenu } from "./SlashCompletionMenu";
+import { SteerIcon } from "./SteerIcon";
 import { StopIcon } from "./StopIcon";
 import { maskSkillAtoms, type SkillEditorValue } from "./skillDocument";
 import type { ComposerSourceState } from "./sourceState";
@@ -149,7 +150,7 @@ const CLASS = {
   menuSlot: requireClass(styles.menuSlot, "composer.module.css", "menuSlot"),
   chromeSlot: requireClass(styles.chromeSlot, "composer.module.css", "chromeSlot"),
   formAnchor: requireClass(styles.formAnchor, "composer.module.css", "formAnchor"),
-  submitLabel: requireClass(styles.submitLabel, "composer.module.css", "submitLabel"),
+  wordLabel: requireClass(styles.wordLabel, "composer.module.css", "wordLabel"),
   stopLabelStack: requireClass(styles.stopLabelStack, "composer.module.css", "stopLabelStack"),
   stopMeasure: requireClass(styles.stopMeasure, "composer.module.css", "stopMeasure"),
 };
@@ -363,9 +364,6 @@ function ComposerWithSubmission({
   // alone never sets this, so mount autofocus still gets the resting row.
   const [contentEngaged, setContentEngaged] = useState(false);
   const hasContentRef = useRef(false);
-  // Steer moves into the menu below the phone-width boundary.
-  // narrowComposer.ts measures the pane, not the viewport.
-  const [narrow, attachNarrowRef] = useNarrowComposer();
   const duoCoverLayout = useDuoCoverLayout();
   const landscapePhoneLayout = useLandscapePhoneLayout();
   // The phone shell's control row is menu-only in every state; model and
@@ -373,13 +371,6 @@ function ComposerWithSubmission({
   const phoneShellLayout = isMobile || landscapePhoneLayout;
   const appleComposer = isAppleTouchDevice() || !!iPhoneHost();
   const composerRootRef = useRef<HTMLDivElement | null>(null);
-  const attachComposerRoot = useCallback(
-    (element: HTMLDivElement | null) => {
-      composerRootRef.current = element;
-      attachNarrowRef(element);
-    },
-    [attachNarrowRef],
-  );
 
   // The editor's own focus is the phone keyboard's signal. It is a DOM
   // attribute rather than React state so focus does not re-render the
@@ -952,12 +943,20 @@ function ComposerWithSubmission({
     }
     reconcileContentEngagement();
   }, [hasContent, reconcileContentEngagement]);
-  // Presence mirrors the row's capability gate. A folded empty row hides inline
-  // Steer, so Session actions keeps queue draining available at every width.
+  // Whether this session offers Steer right now: one derivation for every
+  // control surface (stores/liveControls.ts; the rationale - status alone,
+  // never activeTurnId - lives in @evener/appwire-client's submitRouting
+  // module). Read before the model's own guard because the session menu's
+  // verbs are built above it.
+  const showSteer = model !== undefined && controlsFor(model).steer;
   const resting = !contentEngaged && !hasContent && !mutationWriteStalled;
   const folded = !askPending && resting;
   const queueDepth = model?.queue?.depth ?? 0;
-  const menuSteer = (narrow && hasContent) || ((narrow || folded) && queueDepth > 0);
+  // Steer has one home: the row's own button whenever the card is expanded.
+  // A folded resting row has none, so the menu carries Steer there to drain
+  // the queued work; nothing puts it in both places at once.
+  const steerInline = showSteer && !folded;
+  const menuSteer = showSteer && !steerInline && queueDepth > 0;
   const turnVerbs = useMemo<SessionMenuTurnVerbs>(() => {
     if (!model) return NO_TURN_VERBS;
     const available = controlsFor(model);
@@ -998,6 +997,12 @@ function ComposerWithSubmission({
 
   if (!model) return null; // Session.tsx only mounts this once its own model is hydrated; defensive only.
 
+  // What this session may be asked to do now, for the row's own controls. The
+  // press handlers re-derive it from the store at the press (pressRefusal),
+  // not from this render.
+  const controls = controlsFor(model);
+  const canSendWhenEnded = controls.send;
+
   // Captured as plain consts (not read as `model.xyz` again below): a
   // closure that references `model` directly cannot inherit the `if
   // (!model) return null` narrowing above through a nested function
@@ -1025,14 +1030,6 @@ function ComposerWithSubmission({
     mutationStateAuthoritative: mutationAuthoritative,
   };
   const fence = recoveryFence(model, recoveryRequired, resumeOnlySignals);
-  // What this session may be asked to do now: one derivation for every control
-  // surface (stores/liveControls.ts), with the rationale (status alone, never
-  // activeTurnId; capability is the harness's) in @evener/appwire-client's
-  // submitRouting module. The press handlers below re-derive it from the store
-  // at the press (pressRefusal), not from this render.
-  const controls = controlsFor(model);
-  const canSendWhenEnded = controls.send;
-  const showSteer = controls.steer;
   // The Steer control's own reading of the recovery fence (see
   // the send/queue gate's fence above): the hub refuses turn/steer for the
   // obligation's whole window, so the control must not offer a press that
@@ -1408,7 +1405,7 @@ function ComposerWithSubmission({
   return (
     <div
       className={CLASS.composer}
-      ref={attachComposerRoot}
+      ref={composerRootRef}
       onFocusCapture={handleFollowUpFocus}
       onBlurCapture={handleFollowUpBlur}
       onPointerDown={holdComposerPress}
@@ -1610,8 +1607,9 @@ function ComposerWithSubmission({
                   <>
                     {/* Steer enters to the LEFT of Send/Stop when expanded, keeping the
                         primary action's right edge fixed while leaving no blank gap beside
-                        Stop on an empty folded row. */}
-                    {showSteer && !narrow && !folded && (
+                        Stop on an empty folded row. It is a wheel at every width; the
+                        word drops at the same pane rung as Send's and Stop's. */}
+                    {steerInline && (
                       <Tooltip
                         label={steerTooltipLabel({
                           recoveryFenced: steerRecoveryFenced,
@@ -1624,6 +1622,9 @@ function ComposerWithSubmission({
                           size="xs"
                           type="button"
                           data-testid="composer-steer"
+                          aria-label="Steer"
+                          icon={<SteerIcon />}
+                          data-compact-action=""
                           onClick={handleSteerClick}
                           // Same as Stop above: busy + the steer capability
                           // already gate this control's existence. The recovery
@@ -1636,7 +1637,7 @@ function ComposerWithSubmission({
                           aria-disabled={steerRecoveryFenced || hasUnbackedImage || undefined}
                           disabled={actionPending}
                         >
-                          Steer
+                          <span className={CLASS.wordLabel}>Steer</span>
                         </Button>
                       </Tooltip>
                     )}
@@ -1707,7 +1708,7 @@ function ComposerWithSubmission({
                               : canCompose)
                           }
                         >
-                          <span className={CLASS.submitLabel}>Send</span>
+                          <span className={CLASS.wordLabel}>Send</span>
                         </Button>
                       </Tooltip>
                     )}

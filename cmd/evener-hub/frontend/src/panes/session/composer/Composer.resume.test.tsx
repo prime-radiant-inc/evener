@@ -26,7 +26,6 @@ import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {
   installCanvasStubs,
-  installNarrowComposer,
   mountComposer,
   notAcceptedError,
   PAST_THREAD_CAPABILITIES,
@@ -88,9 +87,6 @@ afterEach(() => {
   vi.useRealTimers();
   resetActivitySidebarStoreForTests();
   resetWorkspaceStoreForTests();
-  // A narrow-layout test leaves its stub installed; jsdom has no real
-  // ResizeObserver, so the honest baseline for the next test is none at all.
-  delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
 });
 
 // A merely-resumable session that also holds delivery-uncertain messages is not
@@ -985,8 +981,7 @@ test.each<[string, (user: ReturnType<typeof userEvent.setup>) => Promise<void>]>
 
 // --- interrupt ---------------------------------------------------------------
 
-test.each([399, 400])("pending interrupt still gates Stop after the inline delay at width %s", async (width) => {
-  installNarrowComposer(width);
+test("pending interrupt still gates Stop after the inline delay", async () => {
   const fake = await mountComposer("ref_a", { status: { type: "active" } });
   fake.on("turn/interrupt", (params) => ({
     receipt: appliedReceipt(params.clientMutationId, "thr_ref_a"),

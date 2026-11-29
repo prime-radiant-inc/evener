@@ -83,9 +83,6 @@ afterEach(() => {
   vi.useRealTimers();
   resetActivitySidebarStoreForTests();
   resetWorkspaceStoreForTests();
-  // A narrow-layout test leaves its stub installed; jsdom has no real
-  // ResizeObserver, so the honest baseline for the next test is none at all.
-  delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
 });
 
 test("mixed image and text paste preserves both the marker and caption", async () => {

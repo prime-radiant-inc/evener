@@ -216,7 +216,7 @@ losing the conversation that made the evidence relevant.
   “Overview kind” label. About is the first category and has no footer counter.
   At the narrow shell breakpoint (899px and below), phones keep one bottom surface:
   the pane renders no separate footer strip below the composer. The control row carries
-  Attach, the session menu and Send or Stop. Overview holds the activity tabs and
+  Attach, the session menu and Send or Stop, plus Steer whenever the card is expanded. Overview holds the activity tabs and
   session facts, so their arrival never moves the card's persistent controls. The card remains the
   lowest interactive surface. The composer dock owns the home-indicator band, and that band is one
   token: `--dock-clearance` in `tokens.css` (`max(0px, env(safe-area-inset-bottom) -
@@ -229,7 +229,9 @@ losing the conversation that made the evidence relevant.
   keeps a readable floor left of the status chrome and absorbs all leftover width, and
   the session menu sits flush beside Send or Stop with no hidden-Steer gap. When content
   arrives, Attach and the primary action keep their slots while Steer enters to the
-  primary action's left (shifting the menu left only when inline Steer appears).
+  primary action's left (shifting the menu left only when inline Steer appears). Steer
+  draws as a steering wheel at the attach clip's and Send arrow's own size, so the row
+  reads as one set of glyphs; its word follows them at the same rung.
   Focus, including session-opening
   autofocus, never grows the empty card; typing or another content contribution expands
   it on the spatial recipe (§5). Clearing while focused keeps that expanded shape stable,
@@ -239,7 +241,7 @@ losing the conversation that made the evidence relevant.
   hides inline Steer; Session actions keeps queue draining available whenever
   inline Steer is unavailable. A focused clear preserves the
   existing control geometry. Where the 559px pane-width compression rung
-  hides Send and Stop's words, their glyphs and accessible names remain.
+  hides Send, Stop and Steer's words, their glyphs and accessible names remain.
   At container widths up to 340px, the card yields its inline padding and column
   gap in every state; the field's own text inset remains, leaving half the card
   for writing beside three tap targets without moving them when content arrives.

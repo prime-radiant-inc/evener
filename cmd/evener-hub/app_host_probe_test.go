@@ -80,7 +80,7 @@ var probeGoodLaunchCheck = fmt.Sprintf(`{"hub_endpoint_schema":1,"protocol":%q,"
 const hostFixtureSelectedEndpoint = `{"schema_version":1,"state":"running","config_path":"/home/dev/.config/evener/hub.toml","hub_state_root":"/home/dev/.local/state/evener","configured_listen_addr":"0.0.0.0:0","listen_source":"config","running":{"schema_version":1,"boot_id":"host-fixture-boot","pid":4242,"started_at":"2026-10-15T00:00:00Z","config_path":"/home/dev/.config/evener/hub.toml","hub_state_root":"/home/dev/.local/state/evener","requested_listen_addr":"0.0.0.0:0","listen_source":"config","bound_addr":"0.0.0.0:19371","local_url":"http://127.0.0.1:19371","loopback_url":"http://127.0.0.1:19371","version":"dev"}}`
 
 func (r *probeFakeRunner) Run(ctx context.Context, argv []string, _ io.Reader) ([]byte, error) {
-	joined := strings.Join(argv[12:], " ")
+	joined := sshRemoteCommand(argv)
 	switch joined {
 	case "uname -s":
 		return []byte("Linux\n"), nil
