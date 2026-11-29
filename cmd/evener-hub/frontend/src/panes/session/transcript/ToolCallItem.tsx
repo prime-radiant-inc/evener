@@ -78,13 +78,15 @@ export function displayedIntentOf(item: ItemModel, projectedSummary?: string): s
 /** What Find is landed on in this row, when the row's own body folds or clips
  * the matching words away: the stretch of body text holding them, so the
  * words mount and can be painted. Nothing when they are already on the row's
- * visible lines, and nothing when Find is not landed here. */
+ * visible lines - including when the opened body declares them through
+ * `bodyTexts` - and nothing when Find is not landed here. */
 function FindExcerpt({
   item,
   scope,
   intent,
   summary,
   cwd,
+  bodyOpen,
 }: {
   item: ItemModel;
   scope: string;
@@ -94,12 +96,22 @@ function FindExcerpt({
   summary: string;
   /** The session's working directory, which the summary line reads at. */
   cwd: string | undefined;
+  /** Whether the row's body is mounted. */
+  bodyOpen: boolean;
 }) {
   const needle = useFindReveal(scope, item.id);
   if (needle === "") return null;
   const texts = toolCallTexts(item, { intent, cwd });
   if (texts === null) return null;
   if (holdsNeedle(intent, needle) || (summary !== "" && holdsNeedle(summary, needle))) return null;
+  // A descriptor's `bodyTexts` are the texts its body paints whole, so an open
+  // body needs no excerpt for them - it would be a second copy, and Find's
+  // first range would land on the copy. Other bodies may fold or clip the text
+  // they mount (a tail fold, a CSS line clamp), so they keep the fallback.
+  const descriptor = toolRendererFor(item.toolName ?? "");
+  if (bodyOpen && descriptor.bodyTexts !== undefined && texts.body.some((text) => holdsNeedle(text, needle))) {
+    return null;
+  }
   for (const text of [...texts.body, texts.summary]) {
     const excerpt = excerptAround(text, needle, FIND_EXCERPT_MAX_CHARS);
     if (excerpt === null) continue;
@@ -411,6 +423,7 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
           intent={intent ?? ""}
           summary={summaryOpen ? rowSummaryText : ""}
           cwd={cwd}
+          bodyOpen={false}
         />
       </div>
     );
@@ -475,6 +488,7 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
         intent={intent ?? ""}
         summary={summaryOpen ? rowSummaryText : ""}
         cwd={cwd}
+        bodyOpen={expanded}
       />
       {/* The expanded content is one wrapper, so the open transition (A6) and
           the row-to-body spacing live in one rule rather than per-descriptor.

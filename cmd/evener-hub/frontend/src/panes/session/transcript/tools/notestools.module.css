@@ -1,0 +1,7 @@
+/* notes_agent_set's expanded body: the saved whiteboard as readable prose.
+   The note keeps its own line breaks (it is written as a mission paragraph,
+   a "Now:" line and "Next:" lines), so it composes the one shared prose
+   recipe, the same one the Notes panel's read-only agent note uses. */
+.note {
+  composes: proseLines from "../../../../styles/text.module.css";
+}

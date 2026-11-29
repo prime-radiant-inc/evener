@@ -13,12 +13,8 @@
 
 /* Read-only note prose: the agent's words and a finished session's human
  * note render as wrapped body text, not mono - they are meant to be read,
- * not copied as figures. */
+ * not copied as figures. The recipe is shared with the transcript's
+ * notes_agent_set body. */
 .prose {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: var(--font-size-ui);
-  color: var(--ink-hi);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  composes: proseLines from "../../../styles/text.module.css";
 }

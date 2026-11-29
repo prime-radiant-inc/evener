@@ -1,0 +1,16 @@
+/* The expanded body's labeled block, shared by the descriptors that render a
+   call's own fields (compact_context, notes_agent_set). Labels use the
+   meta-table idiom (sentence-case caption-size sans in --ink-mid), not
+   eyebrows - "Note to self" is three words and the eyebrow recipe caps at two
+   (design-system.md section 6). */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+
+.label {
+  font-size: var(--font-size-caption);
+  color: var(--ink-mid);
+}
