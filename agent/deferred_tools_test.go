@@ -1111,6 +1111,136 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		}
 	})
 
+	t.Run("max_lines_limit_preserves_schemas_and_accurate_disclosure", func(t *testing.T) {
+		t.Parallel()
+		// 1. RoboRev scenario: MaxLines=1 with one deferred + one preloaded name must
+		// drop the ancillary 2nd line instead of letting the registry drop line 1.
+		c1 := llm.NewClient()
+		c1.Register(&fakeAdapter{name: "openai"})
+		s1, err := NewSession(c1, withTestSessionNamer(c1, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:        t.TempDir(),
+			NonInteractive:  true,
+			TurnEndsProcess: true,
+			AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+			ToolOutputLimits: map[string]schema.ToolOutputLimit{
+				"tool_search": {MaxLines: 1},
+			},
+			testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession(MaxLines=1): %v", err)
+		}
+		defer s1.Close()
+		res1 := s1.execTool(tripwireCtx(t), llm.ToolCallData{
+			ID:        "ts-maxlines-1",
+			Name:      "tool_search",
+			Type:      "function",
+			Arguments: json.RawMessage(`{"names":["job_watch","read_file"],"intent":"Checking MaxLines=1 schema preservation"}`),
+		}, "")
+		if res1.IsError || res1.Truncated || tool.IsTruncatedOutput(res1.Output) {
+			t.Fatalf("MaxLines=1 tool_search unexpectedly truncated or errored: err=%v trunc=%v out=%q", res1.IsError, res1.Truncated, res1.Output)
+		}
+		if lines := strings.Count(res1.Output, "\n") + 1; lines != 1 {
+			t.Fatalf("MaxLines=1 tool_search output lines = %d, want 1:\n%s", lines, res1.Output)
+		}
+		var got1 []liveToolSchema
+		if err := json.Unmarshal([]byte(res1.Output), &got1); err != nil || len(got1) != 1 || got1[0].Name != "job_watch" {
+			t.Fatalf("MaxLines=1 tool_search output = %q (err=%v), want complete [job_watch] JSON", res1.Output, err)
+		}
+		assertParamsRequireIntent(t, "MaxLines=1 job_watch", got1[0].Parameters)
+		s1.mu.Lock()
+		disclosedJW := s1.disclosedToolSchemas["job_watch"]
+		s1.mu.Unlock()
+		if !disclosedJW {
+			t.Fatal("delivered job_watch schema under MaxLines=1 was not marked disclosed")
+		}
+
+		// 2. MaxLines=1 combined with partial MaxChars: keeps 1-line JSON of fitting
+		// schemas and leaves omitted deferred schemas undisclosed for a later background shell.
+		const capChars = 4096
+		bgArgs := idleShellJSON(`,"mode":"background"`)
+		c2 := llm.NewClient()
+		a2 := newFakeAdapter("openai",
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "ts-ml-cap",
+					Name:      "tool_search",
+					Type:      "function",
+					Arguments: json.RawMessage(`{"names":["job_watch","job_status","job_stop","job_list","read_file"],"intent":"Loading job schemas under MaxLines=1 and MaxChars=4096"}`),
+				})
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "sh-bg-ml",
+					Name:      "shell",
+					Type:      "function",
+					Arguments: bgArgs,
+				})
+			},
+			func(llm.Request) llm.Response {
+				return agenttest.FinalResponse("ok")
+			},
+		)
+		c2.Register(a2)
+		s2, err := NewSession(c2, withTestSessionNamer(c2, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:        t.TempDir(),
+			NonInteractive:  true,
+			TurnEndsProcess: true,
+			AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+			ToolOutputLimits: map[string]schema.ToolOutputLimit{
+				"tool_search": {MaxChars: capChars, MaxLines: 1, Strategy: schema.TruncHeadTail},
+			},
+			testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession(MaxLines=1 + MaxChars=4096): %v", err)
+		}
+		defer s2.Close()
+		if _, err := s2.ProcessInput(tripwireCtx(t), "look up job schemas under line and char limits then run background shell", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+		reqs2 := a2.Requests()
+		if len(reqs2) < 3 {
+			t.Fatalf("requests = %d, want at least 3", len(reqs2))
+		}
+		tsOut := toolResultTextForCall(reqs2[1], "ts-ml-cap")
+		if tool.IsTruncatedOutput(tsOut) || utf8.RuneCountInString(tsOut) > capChars || strings.Count(tsOut, "\n")+1 != 1 {
+			t.Fatalf("MaxLines=1 + MaxChars=%d output violated limits or truncated: runes=%d lines=%d out=%q", capChars, utf8.RuneCountInString(tsOut), strings.Count(tsOut, "\n")+1, tsOut)
+		}
+		var included []liveToolSchema
+		if err := json.Unmarshal([]byte(tsOut), &included); err != nil {
+			t.Fatalf("MaxLines=1 + MaxChars=%d output not valid single-line JSON (%v): %q", capChars, err, tsOut)
+		}
+		if len(included) == 0 || len(included) == 4 {
+			t.Fatalf("expected partial fit under MaxChars=%d + MaxLines=1, got %d of 4 schemas", capChars, len(included))
+		}
+		includedSet := make(map[string]bool, len(included))
+		for _, item := range included {
+			includedSet[item.Name] = true
+		}
+		var omitted []string
+		for _, name := range []string{"job_watch", "job_status", "job_stop", "job_list"} {
+			if !includedSet[name] {
+				omitted = append(omitted, name)
+			}
+		}
+		var reactiveText strings.Builder
+		for _, msg := range reqs2[2].Messages[len(reqs2[1].Messages):] {
+			reactiveText.WriteString(msg.Text())
+			reactiveText.WriteByte('\n')
+		}
+		for _, name := range omitted {
+			if !strings.Contains(reactiveText.String(), `"`+name+`"`) {
+				t.Fatalf("omitted schema %q was not reactively disclosed after background shell:\n%s", name, reactiveText.String())
+			}
+		}
+		for name := range includedSet {
+			if strings.Contains(reactiveText.String(), `"`+name+`"`) {
+				t.Fatalf("already-delivered schema %q was duplicated in reactive disclosure:\n%s", name, reactiveText.String())
+			}
+		}
+	})
+
 	t.Run("tool_search_registered_once_from_final_definitions", func(t *testing.T) {
 		t.Parallel()
 		c := llm.NewClient()

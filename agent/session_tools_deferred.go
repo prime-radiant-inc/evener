@@ -127,33 +127,56 @@ func encodeLiveToolSchema(td llm.ToolDefinition) string {
 	return strings.TrimSpace(buf.String())
 }
 
-func (s *Session) toolSearchMaxCharsLocked() int {
+func (s *Session) toolSearchOutputLimitsLocked() (maxChars, maxLines int) {
 	if rt := s.reg.Get("tool_search"); rt != nil {
-		return rt.Limit.MaxChars
+		return rt.Limit.MaxChars, rt.Limit.MaxLines
 	}
-	return s.cfg.ToolOutputLimits["tool_search"].MaxChars
+	lim := s.cfg.ToolOutputLimits["tool_search"]
+	return lim.MaxChars, lim.MaxLines
 }
 
-func fitToolSearchOutput(matched []llm.ToolDefinition, matchedCanonicals []string, staticSuffix string, maxChars int) (string, []string) {
+func withinToolSearchLimits(s string, maxChars, maxLines int) bool {
+	if maxChars > 0 && utf8.RuneCountInString(s) > maxChars {
+		return false
+	}
+	if maxLines > 0 && strings.Count(s, "\n")+1 > maxLines {
+		return false
+	}
+	return true
+}
+
+func fitToolSearchOutput(matched []llm.ToolDefinition, matchedCanonicals []string, suffixLines []string, maxChars, maxLines int) (string, []string) {
 	items := make([]string, len(matched))
 	for i, td := range matched {
 		items[i] = encodeLiveToolSchema(td)
 	}
-	if full := "[" + strings.Join(items, ",") + "]" + staticSuffix; maxChars <= 0 || utf8.RuneCountInString(full) <= maxChars {
-		return full, matchedCanonicals
+	appendSuffixes := func(base string) string {
+		out := base
+		for _, line := range suffixLines {
+			if cand := out + "\n" + line; withinToolSearchLimits(cand, maxChars, maxLines) {
+				out = cand
+			}
+		}
+		return out
+	}
+	if base := "[" + strings.Join(items, ",") + "]"; withinToolSearchLimits(base, maxChars, maxLines) {
+		return appendSuffixes(base), matchedCanonicals
 	}
 	const omittedPrefix = "\nOmitted due to output limit (look up in a smaller follow-up call): "
+	canAddOmittedLine := maxLines <= 0 || maxLines >= 2
 	var chosenJSON, includedCanonicals, omittedWire []string
 	for i, td := range matched {
-		candOmitted := slices.Clone(omittedWire)
-		for _, rem := range matched[i+1:] {
-			candOmitted = append(candOmitted, rem.Name)
+		candOut := "[" + strings.Join(append(slices.Clone(chosenJSON), items[i]), ",") + "]"
+		if canAddOmittedLine {
+			candOmitted := slices.Clone(omittedWire)
+			for _, rem := range matched[i+1:] {
+				candOmitted = append(candOmitted, rem.Name)
+			}
+			if len(candOmitted) > 0 {
+				candOut += omittedPrefix + strings.Join(candOmitted, ", ")
+			}
 		}
-		candOut := "[" + strings.Join(append(slices.Clone(chosenJSON), items[i]), ",") + "]" + staticSuffix
-		if len(candOmitted) > 0 {
-			candOut += omittedPrefix + strings.Join(candOmitted, ", ")
-		}
-		if utf8.RuneCountInString(candOut) <= maxChars {
+		if withinToolSearchLimits(candOut, maxChars, maxLines) {
 			chosenJSON = append(chosenJSON, items[i])
 			includedCanonicals = append(includedCanonicals, matchedCanonicals[i])
 		} else {
@@ -161,13 +184,19 @@ func fitToolSearchOutput(matched []llm.ToolDefinition, matchedCanonicals []strin
 		}
 	}
 	if len(chosenJSON) == 0 {
-		msg := fmt.Sprintf("Omitted due to output limit (%d chars): %s", maxChars, strings.Join(omittedWire, ", "))
-		if staticSuffix != "" && utf8.RuneCountInString(msg+staticSuffix) <= maxChars {
-			msg += staticSuffix
+		msg := "Omitted due to output limit: " + strings.Join(omittedWire, ", ")
+		if maxChars > 0 {
+			msg = fmt.Sprintf("Omitted due to output limit (%d chars): %s", maxChars, strings.Join(omittedWire, ", "))
 		}
-		return msg, nil
+		return appendSuffixes(msg), nil
 	}
-	return "[" + strings.Join(chosenJSON, ",") + "]" + staticSuffix + omittedPrefix + strings.Join(omittedWire, ", "), includedCanonicals
+	out := "[" + strings.Join(chosenJSON, ",") + "]"
+	if len(omittedWire) > 0 {
+		if cand := out + omittedPrefix + strings.Join(omittedWire, ", "); withinToolSearchLimits(cand, maxChars, maxLines) {
+			out = cand
+		}
+	}
+	return appendSuffixes(out), includedCanonicals
 }
 
 func parseToolSearchNames(args map[string]any) []string {
@@ -326,14 +355,15 @@ func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironme
 		}, nil
 	}
 
-	var suffix strings.Builder
+	var suffixLines []string
 	if len(alreadyPreloaded) > 0 {
-		fmt.Fprintf(&suffix, "\nAlready preloaded in full (call directly): %s", strings.Join(alreadyPreloaded, ", "))
+		suffixLines = append(suffixLines, "Already preloaded in full (call directly): "+strings.Join(alreadyPreloaded, ", "))
 	}
 	if len(unknown) > 0 {
-		fmt.Fprintf(&suffix, "\nUnknown tool(s): %s (available deferred tools: %s)", strings.Join(unknown, ", "), strings.Join(visibleNames, ", "))
+		suffixLines = append(suffixLines, fmt.Sprintf("Unknown tool(s): %s (available deferred tools: %s)", strings.Join(unknown, ", "), strings.Join(visibleNames, ", ")))
 	}
-	output, includedCanonicals := fitToolSearchOutput(matched, matchedCanonicals, suffix.String(), s.toolSearchMaxCharsLocked())
+	maxChars, maxLines := s.toolSearchOutputLimitsLocked()
+	output, includedCanonicals := fitToolSearchOutput(matched, matchedCanonicals, suffixLines, maxChars, maxLines)
 	s.markToolSchemasDisclosedLocked(includedCanonicals)
 	return tool.StateResult{Output: output}, nil
 }
