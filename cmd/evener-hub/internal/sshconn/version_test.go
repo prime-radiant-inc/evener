@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -706,6 +707,104 @@ func TestHubExecutableMatchesCanonicalTarget(t *testing.T) {
 			t.Fatalf("hubExecutableMatches(bare argv[0] not on PATH) err = %v, want ErrRestart", err)
 		}
 	})
+}
+
+// TestHubExecutableMatchesReturnsTypedExecutableMismatchWithAbsoluteRunningPath
+// pins the typed mismatch every caller classifies: the running path the heal
+// action adopts is absolute whether the hub was launched by an absolute
+// symlink or a bare name resolved through PATH.
+func TestHubExecutableMatchesReturnsTypedExecutableMismatchWithAbsoluteRunningPath(t *testing.T) {
+	const configured = "/Users/jesse/git/prime-radiant/evener/evener"
+	cases := []struct {
+		name        string
+		exe         string
+		pathAnswer  string
+		answers     map[string]string
+		wantRunning string
+	}{
+		{
+			name: "absolute symlinked launch path",
+			exe:  "/Users/jesse/.local/bin/evener",
+			answers: map[string]string{
+				"/Users/jesse/.local/bin/evener": "/Users/jesse/.local/share/evener/bin/evener",
+				configured:                       configured,
+			},
+			wantRunning: "/Users/jesse/.local/bin/evener",
+		},
+		{
+			name:       "bare argv resolved through command -v",
+			exe:        "evener",
+			pathAnswer: "/usr/local/bin/evener\n",
+			answers: map[string]string{
+				"/usr/local/bin/evener": "/usr/local/Cellar/evener/bin/evener",
+				configured:              configured,
+			},
+			wantRunning: "/usr/local/bin/evener",
+		},
+		{
+			// A resolver answer that is still relative cannot be adopted as
+			// evener_path, so the canonical path stands in for RunningPath.
+			name:       "relative resolver answer falls back to the canonical path",
+			exe:        "evener",
+			pathAnswer: "bin/evener\n",
+			answers: map[string]string{
+				"bin/evener": "/opt/legacy/bin/evener",
+				configured:   configured,
+			},
+			wantRunning: "/opt/legacy/bin/evener",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			host := hostreg.Host{Name: "m5max", SSH: "jesse@m5max", EvenerPath: configured}
+			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+				switch classifyRemote(argv) {
+				case opCommandLookup:
+					if tc.pathAnswer == "" {
+						return nil, fmt.Errorf("unexpected PATH lookup: %v", argv)
+					}
+					return []byte(tc.pathAnswer), nil
+				case opResolveExec:
+					return resolveAnswers(argv, tc.answers)
+				default:
+					return nil, fmt.Errorf("unexpected remote command: %v", argv)
+				}
+			}}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{})
+			err := m.hubExecutableMatches(context.Background(), host, tc.exe)
+			var mismatch *ExecutableMismatchError
+			if !errors.As(err, &mismatch) {
+				t.Fatalf("hubExecutableMatches err = %v, want *ExecutableMismatchError", err)
+			}
+			if !errors.Is(err, ErrRestart) {
+				t.Fatalf("hubExecutableMatches err = %v, want errors.Is(ErrRestart)", err)
+			}
+			if !path.IsAbs(mismatch.RunningPath) || mismatch.RunningPath != tc.wantRunning {
+				t.Fatalf("RunningPath = %q, want absolute %q", mismatch.RunningPath, tc.wantRunning)
+			}
+			if mismatch.ResolvedConfiguredPath == mismatch.ResolvedRunningPath {
+				t.Fatalf("resolved paths both %q, want the configured target to differ", mismatch.ResolvedConfiguredPath)
+			}
+		})
+	}
+}
+
+// TestValidateExecutableWrapsErrPendingLaunchDrift pins the sentinel split:
+// an on-disk executable that drifted while a restart was pending is both the
+// existing ErrVersionMismatch refusal and the new ErrPendingLaunchDrift
+// classification, so existing callers stay green.
+func TestValidateExecutableWrapsErrPendingLaunchDrift(t *testing.T) {
+	pending := pendingRestartState{command: "nohup evener hub", expectedVersion: "target"}
+	err := pending.validateExecutable("m5max", Preflight{LaunchCheckKnown: true, Version: "drifted"})
+	if !errors.Is(err, ErrPendingLaunchDrift) {
+		t.Fatalf("validateExecutable err = %v, want errors.Is(ErrPendingLaunchDrift)", err)
+	}
+	if !errors.Is(err, ErrVersionMismatch) {
+		t.Fatalf("validateExecutable err = %v, want errors.Is(ErrVersionMismatch)", err)
+	}
+	if err := pending.validateExecutable("m5max", Preflight{LaunchCheckKnown: true, Version: "target"}); err != nil {
+		t.Fatalf("validateExecutable(matching executable) = %v, want nil", err)
+	}
 }
 
 // TestHubAddrFlag proves the --addr/-addr spellings are both recovered.

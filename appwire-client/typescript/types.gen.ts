@@ -1534,6 +1534,12 @@ export interface HostDeployResponse {
   state: OperationState;
 }
 
+export interface HostDiagnostic {
+  code: string;
+  summary: string;
+  detail?: string;
+}
+
 export interface HostEntry {
   name?: string;
   address: string;
@@ -1603,6 +1609,11 @@ export interface HostOperationsParams {
   incarnationId?: string;
   id?: string;
   limit?: number;
+  /**
+   * Latest asks for the single newest matching record instead of the oldest
+   * page: the read scans in reverse id order and stops at the first match.
+   */
+  latest?: boolean;
 }
 
 export interface HostOperationsResponse {
@@ -1711,6 +1722,12 @@ export interface HostRow {
   os?: string;
   arch?: string;
   lastAttachError?: string;
+  /**
+   * LastAttachDiagnostic is the structured classification of the row's last
+   * attach failure; LastAttachErr carries its Summary. Absent when the row
+   * has no attach failure or was written before the field existed.
+   */
+  lastAttachDiagnostic?: HostDiagnostic;
   midAttach: boolean;
   removed: boolean;
   /**
@@ -3196,6 +3213,7 @@ export interface OperationRecord {
 export interface OperationResult {
   ok: boolean;
   message: string;
+  diagnostic?: HostDiagnostic;
 }
 
 export interface OutputImage {

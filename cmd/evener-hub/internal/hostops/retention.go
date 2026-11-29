@@ -28,6 +28,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"primeradiant.com/evener/appwire"
 )
 
 // §4's shipped defaults: "at most 50 terminal records per host ... at most
@@ -165,13 +167,24 @@ func (t Tombstone) record() Record {
 	}
 }
 
-// cloneResult copies a terminal result so a tombstone's value never aliases a
-// caller's.
+// CloneDiagnostic copies a diagnostic so callers and stored rows never alias
+// mutable pointer state.
+func CloneDiagnostic(diag *appwire.HostDiagnostic) *appwire.HostDiagnostic {
+	if diag == nil {
+		return nil
+	}
+	copied := *diag
+	return &copied
+}
+
+// cloneResult copies a terminal result, including its diagnostic, so a
+// tombstone's value never aliases a caller's.
 func cloneResult(result *Result) *Result {
 	if result == nil {
 		return nil
 	}
 	copied := *result
+	copied.Diagnostic = CloneDiagnostic(result.Diagnostic)
 	return &copied
 }
 
@@ -253,6 +266,9 @@ func validateTombstone(tombstone Tombstone, compactSeq uint64) error {
 	if len(tombstone.Result.Message) > MaxOperationMessageBytes {
 		return fmt.Errorf("%w: tombstone %q carries a %d-byte terminal result message, over the %d-byte bound",
 			ErrInvalidRecord, tombstone.ID, len(tombstone.Result.Message), MaxOperationMessageBytes)
+	}
+	if err := validateResult(tombstone.Result, fmt.Sprintf("tombstone %q", tombstone.ID)); err != nil {
+		return err
 	}
 	return nil
 }

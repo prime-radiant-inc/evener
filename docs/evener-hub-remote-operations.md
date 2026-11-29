@@ -194,6 +194,22 @@ build and installation target; it does not silently retarget the work. Replaying
 the same operation ID or reconnecting cannot authorize the changed entry. A new
 confirmed Deploy can replace the unfinished request at its first authorized write.
 
+### Structured host failure diagnostics
+
+The controller classifies every deploy, restart, and attach failure (both terminal `EventFailed` and retryable post-failure `EventState` attach errors) into a structured `HostDiagnostic` (`code`, concise `summary`, and bounded verbatim `detail`) persisted on `OperationResult` (including compacted dedup tombstones) and projected on `HostRow.lastAttachDiagnostic`. Both `HostRow.lastAttachError` and `OperationResult.message` retain the bounded verbatim failure text so existing clients that do not read `diagnostic` keep the actionable target, policy, and failure cause while updated clients render `diagnostic.summary` inline and `diagnostic.detail` on demand.
+
+Notable classification rules:
+
+- Executable path mismatches (`sshconn.ExecutableMismatchError`) map to `evener-path-mismatch`.
+- Pending-launch executable drift (`sshconn.ErrPendingLaunchDrift`) maps to `restart-failed`, separate from installer channel movement (`snapshot-channel-moved`).
+- Dirty controller refusals (`sshconn.ErrControllerDirty`) identify the unverified selected deploy source while preserving the documented recovery paths (rebuilding from a clean checkout or using this controller's own executable for same-platform hosts).
+- Unusable supplied artifacts (`sshconn.ErrDeployArtifactUnusable`) map to `deploy-failed` and direct the operator to `-deploy-binary`, separate from cross-platform own-executable refusals (`ErrOwnExecutableCannotServe`, `cross-platform-no-source`).
+- Present remote binaries that fail to execute during `launch-check` (for example missing execute permissions / exit 126) map to `preflight-failed` while preserving the existing attach refusal, reserving `old-remote-binary` for missing capabilities.
+- Untrusted SSH host keys (`ssh-host-key`) direct the operator to verify the server key and update the controller account's SSH `known_hosts`.
+- Unmatched `ErrSSHStart` command failures produce a concise step-naming summary while retaining the full exit status and stderr in `detail`.
+
+`evener/host/operations` supports `latest: true` to return at most one newest matching record for a host, prioritizing genuinely in-flight (`pending` or `running`) operations over settled and historical `orphan-unverified` records and ranking settled records by the journal's monotonic terminal sequence (so a parent Restart that fails after an attach-first install wins over the higher-ID install record).
+
 ## Restart and upgrade safely
 
 Record the actual supervisor job, executable, flags, and config paths when provisioning. Keep environment sources private. Restart that exact service rather than killing every process named `evener`; session daemons can share the same executable name.

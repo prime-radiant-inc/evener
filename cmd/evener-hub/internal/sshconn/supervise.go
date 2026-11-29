@@ -448,7 +448,7 @@ func (m *Manager) reconnectOnceWithMode(ctx context.Context, host hostreg.Host, 
 		// superseding attach or Close) owns the terminal announcement.
 		return false
 	}
-	m.stateEvent(host.Name, StateReconnecting)
+	m.stateEventWithErr(host.Name, StateReconnecting, err)
 	return true
 }
 
@@ -472,13 +472,15 @@ func (m *Manager) hasActiveSupervisorLocked(name string, generation uint64) bool
 }
 
 // stateAfterFailedAttach announces StateReconnecting when a loop for this
-// registration still owns recovery, and StateDisconnected otherwise.
-func (m *Manager) stateAfterFailedAttach(name string, generation uint64) {
+// registration still owns recovery, and StateDisconnected otherwise, carrying
+// the retryable attempt error so observers can surface its diagnostic without
+// treating the failure as terminal.
+func (m *Manager) stateAfterFailedAttach(name string, generation uint64, err error) {
 	if m.hasActiveSupervisor(name, generation) {
-		m.stateEvent(name, StateReconnecting)
+		m.stateEventWithErr(name, StateReconnecting, err)
 		return
 	}
-	m.stateEvent(name, StateDisconnected)
+	m.stateEventWithErr(name, StateDisconnected, err)
 }
 
 func (m *Manager) jitterFor(d time.Duration) time.Duration {

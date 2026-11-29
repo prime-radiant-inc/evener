@@ -201,6 +201,74 @@ type HostUpdateParams struct {
 	ExpectedIncarnationID string    `json:"expectedIncarnationId"`
 }
 
+// HostDiagnostic separates a concise human-readable failure summary from the
+// raw technical output behind it. Code is the closed classification below;
+// Summary is one plain sentence with no Go package prefixes or raw stderr;
+// Detail is the verbatim raw error or stderr, bounded before persistence.
+// Every attachment point is additive and omitempty, so older clients and
+// records stay readable.
+type HostDiagnostic struct {
+	Code    string `json:"code"`
+	Summary string `json:"summary"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+// The closed HostDiagnostic.Code vocabulary.
+const (
+	// HostDiagnosticCodeEvenerPathMismatch: the configured evener_path resolves
+	// to a different binary than the running hub.
+	HostDiagnosticCodeEvenerPathMismatch = "evener-path-mismatch"
+	// HostDiagnosticCodeControllerDirty: the controller was built from a dirty
+	// source tree.
+	HostDiagnosticCodeControllerDirty = "controller-dirty"
+	// HostDiagnosticCodeDeployDisabled: the controller started with -no-deploy.
+	HostDiagnosticCodeDeployDisabled = "deploy-disabled"
+	// HostDiagnosticCodeCrossPlatformNoSource: the controller's own binary
+	// cannot serve the host OS/arch, and no build source or published channel
+	// applies.
+	HostDiagnosticCodeCrossPlatformNoSource = "cross-platform-no-source"
+	// HostDiagnosticCodeOldRemoteBinary: the remote binary predates an endpoint
+	// or launch contract this controller needs.
+	HostDiagnosticCodeOldRemoteBinary = "old-remote-binary"
+	// HostDiagnosticCodeProtocolNewer: the remote speaks a newer AppWire
+	// protocol than this controller.
+	HostDiagnosticCodeProtocolNewer = "protocol-newer"
+	// HostDiagnosticCodeProtocolIncompatible: the remote speaks an older
+	// AppWire protocol the current deploy configuration cannot upgrade.
+	HostDiagnosticCodeProtocolIncompatible = "protocol-incompatible"
+	// HostDiagnosticCodeUnsupportedHost: the remote OS/arch has no Evener build.
+	HostDiagnosticCodeUnsupportedHost = "unsupported-host"
+	// HostDiagnosticCodeExecutableMissing: no usable Evener binary was found
+	// at the host's configured or resolved executable path.
+	HostDiagnosticCodeExecutableMissing = "executable-missing"
+	// HostDiagnosticCodeInvalidHostConfig: the host registration carries an
+	// unusable evener_path or address.
+	HostDiagnosticCodeInvalidHostConfig = "invalid-host-config"
+	// HostDiagnosticCodePreflightFailed: remote preflight or launch-check
+	// output could not be decoded.
+	HostDiagnosticCodePreflightFailed = "preflight-failed"
+	// HostDiagnosticCodeSnapshotChannelMoved: the installer fallback fetched a
+	// different commit from a moved channel.
+	HostDiagnosticCodeSnapshotChannelMoved = "snapshot-channel-moved"
+	// HostDiagnosticCodeSSHHostKey: SSH host key verification failed.
+	HostDiagnosticCodeSSHHostKey = "ssh-host-key"
+	// HostDiagnosticCodeSSHAuth: SSH authentication failed.
+	HostDiagnosticCodeSSHAuth = "ssh-auth"
+	// HostDiagnosticCodeSSHUnreachable: SSH could not connect to the host.
+	HostDiagnosticCodeSSHUnreachable = "ssh-unreachable"
+	// HostDiagnosticCodeStaleEntry: the host configuration or registration
+	// changed mid-operation.
+	HostDiagnosticCodeStaleEntry = "stale-entry"
+	// HostDiagnosticCodeRestartFailed: a hub restart or post-restart
+	// verification failed, or a pending launch's executable drifted.
+	HostDiagnosticCodeRestartFailed = "restart-failed"
+	// HostDiagnosticCodeDeployFailed: a binary build, push or installation
+	// failed.
+	HostDiagnosticCodeDeployFailed = "deploy-failed"
+	// HostDiagnosticCodeUnknown is the fallback for unclassified errors.
+	HostDiagnosticCodeUnknown = "unknown"
+)
+
 // HostRow is one host as evener/host/list and evener/host/status render it
 // (component 08 slice 2): the effective entry plus live state. A dialog prefills
 // from this row, and list/status remain the one source of truth for what a host
@@ -236,8 +304,12 @@ type HostRow struct {
 	OS            string `json:"os,omitempty"`
 	Arch          string `json:"arch,omitempty"`
 	LastAttachErr string `json:"lastAttachError,omitempty"`
-	MidAttach     bool   `json:"midAttach"`
-	Removed       bool   `json:"removed"`
+	// LastAttachDiagnostic is the structured classification of the row's last
+	// attach failure; LastAttachErr carries its Summary. Absent when the row
+	// has no attach failure or was written before the field existed.
+	LastAttachDiagnostic *HostDiagnostic `json:"lastAttachDiagnostic,omitempty"`
+	MidAttach            bool            `json:"midAttach"`
+	Removed              bool            `json:"removed"`
 	// RetainedRows and RowsTruncated are the tombstone row's retained-projection
 	// fields (registry spec 08 §11, §15): RetainedRows is present on tombstone
 	// rows only — the count of rows the tombstone's bounded projection kept —
@@ -506,6 +578,9 @@ type HostOperationsParams struct {
 	IncarnationID string         `json:"incarnationId,omitempty"`
 	ID            string         `json:"id,omitempty"`
 	Limit         int            `json:"limit,omitempty"`
+	// Latest asks for the single newest matching record instead of the oldest
+	// page: the read scans in reverse id order and stops at the first match.
+	Latest bool `json:"latest,omitempty"`
 }
 
 // HostOperationsResponse is evener/host/operations' result (deploy pipeline
@@ -541,9 +616,12 @@ type OperationProgressEntry struct {
 }
 
 // OperationResult is a record's terminal result (deploy pipeline 08b §10).
+// Diagnostic is the structured classification of a failure; Message carries
+// its Summary so every reader that only knows Message still gets clean prose.
 type OperationResult struct {
-	OK      bool   `json:"ok"`
-	Message string `json:"message"`
+	OK         bool            `json:"ok"`
+	Message    string          `json:"message"`
+	Diagnostic *HostDiagnostic `json:"diagnostic,omitempty"`
 }
 
 // OperationRecord is the controller-side durable record of one deploy/restart

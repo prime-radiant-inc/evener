@@ -1662,6 +1662,15 @@ Underlying Go kind: `struct` (no struct fields).
 | `state` | [appwire.OperationState](#operationstate) |  |  |
 
 
+### `HostDiagnostic`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `code` | string |  |  |
+| `summary` | string |  |  |
+| `detail` | string | yes |  |
+
+
 ### `HostEntry`
 
 | Field | Go type | Omitempty | Embedded |
@@ -1768,6 +1777,7 @@ Underlying Go kind: `string` (no struct fields).
 | `incarnationId` | string | yes |  |
 | `id` | string | yes |  |
 | `limit` | int | yes |  |
+| `latest` | bool | yes |  |
 
 
 ### `HostOperationsResponse`
@@ -1907,6 +1917,7 @@ Underlying Go kind: `string` (no struct fields).
 | `os` | string | yes |  |
 | `arch` | string | yes |  |
 | `lastAttachError` | string | yes |  |
+| `lastAttachDiagnostic` | \*[appwire.HostDiagnostic](#hostdiagnostic) | yes |  |
 | `midAttach` | bool |  |  |
 | `removed` | bool |  |  |
 | `retainedRows` | \*int | yes |  |
@@ -3132,6 +3143,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `ok` | bool |  |  |
 | `message` | string |  |  |
+| `diagnostic` | \*[appwire.HostDiagnostic](#hostdiagnostic) | yes |  |
 
 
 ### `OperationState`
