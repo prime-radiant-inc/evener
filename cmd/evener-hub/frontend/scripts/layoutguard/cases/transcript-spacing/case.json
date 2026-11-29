@@ -1,0 +1,11 @@
+{
+  "description": "Real TranscriptBody message spacing and TypeSpecimen rhythm bars",
+  "cssFiles": ["styles/global.css"],
+  "viewport": { "width": 1200, "height": 900, "mobile": false, "deviceScaleFactor": 1 },
+  "mutation": {
+    "declaration": "tokens.css --rhythm-exchange changed from var(--space-4) to var(--space-5)",
+    "verified": "2026-11-29",
+    "expect": "fail",
+    "note": "Phone and desktop exchange margins and specimen bars grew to 24px. Restored before green."
+  }
+}

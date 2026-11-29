@@ -1,0 +1,53 @@
+import { applyViewport, clearViewportOverride, evaluate } from "../../../browserGuardCdp.mjs";
+import { readFileSync } from "node:fs";
+
+const { viewport: desktopViewport } = JSON.parse(readFileSync(new URL("./case.json", import.meta.url), "utf8"));
+const phoneViewport = { width: 466, height: 678, mobile: true, touch: true, deviceScaleFactor: 3 };
+
+export default async function assert(desktop, { page }) {
+  let phone;
+  try {
+    await applyViewport(page.send, phoneViewport);
+    phone = await evaluate(page.send, "window.measure()");
+  } finally {
+    await clearViewportOverride(page.send);
+    await applyViewport(page.send, desktopViewport);
+  }
+  const failures = [];
+  const check = (condition, reason) => {
+    if (!condition) failures.push(reason);
+  };
+  // Linux headless Chrome may report pointer:none. Message spacing is the same
+  // for fine and absent pointers; exercise desktop CSS with touch disabled.
+  check(desktop.width === 1200 && !desktop.coarse && phone.width === 466 && phone.coarse, "incorrect viewport or pointer");
+  for (const [surface, { conversation, specimen, fontsLoaded }] of Object.entries({ desktop, phone })) {
+    check(fontsLoaded, `${surface}: local font did not load`);
+    check(specimen.map(({ theme }) => theme).join("/") === "dark/light", `${surface}: expected both specimen themes`);
+    for (const { theme, heights, printed } of specimen) {
+      check(heights.join("/") === "2/4/8/16", `${surface}/${theme}: bars were ${heights.join("/")}, expected 2/4/8/16`);
+      check(printed.join("/") === heights.join("/"), `${surface}/${theme}: ${printed.join("/")} printed for ${heights.join("/")} bars`);
+    }
+    const [opener, reply, continuation, next] = conversation;
+    check(opener.margin === 16 && next.margin === 16, `${surface}: exchange margins were ${opener.margin}/${next.margin}, expected 16/16`);
+    check(continuation.margin === 4, `${surface}: continuation margin was ${continuation.margin}, expected 4`);
+    check(continuation.gap < next.gap && reply.gap < next.gap, `${surface}: exchange boundary must exceed within-exchange gaps`);
+    for (const message of conversation) {
+      check(message.fontSize === 16 && message.lineHeight === 23.2, `${surface}/${message.id}: changed text metrics`);
+    }
+    for (const message of [opener, continuation, next]) {
+      check(message.fill !== "rgba(0, 0, 0, 0)", `${surface}/${message.id}: expected a filled bubble`);
+      check(message.padding.join("/") === "8/12/8/12", `${surface}/${message.id}: changed filled padding`);
+    }
+    check(reply.padding.join("/") === "2/0/2/0", `${surface}: reply padding was ${reply.padding.join("/")}, expected 2/0/2/0`);
+  }
+  const activity = phone.activity;
+  if (!activity) return { pass: false, reason: [...failures, "phone activity was not measured"].join("; ") };
+  check(activity.columnWidths.join("/") === "350/350" && activity.groupSizes.join("/") === "1/1" && activity.groupsOpen,
+    "expected two open 1-action dividers at a 350px column width");
+  check(activity.thoughtBetween && !activity.thoughtOpen && activity.exitMark, "expected collapsed Thought between the groups and the first call's exit mark");
+  check(activity.lines.join("/") === "2/2", `expected 2/2 lines, got ${activity.lines.join("/")}`);
+  // Task 1 reports this interval for Task 2 without enforcing its activity target.
+  const interval = activity.centers[1] - activity.centers[0];
+  const measurements = JSON.stringify({ desktop, phone, interval });
+  return { pass: failures.length === 0, reason: [...failures, measurements].join("; ") };
+}

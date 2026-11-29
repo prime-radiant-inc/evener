@@ -837,12 +837,11 @@ clear of, `max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset, 0px))`:
 0 off a phone, and it yields as the on-screen keyboard rises so a dock spends
 the band once rather than padding under it.
 
-**Vertical rhythm** is four named steps over that same grid, so the transcript has a vocabulary
-for how far apart two things sit: `--rhythm-line` (4px, inside one item, an intent line above
-its call), `--rhythm-item` (8px, between items in a run of tool calls), `--rhythm-group` (16px,
-between a run and the next speaker header, and above a turn footer) and `--rhythm-exchange`
-(24px, above a user message). `src/styles/rhythm.test.ts` pins each step to the site that names
-it.
+**Transcript rhythm** is four named steps over that same grid: `--rhythm-line` (2px, inside
+one item), `--rhythm-item` (4px, between related items), `--rhythm-group` (8px, at a group
+boundary) and `--rhythm-exchange` (16px, before a new exchange). These are gaps, not control
+heights. `src/styles/rhythm.test.ts` checks where the steps are used, and the
+`transcript-spacing` browser guard measures the messages and the bars in `/dev/type`.
 
 **`--session-measure` is the app's one reading measure**: 44rem (704px; actual character count depends on the face and preference), declared on `<body>` and raised to 64rem under
 `<body data-transcript-measure="wide">`. Settings → Theme → Transcript width is what writes that

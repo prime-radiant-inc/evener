@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { beforeEach, expect, test } from "vitest";
 import TypeSpecimen from "./TypeSpecimen";
+import styles from "./typespecimen.module.css";
 
 // testSetup unmounts after every test, so each test renders its own specimen.
 beforeEach(() => {
@@ -14,7 +15,6 @@ beforeEach(() => {
 const THEMES = 2;
 
 const RAMP_LABELS = ["caption 12", "ui 13", "body 15", "prose 16", "pane-title 20", "page-title 26", "display 34"];
-const RHYTHM_LABELS = ["rhythm-line 4", "rhythm-item 8", "rhythm-group 16", "rhythm-exchange 24"];
 const LEADING_LABELS = ["line-height-ui", "line-height-body", "line-height-prose", "line-height-title"];
 const MEASURE_LABELS = ["44rem", "64rem"];
 
@@ -41,8 +41,11 @@ test.each(LEADING_LABELS)("shows the line-height sample %s in both themes", (lab
   expect(screen.getAllByText(label)).toHaveLength(THEMES);
 });
 
-test.each(RHYTHM_LABELS)("shows the rhythm step %s in both themes", (label) => {
-  expect(screen.getAllByText(label)).toHaveLength(THEMES);
+test.each(["light", "dark"])("renders each rhythm step once in the %s theme", (theme) => {
+  const pane = document.querySelector(`[data-theme="${theme}"]`);
+  for (const step of [styles.barLine, styles.barItem, styles.barGroup, styles.barExchange]) {
+    expect(pane?.querySelectorAll(`.${styles.rhythmBar}.${step}`)).toHaveLength(1);
+  }
 });
 
 test.each(MEASURE_LABELS)("shows a paragraph at the %s measure in both themes", (label) => {
