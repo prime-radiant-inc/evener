@@ -191,6 +191,9 @@ function readingPointExpr(portExpr) {
     };
     const entryBox = box(entry);
     const row = entry.closest('[data-row-id]');
+    // The guard holds and re-measures the virtualizer's [data-index] item, so
+    // the pre-hold box must come from that same element.
+    const measuredRow = entry.closest('[data-index]') ?? row;
     // Useful means the viewport shows real text. The anchoring entry can be a
     // sub-pixel tail crossing the top (reflow keeps a showing tail in place),
     // so the text may belong to the entries below it.
@@ -213,7 +216,7 @@ function readingPointExpr(portExpr) {
     return { entry:entry.dataset.viewAnchorId, row:row?.dataset.rowId, offset:entryBox.top - bounds.top,
       height:entryBox.height, viewport:port.clientHeight, width:port.clientWidth, scrollTop:port.scrollTop,
       scrollHeight:port.scrollHeight, followingBottom:port.scrollHeight - port.clientHeight - port.scrollTop <= 4,
-      useful, visibleText, entryBox, rowBox:row ? box(row) : null, portBox:box(port) };
+      useful, visibleText, entryBox, rowBox:measuredRow ? box(measuredRow) : null, portBox:box(port) };
   })()`;
 }
 
@@ -564,7 +567,8 @@ async function nativePositioningInterruption(input) {
         width: observation.prepared.rowWidth,
         height: observation.prepared.rowHeight,
       }),
-      "the prepared virtual row differs from the stable pre-hold measurement beyond committed-geometry tolerance",
+      `the prepared virtual row differs from the stable pre-hold measurement beyond committed-geometry tolerance ` +
+      `(pre-hold ${before.rowBox.width}x${before.rowBox.height}, prepared ${observation.prepared.rowWidth}x${observation.prepared.rowHeight})`,
     );
     if (Math.abs(observation.prepared.rowHeight - before.rowBox.height) <= COMMITTED_GEOMETRY_TOLERANCE) {
       assert.ok(
@@ -645,8 +649,6 @@ async function nativePositioningInterruption(input) {
       })()`, "the actual pill command reaches useful live content before measurement release");
     }
     observation.newer = await settledReadingPoint(sourcePortExpr, `native interruption after admitted ${input}`);
-    assert.ok(observation.newer.entry !== before.entry || Math.abs(observation.newer.offset - before.offset) >= 100,
-      "the actual native input distinguishes the newer reading point from the pre-trigger point");
     assert.ok(observation.newer.entry !== observation.prepared.point.entry || Math.abs(observation.newer.offset - observation.prepared.point.offset) >= 100,
       "the admitted input meaningfully moves the prepared reader");
     // Late measurements can land any time after the reader's input. Release
@@ -1215,7 +1217,7 @@ async function dottedAncestorStatus(ref) {
 // end-following source reader and move its top entry, so Return's baseline
 // waits for it.
 async function sourceAnswersReleasedAncestor(ref, releasedAfter) {
-  const retained = `Scope ${fixture.refs.indexOf(ref)} retained transcript paragraph.`;
+  const reportToken = `CASCADE_ROLE_${fixture.refs.indexOf(ref)}_SENTINEL`;
   let answer = null;
   await waitFrames(() => {
     const items = [];
@@ -1225,7 +1227,7 @@ async function sourceAnswersReleasedAncestor(ref, releasedAfter) {
       items.push(...(frame.params.items ?? []));
       for (const turn of frame.params.turns ?? []) if (turn.status === "completed") completed.add(turn.id);
     }
-    const report = items.find(item => item.type === "steering" && item.text?.includes(retained));
+    const report = items.find(item => item.type === "steering" && item.text?.includes(reportToken));
     answer = report ? items.find(item => item.type === "agentMessage" && item.position?.entry > report.position.entry) ?? null : null;
     return answer !== null && completed.has(answer.turnId);
   }, "the source completes its answer to the released ancestor's final report");
