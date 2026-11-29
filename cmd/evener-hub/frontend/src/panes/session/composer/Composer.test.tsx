@@ -369,6 +369,10 @@ test("mount autofocus on a narrow fine-pointer window keeps the compact resting 
   expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
 
   fireEvent.pointerDown(editor, { button: 0, pointerType: "mouse" });
+  expect(card.getAttribute("data-folded")).toBe("true");
+  expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+
+  fireEvent.click(editor);
   expect(card.hasAttribute("data-folded")).toBe(false);
   expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
 });

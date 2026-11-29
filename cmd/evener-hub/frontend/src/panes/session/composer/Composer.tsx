@@ -36,6 +36,7 @@ import {
   memo,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
@@ -404,11 +405,8 @@ function ComposerWithSubmission({
     // Only the primary press can hold editing: a right or middle press fires
     // pointerdown but no click, so a hold armed here could never be released.
     if (event.button !== 0) return;
-    if (isEditorEvent(event.target)) {
-      if (appleComposer) {
-        formAnchorRef.current?.toggleAttribute("data-touch-editing", event.pointerType === "touch");
-      }
-      if (compactPhoneComposer) setFocusEngaged(true);
+    if (appleComposer && isEditorEvent(event.target)) {
+      formAnchorRef.current?.toggleAttribute("data-touch-editing", event.pointerType === "touch");
     }
     // Drop the previous press's listeners without its deferred clear: the new
     // press owns the hold from this moment.
@@ -1323,6 +1321,15 @@ function ComposerWithSubmission({
     // composer.md §G).
   }
 
+  function handleComposerClickCapture(event: ReactMouseEvent<HTMLDivElement>): void {
+    // Expand an already-focused narrow editor only on a completed click, never
+    // on pointerdown (which would shift a resting touch field out from under
+    // the finger before release).
+    if (compactPhoneComposer && isEditorEvent(event.target)) {
+      setFocusEngaged(true);
+    }
+  }
+
   function handleFollowUpFocus(event: ReactFocusEvent<HTMLDivElement>): void {
     if ((event.target as Element).closest('[role="textbox"]')) {
       formAnchorRef.current?.setAttribute("data-composer-editing", "");
@@ -1424,6 +1431,7 @@ function ComposerWithSubmission({
       ref={composerRootRef}
       onFocusCapture={handleFollowUpFocus}
       onBlurCapture={handleFollowUpBlur}
+      onClickCapture={handleComposerClickCapture}
       onPointerDown={holdComposerPress}
     >
       {mutationWriteStalled && (
