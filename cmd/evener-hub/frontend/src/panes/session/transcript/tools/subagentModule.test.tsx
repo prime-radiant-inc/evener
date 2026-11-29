@@ -1637,12 +1637,13 @@ test("the folded quote of a markdown final report lands on its first substantive
 });
 
 // A session on a connected host is read through the controller's remote source,
-// which moves every child-session handle into the "<host>:" namespace. The
-// launch receipt's transcript_ref and the delegate projection must agree for
+// which moves every child-session handle into the "<host>:" namespace before a
+// client sees it (the Go side is covered in appsource's remote_hub_tool_refs_test).
+// The launch receipt's transcript_ref and the delegate projection must agree for
 // the card to read the child at all; this pins that a controller-qualified pair
 // drives both the status word and the child watch, rather than the card
 // falling back to "Status unavailable" / "Child activity unavailable".
-test("a remote session's delegate card watches the controller-qualified child ref", async () => {
+test("the delegate card watches the projection's controller-qualified child ref", async () => {
   const fake = new FakeClient("ready");
   fake.on("thread/read", (params) => childThreadRead(params, "active"));
   connectionStore.getState().connect(fake);

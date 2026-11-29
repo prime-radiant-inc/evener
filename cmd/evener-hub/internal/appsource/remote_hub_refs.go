@@ -316,13 +316,13 @@ func (s *RemoteHubSource) translatePendingEscalationsRaw(raw json.RawMessage) js
 // item payload), a delegate's result packet ("message"/"structuredResult").
 // Their contents share this doc's field names by coincidence — a tool argument
 // named transcriptRef is a tool argument — so the nested-ref walk must not
-// descend into them. No session handle this source must translate ever lives
-// there.
+// descend into them.
 //
-// One hub-authored payload is deliberately translated outside this walk: a
-// delegate launch result's own transcript_ref (item "output"), recognized by
-// its tool name and delegate_id, is rewritten by
-// translateItemDelegateRefs on both the typed and raw item paths.
+// The hub-authored exception is a delegate item payload, which the nested walk
+// skips on purpose and translateItemDelegateRefs handles instead: a delegate
+// launch result's output, and the output or raw state of a delegate_send,
+// job_send_message, or job_status, carries its own transcript_ref (see
+// remote_hub_tool_refs.go).
 var opaquePayloadFields = map[string]struct{}{
 	"turns":            {},
 	"raw":              {},
@@ -413,9 +413,9 @@ func (s *RemoteHubSource) translateNestedRefs(raw json.RawMessage) json.RawMessa
 // Nested session handles inside Evener.Diagnostics (a job's or delegate's
 // transcriptRef) and Evener.PendingEscalations (each entry's ref, which clients
 // route an escalation card by) are translated too; see translateNestedRef. A
-// delegate launch result's transcript_ref in the transcript items is
-// translated by translateItemDelegateRefs, since the item payload is
-// opaque to the JSON walk.
+// delegate item payload's own transcript_ref is opaque to the JSON walk and is
+// translated by translateItemDelegateRefs on both the typed and raw item
+// paths.
 func (s *RemoteHubSource) fromRemoteThread(thread appwire.Thread, forwarded appwire.ThreadCapabilities) (appwire.Thread, error) {
 	thread.Source = s.id
 	thread.Evener.Capabilities = maskRemoteThreadCapabilities(thread.Evener.Capabilities, forwarded)
@@ -555,10 +555,10 @@ func (s *RemoteHubSource) translateRawTurnActors(raw json.RawMessage) json.RawMe
 // are removed; the existing running-turn fields keep their established
 // notification semantics. Nested session
 // handles under Evener (diagnostics job/delegate transcriptRefs, and each
-// pendingEscalations entry's ref) are rewritten as well. A delegate launch
-// result in a turn item has its transcript_ref rewritten by
-// translateRawItemDelegateRefs, since the item payload is a JSON string
-// the nested-ref walk does not parse.
+// pendingEscalations entry's ref) are rewritten as well. A delegate item
+// payload's own transcript_ref is rewritten by translateRawItemDelegateRefs,
+// or translateRawItemCarrier where the frame wraps the item (overlay/upserted),
+// since the nested-ref walk does not parse a tool payload.
 func (s *RemoteHubSource) translateThreadRaw(raw json.RawMessage, forwarded appwire.ThreadCapabilities) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {

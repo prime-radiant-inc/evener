@@ -2,15 +2,17 @@ package appsource
 
 import (
 	"encoding/json"
+	"strings"
 
 	"primeradiant.com/evener/appwire"
 )
 
 // Tool names whose item payloads carry a hub-authored child-session handle.
-// A delegate launch result names the child it started; a delegate_send or a
-// job_status on a delegate names the same child for navigation. The handle is
-// written by agent code with encodeRef("", childID), so it is a remote-local
-// ref that a controller client cannot route without translation.
+// A delegate launch result names the child it started; a delegate_send, its
+// job_send_message form, or a job_status on a delegate names the same child for
+// navigation. The handle is written by agent code with encodeRef("", childID),
+// so it is a remote-local ref that a controller client cannot route without
+// translation.
 const (
 	delegateToolName     = "delegate"
 	delegateSendToolName = "delegate_send"
@@ -21,20 +23,23 @@ const (
 // translateDelegatePayloadRef rewrites the transcript_ref of a hub-authored
 // delegate payload from the remote hub's "local:<child>" namespace into the
 // controller's "<host>:<child>" namespace. The payload must be a JSON object
-// that identifies a delegate: either it carries a delegate_id (a launch or
-// send result) or it names itself as type "delegate" (a job_status result).
+// that identifies a delegate: either it carries a delegate_id (a launch, send,
+// or status result) or it names itself as type "delegate" (a job_status
+// result).
 //
 // Every other tool payload is opaque model- or tool-authored JSON and stays
 // byte-for-byte, as does an opaque "job:<id>" or "proj:<project>:<thread>"
 // handle, a payload that does not parse, and a value this source cannot
-// represent. A rewritten payload is re-encoded: key order and whitespace may
-// change, but no field is dropped.
+// represent. A rewritten payload is re-encoded: key order, whitespace and the
+// escaping of HTML characters may change, but no field is dropped and text the
+// tool runtime appended after the object is kept.
+//
+// Only the payload's top-level transcript_ref is rewritten. A ref nested in the
+// result's own arrays (a delegate_send earlier_results entry, or a job_list row)
+// stays in the remote namespace; no controller surface routes by those.
 func (s *RemoteHubSource) translateDelegatePayloadRef(payload string) string {
-	fields, ok := rawJSONObject([]byte(payload))
-	if !ok {
-		return payload
-	}
-	if !delegatePayloadIdentity(fields) {
+	fields, suffix, ok := decodeLeadingJSONObject(payload)
+	if !ok || !delegatePayloadIdentity(fields) {
 		return payload
 	}
 	raw, ok := fields["transcript_ref"]
@@ -58,12 +63,25 @@ func (s *RemoteHubSource) translateDelegatePayloadRef(payload string) string {
 	if err != nil {
 		return payload
 	}
-	return string(reencoded)
+	return string(reencoded) + suffix
+}
+
+// decodeLeadingJSONObject decodes the JSON object a payload begins with and
+// returns the text that follows it. The tool runtime appends plain text to some
+// results (a breaker nudge, a truncation footer), so a delegate result is not
+// always exactly one object.
+func decodeLeadingJSONObject(payload string) (map[string]json.RawMessage, string, bool) {
+	decoder := json.NewDecoder(strings.NewReader(payload))
+	var fields map[string]json.RawMessage
+	if err := decoder.Decode(&fields); err != nil || fields == nil {
+		return nil, "", false
+	}
+	return fields, payload[decoder.InputOffset():], true
 }
 
 // delegatePayloadIdentity reports whether a payload is one of the hub-authored
-// delegate shapes. A launch result always carries delegate_id (empty on a
-// failed start), and a job_status result names its kind explicitly. An
+// delegate shapes. A launch, send, or status result carries delegate_id (empty
+// on a failed start), and a job_status result names its kind explicitly. An
 // ordinary tool payload that happens to use either key still needs the tool
 // name gate the item translators apply.
 func delegatePayloadIdentity(fields map[string]json.RawMessage) bool {
@@ -74,14 +92,28 @@ func delegatePayloadIdentity(fields map[string]json.RawMessage) bool {
 	return json.Unmarshal(fields["type"], &kind) == nil && kind == "delegate"
 }
 
+// delegatePayloadTool reports whether a tool's output or raw state is one of
+// the hub-authored delegate shapes this source translates.
+func delegatePayloadTool(toolName string) bool {
+	switch toolName {
+	case delegateToolName, delegateSendToolName, jobSendMessageTool, jobStatusToolName:
+		return true
+	default:
+		return false
+	}
+}
+
 // translateItemDelegateRefs rewrites the child-session handle in a decoded
 // transcript item's hub-authored delegate payloads. Items of other tools keep
 // their output and raw state untouched.
 func (s *RemoteHubSource) translateItemDelegateRefs(item *appwire.ThreadItem) {
-	if item.Output != "" && item.ToolName == delegateToolName {
+	if !delegatePayloadTool(item.ToolName) {
+		return
+	}
+	if item.Output != "" {
 		item.Output = s.translateDelegatePayloadRef(item.Output)
 	}
-	if len(item.Raw) > 0 && rawDelegatePayloadTool(item.ToolName) {
+	if len(item.Raw) > 0 {
 		item.Raw = s.translateRawDelegatePayloadRef(item.Raw)
 	}
 }
@@ -95,11 +127,11 @@ func (s *RemoteHubSource) translateRawItemDelegateRefs(raw json.RawMessage) json
 		return raw
 	}
 	var toolName string
-	if err := json.Unmarshal(fields["toolName"], &toolName); err != nil {
+	if err := json.Unmarshal(fields["toolName"], &toolName); err != nil || !delegatePayloadTool(toolName) {
 		return raw
 	}
 	changed := false
-	if rawOutput, ok := fields["output"]; ok && toolName == delegateToolName {
+	if rawOutput, ok := fields["output"]; ok {
 		var output string
 		if json.Unmarshal(rawOutput, &output) == nil {
 			if translated := s.translateDelegatePayloadRef(output); translated != output {
@@ -108,7 +140,7 @@ func (s *RemoteHubSource) translateRawItemDelegateRefs(raw json.RawMessage) json
 			}
 		}
 	}
-	if rawState, ok := fields["raw"]; ok && rawDelegatePayloadTool(toolName) {
+	if rawState, ok := fields["raw"]; ok {
 		if translated := s.translateRawDelegatePayloadRef(rawState); string(translated) != string(rawState) {
 			fields["raw"] = translated
 			changed = true
@@ -120,15 +152,29 @@ func (s *RemoteHubSource) translateRawItemDelegateRefs(raw json.RawMessage) json
 	return encodeRawObject(raw, fields)
 }
 
-// rawDelegatePayloadTool reports whether a tool's raw state is one of the
-// hub-authored delegate shapes this source translates.
-func rawDelegatePayloadTool(toolName string) bool {
-	switch toolName {
-	case delegateSendToolName, jobSendMessageTool, jobStatusToolName:
-		return true
-	default:
-		return false
+// translateRawItemCarrier translates one raw notification value that carries a
+// transcript item. overlay/upserted nests its ThreadItem in an OverlayItem
+// ("item"."item"); the other carriers hand over a bare ThreadItem.
+func (s *RemoteHubSource) translateRawItemCarrier(raw json.RawMessage) json.RawMessage {
+	fields, ok := rawJSONObject(raw)
+	if !ok {
+		return raw
 	}
+	nested, ok := fields["item"]
+	if !ok {
+		return s.translateRawThreadItem(raw)
+	}
+	translated := s.translateRawThreadItem(nested)
+	if string(translated) == string(nested) {
+		return raw
+	}
+	fields["item"] = translated
+	return encodeRawObject(raw, fields)
+}
+
+// translateRawThreadItem applies the item-level visitors to one raw ThreadItem.
+func (s *RemoteHubSource) translateRawThreadItem(raw json.RawMessage) json.RawMessage {
+	return s.rewriteRawItemImageURLs(s.translateRawItemDelegateRefs(s.translateRawItemActor(raw)))
 }
 
 // translateRawDelegatePayloadRef decodes, translates, and re-encodes one raw

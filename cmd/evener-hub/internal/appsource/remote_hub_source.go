@@ -1136,10 +1136,11 @@ func (s *RemoteHubSource) FetchRetainedItem(
 
 // TranslateItem applies the item-level translation a remote thread read
 // applies to every item: manager and authorship refs move into the controller
-// namespace, and the remote hub's own origin-relative image routes become the
-// host-qualified controller routes this hub proxies. Callers that resolve one
-// retained encoding directly, rather than reading a whole thread, use it so the
-// bytes they keep are the encoding the window showed.
+// namespace, a hub-authored delegate payload's child ref does too, and the
+// remote hub's own origin-relative image routes become the host-qualified
+// controller routes this hub proxies. Callers that resolve one retained
+// encoding directly, rather than reading a whole thread, use it so the bytes
+// they keep are the encoding the window showed.
 func (s *RemoteHubSource) TranslateItem(item appwire.ThreadItem) appwire.ThreadItem {
 	s.translateItemActor(&item)
 	s.translateItemAuthorship(&item)

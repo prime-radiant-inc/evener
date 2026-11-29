@@ -453,8 +453,10 @@ not fresh. Copying an old source-less entry proves inheritance but not its
 author, so it becomes unknown/inherited. Placement in a child transcript,
 the enclosing thread and prose that resembles a human message prove no author.
 
-Remote sources qualify only structural author refs into their own namespaces;
-opaque tool payloads and message text are unchanged. Live, reconnect, crash
+Remote sources qualify structural author refs into their own namespaces;
+model-authored tool payloads and message text are unchanged. A delegate result
+is hub-authored: its child `transcript_ref` is qualified with the rest of the
+routing refs, and the payload is re-encoded with every field preserved. Live, reconnect, crash
 recovery and cold history reads use the same recorded evidence without extra
 subscriptions or context lookups. SDK normalization and cache codecs preserve
 valid metadata. Sparse updates preserve omitted attribution, but authoritative
