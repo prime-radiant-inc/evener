@@ -136,7 +136,7 @@ func TestClassifyHostError(t *testing.T) {
 		{
 			name: "deploy artifact cannot serve the host",
 			err:  sshconn.ErrDeployArtifactUnusable,
-			code: appwire.HostDiagnosticCodeCrossPlatformNoSource,
+			code: appwire.HostDiagnosticCodeDeployFailed,
 		},
 		{
 			name: "stale entry refusal",
@@ -233,7 +233,13 @@ func TestClassifyHostError(t *testing.T) {
 	// -deploy-binary rather than claiming the controller's own build lacks a
 	// cross-platform source.
 	ownDiag := classifyHostError("m5max", fmt.Errorf("%w: linux/amd64 vs darwin/arm64", sshconn.ErrOwnExecutableCannotServe))
-	artDiag := classifyHostError("m5max", fmt.Errorf("%w: -deploy-binary targets linux/amd64, host needs darwin/arm64", sshconn.ErrDeployArtifactUnusable))
+	artDiag := classifyHostError("m5max", fmt.Errorf("%w: -deploy-binary targets linux/arm64, host needs linux/amd64", sshconn.ErrDeployArtifactUnusable))
+	if ownDiag.Code != appwire.HostDiagnosticCodeCrossPlatformNoSource {
+		t.Fatalf("ErrOwnExecutableCannotServe code = %q, want %q", ownDiag.Code, appwire.HostDiagnosticCodeCrossPlatformNoSource)
+	}
+	if artDiag.Code != appwire.HostDiagnosticCodeDeployFailed {
+		t.Fatalf("ErrDeployArtifactUnusable code = %q, want %q", artDiag.Code, appwire.HostDiagnosticCodeDeployFailed)
+	}
 	if artDiag.Summary == ownDiag.Summary {
 		t.Fatalf("ErrDeployArtifactUnusable summary %q must differ from ErrOwnExecutableCannotServe summary", artDiag.Summary)
 	}
@@ -640,4 +646,89 @@ func TestExecutableMissingWithDeployDisabledPreservesActionableAttachErrorAndSum
 	if row.LastAttachDiagnostic.Summary == noSourceDiag.Summary {
 		t.Fatalf("disabled summary %q must differ from no-deploy-source summary %q", row.LastAttachDiagnostic.Summary, noSourceDiag.Summary)
 	}
+}
+
+type launchCheckExitRunner struct {
+	exitCode int
+	output   string
+}
+
+func (launchCheckExitRunner) Start(context.Context, []string, io.Writer) (sshconn.Stdio, error) {
+	return nil, errors.New("unexpected Start")
+}
+
+func (r launchCheckExitRunner) Run(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+	full := strings.Join(argv, " ")
+	cmd := argv[len(argv)-1]
+	switch {
+	case cmd == "uname -s":
+		return []byte("Linux\n"), nil
+	case cmd == "uname -m":
+		return []byte("x86_64\n"), nil
+	case cmd == "id -u":
+		return []byte("1000\n"), nil
+	case strings.Contains(cmd, "XDG_CONFIG_HOME"):
+		return []byte("HOME=/home/ops\nXDG_CONFIG_HOME=\nXDG_STATE_HOME=\n"), nil
+	case strings.Contains(full, "launch-check"):
+		return []byte(r.output), exec.Command("sh", "-c", fmt.Sprintf("exit %d", r.exitCode)).Run()
+	default:
+		// Presence probe succeeds: the file exists on disk.
+		return nil, nil
+	}
+}
+
+// TestNonExecutableBinaryEnsureClassifiesAsPreflightFailed proves that a
+// present binary whose launch-check could not execute (POSIX exit 126 /
+// Permission denied) preserves the existing ErrEndpointMigration attach refusal
+// while classifying as preflight-failed rather than old-remote-binary, whereas
+// an executable old binary rejecting launch-check (exit 2) stays old-remote-binary.
+func TestNonExecutableBinaryEnsureClassifiesAsPreflightFailed(t *testing.T) {
+	t.Run("non-executable binary classifies as preflight-failed", func(t *testing.T) {
+		reg, err := hostreg.New([]hostreg.Host{{Name: "nonexec", SSH: "ne.example", EvenerPath: "/opt/evener/evener", Generation: 1, IncarnationID: "inc-1"}})
+		if err != nil {
+			t.Fatalf("hostreg.New: %v", err)
+		}
+		state := newHostAttachState()
+		manager := sshconn.New(reg, sshconn.Options{
+			Runner:  launchCheckExitRunner{exitCode: 126, output: "sh: 1: /opt/evener/evener: Permission denied\n"},
+			OnEvent: state.observe,
+		})
+		t.Cleanup(func() { _ = manager.Close() })
+
+		_, ensureErr := manager.Ensure(context.Background(), "nonexec")
+		if !errors.Is(ensureErr, sshconn.ErrEndpointMigration) {
+			t.Fatalf("Ensure = %v, want ErrEndpointMigration preserved", ensureErr)
+		}
+		row := appwire.HostRow{Name: "nonexec"}
+		state.apply(&row, 1)
+		if row.LastAttachDiagnostic == nil || row.LastAttachDiagnostic.Code != appwire.HostDiagnosticCodePreflightFailed {
+			t.Fatalf("row.LastAttachDiagnostic = %+v, want code %q", row.LastAttachDiagnostic, appwire.HostDiagnosticCodePreflightFailed)
+		}
+		if !strings.Contains(row.LastAttachDiagnostic.Detail, "Permission denied") {
+			t.Fatalf("row.LastAttachDiagnostic.Detail = %q, want execution error preserved", row.LastAttachDiagnostic.Detail)
+		}
+	})
+
+	t.Run("old executable rejecting launch-check stays old-remote-binary", func(t *testing.T) {
+		reg, err := hostreg.New([]hostreg.Host{{Name: "legacy", SSH: "old.example", EvenerPath: "/opt/evener/evener", Generation: 1, IncarnationID: "inc-1"}})
+		if err != nil {
+			t.Fatalf("hostreg.New: %v", err)
+		}
+		state := newHostAttachState()
+		manager := sshconn.New(reg, sshconn.Options{
+			Runner:  launchCheckExitRunner{exitCode: 2, output: "unknown command: launch-check\n"},
+			OnEvent: state.observe,
+		})
+		t.Cleanup(func() { _ = manager.Close() })
+
+		_, ensureErr := manager.Ensure(context.Background(), "legacy")
+		if !errors.Is(ensureErr, sshconn.ErrEndpointMigration) {
+			t.Fatalf("Ensure = %v, want ErrEndpointMigration", ensureErr)
+		}
+		row := appwire.HostRow{Name: "legacy"}
+		state.apply(&row, 1)
+		if row.LastAttachDiagnostic == nil || row.LastAttachDiagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary {
+			t.Fatalf("row.LastAttachDiagnostic = %+v, want code %q", row.LastAttachDiagnostic, appwire.HostDiagnosticCodeOldRemoteBinary)
+		}
+	})
 }

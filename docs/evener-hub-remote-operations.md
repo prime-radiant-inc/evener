@@ -203,7 +203,8 @@ Notable classification rules:
 - Executable path mismatches (`sshconn.ExecutableMismatchError`) map to `evener-path-mismatch`.
 - Pending-launch executable drift (`sshconn.ErrPendingLaunchDrift`) maps to `restart-failed`, separate from installer channel movement (`snapshot-channel-moved`).
 - Dirty controller refusals (`sshconn.ErrControllerDirty`) identify the unverified selected deploy source while preserving the documented recovery paths (rebuilding from a clean checkout or using this controller's own executable for same-platform hosts).
-- Unusable supplied artifacts (`sshconn.ErrDeployArtifactUnusable`) direct the operator to `-deploy-binary`, separate from cross-platform own-executable refusals (`ErrOwnExecutableCannotServe`).
+- Unusable supplied artifacts (`sshconn.ErrDeployArtifactUnusable`) map to `deploy-failed` and direct the operator to `-deploy-binary`, separate from cross-platform own-executable refusals (`ErrOwnExecutableCannotServe`, `cross-platform-no-source`).
+- Present remote binaries that fail to execute during `launch-check` (for example missing execute permissions / exit 126) map to `preflight-failed` while preserving the existing attach refusal, reserving `old-remote-binary` for missing capabilities.
 - Untrusted SSH host keys (`ssh-host-key`) direct the operator to verify the server key and update the controller account's SSH `known_hosts`.
 - Unmatched `ErrSSHStart` command failures produce a concise step-naming summary while retaining the full exit status and stderr in `detail`.
 

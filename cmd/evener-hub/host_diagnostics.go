@@ -9,6 +9,7 @@ package hub
 import (
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"unicode/utf8"
 
@@ -56,6 +57,9 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string) {
 	case errors.Is(err, sshconn.ErrVersionMismatch):
 		return appwire.HostDiagnosticCodeSnapshotChannelMoved,
 			fmt.Sprintf("host %q's installer fetched a build from a channel that moved; retrying the same channel cannot resolve it", hostName)
+	case isLaunchCheckExecutionFailure(err, raw):
+		return appwire.HostDiagnosticCodePreflightFailed,
+			fmt.Sprintf("host %q's configured Evener binary could not be executed during preflight; check its file permissions and executable format", hostName)
 	case errors.Is(err, sshconn.ErrEndpointMigration),
 		errors.Is(err, errPlanHandlerAbsent),
 		errors.Is(err, sshconn.ErrLaunchContract):
@@ -93,7 +97,7 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string) {
 		return appwire.HostDiagnosticCodeCrossPlatformNoSource,
 			fmt.Sprintf("this controller's binary cannot serve host %q's OS/architecture and no build source is configured", hostName)
 	case errors.Is(err, sshconn.ErrDeployArtifactUnusable):
-		return appwire.HostDiagnosticCodeCrossPlatformNoSource,
+		return appwire.HostDiagnosticCodeDeployFailed,
 			fmt.Sprintf("the selected deploy artifact cannot be used for host %q; check -deploy-binary and retry", hostName)
 	case errors.Is(err, sshconn.ErrDeployUnstamped):
 		return appwire.HostDiagnosticCodeDeployFailed,
@@ -141,6 +145,22 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string) {
 	}
 
 	return appwire.HostDiagnosticCodeUnknown, unknownDiagnosticSummary(hostName, raw)
+}
+
+// isLaunchCheckExecutionFailure reports whether a launch-check failure wrapped
+// in ErrEndpointMigration came from a binary the remote shell could not execute
+// (POSIX exit 126, permission denied, or exec format error) rather than an
+// older executable rejecting an unsupported command.
+func isLaunchCheckExecutionFailure(err error, raw string) bool {
+	if !errors.Is(err, sshconn.ErrLaunchCheckFailed) {
+		return false
+	}
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 126 {
+		return true
+	}
+	return strings.Contains(raw, "Permission denied") ||
+		strings.Contains(raw, "Exec format error") ||
+		strings.Contains(raw, "cannot execute")
 }
 
 // sshStartStepSummary produces a concise summary for an unmatched ErrSSHStart

@@ -286,7 +286,7 @@ func (m *Manager) collectPreflight(ctx context.Context, host hostreg.Host) (pref
 			lc, err = m.probeLaunchCheck(ctx, probeHost)
 		}
 	}
-	if pending := m.pendingRestart(host.Name); pending.deployment && pending.selected != nil && errors.Is(err, errLaunchCheckFailed) {
+	if pending := m.pendingRestart(host.Name); pending.deployment && pending.selected != nil && errors.Is(err, ErrLaunchCheckFailed) {
 		// Only the retained installation can use nonexecutability as recorded
 		// repair evidence. An ordinary present-but-unusable binary is not missing.
 		if unusable, probeErr := m.recordedTargetUnusable(ctx, probeHost); probeErr == nil && unusable {
@@ -319,7 +319,7 @@ func (m *Manager) collectPreflight(ctx context.Context, host hostreg.Host) (pref
 				err = fmt.Errorf("%w: %s", err, m.deployHelp())
 			}
 		}
-		if pf.ExecutableMissing || errors.Is(err, ErrProtocolIncompatible) || errors.Is(err, ErrPreflightDecode) || errors.Is(err, errLaunchCheckFailed) {
+		if pf.ExecutableMissing || errors.Is(err, ErrProtocolIncompatible) || errors.Is(err, ErrPreflightDecode) || errors.Is(err, ErrLaunchCheckFailed) {
 			return preflightResult{facts: pf, launchErr: err}, nil
 		}
 		return preflightResult{facts: pf}, err
@@ -375,7 +375,7 @@ func (m *Manager) readLaunchCheck(ctx context.Context, host hostreg.Host, startu
 			// SSH reserves 255 for its own failures. A different completed exit,
 			// plus a successful presence probe, is an unusable disk contract, not
 			// evidence against a live compatible hub or permission to install.
-			return launchCheck{}, fmt.Errorf("%w: %w: %w", endpointMigration(host), errLaunchCheckFailed, failure)
+			return launchCheck{}, fmt.Errorf("%w: %w: %w", endpointMigration(host), ErrLaunchCheckFailed, failure)
 		}
 		return launchCheck{}, failure
 	}
@@ -403,7 +403,10 @@ func (m *Manager) describeLaunchContract(ctx context.Context, host hostreg.Host)
 	return lc, out, err
 }
 
-var errLaunchCheckFailed = errors.New("sshconn: executable launch-check command failed")
+// ErrLaunchCheckFailed marks a present remote binary whose launch-check
+// invocation exited nonzero (for example non-executable permissions or an
+// unsupported subcommand on an older build).
+var ErrLaunchCheckFailed = errors.New("sshconn: executable launch-check command failed")
 
 func isProtocolMismatchOutput(out []byte) bool {
 	text := string(out)
