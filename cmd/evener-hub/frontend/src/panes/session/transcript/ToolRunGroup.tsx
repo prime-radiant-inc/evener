@@ -75,7 +75,11 @@ export function ToolRunGroup({ run, turn, sessionRef, renderContext, thread, mem
     >
       <div className={CLASS.body}>
         {run.entries.map((entry) => (
-          <div key={entry.id} {...memberAnchorFor?.(entry)}>
+          // The wrapper is the member's row for Find too: the call's item id
+          // rides on the element that owns the anchor, so a hit inside an open
+          // run marks and scrolls to the anchored row rather than a bare
+          // inner node.
+          <div key={entry.id} data-item-id={entry.id} {...memberAnchorFor?.(entry)}>
             <ToolCallItem
               item={entry.item}
               turn={turn}
