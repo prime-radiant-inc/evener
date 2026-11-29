@@ -408,6 +408,37 @@ test("mount autofocus on a narrow fine-pointer window keeps the compact resting 
   expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
 });
 
+test("a Focus Composer shortcut queued before mount expands the compact narrow composer on mount", async () => {
+  onTestFinished(installMobileViewport([MOBILE_QUERY, "(hover: hover) and (pointer: fine)"]));
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      evener: {
+        ref: "ref_a",
+        mutationStateAuthoritative: true,
+        capabilities: FULL_CAPABILITIES,
+        queue: { revision: 0 },
+        supportsReasoning: true,
+        reasoningEffortLevels: ["low", "medium", "high"],
+        reasoningEffort: "medium",
+      },
+    }),
+  );
+  await threadsStore.getState().ensureThread("ref_a");
+  requestComposerFocus("ref_a");
+  render(
+    <ClientProvider client={fake}>
+      <Composer ref="ref_a" source={createTestComposerSource("ref_a")} focused mountAutofocus />
+    </ClientProvider>,
+  );
+  const editor = await screen.findByRole("textbox", { name: "Message" });
+  const card = screen.getByTestId("composer-input-card");
+  expect(document.activeElement).toBe(editor);
+  expect(card.hasAttribute("data-folded")).toBe(false);
+  expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
+  expect(screen.getByTestId("status-row-effort")).toBeTruthy();
+});
+
 test("clearing a focused draft keeps the card open until an outside click", async () => {
   await mountComposerWithHandle("ref_a", { status: { type: "active" } });
   const editor = textarea();

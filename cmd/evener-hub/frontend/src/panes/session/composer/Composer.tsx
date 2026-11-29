@@ -908,6 +908,13 @@ function ComposerWithSubmission({
     }
   }, [queueRowRestoreRequest, ref, actions.queueRowActions, source, toasts, attachments.refusalReason]);
 
+  // Reset empty focus expansion before consuming an explicit focus request so a
+  // Focus Composer shortcut queued prior to mount or session switch still expands.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: session ref or leaving compact phone mode resets empty focus expansion
+  useEffect(() => {
+    setFocusEngaged(false);
+  }, [ref, compactPhoneComposer]);
+
   // composerFocus.ts's own seam: a global chord (owned elsewhere) asks this
   // ref's Composer to move keyboard focus into its textarea. Exactly the
   // same shape as the quote-insert effect above - keyed on the request's own
@@ -930,11 +937,6 @@ function ComposerWithSubmission({
   // message is what the pane is for. Mount-only, gated by the seat's focus and
   // its general autofocus policy (see useMountAutofocus for the full rationale).
   const mountAutofocusingRef = useMountAutofocus(editorRef, focused && mountAutofocus);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: session ref or leaving compact phone mode resets empty focus expansion
-  useEffect(() => {
-    setFocusEngaged(false);
-  }, [ref, compactPhoneComposer]);
 
   const hasText = text.trim() !== "";
   const hasAttachments = attachments.items.length > 0;
