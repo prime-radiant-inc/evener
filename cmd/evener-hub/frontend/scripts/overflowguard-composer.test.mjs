@@ -20,6 +20,17 @@ function measurement(width, ids, { stop = true, steer = false, statusBottom = 40
       composerFitsPane: true,
       found: false,
     },
+    ...(statusBottom === null
+      ? {}
+      : {
+          footer: {
+            effortVisible: true,
+            geometry: {
+              modelTrigger: { clientWidth: 48, height: 44 },
+              effort: { width: 44, height: 44 },
+            },
+          },
+        }),
     trigger: { left: 0, right: 44, top: triggerTop, bottom: triggerTop + 44 },
     scrollers: [],
     menuVerbs: { open: true, stop, steer },
@@ -65,6 +76,17 @@ for (const contentWidth of [399, 400]) {
       const narrowAttach = structuredClone(good);
       narrowAttach.currentWork.controlGeometry["composer-attach"].width = 43;
       assert.throws(() => assertComposerPlacement(narrowAttach, expected), assert.AssertionError);
+      const narrowModel = structuredClone(good);
+      narrowModel.footer.geometry.modelTrigger.clientWidth = 27;
+      assert.throws(() => assertComposerPlacement(narrowModel, expected), assert.AssertionError);
+      if (inlineSteer) {
+        const missingEffort = structuredClone(good);
+        missingEffort.footer.effortVisible = false;
+        assert.throws(() => assertComposerPlacement(missingEffort, expected), assert.AssertionError);
+        const shortEffort = structuredClone(good);
+        shortEffort.footer.geometry.effort.height = 43;
+        assert.throws(() => assertComposerPlacement(shortEffort, expected), assert.AssertionError);
+      }
     });
   }
 }
