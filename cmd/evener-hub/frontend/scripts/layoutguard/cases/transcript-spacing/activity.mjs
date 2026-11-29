@@ -29,7 +29,7 @@ function edges(selector) {
   const r = button.getBoundingClientRect();
   const owner = button.closest('[data-body-trigger="true"], [data-testid="tool-row"], details');
   const box = owner.getBoundingClientRect();
-  const x = selector.includes("tool-row-body-trigger") ? r.left + r.width * 0.2 : r.left + r.width / 2;
+  const x = r.left + (button.matches('[data-testid="tool-row-body-trigger"]') ? r.width * 0.2 : r.width / 2);
   const ys = [r.top + 1, r.bottom - 1];
   return {
     x,
@@ -111,14 +111,17 @@ export async function checkActivity({ send }, check) {
         check(before[j] === after[j], `${selector} also toggled ${controls[j]}`);
     }
     const doc = await evaluate(send, "window.activity.openedFile()");
-    check(
-      selector === open
-        ? doc?.kind === "file" &&
-            doc.session === "preview:transcript" &&
-            doc.path === "src/headers/declarations/with-a-very-long-filename-for-the-wrapped-open-control.hpp"
-        : doc === null,
-      `unexpected document after ${selector}: ${JSON.stringify(doc)}`,
-    );
+    const docDiagnostic = `unexpected document after ${selector}: ${JSON.stringify(doc)}`;
+    if (selector === open) {
+      check(
+        doc?.kind === "file" &&
+          doc.session === "preview:transcript" &&
+          doc.path === "src/headers/declarations/with-a-very-long-filename-for-the-wrapped-open-control.hpp",
+        docDiagnostic,
+      );
+    } else {
+      check(doc === null, docDiagnostic);
+    }
   };
   const viewport = async (width, touch) => {
     if (!touch) await clearViewportOverride(send);

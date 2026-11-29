@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 // Keep the same mounted controls and the reader's explicit disclosure choices
 // throughout reflow. Virtual-list restoration is covered by transcriptscrollguard.
 export async function checkRemeasurement({ read, viewport, controls, edges, states, check }) {
@@ -55,7 +57,7 @@ export async function checkRemeasurement({ read, viewport, controls, edges, stat
         `${note} ${selector}: ${JSON.stringify(e)}`,
       );
     }
-    check(JSON.stringify(await read(states, controls)) === JSON.stringify(chosen), `lost disclosure choices: ${note}`);
+    check(isDeepStrictEqual(await read(states, controls), chosen), `lost disclosure choices: ${note}`);
     results.push(m);
   }
   check(

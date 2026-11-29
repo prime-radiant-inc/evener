@@ -26,7 +26,7 @@
 
 ### Task 1: Message spacing and the type specimen
 
-**Files:** `src/styles/tokens.css`, `src/dev/TypeSpecimen.tsx`, `src/dev/TypeSpecimen.test.tsx`, and `docs/web-ui/design-system.md` (repository root). Measure the real renderer and specimen in `src/dev/surface-sections/transcript-spacing-guard.tsx`, launched by `scripts/layoutguard/cases/transcript-spacing/{case.json,harness.html,assert.mjs}`. Existing `editorial-transcript-390/harness.html` shows how a case mounts real components.
+**Files:** `src/styles/tokens.css`, `src/dev/TypeSpecimen.tsx`, `src/dev/TypeSpecimen.test.tsx`, and `docs/web-ui/design-system.md` (repository root). Measure the real renderer and specimen in `src/dev/transcript-spacing-guard.tsx`, launched by `scripts/layoutguard/cases/transcript-spacing/{case.json,harness.html,assert.mjs}`. Existing `editorial-transcript-390/harness.html` shows how a case mounts real components.
 
 **Interface:** Preserve `--rhythm-line`, `--rhythm-item`, `--rhythm-group` and `--rhythm-exchange`. Task 2 consumes their new values; general `--space-*` tokens stay unchanged.
 
