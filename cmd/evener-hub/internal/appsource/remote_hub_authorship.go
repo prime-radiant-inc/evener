@@ -21,6 +21,7 @@ func (s *RemoteHubSource) translateTurnItems(turn *appwire.Turn) {
 	rewriteTurnImageURLs(s.id, turn)
 	for i := range turn.Items {
 		s.translateItemAuthorship(&turn.Items[i])
+		s.translateItemDelegateRefs(&turn.Items[i])
 	}
 }
 

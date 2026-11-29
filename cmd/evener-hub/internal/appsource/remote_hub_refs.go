@@ -318,6 +318,11 @@ func (s *RemoteHubSource) translatePendingEscalationsRaw(raw json.RawMessage) js
 // named transcriptRef is a tool argument — so the nested-ref walk must not
 // descend into them. No session handle this source must translate ever lives
 // there.
+//
+// One hub-authored payload is deliberately translated outside this walk: a
+// delegate launch result's own transcript_ref (item "output"), recognized by
+// its tool name and delegate_id, is rewritten by
+// translateItemDelegateRefs on both the typed and raw item paths.
 var opaquePayloadFields = map[string]struct{}{
 	"turns":            {},
 	"raw":              {},
@@ -407,7 +412,10 @@ func (s *RemoteHubSource) translateNestedRefs(raw json.RawMessage) json.RawMessa
 // remote hub describes its own daemon, not this controller's ability to reach it.
 // Nested session handles inside Evener.Diagnostics (a job's or delegate's
 // transcriptRef) and Evener.PendingEscalations (each entry's ref, which clients
-// route an escalation card by) are translated too; see translateNestedRef.
+// route an escalation card by) are translated too; see translateNestedRef. A
+// delegate launch result's transcript_ref in the transcript items is
+// translated by translateItemDelegateRefs, since the item payload is
+// opaque to the JSON walk.
 func (s *RemoteHubSource) fromRemoteThread(thread appwire.Thread, forwarded appwire.ThreadCapabilities) (appwire.Thread, error) {
 	thread.Source = s.id
 	thread.Evener.Capabilities = maskRemoteThreadCapabilities(thread.Evener.Capabilities, forwarded)
@@ -453,6 +461,7 @@ func (s *RemoteHubSource) fromRemoteThread(thread appwire.Thread, forwarded appw
 	for i := range thread.Turns {
 		for j := range thread.Turns[i].Items {
 			s.translateItemAuthorship(&thread.Turns[i].Items[j])
+			s.translateItemDelegateRefs(&thread.Turns[i].Items[j])
 		}
 	}
 	return thread, nil
@@ -525,7 +534,9 @@ func (s *RemoteHubSource) translateRawTurnActors(raw json.RawMessage) json.RawMe
 		return raw
 	}
 	if items, ok := fields["items"]; ok {
-		fields["items"] = s.rewriteRawArray(items, s.translateRawItemActor)
+		fields["items"] = s.rewriteRawArray(items, func(item json.RawMessage) json.RawMessage {
+			return s.translateRawItemDelegateRefs(s.translateRawItemActor(item))
+		})
 	}
 	encoded, _ := json.Marshal(fields)
 	return encoded
@@ -544,7 +555,10 @@ func (s *RemoteHubSource) translateRawTurnActors(raw json.RawMessage) json.RawMe
 // are removed; the existing running-turn fields keep their established
 // notification semantics. Nested session
 // handles under Evener (diagnostics job/delegate transcriptRefs, and each
-// pendingEscalations entry's ref) are rewritten as well.
+// pendingEscalations entry's ref) are rewritten as well. A delegate launch
+// result in a turn item has its transcript_ref rewritten by
+// translateRawItemDelegateRefs, since the item payload is a JSON string
+// the nested-ref walk does not parse.
 func (s *RemoteHubSource) translateThreadRaw(raw json.RawMessage, forwarded appwire.ThreadCapabilities) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -711,16 +725,19 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 		for i := range response.Overlay {
 			s.translateItemActor(&response.Overlay[i].Item)
 			s.translateItemAuthorship(&response.Overlay[i].Item)
+			s.translateItemDelegateRefs(&response.Overlay[i].Item)
 		}
 		if response.Changes != nil {
 			for i := range response.Changes.Items {
 				s.translateItemActor(&response.Changes.Items[i])
 				s.translateItemAuthorship(&response.Changes.Items[i])
+				s.translateItemDelegateRefs(&response.Changes.Items[i])
 			}
 			for i := range response.Changes.Turns {
 				for j := range response.Changes.Turns[i].Items {
 					s.translateItemActor(&response.Changes.Turns[i].Items[j])
 					s.translateItemAuthorship(&response.Changes.Turns[i].Items[j])
+					s.translateItemDelegateRefs(&response.Changes.Turns[i].Items[j])
 				}
 			}
 		}
@@ -765,6 +782,7 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 			s.translateItemActor(&response.Data[index])
 			rewriteItemImageURLs(s.id, &response.Data[index])
 			s.translateItemAuthorship(&response.Data[index])
+			s.translateItemDelegateRefs(&response.Data[index])
 		}
 	case *appwire.TurnStartResponse:
 		s.translateTurnActors(&response.Turn)
@@ -774,6 +792,7 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 			s.translateItemActor(&response.Items[index])
 			rewriteItemImageURLs(s.id, &response.Items[index])
 			s.translateItemAuthorship(&response.Items[index])
+			s.translateItemDelegateRefs(&response.Items[index])
 		}
 	case *appwire.SessionActivitySummary:
 		page := appwire.SessionActivityPage{Issues: response.Issues}

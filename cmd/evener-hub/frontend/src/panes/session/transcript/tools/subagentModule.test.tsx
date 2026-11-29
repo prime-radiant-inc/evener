@@ -1635,3 +1635,51 @@ test("the folded quote of a markdown final report lands on its first substantive
   const quote = await within(screen.getByTestId("subagent-row")).findByTestId("subagent-quote");
   expect(quote.textContent).toBe("Fixed 9 test files across 9 commits. All tests pass.");
 });
+
+// A session on a connected host is read through the controller's remote source,
+// which moves every child-session handle into the "<host>:" namespace. The
+// launch receipt's transcript_ref and the delegate projection must agree for
+// the card to read the child at all; this pins that a controller-qualified pair
+// drives both the status word and the child watch, rather than the card
+// falling back to "Status unavailable" / "Child activity unavailable".
+test("a remote session's delegate card watches the controller-qualified child ref", async () => {
+  const fake = new FakeClient("ready");
+  fake.on("thread/read", (params) => childThreadRead(params, "active"));
+  connectionStore.getState().connect(fake);
+
+  const remote = {
+    delegateId: "dlg_remote",
+    transcriptRef: "host:child",
+    status: "running",
+    outcome: "running",
+    terminal: false,
+    resumable: true,
+    projectionRevision: 1,
+  } as EvenerDelegateInfo;
+  threadsStore.setState({
+    threads: new Map([["host:parent", { ref: "host:parent", delegates: [remote] } as ThreadModel]]),
+  });
+
+  const turn: TurnModel = { id: "turn_remote", status: "completed", items: [] };
+  render(
+    <ToolCallItem
+      item={delegateItem({
+        id: "d_remote",
+        callId: "call_remote",
+        turnId: turn.id,
+        argumentsJSON: JSON.stringify({ prompt: "remote child" }),
+        output: JSON.stringify({ delegate_id: remote.delegateId, status: "running", transcript_ref: "host:child" }),
+      })}
+      turn={turn}
+      live={false}
+      sessionRef="host:parent"
+    />,
+  );
+
+  const row = screen.getByTestId("subagent-row");
+  expect(within(row).getByTestId("delegate-status-word").dataset.kind).toBe("running");
+  expect(await within(row).findByTestId("subagent-quote")).toBeTruthy();
+  expect(
+    fake.calls.filter((call) => call.method === "thread/read").map((call) => (call.params as { ref: string }).ref),
+  ).toEqual(["host:child"]);
+});

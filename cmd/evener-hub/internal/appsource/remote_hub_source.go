@@ -1143,6 +1143,7 @@ func (s *RemoteHubSource) FetchRetainedItem(
 func (s *RemoteHubSource) TranslateItem(item appwire.ThreadItem) appwire.ThreadItem {
 	s.translateItemActor(&item)
 	s.translateItemAuthorship(&item)
+	s.translateItemDelegateRefs(&item)
 	rewriteItemImageURLs(s.id, &item)
 	return item
 }

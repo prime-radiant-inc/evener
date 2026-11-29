@@ -1266,7 +1266,7 @@ func (s *RemoteHubSource) translateNotification(n appwire.Notification, client *
 		fields["turn"] = s.translateRawTurnAuthorship(s.rewriteRawTurnImageURLs(s.translateRawTurnActors(raw)))
 	}
 	if raw, ok := fields["item"]; ok {
-		fields["item"] = s.rewriteRawItemImageURLs(s.translateRawItemActor(raw))
+		fields["item"] = s.rewriteRawItemImageURLs(s.translateRawItemDelegateRefs(s.translateRawItemActor(raw)))
 	}
 	// history/updated (HistoryUpdatedParams) carries its turns and items in
 	// the plural "turns"/"items" arrays instead: turns carry no items of
@@ -1274,7 +1274,7 @@ func (s *RemoteHubSource) translateNotification(n appwire.Notification, client *
 	// items array needs the item visitor.
 	if raw, ok := fields["items"]; ok {
 		fields["items"] = s.rewriteRawArray(raw, func(item json.RawMessage) json.RawMessage {
-			return s.rewriteRawItemImageURLs(s.translateRawItemActor(item))
+			return s.rewriteRawItemImageURLs(s.translateRawItemDelegateRefs(s.translateRawItemActor(item)))
 		})
 	}
 	if n.Method == appwire.NotifyThreadStatusChanged {
