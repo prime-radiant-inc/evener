@@ -26,25 +26,13 @@ import type {
   AppwireClientLike,
   HostPlan,
   HostPlanStaleFacts,
-  HostRow,
   HostTeardownAttestation,
   HostTeardownRecoverResult,
   MethodTypes,
-  NormalizedHostDiagnostic,
   OperationProgressEntry,
   OperationRecord,
-  OperationResult,
 } from "@evener/appwire-client";
-import {
-  friendlyErrorMessage,
-  latestOperationFromPage,
-  lifecycleStateClass,
-  lifecycleStateIsTerminal,
-  normalizeHostDiagnostic,
-  operationShownInIncarnation,
-  RequestTimeoutError,
-  WireError,
-} from "@evener/appwire-client";
+import { friendlyErrorMessage, lifecycleStateIsTerminal, RequestTimeoutError, WireError } from "@evener/appwire-client";
 import { create, useStore } from "zustand";
 import { connectedClientPort, connectionStore } from "./connection";
 import { HOST_GATE_TIMEOUT_MS, type HostMutationPair, hostsStore } from "./hosts";
@@ -467,10 +455,9 @@ export interface HostOperationRef {
   /** The record's progress entries, newest last (08b §10). Empty until the
    * first read answers. */
   progress: OperationProgressEntry[];
-  /** The record's terminal result; absent until a read answers one. Its
-   * `message` stays verbatim for the record, and its `diagnostic` is the
-   * structured classification the surfaces render. */
-  result?: OperationResult;
+  /** The record's terminal result; absent until a read answers one. The poll
+   * renders a failure's `message` VERBATIM (registry spec 08 §13). */
+  result?: { ok: boolean; message: string };
   /** S6's tombstone-replay marker. The generated base types do not name it yet
    * (app_host_ops.go's operationRecordWire leaves `compacted` absent until S6
    * registers it), so the poll reads it structurally: a replayed record renders
@@ -524,7 +511,15 @@ export function operationShownOnHost(
   operation: HostOperationRef,
   row: { generation: number; incarnationId: string },
 ): boolean {
-  return operationShownInIncarnation(operation, row);
+  if (operation.generation !== undefined && operation.generation < row.generation) return false;
+  if (
+    operation.generation === row.generation &&
+    operation.incarnationId !== undefined &&
+    operation.incarnationId !== row.incarnationId
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /** HostOperationView is one operation ref as a host row renders it. */
@@ -536,10 +531,6 @@ export interface HostOperationView {
    * operation runs, or the terminal result's message — verbatim, never
    * rewritten into a generic failure (§13). */
   line: string | null;
-  /** The terminal result's normalized diagnostic: the clean summary every
-   * surface leads with and the raw detail folded behind Technical details.
-   * Null while the operation is in flight or has no result. */
-  diagnostic: NormalizedHostDiagnostic | null;
   /** The compacted-tombstone note, separate from `line` so the retained result
    * stays verbatim. */
   replay: string | null;
@@ -581,8 +572,6 @@ export function hostOperationView(ref: HostOperationRef): HostOperationView {
   // A record with no result (or an empty message) renders the state chip alone
   // rather than an invented sentence.
   const outcome = ref.result === undefined || ref.result.message === "" ? null : ref.result.message;
-  const diagnostic =
-    ref.result === undefined ? null : normalizeHostDiagnostic(ref.result.message, ref.result.diagnostic);
   let tone: HostOperationView["tone"] = "neutral";
   let label = `${kind} ${ref.state}`;
   // A state outside the wire's closed set still shows the record's own prose:
@@ -620,7 +609,6 @@ export function hostOperationView(ref: HostOperationRef): HostOperationView {
     tone,
     label,
     line,
-    diagnostic,
     replay:
       ref.compacted === true
         ? "This record was replayed from a compacted operation; the result shown is its retained terminal outcome."
@@ -666,11 +654,6 @@ interface HostOpsStoreState {
    * refusal. The caller owns the cadence; the section's mounted interval drives
    * this and stops when its target is settled. */
   pollOperation: (name: string) => Promise<void>;
-  /** Reads the host's newest persisted operation when the workspace does not
-   * already track a current-incarnation record (e.g., opening a host sheet on a
-   * fresh reload or iPhone web session). Never overwrites a locally started or
-   * tracked operation for the same incarnation. */
-  loadLatestOperation: (row: Pick<HostRow, "name" | "generation" | "incarnationId">) => Promise<void>;
   /** Submits `evener/host/teardown-retry` for exactly this remnant (registry
    * spec 08 §6/§11) and publishes the arm it answers. */
   teardownRetry: (name: string, remnantId: string) => Promise<void>;
@@ -894,7 +877,7 @@ function recordToOperationRef(record: OperationRecord): HostOperationRef {
     incarnationId: record.incarnationId,
     fetched: true,
   };
-  if (record.result !== undefined) ref.result = record.result;
+  if (record.result !== undefined) ref.result = { ok: record.result.ok, message: record.result.message };
   if ((record as { compacted?: unknown }).compacted === true) ref.compacted = true;
   return ref;
 }
@@ -1230,20 +1213,6 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
         },
       }));
       return;
-    } finally {
-      // Connect can provision the host and record a newer operation without
-      // changing the row's registration pair; refresh the latest operation so
-      // an open HostSheet clears any superseded failure (loadLatestOperation
-      // still preserves locally tracked in-flight operations).
-      const load = hostsStore.getState().load;
-      const latestRow = load.phase === "ready" ? load.hosts.find((candidate) => candidate.name === name) : undefined;
-      if (latestRow !== undefined) {
-        void get().loadLatestOperation({
-          name: latestRow.name,
-          generation: latestRow.generation,
-          incarnationId: latestRow.incarnationId,
-        });
-      }
     }
     // Connect resolved, but a close-and-reopen may have superseded this
     // recovery while it was in flight: the newer state owns the sequence, and
@@ -1571,39 +1540,6 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
       }
     } finally {
       endOperationRead(name, ref.id, readToken);
-    }
-  },
-
-  loadLatestOperation: async (row) => {
-    const trackedInFlight = (ref: HostOperationRef | undefined): boolean =>
-      ref !== undefined &&
-      operationShownOnHost(ref, row) &&
-      lifecycleStateClass("hostOperation", ref.state) === "active";
-    if (trackedInFlight(get().operations[row.name])) return;
-    const client = connectionStore.getState().client;
-    if (client === null) return;
-    try {
-      const response = await client.request(
-        "evener/host/operations",
-        { name: row.name, latest: true, limit: 200 },
-        { timeoutMs: OPERATION_READ_TIMEOUT_MS },
-      );
-      if (connectionStore.getState().client !== client) return;
-      const record = latestOperationFromPage(
-        response.operations.filter((operation) => operationShownInIncarnation(operation, row)),
-      );
-      if (record === undefined) return;
-      set((previous) => {
-        const current = previous.operations[row.name];
-        if (trackedInFlight(current)) return previous;
-        if (current !== undefined && current.id === record.id && current.state === record.state && current.fetched) {
-          return previous;
-        }
-        return { operations: { ...previous.operations, [row.name]: recordToOperationRef(record) } };
-      });
-    } catch {
-      // Best-effort hydration: an older controller or transient error leaves
-      // the sheet showing the host's facts and any attach diagnostic.
     }
   },
 

@@ -1001,7 +1001,6 @@ describe("operations polling (S15)", () => {
       tone: "attention",
       label: "Deploying…",
       line: "pushing evener",
-      diagnostic: null,
       replay: null,
       unavailable: null,
     });
@@ -1042,52 +1041,6 @@ describe("operations polling (S15)", () => {
     // Exact equality: §13's verbatim 04b error, never rewritten, prefixed, or
     // generalised into a generic failure.
     expect(view.line).toBe(verbatim);
-  });
-
-  test("a terminal failure's structured diagnostic is retained and normalized for the surfaces", async () => {
-    const fake = connectReadyFakeClient();
-    const diagnostic = {
-      code: "ssh-host-key",
-      summary: 'host "beta"\'s SSH host key could not be verified',
-      detail: "sshconn: run failed: exit status 255: Host key verification failed.",
-    };
-    await startedDeploy(fake, () => ({
-      operations: [
-        operationRecord({
-          state: "failed",
-          result: { ok: false, message: diagnostic.summary, diagnostic },
-        }),
-      ],
-    }));
-
-    await hostOpsStore.getState().pollOperation("beta");
-
-    const ref = hostOpsStore.getState().operations.beta;
-    if (ref === undefined) throw new Error("unreachable");
-    expect(ref.result?.diagnostic).toEqual(diagnostic);
-    expect(hostOperationView(ref).diagnostic).toEqual({
-      code: "ssh-host-key",
-      summary: diagnostic.summary,
-      detail: diagnostic.detail,
-    });
-  });
-
-  test("a legacy raw result message normalizes without a structured diagnostic", async () => {
-    const fake = connectReadyFakeClient();
-    const raw = 'command "uname -s": run failed: exit status 255: Host key verification failed.';
-    await startedDeploy(fake, () => ({
-      operations: [operationRecord({ state: "failed", result: { ok: false, message: raw } })],
-    }));
-
-    await hostOpsStore.getState().pollOperation("beta");
-
-    const ref = hostOpsStore.getState().operations.beta;
-    if (ref === undefined) throw new Error("unreachable");
-    expect(hostOperationView(ref).diagnostic).toEqual({
-      code: "unknown",
-      summary: "Host key verification failed.",
-      detail: raw,
-    });
   });
 
   test("a terminal read ends the loop: no further reads, and the rows refresh", async () => {
@@ -1604,13 +1557,6 @@ describe("operations polling (S15)", () => {
     expect(
       hostOperationView({ ...base, state: "interrupted", result: { ok: false, message: "controller shutdown" } }),
     ).toMatchObject({ tone: "danger", label: "Restart interrupted", line: "controller shutdown" });
-    // An interrupted record with no result message leaves the line empty rather
-    // than presenting a stale mid-flight progress step as the interruption cause.
-    expect(hostOperationView({ ...base, state: "interrupted" })).toMatchObject({
-      tone: "danger",
-      label: "Restart interrupted",
-      line: null,
-    });
     // `orphan-unverified` is durable: render the state truthfully, nothing more.
     expect(hostOperationView({ ...base, state: "orphan-unverified" })).toMatchObject({
       tone: "attention",
@@ -1694,61 +1640,6 @@ describe("operations polling (S15)", () => {
     if (ref === undefined) throw new Error("unreachable");
     expect(ref.state).toBe("interrupted");
     expect(operationNeedsRead(ref)).toBe(false);
-  });
-
-  test("loadLatestOperation refreshes over a historical orphan-unverified ref while still protecting pending/running ops", async () => {
-    const fake = connectReadyFakeClient();
-    const failedOp = operationRecord({
-      id: "op-failed-2",
-      state: "failed",
-      generation: 1,
-      incarnationId: "inc-1",
-      result: {
-        ok: false,
-        message: "deploy failed",
-        diagnostic: { code: "deploy-failed", summary: "deploy failed", detail: "raw stderr" },
-      },
-    });
-    fake.on("evener/host/operations", () => ({ operations: [failedOp] }));
-
-    // Seed an already-loaded historical orphan-unverified ref on the same incarnation.
-    hostOpsStore.setState({
-      operations: {
-        beta: {
-          id: "op-orphan-1",
-          clientOperationId: "client-orphan-1",
-          kind: "deploy",
-          state: "orphan-unverified",
-          generation: 1,
-          incarnationId: "inc-1",
-          progress: [],
-          fetched: true,
-        },
-      },
-    });
-
-    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 1, incarnationId: "inc-1" });
-    expect(hostOpsStore.getState().operations.beta?.id).toBe("op-failed-2");
-    expect(hostOpsStore.getState().operations.beta?.state).toBe("failed");
-
-    // A genuinely in-flight (running) ref is still protected from hydration overwrite.
-    hostOpsStore.setState({
-      operations: {
-        beta: {
-          id: "op-running-3",
-          clientOperationId: "client-running-3",
-          kind: "deploy",
-          state: "running",
-          generation: 1,
-          incarnationId: "inc-1",
-          progress: [],
-          fetched: true,
-        },
-      },
-    });
-    await hostOpsStore.getState().loadLatestOperation({ name: "beta", generation: 1, incarnationId: "inc-1" });
-    expect(hostOpsStore.getState().operations.beta?.id).toBe("op-running-3");
-    expect(hostOpsStore.getState().operations.beta?.state).toBe("running");
   });
 
   test("a newer request that never publishes cannot suppress an older valid response", async () => {

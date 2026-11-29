@@ -70,7 +70,6 @@
     "ansi.ts",
     "mermaidSecurity.ts",
     "markdownFence.ts",
-    "hostDiagnostic.ts",
     "hostMutations.ts",
     "hostRouting.ts",
     "hubOverview.ts",

@@ -345,13 +345,6 @@ export { createFrameworkFreeStore } from "./frameworkFreeStore";
 export { HistoryPaging, type HistoryPagingState } from "./historyPaging";
 export type { HistoryServingFacts } from "./historyServing";
 export { historyFallback, historyReplacesWindow, historyServingFacts } from "./historyServing";
-export type { NormalizedHostDiagnostic } from "./hostDiagnostic";
-export {
-  latestOperationFromPage,
-  normalizeHostDiagnostic,
-  operationShownInIncarnation,
-  resolveAttachDiagnostic,
-} from "./hostDiagnostic";
 export type {
   EditableHostField,
   HostMutationPair,

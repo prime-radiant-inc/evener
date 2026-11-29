@@ -716,22 +716,6 @@ describe("mutations", () => {
       { configPath: "/etc/evener/hub.toml" },
       { addr: "127.0.0.1:9180" },
       { roots: ["/srv/one"] },
-      {
-        lastAttachError: "host could not be reached over SSH",
-        lastAttachDiagnostic: {
-          code: "ssh-unreachable",
-          summary: "host could not be reached over SSH",
-          detail: "ssh: connect to host alpha: Connection refused",
-        },
-      },
-      {
-        lastAttachError: "host could not be reached over SSH",
-        lastAttachDiagnostic: {
-          code: "ssh-unreachable",
-          summary: "host could not be reached over SSH",
-          detail: "ssh: connect to host alpha: Operation timed out",
-        },
-      },
     ];
     const accumulated: Partial<HostRow> = {};
     for (const change of changes) {
