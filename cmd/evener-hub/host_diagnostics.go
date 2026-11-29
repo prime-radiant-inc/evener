@@ -76,7 +76,7 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string) {
 				fmt.Sprintf("no usable Evener binary was found on host %q, and deploying is disabled on this controller (--no-deploy)", hostName)
 		}
 		return appwire.HostDiagnosticCodeExecutableMissing,
-			fmt.Sprintf("no usable Evener binary was found on host %q and no deploy source is configured", hostName)
+			fmt.Sprintf("no usable Evener binary was found on host %q; restore the configured executable or deploy a build before retrying", hostName)
 	case errors.Is(err, sshconn.ErrHostAddr), errors.Is(err, sshconn.ErrRunTargetUnservable):
 		return appwire.HostDiagnosticCodeInvalidHostConfig,
 			fmt.Sprintf("host %q's registration carries an unusable address or evener_path; correct the host's configuration", hostName)

@@ -238,8 +238,8 @@ const (
 	HostDiagnosticCodeProtocolIncompatible = "protocol-incompatible"
 	// HostDiagnosticCodeUnsupportedHost: the remote OS/arch has no Evener build.
 	HostDiagnosticCodeUnsupportedHost = "unsupported-host"
-	// HostDiagnosticCodeExecutableMissing: no Evener binary was found on the
-	// remote and no deploy source is configured.
+	// HostDiagnosticCodeExecutableMissing: no usable Evener binary was found
+	// at the host's configured or resolved executable path.
 	HostDiagnosticCodeExecutableMissing = "executable-missing"
 	// HostDiagnosticCodeInvalidHostConfig: the host registration carries an
 	// unusable evener_path or address.
