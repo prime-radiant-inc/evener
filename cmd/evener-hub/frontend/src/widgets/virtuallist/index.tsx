@@ -326,7 +326,7 @@ export function VirtualList({
   const selfWriteRef = useRef<{ target: number } | null>(null);
   const iosTouchingRef = useRef(false);
   const iosJustTouchEndedRef = useRef(false);
-  const layoutContextRef = useRef<{ widthBucket: number } | null>(null);
+  const layoutContextRef = useRef<{ widthBucket: number; estimateSize: (index: number) => number } | null>(null);
   const flushDeferredCrossingRef = useRef<() => void>(() => {});
   const recordReadingPointRef = useRef<() => void>(() => {});
 
@@ -541,8 +541,16 @@ export function VirtualList({
                   // movement record also outlives the core's scroll direction,
                   // which resets 150ms after the last scroll event.
                   const previous = instance.scrollOffset;
-                  if (previous !== null && offset !== previous) backwardMovementRef.current = offset < previous;
-                  recordReadingPointRef.current();
+                  // A count change that inserts rows above the reader moves the
+                  // core's offset before its write lands, so the write's own
+                  // scroll event reports the offset it already holds. That is
+                  // the virtualizer keeping the row in place, not the reader
+                  // moving, and re-recording here would lose the member the
+                  // reading line was on.
+                  if (previous === null || offset !== previous) {
+                    if (previous !== null) backwardMovementRef.current = offset < previous;
+                    recordReadingPointRef.current();
+                  }
                   // A deferred correction belongs to the leaf it was measured
                   // for, judged by that leaf's recorded place rather than the
                   // reading point this scroll re-recorded from the shifted
@@ -823,15 +831,22 @@ export function VirtualList({
   // which is what a reader near that edge follows. A reflow (different width or
   // viewport) has its own rule for where the reading point belongs, and a
   // reader at the end is following new content, so neither is held here.
+  // A prepend can move the reading row to a new index, so its recorded key,
+  // not the index it held when the point was taken, names the row.
+  const isReadingPointRow = (item: { index: number; key: ItemKey }) => {
+    const recorded = readingPointRef.current;
+    if (!recorded) return false;
+    return readingRowKeyRef.current !== undefined ? item.key === readingRowKeyRef.current : recorded.row === item.index;
+  };
   const keepsReadingEntry = (
-    item: { index: number },
+    item: { index: number; key: ItemKey },
     instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
     offset: number,
   ) => {
     const port = instance.scrollElement;
     const recorded = readingPointRef.current;
     if (!port || !recorded) return false;
-    if (recorded.row !== item.index) return false;
+    if (!isReadingPointRow(item)) return false;
     if (port.clientWidth !== recorded.width || port.clientHeight !== recorded.viewport) return false;
     const entry = Array.from(port.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).find(
       (node) => node.dataset.viewAnchorId === recorded.id,
@@ -853,22 +868,22 @@ export function VirtualList({
   // Its own movement inside the row is the insertion above it, so pay exactly
   // that displacement instead of following the row's top edge.
   const readingAnchorDisplacement = (
-    item: { index: number },
+    item: { index: number; key: ItemKey },
     instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
     offset: number,
   ): number | undefined => {
     const port = instance.scrollElement;
     const recorded = readingPointRef.current;
     const block = readingBlockRef.current;
-    if (!port || !recorded || recorded.row !== item.index) return undefined;
-    // A row that exposes a body leaf block already moves the reader's text
-    // through crossingDecision; this rule covers anchors without one, such as
-    // a tool call member inside an expanded run.
-    if (block?.row === item.index) return undefined;
+    if (!port || !recorded || !isReadingPointRow(item)) return undefined;
     if (port.clientWidth !== recorded.width || port.clientHeight !== recorded.viewport) return undefined;
     if (offset + recorded.viewport >= instance.getTotalSize() - 4) return undefined;
     const row = port.querySelector<HTMLElement>(`[data-index="${item.index}"]`);
     if (!row) return undefined;
+    // A row that exposes a body leaf block already moves the reader's text
+    // through crossingDecision; this rule covers anchors without one, such as
+    // a tool call member inside an expanded run.
+    if (block?.element.isConnected && row.contains(block.element)) return undefined;
     const anchor = Array.from(row.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).find(
       (node) => node.dataset.viewAnchorId === recorded.id,
     );
@@ -891,13 +906,13 @@ export function VirtualList({
     const recorded = readingPointRef.current;
     const block = readingBlockRef.current;
     if (!port || !recorded || !block) return undefined;
-    if (recorded.row !== item.index || block.row !== item.index) return undefined;
+    if (!isReadingPointRow(item)) return undefined;
     if (!block.element.isConnected) return undefined;
     if (port.clientWidth !== recorded.width || port.clientHeight !== recorded.viewport) return undefined;
     // A reader at the end is following new content, not holding a place.
     if (offset + recorded.viewport >= instance.getTotalSize() - 4) return undefined;
     const rowElement = block.element.closest<HTMLElement>("[data-index]");
-    if (!rowElement) return undefined;
+    if (!rowElement || rowElement.dataset.index !== String(item.index)) return undefined;
     const displacement =
       block.element.getBoundingClientRect().top - rowElement.getBoundingClientRect().top - block.offsetInRow;
     if (Math.abs(displacement) <= 1) return false;
@@ -1084,20 +1099,21 @@ export function VirtualList({
     };
   }, [dynamic]);
 
-  // The core keeps a row's measured size across viewport widths. A stale
-  // offscreen size would remount that row at the old layout, so re-seed every
-  // measured row outside the rendered window from the current estimate when
-  // the width bucket changes. Mounted rows are left alone: the ResizeObserver
-  // owns their present height, and discarding it would undo the compensation
-  // for a row that grew in the same commit.
+  // The core keeps a row's measured size across viewport widths and estimator
+  // changes. A stale offscreen size would remount that row at the old layout,
+  // so re-seed every measured row outside the rendered window from the current
+  // estimate when the width bucket or the estimator changes. Mounted rows are
+  // left alone: the ResizeObserver owns their present height, and discarding it
+  // would undo the compensation for a row that grew in the same commit.
   useLayoutEffect(() => {
     if (!dynamic) return;
     const port = scrollRef.current;
     if (!port) return;
     const widthBucket = widthBucketFor(port.clientWidth);
     const previous = layoutContextRef.current;
-    layoutContextRef.current = { widthBucket };
-    if (previous === null || previous.widthBucket === widthBucket) return;
+    layoutContextRef.current = { widthBucket, estimateSize };
+    if (previous === null) return;
+    if (previous.widthBucket === widthBucket && previous.estimateSize === estimateSize) return;
     // A prepend shifts every index, so each row is resolved by its key at its
     // current index: resizeItem writes through getItemKey(index), and a
     // remembered index would land the estimate on a different row.

@@ -37,7 +37,7 @@ import { ToolCallItem } from "./ToolCallItem";
 import { ToolRunGroup } from "./ToolRunGroup";
 import { TurnFailureEndCap } from "./TurnFailureEndCap";
 import { toolRendererFor } from "./toolRenderers";
-import { intentGroupId, type ToolRun } from "./toolRuns";
+import { intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
 import type {
   TranscriptIntentGroupRow,
   TranscriptItemRow,
@@ -105,7 +105,7 @@ function runAnchorFor(run: ToolRun, viewAnchorIndex: number | undefined) {
   // The ids this anchor stands in for, so a scroll position or focus
   // captured on the second or third call (useTranscriptScroll) still finds
   // its way back to the run once the calls have folded.
-  return { ...anchor, "data-view-anchor-members": run.entries.map((entry) => stableEntryKey(entry)).join(",") };
+  return { ...anchor, "data-view-anchor-members": toolRunMemberAliases(run).join(",") };
 }
 
 // A closed intent group mounts none of its entries, so the group itself

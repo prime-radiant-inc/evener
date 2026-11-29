@@ -27,7 +27,7 @@ import {
 } from "@evener/appwire-client";
 import { renderSystemRunFor, type SystemRun, shouldGroup } from "./messages/systemGrouping";
 import { stableEntryKey } from "./stableEntryKey";
-import { foldTurnEntries, intentGroupId, type ToolRun } from "./toolRuns";
+import { foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
 import { asTurnError } from "./turnFailure";
 import "./tools";
 import { toolRendererFor } from "./toolRenderers";
@@ -711,7 +711,7 @@ export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[
             sourceIndex: first.sourceIndex,
             index,
             isMessage: false,
-            members: row.run.entries.map((entry) => stableEntryKey(entry)),
+            members: toolRunMemberAliases(row.run),
           },
         ];
       }

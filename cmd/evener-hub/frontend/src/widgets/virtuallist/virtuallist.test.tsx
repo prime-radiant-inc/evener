@@ -2685,6 +2685,56 @@ describe("anchorToEnd", () => {
     }
   });
 
+  test("an offscreen row re-estimates when the estimator changes at the same width", async () => {
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: Array.from({ length: 200 }, () => 120),
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    const list = (estimate: () => number) => (
+      <VirtualList
+        ref={ref}
+        dynamic
+        count={200}
+        estimateSize={estimate}
+        getItemKey={(index) => `row-${index}`}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => <div>row {index}</div>}
+      />
+    );
+    try {
+      const view = render(list(() => 96));
+      const root = ref.current?.getScrollElement();
+      if (!root) throw new Error("the list port did not mount");
+      await act(async () => external.notify());
+      await act(async () => {
+        root.scrollTop = 6000;
+        fireEvent.scroll(root);
+      });
+      const current = () => {
+        if (!instance) throw new Error("the virtualizer did not mount");
+        return instance;
+      };
+      expect(current().itemSizeCache.get("row-0")).toBe(120);
+      // Switching the transcript detail preset hands the widget a new
+      // estimator at the same width; an offscreen row's old measured height
+      // must not survive it.
+      view.rerender(list(() => 200));
+      expect(current().measurementsCache[0]?.size).toBe(200);
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
+
   test("a viewport width change leaves mounted rows' measured sizes alone", async () => {
     const scene = await renderInvalidationList({
       rowHeights: Array.from({ length: 200 }, () => 120),

@@ -33,6 +33,16 @@ export interface ToolRun {
   entries: ToolItemEntry[];
 }
 
+/** Every identity a folded run's anchor answers to: each member's recorded
+ * transcript key and its source item id. A view capture names the item by the
+ * id its own view shows, so the run must answer for both. */
+export function toolRunMemberAliases(run: ToolRun): readonly string[] {
+  return run.entries.flatMap((entry) => {
+    const key = stableEntryKey(entry);
+    return key === entry.item.id ? [key] : [key, entry.item.id];
+  });
+}
+
 export interface FoldOptions {
   /** False while the turn is still running - see the header. */
   turnSettled: boolean;

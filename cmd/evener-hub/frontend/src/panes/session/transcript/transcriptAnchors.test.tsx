@@ -25,7 +25,7 @@ import {
   captureTranscriptView,
   resetTranscriptViewRegistryForTests,
 } from "./flow/transcriptViewRegistry";
-import { readingPointOffset } from "./flow/viewAnchor";
+import { positionForAnchor, readingPointOffset } from "./flow/viewAnchor";
 import {
   TranscriptBody,
   type TranscriptBodyRow,
@@ -553,6 +553,28 @@ test("a settled run of quiet tool calls registers one anchor under the run id", 
   expect(anchors).toEqual([{ id: "run:a", sourceIndex: 0, index: 0, isMessage: false, members: ["a", "b", "c"] }]);
 });
 
+test("a capture on a later Intent action resolves to the run its calls fold into", () => {
+  const items = [
+    { ...toolItem("a", "read_file"), transcriptKey: "key-a" },
+    { ...toolItem("b", "read_file"), transcriptKey: "key-b" },
+    { ...toolItem("c", "glob"), transcriptKey: "key-c" },
+  ];
+  const anchors = transcriptAnchorEntriesForRows(turnRows(items, "completed"));
+  // Intent names an action `intent:<item id>` while the run's anchor is keyed
+  // by its first call's item id, so each member answers to both identities.
+  expect(anchors).toEqual([
+    {
+      id: "run:a",
+      sourceIndex: 0,
+      index: 0,
+      isMessage: false,
+      members: ["key-a", "a", "key-b", "b", "key-c", "c"],
+    },
+  ]);
+  const positions = anchors.map((anchor) => ({ ...anchor, offset: 0 }));
+  expect(positionForAnchor({ id: "intent:b", sourceIndex: 1 }, positions)?.id).toBe("run:a");
+});
+
 test("a live turn registers every entry, matching the rows TurnBlock renders while the agent works", () => {
   const items = [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")];
   const anchors = transcriptAnchorEntriesForRows(turnRows(items, "inProgress"));
@@ -688,6 +710,81 @@ test("an expanded tool run keeps the reading call in place when an older page pr
     await act(async () => external.notify());
     expect(port.querySelector('[data-view-anchor-id="run:a"]')).not.toBeNull();
     expect(port.scrollTop).toBe(160);
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="b"]')?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("an expanded tool run keeps the reading call when the prepend also inserts a turn above it", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 0],
+    entryBoxes: {
+      '[data-view-anchor-id="b"]': { top: 100, height: 40 },
+      '[data-view-anchor-id="c"]': { top: 200, height: 40 },
+      '[data-view-anchor-id="d"]': { top: 300, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map((id) => toolItem(id, "read_file")),
+  });
+  const base = { ...makeTranscriptPreviewModel() };
+  const body = (turns: TurnModel[]) => (
+    <TranscriptBody
+      model={{ ...base, turns }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="readOnly"
+      disclosureScope="run-prepend-shift"
+      viewId="run-prepend-shift"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body([turnWith(["b", "c", "d"])]));
+    await act(async () => external.notify());
+    const summary = screen.getByTestId("tool-run").querySelector("summary");
+    if (summary === null) throw new Error("the run rendered no summary");
+    fireEvent.click(summary);
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    expect(port.querySelector('[data-view-anchor-id="b"]')).not.toBeNull();
+    await act(async () => {
+      port.scrollTop = 120;
+      fireEvent.scroll(port);
+    });
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="b"]')?.getBoundingClientRect().top).toBe(-20);
+
+    // The older page inserts a whole turn above the run and a call ahead of b
+    // inside it, so the run's row moves to a new index as well as growing.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="a"]': { top: 60, height: 40 },
+      '[data-view-anchor-id="b"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="c"]': { top: 240, height: 40 },
+      '[data-view-anchor-id="d"]': { top: 340, height: 40 },
+    };
+    geometry.rowHeights = [200, 0, 680, 0];
+    mounted.rerender(body([readingRow("head"), turnWith(["a", "b", "c", "d"])]));
+    await act(async () => external.notify());
+    expect(port.querySelector('[data-view-anchor-id="run:a"]')).not.toBeNull();
+    // The inserted turn's rows are still estimated while the port is scrolling,
+    // so the run starts at 98 and the 40px call inserted above b is the
+    // displacement the reading point has to pay.
+    expect(port.scrollTop).toBe(258);
     expect(port.querySelector<HTMLElement>('[data-view-anchor-id="b"]')?.getBoundingClientRect().top).toBe(-20);
   } finally {
     mounted?.unmount();

@@ -460,7 +460,7 @@ export function TranscriptBody({
   // while a session or display-config change hands the widget a new estimator
   // identity; the widget re-seeds every cached offscreen row when either the
   // identity or its own width bucket moves.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the estimator reads the live rows, inset index, cache, and disclosure scope through refs; its identity must change only with the session/config context
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the estimator reads the live rows, inset index, and cache through refs; its identity must change only with the session/config value, not a fresh config object holding the same value
   const estimateSize = useMemo(
     () =>
       (index: number): number => {
@@ -470,7 +470,7 @@ export function TranscriptBody({
         const context = heightContextFor(row, viewportWidth());
         return rowHeightCache.get(rowHeightCacheKey(row, context)) ?? estimateTranscriptRowHeight(row, context);
       },
-    [heightContext, disclosureScopeId, rowHeightCache],
+    [heightContext.sessionKey, heightContext.configFingerprint, disclosureScopeId, rowHeightCache],
   );
 
   const recordMeasuredHeights = (layout: CommittedVirtualListLayout) => {
