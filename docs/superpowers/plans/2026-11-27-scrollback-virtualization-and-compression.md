@@ -262,6 +262,7 @@
 **Files:**
 - Modify: `cmd/evener-hub/frontend/src/panes/session/transcript/flow/scrollMetrics.ts`
 - Modify: `cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScroll.ts`
+- Modify: `cmd/evener-hub/frontend/src/panes/session/transcript/flow/useReaderGestures.ts` (treating genuine upward wheel/touch input at `scrollTop <= 0` as older-page demand when not claimed by a scrollable inner descendant)
 - Modify: `cmd/evener-hub/frontend/src/panes/session/transcript/flow/useTranscriptScrollKeys.ts`
 - Modify: `cmd/evener-hub/frontend/src/panes/session/transcript/flow/LoadOlderRow.tsx`
 - Modify: `cmd/evener-hub/frontend/src/panes/session/find/useFindInSession.ts` (routing mounted-match landing through scroll-owner programmatic positioning)
@@ -275,7 +276,7 @@
 - Consumes: Task 5's item-level `TranscriptBody` rows, `sourceTurnRowIndexes`, and `TurnFailureEndCap` `[data-turn-error]`.
 - Produces:
   - In `scrollMetrics.ts`: `lookaheadThresholdPx(clientHeight: number): number` (`Math.max(1500, clientHeight * 3)`) and `isWithinLookahead(metrics: ScrollMetrics): boolean`.
-  - In `useTranscriptScroll.ts` and `useFindInSession.ts`: explicit `readerScrolledUpRef` latch (gated `resumeOpening()`, `ACTIONS.transcriptScrollTop`, reset on `ref`/remount/`jumpToBottom` and programmatic Find landing for both unmounted `jumpToRow` and mounted offset positioning without marking reader input, hidden-page cursor-advance continuation), decoupled `errorAnchorIndex` clearing via `[data-turn-error]` viewport intersection (with bare-handle jsdom fallback), and `firstItemKey` across all `model.turns` + `firstTurnId` prepend detection.
+  - In `useTranscriptScroll.ts`, `useReaderGestures.ts`, and `useFindInSession.ts`: explicit `readerScrolledUpRef` latch (gated `resumeOpening()`, `ACTIONS.transcriptScrollTop`, top-boundary upward gesture at `scrollTop <= 0` rearming older-page demand even when offset cannot decrease, reset on `ref`/remount/`jumpToBottom` and programmatic Find landing for both unmounted `jumpToRow` and mounted offset positioning without marking reader input, hidden-page cursor-advance continuation), decoupled `errorAnchorIndex` clearing via `[data-turn-error]` viewport intersection (with bare-handle jsdom fallback), and `firstItemKey` across all `model.turns` + `firstTurnId` prepend detection.
 
 - [ ] **Step 1: Write failing tests for lookahead gating, latch retirement, hidden-page continuation, `[data-turn-error]` error pill, and empty-leading-turn prepends**
   - In `scrollMetrics.test.ts`: test `lookaheadThresholdPx` (`Math.max(1500, clientHeight * 3)`) and `isWithinLookahead`.
@@ -286,7 +287,7 @@
     4. Genuine upward scroll triggers `loadOlder` inside the 3-viewport band (`Math.max(1500, clientHeight * 3)`), AND when an older page advances the cursor with zero visible height while `readerScrolledUpRef === true` at `scrollTop = 0`, authorized lookahead re-triggers cleanly.
     5. Clicking the red error pill preserves `errorAnchorIndex` until `[data-turn-error]` actually intersects the viewport; reaching bottom while the failed turn is higher up clears `pillCount` without clearing `errorAnchorIndex`; an error row inside overscan (14 items) but outside the viewport does NOT clear `errorAnchorIndex`; unmounted error row above viewport sets `pillArrowDirection: "up"`; bare jsdom fake handle (no `[data-index]` nodes) preserves existing range tests.
     6. Mid-turn split prepend AND whole-turn prepend above an empty `turns[0]` (`items: []`) both classify as `isPrepend`, do not inflate `pillCount`, and do not yank a following reader.
-  - In `useFindInSession.test.tsx`: verify that after scrolling upward to just outside the lookahead band, typing a Find query whose match lands inside the lookahead band triggers ZERO `loadOlder` calls for BOTH (a) an unmounted match landing via `jumpToRow` and (b) a match already mounted in overscan, while a subsequent genuine upward reader scroll still triggers `loadOlder`.
+  - In `useFindInSession.test.tsx`: verify that after scrolling upward to just outside the lookahead band, typing a Find query whose match lands inside the lookahead band triggers ZERO `loadOlder` calls for BOTH (a) an unmounted match landing via `jumpToRow` and (b) a match already mounted in overscan (including landing at `scrollTop = 0`), while the next genuine upward wheel gesture at `scrollTop = 0` immediately rearms older-page demand and requests an older page.
 
 - [ ] **Step 2: Run targeted Vitest tests to verify failures**
   - Run: `cd cmd/evener-hub/frontend && npx vitest run src/panes/session/transcript/flow/scrollMetrics.test.ts src/panes/session/transcript/flow/useTranscriptScroll.test.ts src/panes/session/transcript/flow/LoadOlderRow.test.tsx src/panes/session/find/useFindInSession.test.tsx`
@@ -294,8 +295,9 @@
 
 - [ ] **Step 3: Implement lookahead gating, `[data-turn-error]` intersection, and prepend detection**
   - Add `lookaheadThresholdPx` and `isWithinLookahead` to `scrollMetrics.ts`.
-  - In `useTranscriptScroll.ts`, `useTranscriptScrollKeys.ts`, `ConversationBody.tsx`, and `useFindInSession.ts`:
-    - Maintain `readerScrolledUpRef` (starts `false`, flips `true` on genuine reader upward movement or `ACTIONS.transcriptScrollTop`, resets `false` on `ref` change, `hasContentRemounted`, `jumpToBottom`, and programmatic positioning commands).
+  - In `useTranscriptScroll.ts`, `useReaderGestures.ts`, `useTranscriptScrollKeys.ts`, `ConversationBody.tsx`, and `useFindInSession.ts`:
+    - Maintain `readerScrolledUpRef` (starts `false`, flips `true` on genuine reader upward movement, `ACTIONS.transcriptScrollTop`, or a genuine upward reader gesture at the top boundary `scrollTop <= 0`, and resets `false` on `ref` change, `hasContentRemounted`, `jumpToBottom`, and programmatic positioning commands).
+    - In `useReaderGestures.ts:266-291` (and matching top-boundary touch/keyboard upward input), when a genuine upward gesture reaches the port at `scrollTop <= 0` and is not claimed by a scrollable inner descendant, invoke a scroll-owner top-boundary upward-demand callback that sets `readerScrolledUpRef.current = true` and requests an older page (subject to opening-hold, active-reader, loading, and error guards) even though the offset cannot decrease below `0`.
     - Route BOTH Find landing paths in `useFindInSession.ts:402-415` (unmounted `jumpToRow` AND mounted-match landing, replacing direct `port.scrollTop = target` + `markGesture(true, before)`) through `useTranscriptScroll`'s programmatic positioning logic (for example `jumpToRow` and a sibling `jumpToOffset` helper). Clear `readerScrolledUpRef` and paging intent before moving the viewport so typing a Find query never marks a programmatic landing as upward reader input, while keeping paging active for the next genuine upward reader gesture.
     - Gate `resumeOpening()` near-top/lookahead check on `readerScrolledUpRef.current` (keeping `shouldAutoLoadOlder(port)` automatic for genuine underfill).
     - Gate both `isNearTop` and `isWithinLookahead` in `handleScroll` on `readerScrolledUpRef.current`.
