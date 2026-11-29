@@ -921,6 +921,7 @@ function ComposerWithSubmission({
     const textarea = editorRef.current;
     if (!textarea) return;
     textarea.focus();
+    if (!askPending && compactPhoneComposer) setFocusEngaged(true);
     consumedComposerFocusIdRef.current = composerFocusRequest.id;
     consumeComposerFocus(ref);
   });

@@ -40,7 +40,7 @@ import { createTestComposerSource } from "../testing/composerSource";
 import { editorCursor, pastePngInto, replaceEditorText, selectEditorText } from "../testing/editor";
 import { installMobileViewport } from "../testing/mobileViewport";
 import { resetAskDockStoreForTests } from "./askDock/askDockStore";
-import { resetComposerFocusStoreForTests } from "./composerFocus";
+import { requestComposerFocus, resetComposerFocusStoreForTests } from "./composerFocus";
 import {
   Composer,
   currentWorkEvener,
@@ -354,7 +354,19 @@ test("narrow phone focus-expanded composer keeps open while switching model in t
 test("mount autofocus on a narrow fine-pointer window keeps the compact resting pill until explicit interaction", async () => {
   onTestFinished(installMobileViewport([MOBILE_QUERY, "(hover: hover) and (pointer: fine)"]));
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => readResponse("ref_a"));
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      evener: {
+        ref: "ref_a",
+        mutationStateAuthoritative: true,
+        capabilities: FULL_CAPABILITIES,
+        queue: { revision: 0 },
+        supportsReasoning: true,
+        reasoningEffortLevels: ["low", "medium", "high"],
+        reasoningEffort: "medium",
+      },
+    }),
+  );
   await threadsStore.getState().ensureThread("ref_a");
   render(
     <ClientProvider client={fake}>
@@ -367,10 +379,29 @@ test("mount autofocus on a narrow fine-pointer window keeps the compact resting 
   expect(card.getAttribute("data-folded")).toBe("true");
   expect(card.getAttribute("data-folded-compact")).toBe("true");
   expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+  expect(screen.queryByTestId("status-row-effort")).toBeNull();
 
   fireEvent.pointerDown(editor, { button: 0, pointerType: "mouse" });
   expect(card.getAttribute("data-folded")).toBe("true");
   expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+
+  // Explicit Focus Composer shortcut (Cmd+I / Ctrl+I) on an already-focused
+  // editor reveals both pickers while keeping editor focus.
+  act(() => requestComposerFocus("ref_a"));
+  expect(document.activeElement).toBe(editor);
+  expect(card.hasAttribute("data-folded")).toBe(false);
+  expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
+  expect(screen.getByTestId("status-row-effort")).toBeTruthy();
+
+  // Collapse back on outside click, then confirm a completed click on the
+  // editor also expands the card.
+  await act(async () => {
+    fireEvent.pointerDown(document.body);
+    editor.blur();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    fireEvent.click(document.body);
+  });
+  await waitFor(() => expect(card.getAttribute("data-folded")).toBe("true"));
 
   fireEvent.click(editor);
   expect(card.hasAttribute("data-folded")).toBe(false);
