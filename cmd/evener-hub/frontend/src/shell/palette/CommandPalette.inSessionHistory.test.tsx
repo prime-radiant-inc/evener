@@ -514,3 +514,147 @@ test("submitting a multi-component absolute path searches in-session and hands o
   expect(client.calls.some((call) => call.method === "turn/start")).toBe(false);
   expect(request.result.current).toMatchObject({ query: "/tmp/build.log", target: PANE_ID, itemId: "recent-item" });
 });
+
+test("Search older messages stops when an older page adds a matching item inside the boundary turn", async () => {
+  const user = userEvent.setup();
+  const client = connectReadyFakeClient();
+  let pageCalls = 0;
+  const boundaryTurn: Turn = {
+    id: "long-turn",
+    status: "completed",
+    itemsView: "full",
+    items: [
+      {
+        id: "long-tail",
+        turnId: "long-turn",
+        type: "agentMessage",
+        text: "tail of long turn",
+        status: "completed",
+        position: { entry: 5, item: 0 },
+      },
+    ],
+  };
+  scriptPagedSession(client, [boundaryTurn], ["page-0", "page-1"]);
+  client.on("thread/turns/list", (params) => {
+    pageCalls += 1;
+    const cursor = String(params.cursor ?? "");
+    if (cursor === "page-0") {
+      return {
+        data: [
+          {
+            id: "long-turn",
+            status: "completed",
+            itemsView: "full",
+            items: [
+              {
+                id: "long-head",
+                turnId: "long-turn",
+                type: "agentMessage",
+                text: "frobnitz earlier in same turn",
+                status: "completed",
+                position: { entry: 2, item: 0 },
+              },
+            ],
+          },
+        ],
+        nextCursor: "page-1",
+      };
+    }
+    return { data: [wireTurn("older-turn", "unrelated older turn")], nextCursor: undefined };
+  });
+  await hydrateFocusedSession();
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "frobnitz");
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+
+  await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+  await waitFor(() => expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-busy")).not.toBe("true"));
+  expect(pageCalls).toBe(1);
+});
+
+test("live stream updates preserve the highlighted in-session search result across view rebuilds", async () => {
+  const user = userEvent.setup();
+  const client = connectReadyFakeClient();
+  const liveTurn: Turn = {
+    id: "live-turn",
+    status: "inProgress",
+    itemsView: "full",
+    items: [
+      {
+        id: "hit-first",
+        turnId: "live-turn",
+        type: "agentMessage",
+        text: "first frobnitz hit",
+        status: "completed",
+        position: { entry: 0, item: 0 },
+      },
+      {
+        id: "hit-second",
+        turnId: "live-turn",
+        type: "agentMessage",
+        text: "second frobnitz hit",
+        status: "completed",
+        position: { entry: 1, item: 0 },
+      },
+    ],
+  };
+  scriptPagedSession(client, [liveTurn], []);
+  await hydrateFocusedSession();
+  const request = renderHook(() => useFindRequest(REF, PANE_ID));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openPalette());
+  const input = screen.getByRole("combobox");
+  await user.type(input, "frobnitz");
+  expect(paletteRowsOfKind("insession")).toHaveLength(2);
+
+  // Move selection from default (hit-first) down to hit-second.
+  await user.keyboard("{ArrowDown}");
+  expect(paletteRowsOfKind("insession")[1]?.getAttribute("aria-selected")).toBe("true");
+
+  // Stream a live chunk before pressing Enter; selection must stay on hit-second.
+  const threadId = threadsStore.getState().threads.get(REF)?.threadId ?? `thr_${REF}`;
+  act(() => {
+    client.emitNotification({
+      method: "overlay/upserted",
+      params: {
+        ref: REF,
+        threadId,
+        item: {
+          key: "stream:r2/0:agentMessage",
+          kind: "stream",
+          turnId: "live-turn",
+          roundId: "r2",
+          streamId: "r2/0",
+          item: {
+            type: "agentMessage",
+            id: "stream:r2/0:agentMessage",
+            turnId: "live-turn",
+            text: "streaming chunk",
+            status: "inProgress",
+          },
+        },
+      },
+    });
+  });
+
+  await waitFor(() => expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items).toHaveLength(3));
+  expect(paletteRowsOfKind("insession")[1]?.getAttribute("aria-selected")).toBe("true");
+
+  await user.keyboard("{Enter}");
+  expect(request.result.current).toMatchObject({ query: "frobnitz", target: PANE_ID, itemId: "hit-second" });
+});

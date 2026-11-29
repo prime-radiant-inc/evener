@@ -7,8 +7,15 @@
 // panel - all ported from search.js, adapted to React state instead of
 // imperative innerHTML.
 
-import type { CommandDescriptor, GroupedSearchRow, SearchResponse } from "@evener/appwire-client";
+import type {
+  CommandDescriptor,
+  GroupedSearchRow,
+  SearchResponse,
+  ThreadItemPosition,
+  ThreadModel,
+} from "@evener/appwire-client";
 import {
+  comparePositions,
   countSearchMatches,
   errorText,
   groupSearchResults,
@@ -152,6 +159,102 @@ type HeaderAction = { label: string; testId: string; onClick: () => void };
 type Entry =
   | { type: "header"; section: Section; label: string; action?: HeaderAction }
   | { type: "row"; item: PaletteItem; index: number };
+
+interface OlderSearchBoundary {
+  query: string;
+  boundaryPosition: ThreadItemPosition | null;
+  boundaryItemId: string | null;
+  initialOlderPageKey: string | null | undefined;
+}
+
+function captureOlderSearchBoundary(
+  thread: ThreadModel | undefined,
+  query: string,
+  olderPageKey: string | null | undefined,
+): OlderSearchBoundary {
+  let boundaryPosition: ThreadItemPosition | null = null;
+  let boundaryItemId: string | null = null;
+  if (thread) {
+    for (const turn of thread.turns) {
+      for (const item of turn.items) {
+        if (boundaryItemId === null) boundaryItemId = item.id;
+        if (item.position && (boundaryPosition === null || comparePositions(item.position, boundaryPosition) < 0)) {
+          boundaryPosition = item.position;
+        }
+      }
+    }
+  }
+  return { query, boundaryPosition, boundaryItemId, initialOlderPageKey: olderPageKey };
+}
+
+function hasMatchBeforeBoundary(
+  thread: ThreadModel,
+  matches: readonly InSessionMatch[],
+  boundary: OlderSearchBoundary,
+  olderPageKey: string | null | undefined,
+): boolean {
+  if (boundary.boundaryPosition !== null) {
+    const bound = boundary.boundaryPosition;
+    return matches.some((match) => match.position !== undefined && comparePositions(match.position, bound) < 0);
+  }
+  if (boundary.boundaryItemId !== null) {
+    const olderItemIds = new Set<string>();
+    for (const turn of thread.turns) {
+      for (const item of turn.items) {
+        if (item.id === boundary.boundaryItemId) {
+          return olderItemIds.size > 0 && matches.some((match) => olderItemIds.has(match.itemId));
+        }
+        olderItemIds.add(item.id);
+      }
+    }
+    return false;
+  }
+  return olderPageKey !== boundary.initialOlderPageKey && matches.length > 0;
+}
+
+function paletteItemKey(item: PaletteItem): string {
+  switch (item.kind) {
+    case "command":
+      return `command:${item.command.id}`;
+    case "insession":
+      return `insession:${item.match.itemId}`;
+    case "searchOlder":
+      return "searchOlder";
+    case "live":
+    case "past":
+      return `${item.kind}:${item.row.result.ref}`;
+    case "arg":
+      return `arg:${item.item.id}`;
+    case "needsYou":
+      return `needsYou:${item.choice.summary.ref}`;
+    case "handoff":
+      return `handoff:${item.query}`;
+  }
+}
+
+function findMatchingItemIndex(
+  previousItems: readonly PaletteItem[],
+  previousIndex: number,
+  nextItems: readonly PaletteItem[],
+): number {
+  const selected = previousItems[previousIndex];
+  if (!selected) return -1;
+  const key = paletteItemKey(selected);
+  let ordinal = 0;
+  for (let i = 0; i < previousIndex; i += 1) {
+    const prior = previousItems[i];
+    if (prior && paletteItemKey(prior) === key) ordinal += 1;
+  }
+  let seen = 0;
+  for (let i = 0; i < nextItems.length; i += 1) {
+    const candidate = nextItems[i];
+    if (candidate && paletteItemKey(candidate) === key) {
+      if (seen === ordinal) return i;
+      seen += 1;
+    }
+  }
+  return -1;
+}
 
 interface ResultsView {
   entries: Entry[];
@@ -385,11 +488,7 @@ function PaletteBody({
   const [searchFailed, setSearchFailed] = useState(false);
   const [enumStatus, setEnumStatus] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const [enumItems, setEnumItems] = useState<CommandArgsEnumItem[]>([]);
-  const [olderSearch, setOlderSearch] = useState<{
-    query: string;
-    boundaryTurnId: string | null;
-    initialOlderPageKey: string | null | undefined;
-  } | null>(null);
+  const [olderSearch, setOlderSearch] = useState<OlderSearchBoundary | null>(null);
   const searchTokenRef = useRef(0);
   const requestedNeedsPages = useRef(new Set<string>());
 
@@ -552,13 +651,7 @@ function PaletteBody({
   const seekingOlder = paletteOpen && mode === "search" && olderSearch !== null && olderSearch.query === trimmedQuery;
   const olderSearchMatched = useMemo(() => {
     if (!seekingOlder || !activeThread) return false;
-    if (olderSearch.boundaryTurnId === null) {
-      return olderPageKey !== olderSearch.initialOlderPageKey && inSessionMatches.length > 0;
-    }
-    const boundaryIndex = activeThread.turns.findIndex((turn) => turn.id === olderSearch.boundaryTurnId);
-    if (boundaryIndex <= 0) return false;
-    const olderTurnIds = new Set(activeThread.turns.slice(0, boundaryIndex).map((turn) => turn.id));
-    return inSessionMatches.some((match) => olderTurnIds.has(match.turnId));
+    return hasMatchBeforeBoundary(activeThread, inSessionMatches, olderSearch, olderPageKey);
   }, [seekingOlder, activeThread, olderSearch, olderPageKey, inSessionMatches]);
   const olderSearchSettled = !seekingOlder || olderSearchMatched || historyEnded;
 
@@ -661,12 +754,8 @@ function PaletteBody({
         return fallback;
       }
       if (!userMovedRef.current) return fallback;
-      const selected = previousView.items[previous];
-      if (selected?.kind === "command") {
-        const next = view.items.findIndex((item) => item.kind === "command" && item.command.id === selected.command.id);
-        if (next >= 0) return next;
-      }
-      return fallback;
+      const preserved = findMatchingItemIndex(previousView.items, previous, view.items);
+      return preserved >= 0 ? preserved : fallback;
     });
   }, [view, query]);
 
@@ -831,11 +920,7 @@ function PaletteBody({
       }
       if (item.searching || !hasOlder || !trimmedQuery) return;
       setError(null);
-      setOlderSearch({
-        query: trimmedQuery,
-        boundaryTurnId: activeThread?.turns[0]?.id ?? null,
-        initialOlderPageKey: olderPageKey,
-      });
+      setOlderSearch(captureOlderSearchBoundary(activeThread, trimmedQuery, olderPageKey));
       inputRef.current?.focus();
       return;
     }
