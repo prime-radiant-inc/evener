@@ -989,6 +989,8 @@ export function VirtualList({
         timer = null;
       }
     };
+    // A cancelled touch ends the gesture too; without this the deferral would
+    // outlive the gesture and hold a compensation until the next touch.
     const onTouchEnd = () => {
       iosTouchingRef.current = false;
       if (!isIosWebKit()) return;
@@ -1001,9 +1003,11 @@ export function VirtualList({
     };
     port.addEventListener("touchstart", onTouchStart, { passive: true });
     port.addEventListener("touchend", onTouchEnd, { passive: true });
+    port.addEventListener("touchcancel", onTouchEnd, { passive: true });
     return () => {
       port.removeEventListener("touchstart", onTouchStart);
       port.removeEventListener("touchend", onTouchEnd);
+      port.removeEventListener("touchcancel", onTouchEnd);
       if (timer !== null) window.clearTimeout(timer);
       iosTouchingRef.current = false;
       iosJustTouchEndedRef.current = false;

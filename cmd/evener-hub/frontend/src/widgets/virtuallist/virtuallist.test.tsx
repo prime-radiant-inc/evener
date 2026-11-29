@@ -1684,6 +1684,29 @@ describe("anchorToEnd", () => {
     }
   });
 
+  test("a cancelled iOS touch ends the deferral and applies the pending adjustment", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+    try {
+      await scene.scroll(6500);
+      await scene.scroll(6100);
+      await act(async () => vi.advanceTimersByTime(200));
+      fireEvent.touchStart(scene.root);
+      await scene.grow(100, 30);
+      expect(scene.root.scrollTop).toBe(6100);
+      // The browser cancels the gesture instead of ending it.
+      fireEvent.touchCancel(scene.root);
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6130);
+      expect(scene.current().scrollOffset).toBe(6130);
+    } finally {
+      scene.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
   test.each(["above first", "crossing first"] as const)(
     "iOS touch defers an above-viewport full resize and a crossing partial resize (%s) into one settled adjustment",
     async (order) => {
