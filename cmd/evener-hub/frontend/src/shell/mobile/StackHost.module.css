@@ -112,9 +112,12 @@
 }
 
 /* One tap target wide even when empty, so the centered title centers on
- * the bar and not on whatever space is left. */
+ * the bar and not on whatever space is left. flex: none keeps a long session
+ * title from shrinking the trailing action cluster and pushing Overview past
+ * the pane's right clip edge. */
 .leading,
 .trailing {
+  flex: none;
   min-width: var(--tap-min);
 }
 

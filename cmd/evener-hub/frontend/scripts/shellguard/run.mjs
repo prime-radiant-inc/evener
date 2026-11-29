@@ -1615,6 +1615,7 @@ async function measureTabletSplit(page) {
       topbar: box(topbar),
       topbarInPane: Boolean(pane && topbar && pane.contains(topbar)),
       title: box(title),
+      trailing: box(overview?.parentElement ?? null),
       overview: box(overview),
       overviewHit: hit(overview),
       find: findInput ? {
@@ -1861,7 +1862,30 @@ async function measureTabletSplit(page) {
       maxScroll: scroller ? scroller.scrollHeight - scroller.clientHeight : null,
     };
   })()`;
-  const sessionOpen = await evaluate(send, snapState);
+  const previousTitle = await evaluate(
+    send,
+    `(() => {
+      const title = document.querySelector('[data-testid="topbar-title"]');
+      if (!title) return null;
+      const previous = title.textContent;
+      title.textContent = "Long conversation title that exceeds a narrow tablet split header column by hundreds of pixels";
+      return previous;
+    })()`,
+  );
+  let sessionOpen;
+  try {
+    sessionOpen = await evaluate(send, snapState);
+  } finally {
+    if (previousTitle !== null) {
+      await evaluate(
+        send,
+        `(() => {
+          const title = document.querySelector('[data-testid="topbar-title"]');
+          if (title) title.textContent = ${JSON.stringify(previousTitle)};
+        })()`,
+      );
+    }
+  }
   await assertTabletActionGeometry(send);
   await evaluate(send, `document.querySelector('[data-testid="board-toggle"]').focus({ preventScroll: true })`);
   await pressKey(send, "Enter", "Enter", 13);
@@ -2176,8 +2200,12 @@ function assertTabletSplit(result) {
   }
   if (
     !result.sessionOpen?.topbarInPane ||
+    !result.sessionOpen.overview ||
+    !result.sessionOpen.trailing ||
     !result.sessionOpen.overviewHit ||
-    result.sessionOpen.topbar.left < result.sessionOpen.board.right - 1
+    result.sessionOpen.topbar.left < result.sessionOpen.board.right - 1 ||
+    result.sessionOpen.overview.right > result.sessionOpen.pane.right + 0.5 ||
+    result.sessionOpen.overview.right > result.sessionOpen.trailing.right + 0.5
   ) {
     failures.push(`tablet session pane topbar/overview geometry failed: ${JSON.stringify(result.sessionOpen)}`);
   }
