@@ -17,7 +17,7 @@ function dismissWebFloatingLayers(): void {
   document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
 }
 
-type Props = Pick<IPhoneHeader, "id" | "sessionRef" | "title" | "leading" | "collapsed" | "needsYou"> & {
+type Props = Pick<IPhoneHeader, "id" | "sessionRef" | "title" | "leading" | "back" | "collapsed" | "needsYou"> & {
   bar: RefObject<HTMLDivElement | null>;
   edgeToolbar: boolean;
   split: boolean;
@@ -32,6 +32,7 @@ export function IPhoneSessionHeader({
   sessionRef,
   title,
   leading,
+  back,
   needsYou,
   collapsed,
   edgeToolbar,
@@ -65,6 +66,7 @@ export function IPhoneSessionHeader({
     const action = command.action;
     let accepted: IPhoneHeaderAction | null = null;
     if (leading && action === leading) accepted = leading;
+    else if (back && action === "back") accepted = "back";
     else if (action === "find" || action === "overview") accepted = action;
     if (!accepted) return;
     dismissWebFloatingLayers();
@@ -89,8 +91,8 @@ export function IPhoneSessionHeader({
     if (height)
       tellIPhoneHost({
         type: "sessionHeader",
-        header: { id, sessionRef, title, leading, needsYou, collapsed, height, split },
+        header: { id, sessionRef, title, leading, ...(back ? { back: true } : {}), needsYou, collapsed, height, split },
       });
-  }, [id, sessionRef, title, leading, needsYou, collapsed, height, split]);
+  }, [id, sessionRef, title, leading, back, needsYou, collapsed, height, split]);
   return null;
 }

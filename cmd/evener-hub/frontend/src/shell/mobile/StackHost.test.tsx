@@ -740,24 +740,28 @@ test("the inner iPhone window keeps the Board and hands focused pane actions to 
     expect(bar.hasAttribute("inert")).toBe(false);
     // Rotation can present the already-scoped toolbar before a response from the web process.
     expect(lastHeader()).toMatchObject({ id, leading: null, split: true });
+    expect(within(board).getByTestId("board-toggle")).toBeTruthy();
     send({ type: "material", glass: true, edgeToolbar: true });
-    await waitFor(() => expect(lastHeader()).toMatchObject({ id, leading: null }));
+    await waitFor(() => expect(lastHeader()).toMatchObject({ id, leading: "sessions" }));
+    expect(within(board).queryByTestId("board-toggle")).toBeNull();
     expect(bar.hasAttribute("data-system-edge-actions")).toBe(true);
     expect(within(bar).getByRole("heading")).toBe(screen.getByTestId("topbar-title"));
-    await userEvent.click(within(board).getByTestId("board-toggle"));
-    await waitFor(() => expect(lastHeader()?.leading).toBe("sessions"));
     send({ type: "headerAction", id, action: "sessions" });
-    await waitFor(() => expect(lastHeader()?.leading).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("board-column")).toBeNull());
+    expect(lastHeader()?.leading).toBe("sessions");
+    send({ type: "headerAction", id, action: "sessions" });
+    expect(await screen.findByTestId("board-column")).toBeTruthy();
+    expect(lastHeader()?.leading).toBe("sessions");
     send({ type: "headerAction", id, action: "overview" });
     expect(await screen.findByRole("dialog")).toBeTruthy();
     await waitFor(() => expect(lastHeader()).toBeNull());
     expect(within(bar).queryAllByRole("button")).toHaveLength(0);
     await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(lastHeader()).toMatchObject({ id }));
+    await waitFor(() => expect(lastHeader()).toMatchObject({ id, leading: "sessions" }));
     send({ type: "material", glass: true, edgeToolbar: false });
     await waitFor(() => expect(bar.hasAttribute("data-system-edge-actions")).toBe(false));
     expect(within(bar).getAllByRole("button").length).toBeGreaterThan(0);
-    expect(screen.getByTestId("board-column")).toBeTruthy();
+    expect(within(screen.getByTestId("board-column")).getByTestId("board-toggle")).toBeTruthy();
     expect(workspaceStore.getState().focusedPaneId).toBe(id);
     act(() => {
       workspaceStore.getState().openPane("settings", {});
@@ -766,12 +770,14 @@ test("the inner iPhone window keeps the Board and hands focused pane actions to 
     const settingsId = workspaceStore.getState().focusedPaneId;
     send({ type: "material", glass: true, edgeToolbar: true });
     const paneToolbar = () => messages.filter(({ type }) => type === "sessionsToolbar").at(-1);
-    await waitFor(() => expect(paneToolbar()).toMatchObject({ mode: "navigation", destination: null }));
-    await userEvent.click(within(screen.getByTestId("board-column")).getByTestId("board-toggle"));
+    await waitFor(() => expect(paneToolbar()).toMatchObject({ mode: "navigation", destination: "board" }));
+    expect(within(screen.getByTestId("board-column")).queryByTestId("board-toggle")).toBeNull();
+    send({ type: "sessionsAction", id: paneToolbar()?.id, action: "board" });
+    await waitFor(() => expect(screen.queryByTestId("board-column")).toBeNull());
     await waitFor(() => expect(paneToolbar()).toMatchObject({ mode: "navigation", destination: "board", needsYou: 3 }));
     send({ type: "sessionsAction", id: paneToolbar()?.id, action: "board" });
-    await waitFor(() => expect(paneToolbar()).toMatchObject({ mode: "navigation", destination: null }));
-    expect(screen.getByTestId("board-column")).toBeTruthy();
+    expect(await screen.findByTestId("board-column")).toBeTruthy();
+    expect(paneToolbar()).toMatchObject({ mode: "navigation", destination: "board" });
     expect(workspaceStore.getState().focusedPaneId).toBe(settingsId);
   } finally {
     cleanup();
@@ -2910,6 +2916,176 @@ test("non-gutter Duo inner portrait XL PWA does not apply the phantom .inside dr
     cleanup();
     Reflect.deleteProperty(navigator, "standalone");
     restoreViewport();
+  }
+});
+
+function installNativeEdgeHost({ edgeToolbar }: { edgeToolbar: boolean }) {
+  const restoreViewport = installMobileViewport();
+  const ua = vi
+    .spyOn(navigator, "userAgent", "get")
+    .mockReturnValue(
+      "EvenerNative/1 EvenerSessionHeader/1 EvenerWorkspaceControls/1 EvenerSessionsToolbar/1 EvenerPaneNavigation/1",
+    );
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(58);
+  const prevGetAnimations = Object.getOwnPropertyDescriptor(Element.prototype, "getAnimations");
+  const prevElementFromPoint = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+  Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: () => document.querySelector('[data-testid="rail-new-session"]'),
+  });
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 320, 44, 44));
+  const messages: Array<{ type: string; id?: string; mode?: string | null; needsYou?: number; frame?: unknown }> = [];
+  vi.stubGlobal("evenerEdgeToolbar", edgeToolbar);
+  vi.stubGlobal("ReactNativeWebView", {
+    postMessage(json: string) {
+      messages.push(JSON.parse(json));
+    },
+  });
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  vi.stubGlobal("IntersectionObserver", StubResizeObserver);
+  const send = (command: unknown) =>
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(command) })));
+  const restore = () => {
+    cleanup();
+    vi.unstubAllGlobals();
+    ua.mockRestore();
+    height.mockRestore();
+    rect.mockRestore();
+    if (prevGetAnimations) Object.defineProperty(Element.prototype, "getAnimations", prevGetAnimations);
+    else Reflect.deleteProperty(Element.prototype, "getAnimations");
+    if (prevElementFromPoint) Object.defineProperty(document, "elementFromPoint", prevElementFromPoint);
+    else Reflect.deleteProperty(document, "elementFromPoint");
+    restoreViewport();
+  };
+  return { messages, send, restore };
+}
+
+test("native Duo edge toolbar owns Overview and drawer New session without duplicate chrome", async () => {
+  const { messages, send, restore } = installNativeEdgeHost({ edgeToolbar: true });
+  const lastToolbar = () => messages.filter((m) => m.type === "sessionsToolbar").at(-1);
+  const lastHeader = () =>
+    (messages.filter((m) => m.type === "sessionHeader").at(-1) as { header?: { id: string } | null } | undefined)
+      ?.header;
+  const client = activityClient();
+  const ref = "remote:duo-native-edge";
+  client.on("thread/read", ({ ref: requested }) => activityDetailsThread(requested, { name: "Duo native session" }));
+  client.on("evener/thread/activity/read", ({ ref: requested, scope }) => ({
+    ...activitySummary(requested, scope),
+    context: activityContext(requested),
+  }));
+  connectionStore.getState().connect(client);
+  const sessionPaneId = workspaceStore.getState().openPane("session", { ref });
+  setNeedsYouCount(2);
+  try {
+    render(
+      <ClientProvider client={client}>
+        <MotionProvider>
+          <StackHost railSlot={<Rail />} />
+        </MotionProvider>
+      </ClientProvider>,
+    );
+    await waitFor(() => expect(lastHeader()?.id).toBe(sessionPaneId));
+
+    // Opening Sessions drawer uses compactHeader, suppresses Rail's create button, and handles newSession.
+    send({ type: "headerAction", id: sessionPaneId, action: "sessions" });
+    const drawer = await screen.findByRole("dialog", { name: "Sessions" });
+    expect(drawer.querySelector("header")).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: "Close" })).toBeNull();
+    expect(screen.queryByTestId("rail-new-session")).toBeNull();
+    expect(messages.filter((m) => m.type === "createButton" && m.frame !== null)).toEqual([]);
+    await waitFor(() => expect(lastToolbar()?.mode).toBe("list"));
+    const listId = lastToolbar()?.id;
+
+    send({ type: "sessionsAction", id: listId, action: "newSession" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sessions" })).toBeNull());
+    expect(window.location.pathname).toBe("/new");
+
+    // Opening Overview hides its in-header close control and emits mode: "overview" with live needsYou.
+    send({ type: "headerAction", id: sessionPaneId, action: "overview" });
+    const overview = await screen.findByTestId("activity-sidebar");
+    expect(within(overview).queryByRole("button", { name: "Hide Overview" })).toBeNull();
+    await waitFor(() => expect(lastToolbar()).toMatchObject({ mode: "overview", needsYou: 2 }));
+    const overviewId = lastToolbar()?.id;
+    const beforeCountUpdate = messages.length;
+    act(() => setNeedsYouCount(4));
+    await waitFor(() => expect(lastToolbar()).toMatchObject({ id: overviewId, mode: "overview", needsYou: 4 }));
+    expect(
+      messages
+        .slice(beforeCountUpdate)
+        .filter((m) => m.type === "sessionsToolbar")
+        .map((m) => m.mode),
+    ).not.toContain(null);
+
+    // A nested modal over Overview yields the native edge toolbar and ignores stale actions until dismissed.
+    const nestedModal = document.body.appendChild(document.createElement("div"));
+    nestedModal.setAttribute("aria-modal", "true");
+    try {
+      await waitFor(() => expect(lastToolbar()?.mode).toBeNull());
+      send({ type: "sessionsAction", id: overviewId, action: "close" });
+      expect(screen.getByTestId("activity-sidebar")).toBeTruthy();
+    } finally {
+      nestedModal.remove();
+    }
+    await waitFor(() => expect(lastToolbar()).toMatchObject({ id: overviewId, mode: "overview", needsYou: 4 }));
+
+    // Receiving "close" dismisses Overview and restores the session header.
+    send({ type: "sessionsAction", id: overviewId, action: "close" });
+    await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+    await waitFor(() => expect(lastToolbar()?.mode).toBeNull());
+    await waitFor(() => expect(lastHeader()?.id).toBe(sessionPaneId));
+
+    // Receiving "sessions" while Overview is open closes Overview and opens the Sessions drawer.
+    send({ type: "headerAction", id: sessionPaneId, action: "overview" });
+    await screen.findByTestId("activity-sidebar");
+    await waitFor(() => expect(lastToolbar()?.mode).toBe("overview"));
+    send({ type: "sessionsAction", id: lastToolbar()?.id, action: "sessions" });
+    await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+    expect(await screen.findByRole("dialog", { name: "Sessions" })).toBeTruthy();
+    await waitFor(() => expect(lastToolbar()?.mode).toBe("list"));
+
+    // Closing drawer and drilling into a child conversation (Back available) keeps Sessions leading and publishes back: true.
+    send({ type: "sessionsAction", id: lastToolbar()?.id, action: "close" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sessions" })).toBeNull());
+    const childPaneId = await act(async () => openConversation("remote:duo-native-child", ref));
+    await waitFor(() => expect(lastHeader()).toMatchObject({ id: childPaneId, leading: "sessions", back: true }));
+    send({ type: "headerAction", id: childPaneId, action: "back" });
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(sessionPaneId));
+  } finally {
+    restore();
+  }
+});
+
+test("non-edge native iPhone keeps in-header Hide Overview and in-list Rail New session", async () => {
+  const { messages, send, restore } = installNativeEdgeHost({ edgeToolbar: false });
+  const client = activityClient();
+  const ref = "remote:iphone-non-edge";
+  client.on("thread/read", ({ ref: requested }) => activityDetailsThread(requested, { name: "iPhone session" }));
+  client.on("evener/thread/activity/read", ({ ref: requested, scope }) => ({
+    ...activitySummary(requested, scope),
+    context: activityContext(requested),
+  }));
+  connectionStore.getState().connect(client);
+  const sessionPaneId = workspaceStore.getState().openPane("session", { ref });
+  try {
+    render(
+      <ClientProvider client={client}>
+        <StackHost railSlot={<Rail />} />
+      </ClientProvider>,
+    );
+    send({ type: "headerAction", id: sessionPaneId, action: "sessions" });
+    const drawer = await screen.findByRole("dialog", { name: "Sessions" });
+    expect(within(drawer).getByTestId("rail-new-session")).toBeTruthy();
+    expect(within(drawer).getByRole("button", { name: "Hide Sessions" })).toBeTruthy();
+    await waitFor(() => expect(messages.some((m) => m.type === "createButton" && m.frame !== null)).toBe(true));
+    await userEvent.keyboard("{Escape}");
+
+    send({ type: "headerAction", id: sessionPaneId, action: "overview" });
+    const overview = await screen.findByTestId("activity-sidebar");
+    expect(within(overview).getByRole("button", { name: "Hide Overview" })).toBeTruthy();
+    expect(messages.filter((m) => m.type === "sessionsToolbar" && m.mode === "overview")).toEqual([]);
+  } finally {
+    restore();
   }
 });
 

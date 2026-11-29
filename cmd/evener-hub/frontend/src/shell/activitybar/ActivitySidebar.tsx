@@ -191,10 +191,12 @@ function ActivitySidebarFrame({
 export function ActivitySidebar({
   mobile = false,
   edgeGutter,
+  anchorRef,
   hideHeaderClose = false,
 }: {
   mobile?: boolean;
   edgeGutter?: ReactNode;
+  anchorRef?: RefObject<HTMLSpanElement | null>;
   hideHeaderClose?: boolean;
 }) {
   const open = useActivitySidebarStore((state) => state.open);
@@ -418,6 +420,7 @@ export function ActivitySidebar({
             exitTransition={exitTransition}
             edgeGutter={edgeGutter}
           >
+            {anchorRef ? <span ref={anchorRef} hidden /> : null}
             {!mobile ? (
               <>
                 <div className={CLASS.head}>{hideControl}</div>

@@ -453,6 +453,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const boardToggleRef = useRef<HTMLButtonElement>(null);
   const workspaceSessionsRef = useRef<HTMLButtonElement>(null);
   const returnToWorkspaceSessionsRef = useRef(false);
+  const overviewAnchor = useRef<HTMLSpanElement>(null);
   const restoreToggleFocusRef = useRef(false);
   const boardTransition = useMemo(() => spatialTransition(), []);
   const boardExitTransition = useMemo(() => spatialExitTransition(), []);
@@ -1090,18 +1091,19 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       backStackRef.current.some((id) => id !== focusedPane.id && livePaneIds.has(id)));
   const showBack =
     focusedPane !== null && focusedPane.type !== "welcome" && (focusedSessionRef === undefined || sessionBackAvailable);
-  const paneEdge =
-    sessionsEdge && !hostedSession && hasIPhonePaneNavigation() && (showBack || (tabletSplit && !boardVisible));
+  const paneEdge = sessionsEdge && !hostedSession && hasIPhonePaneNavigation() && (showBack || tabletSplit);
   const homeEdge = !singlePane && !hosted ? homeScreenEdge : null;
   const systemEdge = (hostedSession && edgeToolbar) || (welcomeLauncher && sessionsEdge) || paneEdge;
   // An overlay can suspend edge actions, but only a change of layout moves them into the top bar.
   const actionsAtEdge = systemEdge || !!homeEdge;
+  const chromeAtEdge = homeEdge !== null || sessionsEdge;
   const Title = actionsAtEdge ? "h1" : "span";
   const showAttention =
     publishHeader ||
     (tabletSplit && !boardVisible) ||
     (paneEdge && !tabletSplit) ||
-    (homeEdge !== null && !boardVisible);
+    (homeEdge !== null && !boardVisible) ||
+    (sessionsEdge && activityOpen);
   const needsYou = useNavigationStore(
     useCallback((state: NavigationStoreState) => (showAttention ? selectNeedsYouCount(state) : 0), [showAttention]),
   );
@@ -1201,7 +1203,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                   boardRef={boardRef}
                   boardWidth={boardWidth}
                   boardMaxWidth={boardMaxWidth}
-                  boardToggle={homeEdge ? null : boardToggle}
+                  boardToggle={homeEdge || sessionsEdge ? null : boardToggle}
                   railSlot={railSlot}
                   transition={boardTransition}
                   exitTransition={boardExitTransition}
@@ -1241,7 +1243,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               mode="navigation"
               needsYou={needsYou}
               onBack={showBack ? goBack : undefined}
-              destination={!tabletSplit ? "open" : boardVisible ? null : "board"}
+              destination={!tabletSplit ? "open" : "board"}
               onToggle={tabletSplit ? toggleBoard : () => setPanelOpen(true)}
             />
           )}
@@ -1253,7 +1255,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               id={focusedPane.id}
               sessionRef={focusedSessionRef}
               title={paneTitle ?? ""}
-              leading={showBack ? "back" : boardVisible ? null : "sessions"}
+              leading={edgeToolbar ? "sessions" : showBack ? "back" : boardVisible ? null : "sessions"}
+              back={edgeToolbar && showBack ? true : undefined}
               needsYou={needsYou}
               collapsed={topBarCollapsed}
               onAction={(action) => {
@@ -1314,7 +1317,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       <div className={styles.activityOverlay}>
         <ActivitySidebar
           mobile
-          hideHeaderClose={Boolean(homeEdge)}
+          hideHeaderClose={chromeAtEdge}
+          anchorRef={sessionsEdge ? overviewAnchor : undefined}
           edgeGutter={
             homeEdge ? (
               <EdgeGutterRail
@@ -1330,13 +1334,22 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
           }
         />
       </div>
+      {sessionsEdge && activityOpen && (
+        <IPhoneSessionsToolbar
+          mode="overview"
+          panelAnchor={overviewAnchor}
+          needsYou={needsYou}
+          onToggle={closeOverviewFromGutter}
+          onOpenSessions={openSessionsFromOverviewGutter}
+        />
+      )}
       {!tabletSplit && (
         <MobilePanel
-          rail={homeEdge ? <RailCreateActionProvider value={true}>{railSlot}</RailCreateActionProvider> : railSlot}
+          rail={chromeAtEdge ? <RailCreateActionProvider value={true}>{railSlot}</RailCreateActionProvider> : railSlot}
           open={panelOpen}
           onClose={closePanel}
           toolbarEdge={sessionsEdge ? "system" : null}
-          compactHeader={Boolean(homeEdge)}
+          compactHeader={chromeAtEdge}
           dismissPlacement={showBack ? "trailing" : "leading"}
           edgeGutter={
             homeEdge ? (

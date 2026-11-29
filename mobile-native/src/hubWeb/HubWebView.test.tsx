@@ -622,6 +622,7 @@ it("routes the active native session controls back to their pane and gives the h
 	}
 	expect(postMessage.mock.calls.map(([value]) => JSON.parse(value))).toEqual([
 		{ type: "sessionsAction", id: "list", action: "close" },
+		{ type: "sessionsAction", id: "list", action: "newSession" },
 		{ type: "sessionsAction", id: "list", action: "hubs" },
 		{ type: "sessionsAction", id: "list", action: "settings" },
 	]);
@@ -632,7 +633,7 @@ it("routes the active native session controls back to their pane and gives the h
 	expect(toolbar()?.unstable_headerRightItems?.({})).toEqual([]);
 	for (const destination of ["open", "board", null]) {
 		message({ type: "sessionsToolbar", id: "pane", mode: "navigation", back: true, destination, needsYou: 2 });
-		if (destination) expect(toolbar()?.unstable_headerRightItems?.({})[0]).toMatchObject({ badge: { value: 2 } });
+		if (destination) expect(toolbar()?.unstable_headerLeftItems?.({})[0]).toMatchObject({ badge: { value: 2 } });
 		postMessage.mockClear();
 		for (const item of [
 			...(toolbar()?.unstable_headerLeftItems?.({}) ?? []),
@@ -641,7 +642,7 @@ it("routes the active native session controls back to their pane and gives the h
 			if (item.type === "button") act(item.onPress);
 		}
 		expect(postMessage.mock.calls.map(([value]) => JSON.parse(value))).toEqual(
-			["back", ...(destination ? [destination] : [])].map((action) => ({ type: "sessionsAction", id: "pane", action })),
+			[...(destination ? [destination] : []), "back"].map((action) => ({ type: "sessionsAction", id: "pane", action })),
 		);
 	}
 	message({ type: "sessionsToolbar", id: "pane", mode: null });
@@ -655,6 +656,126 @@ it("routes the active native session controls back to their pane and gives the h
 	expect(toolbar()?.headerShown).toBe(false);
 	expect(tree.root.findAllByProps({ accessibilityRole: "header" })).toHaveLength(0);
 	expect(tree.root.findAllByType("StatusBar" as never)).toHaveLength(0);
+});
+
+it("keeps sidebar.leading in the same edge slot across all five toolbar modes and supports list plus and overview", () => {
+	native.insets.right = 84;
+	onTestFinished(() => {
+		native.insets.left = 0;
+		native.insets.right = 0;
+	});
+	const profile = { id: "duo-edge", name: "Desk", origin: "https://desk.example" };
+	const postMessage = vi.fn();
+	const tree = render(
+		<HubWebView profile={profile} token="hello" initialPath="/" onPath={vi.fn()} onHubMenu={vi.fn()} />,
+		{ createNodeMock: (element) => (element.type === "WebView" ? { postMessage } : null) },
+	);
+	const view = tree.root.findByType("WebView" as never);
+	expect(String(view.props.applicationNameForUserAgent).split(/\s+/)).toContain("EvenerSessionsToolbar/1");
+	expect(String(view.props.applicationNameForUserAgent).split(/\s+/)).not.toContain("EvenerSessionsToolbar/2");
+	const message = (payload: unknown) =>
+		act(() =>
+			view.props.onMessage({
+				nativeEvent: { url: profile.origin + "/", data: JSON.stringify(payload) },
+			}),
+		);
+	const toolbar = () => native.navigation.setOptions.mock.lastCall?.[0];
+	const icons = (items: ReturnType<NonNullable<NativeStackNavigationOptions["unstable_headerLeftItems"]>> = []) =>
+		items.map((item) => (item.type === "button" && item.icon?.type === "sfSymbol" ? item.icon.name : null));
+
+	// 1. session mode
+	message({
+		type: "sessionHeader",
+		header: {
+			id: "sess-1",
+			title: "Session",
+			leading: "sessions",
+			needsYou: 2,
+			collapsed: false,
+			height: 58,
+		},
+	});
+	expect(icons(toolbar()?.unstable_headerLeftItems?.({}))).toEqual(["sidebar.leading"]);
+	expect(icons(toolbar()?.unstable_headerRightItems?.({}))).toEqual(["magnifyingglass", "sidebar.trailing"]);
+
+	// 1b. session header with attention return (back: true): Sessions stays leading, Back joins trailing actions
+	message({
+		type: "sessionHeader",
+		header: {
+			id: "sess-1",
+			title: "Session",
+			leading: "sessions",
+			back: true,
+			needsYou: 2,
+			collapsed: false,
+			height: 58,
+		},
+	});
+	expect(icons(toolbar()?.unstable_headerLeftItems?.({}))).toEqual(["sidebar.leading"]);
+	const backRight = toolbar()?.unstable_headerRightItems?.({}) ?? [];
+	expect(icons(backRight)).toEqual(["chevron.backward", "magnifyingglass", "sidebar.trailing"]);
+	postMessage.mockClear();
+	if (backRight[0]?.type === "button") act(backRight[0].onPress);
+	expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([
+		{ type: "headerAction", id: "sess-1", action: "back" },
+	]);
+
+	// 2. launcher mode
+	message({ type: "sessionHeader", header: null });
+	message({ type: "sessionsToolbar", id: "launch-1", mode: "launcher" });
+	expect(icons(toolbar()?.unstable_headerLeftItems?.({}))).toEqual(["sidebar.leading"]);
+	expect(icons(toolbar()?.unstable_headerRightItems?.({}))).toEqual([]);
+
+	// 3. list mode: sidebar.leading (not xmark) in leading slot; plus, server.rack, gearshape in trailing slot
+	message({ type: "sessionsToolbar", id: "list-1", mode: "list" });
+	const listLeft = toolbar()?.unstable_headerLeftItems?.({}) ?? [];
+	const listRight = toolbar()?.unstable_headerRightItems?.({}) ?? [];
+	expect(icons(listLeft)).toEqual(["sidebar.leading"]);
+	expect(icons(listRight)).toEqual(["plus", "server.rack", "gearshape"]);
+	postMessage.mockClear();
+	for (const item of [...listLeft, ...listRight]) {
+		if (item.type === "button") act(item.onPress);
+	}
+	expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([
+		{ type: "sessionsAction", id: "list-1", action: "close" },
+		{ type: "sessionsAction", id: "list-1", action: "newSession" },
+		{ type: "sessionsAction", id: "list-1", action: "hubs" },
+		{ type: "sessionsAction", id: "list-1", action: "settings" },
+	]);
+
+	// 4. navigation mode: sidebar.leading stays in leading slot, back in trailing slot
+	message({ type: "sessionsToolbar", id: "nav-1", mode: "navigation", back: true, destination: "open", needsYou: 1 });
+	expect(icons(toolbar()?.unstable_headerLeftItems?.({}))).toEqual(["sidebar.leading"]);
+	expect(toolbar()?.unstable_headerLeftItems?.({})[0]).toMatchObject({ badge: { value: 1 } });
+	expect(icons(toolbar()?.unstable_headerRightItems?.({}))).toEqual(["chevron.backward"]);
+
+	// 5. overview mode: sidebar.leading (Sessions + badge) in leading slot, sidebar.trailing (Hide Overview) in trailing slot
+	message({ type: "sessionsToolbar", id: "ov-1", mode: "overview", needsYou: 3 });
+	const ovLeft = toolbar()?.unstable_headerLeftItems?.({}) ?? [];
+	const ovRight = toolbar()?.unstable_headerRightItems?.({}) ?? [];
+	expect(icons(ovLeft)).toEqual(["sidebar.leading"]);
+	expect(ovLeft[0]).toMatchObject({ badge: { value: 3 } });
+	expect(icons(ovRight)).toEqual(["sidebar.trailing"]);
+	postMessage.mockClear();
+	for (const item of [...ovLeft, ...ovRight]) {
+		if (item.type === "button") act(item.onPress);
+	}
+	expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([
+		{ type: "sessionsAction", id: "ov-1", action: "sessions" },
+		{ type: "sessionsAction", id: "ov-1", action: "close" },
+	]);
+
+	// Invalid overview payloads are ignored without disturbing the active overview toolbar.
+	message({ type: "sessionsToolbar", id: "ov-bad", mode: "overview", needsYou: -1 });
+	message({ type: "sessionsToolbar", id: "ov-bad", mode: "overview", needsYou: "2" });
+	expect(icons(toolbar()?.unstable_headerLeftItems?.({}))).toEqual(["sidebar.leading"]);
+	expect(toolbar()?.unstable_headerLeftItems?.({})[0]).toMatchObject({ badge: { value: 3 } });
+	expect(icons(toolbar()?.unstable_headerRightItems?.({}))).toEqual(["sidebar.trailing"]);
+
+	// Clearing overview hides the toolbar.
+	message({ type: "sessionsToolbar", id: "ov-1", mode: null });
+	expect(toolbar()?.headerShown).toBe(false);
+	act(() => tree.unmount());
 });
 
 it("opens native controls only from the paired app and returns to its session after a failed load", () => {
