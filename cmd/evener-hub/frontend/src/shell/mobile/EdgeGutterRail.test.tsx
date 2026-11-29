@@ -62,8 +62,7 @@ test("sessions-drawer mode orders New session, Settings, Sessions (aria-pressed=
 
   const [newButton, settingsButton, sessionsButton] = buttons;
   if (!newButton || !settingsButton || !sessionsButton) throw new Error("expected 3 drawer gutter buttons");
-  // + New session matches the gutter cluster pill and quiet button theme rather than a standalone primary accent box.
-  expect(newButton.parentElement?.className.split(/\s+/)).toContain(CLUSTER_CLASS);
+  expect(newButton.parentElement?.classList.contains(CLUSTER_CLASS)).toBe(true);
   expect(newButton.parentElement).toBe(settingsButton.parentElement);
   expect(newButton.classList.contains(QUIET_CLASS)).toBe(true);
   expect(newButton.classList.contains(PRIMARY_CLASS)).toBe(false);
