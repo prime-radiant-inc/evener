@@ -266,7 +266,9 @@ cannot borrow a coincidentally named local session when its source is unavailabl
 Remote adapters qualify structural session refs and preserve opaque job transcript
 anchors such as `job:<id>`. A delegate launch, send, or status result carries a
 structural child ref, so that `transcript_ref` is qualified and the payload is
-re-encoded with every field preserved. A job's qualified `ownerRef` scopes its output actions;
+re-encoded with every field preserved. A send's printed reply is the delegate's
+own text and stays byte-for-byte; only its structured state carries the
+qualified handle. A job's qualified `ownerRef` scopes its output actions;
 the anchor is not a session routing ref.
 
 Jobs pages and summary job counts share one domain-owned eligibility rule:

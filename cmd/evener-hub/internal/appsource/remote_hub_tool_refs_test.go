@@ -119,6 +119,72 @@ func TestRemoteHubTranslatesDelegateResultRefOnEveryItemCarrier(t *testing.T) {
 	})
 }
 
+// A delegate_send output is the delegate's own reply printed ahead of a
+// bracketed footer (formatDelegateSend). When that reply is itself a JSON
+// report with a delegate_id and a local: transcript_ref, it is still the
+// delegate's text, not hub metadata: the controller must deliver it
+// byte-for-byte. Only the item's structured raw state carries the hub routing
+// handle.
+func TestRemoteHubPreservesDelegateSendReplyText(t *testing.T) {
+	source := NewRemoteHubSource("host", nil, nil)
+	report := `{"delegate_id":"dlg_reported","transcript_ref":"local:reported_child","summary":"ok"}`
+	output := report + "\n[delegate_id dlg_child · sent]"
+	raw, err := json.Marshal(map[string]any{
+		"delegate_id":    "dlg_child",
+		"action":         "sent",
+		"transcript_ref": "local:child",
+		"output":         report,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := appwire.ThreadItem{
+		ID:       "send_item",
+		Type:     "commandExecution",
+		ToolName: "delegate_send",
+		Output:   output,
+		Raw:      raw,
+	}
+
+	assertReplyAndState := func(t *testing.T, translated appwire.ThreadItem) {
+		t.Helper()
+		if translated.Output != output {
+			t.Fatalf("send output = %q, want the reply byte-for-byte %q", translated.Output, output)
+		}
+		if got := delegateResultRef(t, string(translated.Raw)); got != "host:child" {
+			t.Fatalf("raw transcript_ref = %q, want host:child", got)
+		}
+		var state struct {
+			Output string `json:"output"`
+		}
+		if err := json.Unmarshal(translated.Raw, &state); err != nil {
+			t.Fatalf("decode raw state: %v", err)
+		}
+		if state.Output != report {
+			t.Fatalf("raw output field = %q, want the reply byte-for-byte %q", state.Output, report)
+		}
+	}
+
+	t.Run("TranslateItem", func(t *testing.T) {
+		assertReplyAndState(t, source.TranslateItem(item))
+	})
+
+	t.Run("history/updated", func(t *testing.T) {
+		params, err := json.Marshal(appwire.HistoryUpdatedParams{ThreadID: "t1", Items: []appwire.ThreadItem{item}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		translated, _, ok := source.translateNotification(appwire.Notification{
+			Method: appwire.NotifyHistoryUpdated, Params: params,
+		}, nil)
+		if !ok {
+			t.Fatal("translateNotification dropped history/updated")
+		}
+		updated := decodeNotificationParams[appwire.HistoryUpdatedParams](t, translated)
+		assertReplyAndState(t, updated.Items[0])
+	})
+}
+
 // The launch card reads its child handle from the item output, but the
 // delegate_send and job_status-on-a-delegate rows read the same handle from
 // the item's raw state to open the child transcript. That state needs the same
@@ -153,8 +219,12 @@ func TestRemoteHubTranslatesDelegateStateRefForSendAndStatus(t *testing.T) {
 	for _, item := range items {
 		t.Run("TranslateItem/"+item.ToolName, func(t *testing.T) {
 			translated := source.TranslateItem(item)
-			if got := delegateResultRef(t, translated.Output); got != "host:child" {
-				t.Fatalf("output transcript_ref = %q, want host:child", got)
+			// A send's output is the delegate's reply text, translated only in
+			// its raw state; launch and status receipts are hub-authored JSON.
+			if item.ToolName != delegateSendToolName {
+				if got := delegateResultRef(t, translated.Output); got != "host:child" {
+					t.Fatalf("output transcript_ref = %q, want host:child", got)
+				}
 			}
 			if got := delegateResultRef(t, string(translated.Raw)); got != "host:child" {
 				t.Fatalf("raw transcript_ref = %q, want host:child", got)

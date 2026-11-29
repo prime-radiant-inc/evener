@@ -38,6 +38,10 @@ const (
 // Only the payload's top-level transcript_ref is rewritten. A ref nested in the
 // result's own arrays (a delegate_send earlier_results entry, or a job_list row)
 // stays in the remote namespace; no controller surface routes by those.
+//
+// Callers apply this visitor to a delegate_send item's raw state only: that
+// tool's output is the delegate's own reply text, which must survive verbatim
+// even when it parses as a delegate-shaped report.
 func (s *RemoteHubSource) translateDelegatePayloadRef(payload string) string {
 	fields, suffix, ok := decodeLeadingJSONObject(payload)
 	if !ok || !delegatePayloadIdentity(fields) {
@@ -104,6 +108,20 @@ func delegatePayloadTool(toolName string) bool {
 	}
 }
 
+// delegatePayloadReceiptOutputTool reports whether a tool's output is a
+// hub-authored JSON receipt. delegate_send is the exception: its output prints
+// the delegate's own reply ahead of a bracketed footer, so a reply that happens
+// to be a delegate-shaped JSON report must survive byte-for-byte (only its
+// item raw state is hub metadata).
+func delegatePayloadReceiptOutputTool(toolName string) bool {
+	switch toolName {
+	case delegateToolName, jobSendMessageTool, jobStatusToolName:
+		return true
+	default:
+		return false
+	}
+}
+
 // translateItemDelegateRefs rewrites the child-session handle in a decoded
 // transcript item's hub-authored delegate payloads. Items of other tools keep
 // their output and raw state untouched.
@@ -111,7 +129,7 @@ func (s *RemoteHubSource) translateItemDelegateRefs(item *appwire.ThreadItem) {
 	if !delegatePayloadTool(item.ToolName) {
 		return
 	}
-	if item.Output != "" {
+	if item.Output != "" && delegatePayloadReceiptOutputTool(item.ToolName) {
 		item.Output = s.translateDelegatePayloadRef(item.Output)
 	}
 	if len(item.Raw) > 0 {
@@ -132,7 +150,7 @@ func (s *RemoteHubSource) translateRawItemDelegateRefs(raw json.RawMessage) json
 		return raw
 	}
 	changed := false
-	if rawOutput, ok := fields["output"]; ok {
+	if rawOutput, ok := fields["output"]; ok && delegatePayloadReceiptOutputTool(toolName) {
 		var output string
 		if json.Unmarshal(rawOutput, &output) == nil {
 			if translated := s.translateDelegatePayloadRef(output); translated != output {
