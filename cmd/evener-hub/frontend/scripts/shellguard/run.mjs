@@ -139,15 +139,12 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
         const hide = sheetHeader?.querySelector('[aria-label="Hide Sessions"]');
         const close = sheetHeader?.querySelector('[aria-label="Close"]');
         const filter = dialog?.querySelector('[data-testid="rail-filter"]');
-        const newSession = dialog?.querySelector('[data-testid="rail-new-session"]');
         return {
           mode: "sheet",
           hasBrand: brand !== null,
           hasSearch: search !== null,
           hasClose: close !== null,
           hasFilter: filter !== null,
-          filterRight: filter?.getBoundingClientRect().right,
-          newSessionRight: newSession?.getBoundingClientRect().right,
           isDesktop: false,
           containerRight: dialog ? dialog.getBoundingClientRect().right : null,
           items: [hide, title, ...(${hosted} ? [hubs] : []), settings].map((el) => box(el, sheetHeader)),

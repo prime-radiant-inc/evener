@@ -422,12 +422,18 @@ function withRunningExit(): { finish: () => Promise<void>; restore: () => void }
 test("retains a sheet's header action until its inert exit ends", async () => {
   const exit = withRunningExit();
   try {
-    const config = { side: "bottom", title: "Example", onClose: vi.fn() } as const;
+    const config = {
+      side: "left",
+      title: "Example",
+      onClose: vi.fn(),
+      dismissControl: { placement: "leading", label: "Hide Example" },
+    } as const;
     const { rerender } = render(
       <Sheet {...config} open headerActions={<button type="button">Save</button>}>
         Body
       </Sheet>,
     );
+    const hide = screen.getByRole("button", { name: "Hide Example" });
     const action = screen.getByRole("button", { name: "Save" });
 
     rerender(
@@ -436,10 +442,13 @@ test("retains a sheet's header action until its inert exit ends", async () => {
       </Sheet>,
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(hide.isConnected).toBe(true);
+    expect(hide.closest("[inert]")).not.toBeNull();
     expect(action.isConnected).toBe(true);
     expect(action.closest("[inert]")).not.toBeNull();
 
     await exit.finish();
+    expect(hide.isConnected).toBe(false);
     expect(action.isConnected).toBe(false);
   } finally {
     exit.restore();
@@ -520,9 +529,7 @@ test("leading dismissControl without headerActions or custom icon/label defaults
   expect(closes[0]!.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
 
   const dialogCss = readModuleCss(import.meta.url, "../dialog/dialog.module.css");
-  expect(topRuleBlock(dialogCss, ".headerLeadingDismiss")).toContain(
-    "padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space-2) var(--space-2)",
-  );
+  expect(topRuleBlock(dialogCss, ".headerLeadingDismiss")).toContain("padding: var(--space-2)");
 });
 
 test("hideHeader omits the visible header and Close button while keeping aria-labelledby on a visually-hidden h2 heading", () => {
