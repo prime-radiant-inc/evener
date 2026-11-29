@@ -358,6 +358,7 @@ export function HostsSection(_props: HostsSectionProps) {
         return rest;
       });
     };
+    const baseline = (latestLoadedRow() ?? row).lastAttachDiagnostic ?? null;
     clearRefusal();
     setConnecting((current) => new Set(current).add(row.name));
     try {
@@ -371,7 +372,6 @@ export function HostsSection(_props: HostsSectionProps) {
       // a retryable SSH failure leaves the refreshed row without a diagnostic.
       const raw = friendlyErrorMessage(err);
       const latestRow = latestLoadedRow();
-      const baseline = row.lastAttachDiagnostic ?? null;
       const diag =
         latestRow !== undefined && !latestRow.attached
           ? resolveAttachDiagnostic(latestRow, raw, baseline)
@@ -694,6 +694,9 @@ function HostSheet({
   const focusRoot = useRef<HTMLDivElement>(null);
   useFocusRehome(focusRoot);
   useEffect(() => {
+    // Re-hydrate when attachment flips (for example a background reconnect
+    // provisioning the host) so superseded failures clear without reopening.
+    void row.attached;
     const hydrate = () => {
       void hostOpsStore.getState().loadLatestOperation({
         name: row.name,
@@ -708,7 +711,7 @@ function HostSheet({
     return connectionStore.subscribe((next, previous) => {
       if (readyConnectionTransition(next, previous)) hydrate();
     });
-  }, [row.name, row.generation, row.incarnationId]);
+  }, [row.name, row.generation, row.incarnationId, row.attached]);
   // The remnant repair affordance (registry spec 08 §13): a host whose name
   // holds an open remnant carries teardown-retry (escalating to
   // teardown-recover past the bound).
@@ -1154,9 +1157,11 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
             ]}
           />
           {refusal !== null && (
-            <InlineNotice tone="danger" data-reason={refusal.kind}>
-              {refusal.message}
-            </InlineNotice>
+            <HostDiagnosticNotice
+              diagnostic={normalizeHostDiagnostic(refusal.message)}
+              disclosureId={`deploy-confirm-diagnostic:${name}`}
+              reason={refusal.kind}
+            />
           )}
           {refusal?.kind === "remnant-open" && refusal.remnantId !== undefined && (
             <RemnantRepairControls
@@ -1292,9 +1297,11 @@ function RestartDialog({ row, onClose }: HostOpDialogProps) {
       </p>
       {refusal !== null && (
         <>
-          <InlineNotice tone="danger" data-reason={refusal.kind}>
-            {refusal.message}
-          </InlineNotice>
+          <HostDiagnosticNotice
+            diagnostic={normalizeHostDiagnostic(refusal.message)}
+            disclosureId={`restart-refusal-diagnostic:${name}`}
+            reason={refusal.kind}
+          />
           {refusal.kind === "remnant-open" && refusal.remnantId !== undefined && (
             <RemnantRepairControls
               key={`repair-controls:${refusal.remnantId}`}
@@ -1441,9 +1448,11 @@ function RemnantRepairControls({
       {repair?.phase === "retrying" && <Loader label={`Retrying teardown for remnant ${remnantId}…`} />}
       {repair?.phase === "recovering" && <Loader label={`Recovering remnant ${remnantId}…`} />}
       {refusal !== null && (
-        <InlineNotice tone="danger" data-reason={refusal.kind}>
-          {refusal.message}
-        </InlineNotice>
+        <HostDiagnosticNotice
+          diagnostic={normalizeHostDiagnostic(refusal.message)}
+          disclosureId={`repair-refusal-diagnostic:${name}`}
+          reason={refusal.kind}
+        />
       )}
       {repair?.phase === "retried" && (
         <>
