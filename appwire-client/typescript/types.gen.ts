@@ -1538,7 +1538,6 @@ export interface HostDiagnostic {
   code: string;
   summary: string;
   detail?: string;
-  heal?: HostHealAction;
 }
 
 export interface HostEntry {
@@ -1553,11 +1552,6 @@ export interface HostEntry {
 }
 
 export interface HostForwardedResult {
-}
-
-export interface HostHealAction {
-  kind: string;
-  targetPath?: string;
 }
 
 export interface HostListResponse {

@@ -167,22 +167,18 @@ func (t Tombstone) record() Record {
 	}
 }
 
-// CloneDiagnostic copies a diagnostic and its heal action so callers and
-// stored rows never alias mutable pointer state.
+// CloneDiagnostic copies a diagnostic so callers and stored rows never alias
+// mutable pointer state.
 func CloneDiagnostic(diag *appwire.HostDiagnostic) *appwire.HostDiagnostic {
 	if diag == nil {
 		return nil
 	}
 	copied := *diag
-	if diag.Heal != nil {
-		heal := *diag.Heal
-		copied.Heal = &heal
-	}
 	return &copied
 }
 
-// cloneResult copies a terminal result, including its diagnostic and heal
-// action, so a tombstone's value never aliases a caller's.
+// cloneResult copies a terminal result, including its diagnostic, so a
+// tombstone's value never aliases a caller's.
 func cloneResult(result *Result) *Result {
 	if result == nil {
 		return nil

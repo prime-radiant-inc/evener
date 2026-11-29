@@ -1050,7 +1050,6 @@ describe("operations polling (S15)", () => {
       code: "ssh-host-key",
       summary: 'host "beta"\'s SSH host key could not be verified',
       detail: "sshconn: run failed: exit status 255: Host key verification failed.",
-      heal: { kind: "edit-host" },
     };
     await startedDeploy(fake, () => ({
       operations: [
@@ -1070,7 +1069,6 @@ describe("operations polling (S15)", () => {
       code: "ssh-host-key",
       summary: diagnostic.summary,
       detail: diagnostic.detail,
-      heal: diagnostic.heal,
     });
   });
 
@@ -1089,7 +1087,6 @@ describe("operations polling (S15)", () => {
       code: "unknown",
       summary: "Host key verification failed.",
       detail: raw,
-      heal: null,
     });
   });
 

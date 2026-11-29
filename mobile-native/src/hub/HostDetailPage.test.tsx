@@ -178,7 +178,6 @@ it("hides an attach diagnostic's raw detail until Technical details is tapped", 
 		code: "ssh-host-key",
 		summary: 'host "attic"\'s SSH host key could not be verified',
 		detail: "sshconn: run failed: exit status 255: Host key verification failed.",
-		heal: { kind: "edit-host" },
 	};
 	const page = await mount(
 		scriptedFleet([
@@ -240,7 +239,6 @@ it("reads the newest operation for an online host and shows its failure behind T
 		code: "evener-path-mismatch",
 		summary: 'host "m5max" runs a different evener binary than the configured path',
 		detail: "sshconn: hub restart failed: exit status 1: /opt/evener/evener",
-		heal: { kind: "adopt-running-path", targetPath: "/opt/evener/evener" },
 	};
 	const fleet = scriptedFleet([hostRow("m5max", { generation: 2, incarnationId: "m5max-2" })]);
 	fleet.client.on("evener/host/operations", () => ({

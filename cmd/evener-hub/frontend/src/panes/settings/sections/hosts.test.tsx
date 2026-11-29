@@ -602,7 +602,6 @@ test("a structured attach diagnostic shows its summary and hides the raw detail 
     code: "ssh-host-key",
     summary: 'host "beta"\'s SSH host key could not be verified',
     detail: "sshconn: run failed: exit status 255: Host key verification failed.",
-    heal: { kind: "edit-host" },
   };
   fake.on("evener/host/list", () => ({
     hosts: [
@@ -2338,7 +2337,6 @@ test("opening a host sheet without a locally tracked operation loads the host's 
               code: "evener-path-mismatch",
               summary,
               detail,
-              heal: { kind: "adopt-running-path", targetPath: "/Users/jesse/.local/bin/evener" },
             },
           },
           createdAt: "2026-11-28T08:00:00Z",
@@ -2599,4 +2597,44 @@ test("DeployDialog Connect-and-plan folds raw sshconn deploy push failures behin
   expect(disclosure.open).toBe(false);
   fireEvent.click(disclosure.querySelector("summary")!);
   await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawPushFailure));
+});
+
+test("HostSheet shows a retryable Connect SSH refusal behind Technical details and clears it on retry and attach", async () => {
+  resetToastStoreForTests();
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rawHostKeyErr = "sshconn: ssh channel start failed: exit status 255: Host key verification failed.";
+  let attached = false;
+  let shouldFail = true;
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "flower-garden", address: "fg.example", attached })],
+  }));
+  fake.on("evener/host/attach", () => {
+    if (shouldFail) {
+      throw new WireError(rawHostKeyErr, -32001, { evenerErrorInfo: "session-unavailable" });
+    }
+    attached = true;
+    return { attached: true, host: "flower-garden" };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("flower-garden");
+  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+
+  // Toast stays concise; the sheet renders the normalized summary inline with
+  // the verbatim SSH refusal folded behind Technical details.
+  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
+  expect(getToasts()[0]?.text).not.toContain("sshconn:");
+  expect(within(sheet).getByRole("alert").textContent).toBe("Host key verification failed.");
+  const disclosure = sheet.querySelector('[data-testid="host-attach-diagnostic:flower-garden"]') as HTMLDetailsElement;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  fireEvent.click(disclosure.querySelector("summary")!);
+  await waitFor(() => expect(sheet.querySelector("pre code")?.textContent).toBe(rawHostKeyErr));
+
+  // Retrying Connect clears the refusal and attaching keeps it cleared.
+  shouldFail = false;
+  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(within(sheet).queryByTestId("host-attach-diagnostic:flower-garden")).toBeNull());
+  expect(within(sheet).queryByRole("alert")).toBeNull();
 });

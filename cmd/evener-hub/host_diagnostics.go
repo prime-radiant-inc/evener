@@ -1,15 +1,14 @@
 package hub
 
-// Canonical host failure classification (spec §5.1): one classifier maps every
-// deploy, restart, and attach failure onto the wire's closed HostDiagnostic
-// vocabulary, separating concise human prose (Summary) from the verbatim error
-// (Detail). Persistence and row projection both go through here, so a client
-// reads the same code and heal action whichever surface carried the failure.
+// Canonical host failure classification: one classifier maps every deploy,
+// restart, and attach failure onto the wire's closed HostDiagnostic vocabulary,
+// separating concise human prose (Summary) from the verbatim error (Detail).
+// Persistence and row projection both go through here, so a client reads the
+// same code and summary whichever surface carried the failure.
 
 import (
 	"errors"
 	"fmt"
-	"path"
 	"strings"
 	"unicode/utf8"
 
@@ -24,9 +23,8 @@ import (
 const diagnosticTruncationSuffix = "… (truncated)"
 
 // classifyHostError maps one deploy, restart, or attach failure onto the wire's
-// closed HostDiagnostic vocabulary. Summary is concise human prose, Detail is
-// the verbatim error bounded for the operation store, and Heal names a concrete
-// repair only when this controller can express one.
+// closed HostDiagnostic vocabulary. Summary is concise human prose and Detail
+// is the verbatim error bounded for the operation store.
 //
 // Typed errors are matched in specificity order: an ExecutableMismatchError
 // travels wrapped in ErrRestart at the restart boundary, and ErrPendingLaunchDrift
@@ -36,83 +34,71 @@ func classifyHostError(hostName string, err error) appwire.HostDiagnostic {
 	if err != nil {
 		raw = err.Error()
 	}
-	code, summary, heal := classifyHostErrorParts(hostName, raw, err)
+	code, summary := classifyHostErrorParts(hostName, raw, err)
 	return appwire.HostDiagnostic{
 		Code:    code,
 		Summary: truncateDiagnosticDetail(summary, hostops.MaxOperationMessageBytes),
 		Detail:  truncateDiagnosticDetail(raw, hostops.MaxOperationMessageBytes),
-		Heal:    heal,
 	}
 }
 
-// classifyHostErrorParts answers one failure's code, summary, and heal action.
-func classifyHostErrorParts(hostName, raw string, err error) (string, string, *appwire.HostHealAction) {
-	if mismatch, ok := errors.AsType[*sshconn.ExecutableMismatchError](err); ok {
-		summary := fmt.Sprintf("host %q is running a hub from an executable other than its configured evener_path, so the hub was not restarted", hostName)
-		// RunningPath is absolute in production; a relative or empty value
-		// cannot be adopted as evener_path, so it earns no heal action.
-		if path.IsAbs(mismatch.RunningPath) {
-			return appwire.HostDiagnosticCodeEvenerPathMismatch, summary, &appwire.HostHealAction{
-				Kind:       appwire.HostHealKindAdoptRunningPath,
-				TargetPath: mismatch.RunningPath,
-			}
-		}
-		return appwire.HostDiagnosticCodeEvenerPathMismatch, summary, nil
+// classifyHostErrorParts answers one failure's code and concise summary.
+func classifyHostErrorParts(hostName, raw string, err error) (string, string) {
+	if _, ok := errors.AsType[*sshconn.ExecutableMismatchError](err); ok {
+		return appwire.HostDiagnosticCodeEvenerPathMismatch,
+			fmt.Sprintf("host %q is running a hub from an executable other than its configured evener_path, so the hub was not restarted", hostName)
 	}
 
 	switch {
 	case errors.Is(err, sshconn.ErrPendingLaunchDrift):
 		return appwire.HostDiagnosticCodeRestartFailed,
-			fmt.Sprintf("host %q's hub executable changed on disk while a restart was pending; restore the requested build and retry", hostName), nil
+			fmt.Sprintf("host %q's hub executable changed on disk while a restart was pending; restore the requested build and retry", hostName)
 	case errors.Is(err, sshconn.ErrVersionMismatch):
 		return appwire.HostDiagnosticCodeSnapshotChannelMoved,
-			fmt.Sprintf("host %q's installer fetched a build from a channel that moved; retrying the same channel cannot resolve it", hostName), nil
+			fmt.Sprintf("host %q's installer fetched a build from a channel that moved; retrying the same channel cannot resolve it", hostName)
 	case errors.Is(err, sshconn.ErrEndpointMigration),
 		errors.Is(err, errPlanHandlerAbsent),
 		errors.Is(err, sshconn.ErrLaunchContract):
 		return appwire.HostDiagnosticCodeOldRemoteBinary,
-			fmt.Sprintf("host %q runs a hub build that predates a capability this controller needs; upgrade the host's binary before retrying", hostName),
-			&appwire.HostHealAction{Kind: appwire.HostHealKindUpgradeLegacyBinary}
+			fmt.Sprintf("host %q runs a hub build that predates a capability this controller needs; upgrade the host's binary before retrying", hostName)
 	case errors.Is(err, sshconn.ErrHostProtocolNewer):
 		return appwire.HostDiagnosticCodeProtocolNewer,
-			fmt.Sprintf("host %q speaks a newer AppWire protocol than this controller; update the controller before retrying", hostName),
-			&appwire.HostHealAction{Kind: appwire.HostHealKindUpdateController}
+			fmt.Sprintf("host %q speaks a newer AppWire protocol than this controller; update the controller before retrying", hostName)
 	case errors.Is(err, sshconn.ErrProtocolIncompatible):
 		return appwire.HostDiagnosticCodeProtocolIncompatible,
-			fmt.Sprintf("host %q speaks an AppWire protocol this controller cannot deploy to with its current configuration", hostName), nil
+			fmt.Sprintf("host %q speaks an AppWire protocol this controller cannot deploy to with its current configuration", hostName)
 	case errors.Is(err, sshconn.ErrUnsupportedHost):
 		return appwire.HostDiagnosticCodeUnsupportedHost,
-			fmt.Sprintf("host %q runs an OS/architecture for which no Evener build exists", hostName), nil
+			fmt.Sprintf("host %q runs an OS/architecture for which no Evener build exists", hostName)
 	case errors.Is(err, sshconn.ErrExecutableMissing):
 		return appwire.HostDiagnosticCodeExecutableMissing,
-			fmt.Sprintf("no Evener executable was found on host %q and no deploy source is configured", hostName), nil
+			fmt.Sprintf("no Evener executable was found on host %q and no deploy source is configured", hostName)
 	case errors.Is(err, sshconn.ErrHostAddr), errors.Is(err, sshconn.ErrRunTargetUnservable):
 		return appwire.HostDiagnosticCodeInvalidHostConfig,
-			fmt.Sprintf("host %q's registration carries an unusable address or evener_path; correct the host's configuration", hostName),
-			&appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
+			fmt.Sprintf("host %q's registration carries an unusable address or evener_path; correct the host's configuration", hostName)
 	case errors.Is(err, sshconn.ErrPreflightDecode):
 		return appwire.HostDiagnosticCodePreflightFailed,
-			fmt.Sprintf("host %q's preflight or launch-check output could not be decoded", hostName), nil
+			fmt.Sprintf("host %q's preflight or launch-check output could not be decoded", hostName)
 	case errors.Is(err, sshconn.ErrControllerDirty):
 		return appwire.HostDiagnosticCodeControllerDirty,
-			"this controller was built from a dirty source tree and cannot verify the selected deploy source; rebuild from a clean checkout or use this controller's own executable for same-platform hosts", nil
+			"this controller was built from a dirty source tree and cannot verify the selected deploy source; rebuild from a clean checkout or use this controller's own executable for same-platform hosts"
 	case errors.Is(err, sshconn.ErrDeployDisabled):
 		return appwire.HostDiagnosticCodeDeployDisabled,
-			fmt.Sprintf("deploying is disabled on this controller, so host %q cannot be updated", hostName), nil
+			fmt.Sprintf("deploying is disabled on this controller, so host %q cannot be updated", hostName)
 	case errors.Is(err, sshconn.ErrOwnExecutableCannotServe):
 		return appwire.HostDiagnosticCodeCrossPlatformNoSource,
-			fmt.Sprintf("this controller's binary cannot serve host %q's OS/architecture and no build source is configured", hostName), nil
+			fmt.Sprintf("this controller's binary cannot serve host %q's OS/architecture and no build source is configured", hostName)
 	case errors.Is(err, sshconn.ErrDeployArtifactUnusable):
 		return appwire.HostDiagnosticCodeCrossPlatformNoSource,
-			fmt.Sprintf("the selected deploy artifact cannot be used for host %q; check -deploy-binary and retry", hostName), nil
+			fmt.Sprintf("the selected deploy artifact cannot be used for host %q; check -deploy-binary and retry", hostName)
 	case errors.Is(err, sshconn.ErrDeployUnstamped):
 		return appwire.HostDiagnosticCodeDeployFailed,
-			fmt.Sprintf("the build installed on host %q did not match the expected revision", hostName), nil
+			fmt.Sprintf("the build installed on host %q did not match the expected revision", hostName)
 	}
 
 	if data, ok := typedWireErrorData(err); ok && data.EvenerErrorInfo == appwire.ErrorStaleEntry {
 		return appwire.HostDiagnosticCodeStaleEntry,
-			fmt.Sprintf("host %q's configuration changed after this operation was confirmed; start a new operation", hostName), nil
+			fmt.Sprintf("host %q's configuration changed after this operation was confirmed; start a new operation", hostName)
 	}
 
 	// SSH's own diagnostics arrive on the bridge's stderr, so the failure class
@@ -122,38 +108,35 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string, *a
 		switch {
 		case strings.Contains(raw, "Host key verification failed"):
 			return appwire.HostDiagnosticCodeSSHHostKey,
-				fmt.Sprintf("host %q's SSH host key is not trusted; verify the server key and update the controller account's SSH known_hosts", hostName), nil
+				fmt.Sprintf("host %q's SSH host key is not trusted; verify the server key and update the controller account's SSH known_hosts", hostName)
 		case strings.Contains(raw, "Permission denied ("), strings.Contains(raw, "Too many authentication failures"):
 			return appwire.HostDiagnosticCodeSSHAuth,
-				fmt.Sprintf("SSH authentication to host %q was refused; edit the host's credentials and retry", hostName),
-				&appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
+				fmt.Sprintf("SSH authentication to host %q was refused; edit the host's credentials and retry", hostName)
 		case strings.Contains(raw, "No route to host"),
 			strings.Contains(raw, "Connection refused"),
 			strings.Contains(raw, "Operation timed out"),
 			strings.Contains(raw, "Connection timed out"),
 			strings.Contains(raw, "Could not resolve hostname"):
 			return appwire.HostDiagnosticCodeSSHUnreachable,
-				fmt.Sprintf("host %q could not be reached over SSH; check the host's address and network", hostName),
-				&appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
+				fmt.Sprintf("host %q could not be reached over SSH; check the host's address and network", hostName)
 		}
 		if errors.Is(err, sshconn.ErrSSHAuth) {
 			return appwire.HostDiagnosticCodeSSHAuth,
-				fmt.Sprintf("SSH authentication to host %q failed; edit the host's credentials and retry", hostName),
-				&appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
+				fmt.Sprintf("SSH authentication to host %q failed; edit the host's credentials and retry", hostName)
 		}
-		return appwire.HostDiagnosticCodeUnknown, sshStartStepSummary(hostName, raw), nil
+		return appwire.HostDiagnosticCodeUnknown, sshStartStepSummary(hostName, raw)
 	}
 
 	switch {
 	case errors.Is(err, sshconn.ErrRestart):
 		return appwire.HostDiagnosticCodeRestartFailed,
-			fmt.Sprintf("restarting the hub on host %q failed", hostName), nil
+			fmt.Sprintf("restarting the hub on host %q failed", hostName)
 	case errors.Is(err, sshconn.ErrDeploy):
 		return appwire.HostDiagnosticCodeDeployFailed,
-			fmt.Sprintf("deploying the build to host %q failed", hostName), nil
+			fmt.Sprintf("deploying the build to host %q failed", hostName)
 	}
 
-	return appwire.HostDiagnosticCodeUnknown, unknownDiagnosticSummary(hostName, raw), nil
+	return appwire.HostDiagnosticCodeUnknown, unknownDiagnosticSummary(hostName, raw)
 }
 
 // sshStartStepSummary produces a concise summary for an unmatched ErrSSHStart

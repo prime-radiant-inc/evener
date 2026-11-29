@@ -3,6 +3,7 @@ import {
   HOST_CHANGED_MESSAGE,
   HOST_ENTRY_FIELD_TEXT,
   HOST_POLL_MS,
+  type HostDiagnostic,
   type HostEntry,
   type HostRow,
   hostChangedSinceOpened,
@@ -210,6 +211,13 @@ export function HostsSection(_props: HostsSectionProps) {
   // repair target: the sheet renders the LIVE row, so a poll's change reaches
   // it, and a row that disappears closes it.
   const [selectedName, setSelectedName] = useState<string | null>(null);
+  // Last Connect RPC refusal per host, kept so HostSheet still renders a
+  // concise summary and collapsed Technical details when a retryable SSH
+  // failure (such as an untrusted host key) settles without recording an
+  // EventFailed diagnostic on the row. Cleared on retry, attach, or removal.
+  const [connectRefusals, setConnectRefusals] = useState<
+    Record<string, { raw: string; baseline: HostDiagnostic | null; generation: number; incarnationId: string }>
+  >({});
 
   useConnectedEffect(() => hostsStore.getState().fetch(), []);
 
@@ -284,6 +292,35 @@ export function HostsSection(_props: HostsSectionProps) {
     if (!load.hosts.some((candidate) => candidate.name === selectedName)) setSelectedName(null);
   }, [selectedName, load]);
 
+  // Drop stored Connect refusals once the host attaches, leaves the listing,
+  // or rolls to a new incarnation.
+  useEffect(() => {
+    if (load.phase !== "ready") return;
+    setConnectRefusals((current) => {
+      const names = Object.keys(current);
+      if (names.length === 0) return current;
+      let changed = false;
+      const next: typeof current = {};
+      for (const name of names) {
+        const entry = current[name];
+        const live = load.hosts.find((candidate) => candidate.name === name);
+        if (
+          entry !== undefined &&
+          live !== undefined &&
+          !live.attached &&
+          !live.removed &&
+          live.generation === entry.generation &&
+          live.incarnationId === entry.incarnationId
+        ) {
+          next[name] = entry;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [load]);
+
   // The server-reported midAttach rides the local connecting state: an attach
   // already in progress renders the same chip and keeps Connect disabled until
   // it settles, instead of showing an enabled Connect on a row the server says
@@ -314,21 +351,43 @@ export function HostsSection(_props: HostsSectionProps) {
       const load = hostsStore.getState().load;
       return load.phase === "ready" ? load.hosts.find((candidate) => candidate.name === row.name) : undefined;
     };
+    const clearRefusal = () => {
+      setConnectRefusals((current) => {
+        if (!(row.name in current)) return current;
+        const { [row.name]: _, ...rest } = current;
+        return rest;
+      });
+    };
+    clearRefusal();
     setConnecting((current) => new Set(current).add(row.name));
     try {
       await hostsStore.getState().connect(row.name);
+      clearRefusal();
       toasts.push("success", `Connected to ${row.name}`);
     } catch (err) {
       // The row keeps its Connect button: the failure toast carries only the
       // concise summary while Technical details stay folded inside the sheet.
-      // Prefer the refreshed row's structured diagnostic when it describes this
-      // failure, and fall back to normalizing the raw RPC refusal.
+      // Retain the raw refusal so HostSheet still offers Technical details when
+      // a retryable SSH failure leaves the refreshed row without a diagnostic.
       const raw = friendlyErrorMessage(err);
       const latestRow = latestLoadedRow();
+      const baseline = row.lastAttachDiagnostic ?? null;
       const diag =
         latestRow !== undefined && !latestRow.attached
-          ? resolveAttachDiagnostic(latestRow, raw, row.lastAttachDiagnostic ?? null)
+          ? resolveAttachDiagnostic(latestRow, raw, baseline)
           : normalizeHostDiagnostic(raw);
+      const targetRow = latestRow ?? row;
+      if (!targetRow.attached) {
+        setConnectRefusals((current) => ({
+          ...current,
+          [row.name]: {
+            raw,
+            baseline,
+            generation: targetRow.generation,
+            incarnationId: targetRow.incarnationId,
+          },
+        }));
+      }
       toasts.push("error", `Connect ${row.name} failed: ${diag?.summary ?? raw}`);
     } finally {
       setConnecting((current) => {
@@ -457,6 +516,7 @@ export function HostsSection(_props: HostsSectionProps) {
         <HostSheet
           row={selectedRow}
           connecting={isConnecting(selectedRow)}
+          connectRefusal={connectRefusals[selectedRow.name]}
           operationView={selectedOperationView}
           operationState={selectedOperation?.state}
           onClose={() => setSelectedName(null)}
@@ -541,6 +601,7 @@ export function HostsSection(_props: HostsSectionProps) {
 interface HostSheetProps {
   row: HostRow;
   connecting: boolean;
+  connectRefusal?: { raw: string; baseline: HostDiagnostic | null };
   operationView: HostOperationView | null;
   /** The tracked operation's wire state, rendered as the operation block's
    * `data-state`. */
@@ -616,6 +677,7 @@ function HostDiagnosticNotice({ diagnostic, disclosureId, reason }: HostDiagnost
 function HostSheet({
   row,
   connecting,
+  connectRefusal,
   operationView,
   operationState,
   onClose,
@@ -651,7 +713,8 @@ function HostSheet({
   // holds an open remnant carries teardown-retry (escalating to
   // teardown-recover past the bound).
   const repairable = remnantOpen(row);
-  const attachDiagnostic = shownAttachDiagnostic(row, connecting);
+  const attachDiagnostic =
+    row.attached || connecting ? null : resolveAttachDiagnostic(row, connectRefusal?.raw, connectRefusal?.baseline);
   let operationNotice = null;
   if (operationView !== null) {
     if (operationView.tone === "danger" && operationView.diagnostic !== null) {

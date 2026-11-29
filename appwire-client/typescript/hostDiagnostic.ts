@@ -4,13 +4,12 @@
 // every host surface renders.
 // A summary never carries transport or shell prefixes; the verbatim raw text
 // survives as detail, folded behind the surface's Technical details control.
-import type { HostDiagnostic, HostHealAction, OperationRecord } from "./types.gen";
+import type { HostDiagnostic, OperationRecord } from "./types.gen";
 
 export interface NormalizedHostDiagnostic {
   code: string;
   summary: string;
   detail: string | null;
-  heal: HostHealAction | null;
 }
 
 /** Prefixes an internal error picks up crossing Go package and shell
@@ -87,15 +86,14 @@ export function normalizeHostDiagnostic(
         diagnostic.detail !== undefined && diagnostic.detail !== "" && diagnostic.detail !== diagnostic.summary
           ? diagnostic.detail
           : null,
-      heal: diagnostic.heal ?? null,
     };
   }
   const raw = message?.trim() ?? "";
   if (raw === "") return null;
   if (!looksLikeRawError(raw)) {
-    return { code: "unknown", summary: raw, detail: null, heal: null };
+    return { code: "unknown", summary: raw, detail: null };
   }
-  return { code: "unknown", summary: legacySummary(raw), detail: message ?? raw, heal: null };
+  return { code: "unknown", summary: legacySummary(raw), detail: message ?? raw };
 }
 
 /** resolveAttachDiagnostic picks the diagnostic to show for a detached host

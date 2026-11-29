@@ -462,8 +462,8 @@ const legacyTerminalRecordStoreJSON = `{"version":1,"sequence":1,"allocatorHighW
 
 // TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords pins two halves of the
 // additive diagnostic field: a record's structured diagnostic survives a
-// reload with its heal action intact, and a legacy record without the field
-// decodes cleanly with no diagnostic.
+// reload intact, and a legacy record without the field decodes cleanly with no
+// diagnostic.
 func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 	t.Run("diagnostic round-trips", func(t *testing.T) {
 		store, path := openTestStore(t)
@@ -473,10 +473,6 @@ func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 			Code:    appwire.HostDiagnosticCodeEvenerPathMismatch,
 			Summary: "summary",
 			Detail:  "raw",
-			Heal: &appwire.HostHealAction{
-				Kind:       appwire.HostHealKindAdoptRunningPath,
-				TargetPath: "/usr/local/bin/evener",
-			},
 		}
 		if _, err := store.Transition(record.ID, StateFailed, func(r *Record) {
 			r.Result = &Result{OK: false, Message: "summary", Diagnostic: diagnostic}
@@ -486,12 +482,12 @@ func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 
 		// The store owns every value it adopts: mutating the caller's
 		// diagnostic must not reach the stored record.
-		diagnostic.Heal.TargetPath = "/tampered"
+		diagnostic.Detail = "tampered"
 		stored, ok := store.Record(record.ID)
 		if !ok || stored.Result == nil || stored.Result.Diagnostic == nil {
 			t.Fatalf("stored record = %+v, want its diagnostic", stored)
 		}
-		if stored.Result.Diagnostic.Heal == nil || stored.Result.Diagnostic.Heal.TargetPath != "/usr/local/bin/evener" {
+		if stored.Result.Diagnostic.Detail != "raw" {
 			t.Fatalf("stored diagnostic aliases the caller's value: %+v", stored.Result.Diagnostic)
 		}
 
@@ -503,11 +499,6 @@ func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 		if got.Result.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch ||
 			got.Result.Diagnostic.Summary != "summary" || got.Result.Diagnostic.Detail != "raw" {
 			t.Fatalf("reloaded diagnostic = %+v", got.Result.Diagnostic)
-		}
-		if got.Result.Diagnostic.Heal == nil ||
-			got.Result.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
-			got.Result.Diagnostic.Heal.TargetPath != "/usr/local/bin/evener" {
-			t.Fatalf("reloaded heal = %+v", got.Result.Diagnostic.Heal)
 		}
 	})
 

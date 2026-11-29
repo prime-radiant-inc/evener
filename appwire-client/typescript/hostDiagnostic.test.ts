@@ -8,11 +8,6 @@ import {
   resolveAttachDiagnostic,
 } from "./index";
 
-const heal = {
-  kind: "adopt-running-path",
-  targetPath: "/Users/jesse/.local/bin/evener",
-};
-
 function operationRecord(overrides: Partial<OperationRecord> = {}): OperationRecord {
   return {
     id: "op-1",
@@ -30,19 +25,17 @@ function operationRecord(overrides: Partial<OperationRecord> = {}): OperationRec
 }
 
 describe("normalizeHostDiagnostic", () => {
-  test("a structured diagnostic carries its code, summary, detail, and heal through", () => {
+  test("a structured diagnostic carries its code, summary, and detail through", () => {
     const diagnostic: HostDiagnostic = {
       code: "evener-path-mismatch",
       summary: 'host "beta" runs a different evener binary than the configured path',
       detail: "sshconn: hub restart failed: exit status 1: the running binary moved",
-      heal,
     };
 
     expect(normalizeHostDiagnostic("a legacy message the structured field supersedes", diagnostic)).toEqual({
       code: "evener-path-mismatch",
       summary: diagnostic.summary,
       detail: diagnostic.detail,
-      heal,
     });
   });
 
@@ -57,18 +50,16 @@ describe("normalizeHostDiagnostic", () => {
       code: "deploy-disabled",
       summary: diagnostic.summary,
       detail: null,
-      heal: null,
     });
   });
 
-  test("a diagnostic with no heal action leaves heal null", () => {
+  test("a diagnostic with no detail leaves detail null", () => {
     const diagnostic: HostDiagnostic = { code: "restart-failed", summary: 'restarting the hub on host "beta" failed' };
 
     expect(normalizeHostDiagnostic("ignored", diagnostic)).toEqual({
       code: "restart-failed",
       summary: diagnostic.summary,
       detail: null,
-      heal: null,
     });
   });
 
@@ -80,7 +71,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "unknown",
       summary: "process did not start within 30s",
       detail: raw,
-      heal: null,
     });
   });
 
@@ -91,7 +81,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "unknown",
       summary: "Host key verification failed.",
       detail: raw,
-      heal: null,
     });
   });
 
@@ -103,7 +92,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "unknown",
       summary: "[hub] unexpected arguments: endpoint --json",
       detail: raw,
-      heal: null,
     });
   });
 
@@ -158,7 +146,6 @@ describe("normalizeHostDiagnostic", () => {
       code: "unknown",
       summary: message,
       detail: null,
-      heal: null,
     });
   });
 
@@ -205,7 +192,6 @@ describe("resolveAttachDiagnostic", () => {
       code: "deploy-failed",
       summary: rowDiag.summary,
       detail: rawDetail,
-      heal: null,
     });
   });
 
@@ -224,7 +210,6 @@ describe("resolveAttachDiagnostic", () => {
       code: "unknown",
       summary: "request timed out",
       detail: null,
-      heal: null,
     });
   });
 

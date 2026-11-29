@@ -1,9 +1,9 @@
 package hub
 
-// Tests for the canonical host error classifier and its hub wiring (spec §5.1).
-// The classifier's output is a closed Code plus a structural Heal action, so
-// every assertion here is on the vocabulary, the heal kind/target, the byte
-// bound and UTF-8 validity — never on the human-readable Summary's wording.
+// Tests for the canonical host error classifier and its hub wiring.
+// The classifier's output is a closed Code plus concise Summary and verbatim
+// Detail, so every assertion here is on the vocabulary, the byte bound, and
+// UTF-8 validity — never on the human-readable Summary's wording.
 
 import (
 	"context"
@@ -41,18 +41,14 @@ func TestClassifyHostError(t *testing.T) {
 	restartWrappedMismatch := fmt.Errorf("%w: %w", sshconn.ErrRestart, absoluteMismatch)
 
 	cases := []struct {
-		name       string
-		err        error
-		code       string
-		healKind   string
-		targetPath string
+		name string
+		err  error
+		code string
 	}{
 		{
-			name:       "executable mismatch with an absolute running path",
-			err:        restartWrappedMismatch,
-			code:       appwire.HostDiagnosticCodeEvenerPathMismatch,
-			healKind:   appwire.HostHealKindAdoptRunningPath,
-			targetPath: runningPath,
+			name: "executable mismatch with an absolute running path",
+			err:  restartWrappedMismatch,
+			code: appwire.HostDiagnosticCodeEvenerPathMismatch,
 		},
 		{
 			name: "executable mismatch with a relative running path",
@@ -71,28 +67,24 @@ func TestClassifyHostError(t *testing.T) {
 			code: appwire.HostDiagnosticCodeSnapshotChannelMoved,
 		},
 		{
-			name:     "endpoint migration",
-			err:      fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrEndpointMigration),
-			code:     appwire.HostDiagnosticCodeOldRemoteBinary,
-			healKind: appwire.HostHealKindUpgradeLegacyBinary,
+			name: "endpoint migration",
+			err:  fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrEndpointMigration),
+			code: appwire.HostDiagnosticCodeOldRemoteBinary,
 		},
 		{
-			name:     "plan handler absent",
-			err:      fmt.Errorf("probing the running state: %w", PlanHandlerAbsentError{}),
-			code:     appwire.HostDiagnosticCodeOldRemoteBinary,
-			healKind: appwire.HostHealKindUpgradeLegacyBinary,
+			name: "plan handler absent",
+			err:  fmt.Errorf("probing the running state: %w", PlanHandlerAbsentError{}),
+			code: appwire.HostDiagnosticCodeOldRemoteBinary,
 		},
 		{
-			name:     "launch contract not satisfied",
-			err:      fmt.Errorf("%w: api-log", sshconn.ErrLaunchContract),
-			code:     appwire.HostDiagnosticCodeOldRemoteBinary,
-			healKind: appwire.HostHealKindUpgradeLegacyBinary,
+			name: "launch contract not satisfied",
+			err:  fmt.Errorf("%w: api-log", sshconn.ErrLaunchContract),
+			code: appwire.HostDiagnosticCodeOldRemoteBinary,
 		},
 		{
-			name:     "host protocol newer",
-			err:      sshconn.ErrHostProtocolNewer,
-			code:     appwire.HostDiagnosticCodeProtocolNewer,
-			healKind: appwire.HostHealKindUpdateController,
+			name: "host protocol newer",
+			err:  sshconn.ErrHostProtocolNewer,
+			code: appwire.HostDiagnosticCodeProtocolNewer,
 		},
 		{
 			name: "host protocol incompatible",
@@ -110,16 +102,14 @@ func TestClassifyHostError(t *testing.T) {
 			code: appwire.HostDiagnosticCodeExecutableMissing,
 		},
 		{
-			name:     "unusable host address",
-			err:      sshconn.ErrHostAddr,
-			code:     appwire.HostDiagnosticCodeInvalidHostConfig,
-			healKind: appwire.HostHealKindEditHost,
+			name: "unusable host address",
+			err:  sshconn.ErrHostAddr,
+			code: appwire.HostDiagnosticCodeInvalidHostConfig,
 		},
 		{
-			name:     "unservable run target",
-			err:      fmt.Errorf("%w: %q", sshconn.ErrRunTargetUnservable, "/usr/local/bin/evener"),
-			code:     appwire.HostDiagnosticCodeInvalidHostConfig,
-			healKind: appwire.HostHealKindEditHost,
+			name: "unservable run target",
+			err:  fmt.Errorf("%w: %q", sshconn.ErrRunTargetUnservable, "/usr/local/bin/evener"),
+			code: appwire.HostDiagnosticCodeInvalidHostConfig,
 		},
 		{
 			name: "unparseable preflight output",
@@ -164,28 +154,24 @@ func TestClassifyHostError(t *testing.T) {
 			code: appwire.HostDiagnosticCodeSSHHostKey,
 		},
 		{
-			name:     "ssh authentication refused",
-			err:      fmt.Errorf("%w: %s", sshconn.ErrSSHStart, "Permission denied (publickey)."),
-			code:     appwire.HostDiagnosticCodeSSHAuth,
-			healKind: appwire.HostHealKindEditHost,
+			name: "ssh authentication refused",
+			err:  fmt.Errorf("%w: %s", sshconn.ErrSSHStart, "Permission denied (publickey)."),
+			code: appwire.HostDiagnosticCodeSSHAuth,
 		},
 		{
-			name:     "ssh authentication sentinel refused",
-			err:      fmt.Errorf("%w: Too many authentication failures", sshconn.ErrSSHAuth),
-			code:     appwire.HostDiagnosticCodeSSHAuth,
-			healKind: appwire.HostHealKindEditHost,
+			name: "ssh authentication sentinel refused",
+			err:  fmt.Errorf("%w: Too many authentication failures", sshconn.ErrSSHAuth),
+			code: appwire.HostDiagnosticCodeSSHAuth,
 		},
 		{
-			name:     "ssh connection refused",
-			err:      fmt.Errorf("%w: ssh: connect to host 10.0.0.5 port 22: Connection refused", sshconn.ErrSSHStart),
-			code:     appwire.HostDiagnosticCodeSSHUnreachable,
-			healKind: appwire.HostHealKindEditHost,
+			name: "ssh connection refused",
+			err:  fmt.Errorf("%w: ssh: connect to host 10.0.0.5 port 22: Connection refused", sshconn.ErrSSHStart),
+			code: appwire.HostDiagnosticCodeSSHUnreachable,
 		},
 		{
-			name:     "ssh no route to host",
-			err:      fmt.Errorf("%w: ssh: connect to host 10.0.0.5 port 22: No route to host", sshconn.ErrSSHStart),
-			code:     appwire.HostDiagnosticCodeSSHUnreachable,
-			healKind: appwire.HostHealKindEditHost,
+			name: "ssh no route to host",
+			err:  fmt.Errorf("%w: ssh: connect to host 10.0.0.5 port 22: No route to host", sshconn.ErrSSHStart),
+			code: appwire.HostDiagnosticCodeSSHUnreachable,
 		},
 		{
 			name: "hub restart failed",
@@ -236,18 +222,6 @@ func TestClassifyHostError(t *testing.T) {
 			}
 			if diag.Detail != tc.err.Error() {
 				t.Fatalf("detail = %q, want the verbatim error %q", diag.Detail, tc.err.Error())
-			}
-			switch {
-			case tc.healKind == "" && diag.Heal != nil:
-				t.Fatalf("heal = %+v, want none for %q", *diag.Heal, diag.Code)
-			case tc.healKind == "":
-			case diag.Heal == nil:
-				t.Fatalf("heal = nil, want kind %q", tc.healKind)
-			case diag.Heal.Kind != tc.healKind:
-				t.Fatalf("heal kind = %q, want %q", diag.Heal.Kind, tc.healKind)
-			}
-			if tc.targetPath != "" && (diag.Heal == nil || diag.Heal.TargetPath != tc.targetPath) {
-				t.Fatalf("heal target = %+v, want %q", diag.Heal, tc.targetPath)
 			}
 		})
 	}

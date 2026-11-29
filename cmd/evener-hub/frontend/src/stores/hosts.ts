@@ -226,13 +226,7 @@ function sameRoots(a: readonly string[] | undefined, b: readonly string[] | unde
 function sameHostDiagnostic(a: HostRow["lastAttachDiagnostic"], b: HostRow["lastAttachDiagnostic"]): boolean {
   if (a === b) return true;
   if (a === undefined || b === undefined) return false;
-  return (
-    a.code === b.code &&
-    a.summary === b.summary &&
-    a.detail === b.detail &&
-    a.heal?.kind === b.heal?.kind &&
-    a.heal?.targetPath === b.heal?.targetPath
-  );
+  return a.code === b.code && a.summary === b.summary && a.detail === b.detail;
 }
 
 // hostRowEqual compares two rows on every field the wire contract carries;

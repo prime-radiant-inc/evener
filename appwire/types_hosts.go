@@ -201,39 +201,16 @@ type HostUpdateParams struct {
 	ExpectedIncarnationID string    `json:"expectedIncarnationId"`
 }
 
-// HostHealAction describes one concrete in-place repair a client can invoke
-// for a HostDiagnostic. Kind is the closed discriminator below; TargetPath is
-// populated for adopt-running-path.
-type HostHealAction struct {
-	Kind       string `json:"kind"`
-	TargetPath string `json:"targetPath,omitempty"`
-}
-
-// The closed HostHealAction.Kind vocabulary.
-const (
-	// HostHealKindAdoptRunningPath writes the running hub's own launch path
-	// into a host's evener_path.
-	HostHealKindAdoptRunningPath = "adopt-running-path"
-	// HostHealKindUpdateController updates this controller hub.
-	HostHealKindUpdateController = "update-controller"
-	// HostHealKindUpgradeLegacyBinary upgrades an older remote binary through
-	// an explicit legacy deploy.
-	HostHealKindUpgradeLegacyBinary = "upgrade-legacy-binary"
-	// HostHealKindEditHost opens the host's registration for editing.
-	HostHealKindEditHost = "edit-host"
-)
-
 // HostDiagnostic separates a concise human-readable failure summary from the
 // raw technical output behind it. Code is the closed classification below;
 // Summary is one plain sentence with no Go package prefixes or raw stderr;
-// Detail is the verbatim raw error or stderr, bounded before persistence; Heal
-// names the concrete repair when one exists. Every attachment point is
-// additive and omitempty, so older clients and records stay readable.
+// Detail is the verbatim raw error or stderr, bounded before persistence.
+// Every attachment point is additive and omitempty, so older clients and
+// records stay readable.
 type HostDiagnostic struct {
-	Code    string          `json:"code"`
-	Summary string          `json:"summary"`
-	Detail  string          `json:"detail,omitempty"`
-	Heal    *HostHealAction `json:"heal,omitempty"`
+	Code    string `json:"code"`
+	Summary string `json:"summary"`
+	Detail  string `json:"detail,omitempty"`
 }
 
 // The closed HostDiagnostic.Code vocabulary.

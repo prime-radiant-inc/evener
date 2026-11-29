@@ -1115,8 +1115,8 @@ func TestLingeringRemovalMarkerNeverReplaysAgainstANewPair(t *testing.T) {
 }
 
 // TestCompactedTombstonePreservesDiagnostic pins the diagnostic's survival
-// through compaction: a failed record's structured diagnostic and heal action
-// are part of the retained replay a dedup tombstone stands for.
+// through compaction: a failed record's structured diagnostic is part of the
+// retained replay a dedup tombstone stands for.
 func TestCompactedTombstonePreservesDiagnostic(t *testing.T) {
 	store, _ := openRetentionStore(t, RetentionPolicy{TerminalPerHost: 1})
 	failed := createOp(t, store, "m5max", "op-failed")
@@ -1125,10 +1125,6 @@ func TestCompactedTombstonePreservesDiagnostic(t *testing.T) {
 			Code:    appwire.HostDiagnosticCodeEvenerPathMismatch,
 			Summary: "summary",
 			Detail:  "raw",
-			Heal: &appwire.HostHealAction{
-				Kind:       appwire.HostHealKindAdoptRunningPath,
-				TargetPath: "/usr/local/bin/evener",
-			},
 		}}
 	}); err != nil {
 		t.Fatalf("Transition(%s): %v", failed.ID, err)
@@ -1145,11 +1141,8 @@ func TestCompactedTombstonePreservesDiagnostic(t *testing.T) {
 		t.Fatalf("replay = %+v, want one compacted record", page.Records)
 	}
 	diagnostic := page.Records[0].Result.Diagnostic
-	if diagnostic == nil || diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch {
-		t.Fatalf("compacted diagnostic = %+v, want the failed record's code", diagnostic)
-	}
-	if diagnostic.Heal == nil || diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
-		diagnostic.Heal.TargetPath != "/usr/local/bin/evener" {
-		t.Fatalf("compacted heal = %+v, want the adopt-running-path action", diagnostic.Heal)
+	if diagnostic == nil || diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch ||
+		diagnostic.Summary != "summary" || diagnostic.Detail != "raw" {
+		t.Fatalf("compacted diagnostic = %+v, want the failed record's diagnostic", diagnostic)
 	}
 }
