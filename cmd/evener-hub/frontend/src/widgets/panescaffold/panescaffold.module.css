@@ -14,9 +14,19 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  min-height: calc(var(--space-3) * 2 + var(--space-6));
   padding: var(--space-3) var(--space-5);
+  padding-left: max(var(--space-5), var(--collapsed-rail-inset, 0px));
+  padding-right: max(var(--space-5), var(--collapsed-overview-inset, 0px));
   background: transparent;
   border-bottom: 1px solid var(--edge);
+}
+
+@media (any-pointer: coarse) {
+  .header {
+    min-height: calc(var(--space-2) * 2 + var(--tap-min));
+    padding-block: var(--space-2);
+  }
 }
 
 :global([data-iphone-glass]) .header {
@@ -32,7 +42,8 @@
  * its title belongs to the nav column, not the content column. */
 .pane:has(> .body[data-pane-scaffold^="session:"]) > .header,
 .pane:has(> .body[data-pane-scaffold="spawn"]) > .header {
-  padding-inline: max(var(--space-5), calc((100% - var(--session-measure)) / 2));
+  padding-left: max(var(--space-5), var(--collapsed-rail-inset, 0px), calc((100% - var(--session-measure)) / 2));
+  padding-right: max(var(--space-5), var(--collapsed-overview-inset, 0px), calc((100% - var(--session-measure)) / 2));
 }
 
 /* Editorial page heading; controls and metadata keep the sans face. */

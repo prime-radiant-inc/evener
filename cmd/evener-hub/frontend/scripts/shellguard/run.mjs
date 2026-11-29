@@ -498,6 +498,186 @@ function assertTouchRailMinimum(result) {
   return failures;
 }
 
+async function measureCollapsedChips(page) {
+  const { send } = page;
+  await evaluate(send, "window.overviewPane('other')");
+  await waitForDom(
+    send,
+    'Boolean(document.querySelector(\'[data-testid="workspace-column"] [data-pane-scaffold="session:local:p0-s1"]\') && document.querySelector(\'[data-testid="workspace-column"] button[aria-label="Find in session"]\'))',
+    "hydrated session pane in desktop workspace",
+  );
+  await clickControl(send, '[data-testid="rail-brand"] button[aria-label="Hide sidebar"]');
+  await waitForDom(
+    send,
+    '!document.querySelector(\'[data-testid="rail"]\') && Boolean(document.querySelector(\'[data-rail-chip] [data-rail-toggle]\') && document.querySelector(\'[data-overview-chip] [data-overview-toggle]\'))',
+    "both desktop sidebars collapsed to corner controls",
+  );
+  await settleFiniteAnimations(send);
+  const single = await evaluate(
+    send,
+    `(() => {
+      const box = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      const hit = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        const target = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return Boolean(target && (target === el || el.contains(target)));
+      };
+      const workspace = document.querySelector('[data-testid="workspace-column"]');
+      const content = workspace?.parentElement ?? null;
+      const body = workspace?.querySelector('[data-pane-scaffold="session:local:p0-s1"]') ?? null;
+      const header = body?.previousElementSibling ?? null;
+      const title = header?.querySelector('h2') ?? null;
+      const actions = header?.querySelector('[data-testid="pane-actions"]') ?? null;
+      const find = header?.querySelector('button[aria-label="Find in session"]') ?? null;
+      const footer = workspace?.querySelector('[data-testid="pane-footer"]') ?? null;
+      const statusbar = workspace?.querySelector('[data-testid="statusbar"]') ?? null;
+      const showSidebar = document.querySelector('[data-rail-chip] [data-rail-toggle]')?.closest('button') ?? null;
+      const showOverview = document.querySelector('[data-overview-chip] [data-overview-toggle]')?.closest('button') ?? null;
+      const headerStyle = header ? getComputedStyle(header) : null;
+      const bodyStyle = body ? getComputedStyle(body) : null;
+      const footerStyle = footer ? getComputedStyle(footer) : null;
+      return {
+        viewport: { width: innerWidth, height: innerHeight, coarse: matchMedia('(any-pointer: coarse)').matches },
+        content: box(content),
+        workspace: box(workspace),
+        header: box(header),
+        headerBorderBottomWidth: headerStyle ? parseFloat(headerStyle.borderBottomWidth) : 0,
+        title: box(title),
+        actions: box(actions),
+        find: box(find),
+        body: box(body),
+        bodyPadding: bodyStyle ? [parseFloat(bodyStyle.paddingLeft), parseFloat(bodyStyle.paddingRight)] : null,
+        footer: box(footer),
+        footerPadding: footerStyle ? [parseFloat(footerStyle.paddingLeft), parseFloat(footerStyle.paddingRight)] : null,
+        statusbar: box(statusbar),
+        showSidebar: box(showSidebar),
+        showOverview: box(showOverview),
+        showSidebarHit: hit(showSidebar),
+        showOverviewHit: hit(showOverview),
+      };
+    })()`,
+  );
+  await evaluate(send, "window.overviewPane('duplicate')");
+  await waitForDom(
+    send,
+    'Boolean(document.querySelector(\'[data-testid="workspace-column"] [data-pane-scaffold="session:local:p0-s0"]\') && document.querySelector(\'[data-testid="workspace-column"] .dv-split-view-container.dv-horizontal\'))',
+    "horizontal split beside collapsed corner controls",
+  );
+  await settleFiniteAnimations(send);
+  const split = await evaluate(
+    send,
+    `(() => {
+      const box = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      const workspace = document.querySelector('[data-testid="workspace-column"]');
+      const leftBody = workspace?.querySelector('[data-pane-scaffold="session:local:p0-s1"]') ?? null;
+      const leftHeader = leftBody?.previousElementSibling ?? null;
+      const leftTitle = leftHeader?.querySelector('h2') ?? null;
+      const rightBody = workspace?.querySelector('[data-pane-scaffold="session:local:p0-s0"]') ?? null;
+      const rightHeader = rightBody?.previousElementSibling ?? null;
+      const rightGroup = rightBody?.closest('.dv-groupview') ?? null;
+      const rightTabBar = rightGroup?.querySelector(':scope > .dv-tabs-and-actions-container') ?? null;
+      const popout = rightTabBar?.querySelector('button[aria-label="Pop out"]') ?? null;
+      const showSidebar = document.querySelector('[data-rail-chip] [data-rail-toggle]')?.closest('button') ?? null;
+      const showOverview = document.querySelector('[data-overview-chip] [data-overview-toggle]')?.closest('button') ?? null;
+      const leftHeaderStyle = leftHeader ? getComputedStyle(leftHeader) : null;
+      const rightHeaderStyle = rightHeader ? getComputedStyle(rightHeader) : null;
+      return {
+        leftTitle: box(leftTitle),
+        leftHeaderPadding: leftHeaderStyle ? [parseFloat(leftHeaderStyle.paddingLeft), parseFloat(leftHeaderStyle.paddingRight)] : null,
+        rightTabBar: box(rightTabBar),
+        popout: box(popout),
+        rightHeaderPadding: rightHeaderStyle ? [parseFloat(rightHeaderStyle.paddingLeft), parseFloat(rightHeaderStyle.paddingRight)] : null,
+        showSidebar: box(showSidebar),
+        showOverview: box(showOverview),
+      };
+    })()`,
+  );
+  return { single, split };
+}
+
+function assertCollapsedChips(result, label) {
+  const failures = [];
+  const { single, split } = result;
+  const w = single.viewport.width;
+  const expectedInset = single.viewport.coarse ? 60 : 56;
+  if (!single.content || !single.workspace || Math.abs(single.workspace.width - single.content.width) > 1) {
+    failures.push(`${label}: workspaceColumn does not span .content: ${JSON.stringify({ content: single.content, workspace: single.workspace })}`);
+  }
+  for (const [name, box] of [
+    ["workspaceColumn", single.workspace],
+    ["header", single.header],
+    ["body", single.body],
+    ["footer", single.footer],
+    ["statusbar", single.statusbar],
+  ]) {
+    if (!box || Math.abs(box.left) > 1 || Math.abs(box.right - w) > 1) {
+      failures.push(`${label}: ${name} does not span full ${w}px viewport width: ${JSON.stringify(box)}`);
+    }
+  }
+  if (single.headerBorderBottomWidth !== 1) {
+    failures.push(`${label}: header bottom divider borderBottomWidth=${single.headerBorderBottomWidth}, want 1`);
+  }
+  if (JSON.stringify(single.bodyPadding) !== JSON.stringify([24, 24])) {
+    failures.push(`${label}: pane body inline padding squeezed: ${JSON.stringify(single.bodyPadding)}`);
+  }
+  if (JSON.stringify(single.footerPadding) !== JSON.stringify([24, 24])) {
+    failures.push(`${label}: pane footer inline padding squeezed: ${JSON.stringify(single.footerPadding)}`);
+  }
+  if (!single.showSidebar || !single.showOverview || !single.header || !single.title || !single.actions || !single.find) {
+    failures.push(`${label}: missing collapsed header controls: ${JSON.stringify(single)}`);
+    return failures;
+  }
+  const dividerTop = single.header.bottom - single.headerBorderBottomWidth;
+  for (const [name, button] of [
+    ["Show sidebar", single.showSidebar],
+    ["Show Overview", single.showOverview],
+  ]) {
+    if (button.top < single.header.top - 0.5 || button.bottom > dividerTop + 0.5) {
+      failures.push(`${label}: ${name} escapes header band above divider (${single.header.top}..${dividerTop}): ${JSON.stringify(button)}`);
+    }
+    const headerCenter = (single.header.top + dividerTop) / 2;
+    const buttonCenter = (button.top + button.bottom) / 2;
+    if (Math.abs(buttonCenter - headerCenter) > 1.5) {
+      failures.push(`${label}: ${name} center y=${buttonCenter.toFixed(1)} misaligned with header center y=${headerCenter.toFixed(1)}`);
+    }
+  }
+  if (single.showSidebar.right > single.title.left + 0.5) {
+    failures.push(`${label}: Show sidebar overlaps header title: ${JSON.stringify({ showSidebar: single.showSidebar, title: single.title })}`);
+  }
+  if (single.actions.right > single.showOverview.left + 0.5) {
+    failures.push(`${label}: trailing header actions overlap Show Overview: ${JSON.stringify({ actions: single.actions, showOverview: single.showOverview })}`);
+  }
+  if (!single.showSidebarHit || !single.showOverviewHit) {
+    failures.push(`${label}: collapsed corner control occluded (${JSON.stringify({ showSidebarHit: single.showSidebarHit, showOverviewHit: single.showOverviewHit })})`);
+  }
+  if (!split.leftTitle || !split.leftHeaderPadding || !split.rightTabBar || !split.popout || !split.rightHeaderPadding) {
+    failures.push(`${label}: split fixture incomplete: ${JSON.stringify(split)}`);
+    return failures;
+  }
+  if (split.showSidebar.right > split.leftTitle.left + 0.5 || Math.abs(split.leftHeaderPadding[0] - expectedInset) > 1) {
+    failures.push(`${label}: left split header failed to reserve ${expectedInset}px rail inset: ${JSON.stringify(split)}`);
+  }
+  if (Math.abs(split.leftHeaderPadding[1] - 24) > 1) {
+    failures.push(`${label}: non-right-edge split column retained overview inset: ${JSON.stringify(split.leftHeaderPadding)}`);
+  }
+  if (split.popout.right > split.showOverview.left + 0.5 || split.showOverview.bottom > split.rightTabBar.bottom + 0.5) {
+    failures.push(`${label}: right split tab strip collides with Show Overview: ${JSON.stringify(split)}`);
+  }
+  if (JSON.stringify(split.rightHeaderPadding) !== JSON.stringify([24, 24])) {
+    failures.push(`${label}: pane header beneath visible tab strip double-padded: ${JSON.stringify(split.rightHeaderPadding)}`);
+  }
+  return failures;
+}
+
 // The row's menu trigger, marked by scrollRailToEnd: the runner names the
 // journey's nodes, the fixture owns how to find them.
 const FOCUS_SCROLL_TRIGGER = "document.querySelector('[data-focus-scroll-trigger]')?.closest('button')";
@@ -3483,6 +3663,18 @@ async function main() {
     // in the page the page-height measurement above reads.
     const focusScroll = await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, VIEWPORT, measureFocusScroll);
     const focusScrollFailures = assertFocusScroll(focusScroll);
+    const collapsedDesktop = await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, VIEWPORT, measureCollapsedChips);
+    const collapsedTouchDesktop = await measureOnPage(
+      cdpEndpoint,
+      sharedTab.id,
+      vitePort,
+      TOUCH_DESKTOP_VIEWPORT,
+      measureCollapsedChips,
+    );
+    const collapsedChipsFailures = [
+      ...assertCollapsedChips(collapsedDesktop, "collapsed chips 1400px"),
+      ...assertCollapsedChips(collapsedTouchDesktop, "collapsed chips 1180px touch"),
+    ];
     const tabletSplit = await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, TABLET_VIEWPORT, measureTabletSplit);
     const tabletSplitFailures = assertTabletSplit(tabletSplit);
     await measureOnPage(cdpEndpoint, sharedTab.id, vitePort, IPAD_VIEWPORT, measureWideIPad);
@@ -3529,6 +3721,17 @@ async function main() {
           `${focusScroll.pushed.scrollTopBefore}`,
       );
     }
+    if (collapsedChipsFailures.length === 0) {
+      console.log(
+        `shellguard collapsed chips: PASS - 1400px workspace=${collapsedDesktop.single.workspace.width}px/${collapsedDesktop.single.content.width}px ` +
+          `sidebar=${collapsedDesktop.single.showSidebar.top}..${collapsedDesktop.single.showSidebar.bottom}px ` +
+          `overview=${collapsedDesktop.single.showOverview.top}..${collapsedDesktop.single.showOverview.bottom}px ` +
+          `in header=${collapsedDesktop.single.header.top}..${collapsedDesktop.single.header.bottom}px; ` +
+          `1180px touch workspace=${collapsedTouchDesktop.single.workspace.width}px/${collapsedTouchDesktop.single.content.width}px ` +
+          `sidebar=${collapsedTouchDesktop.single.showSidebar.top}..${collapsedTouchDesktop.single.showSidebar.bottom}px ` +
+          `in header=${collapsedTouchDesktop.single.header.top}..${collapsedTouchDesktop.single.header.bottom}px`,
+      );
+    }
     if (tabletSplitFailures.length === 0) {
       console.log(
         `shellguard tablet split: PASS - board y=${tabletSplit.open.board.top}..${tabletSplit.open.board.bottom} ` +
@@ -3548,6 +3751,7 @@ async function main() {
       ...assertPhoneSearchPalette(phoneSearchPalette),
       ...assertTouchRailMinimum(touchMin),
       ...focusScrollFailures,
+      ...collapsedChipsFailures,
       ...tabletSplitFailures,
     ];
     for (const viewport of OVERVIEW_VIEWPORTS) {

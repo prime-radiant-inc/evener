@@ -146,12 +146,13 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
         ) : null}
       </AnimatePresence>
       {hidden ? (
-        <div className={CLASS.chipBar}>
+        <div className={CLASS.chipBar} data-rail-chip="">
           <IconButton
             data-rail-toggle=""
             label={label}
             icon={<SidebarIcon />}
-            variant="secondary"
+            variant="quiet"
+            size="md"
             badge={needsYou > 0 ? { count: needsYou, tone: "attention" } : undefined}
             onClick={() => prefsStore.getState().setSidebarHidden(false)}
           />

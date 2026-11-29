@@ -102,6 +102,12 @@
   transition: background-color var(--motion-duration-hover) var(--motion-easing-standard);
 }
 
+@media (any-pointer: coarse) {
+  .dockview-theme-evener .dv-tab {
+    min-height: var(--tap-min);
+  }
+}
+
 .dockview-theme-evener .dv-groupview > .dv-tabs-and-actions-container .dv-tab.dv-inactive-tab:hover {
   background-color: var(--hover-1);
 }
@@ -165,4 +171,64 @@
 
 .dockview-theme-evener .dv-tab .dv-default-tab .dv-default-tab-action {
   flex-shrink: 0;
+}
+
+/* Corner clearance for collapsed shell sidebars: only the top-left and
+ * top-right screen-edge chrome surfaces inherit --collapsed-rail-inset and
+ * --collapsed-overview-inset from AppShell's .content. Non-edge split columns,
+ * lower split rows, floating groups, and pane headers beneath a visible tab
+ * strip reset the insets they do not touch. */
+.dockview-theme-evener .dv-split-view-container.dv-horizontal > .dv-view-container > .dv-view:not(:first-child) {
+  --collapsed-rail-inset: 0px;
+}
+
+.dockview-theme-evener .dv-split-view-container.dv-horizontal > .dv-view-container > .dv-view:not(:last-child) {
+  --collapsed-overview-inset: 0px;
+}
+
+.dockview-theme-evener .dv-split-view-container.dv-vertical > .dv-view-container > .dv-view:not(:first-child),
+.dockview-theme-evener .dv-floating-overlay-host {
+  --collapsed-rail-inset: 0px;
+  --collapsed-overview-inset: 0px;
+}
+
+.dockview-theme-evener .dv-render-overlay:not(.dv-render-overlay-float) {
+  z-index: 0;
+}
+
+.dockview-theme-evener .dv-render-overlay:not([style*="left: 0px"]) {
+  --collapsed-rail-inset: 0px;
+}
+
+.dockview-theme-evener:has(.dv-split-view-container.dv-horizontal > .dv-view-container > .dv-view:nth-child(2))
+  .dv-render-overlay[style*="left: 0px"] {
+  --collapsed-overview-inset: 0px;
+}
+
+.dockview-theme-evener .dv-render-overlay:not([style*="top: 0px"]),
+.dockview-theme-evener .dv-render-overlay.dv-render-overlay-float {
+  --collapsed-rail-inset: 0px;
+  --collapsed-overview-inset: 0px;
+}
+
+:where(html:not(:has([data-single-pane])))
+  .dockview-theme-evener
+  .dv-groupview:has(> .dv-tabs-and-actions-container:not([style*="display: none"]))
+  > .dv-tabs-and-actions-container {
+  min-height: max(var(--collapsed-rail-inset, 0px), var(--collapsed-overview-inset, 0px));
+  padding-left: var(--collapsed-rail-inset, 0px);
+  padding-right: var(--collapsed-overview-inset, 0px);
+}
+
+:where(html:not(:has([data-single-pane])))
+  .dockview-theme-evener
+  .dv-groupview:has(> .dv-tabs-and-actions-container:not([style*="display: none"]))
+  > .dv-content-container {
+  --collapsed-rail-inset: 0px;
+  --collapsed-overview-inset: 0px;
+}
+
+.dockview-theme-evener .dv-tabs-container,
+.dockview-theme-evener .dv-tabs-and-actions-container .dv-right-actions-container {
+  align-items: center;
 }
