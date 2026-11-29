@@ -1,16 +1,11 @@
 import { type RefObject, useEffectEvent, useLayoutEffect, useState } from "react";
-import {
-  FLOATING_WEB_LAYER,
-  type IPhoneHeader,
-  type IPhoneHeaderAction,
-  iPhoneCommand,
-  tellIPhoneHost,
-} from "../iPhoneHost";
+import { type IPhoneHeader, type IPhoneHeaderAction, iPhoneCommand, tellIPhoneHost } from "../iPhoneHost";
 
-function containsLayer(node: Node): boolean {
-  return (
-    node instanceof Element && (node.matches(FLOATING_WEB_LAYER) || node.querySelector(FLOATING_WEB_LAYER) !== null)
-  );
+const MODAL_SELECTOR = '[aria-modal="true"]';
+const ACTIVE_MODAL_SELECTOR = `${MODAL_SELECTOR}:not([inert], [inert] *)`;
+
+function containsModal(node: Node): boolean {
+  return node instanceof Element && (node.matches(MODAL_SELECTOR) || node.querySelector(MODAL_SELECTOR) !== null);
 }
 
 type Props = Pick<IPhoneHeader, "id" | "sessionRef" | "title" | "leading" | "collapsed" | "needsYou"> & {
@@ -39,15 +34,26 @@ export function IPhoneSessionHeader({
     const element = bar.current;
     if (!element) return;
     const measure = () => {
-      setHeight(document.querySelector(FLOATING_WEB_LAYER) ? 0 : element.offsetHeight);
+      setHeight(document.querySelector(ACTIVE_MODAL_SELECTOR) ? 0 : element.offsetHeight);
     };
     measure();
     const resize = new ResizeObserver(measure);
     resize.observe(element);
     const layers = new MutationObserver((records) => {
-      if (records.some((record) => [...record.addedNodes, ...record.removedNodes].some(containsLayer))) measure();
+      if (
+        records.some(
+          (record) =>
+            record.type === "attributes" || [...record.addedNodes, ...record.removedNodes].some(containsModal),
+        )
+      )
+        measure();
     });
-    layers.observe(document.body, { childList: true, subtree: true });
+    layers.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["aria-modal", "inert"],
+    });
     return () => {
       resize.disconnect();
       layers.disconnect();

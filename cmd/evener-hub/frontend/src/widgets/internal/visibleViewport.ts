@@ -9,10 +9,26 @@ export interface VisibleViewportBounds {
   height: number;
 }
 
+function homeSafeInsets(ownerWindow: Window): { left: number; right: number } {
+  const root = ownerWindow.document?.documentElement;
+  if (!root || typeof ownerWindow.getComputedStyle !== "function") return { left: 0, right: 0 };
+  const style = ownerWindow.getComputedStyle(root);
+  return {
+    left: Math.max(0, Number.parseFloat(style.getPropertyValue("--home-safe-left")) || 0),
+    right: Math.max(0, Number.parseFloat(style.getPropertyValue("--home-safe-right")) || 0),
+  };
+}
+
 export function visibleViewportBounds(ownerWindow: Window): VisibleViewportBounds {
   const viewport = ownerWindow.visualViewport;
-  if (!viewport) return { left: 0, top: 0, width: ownerWindow.innerWidth, height: ownerWindow.innerHeight };
-  return { left: viewport.offsetLeft, top: viewport.offsetTop, width: viewport.width, height: viewport.height };
+  const base: VisibleViewportBounds = viewport
+    ? { left: viewport.offsetLeft, top: viewport.offsetTop, width: viewport.width, height: viewport.height }
+    : { left: 0, top: 0, width: ownerWindow.innerWidth, height: ownerWindow.innerHeight };
+  const { left: safeLeft, right: safeRight } = homeSafeInsets(ownerWindow);
+  if (safeLeft === 0 && safeRight === 0) return base;
+  const left = Math.max(base.left, safeLeft);
+  const right = Math.min(base.left + base.width, ownerWindow.innerWidth - safeRight);
+  return { left, top: base.top, width: Math.max(0, right - left), height: base.height };
 }
 
 /** A layout-viewport rect moved into `bounds`' coordinates, the frame the

@@ -176,8 +176,11 @@
     width: fit-content;
     max-width: calc(100% - 2 * var(--notes-controls-inset, 0px));
     margin-inline: auto;
+    border: 1px solid var(--edge);
     border-radius: var(--radius-pill);
-    background: var(--glass-fill, var(--surface-1));
+    background: color-mix(in oklab, var(--surface-1) 96%, transparent);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
     box-shadow: var(--shadow-card);
   }
 
