@@ -14,7 +14,13 @@ import { ActivitySidebar } from "../../../shell/activitybar/activitySidebarTestU
 import { ClientProvider } from "../../../shell/clientContext";
 import { paletteStore } from "../../../shell/palette/paletteController";
 import * as railAlignment from "../../../shell/rail/alignCreateWithComposer";
-import { LANDSCAPE_PHONE_QUERY, MOBILE_QUERY } from "../../../shell/useIsMobile";
+import {
+  COMPOSER_RESTING_CHROME_QUERY,
+  LANDSCAPE_PHONE_QUERY,
+  MOBILE_QUERY,
+  SHORT_HEIGHT_QUERY,
+  TABLET_QUERY,
+} from "../../../shell/useIsMobile";
 import { isPaneOpen, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
 import { useCommandCatalog } from "../../../stores/commandCatalog";
@@ -94,23 +100,28 @@ class ControlledDiscardStorage extends MutationOutboxIndexedDB {
 
 test.each([
   { name: "wide desktop", compact: false },
-  { name: "Duo cover", compact: false, duo: true },
+  { name: "Duo cover", compact: true, phoneQuery: [MOBILE_QUERY, DUO_COVER_QUERY] },
   { name: "phone portrait", compact: true, phone: true },
   { name: "iPhone Safari", compact: true, phone: true, safari: true },
   { name: "iPad Safari", compact: false, safari: true },
   { name: "hosted iPhone", compact: true, phone: true, hosted: true },
-  { name: "Duo landscape", compact: true, phoneQuery: LANDSCAPE_PHONE_QUERY },
+  { name: "Duo inner portrait", compact: false, phoneQuery: [MOBILE_QUERY, COMPOSER_RESTING_CHROME_QUERY] },
+  { name: "Duo inner landscape", compact: false, phoneQuery: [LANDSCAPE_PHONE_QUERY, COMPOSER_RESTING_CHROME_QUERY] },
   {
-    name: "hosted Duo landscape",
-    compact: true,
-    phoneQuery: LANDSCAPE_PHONE_QUERY,
+    name: "hosted Duo inner landscape",
+    compact: false,
+    phoneQuery: [LANDSCAPE_PHONE_QUERY, COMPOSER_RESTING_CHROME_QUERY],
     hosted: true,
   },
+  {
+    name: "short landscape phone",
+    compact: true,
+    phoneQuery: [LANDSCAPE_PHONE_QUERY, COMPOSER_RESTING_CHROME_QUERY, SHORT_HEIGHT_QUERY],
+  },
 ])(
-  "$name keeps the empty composer folded until content arrives",
-  async ({ compact, duo, phone, phoneQuery, hosted, safari }) => {
-    const restoreViewport =
-      phone || phoneQuery || duo ? installMobileViewport(duo ? DUO_COVER_QUERY : phoneQuery) : undefined;
+  "$name folds at rest and reveals model and effort controls on narrow-phone focus or draft",
+  async ({ compact, phone, phoneQuery, hosted, safari }) => {
+    const restoreViewport = phone || phoneQuery ? installMobileViewport(phoneQuery ?? MOBILE_QUERY) : undefined;
     const ua =
       hosted || safari
         ? vi.spyOn(navigator, "userAgent", "get").mockReturnValue(hosted ? "EvenerNative/1" : phone ? "iPhone" : "iPad")
@@ -131,21 +142,33 @@ test.each([
       expect(card.getAttribute("data-folded-compact")).toBe(compact ? "true" : null);
       expect(screen.getByTestId("composer-attach")).toBeTruthy();
       expect(order()).toEqual(["composer-stop"]);
+      if (compact) {
+        expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+        expect(screen.queryByTestId("status-row")).toBeNull();
+      } else {
+        expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
+        expect(screen.getByTestId("status-row")).toBeTruthy();
+      }
 
       act(() => editor.focus());
       expect(editor.style.minHeight).toBe("1lh");
-      expect(card.getAttribute("data-folded")).toBe("true");
-      expect(card.getAttribute("data-folded-compact")).toBe(compact ? "true" : null);
+      expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
+      expect(screen.getByTestId("status-row")).toBeTruthy();
       expect(order()).toEqual(["composer-stop"]);
+      expect(card.getAttribute("data-folded")).toBe(compact ? null : "true");
+      expect(card.getAttribute("data-folded-compact")).toBe(null);
 
       act(() => replaceEditorText(editor, "draft"));
       expect(editor.style.minHeight).toBe(hosted || (safari && phone) ? "1lh" : "2lh");
       expect(card.hasAttribute("data-folded")).toBe(false);
       expect(card.hasAttribute("data-folded-compact")).toBe(false);
+      expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
+      expect(screen.getByTestId("status-row")).toBeTruthy();
       expect(order()).toEqual(["composer-steer", "composer-submit"]);
 
       act(() => editor.blur());
       expect(card.hasAttribute("data-folded")).toBe(false);
+      expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
     } finally {
       cleanup();
       restoreViewport?.();
@@ -155,39 +178,89 @@ test.each([
   },
 );
 
-const PHONE_CHROME_CASES = [
-  { name: "phone portrait at rest", query: MOBILE_QUERY, state: "resting", cold: false },
-  { name: "phone portrait engaged", query: MOBILE_QUERY, state: "engaged", cold: false },
-  { name: "phone portrait ask-pending", query: MOBILE_QUERY, state: "ask", cold: false },
-  { name: "coarse landscape at rest", query: LANDSCAPE_PHONE_QUERY, state: "resting", cold: false },
-  { name: "coarse landscape engaged", query: LANDSCAPE_PHONE_QUERY, state: "engaged", cold: false },
-  { name: "coarse landscape ask-pending", query: LANDSCAPE_PHONE_QUERY, state: "ask", cold: false },
-  { name: "cold follow-up engaged", query: MOBILE_QUERY, state: "engaged", cold: true },
+const MOBILE_TABLET_CHROME_CASES = [
+  { name: "phone portrait at rest", query: [MOBILE_QUERY], state: "resting", cold: false, expectChrome: false },
+  { name: "phone portrait focused", query: [MOBILE_QUERY], state: "focused", cold: false, expectChrome: true },
+  { name: "phone portrait engaged", query: [MOBILE_QUERY], state: "engaged", cold: false, expectChrome: true },
+  { name: "phone portrait ask-pending", query: [MOBILE_QUERY], state: "ask", cold: false, expectChrome: false },
+  {
+    name: "short landscape phone at rest",
+    query: [LANDSCAPE_PHONE_QUERY, COMPOSER_RESTING_CHROME_QUERY, SHORT_HEIGHT_QUERY],
+    state: "resting",
+    cold: false,
+    expectChrome: false,
+  },
+  {
+    name: "short landscape phone focused",
+    query: [LANDSCAPE_PHONE_QUERY, COMPOSER_RESTING_CHROME_QUERY, SHORT_HEIGHT_QUERY],
+    state: "focused",
+    cold: false,
+    expectChrome: true,
+  },
+  {
+    name: "Duo inner portrait at rest",
+    query: [MOBILE_QUERY, COMPOSER_RESTING_CHROME_QUERY],
+    state: "resting",
+    cold: false,
+    expectChrome: true,
+  },
+  {
+    name: "Duo inner landscape at rest",
+    query: [LANDSCAPE_PHONE_QUERY, COMPOSER_RESTING_CHROME_QUERY],
+    state: "resting",
+    cold: false,
+    expectChrome: true,
+  },
+  {
+    name: "Duo inner landscape ask-pending",
+    query: [LANDSCAPE_PHONE_QUERY, COMPOSER_RESTING_CHROME_QUERY],
+    state: "ask",
+    cold: false,
+    expectChrome: true,
+  },
+  {
+    name: "tablet portrait at rest",
+    query: [MOBILE_QUERY, TABLET_QUERY, COMPOSER_RESTING_CHROME_QUERY],
+    state: "resting",
+    cold: false,
+    expectChrome: true,
+  },
+  { name: "cold follow-up engaged on phone", query: [MOBILE_QUERY], state: "engaged", cold: true, expectChrome: true },
 ] as const;
 
-// The phone shell keeps model, status, and effort out of the composer in every
-// state; those live in the Overview sheet and Settings (design-system.md
-// section 12). This table is the single owner of that assertion.
-test.each(PHONE_CHROME_CASES)(
-  "the phone composer mounts no model, status, or effort chrome: $name",
-  async ({ query, state, cold }) => {
-    onTestFinished(installMobileViewport(query));
+test.each(MOBILE_TABLET_CHROME_CASES)(
+  "composer mounts model and effort chrome per layout ruling: $name",
+  async ({ query, state, cold, expectChrome }) => {
+    onTestFinished(installMobileViewport([...query]));
+    const reasoningEvener = {
+      ref: "ref_a",
+      mutationStateAuthoritative: true,
+      capabilities: FULL_CAPABILITIES,
+      queue: { revision: 0 },
+      supportsReasoning: true,
+      reasoningEffortLevels: ["low", "medium", "high"],
+      reasoningEffort: "medium",
+    };
     await mountComposer(
       "ref_a",
       cold
         ? {
             status: { type: "notLoaded" },
-            evener: { ref: "ref_a", capabilities: PAST_THREAD_CAPABILITIES, queue: { revision: 0 } },
+            evener: { ...reasoningEvener, capabilities: PAST_THREAD_CAPABILITIES },
           }
         : state === "ask"
-          ? { ...pendingAskTurns(), evener: { ...currentWorkEvener({}), askPending: true } }
-          : {},
+          ? { ...pendingAskTurns(), evener: { ...reasoningEvener, ...currentWorkEvener({}), askPending: true } }
+          : { evener: reasoningEvener },
     );
 
     const card = screen.getByTestId("composer-input-card");
     if (state === "resting") {
       expect(card.getAttribute("data-folded")).toBe("true");
-      expect(card.getAttribute("data-folded-compact")).toBe("true");
+      expect(card.getAttribute("data-folded-compact")).toBe(expectChrome ? null : "true");
+    } else if (state === "focused") {
+      act(() => textarea().focus());
+      await waitFor(() => expect(card.hasAttribute("data-folded")).toBe(false));
+      expect(card.hasAttribute("data-folded-compact")).toBe(false);
     } else if (state === "engaged") {
       act(() => replaceEditorText(textarea(), "draft"));
       await waitFor(() => expect(card.hasAttribute("data-folded")).toBe(false));
@@ -197,12 +270,108 @@ test.each(PHONE_CHROME_CASES)(
       expect(screen.queryByRole("textbox", { name: /message/i })).toBeNull();
     }
 
-    expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
-    expect(screen.queryByTestId("status-row")).toBeNull();
-    expect(screen.queryByTestId("status-row-effort")).toBeNull();
-    expect(screen.getByTestId("session-chrome-menu")).toBeTruthy();
+    if (expectChrome) {
+      expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
+      expect(screen.getByTestId("status-row")).toBeTruthy();
+      expect(screen.getByTestId("status-row-effort")).toBeTruthy();
+    } else {
+      expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+      expect(screen.queryByTestId("status-row")).toBeNull();
+      expect(screen.queryByTestId("status-row-effort")).toBeNull();
+      expect(screen.getByTestId("session-chrome-menu")).toBeTruthy();
+    }
   },
 );
+
+test("narrow phone focus-expanded composer keeps model and effort open while using pickers and collapses on outside click", async () => {
+  onTestFinished(installMobileViewport(MOBILE_QUERY));
+  const user = userEvent.setup();
+  const { fake } = await mountComposerWithHandle("ref_a", {
+    evener: {
+      ref: "ref_a",
+      mutationStateAuthoritative: true,
+      capabilities: FULL_CAPABILITIES,
+      queue: { revision: 0 },
+      supportsReasoning: true,
+      reasoningEffortLevels: ["low", "medium", "high"],
+      reasoningEffort: "medium",
+    },
+  });
+  let effortRequest: unknown = null;
+  fake.on("thread/reasoning-effort/set", (params) => {
+    effortRequest = params;
+    return {};
+  });
+  const editor = textarea();
+  const card = screen.getByTestId("composer-input-card");
+
+  expect(card.getAttribute("data-folded")).toBe("true");
+  expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+
+  act(() => editor.focus());
+  expect(card.hasAttribute("data-folded")).toBe(false);
+  expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
+  const effortSelect = screen.getByRole("combobox", { name: /reasoning effort/i });
+  await user.selectOptions(effortSelect, "high");
+  await waitFor(() => expect(effortRequest).toEqual({ ref: "ref_a", reasoningEffort: "high" }));
+  expect(card.hasAttribute("data-folded")).toBe(false);
+
+  await act(async () => {
+    fireEvent.pointerDown(document.body);
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    fireEvent.click(document.body);
+  });
+  await waitFor(() => expect(card.getAttribute("data-folded")).toBe("true"));
+  expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+});
+
+test("narrow phone focus-expanded composer keeps open while switching model in the Sheet", async () => {
+  onTestFinished(installMobileViewport(MOBILE_QUERY));
+  const user = userEvent.setup();
+  const { fake } = await mountComposerWithHandle("ref_a");
+  let modelRequest: unknown = null;
+  fake.on("model/list", () => ({
+    data: [
+      { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "Sonnet 4.5" },
+      { provider: "openai", model: "gpt-5", displayName: "GPT-5" },
+    ],
+  }));
+  fake.on("thread/model/set", (params) => {
+    modelRequest = params;
+    return {};
+  });
+
+  act(() => textarea().focus());
+  const trigger = screen.getByTestId("model-switch-trigger");
+  await user.click(trigger);
+  const dialog = await screen.findByRole("dialog");
+  await user.click(await within(dialog).findByRole("option", { name: /GPT-5/i }));
+  await waitFor(() => expect(modelRequest).toEqual({ ref: "ref_a", modelProvider: "openai", model: "gpt-5" }));
+  expect(screen.getByTestId("composer-input-card").hasAttribute("data-folded")).toBe(false);
+});
+
+test("mount autofocus on a narrow fine-pointer window keeps the compact resting pill until explicit interaction", async () => {
+  onTestFinished(installMobileViewport([MOBILE_QUERY, "(hover: hover) and (pointer: fine)"]));
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => readResponse("ref_a"));
+  await threadsStore.getState().ensureThread("ref_a");
+  render(
+    <ClientProvider client={fake}>
+      <Composer ref="ref_a" source={createTestComposerSource("ref_a")} focused mountAutofocus />
+    </ClientProvider>,
+  );
+  const editor = await screen.findByRole("textbox", { name: "Message" });
+  const card = screen.getByTestId("composer-input-card");
+  expect(document.activeElement).toBe(editor);
+  expect(card.getAttribute("data-folded")).toBe("true");
+  expect(card.getAttribute("data-folded-compact")).toBe("true");
+  expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+
+  fireEvent.pointerDown(editor, { button: 0, pointerType: "mouse" });
+  expect(card.hasAttribute("data-folded")).toBe(false);
+  expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
+});
 
 test("clearing a focused draft keeps the card open until an outside click", async () => {
   await mountComposerWithHandle("ref_a", { status: { type: "active" } });

@@ -165,8 +165,9 @@
   outline: none;
 }
 
-/* On the Duo cover, an empty, folded composer gives its extra inset back to
- * the transcript. Focus does not change that shape; content does. */
+/* On the Duo cover, an empty, resting folded composer gives its extra inset
+ * back to the transcript. Focusing the editor or entering content unfolds the
+ * card so Model and reasoning effort sit cleanly below the field. */
 @media (min-width: 440px) and (max-width: 500px) and (max-aspect-ratio: 3 / 4) {
   :global([data-composer]) .card {
     padding-bottom: 0;

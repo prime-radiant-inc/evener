@@ -18,6 +18,11 @@ export const PRIMARY_TOUCH_QUERY = "(pointer: coarse) and (hover: none)";
 // Width-only tablet threshold; useIsTabletViewport pairs it with useHasTabletHeight
 // so short landscape phones stay single-pane without unmounting tablets on soft keyboard.
 export const TABLET_QUERY = "(min-width: 768px)";
+// Width floor for resting inline composer chrome (model and effort pickers
+// beside the folded field): covers Duo inner portrait (669px), Duo inner
+// landscape (951px), and tablets (768px+), while narrow phones (320-466px)
+// stay compact at rest and reveal model/effort on focus or draft.
+export const COMPOSER_RESTING_CHROME_QUERY = "(min-width: 600px)";
 export const SHORT_HEIGHT_QUERY = "(max-height: 599px)";
 /** The primary pointer's capability query: fine precision and hover. */
 export const FINE_HOVER_POINTER_QUERY = "(hover: hover) and (pointer: fine)";
@@ -236,6 +241,18 @@ export function useIsTabletViewport(): boolean {
   const tabletWidth = useMediaQuery(TABLET_QUERY);
   const hasTabletHeight = useHasTabletHeight();
   return tabletWidth && hasTabletHeight;
+}
+
+/** Whether the composer rests as a compact menu-only pill and expands on
+ * tap/focus or draft to reveal Model and Effort. True on narrow phones
+ * (<600px wide) and short landscape phones (<600px tall); false on Duo inner
+ * views (669x951, 951x669), tablets, and desktop, which use the desktop
+ * one-line folded chrome ladder at rest. */
+export function useCompactPhoneComposer(): boolean {
+  const isMobile = useIsMobile();
+  const wideEnough = useMediaQuery(COMPOSER_RESTING_CHROME_QUERY);
+  const hasTabletHeight = useHasTabletHeight();
+  return isMobile && !(wideEnough && hasTabletHeight);
 }
 
 export function useWebLayout(): WebLayout {

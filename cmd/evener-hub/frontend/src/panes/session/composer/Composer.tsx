@@ -52,7 +52,7 @@ import { iPhoneHost, tellIPhoneHost, useIPhoneShare } from "../../../shell/iPhon
 import { alignCreateWithComposer } from "../../../shell/rail/alignCreateWithComposer";
 import { paneToURL } from "../../../shell/routing";
 import type { SessionMenuTurnVerbs } from "../../../shell/sessionMenu/SessionMenu";
-import { useIsMobile } from "../../../shell/useIsMobile";
+import { useCompactPhoneComposer, useIsMobile } from "../../../shell/useIsMobile";
 import { useMountAutofocus } from "../../../shell/useMountAutofocus";
 import { useConnectionStore } from "../../../stores/connection";
 import {
@@ -361,14 +361,15 @@ function ComposerWithSubmission({
   const mountedRef = useRef(false);
   const [pendingGoalReplacement, setPendingGoalReplacement] = useState<string | null>(null);
   // Content latches the expanded shape while its editor remains in use. Focus
-  // alone never sets this, so mount autofocus still gets the resting row.
+  // alone never resizes desktop or tablet cards, while narrow phones expand on
+  // explicit editor tap/focus so Model and Effort stay reachable before typing.
   const [contentEngaged, setContentEngaged] = useState(false);
+  const [focusEngaged, setFocusEngaged] = useState(false);
   const hasContentRef = useRef(false);
   const duoCoverLayout = useDuoCoverLayout();
   const landscapePhoneLayout = useLandscapePhoneLayout();
-  // The phone shell's control row is menu-only in every state; model and
-  // effort live in Overview and Settings (design-system.md section 12).
   const phoneShellLayout = isMobile || landscapePhoneLayout;
+  const compactPhoneComposer = useCompactPhoneComposer();
   const appleComposer = isAppleTouchDevice() || !!iPhoneHost();
   const composerRootRef = useRef<HTMLDivElement | null>(null);
 
@@ -394,16 +395,20 @@ function ComposerWithSubmission({
   };
   const reconcileContentEngagement = useCallback((): void => {
     const root = composerRootRef.current;
-    if (!root || outsidePressRef.current || hasContentRef.current) return;
+    if (!root || outsidePressRef.current) return;
     if (isComposerOwned(root, root.ownerDocument.activeElement)) return;
-    setContentEngaged(false);
+    setFocusEngaged(false);
+    if (!hasContentRef.current) setContentEngaged(false);
   }, []);
   const holdComposerPress = (event: ReactPointerEvent<HTMLDivElement>): void => {
     // Only the primary press can hold editing: a right or middle press fires
     // pointerdown but no click, so a hold armed here could never be released.
     if (event.button !== 0) return;
-    if (appleComposer && isEditorEvent(event.target)) {
-      formAnchorRef.current?.toggleAttribute("data-touch-editing", event.pointerType === "touch");
+    if (isEditorEvent(event.target)) {
+      if (appleComposer) {
+        formAnchorRef.current?.toggleAttribute("data-touch-editing", event.pointerType === "touch");
+      }
+      if (compactPhoneComposer) setFocusEngaged(true);
     }
     // Drop the previous press's listeners without its deferred clear: the new
     // press owns the hold from this moment.
@@ -925,7 +930,12 @@ function ComposerWithSubmission({
   // Loading a session lands keyboard focus in its composer: writing the next
   // message is what the pane is for. Mount-only, gated by the seat's focus and
   // its general autofocus policy (see useMountAutofocus for the full rationale).
-  useMountAutofocus(editorRef, focused && mountAutofocus);
+  const mountAutofocusingRef = useMountAutofocus(editorRef, focused && mountAutofocus);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: session ref or leaving compact phone mode resets empty focus expansion
+  useEffect(() => {
+    setFocusEngaged(false);
+  }, [ref, compactPhoneComposer]);
 
   const hasText = text.trim() !== "";
   const hasAttachments = attachments.items.length > 0;
@@ -949,13 +959,15 @@ function ComposerWithSubmission({
   // module). Read before the model's own guard because the session menu's
   // verbs are built above it.
   const showSteer = model !== undefined && controlsFor(model).steer;
-  const resting = !contentEngaged && !hasContent && !mutationWriteStalled;
+  const phoneFocusExpanded = compactPhoneComposer && focusEngaged;
+  const resting = !phoneFocusExpanded && !contentEngaged && !hasContent && !mutationWriteStalled;
   const folded = !askPending && resting;
   const queueDepth = model?.queue?.depth ?? 0;
-  // Steer has one home: the row's own button whenever the card is expanded.
-  // A folded resting row has none, so the menu carries Steer there to drain
-  // the queued work; nothing puts it in both places at once.
-  const steerInline = showSteer && !folded;
+  const contentExpanded = !askPending && (contentEngaged || hasContent || mutationWriteStalled);
+  // Steer has one home: the row's own button once content engages the card.
+  // Resting and empty-focused narrow phone rows omit inline Steer so Model and
+  // Effort keep the row width, while SessionMenu keeps queue draining reachable.
+  const steerInline = showSteer && contentExpanded;
   const menuSteer = showSteer && !steerInline && queueDepth > 0;
   const turnVerbs = useMemo<SessionMenuTurnVerbs>(() => {
     if (!model) return NO_TURN_VERBS;
@@ -1066,18 +1078,18 @@ function ComposerWithSubmission({
   // A resting composer folds to one line below; a draft or attachment keeps
   // the writing space it needs after blur.
   const followUpEngaged = fence.fencedLocal || fence.sendDriven || contentEngaged || hasContent;
-  // Focus alone never changes the composer's size: session autofocus and an
-  // explicit click keep the same resting row. Content restores the full card
-  // and keeps it stable until focus leaves an empty editor.
+  // Focus alone never resizes desktop or tablet cards; narrow phones expand on
+  // tap/focus so Model and Effort stay reachable while keeping a 1-line editor
+  // until content arrives.
   let minLines = 2;
   if (folded || (appleComposer && phoneShellLayout)) minLines = 1;
   else if (ended) minLines = followUpEngaged ? 3 : 1;
-  else if (duoCoverLayout && !followUpEngaged) minLines = 1;
+  else if ((compactPhoneComposer || duoCoverLayout) && !followUpEngaged) minLines = 1;
 
-  // Geometry keys stay keyed to the resting state so the folded card's
-  // measurements do not move. The actions slot never sheds, so Stop stays
-  // reachable while a turn runs.
-  const controlsCollapsed = phoneShellLayout && resting;
+  // Compact phones rest as a single menu-only pill and reveal the full Model
+  // and Effort status row on tap/focus or draft; Duo inner views, tablets, and
+  // desktop keep the inline status row mounted at rest.
+  const controlsCollapsed = compactPhoneComposer && resting;
 
   function updateCompletionTokens(
     masked: string,
@@ -1314,6 +1326,9 @@ function ComposerWithSubmission({
   function handleFollowUpFocus(event: ReactFocusEvent<HTMLDivElement>): void {
     if ((event.target as Element).closest('[role="textbox"]')) {
       formAnchorRef.current?.setAttribute("data-composer-editing", "");
+      if (compactPhoneComposer && !mountAutofocusingRef.current) {
+        setFocusEngaged(true);
+      }
     }
   }
 
@@ -1380,16 +1395,17 @@ function ComposerWithSubmission({
   // accessible name - the naming style follows StatusRow's own
   // status-row-* testids.
   //
-  // The phone shell's leading slot is Attach and the session menu in every
-  // state; the menu placement keeps activity discovery following the pane,
-  // and the status chrome never mounts.
+  // While a compact phone card rests (controlsCollapsed), the leading slot
+  // holds Attach and the session menu so the single-line input stays wide;
+  // focusing or drafting on phone, and every state on Duo inner/tablet/desktop,
+  // mounts leadingChrome with ModelSwitch, ReasoningEffortControl, and the menu.
   const leadingControls = (
     <div
       className={CLASS.leading}
       data-folded={folded ? "true" : undefined}
       data-compact={controlsCollapsed ? "true" : undefined}
     >
-      {phoneShellLayout ? (
+      {controlsCollapsed ? (
         <>
           {attachControl}
           {!askPending && menuChrome}
@@ -1442,7 +1458,7 @@ function ComposerWithSubmission({
           region (PendingRowStack, ConversationBody's trailingRow), so the
           composer's footer carries no message renderings. The queue count
           pill stays a count only (StatusRow's queue depth figure). */}
-      {askPending && (phoneShellLayout ? menuChrome : askChrome)}
+      {askPending && (compactPhoneComposer ? menuChrome : askChrome)}
       {/* Staged attachments. One rendering for every state, so nothing here
           swaps element types under a user mid-gesture - AttachmentTile.tsx's
           own header comment has the mechanism and the bug it closed. */}
