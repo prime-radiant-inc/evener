@@ -1,18 +1,25 @@
 package hub
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -260,6 +267,150 @@ func TestAppThreadLifecycleRestampsScratchDirAfterInitialTurn(t *testing.T) {
 	root, abs, contained, ok := scratchDocTarget(t.Context(), cfg, sessionID, target)
 	if !ok || !contained || root != scratch || abs != target {
 		t.Fatalf("doc target = (%q, %q, %v, %v), want (%q, %q, true, true)", root, abs, contained, ok, scratch, target)
+	}
+}
+
+// TestHubRPCThreadStartWithFileDeliversInitialTurnAndServesScratchDoc exercises
+// a file-bearing thread/start end to end through the hub RPC handler: the file
+// reaches the daemon's initial turn, the start response restamps the scratch
+// directory provisioned during that turn, and /doc/file serves the uploaded bytes.
+func TestHubRPCThreadStartWithFileDeliversInitialTurnAndServesScratchDoc(t *testing.T) {
+	const sessionID = "033snFBSHFr78ZbQQMAf99"
+	root := t.TempDir()
+	scratchBase := t.TempDir()
+	workDir := t.TempDir()
+	proj := filepath.Join(root, "projects", "project-file-start-0000000000")
+	if err := os.MkdirAll(filepath.Join(proj, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-turn session meta has no ScratchTempDir yet (unsandboxed fresh start).
+	if err := schema.SaveSessionMeta(proj, schema.SessionMeta{
+		ID:             sessionID,
+		UpdatedAt:      time.Now(),
+		OriginalPrompt: "starting with file",
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: workDir},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wantBytes := []byte("col,val\nalpha,42\n")
+	wantScratch := scratchTreePath(scratchBase, sessionID, sessionID)
+
+	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{Thread: appwire.Thread{
+			ID:        sessionID,
+			SessionID: sessionID,
+			CWD:       workDir,
+			Source:    "local",
+			Evener: appwire.EvenerThread{
+				Ref:          params.Ref,
+				Capabilities: appwire.ThreadCapabilities{Send: true, FileInput: true},
+			},
+		}}, nil
+	})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadList, func(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+		return appwire.ThreadListResponse{Data: []appwire.Thread{{
+			ID:        sessionID,
+			SessionID: sessionID,
+			Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+		}}}, nil
+	})
+	var receivedInput []appwire.InputItem
+	appserver.HandleTyped(daemon.Router(), appwire.MethodTurnStart, func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+		receivedInput = append([]appwire.InputItem(nil), params.Input...)
+		// Simulate the daemon eagerly provisioning session scratch and materializing
+		// the uploaded file under <scratch>/uploads/<name> during turn 1.
+		uploadsDir := filepath.Join(wantScratch, "uploads")
+		if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
+			return appwire.TurnStartResponse{}, err
+		}
+		for _, item := range params.Input {
+			if item.Type != "file" {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(uploadsDir, item.Name), item.Data, 0o600); err != nil {
+				return appwire.TurnStartResponse{}, err
+			}
+		}
+		if err := schema.SaveSessionMeta(proj, schema.SessionMeta{
+			ID:             sessionID,
+			UpdatedAt:      time.Now(),
+			OriginalPrompt: "starting with file",
+			EnvInfo:        schema.EnvironmentInfo{WorkingDir: workDir},
+			ScratchTempDir: scratchBase,
+		}); err != nil {
+			return appwire.TurnStartResponse{}, err
+		}
+		return appwire.TurnStartResponse{Turn: appwire.Turn{ID: "turn_1"}}, nil
+	})
+
+	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	defer daemonHTTP.Close()
+
+	runDir := t.TempDir()
+	entry := rendezvous.Entry{
+		PID:       os.Getpid(),
+		Protocol:  appwire.ProtocolVersion,
+		Endpoint:  "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"),
+		SourceID:  "local",
+		ThreadID:  sessionID,
+		SessionID: sessionID,
+	}
+	spawner := &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+		writeRendezvous(t, runDir, entry)
+		return entry, nil
+	}}
+	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
+	cfg := testWebConfig(t, hubcore.WebConfig{
+		RunDir:  runDir,
+		Roster:  roster,
+		Spawner: spawner,
+		Past:    newRebuiltPastIndex(t, filepath.Join(root, "projects", "*")),
+	})
+	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	defer hub.Close()
+
+	client := dialHubRPC(t, hub)
+	defer client.Close()
+	mustInitializeHubClient(t, client)
+
+	resp, err := appwiretest.ThreadStart(context.Background(), client, appwire.ThreadStartParams{
+		Model: "openai/gpt-5",
+		CWD:   workDir,
+		Input: []appwire.InputItem{
+			{Type: "text", Text: "inspect [file 1]"},
+			{Type: "file", Name: "report.csv", MediaType: "text/csv", Data: wantBytes, Metadata: map[string]string{"marker": "1"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ThreadStart with file: %v", err)
+	}
+
+	var gotFile *appwire.InputItem
+	for i := range receivedInput {
+		if receivedInput[i].Type == "file" {
+			gotFile = &receivedInput[i]
+			break
+		}
+	}
+	if gotFile == nil {
+		t.Fatalf("initial turn input %+v dropped the attached file", receivedInput)
+	}
+	if gotFile.Name != "report.csv" || !bytes.Equal(gotFile.Data, wantBytes) {
+		t.Fatalf("initial turn file = (%q, %q), want (%q, %q)", gotFile.Name, gotFile.Data, "report.csv", wantBytes)
+	}
+	if resp.Thread.Evener.ScratchDir != wantScratch {
+		t.Fatalf("thread/start response ScratchDir = %q, want %q", resp.Thread.Evener.ScratchDir, wantScratch)
+	}
+
+	uploadedPath := filepath.Join(resp.Thread.Evener.ScratchDir, "uploads", "report.csv")
+	rec := docRawRequest(t, web, sessionID, uploadedPath)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/doc/file for %q returned %d body=%q", uploadedPath, rec.Code, rec.Body.String())
+	}
+	if !bytes.Equal(rec.Body.Bytes(), wantBytes) {
+		t.Fatalf("/doc/file body = %q, want %q", rec.Body.Bytes(), wantBytes)
 	}
 }
 

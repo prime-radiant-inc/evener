@@ -796,8 +796,10 @@ func TestCascadeMixedProducerContractPersistedImages(t *testing.T) {
 	// job:job_034Yk1GvDDcIfx2YJ69mZi_pAjA15faowRs. Its two image_url parts
 	// precede the persistedAttachmentNote from agent/input_message.go:84-103.
 	const prose = "🙂 CASCADE_ROLE_0_SENTINEL CASCADE_MIXED_INPUT (attached image 4: mixed-first.png) /cascade-overlap  /cascade-overlap (attached image 6: mixed-last.png) /cascade-overlap"
-	const attachmentDir = "/tmp/evener-sandbox-2733248851/tmp/evener-hub-test-3446257873/tmp/TestAgentCascadeBrowser1100892311/001/state/evener/projects/evener-hub-test-3446257873-tmp-TestAgentCascadeBrowser1100892311-002-3gQFTj0g49/sessions/034ZKsJDaDRpxQ7GVFY67W/attachments"
-	const note = "<system-notification>The images attached to this message were saved to disk and can be read again later with the read_file tool:\n" + attachmentDir + "/993d22a404947b27-mixed-first.png\n" + attachmentDir + "/993d22a404947b27-mixed-last.png</system-notification>"
+	const uploadsDir = "/tmp/evener-sandbox-2733248851/tmp/evener-hub-test-3446257873/tmp/TestAgentCascadeBrowser1100892311/001/scratch/034ZKsJDaDRpxQ7GVFY67W/034ZKsJDaDRpxQ7GVFY67W/uploads"
+	const note = "<system-notification>Attached files saved in session scratch (use read_file or shell tools to inspect):\n" +
+		"- [image 4] mixed-first.png (image/png, 42 B) at " + uploadsDir + "/mixed-first.png\n" +
+		"- [image 6] mixed-last.png (image/png, 42 B) at " + uploadsDir + "/mixed-last.png</system-notification>"
 	const skillFile = "/project/.agents/skills/cascade-overlap/SKILL.md"
 	parsed, err := plugin.ParseCommand([]byte("---\ndescription: Cascade overlap command fixture\n---\nCASCADE_OVERLAP_COMMAND_BODY args=[$ARGUMENTS]\n"), "cascade-overlap", "")
 	if err != nil {
@@ -856,10 +858,10 @@ func TestCascadeMixedProducerContractPersistedImages(t *testing.T) {
 			input.Content[3].Text = strings.ReplaceAll(note, "mixed-first.png", "other.png")
 		}},
 		{"different attachment directories", func(input *skillGuardMessage, _ *[]skillGuardDocument) {
-			input.Content[3].Text = strings.ReplaceAll(note, attachmentDir+"/993d22a404947b27-mixed-last.png", "/other/sessions/id/attachments/993d22a404947b27-mixed-last.png")
+			input.Content[3].Text = strings.ReplaceAll(note, uploadsDir+"/mixed-last.png", "/other/scratch/uploads/mixed-last.png")
 		}},
-		{"malformed digest", func(input *skillGuardMessage, _ *[]skillGuardDocument) {
-			input.Content[3].Text = strings.ReplaceAll(note, "993d22a404947b27", "not-a-digest")
+		{"wrong attachment directory name", func(input *skillGuardMessage, _ *[]skillGuardDocument) {
+			input.Content[3].Text = strings.ReplaceAll(note, "/uploads/", "/attachments/")
 		}},
 		{"duplicate command", func(input *skillGuardMessage, _ *[]skillGuardDocument) {
 			input.Content = append(input.Content, input.Content[4])
