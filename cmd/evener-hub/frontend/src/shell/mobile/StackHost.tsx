@@ -77,8 +77,8 @@ import { useTopNotesExpanded } from "../../stores/topNotes";
 import { Chevron, IconButton } from "../../widgets";
 import { ActivitySidebar } from "../activitybar/ActivitySidebar";
 import {
-  activitySidebarReturnFocusTarget,
   activitySidebarStore,
+  scheduleActivitySidebarReturnFocus,
   useActivitySidebarStore,
 } from "../activitybar/activitySidebarStore";
 import { attentionEntryOwnsReader, goBackInAttentionHistory, publishFocusedPaneURL } from "../attentionHistory";
@@ -436,7 +436,13 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const welcomeLauncher =
     !singlePane && !tabletSplit && !routeDeferred && (focusedPane === null || focusedPane.type === "welcome");
   const sessionsEdge = !singlePane && edgeToolbar && hasIPhoneSessionsToolbar();
-  const webDrawerEdge = !singlePane ? homeScreenEdge : null;
+  const overviewReturnFrameRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (overviewReturnFrameRef.current !== null) cancelAnimationFrame(overviewReturnFrameRef.current);
+    },
+    [],
+  );
   const sidebarWidth = usePrefsStore((s) => s.sidebarWidth);
   const boardMaxWidth = Math.min(
     SIDEBAR_WIDTH_MAX,
@@ -1112,14 +1118,12 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   ) : null;
 
   const goBack = isPanelPane ? handlePanelBack : (paneBack ?? handleBack);
-  const workspaceGutterMode: EdgeGutterMode =
-    focusedSessionRef !== undefined ? "session" : showBack ? "navigation" : "welcome";
+  let workspaceGutterMode: EdgeGutterMode = "welcome";
+  if (focusedSessionRef !== undefined) workspaceGutterMode = "session";
+  else if (showBack) workspaceGutterMode = "navigation";
   const closeOverviewFromGutter = () => {
     activitySidebarStore.getState().close();
-    requestAnimationFrame(() => {
-      if (!activitySidebarStore.getState().open)
-        activitySidebarReturnFocusTarget(activitySidebarStore.getState().tab)?.focus();
-    });
+    scheduleActivitySidebarReturnFocus(overviewReturnFrameRef);
   };
   const openSessionsFromOverviewGutter = () => {
     activitySidebarStore.getState().close();
@@ -1299,7 +1303,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               <EdgeGutterRail
                 edge={homeEdge}
                 mode="overview"
-                overviewActive
                 sessionsActive={false}
                 sessionsLabel={tabletSplit ? "Board" : "Sessions"}
                 needsYou={needsYou}
@@ -1315,7 +1318,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
           rail={homeEdge ? <RailCreateActionProvider value={true}>{railSlot}</RailCreateActionProvider> : railSlot}
           open={panelOpen}
           onClose={closePanel}
-          toolbarEdge={sessionsEdge ? "system" : webDrawerEdge}
+          toolbarEdge={sessionsEdge ? "system" : null}
           compactHeader={Boolean(homeEdge)}
           edgeGutter={
             homeEdge ? (

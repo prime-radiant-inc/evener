@@ -12,7 +12,6 @@ export interface EdgeGutterRailProps {
   edge: EdgeGutterEdge;
   mode: EdgeGutterMode;
   sessionsActive?: boolean;
-  overviewActive?: boolean;
   needsYou?: number;
   sessionsLabel?: "Sessions" | "Board";
   sessionsTestId?: string;
@@ -43,7 +42,6 @@ export function EdgeGutterRail({
   edge,
   mode,
   sessionsActive = mode === "sessions-drawer",
-  overviewActive = mode === "overview",
   needsYou = 0,
   sessionsLabel = "Sessions",
   sessionsTestId,
@@ -58,6 +56,7 @@ export function EdgeGutterRail({
 }: EdgeGutterRailProps) {
   const openRailDestination = useOpenRailDestination();
   const handleSettings = onSettings ?? (() => openRailDestination("settings"));
+  const overviewActive = mode === "overview";
   const showBadge = !sessionsActive && needsYou > 0;
 
   return (
@@ -67,7 +66,6 @@ export function EdgeGutterRail({
       aria-orientation="vertical"
       hidden={hidden}
       data-home-toolbar={edge}
-      data-edge-gutter-mode={mode}
       className={CLASS.rail}
     >
       {mode === "sessions-drawer" && onNewSession && (

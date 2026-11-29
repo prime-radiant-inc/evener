@@ -150,6 +150,11 @@ export function OverlayPanel({
   const headerClass = [CLASS.header, headerClassName, hasHeaderActions && CLASS.headerWithActions]
     .filter(Boolean)
     .join(" ");
+  const heading = (
+    <h2 id={titleId} className={shown.hideHeader ? CLASS.visuallyHidden : CLASS.title}>
+      {shown.title}
+    </h2>
+  );
   const closeButton = <IconButton label="Close" icon={<CloseIcon />} variant="quiet" size="xs" onClick={onClose} />;
 
   function handleScrimMouseDown(event: MouseEvent<HTMLDivElement>) {
@@ -214,14 +219,10 @@ export function OverlayPanel({
         >
           {shown.handle}
           {shown.hideHeader ? (
-            <h2 id={titleId} className={CLASS.visuallyHidden}>
-              {shown.title}
-            </h2>
+            heading
           ) : (
             <header className={headerClass} {...headerProps}>
-              <h2 id={titleId} className={CLASS.title}>
-                {shown.title}
-              </h2>
+              {heading}
               {hasHeaderActions && (
                 <div className={CLASS.headerActions}>
                   {shown.headerActions}

@@ -48,10 +48,6 @@
   overflow: auto;
 }
 
-.panel:focus {
-  outline: none;
-}
-
 .header {
   padding: var(--space-4) var(--space-7) var(--space-3) var(--space-4);
   background: var(--surface-inset);

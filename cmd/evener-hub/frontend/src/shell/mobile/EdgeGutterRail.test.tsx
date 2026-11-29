@@ -14,7 +14,6 @@ test.each(ALL_MODES)(
           edge={edge}
           mode={mode}
           sessionsActive={mode === "sessions-drawer"}
-          overviewActive={mode === "overview"}
           onToggleSessions={vi.fn()}
           onToggleOverview={vi.fn()}
           onFind={vi.fn()}
@@ -73,7 +72,6 @@ test("overview mode orders Overview (aria-pressed=true), Sessions top-to-bottom"
     <EdgeGutterRail
       edge="right"
       mode="overview"
-      overviewActive
       onToggleOverview={onToggleOverview}
       onToggleSessions={onToggleSessions}
     />,

@@ -2878,7 +2878,7 @@ test("non-gutter Duo inner portrait XL PWA does not apply the phantom .inside dr
     await screen.findByTestId("topbar-title");
     await openSessionsPanel(user);
     const dialog = screen.getByRole("dialog", { name: "Sessions" });
-    const panelCss = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "MobilePanel.module.css"), "utf8");
+    const panelCss = readModuleCss(import.meta.url, "MobilePanel.module.css");
     expect(panelCss).not.toMatch(/\.inside\b/);
     expect(dialog.className).not.toMatch(/inside/);
     expect(within(dialog).queryByRole("toolbar")).toBeNull();

@@ -11,7 +11,7 @@ export interface MobilePanelProps {
   open: boolean;
   onClose: () => void;
   onOpen?: () => void;
-  toolbarEdge?: "left" | "right" | "system" | null;
+  toolbarEdge?: "system" | null;
   edgeGutter?: ReactNode;
   compactHeader?: boolean;
 }

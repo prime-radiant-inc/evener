@@ -48,6 +48,8 @@ import styles from "./activitybar.module.css";
 import {
   activitySidebarReturnFocusTarget,
   activitySidebarStore,
+  restoreActivitySidebarReturnFocus,
+  scheduleActivitySidebarReturnFocus,
   useActivitySidebarScopeRef,
   useActivitySidebarStore,
 } from "./activitySidebarStore";
@@ -229,16 +231,16 @@ export function ActivitySidebar({
       returnToChip.current = true;
       return;
     }
-    if (returnFrame.current !== null) cancelAnimationFrame(returnFrame.current);
     // The phone shell must reveal its underlying pane before selecting a
     // visible return control. A newer opening keeps ownership of focus.
-    const restore = () => {
-      returnFrame.current = null;
-      if (!activitySidebarStore.getState().open)
-        activitySidebarReturnFocusTarget(activitySidebarStore.getState().tab)?.focus();
-    };
-    if (mobile) returnFrame.current = requestAnimationFrame(restore);
-    else restore();
+    if (mobile) scheduleActivitySidebarReturnFocus(returnFrame);
+    else {
+      if (returnFrame.current !== null) {
+        cancelAnimationFrame(returnFrame.current);
+        returnFrame.current = null;
+      }
+      restoreActivitySidebarReturnFocus();
+    }
   }, [mobile]);
   // Narrow subscriptions: re-render on the resources map (nav data) or the
   // scope's ref, not on every store touch.

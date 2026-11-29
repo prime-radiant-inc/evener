@@ -227,25 +227,7 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
             `past the ${header.mode === "sheet" ? "drawer" : "rail"}'s ${containerRight.toFixed(1)}px edge`,
         );
       }
-      if ((standalone || hosted) && i > 0) {
-        const previous = header.items[i - 1];
-        const besideList = box.left >= Math.max(header.filterRight, header.newSessionRight);
-        const sameColumn = i === 1 || Math.abs(box.left + box.width / 2 - previous.left - previous.width / 2) <= 1;
-        if (
-          !(
-            besideList &&
-            sameColumn &&
-            box.width >= 44 &&
-            box.height >= 44 &&
-            box.top >= previous.bottom &&
-            box.bottom <= viewport.height
-          )
-        ) {
-          throw new Error(
-            `installed Sessions drawer: ${labels[i]} must fit its trailing column: ${JSON.stringify(header)}`,
-          );
-        }
-      } else if (i > 0) {
+      if (i > 0) {
         const previous = header.items[i - 1];
         if (
           previous.right > box.left ||
