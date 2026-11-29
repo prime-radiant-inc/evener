@@ -469,6 +469,26 @@ test("routes LANDSCAPE_PHONE_QUERY to mobile and notifies subscribers on change"
   expect(transcriptDisplayStore.getState().viewport).toBe("desktop");
   expect(directListener).toHaveBeenCalledTimes(2);
 
+  // A 960x740 wide touch tablet whose soft keyboard shrinks layout height <= 700px
+  // (making LANDSCAPE_PHONE_QUERY match) stays on the desktop host because its
+  // keyboard-independent screen short side exceeds 700px; the 951x669 Duo still
+  // routes to mobile.
+  const originalScreen = window.screen;
+  try {
+    Object.defineProperty(window, "screen", { configurable: true, value: { width: 960, height: 740 } });
+    act(() => landscapeList.emit(true));
+    expect(isMobileViewport()).toBe(false);
+    expect(result.current).toBe(false);
+
+    Object.defineProperty(window, "screen", { configurable: true, value: { width: 951, height: 669 } });
+    act(() => landscapeList.emit(false));
+    act(() => landscapeList.emit(true));
+    expect(isMobileViewport()).toBe(true);
+    expect(result.current).toBe(true);
+  } finally {
+    Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
+  }
+
   stop();
   unmount();
   resetTranscriptDisplayStoreForTests();

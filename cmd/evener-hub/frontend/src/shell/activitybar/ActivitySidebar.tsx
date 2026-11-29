@@ -352,7 +352,13 @@ export function ActivitySidebar({
     ? clampOverviewWidth(overviewWidth, viewportWidth, minWidth, activeRailWidth)
     : OVERVIEW_WIDTH_DEFAULT;
   useEffect(() => {
+    const active = typeof document === "undefined" ? null : document.activeElement;
+    const focusInYieldingRail =
+      shouldYieldRail && active instanceof HTMLElement && active.closest("[data-sidebar-rail]") !== null;
     chromeStore.getState().setRailYieldedForOverview(shouldYieldRail);
+    if (focusInYieldingRail) {
+      hideButton.current?.focus();
+    }
   }, [shouldYieldRail]);
   const Body = scope === null ? null : activityTabSpec(tab).Body;
   const tabOptions =

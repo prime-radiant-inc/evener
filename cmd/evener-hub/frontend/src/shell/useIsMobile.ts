@@ -161,10 +161,25 @@ export function useHomeScreenEdge(): "left" | "right" | null {
 
 const MOBILE_ROUTING_QUERIES = [MOBILE_QUERY, LANDSCAPE_PHONE_QUERY] as const;
 
+function isKeyboardIndependentLandscapePhone(): boolean {
+  if (!snapshot(LANDSCAPE_PHONE_QUERY)) return false;
+  if (typeof window !== "undefined" && window.screen) {
+    const { width, height } = window.screen;
+    // A wide touch tablet (900-1000px x >700px) only matches LANDSCAPE_PHONE_QUERY
+    // when interactive-widget=resizes-content shrinks the layout viewport below
+    // 700px for the soft keyboard; keep it on the desktop host while preserving
+    // the 951x669 Duo (short side 669 <= 700) and landscape phones (390/430).
+    if (width > 0 && height > 0 && Math.min(width, height) > 700) return false;
+  }
+  return true;
+}
+
 /** The exact layout query shared by the shell and transcript-display state. */
 export function isMobileViewport(): boolean {
   return (
-    MOBILE_ROUTING_QUERIES.some((query) => snapshot(query)) || (isHomeScreenWindow() && workspaceViewportWidth() < 900)
+    snapshot(MOBILE_QUERY) ||
+    isKeyboardIndependentLandscapePhone() ||
+    (isHomeScreenWindow() && workspaceViewportWidth() < 900)
   );
 }
 

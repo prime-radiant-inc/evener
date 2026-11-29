@@ -457,10 +457,15 @@ describe("transient dual-sidebar yield for Overview", () => {
       if (!railBody) throw new Error("missing rail scroll body");
       railBody.scrollTop = 240;
 
-      // Opening Overview yields the 360px rail transiently while leaving persisted sidebarHidden untouched.
+      // Opening Overview while focus sits inside the yielding rail (e.g. row actions menu)
+      // hands focus to Hide Overview instead of leaving it inside the inert rail.
+      const hideSidebarBtn = screen.getByRole("button", { name: "Hide sidebar" });
+      hideSidebarBtn.focus();
+      expect(document.activeElement).toBe(hideSidebarBtn);
       act(() => activitySidebarStore.getState().openWith("about"));
       const overview = await screen.findByTestId("activity-sidebar");
       expect(chromeStore.getState().railYieldedForOverview).toBe(true);
+      expect(document.activeElement).toBe(within(overview).getByRole("button", { name: "Hide Overview" }));
       expect(screen.queryByRole("complementary", { name: "Sessions" })).toBeNull();
       expect(screen.getByRole("button", { name: /show sidebar/i })).toBeTruthy();
       expect(prefsStore.getState().sidebarHidden).toBe(false);
@@ -513,14 +518,16 @@ describe("transient dual-sidebar yield for Overview", () => {
         expect(document.activeElement?.closest("[inert]")).toBeNull();
       });
 
-      // Firing ⌘B while focus is outside Overview preserves that focused control.
+      // Firing ⌘B while focus is outside Overview preserves that focused control,
+      // and opening Overview while focus sits outside the rail preserves that opener too.
       const externalButton = document.createElement("button");
       externalButton.textContent = "Outside";
       document.body.appendChild(externalButton);
       try {
+        externalButton.focus();
         act(() => activitySidebarStore.getState().openWith("about"));
         await screen.findByTestId("activity-sidebar");
-        externalButton.focus();
+        expect(document.activeElement).toBe(externalButton);
         act(() => {
           window.dispatchEvent(
             new KeyboardEvent("keydown", { key: "b", metaKey: true, bubbles: true, cancelable: true }),
