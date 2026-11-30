@@ -469,6 +469,18 @@ func darwinOpenVnode(out []byte, pid string, device uint64, inode string) bool {
 	return found && !bad && process == pid
 }
 
+func (m *Manager) darwinMappedExecutablePaths(ctx context.Context, host hostreg.Host, pid string) ([]string, error) {
+	out, err := m.ownerRead(ctx, host, "lsof -a -p "+pid+" -d txt -F pftn")
+	if err != nil {
+		return nil, err
+	}
+	mapped, ok := darwinMappedExecutables(out, pid)
+	if !ok {
+		return nil, fmt.Errorf("darwin mapped executable unavailable for pid %s", pid)
+	}
+	return mapped, nil
+}
+
 // verifyLegacyDarwinBareExecutable verifies a legacy macOS predecessor launched
 // with a bare PATH name (such as `evener hub` from an interactive shell whose
 // PATH included ~/.local/bin, omitted by non-interactive SSH). On Darwin,
@@ -477,13 +489,9 @@ func darwinOpenVnode(out []byte, pid string, device uint64, inode string) bool {
 // a mapped executable matches the confirmed install target and return the
 // verified absolute path for config inspection and relaunch.
 func (m *Manager) verifyLegacyDarwinBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
-	out, err := m.ownerRead(ctx, host, "lsof -a -p "+pid+" -d txt -F pftn")
+	mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
 	if err != nil {
 		return "", err
-	}
-	mapped, ok := darwinMappedExecutables(out, pid)
-	if !ok {
-		return "", fmt.Errorf("darwin mapped executable unavailable for pid %s", pid)
 	}
 	expected, err := m.expectedHubExecutable(ctx, host)
 	if err != nil {
@@ -507,13 +515,7 @@ func (m *Manager) verifyLegacyDarwinBareExecutable(ctx context.Context, host hos
 		return "", fmt.Errorf("%w: host %q running Darwin executable does not match configured target %q; refusing to restart it",
 			errOwnerSelectionMismatch, host.Name, expected)
 	}
-	if p := strings.TrimSpace(host.EvenerPath); path.IsAbs(p) {
-		return p, nil
-	}
-	if p := strings.TrimSpace(m.resolvedTarget(host.Name)); path.IsAbs(p) {
-		return p, nil
-	}
-	return expected, nil
+	return m.verifiedLaunchExecutablePath(host, expected), nil
 }
 
 func darwinMappedExecutables(out []byte, pid string) ([]string, bool) {

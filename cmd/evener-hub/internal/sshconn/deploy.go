@@ -1593,13 +1593,9 @@ func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.
 
 func (m *Manager) discoverProcessExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (string, error) {
 	if facts.OS == "darwin" {
-		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "lsof -a -p "+pid+" -d txt -F pftn"), nil)
+		mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
 		if err != nil {
 			return "", err
-		}
-		mapped, ok := darwinMappedExecutables(out, pid)
-		if !ok {
-			return "", errors.New("darwin mapped executable unavailable")
 		}
 		wantBase := path.Base(argv0)
 		for _, cand := range mapped {
@@ -1612,19 +1608,7 @@ func (m *Manager) discoverProcessExecutable(ctx context.Context, host hostreg.Ho
 		}
 		return "", errors.New("no matching darwin mapped executable")
 	}
-	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "readlink /proc/"+pid+"/exe"), nil)
-	if err != nil {
-		return "", err
-	}
-	rawExe, err := ownerPathOutput(out)
-	if err != nil {
-		return "", err
-	}
-	exe := strings.TrimSuffix(rawExe, " (deleted)")
-	if !path.IsAbs(exe) {
-		return "", errors.New("process executable is not absolute")
-	}
-	return exe, nil
+	return m.procExePath(ctx, host, pid)
 }
 
 func (m *Manager) discoverLaunchSymlinkForCanonical(ctx context.Context, host hostreg.Host, argv0, canonical string) string {
@@ -1767,10 +1751,8 @@ func psHubPIDs(out []byte, user string, allowSpacedPaths bool) []string {
 		if len(fields) < 3 || fields[1] != user {
 			continue
 		}
-		if _, err := hubArgvFromCommandLine(strings.Join(fields[2:], " ")); err != nil {
-			if !allowSpacedPaths || !slices.Contains(fields[2:], "hub") {
-				continue
-			}
+		if _, err := hubArgvFromCommandLine(strings.Join(fields[2:], " ")); err != nil && (!allowSpacedPaths || !slices.Contains(fields[2:], "hub")) {
+			continue
 		}
 		if _, err := numericPID(fields[0]); err != nil {
 			continue

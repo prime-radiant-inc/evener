@@ -1035,13 +1035,7 @@ func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.H
 		host.EvenerPath = target
 		m.setResolvedTarget(host.Name, target)
 	}
-	probeFacts := facts
-	probeFacts.LaunchCheckKnown = false
-	probeFacts.HubEndpointSchema = 0
-	probeFacts.Protocol = ""
-	probeFacts.LaunchFlags = nil
-	probeFacts.Version = ""
-	after, err := m.reReadLaunchContract(ctx, *host, probeFacts)
+	after, err := m.reReadLaunchContract(ctx, *host, facts.withoutLaunchContract())
 	if after.LaunchCheckKnown && appwire.NewerProtocolVersion(after.Protocol) {
 		return facts, fmt.Errorf("%w: host %q's installed executable speaks %q, newer than this controller's %q; update the controller instead of downgrading the host",
 			ErrHostProtocolNewer, host.Name, after.Protocol, appwire.ProtocolVersion)

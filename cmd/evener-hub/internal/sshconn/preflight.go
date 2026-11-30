@@ -72,6 +72,18 @@ type Preflight struct {
 	EvenerPath string
 }
 
+// withoutLaunchContract returns a copy with cached launch-contract fields
+// cleared so a post-install re-probe cannot inherit stale pre-install schema or
+// protocol fields when the remote launch-check fails.
+func (p Preflight) withoutLaunchContract() Preflight {
+	p.LaunchCheckKnown = false
+	p.HubEndpointSchema = 0
+	p.Protocol = ""
+	p.LaunchFlags = nil
+	p.Version = ""
+	return p
+}
+
 // osArchTargetsSupported reports whether a build ships for this target. Only
 // linux/amd64 and darwin/arm64 do (.goreleaser.yml; install.sh:39-45).
 func targetSupported(goos, goarch string) bool {

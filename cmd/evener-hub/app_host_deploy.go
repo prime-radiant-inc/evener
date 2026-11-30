@@ -445,24 +445,18 @@ func (m *hubHostManager) probeLegacyDeployUnderGate(ctx context.Context, entry h
 		return epoch, "", sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, fmt.Sprintf(
 			"host %q: no channel-free SSH preflight is wired for the legacy upgrade", entry.Name))
 	}
-	target, facts, err, targetErr := m.probeLegacyTarget(ctx, entry)
-	if targetErr != nil {
-		return epoch, "", sshconn.Preflight{}, appwire.StaleEntry(appwire.StaleEntryBindingTarget, fmt.Sprintf(
-			"host %q: the deploy target this operation resolved no longer resolves: %v", entry.Name, targetErr))
+	probe := m.probeLegacyTarget(ctx, entry)
+	if refusal, refused := checkDetachedLegacyProbe(entry.Name, probe, !stillAttached); refused {
+		switch refusal.planReason {
+		case appwire.HostPlanReasonTargetMissingPrereq:
+			return epoch, "", sshconn.Preflight{}, appwire.StaleEntry(appwire.StaleEntryBindingTarget, refusal.message)
+		case appwire.HostPlanReasonRefreshFailed:
+			return epoch, "", sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, refusal.message)
+		default:
+			return epoch, "", sshconn.Preflight{}, appwire.HostDetached(refusal.message)
+		}
 	}
-	if err != nil && !legacyPreflightUsable(facts, err) {
-		return epoch, "", sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, fmt.Sprintf(
-			"host %q's channel-free preflight failed: %v", entry.Name, err))
-	}
-	if !stillAttached && !errors.Is(err, sshconn.ErrEndpointMigration) && facts.ExecutableMissing {
-		return epoch, "", sshconn.Preflight{}, appwire.HostDetached(fmt.Sprintf(
-			"host %q has no installed evener binary; connect it to provision it first", entry.Name))
-	}
-	if !stillAttached && !errors.Is(err, sshconn.ErrEndpointMigration) && facts.HubEndpointSchema >= hubendpoint.SchemaVersion {
-		return epoch, "", sshconn.Preflight{}, appwire.HostDetached(fmt.Sprintf(
-			"host %q now supports managed endpoints (schema %d); connect it and re-plan", entry.Name, facts.HubEndpointSchema))
-	}
-	return epoch, target, facts, nil
+	return epoch, probe.target, probe.facts, nil
 }
 
 // createOperationRecord is §6 step 4's atomic write. For a deploy it re-reads
@@ -1097,16 +1091,20 @@ func (r *opRun) deployLegacy(plan *opPlan, beforeMutation func() error) error {
 }
 
 func (m *hubHostManager) runLegacyRestartStep(ctx context.Context, id string, entry hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (sshconn.RestartResult, error) {
-	if m.cfg.restartLegacyHostWithResult == nil && m.cfg.restartHostWithResult == nil && m.cfg.restartHost == nil {
+	return m.runRestartStepWithResult(ctx, id, entry, facts, beforeMutation, true)
+}
+
+func (m *hubHostManager) runRestartStepWithResult(ctx context.Context, id string, entry hostreg.Host, facts sshconn.Preflight, beforeMutation func() error, legacy bool) (sshconn.RestartResult, error) {
+	if (!legacy || m.cfg.restartLegacyHostWithResult == nil) && m.cfg.restartHostWithResult == nil && m.cfg.restartHost == nil {
 		return sshconn.RestartResult{}, errors.New("this hub has no restart step wired, so the operation cannot run")
 	}
 	m.recordProgress(id, "restarting the host")
 	var result sshconn.RestartResult
 	var err error
 	switch {
-	case m.cfg.restartLegacyHostWithResult != nil:
+	case legacy && m.cfg.restartLegacyHostWithResult != nil:
 		result, err = m.cfg.restartLegacyHostWithResult(ctx, entry, facts, beforeMutation)
-	case m.cfg.restartHostWithResult != nil:
+	case legacy && m.cfg.restartHostWithResult != nil:
 		result, err = m.cfg.restartHostWithResult(ctx, entry, facts, beforeMutation)
 	default:
 		var target string
@@ -1573,13 +1571,8 @@ func (m *hubHostManager) runRestartStep(ctx context.Context, id string, entry ho
 	if m.cfg.restartHost == nil {
 		return "", errors.New("this hub has no restart step wired, so the operation cannot run")
 	}
-	m.recordProgress(id, "restarting the host")
-	target, err := m.cfg.restartHost(ctx, entry, facts, beforeMutation)
-	if err != nil {
-		return "", err
-	}
-	m.recordProgress(id, "restart verified healthy")
-	return target, nil
+	res, err := m.runRestartStepWithResult(ctx, id, entry, facts, beforeMutation, false)
+	return res.TargetVersion, err
 }
 
 // The SSH manager may retain this validator after the worker finishes. Capture

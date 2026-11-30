@@ -297,13 +297,7 @@ func (m *Manager) resolveLinuxOwnerWithMode(ctx context.Context, host hostreg.Ho
 	return owner.clone(), nil
 }
 
-// verifyLegacyLinuxBareExecutable verifies a legacy Linux predecessor launched
-// with a bare PATH name (such as `evener hub` from an interactive shell whose
-// PATH included ~/.local/bin, omitted by non-interactive SSH). It reads
-// /proc/<pid>/exe, strips Linux's post-rename " (deleted)" suffix, proves the
-// backing executable matches the confirmed install target, and returns the
-// verified absolute path for config inspection and relaunch.
-func (m *Manager) verifyLegacyLinuxBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
+func (m *Manager) procExePath(ctx context.Context, host hostreg.Host, pid string) (string, error) {
 	out, err := m.ownerRead(ctx, host, "readlink /proc/"+pid+"/exe")
 	if err != nil {
 		return "", err
@@ -316,13 +310,34 @@ func (m *Manager) verifyLegacyLinuxBareExecutable(ctx context.Context, host host
 	if !path.IsAbs(exe) {
 		return "", fmt.Errorf("process executable %q is not absolute", rawExe)
 	}
+	return exe, nil
+}
+
+func (m *Manager) verifiedLaunchExecutablePath(host hostreg.Host, fallback string) string {
+	if p := strings.TrimSpace(host.EvenerPath); path.IsAbs(p) {
+		return p
+	}
+	if p := strings.TrimSpace(m.resolvedTarget(host.Name)); path.IsAbs(p) {
+		return p
+	}
+	return fallback
+}
+
+// verifyLegacyLinuxBareExecutable verifies a legacy Linux predecessor launched
+// with a bare PATH name (such as `evener hub` from an interactive shell whose
+// PATH included ~/.local/bin, omitted by non-interactive SSH). It reads
+// /proc/<pid>/exe, strips Linux's post-rename " (deleted)" suffix, proves the
+// backing executable matches the confirmed install target, and returns the
+// verified absolute path for config inspection and relaunch.
+func (m *Manager) verifyLegacyLinuxBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
+	exe, err := m.procExePath(ctx, host, pid)
+	if err != nil {
+		return "", err
+	}
 	if err := m.hubExecutableMatches(ctx, host, exe); err != nil {
 		return "", err
 	}
-	if p := strings.TrimSpace(host.EvenerPath); path.IsAbs(p) {
-		return p, nil
-	}
-	return exe, nil
+	return m.verifiedLaunchExecutablePath(host, exe), nil
 }
 
 // A slash-relative argv[0] is relative to the process, not the SSH login cwd.

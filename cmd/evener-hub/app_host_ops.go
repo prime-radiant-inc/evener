@@ -662,31 +662,14 @@ func (m *hubHostManager) planDetachedLegacy(ctx context.Context, name string, en
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
 			fmt.Sprintf("no channel-free SSH preflight is wired for host %q", name), false, "")
 	}
-	target, facts, err, targetErr := m.probeLegacyTarget(ctx, entry)
-	if targetErr != nil {
-		return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
-			fmt.Sprintf("host %q's legacy deploy target is unusable: %v", name, targetErr), false, "")
-	}
-	if err != nil && !legacyPreflightUsable(facts, err) {
-		return planNoToken(appwire.HostPlanReasonRefreshFailed,
-			fmt.Sprintf("refreshing host %q's legacy preflight facts failed: %v", name, err), false, "")
-	}
-	if !errors.Is(err, sshconn.ErrEndpointMigration) && facts.ExecutableMissing {
-		return planNoToken(appwire.HostPlanReasonUnattached,
-			fmt.Sprintf("host %q has no installed evener binary; connect it to provision it first", name), false, "")
-	}
-	if !errors.Is(err, sshconn.ErrEndpointMigration) && facts.HubEndpointSchema >= hubendpoint.SchemaVersion {
-		return planNoToken(appwire.HostPlanReasonUnattached,
-			fmt.Sprintf("host %q already supports managed endpoints (schema %d); connect it and run ordinary Deploy", name, facts.HubEndpointSchema), false, "")
-	}
-	if target == "" {
-		return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
-			fmt.Sprintf("host %q's legacy deploy target is unusable", name), false, "")
+	probe := m.probeLegacyTarget(ctx, entry)
+	if refusal, refused := checkDetachedLegacyProbe(name, probe, true); refused {
+		return planNoToken(refusal.planReason, refusal.message, false, "")
 	}
 	return m.mintLegacyUpgrade(ctx, name, planMintInputs{
 		entry:          entry,
-		facts:          hostPlanFactsFromPreflight(entry, facts, time.Now().UTC()),
-		target:         target,
+		facts:          hostPlanFactsFromPreflight(entry, probe.facts, time.Now().UTC()),
+		target:         probe.target,
 		sequenceBefore: sequenceBefore,
 		attached:       false,
 		legacyDetached: true,
@@ -694,26 +677,77 @@ func (m *hubHostManager) planDetachedLegacy(ctx context.Context, name string, en
 	})
 }
 
+type legacyTargetProbe struct {
+	target       string
+	facts        sshconn.Preflight
+	preflightErr error
+	targetErr    error
+}
+
+type detachedLegacyRefusal struct {
+	planReason string
+	message    string
+}
+
 // probeLegacyTarget resolves the host's legacy deploy target before judging
 // endpoint-schema eligibility: when evener_path is unset and a default binary
 // already speaks the current schema while an older hub runs from another
 // prefix, running-process discovery finds that target and re-probes its launch
 // contract so eligibility reflects the executable that would be upgraded.
-func (m *hubHostManager) probeLegacyTarget(ctx context.Context, entry hostreg.Host) (target string, facts sshconn.Preflight, preflightErr, targetErr error) {
-	facts, preflightErr = m.cfg.legacyPreflight(ctx, entry)
+func (m *hubHostManager) probeLegacyTarget(ctx context.Context, entry hostreg.Host) legacyTargetProbe {
+	facts, preflightErr := m.cfg.legacyPreflight(ctx, entry)
 	if preflightErr != nil && !legacyPreflightUsable(facts, preflightErr) {
-		return "", facts, preflightErr, nil
+		return legacyTargetProbe{facts: facts, preflightErr: preflightErr}
 	}
-	target, targetErr = m.legacyTargetFor(ctx, entry, facts)
+	target, targetErr := m.legacyTargetFor(ctx, entry, facts)
 	if targetErr != nil || target == "" {
-		return "", facts, preflightErr, targetErr
+		return legacyTargetProbe{facts: facts, preflightErr: preflightErr, targetErr: targetErr}
 	}
 	if strings.TrimSpace(entry.EvenerPath) == "" && target != strings.TrimSpace(facts.EvenerPath) {
 		targetEntry := entry
 		targetEntry.EvenerPath = target
 		facts, preflightErr = m.cfg.legacyPreflight(ctx, targetEntry)
 	}
-	return target, facts, preflightErr, nil
+	return legacyTargetProbe{target: target, facts: facts, preflightErr: preflightErr}
+}
+
+// checkDetachedLegacyProbe applies the single eligibility policy shared by
+// legacy Plan and legacy Deploy revalidation. checkDetachedEligibility gates
+// the detached-only missing-executable and already-endpoint-capable refusals.
+func checkDetachedLegacyProbe(name string, probe legacyTargetProbe, checkDetachedEligibility bool) (detachedLegacyRefusal, bool) {
+	if probe.targetErr != nil {
+		return detachedLegacyRefusal{
+			planReason: appwire.HostPlanReasonTargetMissingPrereq,
+			message:    fmt.Sprintf("host %q's legacy deploy target is unusable: %v", name, probe.targetErr),
+		}, true
+	}
+	if probe.preflightErr != nil && !legacyPreflightUsable(probe.facts, probe.preflightErr) {
+		return detachedLegacyRefusal{
+			planReason: appwire.HostPlanReasonRefreshFailed,
+			message:    fmt.Sprintf("refreshing host %q's legacy preflight facts failed: %v", name, probe.preflightErr),
+		}, true
+	}
+	if checkDetachedEligibility && !errors.Is(probe.preflightErr, sshconn.ErrEndpointMigration) {
+		if probe.facts.ExecutableMissing {
+			return detachedLegacyRefusal{
+				planReason: appwire.HostPlanReasonUnattached,
+				message:    fmt.Sprintf("host %q has no installed evener binary; connect it to provision it first", name),
+			}, true
+		}
+		if probe.facts.HubEndpointSchema >= hubendpoint.SchemaVersion {
+			return detachedLegacyRefusal{
+				planReason: appwire.HostPlanReasonUnattached,
+				message:    fmt.Sprintf("host %q already supports managed endpoints (schema %d); connect it and run ordinary Deploy", name, probe.facts.HubEndpointSchema),
+			}, true
+		}
+	}
+	if probe.target == "" {
+		return detachedLegacyRefusal{
+			planReason: appwire.HostPlanReasonTargetMissingPrereq,
+			message:    fmt.Sprintf("host %q's legacy deploy target is unusable", name),
+		}, true
+	}
+	return detachedLegacyRefusal{}, false
 }
 
 // legacyPreflightUsable accepts the pre-endpoint refusal when it still carried
