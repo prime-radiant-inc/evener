@@ -1037,3 +1037,420 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 		}
 	})
 }
+
+func TestDiscoverLegacyRunningTargetAndInstalledPathTarget(t *testing.T) {
+	t.Run("configured evener_path wins without SSH probes", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+		m := newTestManager(t, testRegistry(t, host), refusingRunner(t), Options{})
+		if got := m.DiscoverLegacyRunningTarget(t.Context(), host, Preflight{OS: "linux"}); got != host.EvenerPath {
+			t.Fatalf("DiscoverLegacyRunningTarget = %q, want %q", got, host.EvenerPath)
+		}
+	})
+
+	t.Run("symlinked version-named binary returns installable launch symlink while deduplicating canonical path", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example"}
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := strings.Join(argv, " ")
+			switch {
+			case strings.HasSuffix(remote, "launchctl list"):
+				return []byte("4242\t0\tcom.evener.hub\n"), nil
+			case strings.Contains(remote, "ps -A -o pid=,user=,command="):
+				return []byte("4242 dev /home/dev/.local/bin/evener hub\n"), nil
+			case strings.Contains(remote, "ps -o user= -p 4242"):
+				return []byte("dev\n"), nil
+			case strings.Contains(remote, "/proc/4242/cmdline"):
+				return []byte("/home/dev/.local/bin/evener\x00hub\x00"), nil
+			case strings.Contains(remote, "evener_resolve"):
+				// Canonical target has versioned basename; installable launch symlink has basename "evener".
+				return []byte("/home/dev/.local/share/evener/bin/evener-v1.2.3\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %v", argv)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		got := m.DiscoverLegacyRunningTarget(t.Context(), host, Preflight{OS: "darwin"})
+		if got != "/home/dev/.local/bin/evener" {
+			t.Fatalf("DiscoverLegacyRunningTarget = %q, want installable symlink /home/dev/.local/bin/evener", got)
+		}
+	})
+
+	t.Run("two distinct canonical running hubs return empty as ambiguous", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example"}
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := strings.Join(argv, " ")
+			switch {
+			case strings.Contains(remote, "list-units"):
+				return nil, errors.New("no systemd")
+			case strings.Contains(remote, "ps -A -o pid=,user=,command="):
+				return []byte("101 dev /opt/a/evener hub\n202 dev /opt/b/evener hub\n"), nil
+			case strings.Contains(remote, "ps -o user= -p "):
+				return []byte("dev\n"), nil
+			case strings.Contains(remote, "/proc/101/cmdline"):
+				return []byte("/opt/a/evener\x00hub\x00"), nil
+			case strings.Contains(remote, "/proc/202/cmdline"):
+				return []byte("/opt/b/evener\x00hub\x00"), nil
+			case strings.Contains(remote, "/opt/a/evener"):
+				return []byte("/opt/a/evener\n"), nil
+			case strings.Contains(remote, "/opt/b/evener"):
+				return []byte("/opt/b/evener\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %v", argv)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		if got := m.DiscoverLegacyRunningTarget(t.Context(), host, Preflight{OS: "linux"}); got != "" {
+			t.Fatalf("DiscoverLegacyRunningTarget ambiguous = %q, want empty", got)
+		}
+	})
+
+	t.Run("bare argv[0] under custom PREFIX uses process executable evidence and preserves installable launch symlink", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			goos       string
+			procExe    string
+			pathResult string
+			hasSymlink bool
+			want       string
+		}{
+			{
+				name:       "linux custom PREFIX with absent SSH PATH preserves bin/evener symlink",
+				goos:       "linux",
+				procExe:    "/opt/custom/share/evener/bin/evener",
+				hasSymlink: true,
+				want:       "/opt/custom/bin/evener",
+			},
+			{
+				name:       "linux custom PREFIX ignores unrelated stale evener on SSH PATH",
+				goos:       "linux",
+				procExe:    "/opt/custom/share/evener/bin/evener",
+				pathResult: "/usr/bin/evener",
+				hasSymlink: true,
+				want:       "/opt/custom/bin/evener",
+			},
+			{
+				name:       "linux custom direct binary without share layout returns backing path",
+				goos:       "linux",
+				procExe:    "/opt/custom/bin/evener",
+				hasSymlink: false,
+				want:       "/opt/custom/bin/evener",
+			},
+			{
+				name:       "darwin custom PREFIX uses lsof txt mapping and preserves bin/evener symlink",
+				goos:       "darwin",
+				procExe:    "/opt/custom/share/evener/bin/evener",
+				hasSymlink: true,
+				want:       "/opt/custom/bin/evener",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example"}
+				fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+					remote := sshRemoteCommand(argv)
+					switch {
+					case strings.Contains(remote, "list-units"), remote == "launchctl list":
+						return nil, errors.New("no supervisor")
+					case remote == "ps -A -o pid=,user=,command=":
+						return []byte("4242 dev evener hub --addr=[::]:0\n"), nil
+					case remote == "ps -o user= -p 4242":
+						return []byte("dev\n"), nil
+					case remote == hubArgvRemote("4242"):
+						if tc.goos == "darwin" {
+							return nil, errors.New("no proc")
+						}
+						return []byte("evener\x00hub\x00--addr=[::]:0\x00"), nil
+					case remote == "ps -p 4242 -ww -o command=":
+						return []byte("evener hub --addr=[::]:0\n"), nil
+					case remote == "readlink /proc/4242/exe":
+						return []byte(tc.procExe + "\n"), nil
+					case remote == "lsof -a -p 4242 -d txt -F pftn":
+						return []byte("p4242\nftxt\ntREG\nn" + tc.procExe + "\nftxt\ntREG\nn/usr/lib/dyld\n"), nil
+					case remote == "command -v evener":
+						if tc.pathResult != "" {
+							return []byte(tc.pathResult + "\n"), nil
+						}
+						return nil, errors.New("exit status 1")
+					case remote == resolveDeployCommand(tc.procExe):
+						return []byte(tc.procExe + "\n"), nil
+					case remote == resolveDeployCommand("/opt/custom/bin/evener"):
+						if tc.hasSymlink {
+							return []byte(tc.procExe + "\n"), nil
+						}
+						return nil, errors.New("missing")
+					case tc.pathResult != "" && remote == resolveDeployCommand(tc.pathResult):
+						return []byte(tc.pathResult + "\n"), nil
+					default:
+						return nil, fmt.Errorf("unexpected remote command: %s", remote)
+					}
+				}}
+				m := newTestManager(t, testRegistry(t, host), fr, Options{})
+				if got := m.DiscoverLegacyRunningTarget(t.Context(), host, Preflight{OS: tc.goos}); got != tc.want {
+					t.Fatalf("DiscoverLegacyRunningTarget = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("linux ad-hoc hub with spaces in absolute install path is discovered via lossless /proc/cmdline", func(t *testing.T) {
+		const (
+			spacedLink = "/opt/my prefix/bin/evener"
+			spacedReal = "/opt/my prefix/share/evener/bin/evener"
+		)
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example"}
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "list-units"):
+				return nil, errors.New("no systemd")
+			case remote == "ps -A -o pid=,user=,command=":
+				return []byte("4242 dev /opt/my prefix/bin/evener hub --addr=[::]:0\n9999 other /opt/other/evener hub\n"), nil
+			case remote == "ps -o user= -p 4242":
+				return []byte("dev\n"), nil
+			case remote == hubArgvRemote("4242"):
+				return []byte(spacedLink + "\x00hub\x00--addr=[::]:0\x00"), nil
+			case remote == resolveDeployCommand(spacedLink):
+				return []byte(spacedReal + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		if got := m.DiscoverLegacyRunningTarget(t.Context(), host, Preflight{OS: "linux"}); got != spacedLink {
+			t.Fatalf("DiscoverLegacyRunningTarget with spaces = %q, want %q", got, spacedLink)
+		}
+	})
+
+	t.Run("DiscoverInstalledPathTarget resolves installable evener on PATH and rejects non-evener", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			output string
+			runErr error
+			want   string
+		}{
+			{name: "installable evener on PATH", output: "/usr/local/bin/evener\n", want: "/usr/local/bin/evener"},
+			{name: "rejects non-evener basename", output: "/usr/local/bin/evener-dev\n", want: ""},
+			{name: "absent from PATH", runErr: errors.New("exit status 1"), want: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example"}
+				fr := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+					return []byte(tc.output), tc.runErr
+				}}
+				m := newTestManager(t, testRegistry(t, host), fr, Options{})
+				if got := m.DiscoverInstalledPathTarget(t.Context(), host); got != tc.want {
+					t.Fatalf("DiscoverInstalledPathTarget = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+}
+
+func TestDeployForOperationWithSpecClassifiesPostInstallEndpointSchema(t *testing.T) {
+	const targetPath = "/opt/evener/bin/evener"
+	for _, tc := range []struct {
+		name           string
+		afterContract  string
+		wantSentinel   error
+		forbidSentinel error
+	}{
+		{
+			name:           "pre-endpoint artifact omitting hub_endpoint_schema fails as ErrDeployArtifactUnusable not ErrEndpointMigration",
+			afterContract:  fmt.Sprintf(`{"protocol":%q,"version":"newsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion),
+			wantSentinel:   ErrDeployArtifactUnusable,
+			forbidSentinel: ErrEndpointMigration,
+		},
+		{
+			name:           "installed artifact with newer hub_endpoint_schema fails as ErrHostProtocolNewer",
+			afterContract:  fmt.Sprintf(`{"hub_endpoint_schema":99,"protocol":%q,"version":"newsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion),
+			wantSentinel:   ErrHostProtocolNewer,
+			forbidSentinel: ErrEndpointMigration,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: targetPath}
+			reg := testRegistry(t, host)
+			host, _ = reg.Get(host.Name)
+			installed := false
+			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+				if stdin != nil {
+					_, _ = io.Copy(io.Discard, stdin)
+				}
+				switch classifyRemote(argv) {
+				case opInstallDirProbe:
+					return nil, nil
+				case opResolveExec:
+					return []byte(targetPath + "\n"), nil
+				case opBinaryInstall:
+					installed = true
+					return nil, nil
+				case opPresenceProbe:
+					return nil, nil
+				case opLaunchCheck:
+					if !installed {
+						return launchContract("oldsha"), nil
+					}
+					return []byte(tc.afterContract), nil
+				default:
+					return nil, fmt.Errorf("unexpected remote command: %v", argv)
+				}
+			}}
+			m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+			_, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
+				TargetPath:      targetPath,
+				ExpectedVersion: "newsha",
+				SkipOwnerProbe:  true,
+			})
+			if !installed {
+				t.Fatal("binary install never ran")
+			}
+			if !errors.Is(err, tc.wantSentinel) || errors.Is(err, tc.forbidSentinel) {
+				t.Fatalf("DeployForOperationWithSpec = %v, want %v and not %v", err, tc.wantSentinel, tc.forbidSentinel)
+			}
+		})
+	}
+
+	t.Run("SSH drop during post-install launch-check preserves transport error instead of stale pre-install schema 0", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: targetPath}
+		reg := testRegistry(t, host)
+		host, _ = reg.Get(host.Name)
+		installed := false
+		sshDrop := errors.New("ssh connection reset during launch-check")
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			if stdin != nil {
+				_, _ = io.Copy(io.Discard, stdin)
+			}
+			switch classifyRemote(argv) {
+			case opInstallDirProbe:
+				return nil, nil
+			case opResolveExec:
+				return []byte(targetPath + "\n"), nil
+			case opBinaryInstall:
+				installed = true
+				return nil, nil
+			case opLaunchCheck:
+				if !installed {
+					return []byte(fmt.Sprintf(`{"protocol":%q,"version":"oldsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
+				}
+				return nil, sshDrop
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %v", argv)
+			}
+		}}
+		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		stalePreEndpointFacts := Preflight{OS: "linux", Arch: "amd64", LaunchCheckKnown: true, HubEndpointSchema: 0, Protocol: appwire.ProtocolVersion}
+		_, _, err := m.DeployForOperationWithSpec(t.Context(), host, stalePreEndpointFacts, true, nil, nil, DeployTargetSpec{
+			TargetPath:      targetPath,
+			ExpectedVersion: "newsha",
+			SkipOwnerProbe:  true,
+		})
+		if !installed {
+			t.Fatal("binary install never ran")
+		}
+		if !errors.Is(err, sshDrop) || errors.Is(err, ErrDeployArtifactUnusable) || errors.Is(err, ErrHostProtocolNewer) {
+			t.Fatalf("DeployForOperationWithSpec on post-install SSH drop = %v, want wrapped sshDrop and neither schema refusal", err)
+		}
+	})
+}
+
+func TestOneShotLegacyUpgradeLeavesNoWedgedPendingState(t *testing.T) {
+	t.Run("dropped legacy push clears transient deployment intent", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			if stdin != nil {
+				_, _ = io.Copy(io.Discard, stdin)
+			}
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "evener_resolve"):
+				return []byte("/opt/evener/bin/evener\n"), nil
+			case strings.Contains(remote, "test -d"), strings.Contains(remote, "if test -e"):
+				return nil, nil
+			case strings.Contains(remote, "launch-check"):
+				return []byte(fmt.Sprintf(`{"protocol":%q,"version":"oldsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
+			case strings.Contains(remote, "cat >"):
+				return nil, errors.New("ssh dropped during legacy push")
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{
+			controllerVersionOverride: "newsha",
+			BuildBinary:               writeStageBinary,
+		})
+		_, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, true, nil, nil, DeployTargetSpec{
+			TargetPath:             host.EvenerPath,
+			ExpectedVersion:        "newsha",
+			SkipOwnerProbe:         true,
+			AllowLegacyPredecessor: true,
+		})
+		if err == nil {
+			t.Fatal("expected dropped legacy push error")
+		}
+		if pending := m.pendingRestart(host.Name); pending.active() {
+			t.Fatalf("pending after dropped one-shot legacy push = %+v, want cleared", pending)
+		}
+	})
+
+	t.Run("dropped legacy restart dispatch clears transient restart intent", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: "/opt/evener/bin/evener", ConfigPath: "/srv/selected.toml"}
+		stoppedReport := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-old")
+		stoppedReport.HubStateRoot = "/srv/state"
+		stoppedReport.State, stoppedReport.Reason, stoppedReport.Running = "stopped", "", nil
+		systemdUnit := "Id=evener-hub.service\nMainPID=4242\nUser=dev\nExecStart={ path=/opt/evener/bin/evener ; argv[]=/opt/evener/bin/evener hub --config=/srv/selected.toml --addr=[::]:0 ; ignore_errors=no ; }\nWorkingDirectory=/srv\n"
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch {
+			case remote == serviceDefinitionRemote(supervisor{kind: supervisorSystemd, label: "evener-hub.service"}):
+				return []byte("1234 567\n"), nil
+			case strings.Contains(remote, "systemctl show --property=Environment --value"):
+				return nil, nil
+			case strings.Contains(remote, "systemctl show --property=User,EnvironmentFiles"):
+				return []byte("User=dev\nEnvironmentFiles=\nPassEnvironment=\nUnsetEnvironment=\nSetLoginEnvironment=yes\n"), nil
+			case strings.Contains(remote, "getent passwd"):
+				return []byte("/home/dev\n"), nil
+			case strings.Contains(remote, "hub endpoint --json"):
+				return []byte(mustOwnerJSON(t, stoppedReport)), nil
+			case strings.Contains(remote, "launch-check"):
+				return launchContract(buildinfo.Version()), nil
+			case strings.Contains(remote, "/environ"):
+				return []byte("HOME=/home/dev\x00"), nil
+			case strings.Contains(remote, "systemctl restart"):
+				return nil, errors.New("ssh dropped at legacy restart dispatch")
+			case strings.Contains(remote, "/proc/locks"), strings.Contains(remote, "fdinfo"):
+				return []byte("4242"), nil
+			case strings.Contains(remote, "boot_id"):
+				return []byte("kernel-boot\n12500\n"), nil
+			case strings.Contains(remote, "ps -o user="):
+				return []byte("dev\n"), nil
+			case strings.Contains(remote, "/cmdline"):
+				return []byte("/opt/evener/bin/evener\x00hub\x00--config=/srv/selected.toml\x00--addr=[::]:0\x00"), nil
+			case strings.Contains(remote, "/cwd"):
+				return []byte("/srv\n"), nil
+			case strings.Contains(remote, "evener_resolve"):
+				return []byte("/opt/evener/bin/evener\n"), nil
+			case strings.Contains(remote, "systemctl list-units --type=service"):
+				return []byte("evener-hub.service loaded active running Evener Hub\n"), nil
+			case strings.Contains(remote, "systemctl --user list-units"):
+				return []byte(""), nil
+			case strings.Contains(remote, "systemctl show --property=Id,MainPID"):
+				return []byte(systemdUnit), nil
+			case strings.Contains(remote, "pwd -P"):
+				return []byte("/srv\n"), nil
+			case strings.Contains(remote, "cat /proc/"):
+				return []byte("0::/system.slice/evener-hub.service\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{
+			controllerVersionOverride: buildinfo.Version(),
+			sleep:                     func(context.Context, time.Duration) error { return nil },
+		})
+		_, err := m.RestartLegacyWithResultForOperation(t.Context(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil)
+		if err == nil {
+			t.Fatal("expected dropped legacy restart error")
+		}
+		if pending := m.pendingRestart(host.Name); pending.active() {
+			t.Fatalf("pending after dropped one-shot legacy restart = %+v, want cleared", pending)
+		}
+	})
+}

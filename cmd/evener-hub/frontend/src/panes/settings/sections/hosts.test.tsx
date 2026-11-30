@@ -733,6 +733,93 @@ test("Deploy confirmation distinguishes remote-installer mutable snapshot tip fr
   expect(snapshotRows.some(([, v]) => v === "controller-rev-9")).toBe(true);
 });
 
+test("Deploy dialog offers explicit legacy SSH upgrade for detached and attached handler-absent refusals", async () => {
+  for (const scenario of ["detached-old-binary", "detached-lock-failure", "attached-handler-absent"] as const) {
+    const user = userEvent.setup();
+    const fake = connectReadyFakeClient();
+    const hostRow =
+      scenario === "detached-old-binary"
+        ? row({
+            name: "paradise-park",
+            address: "pp.example",
+            attached: false,
+            lastAttachDiagnostic: {
+              code: "old-remote-binary",
+              summary: "Remote hub predates managed endpoints.",
+              detail: "sshconn: remote hub endpoint migration required",
+            },
+          })
+        : scenario === "detached-lock-failure"
+          ? row({
+              name: "paradise-park",
+              address: "pp.example",
+              attached: false,
+              lastAttachDiagnostic: {
+                code: "ssh-start-failed",
+                summary: "Remote hub failed to start.",
+                detail: "sshconn: hub start failed: lock already held",
+              },
+            })
+          : row({ name: "paradise-park", address: "pp.example", attached: true });
+    fake.on("evener/host/list", () => ({ hosts: [hostRow] }));
+    const planParams: Array<{ name: string; allowLegacyUpgrade?: boolean }> = [];
+    fake.on("evener/host/plan", (params) => {
+      planParams.push(params);
+      if (params.allowLegacyUpgrade) {
+        return {
+          outcome: "planned",
+          token: "tok-legacy-1",
+          plan: planFixture({
+            host: "paradise-park",
+            controllerRevision: "controller-rev-9",
+            targetRevision: "controller-rev-9",
+            targetPath: "/usr/local/bin/evener",
+            strategy: "legacy-ssh-upgrade",
+          }),
+        };
+      }
+      const isDetached = scenario !== "attached-handler-absent";
+      return {
+        outcome: "no-token",
+        terminal: false,
+        staleFacts: {
+          reason: isDetached ? "unattached" : "handler-absent",
+          attached: !isDetached,
+          message: "upgrade required",
+        },
+      };
+    });
+    const deployCalls: Array<{ name: string; token: string }> = [];
+    fake.on("evener/host/deploy", (params) => {
+      deployCalls.push(params);
+      return { id: "op-legacy-1", clientOperationId: "client-legacy-1", state: "pending" };
+    });
+
+    const view = render(<HostsSection sectionId="hosts" />);
+    const sheet = await openHost("paradise-park");
+    await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+    const dialog = await screen.findByRole("dialog", { name: "Deploy paradise-park" });
+    const legacyBtn = await within(dialog).findByRole("button", { name: /legacy/i });
+    if (scenario !== "attached-handler-absent") {
+      expect(within(dialog).getByRole("button", { name: /connect/i })).toBeTruthy();
+    }
+    expect(planParams).toHaveLength(1);
+    expect(planParams[0]?.allowLegacyUpgrade).toBeUndefined();
+    expect(deployCalls).toHaveLength(0);
+
+    await user.click(legacyBtn);
+    await waitFor(() => expect(within(dialog).getByText("/usr/local/bin/evener")).toBeTruthy());
+    expect(planParams).toHaveLength(2);
+    expect(planParams[1]?.allowLegacyUpgrade).toBe(true);
+    expect(deployCalls).toHaveLength(0);
+
+    await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
+    await waitFor(() => expect(deployCalls).toHaveLength(1));
+    expect(deployCalls[0]?.token).toBe("tok-legacy-1");
+    view.unmount();
+  }
+});
+
 test("the confirmation submits exactly the displayed plan's token and operation ID", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();

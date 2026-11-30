@@ -40,6 +40,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/hubendpoint"
 )
 
 // errPlanHandlerAbsent marks a running-state probe refused because the remote
@@ -283,8 +284,14 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 
 	// §6 step 1: refresh the facts with no gate held, on the attached channel.
 	if !attached {
-		return planNoToken(appwire.HostPlanReasonUnattached,
-			fmt.Sprintf("host %q is not attached; connect it and plan again", name), false, "")
+		if !params.AllowLegacyUpgrade {
+			return planNoToken(appwire.HostPlanReasonUnattached,
+				fmt.Sprintf("host %q is not attached; connect it and plan again", name), false, "")
+		}
+		// Legacy upgrade gate: a detached pre-endpoint host may be healed only
+		// when the caller explicitly opted in. The channel-free SSH preflight
+		// runs under the held gate, matching the execution path.
+		return m.planDetachedLegacy(ctx, name, entry, sequenceBefore)
 	}
 	if m.cfg.planFacts == nil {
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
@@ -349,6 +356,7 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 		target:         target,
 		epoch:          epoch,
 		sequenceBefore: sequenceBefore,
+		allowLegacy:    params.AllowLegacyUpgrade,
 		// The attachment state the gate resolved, never the pre-gate read: the
 		// planned response and every under-gate refusal report what holds at the
 		// fence. (The early `!attachedNow` return below means this is always a
@@ -378,6 +386,9 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 	probe, err := m.cfg.planProbe(ctx, in.entry, in.client, appwire.FencingEpoch{BootID: in.epoch.BootID, OpSeq: in.epoch.OpSeq})
 	if err != nil {
 		if errors.Is(err, errPlanHandlerAbsent) {
+			if in.allowLegacy {
+				return m.mintLegacyUpgrade(ctx, name, in)
+			}
 			return planNoToken(appwire.HostPlanReasonHandlerAbsent,
 				fmt.Sprintf("host %q's hub predates the deploy pipeline's running probe: %v", name, err), in.attached, "")
 		}
@@ -505,6 +516,13 @@ type planMintInputs struct {
 	probe          hubcore.HostRuntimeProbe
 	sequenceBefore uint64
 	attached       bool
+	// allowLegacy records the caller's explicit legacy-upgrade consent, so a
+	// handler-absent remote may mint the channel-free upgrade token.
+	allowLegacy bool
+	// legacyDetached marks a legacy plan for a host with no attached channel:
+	// the mint's attached re-check is replaced by the channel-free preflight
+	// this plan already ran.
+	legacyDetached bool
 	strategy       *planStrategy
 }
 
@@ -550,14 +568,6 @@ func pushPlanStrategy(probe hubcore.HostRuntimeProbe) *planStrategy {
 	}
 }
 
-func attachedPlanRefusal(reason, msg string) (*planStrategy, *appwire.HostPlanResult, error) {
-	refusal, err := planNoToken(reason, msg, true, "")
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, &refusal, nil
-}
-
 // chooseAttachedStrategy picks the deploy path for an attached, probed host.
 // A controller build that serves the host's platform is always the push path;
 // otherwise a published channel installs through the remote installer and
@@ -567,18 +577,9 @@ func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMint
 		return pushPlanStrategy(in.probe), nil, nil
 	}
 	channel := buildinfo.BuildChannel()
-	if !publishedChannel(channel) {
-		return attachedPlanRefusal(appwire.HostPlanReasonCrossPlatformNoSource,
-			noCrossPlatformSourceMessage(in.entry.Name, in.facts.OS, in.facts.Arch))
-	}
-	revision, err := m.installerRevision(ctx, channel)
-	if err != nil {
-		return attachedPlanRefusal(appwire.HostPlanReasonRefreshFailed,
-			fmt.Sprintf("resolving host %q's %s channel tip failed: %v", in.entry.Name, channel, err))
-	}
-	if revision == "" {
-		return attachedPlanRefusal(appwire.HostPlanReasonCrossPlatformNoSource,
-			fmt.Sprintf("host %q's %s channel cannot name the build to install", in.entry.Name, channel))
+	revision, refusal := m.resolvePublishedChannelRevision(ctx, in.entry.Name, channel, in.facts.OS, in.facts.Arch, true)
+	if refusal != nil {
+		return nil, refusal, nil
 	}
 	restartFollows := true
 	if !channelAllowsTipMove(channel) {
@@ -593,6 +594,33 @@ func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMint
 		targetRevision: revision,
 		restartFollows: restartFollows,
 	}, nil, nil
+}
+
+// resolvePublishedChannelRevision validates a cross-platform published channel
+// and resolves its target revision, returning a no-token refusal when no
+// publishable source or tip is available.
+func (m *hubHostManager) resolvePublishedChannelRevision(ctx context.Context, name, channel, osName, arch string, attached bool) (string, *appwire.HostPlanResult) {
+	noToken := func(reason, message string) (string, *appwire.HostPlanResult) {
+		res, _ := planNoToken(reason, message, attached, "")
+		return "", &res
+	}
+	if !publishedChannel(channel) {
+		return noToken(appwire.HostPlanReasonCrossPlatformNoSource, noCrossPlatformSourceMessage(name, osName, arch))
+	}
+	if channelAllowsTipMove(channel) && m.cfg.checkChannelTip == nil {
+		return noToken(appwire.HostPlanReasonCrossPlatformNoSource,
+			fmt.Sprintf("host %q's %s channel tip cannot be resolved because no channel-tip check is wired", name, channel))
+	}
+	revision, err := m.installerRevision(ctx, channel)
+	if err != nil {
+		return noToken(appwire.HostPlanReasonRefreshFailed,
+			fmt.Sprintf("resolving host %q's %s channel tip failed: %v", name, channel, err))
+	}
+	if revision == "" {
+		return noToken(appwire.HostPlanReasonCrossPlatformNoSource,
+			fmt.Sprintf("host %q's %s channel cannot name the build to install", name, channel))
+	}
+	return revision, nil
 }
 
 // installerRevision names the revision an installer deploy must install: the
@@ -615,6 +643,148 @@ func (m *hubHostManager) installerRevision(ctx context.Context, channel string) 
 		return "", err
 	}
 	return shortCommit(strings.TrimSpace(tip)), nil
+}
+
+// planDetachedLegacy plans the explicit legacy upgrade for a host with no
+// attached channel: the channel-free SSH preflight stands in for the facts and
+// probe, and the target comes from the entry's path or running/PATH discovery.
+func (m *hubHostManager) planDetachedLegacy(ctx context.Context, name string, entry hostreg.Host, sequenceBefore uint64) (appwire.HostPlanResult, error) {
+	release, err := m.acquireHostGate(name, hostops.Holder{Kind: hostops.HolderPlan})
+	if err != nil {
+		return appwire.HostPlanResult{}, err
+	}
+	defer release()
+	if !m.cfg.hosts.SameRegistration(name, entry) {
+		return appwire.HostPlanResult{}, appwire.StaleEntry(appwire.StaleEntryBindingGeneration,
+			fmt.Sprintf("host %q's registration moved while this plan was being built; plan again", name))
+	}
+	if m.cfg.legacyPreflight == nil {
+		return planNoToken(appwire.HostPlanReasonRefreshFailed,
+			fmt.Sprintf("no channel-free SSH preflight is wired for host %q", name), false, "")
+	}
+	target, facts, err, targetErr := m.probeLegacyTarget(ctx, entry)
+	if targetErr != nil {
+		return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
+			fmt.Sprintf("host %q's legacy deploy target is unusable: %v", name, targetErr), false, "")
+	}
+	if err != nil && !legacyPreflightUsable(facts, err) {
+		return planNoToken(appwire.HostPlanReasonRefreshFailed,
+			fmt.Sprintf("refreshing host %q's legacy preflight facts failed: %v", name, err), false, "")
+	}
+	if !errors.Is(err, sshconn.ErrEndpointMigration) && facts.ExecutableMissing {
+		return planNoToken(appwire.HostPlanReasonUnattached,
+			fmt.Sprintf("host %q has no installed evener binary; connect it to provision it first", name), false, "")
+	}
+	if !errors.Is(err, sshconn.ErrEndpointMigration) && facts.HubEndpointSchema >= hubendpoint.SchemaVersion {
+		return planNoToken(appwire.HostPlanReasonUnattached,
+			fmt.Sprintf("host %q already supports managed endpoints (schema %d); connect it and run ordinary Deploy", name, facts.HubEndpointSchema), false, "")
+	}
+	if target == "" {
+		return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
+			fmt.Sprintf("host %q's legacy deploy target is unusable", name), false, "")
+	}
+	return m.mintLegacyUpgrade(ctx, name, planMintInputs{
+		entry:          entry,
+		facts:          hostPlanFactsFromPreflight(entry, facts, time.Now().UTC()),
+		target:         target,
+		sequenceBefore: sequenceBefore,
+		attached:       false,
+		legacyDetached: true,
+		allowLegacy:    true,
+	})
+}
+
+// probeLegacyTarget resolves the host's legacy deploy target before judging
+// endpoint-schema eligibility: when evener_path is unset and a default binary
+// already speaks the current schema while an older hub runs from another
+// prefix, running-process discovery finds that target and re-probes its launch
+// contract so eligibility reflects the executable that would be upgraded.
+func (m *hubHostManager) probeLegacyTarget(ctx context.Context, entry hostreg.Host) (target string, facts sshconn.Preflight, preflightErr, targetErr error) {
+	facts, preflightErr = m.cfg.legacyPreflight(ctx, entry)
+	if preflightErr != nil && !legacyPreflightUsable(facts, preflightErr) {
+		return "", facts, preflightErr, nil
+	}
+	target, targetErr = m.legacyTargetFor(ctx, entry, facts)
+	if targetErr != nil || target == "" {
+		return "", facts, preflightErr, targetErr
+	}
+	if strings.TrimSpace(entry.EvenerPath) == "" && target != strings.TrimSpace(facts.EvenerPath) {
+		targetEntry := entry
+		targetEntry.EvenerPath = target
+		facts, preflightErr = m.cfg.legacyPreflight(ctx, targetEntry)
+	}
+	return target, facts, preflightErr, nil
+}
+
+// legacyPreflightUsable accepts the pre-endpoint refusal when it still carried
+// the OS and architecture facts the deploy source choice needs.
+func legacyPreflightUsable(facts sshconn.Preflight, err error) bool {
+	return errors.Is(err, sshconn.ErrEndpointMigration) && facts.OS != "" && facts.Arch != ""
+}
+
+// legacyTargetFor resolves and validates the pre-endpoint host's target path:
+// configured evener_path first (validated against DeployRunTargetFor), then
+// running/PATH executable discovery, then the path the channel-free preflight
+// resolved, and finally the home installer default.
+func (m *hubHostManager) legacyTargetFor(ctx context.Context, entry hostreg.Host, facts sshconn.Preflight) (string, error) {
+	if strings.TrimSpace(entry.EvenerPath) != "" {
+		return sshconn.DeployRunTargetFor(entry, facts.Home)
+	}
+	var discovered string
+	if m.cfg.discoverLegacyTarget != nil {
+		discovered = m.cfg.discoverLegacyTarget(ctx, entry, facts)
+	}
+	for _, raw := range []string{discovered, facts.EvenerPath} {
+		candidate := strings.TrimSpace(raw)
+		if candidate == "" || !path.IsAbs(candidate) {
+			continue
+		}
+		if target, err := sshconn.DeployRunTargetFor(hostreg.Host{Name: entry.Name, EvenerPath: candidate}, facts.Home); err == nil {
+			return target, nil
+		}
+	}
+	return sshconn.DeployRunTargetFor(entry, facts.Home)
+}
+
+// mintLegacyUpgrade chooses the legacy strategy's source and mints its token:
+// same-platform upgrades install the controller's build, cross-platform ones
+// follow a published channel tip, and a controller that can serve neither
+// refuses the terminal no-source arm.
+func (m *hubHostManager) mintLegacyUpgrade(ctx context.Context, name string, in planMintInputs) (appwire.HostPlanResult, error) {
+	if !in.legacyDetached {
+		facts := sshconn.Preflight{Home: in.facts.Home}
+		if attached, ok := m.attachedFactsFor(name); ok {
+			facts = attached
+		}
+		target, err := m.legacyTargetFor(ctx, in.entry, facts)
+		if err != nil || target == "" {
+			return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
+				fmt.Sprintf("host %q's legacy deploy target is unusable: %v", name, err),
+				in.attached, "")
+		}
+		in.target = target
+	}
+	strategy := &planStrategy{
+		strategy:       appwire.HostDeployStrategyLegacySSHUpgrade,
+		targetRevision: buildinfo.Version(),
+		restartFollows: true,
+	}
+	if !m.willPushTarget(in.facts.OS, in.facts.Arch) {
+		channel := buildinfo.BuildChannel()
+		revision, refusal := m.resolvePublishedChannelRevision(ctx, name, channel, in.facts.OS, in.facts.Arch, in.attached)
+		if refusal != nil {
+			return *refusal, nil
+		}
+		strategy.channel = channel
+		strategy.targetRevision = revision
+	}
+	if in.target == "" {
+		return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
+			fmt.Sprintf("host %q names no evener_path and its running executable could not be discovered", name),
+			in.attached, "")
+	}
+	in.strategy = strategy
+	return m.mintPlannedToken(name, in)
 }
 
 // acquireHostGate try-acquires the per-host gate for one holder and answers
@@ -717,10 +887,14 @@ func (m *hubHostManager) mintPlannedToken(name string, in planMintInputs) (appwi
 	}
 	// §6 step 2's attachment re-check, from the fence rather than from the
 	// pre-refresh read: a host that dropped its channel while the refresh and the
-	// probe ran must not reach the mint with a stale attached answer.
-	if _, attachedNow := m.attachedClient(in.entry); !attachedNow {
-		return planNoToken(appwire.HostPlanReasonUnattached,
-			fmt.Sprintf("host %q detached while this plan was being built; connect it and plan again", name), false, "")
+	// probe ran must not reach the mint with a stale attached answer. Detached
+	// legacy upgrade plans explicitly waive this check after validating their
+	// channel-free SSH preflight under the same held gate.
+	if !in.legacyDetached {
+		if _, attachedNow := m.attachedClient(in.entry); !attachedNow {
+			return planNoToken(appwire.HostPlanReasonUnattached,
+				fmt.Sprintf("host %q detached while this plan was being built; connect it and plan again", name), false, "")
+		}
 	}
 
 	fingerprint, ok := m.hostTOMLFingerprint(name)

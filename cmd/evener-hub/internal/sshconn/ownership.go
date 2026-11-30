@@ -25,6 +25,12 @@ var errOwnerEvidence = errors.New("sshconn: selected owner evidence missing")
 // the per-process candidate proof below must not paper over either.
 var errNoUniqueLockOwner = fmt.Errorf("%w: hub lock has no unique visible owner", errOwnerEvidence)
 
+// errNoDarwinOwner is the typed sentinel resolveDarwinOwner returns when no
+// launchd service or witnessed ad-hoc PID owns the selected root, so
+// resolveStartingOwner can fall back to stopped-owner resolution without
+// matching prose.
+var errNoDarwinOwner = fmt.Errorf("%w: no selected Darwin owner", errOwnerEvidence)
+
 var errOwnerSelectionMismatch = fmt.Errorf("%w: different selected owner", errOwnerEvidence)
 
 // A service selecting this config under a different root is not unrelated.
@@ -49,6 +55,11 @@ type selectedOwner struct {
 	definition  string
 	logPath     string
 	domainUID   string
+	// legacyPredecessor marks an owner resolved under an explicitly confirmed
+	// legacy-ssh-upgrade restart, whose running predecessor predates the
+	// endpoint schema and is proven through lock/service, user, executable, and
+	// config checks without requiring probeOwnerImageCapability.
+	legacyPredecessor bool
 }
 
 func (o selectedOwner) clone() selectedOwner {
@@ -78,6 +89,10 @@ func (m *Manager) resolveOwnedEndpoint(ctx context.Context, host hostreg.Host, f
 	return m.resolveOwnedEndpointUsing(ctx, host, facts, m.resolveHostEndpoint)
 }
 
+func (m *Manager) resolveOwnedEndpointLegacy(ctx context.Context, host hostreg.Host, facts Preflight) (selectedOwner, error) {
+	return m.resolveOwnedEndpointWithMode(ctx, host, facts, m.resolveHostEndpoint, true)
+}
+
 // selectedLockCandidate is the running endpoint's own process, the only one
 // that can hold the selected root's exclusive flock. It is a candidate for the
 // independent per-process proof, never authority by itself.
@@ -89,6 +104,10 @@ func selectedLockCandidate(report hubendpoint.Report) string {
 }
 
 func (m *Manager) resolveOwnedEndpointUsing(ctx context.Context, host hostreg.Host, facts Preflight, read func(context.Context, hostreg.Host, Preflight) (hubendpoint.Report, error)) (selectedOwner, error) {
+	return m.resolveOwnedEndpointWithMode(ctx, host, facts, read, false)
+}
+
+func (m *Manager) resolveOwnedEndpointWithMode(ctx context.Context, host hostreg.Host, facts Preflight, read func(context.Context, hostreg.Host, Preflight) (hubendpoint.Report, error), allowLegacyPredecessor bool) (selectedOwner, error) {
 	// Capture the same effective executable that revalidation and replay compare,
 	// including for Darwin and cold stopped services.
 	m.applyResolvedTarget(&host)
@@ -96,30 +115,99 @@ func (m *Manager) resolveOwnedEndpointUsing(ctx context.Context, host hostreg.Ho
 	if err != nil {
 		return selectedOwner{}, err
 	}
+	if (report.State == "stopped" || report.State == "starting") && allowLegacyPredecessor {
+		// During an explicitly confirmed legacy upgrade, a running pre-endpoint
+		// hub holds only flock(2) (invisible to F_GETLK on Linux/Darwin) with no
+		// hub-endpoint.json, so the newly installed binary's endpoint --json
+		// reports "stopped" or "starting". Establish live lock/service/ad-hoc
+		// ownership first (without requiring the old mapped image to speak the
+		// new endpoint schema), falling back to stopped resolution only when no
+		// live owner is present. Ordinary restarts keep their strict routing.
+		return m.resolveStartingOwner(ctx, host, facts, report)
+	}
 	if report.State == "stopped" {
 		return m.resolveStoppedOwner(ctx, host, facts, report)
 	}
+	return m.resolveLiveOwner(ctx, host, facts, report, allowLegacyPredecessor)
+}
+
+func (m *Manager) resolveStartingOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report) (selectedOwner, error) {
+	owner, found, err := m.resolveLiveLegacyOwner(ctx, host, facts, report)
+	if err != nil {
+		return selectedOwner{}, err
+	}
+	if found {
+		return owner, nil
+	}
+	return m.resolveStoppedOwner(ctx, host, facts, report)
+}
+
+// resolveLiveLegacyOwner checks whether a running pre-endpoint hub still owns
+// the selected root despite report.State == "stopped" or "starting". It
+// returns (owner, true, nil) when a live owner is independently proven,
+// (zero, false, nil) when absence is confirmed, and an error on probe failure
+// or ambiguous live ownership.
+func (m *Manager) resolveLiveLegacyOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report) (selectedOwner, bool, error) {
 	if facts.OS == "darwin" {
-		return m.resolveDarwinOwner(ctx, host, facts, report)
+		owner, err := m.resolveDarwinOwnerWithMode(ctx, host, facts, report, true)
+		if err == nil {
+			return owner, true, nil
+		}
+		if ctx.Err() != nil {
+			return selectedOwner{}, false, ctx.Err()
+		}
+		if errors.Is(err, errNoDarwinOwner) {
+			return selectedOwner{}, false, nil
+		}
+		return selectedOwner{}, false, err
+	}
+	if facts.OS == "linux" {
+		pid, lockErr := m.selectedLockPIDPreferring(ctx, host, report.HubStateRoot, "")
+		if lockErr == nil {
+			owner, err := m.resolveLinuxOwnerWithMode(ctx, host, report, pid, true, true)
+			return owner, err == nil, err
+		}
+		if ctx.Err() != nil {
+			return selectedOwner{}, false, ctx.Err()
+		}
+		pid, svcErr := m.selectedServicePID(ctx, host, report)
+		if svcErr == nil {
+			owner, err := m.resolveLinuxOwnerWithMode(ctx, host, report, pid, false, true)
+			return owner, err == nil, err
+		}
+		if ctx.Err() != nil {
+			return selectedOwner{}, false, ctx.Err()
+		}
+	}
+	return selectedOwner{}, false, nil
+}
+
+func (m *Manager) resolveLiveOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, allowLegacyPredecessor bool) (selectedOwner, error) {
+	if facts.OS == "darwin" {
+		return m.resolveDarwinOwnerWithMode(ctx, host, facts, report, allowLegacyPredecessor)
 	}
 	if facts.OS != "linux" {
 		return selectedOwner{}, fmt.Errorf("%w: host %q requires a live selected owner", errOwnerEvidence, host.Name)
 	}
 	pid, lockErr := m.selectedLockPIDPreferring(ctx, host, report.HubStateRoot, selectedLockCandidate(report))
 	if lockErr == nil {
-		return m.resolveLinuxOwner(ctx, host, report, pid, true)
+		return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, true, allowLegacyPredecessor)
 	}
 	if ctx.Err() != nil {
 		return selectedOwner{}, ctx.Err()
 	}
-	pid, err = m.selectedServicePID(ctx, host, report)
+	pid, err := m.selectedServicePID(ctx, host, report)
 	if err != nil {
 		return selectedOwner{}, err
 	}
-	return m.resolveLinuxOwner(ctx, host, report, pid, false)
+	return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, false, allowLegacyPredecessor)
 }
 
 func (m *Manager) resolveLinuxOwner(ctx context.Context, host hostreg.Host, report hubendpoint.Report, pid string, fromLock bool) (selectedOwner, error) {
+	return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, fromLock, false)
+}
+
+func (m *Manager) resolveLinuxOwnerWithMode(ctx context.Context, host hostreg.Host, report hubendpoint.Report, pid string, fromLock, allowLegacyPredecessor bool) (selectedOwner, error) {
 	if report.Running != nil && strconv.Itoa(report.Running.PID) != pid {
 		return selectedOwner{}, fmt.Errorf("%w: selected record PID differs from independent lock owner", errOwnerEvidence)
 	}
@@ -142,7 +230,14 @@ func (m *Manager) resolveLinuxOwner(ctx context.Context, host hostreg.Host, repo
 	if err != nil {
 		return selectedOwner{}, fmt.Errorf("%w: process working directory unavailable", errOwnerEvidence)
 	}
-	if err := m.checkOwnerExecutable(ctx, host, argv[0], cwd); err != nil {
+	if allowLegacyPredecessor && !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
+		verifiedExe, err := m.verifyLegacyLinuxBareExecutable(ctx, host, pid)
+		if err != nil {
+			return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
+		}
+		argv = slices.Clone(argv)
+		argv[0] = verifiedExe
+	} else if err := m.checkOwnerExecutable(ctx, host, argv[0], cwd); err != nil {
 		return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
 	}
 	env, err := m.ownerEnvironment(ctx, host, pid)
@@ -156,7 +251,7 @@ func (m *Manager) resolveLinuxOwner(ctx context.Context, host hostreg.Host, repo
 	if err != nil {
 		return selectedOwner{}, err
 	}
-	owner := selectedOwner{host: host, pid: pid, supervisor: sup, generation: before, argv: argv, launchArgv: launchArgv, cwd: cwd, cwdIdentity: cwd, env: env, report: report}
+	owner := selectedOwner{host: host, pid: pid, supervisor: sup, generation: before, argv: argv, launchArgv: launchArgv, cwd: cwd, cwdIdentity: cwd, env: env, report: report, legacyPredecessor: allowLegacyPredecessor}
 	if sup.kind != supervisorNone {
 		owner.definition, err = m.serviceDefinition(ctx, host, sup)
 		if err != nil {
@@ -174,7 +269,7 @@ func (m *Manager) resolveLinuxOwner(ctx context.Context, host hostreg.Host, repo
 			return selectedOwner{}, fmt.Errorf("%w: selected process belongs to an unresolved service", errOwnerEvidence)
 		}
 	}
-	if report.Running == nil && !m.hasOwnerWitness(owner) {
+	if report.Running == nil && !allowLegacyPredecessor && !m.hasOwnerWitness(owner) {
 		if err := m.probeOwnerImageCapability(ctx, host, pid); err != nil {
 			return selectedOwner{}, err
 		}
@@ -202,6 +297,34 @@ func (m *Manager) resolveLinuxOwner(ctx context.Context, host hostreg.Host, repo
 	return owner.clone(), nil
 }
 
+// verifyLegacyLinuxBareExecutable verifies a legacy Linux predecessor launched
+// with a bare PATH name (such as `evener hub` from an interactive shell whose
+// PATH included ~/.local/bin, omitted by non-interactive SSH). It reads
+// /proc/<pid>/exe, strips Linux's post-rename " (deleted)" suffix, proves the
+// backing executable matches the confirmed install target, and returns the
+// verified absolute path for config inspection and relaunch.
+func (m *Manager) verifyLegacyLinuxBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
+	out, err := m.ownerRead(ctx, host, "readlink /proc/"+pid+"/exe")
+	if err != nil {
+		return "", err
+	}
+	rawExe, err := ownerPathOutput(out)
+	if err != nil {
+		return "", fmt.Errorf("process executable unavailable: %w", err)
+	}
+	exe := strings.TrimSuffix(rawExe, " (deleted)")
+	if !path.IsAbs(exe) {
+		return "", fmt.Errorf("process executable %q is not absolute", rawExe)
+	}
+	if err := m.hubExecutableMatches(ctx, host, exe); err != nil {
+		return "", err
+	}
+	if p := strings.TrimSpace(host.EvenerPath); path.IsAbs(p) {
+		return p, nil
+	}
+	return exe, nil
+}
+
 // A slash-relative argv[0] is relative to the process, not the SSH login cwd.
 // Do not clean the concatenation: symlink/.. segments have filesystem meaning.
 // Keep argv itself unchanged as frozen launch intent, and keep bare PATH names
@@ -218,7 +341,7 @@ func (m *Manager) revalidateOwnedEndpointUsing(ctx context.Context, host hostreg
 	if !hostreg.SameRegistrationAndPresence(host, prior.host) {
 		return selectedOwner{}, fmt.Errorf("%w: host registration changed", errOwnerEvidence)
 	}
-	now, err := m.resolveOwnedEndpointUsing(ctx, host, facts, read)
+	now, err := m.resolveOwnedEndpointWithMode(ctx, host, facts, read, prior.legacyPredecessor)
 	if err != nil {
 		return selectedOwner{}, err
 	}

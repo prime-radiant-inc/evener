@@ -802,7 +802,7 @@ func validateTokenBindings(row Token) error {
 		}
 	}
 	switch row.Strategy {
-	case "", appwire.HostDeployStrategyPush, appwire.HostDeployStrategyRemoteInstaller:
+	case "", appwire.HostDeployStrategyPush, appwire.HostDeployStrategyRemoteInstaller, appwire.HostDeployStrategyLegacySSHUpgrade:
 	default:
 		return fmt.Errorf("%w: token for %q names an unknown deploy strategy", ErrInvalidToken, row.Host)
 	}

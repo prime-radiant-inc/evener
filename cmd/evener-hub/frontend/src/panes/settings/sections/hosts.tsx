@@ -1046,11 +1046,13 @@ function planNoTokenDiagnostic(
 
 function deployPlanRows(plan: HostPlan): Array<{ label: string; value: string; wrap: boolean }> {
   const isRemoteInstaller = plan.strategy === "remote-installer";
-  const isMutableSnapshot = isRemoteInstaller && plan.channel === "snapshot";
+  const isLegacyUpgrade = plan.strategy === "legacy-ssh-upgrade";
+  const isMutableSnapshot = (isRemoteInstaller || isLegacyUpgrade) && plan.channel === "snapshot";
   const revision = plan.targetRevision || plan.controllerRevision;
+  const methodLabel = isLegacyUpgrade ? "Legacy SSH upgrade" : isRemoteInstaller ? "Remote installer" : null;
   return [
     { label: "Target host", value: plan.host, wrap: true },
-    ...(isRemoteInstaller ? [{ label: "Install method", value: "Remote installer", wrap: true }] : []),
+    ...(methodLabel !== null ? [{ label: "Install method", value: methodLabel, wrap: true }] : []),
     ...(plan.channel ? [{ label: "Channel", value: plan.channel, wrap: true }] : []),
     {
       label: isMutableSnapshot ? "Observed snapshot tip" : "Target revision",
@@ -1086,7 +1088,7 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
     void hostOpsStore.getState().plan(name);
   }, [name]);
 
-  async function submit(action: "deploy" | HostOpRecovery): Promise<void> {
+  async function submit(action: "deploy" | "legacy-upgrade" | HostOpRecovery): Promise<void> {
     setBusy(true);
     try {
       if (action === "deploy" || action === "retry") {
@@ -1104,6 +1106,10 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
           }
           onClose();
         }
+        return;
+      }
+      if (action === "legacy-upgrade") {
+        await hostOpsStore.getState().plan(name, { allowLegacyUpgrade: true });
         return;
       }
       if (action === "replan") {
@@ -1126,6 +1132,10 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
   else if (planned !== null && planned.refusal !== null) recovery = deployRefusalAction(planned.refusal.kind);
   const noTokenRecovery = noToken !== null ? planNoTokenAction(noToken.staleFacts.reason, noToken.terminal) : "none";
   const noTokenDiagnostic = noToken === null ? null : planNoTokenDiagnostic(name, noToken.staleFacts);
+  const legacyUpgradeEligible =
+    noToken !== null &&
+    noToken.remnantId === null &&
+    (noToken.staleFacts.reason === "handler-absent" || noToken.staleFacts.reason === "unattached");
 
   return (
     <Dialog
@@ -1172,6 +1182,11 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
                 onContinue={() => void submit("replan")}
               />
             </>
+          )}
+          {legacyUpgradeEligible && (
+            <Button size="sm" variant="quiet" disabled={busy} onClick={() => void submit("legacy-upgrade")}>
+              Plan legacy SSH upgrade
+            </Button>
           )}
           {noTokenRecovery !== "none" && (
             <Button size="sm" variant="quiet" disabled={busy} onClick={() => void submit(noTokenRecovery)}>

@@ -382,14 +382,20 @@ type HostRemoveParams struct {
 // and refuses a remote origin. Unknown names are InvalidParams.
 type HostPlanParams struct {
 	Name string `json:"name"`
+	// AllowLegacyUpgrade admits the pre-endpoint upgrade path: a detached host
+	// whose sshconn.ErrEndpointMigration prevented attach, or an attached host
+	// whose hub predates evener/host/running, may plan a legacy SSH upgrade.
+	// Absent means the standard attached-channel plan.
+	AllowLegacyUpgrade bool `json:"allowLegacyUpgrade,omitempty"`
 }
 
 // HostDeployStrategy names the deploy path evener/host/plan chose, so the
 // confirmation dialog and the worker dispatch on one value instead of
 // re-deriving it from host state.
 const (
-	HostDeployStrategyPush            = "push"
-	HostDeployStrategyRemoteInstaller = "remote-installer"
+	HostDeployStrategyPush             = "push"
+	HostDeployStrategyRemoteInstaller  = "remote-installer"
+	HostDeployStrategyLegacySSHUpgrade = "legacy-ssh-upgrade"
 )
 
 // HostPlan is what the human confirms before a deploy (deploy pipeline 08b

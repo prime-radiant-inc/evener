@@ -651,7 +651,7 @@ interface HostOpsStoreState {
   repairs: Record<string, HostRemnantRepair>;
   /** Opens the confirmation: calls `evener/host/plan` and publishes the arm it
    * answers (§13). A `notice` is only ever set by an automatic re-plan. */
-  plan: (name: string, opts?: { notice?: string }) => Promise<void>;
+  plan: (name: string, opts?: { notice?: string; allowLegacyUpgrade?: boolean }) => Promise<void>;
   /** Submits exactly the displayed plan's token plus the client operation ID.
    * Resolves with the state advanced (started, re-planned, or refused). */
   deploy: (name: string) => Promise<void>;
@@ -1087,7 +1087,8 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
     planSequences.set(name, sequence);
     set((previous) => ({ plans: { ...previous.plans, [name]: { phase: "planning" } } }));
     try {
-      const result = await client.request("evener/host/plan", { name }, { timeoutMs: HOST_GATE_TIMEOUT_MS });
+      const params = opts?.allowLegacyUpgrade ? { name, allowLegacyUpgrade: true } : { name };
+      const result = await client.request("evener/host/plan", params, { timeoutMs: HOST_GATE_TIMEOUT_MS });
       if (planSequenceSuperseded(name, sequence)) return;
       if (connectionStore.getState().client !== client) {
         set((previous) => ({ plans: { ...previous.plans, [name]: planConnectionChangedArm() } }));
@@ -1211,6 +1212,7 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
         // re-renders the confirmation from the new response BEFORE any retry.
         await get().plan(name, {
           notice: `${refusal.message} A fresh plan is shown below; review it and deploy again.`,
+          allowLegacyUpgrade: state.plan.strategy === "legacy-ssh-upgrade",
         });
         return;
       }

@@ -193,9 +193,19 @@ type hostManagerConfig struct {
 	// worker with the refusal the missing seam means.
 	deployHost  func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal) (string, sshconn.Preflight, error)
 	restartHost func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (string, error)
-	// deployHostWithSpec narrows deploy to the plan's confirmed target and
-	// owner-probe decision. Nil falls back to deployHost for tests/embedders.
-	deployHostWithSpec func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error)
+	// deployHostWithSpec and restartHostWithResult are the strategy-aware
+	// execution seams: the deploy step narrowed to the plan's confirmed target,
+	// and the restart step that preserves the verified successor and
+	// predecessor start times. Nil falls back to the narrow seams above.
+	deployHostWithSpec          func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error)
+	restartHostWithResult       func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (sshconn.RestartResult, error)
+	restartLegacyHostWithResult func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (sshconn.RestartResult, error)
+	// discoverLegacyTarget resolves a pre-endpoint host's running or PATH
+	// executable when its registration names no evener_path; "" means not discovered.
+	discoverLegacyTarget func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) string
+	// legacyPreflight is the channel-free SSH preflight the legacy upgrade
+	// path runs under the held gate. Nil makes the legacy arm unavailable.
+	legacyPreflight func(ctx context.Context, host hostreg.Host) (sshconn.Preflight, error)
 	// checkInstalledProtocol verifies the on-disk remote executable's launch
 	// contract before a standalone in-place Restart replaces a compatible
 	// running process, returning its staged build version. Nil skips the
@@ -416,6 +426,20 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.deployHost = manager.DeployForOperation
 		m.cfg.restartHost = manager.RestartForOperation
 		m.cfg.deployHostWithSpec = manager.DeployForOperationWithSpec
+		m.cfg.restartHostWithResult = manager.RestartWithResultForOperation
+		m.cfg.restartLegacyHostWithResult = manager.RestartLegacyWithResultForOperation
+		m.cfg.discoverLegacyTarget = func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) string {
+			discoverCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+			defer cancel()
+			if running := manager.DiscoverLegacyRunningTarget(discoverCtx, host, facts); running != "" {
+				return running
+			}
+			if discoverCtx.Err() != nil {
+				return ""
+			}
+			return manager.DiscoverInstalledPathTarget(discoverCtx, host)
+		}
+		m.cfg.legacyPreflight = manager.Preflight
 		m.cfg.checkInstalledProtocol = manager.CheckInstalledProtocol
 		m.cfg.validateEndpointConfig = manager.ValidateEndpointConfig
 		m.cfg.isServiceManaged = manager.HostServiceManaged

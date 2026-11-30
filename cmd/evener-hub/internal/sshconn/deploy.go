@@ -35,17 +35,21 @@ const buildinfoPkg = "primeradiant.com/evener/buildinfo"
 // Channel/CheckChannelTip permit a published-channel installer deploy whose
 // mutable tip moved ahead of this controller, SkipOwnerProbe lets an online
 // deploy whose target positively matches the serving hub skip redundant
-// pre-write SSH process scraping, and PredecessorStartedAt seeds the
-// predecessor start time for post-restart verification.
+// pre-write SSH process scraping, AllowLegacyPredecessor marks a one-time
+// legacy-ssh-upgrade install that clears its transient pending intent on exit
+// instead of retaining unattended mid-drop recovery state, and
+// PredecessorStartedAt seeds the predecessor start time for post-restart
+// verification.
 type DeployTargetSpec struct {
-	TargetPath           string
-	ExpectedVersion      string
-	ExpectedGitSHA       string
-	AllowChannelTip      bool
-	Channel              string
-	CheckChannelTip      func(ctx context.Context, channel string) (string, error)
-	SkipOwnerProbe       bool
-	PredecessorStartedAt *time.Time
+	TargetPath             string
+	ExpectedVersion        string
+	ExpectedGitSHA         string
+	AllowChannelTip        bool
+	Channel                string
+	CheckChannelTip        func(ctx context.Context, channel string) (string, error)
+	SkipOwnerProbe         bool
+	AllowLegacyPredecessor bool
+	PredecessorStartedAt   *time.Time
 }
 
 // deployOutcome carries the installed target path alongside any verified
@@ -1337,7 +1341,7 @@ func (m *Manager) deploySelectedWithOutcome(ctx context.Context, host hostreg.Ho
 	if err != nil {
 		return deployOutcome{}, err
 	}
-	if !facts.ExecutableMissing {
+	if !facts.ExecutableMissing && host.EvenerPath != "" {
 		outcome.target = host.EvenerPath
 	}
 	return outcome, nil
@@ -1508,4 +1512,270 @@ func (m *Manager) reinstallRetainedTarget(ctx context.Context, host hostreg.Host
 		return "", fmt.Errorf("%w: %w", endpointMigration(host), err)
 	}
 	return prior.host.EvenerPath, nil
+}
+
+// DiscoverLegacyRunningTarget finds the executable of a running evener hub when
+// the registration names no evener_path: it inspects live launchd jobs,
+// systemd units, and bare processes owned by the host's SSH user, then
+// deduplicates candidates by their canonical path while returning the
+// installable launch path (passing checkRunTarget, basename "evener") so a
+// symlinked install such as ~/.local/bin/evener -> .../evener-v1.2.3 stays
+// installable. Two different provable canonical executables are ambiguous and
+// report "" (not discovered): this is a read-only fallback for a legacy upgrade
+// plan, never restart authority.
+func (m *Manager) DiscoverLegacyRunningTarget(ctx context.Context, host hostreg.Host, facts Preflight) string {
+	if p := strings.TrimSpace(host.EvenerPath); p != "" {
+		return p
+	}
+	candidates := m.supervisedHubPIDs(ctx, host, facts)
+	candidates = append(candidates, m.processHubPIDs(ctx, host, facts.OS)...)
+	seenPID := make(map[string]struct{}, len(candidates))
+	foundCanonical := ""
+	foundInstall := ""
+	for _, pid := range candidates {
+		if _, err := numericPID(pid); err != nil {
+			continue
+		}
+		if _, seen := seenPID[pid]; seen {
+			continue
+		}
+		seenPID[pid] = struct{}{}
+		if err := m.checkHubOwner(ctx, host, pid); err != nil {
+			continue
+		}
+		argv, err := m.recoverHubArgvRaw(ctx, host, pid)
+		if err != nil {
+			continue
+		}
+		named, canonical, err := m.discoverCandidateExecutable(ctx, host, facts, pid, argv[0])
+		if err != nil {
+			continue
+		}
+		installPath := ""
+		if path.IsAbs(named) && checkRunTarget(host.Name, named) == nil {
+			installPath = named
+		} else if path.IsAbs(canonical) && checkRunTarget(host.Name, canonical) == nil {
+			installPath = canonical
+		} else {
+			continue
+		}
+		if foundCanonical != "" && foundCanonical != canonical {
+			return ""
+		}
+		foundCanonical = canonical
+		if foundInstall == "" {
+			foundInstall = installPath
+		}
+	}
+	return foundInstall
+}
+
+func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (named, canonical string, err error) {
+	if !path.IsAbs(argv0) {
+		if exe, procErr := m.discoverProcessExecutable(ctx, host, facts, pid, argv0); procErr == nil {
+			canonical, err = m.resolveRemotePath(ctx, host, exe)
+			if err != nil {
+				return "", "", err
+			}
+			return m.discoverLaunchSymlinkForCanonical(ctx, host, argv0, canonical), canonical, nil
+		}
+	}
+	named, err = m.resolveExecutableName(ctx, host, argv0)
+	if err != nil {
+		return "", "", err
+	}
+	canonical, err = m.resolveRemotePath(ctx, host, named)
+	if err != nil {
+		return "", "", err
+	}
+	return named, canonical, nil
+}
+
+func (m *Manager) discoverProcessExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (string, error) {
+	if facts.OS == "darwin" {
+		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "lsof -a -p "+pid+" -d txt -F pftn"), nil)
+		if err != nil {
+			return "", err
+		}
+		mapped, ok := darwinMappedExecutables(out, pid)
+		if !ok {
+			return "", errors.New("darwin mapped executable unavailable")
+		}
+		wantBase := path.Base(argv0)
+		for _, cand := range mapped {
+			if path.Base(cand) == wantBase {
+				return cand, nil
+			}
+		}
+		if mapped[0] != "/usr/lib/dyld" {
+			return mapped[0], nil
+		}
+		return "", errors.New("no matching darwin mapped executable")
+	}
+	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "readlink /proc/"+pid+"/exe"), nil)
+	if err != nil {
+		return "", err
+	}
+	rawExe, err := ownerPathOutput(out)
+	if err != nil {
+		return "", err
+	}
+	exe := strings.TrimSuffix(rawExe, " (deleted)")
+	if !path.IsAbs(exe) {
+		return "", errors.New("process executable is not absolute")
+	}
+	return exe, nil
+}
+
+func (m *Manager) discoverLaunchSymlinkForCanonical(ctx context.Context, host hostreg.Host, argv0, canonical string) string {
+	if !strings.Contains(argv0, "/") {
+		if pathNamed, err := m.resolveExecutableName(ctx, host, argv0); err == nil && path.IsAbs(pathNamed) && checkRunTarget(host.Name, pathNamed) == nil {
+			if resolved, resolveErr := m.resolveRemotePath(ctx, host, pathNamed); resolveErr == nil && resolved == canonical {
+				return pathNamed
+			}
+		}
+	}
+	if prefix, ok := strings.CutSuffix(canonical, "/share/evener/bin/evener"); ok {
+		candidate := prefix + "/bin/evener"
+		if resolved, resolveErr := m.resolveRemotePath(ctx, host, candidate); resolveErr == nil && resolved == canonical && checkRunTarget(host.Name, candidate) == nil {
+			return candidate
+		}
+	}
+	return canonical
+}
+
+// DiscoverInstalledPathTarget resolves the executable that `evener` on the
+// host's SSH PATH names, returning its absolute path when present and usable
+// as a hub run target. Legacy upgrade planning uses this after running-process
+// discovery finds nothing, so a stopped host with an existing PATH installation
+// updates that binary in place instead of failing on an absent ~/.local/bin.
+func (m *Manager) DiscoverInstalledPathTarget(ctx context.Context, host hostreg.Host) string {
+	if p := strings.TrimSpace(host.EvenerPath); p != "" {
+		return p
+	}
+	named, err := m.resolveExecutableName(ctx, host, "evener")
+	if err != nil || !path.IsAbs(named) {
+		return ""
+	}
+	if err := checkRunTarget(host.Name, named); err != nil {
+		return ""
+	}
+	return named
+}
+
+// supervisedHubPIDs lists PIDs of live evener hub jobs and units, asking only
+// the supervisor the host's OS can carry: launchd on darwin, systemd
+// elsewhere, and both when the OS is unknown. A failed listing is not
+// discovery evidence, so that scope is skipped; the bare-process pass still
+// runs.
+func (m *Manager) supervisedHubPIDs(ctx context.Context, host hostreg.Host, facts Preflight) []string {
+	var pids []string
+	if facts.OS != "linux" {
+		if out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "launchctl list"), nil); err == nil {
+			pids = append(pids, launchdHubPIDs(out)...)
+		}
+	}
+	if facts.OS == "darwin" {
+		return pids
+	}
+	for _, scope := range []struct {
+		command string
+		kind    supervisorKind
+	}{
+		{systemctlListUnits, supervisorSystemd},
+		{systemctlListUnitsUser, supervisorSystemdUser},
+	} {
+		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, scope.command), nil)
+		if err != nil {
+			continue
+		}
+		live, _ := parseSystemdHubs(out)
+		for _, unit := range live {
+			show, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, supervisorShowRemote(supervisor{kind: scope.kind, label: unit})), nil)
+			if err != nil {
+				continue
+			}
+			if pid, ok := systemdMainPID(show); ok {
+				pids = append(pids, pid)
+			}
+		}
+	}
+	return pids
+}
+
+// launchdHubPIDs returns the PIDs of running jobs whose labels name an evener
+// hub. `launchctl list` prints "PID Status Label"; "-" is loaded but not
+// running, which discovery must not treat as a live hub.
+func launchdHubPIDs(out []byte) []string {
+	var pids []string
+	for _, entry := range parseLaunchdHubEntries(out) {
+		if !entry.live {
+			continue
+		}
+		if _, err := numericPID(entry.pid); err != nil {
+			continue
+		}
+		pids = append(pids, entry.pid)
+	}
+	return pids
+}
+
+// systemdMainPID reads the live PID from `systemctl show` output. PID 0 is a
+// unit with no process, not a hub.
+func systemdMainPID(out []byte) (string, bool) {
+	for line := range strings.SplitSeq(string(out), "\n") {
+		pid, ok := strings.CutPrefix(strings.TrimSpace(line), "MainPID=")
+		if !ok || pid == "0" {
+			continue
+		}
+		if _, err := numericPID(pid); err != nil {
+			return "", false
+		}
+		return pid, true
+	}
+	return "", false
+}
+
+// processHubPIDs lists PIDs of plausible `evener hub` processes owned by the
+// host's effective SSH user. On Linux, ps flattens argv with spaces so a path
+// containing spaces splits across tokens; pre-filter by user and a "hub" token
+// and let the caller's NUL-delimited /proc/<pid>/cmdline read validate the
+// exact executable and arguments. On Darwin, keep command-line validation here.
+func (m *Manager) processHubPIDs(ctx context.Context, host hostreg.Host, osName string) []string {
+	user, ok := effectiveUserName(host)
+	if !ok {
+		out, err := m.runRemote(ctx, host, "id -un")
+		if err != nil {
+			return nil
+		}
+		user = firstLine(string(out))
+		if user == "" {
+			return nil
+		}
+	}
+	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "ps -A -o pid=,user=,command="), nil)
+	if err != nil {
+		return nil
+	}
+	return psHubPIDs(out, user, osName == "linux")
+}
+
+func psHubPIDs(out []byte, user string, allowSpacedPaths bool) []string {
+	var pids []string
+	for line := range strings.SplitSeq(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[1] != user {
+			continue
+		}
+		if _, err := hubArgvFromCommandLine(strings.Join(fields[2:], " ")); err != nil {
+			if !allowSpacedPaths || !slices.Contains(fields[2:], "hub") {
+				continue
+			}
+		}
+		if _, err := numericPID(fields[0]); err != nil {
+			continue
+		}
+		pids = append(pids, fields[0])
+	}
+	return pids
 }
