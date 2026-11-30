@@ -89,6 +89,7 @@ type SessionEndData struct {
 type UserInputData struct {
 	Text             string           `json:"text"`
 	Images           []UserInputImage `json:"images,omitempty"`
+	Files            []UserInputFile  `json:"files,omitempty"`
 	ClientMutationID string           `json:"client_mutation_id,omitempty"`
 	StableTurnID     string           `json:"stable_turn_id,omitempty"`
 	// Turn is the 1-based transcript entry index for this USER_INPUT turn.
@@ -103,6 +104,18 @@ type UserInputImage struct {
 	MediaType string `json:"media_type"`
 	Data      []byte `json:"data,omitempty"`
 	Name      string `json:"name,omitempty"`
+}
+
+// UserInputFile carries one materialized attachment's metadata beside the
+// prose on a user-input event, so hook and diagnostic consumers can name the
+// files without reading their bytes.
+type UserInputFile struct {
+	Name      string `json:"name"`
+	MediaType string `json:"media_type,omitempty"`
+	Size      int64  `json:"size"`
+	SHA       string `json:"sha,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Marker    int    `json:"marker,omitempty"`
 }
 
 // AssistantTextStartData is the payload for an EventAssistantTextStart event.
@@ -486,6 +499,7 @@ var AllSteeringKinds = []string{
 type SteeringInjectedData struct {
 	Text             string           `json:"text"`
 	Images           []UserInputImage `json:"images,omitempty"`
+	Files            []UserInputFile  `json:"files,omitempty"`
 	ClientMutationID string           `json:"client_mutation_id,omitempty"`
 	StableTurnID     string           `json:"stable_turn_id,omitempty"`
 	// Source carries the steering provenance: SteeringSourceUser for
@@ -552,6 +566,10 @@ type QueueChangedData struct {
 	// client's queued text+image row: the restore seam cannot carry the
 	// images, and the edit's cancel half would destroy them.
 	ImageCounts []int `json:"image_counts,omitempty"`
+	// FileCounts is FIFO-aligned with Preview and carries each entry's
+	// non-inline attachment count, so a client can refuse an edit that would
+	// drop a queued message's uploaded files. Nil when no entry carries one.
+	FileCounts []int `json:"file_counts,omitempty"`
 	// ConsumedClientMutationIDs names the queued entries THIS push's
 	// transition just consumed (currently: a drain folding the queue into
 	// steering) so a client can settle those optimistic records by positive

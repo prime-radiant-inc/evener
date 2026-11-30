@@ -717,6 +717,15 @@ type Session struct {
 	// clientMutationInterruptJoined observes a same-ID interrupt owner join in
 	// deterministic concurrency tests. Nil in production.
 	clientMutationInterruptJoined func()
+	// uploadsInitMu serializes the one-time uploads directory creation and its
+	// leftover staging sweep, so a concurrent caller cannot stage into the
+	// directory while another caller's sweep is still removing leftovers.
+	uploadsInitMu sync.Mutex
+	// uploadsSweepDone records that this session's one-time uploads sweep ran.
+	uploadsSweepDone bool
+	// uploadsSweepHook is a deterministic test seam inside the one-time sweep.
+	// Nil in production.
+	uploadsSweepHook func()
 	// restoredClientMutationTurns is the complete transcript identity index
 	// captured before ResumeHistory compacts model context.
 	restoredClientMutationTurns map[string]string
@@ -3301,9 +3310,14 @@ func (s *Session) extractOriginalPrompt() string {
 	for _, t := range s.history {
 		if t.Kind == schema.TurnUserInput {
 			// The first user input may carry machinery note parts (the
-			// attachment persistence note); OriginalPrompt feeds titles and
-			// search, so project the user's own words only.
-			return apptranscript.UserFacingText(t.Message)
+			// attachment manifest); OriginalPrompt feeds titles and search,
+			// so project the user's own words only. A file-only input has
+			// none, and is identified by its attachment names instead.
+			text := apptranscript.UserFacingTextForTurn(t.Message, len(t.Files) > 0)
+			if text == "" && len(t.Files) > 0 {
+				return attachedFileSummary(t.Files)
+			}
+			return text
 		}
 	}
 	return s.cfg.spawn.subagentTask

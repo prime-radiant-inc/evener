@@ -79,3 +79,31 @@ func TestMergeInputImages(t *testing.T) {
 		})
 	}
 }
+
+// File attachments follow the input-image rule: Files is omitempty and
+// nothing removes a recorded attachment, so an empty or absent incoming list
+// says nothing and the existing list stands.
+func TestMergeInputFiles(t *testing.T) {
+	files := []AttachedFile{{Name: "report.csv", Marker: 1}}
+	replacement := []AttachedFile{{Name: "other.csv", Marker: 2}}
+
+	for _, tc := range []struct {
+		name     string
+		existing []AttachedFile
+		incoming []AttachedFile
+		want     []AttachedFile
+	}{
+		{name: "an absent list keeps the existing files", existing: files, incoming: nil, want: files},
+		{name: "an empty list says nothing and keeps them too", existing: files, incoming: []AttachedFile{}, want: files},
+		{name: "a fresh list replaces them", existing: files, incoming: replacement, want: replacement},
+		{name: "nothing said about an item that had none stays nothing", existing: nil, incoming: nil, want: nil},
+		{name: "an empty list on an item that had none stays nothing", existing: nil, incoming: []AttachedFile{}, want: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MergeInputFiles(tc.existing, tc.incoming)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("merged = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

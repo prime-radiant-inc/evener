@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -194,6 +195,7 @@ type clientMutationStoreRecord struct {
 	AttemptGeneration    uint64                                  `json:"attempt_generation"`
 	SteeringKind         string                                  `json:"steering_kind"`
 	CommandPreparations  []clientMutationStoreCommandPreparation `json:"command_preparations"`
+	Files                []schema.AttachedFile                   `json:"files"`
 }
 
 type clientMutationStoreCommandPreparation struct {
@@ -220,17 +222,19 @@ type clientMutationStoreQueueEntry struct {
 	ID               string                   `json:"id"`
 	ClientMutationID string                   `json:"client_mutation_id"`
 	Input            []json.RawMessage        `json:"input"`
+	Files            []schema.AttachedFile    `json:"files"`
 }
 
 type clientMutationStorePending struct {
-	Actor            appwire.SessionActor `json:"actor"`
-	ClientMutationID string               `json:"client_mutation_id"`
-	Method           string               `json:"method"`
-	Input            []json.RawMessage    `json:"input"`
-	ExecutionState   string               `json:"execution_state"`
-	TurnID           string               `json:"turn_id"`
-	QueueEntryIDs    []string             `json:"queue_entry_ids"`
-	ProjectionState  string               `json:"projection_state"`
+	Actor            appwire.SessionActor  `json:"actor"`
+	ClientMutationID string                `json:"client_mutation_id"`
+	Method           string                `json:"method"`
+	Input            []json.RawMessage     `json:"input"`
+	ExecutionState   string                `json:"execution_state"`
+	TurnID           string                `json:"turn_id"`
+	QueueEntryIDs    []string              `json:"queue_entry_ids"`
+	ProjectionState  string                `json:"projection_state"`
+	Files            []schema.AttachedFile `json:"files"`
 }
 
 func decodeClientMutationStore(data []byte, path, sessionID string) (clientMutationStoreFile, error) {

@@ -151,6 +151,7 @@ func TestCapabilityProjectionsMatchTheDaemonOracle(t *testing.T) {
 	// it on. These assertions pin the pre-#1375 Queue-folding regression too.
 	unprobedDiffer := map[string]string{
 		"AskFence":                   "deliberate fail-closed projection policy: no probe has captured the original daemon's ask fencing; an older daemon could silently ignore the fence",
+		"FileInput":                  "deliberate fail-closed projection policy: no probe has captured whether this daemon supports file inputs; an older daemon would reject type:\"file\"",
 		"VoicePresentationContextV1": "no probe has captured the original daemon's voice support; a current-daemon oracle cannot vouch for an unprobed daemon",
 		"WindowRead":                 "no probe has captured whether this daemon strict-decodes window parameters",
 	}

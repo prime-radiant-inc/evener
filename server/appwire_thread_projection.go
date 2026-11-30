@@ -447,13 +447,11 @@ func (s *Server) appCapabilities(state string, processing bool) appwire.ThreadCa
 	return s.appCapabilitiesLocked(state, processing)
 }
 
-// skillInputSupportedLocked computes ThreadCapabilities.SkillInput's
-// advertisement: true exactly when all four input-bearing retry-safe seams are
-// wired. Each handler's own ValidateSkillInputSupport gate enforces its own
-// seam's wiring, so no endpoint ever accepts a selection it cannot consume;
-// the advertisement stays the thread-level conjunction because a selection
-// can enter through any of the four mutations. Caller holds s.mu.
-func (s *Server) skillInputSupportedLocked() bool {
+// turnInputSeamsWiredLocked reports whether all four input-bearing retry-safe
+// turn seams (Start, Steer, Queue, Drain) are wired. SkillInput, CommandInput,
+// and FileInput each advertise true only when every entry point that can carry
+// structured input is wired. Caller holds s.mu.
+func (s *Server) turnInputSeamsWiredLocked() bool {
 	return s.retrySafeTurns.Start != nil && s.retrySafeTurns.Steer != nil &&
 		s.retrySafeTurns.Queue != nil && s.retrySafeTurns.Drain != nil
 }
@@ -545,9 +543,16 @@ func (s *Server) appCapabilitiesLocked(state string, processing bool) appwire.Th
 		// own answers; this is the live daemon-sourced projection only. Every
 		// handler's skill-input gate enforces its own seam's wiring, so an
 		// advertised true means every endpoint really consumes selections.
-		SkillInput:   s.skillInputSupportedLocked(),
-		CommandInput: s.skillInputSupportedLocked(),
-		WindowRead:   true,
+		SkillInput:   s.turnInputSeamsWiredLocked(),
+		CommandInput: s.turnInputSeamsWiredLocked(),
+		// FileInput advertises that this thread's input-bearing turn mutations
+		// consume {type:"file"} items at the input's actual claim. It shares
+		// the four-seam conjunction with SkillInput for the same reason: an
+		// upload can enter through any of them, so a daemon that wired only
+		// part of them has no consumable file surface. Every handler's own
+		// ValidateFileInputSupport gate enforces its own seam's wiring.
+		FileInput:  s.turnInputSeamsWiredLocked(),
+		WindowRead: true,
 	}
 }
 

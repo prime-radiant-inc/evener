@@ -1,16 +1,19 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/doctor"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -672,4 +675,81 @@ func requestInput(t *testing.T, raw json.RawMessage) []appwire.InputItem {
 		t.Fatalf("decode request input: %v", err)
 	}
 	return params.Input
+}
+
+// TestClientMutationFileJournalKeepsCanonicalPayloadOnly pins the durability
+// contract for file attachments: the journal describes the bytes by hash and
+// never stores them, an identical retry replays, a retry with different bytes
+// is a conflict, and evener-doctor reads the same document.
+func TestClientMutationFileJournalKeepsCanonicalPayloadOnly(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	data := bytes.Repeat([]byte("a"), 1<<20)
+	params := appwire.TurnStartParams{
+		ClientMutationID: "cm-file-journal",
+		Input: []appwire.InputItem{
+			{Type: "text", Text: "summarize this"},
+			{Type: "file", Name: "report.csv", MediaType: "text/csv", Data: data, Metadata: map[string]string{"marker": "1"}},
+		},
+	}
+	if _, err := s.AcceptClientMutationStart(params); err != nil {
+		t.Fatalf("AcceptClientMutationStart: %v", err)
+	}
+
+	raw, err := os.ReadFile(clientMutationFilePath(s.stateDir, s.ID()))
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	if len(raw) > 10*1024 {
+		t.Fatalf("journal is %d bytes for a 1 MiB upload; file bytes leaked into the durable record", len(raw))
+	}
+	snapshot, err := decodeClientMutationSnapshot(raw, s.ID())
+	if err != nil {
+		t.Fatalf("journal does not decode/hash-verify: %v", err)
+	}
+	record := snapshot.Journal["cm-file-journal"]
+	if len(record.Files) != 1 {
+		t.Fatalf("journal record carries %d files, want 1", len(record.Files))
+	}
+	if record.Files[0].SHA != sha256Hex(data) || record.Files[0].Size != int64(len(data)) {
+		t.Fatalf("recorded file = sha %q size %d, want sha %q size %d", record.Files[0].SHA, record.Files[0].Size, sha256Hex(data), len(data))
+	}
+	if info, err := os.Stat(record.Files[0].Path); err != nil || info.Size() != int64(len(data)) {
+		t.Fatalf("recorded path %q: info=%v err=%v", record.Files[0].Path, info, err)
+	}
+	var payload struct {
+		CanonicalFiles []clientMutationCanonicalFile `json:"canonical_files"`
+		Input          []appwire.InputItem           `json:"input"`
+	}
+	if err := json.Unmarshal(record.Payload, &payload); err != nil {
+		t.Fatalf("decode canonical payload: %v", err)
+	}
+	if len(payload.CanonicalFiles) != 1 || payload.CanonicalFiles[0].SHA != sha256Hex(data) {
+		t.Fatalf("payload canonical_files = %+v", payload.CanonicalFiles)
+	}
+	if len(payload.Input) != 2 || payload.Input[1].Type != "file" || len(payload.Input[1].Data) != 0 {
+		t.Fatalf("payload file item still carries bytes: %+v", payload.Input)
+	}
+
+	replayed, err := s.AcceptClientMutationStart(params)
+	if err != nil {
+		t.Fatalf("identical retry: %v", err)
+	}
+	if replayed.Receipt.Disposition != appwire.MutationDispositionReplayed {
+		t.Fatalf("identical retry disposition = %q, want replayed", replayed.Receipt.Disposition)
+	}
+
+	conflict := params
+	conflict.Input = slices.Clone(params.Input)
+	conflict.Input[1].Data = bytes.Repeat([]byte("b"), 1<<20)
+	if _, err := s.AcceptClientMutationStart(conflict); !errors.Is(err, errClientMutationMismatch) {
+		t.Fatalf("different bytes under the same clientMutationId: err = %v, want errClientMutationMismatch", err)
+	}
+
+	if _, err := doctor.Mutations(s.stateDir, s.ID()); err != nil {
+		t.Fatalf("evener-doctor cannot read the journal with files: %v", err)
+	}
 }

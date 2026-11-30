@@ -368,6 +368,7 @@ type drainInputs struct {
 	HaveDeferredCont     bool
 	QueuedText           string
 	QueuedImages         int
+	QueuedFiles          int
 	QueuedSkills         int
 	QueuedCommands       int
 	NotificationsPending bool
@@ -442,7 +443,7 @@ const (
 // fold result.
 func selectDrainNextAction(in drainInputs) (action drainAction, skipGoalGate bool) {
 	skipGoalGate = in.RanKind == EntryNotification || in.HaveDeferredCont || in.Awaiting || in.SteeringParked
-	queued := strings.TrimSpace(in.QueuedText) != "" || in.QueuedImages > 0 || in.QueuedSkills > 0 || in.QueuedCommands > 0 || in.QueuedCarrier
+	queued := strings.TrimSpace(in.QueuedText) != "" || in.QueuedImages > 0 || in.QueuedFiles > 0 || in.QueuedSkills > 0 || in.QueuedCommands > 0 || in.QueuedCarrier
 	if in.Awaiting {
 		if queued {
 			return runQueued, skipGoalGate
@@ -823,7 +824,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 							err = errors.Join(err, refusal)
 						} else if queued, claimRefusal := s.popQueueHeadRefusingPoison(); claimRefusal != nil {
 							err = errors.Join(err, claimRefusal)
-						} else if inputHasContent(queued.Text, queued.Images, queued.SkillNames, queued.CommandNames) {
+						} else if inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) {
 							next = queued.Text
 							nextImages = queued.Images
 							processCtx = s.claimedInputContext(cfg.nextTurnContext(), queued)
@@ -921,7 +922,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// which goes on and completes -- is one attempt per external
 		// wake, and this rung is not one. The selector sees the park too
 		// and takes goIdle ahead of the autonomous rungs.
-		if !inputHasContent(queued.Text, queued.Images, queued.SkillNames, queued.CommandNames) && !s.steeringParkedNow() && s.hasPendingUserSteering() {
+		if !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && !s.steeringParkedNow() && s.hasPendingUserSteering() {
 			carrier, carrierRefusal := s.claimSteeringCarrierInput()
 			if carrierRefusal != nil {
 				return strings.Join(outputs, "\n"), s.refuseTurnOnUnhealthyTranscript(processCtx)
@@ -933,7 +934,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 				}
 			}
 		}
-		noQueued := !inputHasContent(queued.Text, queued.Images, queued.SkillNames, queued.CommandNames) && !queued.SteeringCarrier
+		noQueued := !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && !queued.SteeringCarrier
 		notificationsPending := false
 		// After a terminal communicate, notification work is left to the one-shot
 		// drain rather than run here: a completion the model was never shown is
@@ -954,6 +955,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			HaveDeferredCont:     haveDeferredCont,
 			QueuedText:           queued.Text,
 			QueuedImages:         len(queued.Images),
+			QueuedFiles:          len(queued.Files),
 			QueuedSkills:         len(queued.SkillNames),
 			QueuedCommands:       len(queued.CommandNames),
 			NotificationsPending: notificationsPending,
@@ -2393,12 +2395,12 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	s.mu.Unlock()
 
 	// Persist attachments before the turn is built so the message can name
-	// their durable paths (agent/image_persist.go).
+	// their durable paths (agent/attachment_persist.go).
 	images = s.persistInputImages(images)
 
 	if queuedIdentity.ClientMutationID == "" {
 		if !preseededInput {
-			turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, skillInputNames(skillInput)))
+			turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
 			turn.ConversationInputIDs = s.conversationInputIDs("")
 			if internal, _ := ctx.Value(internalTranscriptInputKey{}).(bool); !internal {
 				turn.Authorship = humanTranscriptAuthorship()
@@ -2418,7 +2420,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			}
 		}
 	} else {
-		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, skillInputNames(skillInput)))
+		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
 		turn.ConversationInputIDs = s.conversationInputIDs(queuedIdentity.ClientMutationID)
 		turn.Authorship = humanTranscriptAuthorship()
 		if selected := durableSkillSelectionFromContext(ctx); selected != nil {
@@ -2429,36 +2431,48 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
 		turn.Actor = s.clientMutationActor(queuedIdentity.ClientMutationID)
+		turn.Files = cloneAttachedFiles(queuedIdentity.Files)
 		if skillInput != nil {
 			turn.SkillState = &schema.SkillTurnState{Input: skillInput}
 		}
 		pending := s.clientMutations.snapshot().PendingExecutions[queuedIdentity.ClientMutationID]
-		if pending.Method == clientMutationMethodStart && s.clientMutationPreAppendFailure != nil {
-			if failure := s.clientMutationPreAppendFailure(turn); failure != nil {
-				if err := s.beginClientMutationFailure(queuedIdentity.ClientMutationID, failure); err != nil {
-					return errors.Join(failure, fmt.Errorf("persist client start failure intent: %w", err))
-				}
-				recoveryErr := s.recoverClientMutationFailures(true)
-				userRecorded := s.clientMutationTranscriptItems(queuedIdentity.ClientMutationID, queuedIdentity.StableTurnID).User
-				if userRecorded {
-					s.clearAskPendingResolution(s.clientMutationAskResolution(queuedIdentity.ClientMutationID))
-				}
-				if recoveryErr != nil {
-					return errors.Join(failure, fmt.Errorf("record client start failure: %w", recoveryErr))
-				}
-				if !userRecorded {
-					return failure
-				}
-				s.emit(events.UserInputData{
-					Text:             input,
-					Images:           userInputImagesFromAttachments(images),
-					ClientMutationID: queuedIdentity.ClientMutationID,
-					StableTurnID:     queuedIdentity.StableTurnID,
-					Turn:             s.recordedUserInputTurn(userInputTurn),
-				})
-				s.emit(errorDataFromError(failure))
+		// A start or queued input whose attachment bytes vanished from the
+		// scratch fails here, before any turn records the missing path, and the
+		// mutation is retired instead of being returned to the queue to fail
+		// again forever.
+		var preAppendFailure error
+		if s.clientMutationPreAppendFailure != nil {
+			preAppendFailure = s.clientMutationPreAppendFailure(turn)
+		}
+		if preAppendFailure == nil {
+			preAppendFailure = missingScratchAttachment(queuedIdentity.Files)
+		}
+		if (pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) && preAppendFailure != nil {
+			failure := preAppendFailure
+			if err := s.beginClientMutationFailure(queuedIdentity.ClientMutationID, failure); err != nil {
+				return errors.Join(failure, fmt.Errorf("persist client start failure intent: %w", err))
+			}
+			recoveryErr := s.recoverClientMutationFailures(true)
+			userRecorded := s.clientMutationTranscriptItems(queuedIdentity.ClientMutationID, queuedIdentity.StableTurnID).User
+			if userRecorded {
+				s.clearAskPendingResolution(s.clientMutationAskResolution(queuedIdentity.ClientMutationID))
+			}
+			if recoveryErr != nil {
+				return errors.Join(failure, fmt.Errorf("record client start failure: %w", recoveryErr))
+			}
+			if !userRecorded {
 				return failure
 			}
+			s.emit(events.UserInputData{
+				Text:             input,
+				Images:           userInputImagesFromAttachments(images),
+				Files:            userInputFilesFromAttachments(queuedIdentity.Files),
+				ClientMutationID: queuedIdentity.ClientMutationID,
+				StableTurnID:     queuedIdentity.StableTurnID,
+				Turn:             s.recordedUserInputTurn(userInputTurn),
+			})
+			s.emit(errorDataFromError(failure))
+			return failure
 		}
 		s.setClientMutationAskEvidence(&turn, queuedIdentity.ClientMutationID, "")
 		if err := s.appendTurnAfterTranscriptWrite(
@@ -2495,6 +2509,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	s.emit(events.UserInputData{
 		Text:             input,
 		Images:           userInputImagesFromAttachments(images),
+		Files:            userInputFilesFromAttachments(queuedIdentity.Files),
 		ClientMutationID: queuedIdentity.ClientMutationID,
 		StableTurnID:     queuedIdentity.StableTurnID,
 		Turn:             s.recordedUserInputTurn(userInputTurn),

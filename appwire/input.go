@@ -6,9 +6,15 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 )
+
+// MaxFileInputBytes bounds the raw bytes of one {type:"file"} input item.
+// The hub enforces the same per-file ceiling before dispatch; AppWire holds
+// it here so a caller that reaches a daemon directly cannot bypass it.
+const MaxFileInputBytes = 20 << 20
 
 func (p TurnStartParams) EffectiveInput() []InputItem {
 	return p.Input
@@ -91,6 +97,24 @@ func NormalizeMutationInput(items []InputItem) (MutationInput, error) {
 				continue
 			}
 		case "image":
+			if err := validateMarkerMetadata(item.Metadata, false); err != nil {
+				return MutationInput{}, fmt.Errorf("input[%d].metadata: %w", i, err)
+			}
+		case "file":
+			if item.Text != "" || item.URL != "" || item.Path != "" || len(item.Mentions) != 0 || item.VoicePresentation != nil {
+				return MutationInput{}, fmt.Errorf("input[%d].type %q rejects populated text, url, path, mentions, or voicePresentation fields", i, item.Type)
+			}
+			name := strings.TrimSpace(item.Name)
+			if name == "" {
+				return MutationInput{}, fmt.Errorf("input[%d].name is required for file items", i)
+			}
+			item.Name = name
+			if len(item.Data) > MaxFileInputBytes {
+				return MutationInput{}, fmt.Errorf("input[%d].data exceeds %d bytes", i, MaxFileInputBytes)
+			}
+			if err := validateMarkerMetadata(item.Metadata, true); err != nil {
+				return MutationInput{}, fmt.Errorf("input[%d].metadata: %w", i, err)
+			}
 		case "skill", "command":
 			if item.Text != "" || item.URL != "" || item.MediaType != "" || len(item.Data) != 0 || item.Path != "" || len(item.Metadata) != 0 {
 				return MutationInput{}, fmt.Errorf("input[%d].type %q rejects populated text, url, mediaType, data, path, or metadata fields", i, item.Type)
@@ -101,7 +125,7 @@ func NormalizeMutationInput(items []InputItem) (MutationInput, error) {
 			}
 			item.Name = name
 		default:
-			return MutationInput{}, fmt.Errorf("input[%d].type %q is unsupported; want text, image, skill, or command", i, item.Type)
+			return MutationInput{}, fmt.Errorf("input[%d].type %q is unsupported; want text, image, file, skill, or command", i, item.Type)
 		}
 		normalized.Items = append(normalized.Items, cloneMutationInputItem(item))
 	}
@@ -123,6 +147,39 @@ func NormalizeMutationInput(items []InputItem) (MutationInput, error) {
 		}
 	}
 	return normalized, nil
+}
+
+// validateMarkerMetadata checks the optional inline-marker metadata carried
+// by image and file items. onlyMarker also rejects any other metadata key,
+// which is the external file-ingress rule.
+func validateMarkerMetadata(metadata map[string]string, onlyMarker bool) error {
+	for key, value := range metadata {
+		if key != "marker" {
+			if onlyMarker {
+				return fmt.Errorf("metadata key %q is not permitted", key)
+			}
+			continue
+		}
+		marker, err := strconv.Atoi(value)
+		if err != nil || marker < 1 {
+			return errors.New(`metadata "marker" must be a positive base-10 integer`)
+		}
+	}
+	return nil
+}
+
+// ValidateFileInputSupport is the pure consumption gate for file input
+// items: any file item requires the target to advertise file input support.
+func ValidateFileInputSupport(items []InputItem, supported bool) error {
+	if supported {
+		return nil
+	}
+	for i, item := range items {
+		if item.Type == "file" {
+			return fmt.Errorf("input[%d]: file input is unsupported on this target", i)
+		}
+	}
+	return nil
 }
 
 // ValidateSkillInputSupport is the pure consumption gate for skill input

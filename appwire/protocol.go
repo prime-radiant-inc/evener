@@ -200,6 +200,7 @@ var Methods = []MethodSpec{
 	{MethodNotesHumanSet, NotesHumanSetParams{}, NotesHumanSetResponse{}, ScopeBoth, "Atomically accepts the human whiteboard and a notification; returns the canonical note and mutation receipt."},
 	{MethodUrlsRemove, UrlsRemoveParams{}, UrlsRemoveResponse{}, ScopeBoth, "Removes one session URL list entry by id."},
 	{MethodEvenerTasksList, TaskListParams{}, TaskListResponse{}, ScopeBoth, "Lists the session's tasks."},
+	{MethodEvenerMutationStatus, MutationStatusParams{}, MutationStatusResponse{}, ScopeBoth, "Reports the receipts of the named client mutations the target already knows, so a reconnecting client settles them without resending their payloads."},
 	{MethodEvenerJobsList, JobsListParams{}, JobsListResponse{}, ScopeBoth, "Returns the current-session activity tree. Hub-served for exited sessions via the persisted jobs.jsonl fallback; older daemons may still return a flat array in JobsListResponse.Data."},
 	{MethodEvenerJobsOutput, JobsOutputParams{}, JobsOutputResponse{}, ScopeBoth, "Reads a byte tail of one job's output. Hub-served for exited sessions via the persisted jobs.jsonl fallback."},
 	{MethodEvenerJobsGet, JobsGetParams{}, JobsGetResponse{}, ScopeBoth, "Reads one job's metadata (the activity-tree job shape, including the untruncated command). Hub-served for exited sessions via the persisted jobs.jsonl fallback."},

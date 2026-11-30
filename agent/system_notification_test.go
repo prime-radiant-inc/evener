@@ -47,12 +47,12 @@ func TestSystemNotificationFilteredByApptranscriptRoundTrip(t *testing.T) {
 		llm.MachineryText(notification),
 		{Kind: llm.ContentText, Text: prose},
 	}}
-	if got := apptranscript.UserFacingText(msg); got != prose {
-		t.Fatalf("UserFacingText round trip = %q, want the prose to survive with the flagged machinery part filtered out", got)
+	if got := apptranscript.UserFacingTextForTurn(msg, false); got != prose {
+		t.Fatalf("UserFacingTextForTurn round trip = %q, want the prose to survive with the flagged machinery part filtered out", got)
 	}
 	pasted := llm.Message{Content: []llm.ContentPart{{Kind: llm.ContentText, Text: notification}}}
-	if got := apptranscript.UserFacingText(pasted); got != notification {
-		t.Fatalf("UserFacingText on a verbatim paste = %q, want the user's own block to survive", got)
+	if got := apptranscript.UserFacingTextForTurn(pasted, false); got != notification {
+		t.Fatalf("UserFacingTextForTurn on a verbatim paste = %q, want the user's own block to survive", got)
 	}
 }
 

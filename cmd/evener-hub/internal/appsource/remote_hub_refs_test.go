@@ -33,6 +33,7 @@ func allRemoteThreadCapabilities() appwire.ThreadCapabilities {
 		Rename:                     true,
 		SkillInput:                 true,
 		CommandInput:               true,
+		FileInput:                  true,
 		StopSubagent:               true,
 		PageBefore:                 true,
 		VoiceArm:                   true,
@@ -49,6 +50,7 @@ func allForwardedFeatures() appwire.FeatureSet {
 		ThreadClear:    true,
 		ThreadShutdown: true,
 		ForkFromTurn:   true,
+		FileInput:      true,
 	}
 }
 
@@ -110,6 +112,7 @@ func TestForwardedRemoteThreadCapabilitiesPolicy(t *testing.T) {
 			Rename:            true,
 			SkillInput:        true,
 			CommandInput:      true,
+			FileInput:         true,
 			StopSubagent:      true,
 			WindowRead:        true,
 		}
@@ -248,6 +251,11 @@ func TestRemoteHubCapabilitiesMatchForwardedMethods(t *testing.T) {
 		{"CommandInput", map[string]func() error{
 			"StartTurn": func() error { _, err := source.StartTurn(ctx, appwire.TurnStartParams{}); return err },
 			"QueueTurn": func() error { _, err := source.QueueTurn(ctx, appwire.TurnQueueParams{}); return err },
+		}},
+		{"FileInput", map[string]func() error{
+			"StartTurn": func() error { _, err := source.StartTurn(ctx, appwire.TurnStartParams{}); return err },
+			"QueueTurn": func() error { _, err := source.QueueTurn(ctx, appwire.TurnQueueParams{}); return err },
+			"SteerTurn": func() error { _, err := source.SteerTurn(ctx, appwire.TurnSteerParams{}); return err },
 		}},
 		{"WindowRead", map[string]func() error{
 			"ReadThread": func() error {

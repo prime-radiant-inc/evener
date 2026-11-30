@@ -27,6 +27,9 @@ type queuedClientMutationIdentity struct {
 	ClientMutationID  string
 	StableTurnID      string
 	QueueEntryID      string
+	// Files are the attachments this input materialized. Every consumer that
+	// builds the recorded user or steering turn copies them onto it.
+	Files []schema.AttachedFile
 	// SteeringCarrier marks the synthetic entry claimSteeringCarrierInput
 	// builds for pending user steering: ClientMutationID is the steer's,
 	// StableTurnID the id it reserved, and there is no content of its own.
@@ -70,6 +73,7 @@ func queuedClientMutationIdentityOf(queued queuedInput) queuedClientMutationIden
 		ClientMutationID:  queued.ClientMutationID,
 		StableTurnID:      queued.StableTurnID,
 		QueueEntryID:      queued.ID,
+		Files:             cloneAttachedFiles(queued.Files),
 		SteeringCarrier:   queued.SteeringCarrier,
 	}
 }
@@ -116,6 +120,9 @@ type steeringMessage struct {
 	Actor             schema.SessionActor               `json:"actor,omitzero"`
 	Text              string                            `json:"text,omitempty"`
 	Images            []ImageAttachment                 `json:"images,omitempty"`
+	// Files are the steering input's materialized attachments, carried so a
+	// steering turn records them beside its text.
+	Files []schema.AttachedFile `json:"files,omitempty"`
 	// SkillNames carries the canonical skill identities a durable client
 	// steering input selected. Identities only, never bodies: the complete
 	// instructions load from the recorded sources at consumption.
@@ -177,7 +184,7 @@ func (s *Session) trySteerTurnOwnedMessage(entry steeringMessage, owner *struct{
 	defer release()
 	entry.turnOwner = owner
 	s.mu.Lock()
-	if s.closingOrClosedLocked() || !inputHasContent(entry.Text, entry.Images, entry.SkillNames, entry.CommandNames) {
+	if s.closingOrClosedLocked() || !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
 		s.mu.Unlock()
 		return false
 	}
@@ -192,6 +199,7 @@ func steeringInjectedDataFromMessage(msg steeringMessage) events.SteeringInjecte
 	return events.SteeringInjectedData{
 		Text:             msg.Text,
 		Images:           userInputImagesFromAttachments(msg.Images),
+		Files:            userInputFilesFromAttachments(msg.Files),
 		ClientMutationID: msg.ClientMutationID,
 		StableTurnID:     msg.StableTurnID,
 		Source:           msg.Source,
@@ -389,7 +397,7 @@ func (s *Session) trySteerMessageUnlessSuperseded(entry steeringMessage, publish
 		s.mu.Unlock()
 		return false, nil
 	}
-	if !inputHasContent(entry.Text, entry.Images, entry.SkillNames, entry.CommandNames) {
+	if !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
 		s.mu.Unlock()
 		return false, nil
 	}
@@ -468,6 +476,9 @@ type queuedInput struct {
 	StableTurnID      string                            `json:"stable_turn_id,omitempty"`
 	Text              string                            `json:"text,omitempty"`
 	Images            []ImageAttachment                 `json:"images,omitempty"`
+	// Files are this input's materialized attachments. Images ride the model
+	// request inline; files are read back from their Path.
+	Files []schema.AttachedFile `json:"files,omitempty"`
 	// SkillNames carries the canonical skill identities this durable input
 	// selected. Identities only, never bodies: the complete instructions load
 	// from the recorded sources at actual consumption.
@@ -539,6 +550,12 @@ func queuedEntryPreviewLine(entry queuedInput) string {
 	}
 	if len(entry.Images) > 1 {
 		return fmt.Sprintf("[%d images]", len(entry.Images))
+	}
+	if len(entry.Files) == 1 {
+		return "[file]"
+	}
+	if len(entry.Files) > 1 {
+		return fmt.Sprintf("[%d files]", len(entry.Files))
 	}
 	if len(entry.SkillNames) == 1 {
 		return "[skill]"
@@ -673,7 +690,7 @@ func queueHeadClaimable(snapshot *clientMutationSnapshot) bool {
 }
 
 func (s *Session) pushQueueHead(entry queuedInput) error {
-	if !inputHasContent(entry.Text, entry.Images, entry.SkillNames, entry.CommandNames) {
+	if !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
 		return nil
 	}
 	if entry.ClientMutationID != "" {
@@ -695,6 +712,8 @@ func (s *Session) pushQueueHead(entry queuedInput) error {
 			record.ProjectionState = acceptedClientMutationProjection(record.Method)
 			snapshot.Journal[entry.ClientMutationID] = record
 			delete(snapshot.PendingExecutions, entry.ClientMutationID)
+			input := clientMutationInputWithMentions(entry.Text, entry.Images, entry.SkillNames, entry.Mentions, entry.CommandNames)
+			input = append(input, clientMutationFileInputItems(record.Files)...)
 			snapshot.InputQueue = append([]clientMutationQueueEntry{{
 				// Promotion reads the queue entry's author, so a claim
 				// returned to the queue must keep it (journal record is the
@@ -702,7 +721,8 @@ func (s *Session) pushQueueHead(entry queuedInput) error {
 				Actor:            record.Actor,
 				ID:               entry.ID,
 				ClientMutationID: entry.ClientMutationID,
-				Input:            clientMutationInputWithMentions(entry.Text, entry.Images, entry.SkillNames, entry.Mentions, entry.CommandNames),
+				Input:            input,
+				Files:            cloneAttachedFiles(record.Files),
 			}}, snapshot.InputQueue...)
 			snapshot.QueueRevision++
 			if snapshot.AcceptedTurns > 0 {
@@ -739,6 +759,7 @@ func (s *Session) queueChangedDataLocked() events.QueueChangedData {
 		data.CommandNames = make([][]string, len(s.inputQueue))
 		data.Mentions = make([][]appwire.InputMention, len(s.inputQueue))
 		data.ImageCounts = make([]int, len(s.inputQueue))
+		data.FileCounts = make([]int, len(s.inputQueue))
 		for i, entry := range s.inputQueue {
 			data.Preview[i] = queuedEntryPreviewLine(entry)
 			data.IDs[i] = entry.ID
@@ -747,9 +768,21 @@ func (s *Session) queueChangedDataLocked() events.QueueChangedData {
 			data.CommandNames[i] = slices.Clone(entry.CommandNames)
 			data.Mentions[i] = slices.Clone(entry.Mentions)
 			data.ImageCounts[i] = len(entry.Images)
+			data.FileCounts[i] = len(entry.Files)
 		}
+		data.FileCounts = nonZeroFileCounts(data.FileCounts)
 	}
 	return data
+}
+
+// nonZeroFileCounts preserves counts when any queued entry carries files and
+// omits the slice (nil) when all counts are zero so fileless queues stay
+// wire-compatible with older clients running strict queue validators.
+func nonZeroFileCounts(counts []int) []int {
+	if slices.ContainsFunc(counts, func(n int) bool { return n > 0 }) {
+		return counts
+	}
+	return nil
 }
 
 // interruptDrainConfig reports whether an interrupted turn may consume the
@@ -1025,6 +1058,16 @@ const (
 // rather than reimplementing it, when pinning the crash-window behavior
 // documented above.
 func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumption {
+	// The recorded attachments must still exist when the steer lands: a file
+	// whose scratch entry vanished (a host reboot clears /tmp) would otherwise
+	// be announced to the model as a readable path that nothing can read.
+	// Retire the steer with a failure record instead of retrying forever.
+	if err := missingScratchAttachment(msg.Files); err != nil {
+		if !s.recordFailedSteeringSelection(msg, err) {
+			return steeringAppendFailed
+		}
+		return steeringRetired
+	}
 	// A skill-bearing steering message is prepared at actual consumption, as
 	// one atomic group tied to the steering's durable identity. A failed
 	// preparation delivers NONE of the steering input to the in-flight turn --
@@ -1053,9 +1096,9 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 		selectionBatch = batch
 	}
 	// Persist the steering's attachments before its turn is built so the
-	// message can name their durable paths (agent/image_persist.go).
+	// message can name their durable paths (agent/attachment_persist.go).
 	msg.Images = s.persistInputImages(msg.Images)
-	t := schema.NewTurn(schema.TurnSteering, steeringMessageToLLM(msg))
+	t := schema.NewTurn(schema.TurnSteering, s.steeringMessageToLLM(msg))
 	t.CommandInput = commandInput
 	t.Message = appendSelectedCommands(t.Message, commandInput, commandBodies)
 	t.SteeringSource = msg.Source
@@ -1064,6 +1107,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	}
 	t.SteeringKind = msg.Kind
 	t.ClientMutationID = msg.ClientMutationID
+	t.Files = cloneAttachedFiles(msg.Files)
 	attachVoicePresentation(&t, msg.VoicePresentation, msg.ClientMutationID)
 	if msg.ClientMutationID != "" || msg.Source == events.SteeringSourceUser {
 		t.ConversationInputIDs = s.conversationInputIDs(msg.ClientMutationID)
@@ -1166,6 +1210,7 @@ func queuedInputFromSteering(msg steeringMessage) queuedInput {
 		StableTurnID:      msg.StableTurnID,
 		Text:              msg.Text,
 		Images:            msg.Images,
+		Files:             cloneAttachedFiles(msg.Files),
 		SkillNames:        msg.SkillNames,
 		CommandNames:      msg.CommandNames,
 	}
@@ -1437,8 +1482,8 @@ func (s *Session) prependSteering(entries []steeringMessage) {
 // multi-part message via buildUserInputMessage. A selection-only entry
 // renders the bracketed selection marker so the steering turn is never
 // an empty user message.
-func steeringMessageToLLM(entry steeringMessage) llm.Message {
-	msg := buildSelectedUserInputMessage(entry.Text, entry.Images, entry.SkillNames)
+func (s *Session) steeringMessageToLLM(entry steeringMessage) llm.Message {
+	msg := buildSelectedUserInputMessage(entry.Text, entry.Images, s.modelFacingFiles(entry.Files), entry.SkillNames)
 	if entry.Kind != events.SteeringKindNotification {
 		return msg
 	}

@@ -1460,6 +1460,11 @@ func pastThreadCapabilities() appwire.ThreadCapabilities {
 		// that genuinely lacks the support still refuses each selection.
 		SkillInput:   true,
 		CommandInput: true,
+		// FileInput follows the same resume story: a resumed daemon runs
+		// current code and consumes file attachments. Every input-bearing
+		// mutation re-verifies the capability against the live daemon, so a
+		// target that genuinely lacks it still refuses each attachment.
+		FileInput: true,
 		// The hub pages a saved transcript from a before position itself
 		// (pastEntryPageItems), so the answer is its own (hubPagesBefore).
 		PageBefore: true,

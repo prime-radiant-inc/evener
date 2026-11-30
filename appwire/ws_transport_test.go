@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -477,4 +479,359 @@ func installWriteWebSocket(t *testing.T, fn func(*websocket.Conn, context.Contex
 	writeWebSocket = fn
 	var once sync.Once
 	return func() { once.Do(func() { writeWebSocket = previous }) }
+}
+
+// gatedWriteFloor separates a frame's payload write from a frame header, a
+// write-buffer flush, or a control frame. coder/websocket writes an unmasked
+// payload as one large Write once its 4 KiB write buffer flushes, so a write
+// above this floor is a frame payload; holding it holds the connection's write
+// lock.
+const gatedWriteFloor = 16 << 10
+
+// gatedConnGate holds each frame-payload write of a connection until the test
+// admits it, and reports the payload size as it enters.
+type gatedConnGate struct {
+	entered  chan int
+	release  chan struct{}
+	once     sync.Once
+	mu       sync.Mutex
+	failNext error
+}
+
+func newGatedConnGate() *gatedConnGate {
+	return &gatedConnGate{entered: make(chan int, 16), release: make(chan struct{})}
+}
+
+// pipeListener is an in-memory net.Listener backed by net.Pipe so websocket
+// tests can run inside testing/synctest with fully durable blocking.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{conns: make(chan net.Conn, 1), closed: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+func (l *pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.closed:
+		_ = client.Close()
+		_ = server.Close()
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		_ = client.Close()
+		_ = server.Close()
+		return nil, ctx.Err()
+	}
+}
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+// admit releases one held payload write.
+func (g *gatedConnGate) admit() { g.release <- struct{}{} }
+
+// admitAll releases every held and future payload write.
+func (g *gatedConnGate) admitAll() { g.once.Do(func() { close(g.release) }) }
+
+// failWith makes the next admitted payload write report err instead of
+// reaching the socket.
+func (g *gatedConnGate) failWith(err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.failNext = err
+}
+
+func (g *gatedConnGate) takeFailure() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	err := g.failNext
+	g.failNext = nil
+	return err
+}
+
+type gatedConnListener struct {
+	net.Listener
+	gate *gatedConnGate
+}
+
+func (l *gatedConnListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &gatedWriteConn{Conn: conn, gate: l.gate}, nil
+}
+
+type gatedWriteConn struct {
+	net.Conn
+	gate *gatedConnGate
+}
+
+func (c *gatedWriteConn) Write(p []byte) (int, error) {
+	if len(p) > gatedWriteFloor {
+		select {
+		case c.gate.entered <- len(p):
+		default:
+		}
+		<-c.gate.release
+		if err := c.gate.takeFailure(); err != nil {
+			return 0, err
+		}
+	}
+	return c.Conn.Write(p)
+}
+
+// TestWSTransportSendFragmentsLargePayloadAndAllowsPing pins both halves of the
+// large-write behavior. coder/websocket holds the connection's write lock for a
+// whole frame, so one unfragmented multi-megabyte message would block a peer
+// ping's pong past its 5s bound. Writing in wsSendChunkBytes frames releases
+// the lock between frames while still sending one WebSocket message.
+func TestWSTransportSendFragmentsLargePayloadAndAllowsPing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const payloadBytes = 3 << 20
+		gate := newGatedConnGate()
+		sendResult := make(chan error, 1)
+		recvDone := make(chan struct{})
+		want := ResponseMessage(NewIntID(7), json.RawMessage(`{"pad":"`+strings.Repeat("x", payloadBytes)+`"}`))
+
+		pipes := newPipeListener()
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				sendResult <- err
+				close(recvDone)
+				return
+			}
+			transport := NewWSTransport(conn)
+			// The client's ping is answered by this read loop's pong, which needs
+			// the connection's write lock.
+			go func() {
+				defer close(recvDone)
+				for {
+					if _, err := transport.Recv(context.Background()); err != nil {
+						return
+					}
+				}
+			}()
+			sendResult <- transport.Send(context.Background(), want)
+		}))
+		server.Listener = &gatedConnListener{Listener: pipes, gate: gate}
+		server.Start()
+		defer func() {
+			server.Close()
+			<-recvDone
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		httpClient := &http.Client{Transport: &http.Transport{DialContext: pipes.dial, DisableKeepAlives: true}}
+		clientConn, _, err := websocket.Dial(ctx, "ws://pipe", &websocket.DialOptions{HTTPClient: httpClient})
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		clientConn.SetReadLimit(appWireWebSocketReadLimit)
+		defer func() {
+			gate.admitAll()
+			_ = clientConn.CloseNow()
+		}()
+
+		readDone := make(chan []byte, 1)
+		readErr := make(chan error, 1)
+		go func() {
+			// Read drains the unbuffered pipe so the initial header flush reaches
+			// the payload write gate, and also processes the pong for Ping.
+			_, data, err := clientConn.Read(ctx)
+			if err != nil {
+				readErr <- err
+				return
+			}
+			readDone <- data
+		}()
+
+		// The first frame's payload is inside the connection's write lock here.
+		var firstFrame int
+		select {
+		case firstFrame = <-gate.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the transport never started writing the message")
+		}
+		if firstFrame >= wsSendChunkBytes {
+			t.Fatalf("one frame carried %d payload bytes, want at most one %d-byte chunk: the message was not fragmented", firstFrame, wsSendChunkBytes)
+		}
+
+		pingCtx, cancelPing := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancelPing()
+		pingDone := make(chan error, 1)
+		go func() { pingDone <- clientConn.Ping(pingCtx) }()
+
+		// Wait until every goroutine in the bubble is durably blocked: the first
+		// fragment is held on gate.release, the server's read loop has read the
+		// ping, and its pong is queued on coder/websocket's writeFrameLock.
+		synctest.Wait()
+		select {
+		case err := <-pingDone:
+			t.Fatalf("the peer ping completed while one frame still held the write lock: %v", err)
+		default:
+		}
+
+		// Admit exactly one frame. The queued pong takes the write lock ahead of
+		// the next frame, so the ping completes while the message is still being
+		// written.
+		gate.admit()
+		select {
+		case err := <-pingDone:
+			if err != nil {
+				t.Fatalf("peer ping during a fragmented write: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the peer ping did not complete between frame writes: the write lock was held for the whole message")
+		}
+		select {
+		case err := <-sendResult:
+			t.Fatalf("the send completed before the ping: %v", err)
+		default:
+		}
+
+		gate.admitAll()
+		select {
+		case err := <-sendResult:
+			if err != nil {
+				t.Fatalf("send: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("send did not complete")
+		}
+		select {
+		case data := <-readDone:
+			var got struct {
+				ID     int64 `json:"id"`
+				Result struct {
+					Pad string `json:"pad"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if got.ID != 7 {
+				t.Fatalf("client got a %d-byte frame with id %d, want the one sent response", len(data), got.ID)
+			}
+			if len(got.Result.Pad) != payloadBytes {
+				t.Fatalf("client read %d payload bytes, want the whole %d", len(got.Result.Pad), payloadBytes)
+			}
+		case err := <-readErr:
+			t.Fatalf("client read: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the client never read the message")
+		}
+	})
+}
+
+// TestWSTransportSendClosesConnectionAfterAFailedChunkedWrite pins the
+// recovery from a fragment write that fails partway through a chunked message.
+// coder/websocket holds the connection's message-writer lock for the whole
+// message and only a successful Close releases it, so a transport that keeps
+// the connection after a failed fragment looks healthy while every later Send
+// blocks on that lock. The failed send must close the connection instead.
+func TestWSTransportSendClosesConnectionAfterAFailedChunkedWrite(t *testing.T) {
+	// Two fragments, the second large enough that the write buffer passes it
+	// straight through to the gated connection.
+	const payloadBytes = 300 << 10
+	gate := newGatedConnGate()
+	sendResult := make(chan error, 1)
+	transportReady := make(chan *WSTransport, 1)
+	want := ResponseMessage(NewIntID(9), json.RawMessage(`{"pad":"`+strings.Repeat("x", payloadBytes)+`"}`))
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			sendResult <- err
+			return
+		}
+		transport := NewWSTransport(conn)
+		transportReady <- transport
+		sendResult <- transport.Send(context.Background(), want)
+	}))
+	server.Listener = &gatedConnListener{Listener: server.Listener, gate: gate}
+	server.Start()
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	clientConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	clientConn.SetReadLimit(appWireWebSocketReadLimit)
+	defer func() {
+		gate.admitAll()
+		_ = clientConn.Close(websocket.StatusNormalClosure, "")
+	}()
+	// Drain the socket so the admitted first fragment cannot stall on a full
+	// receive buffer. The read never completes: the message is left unterminated.
+	go func() { _, _, _ = clientConn.Read(ctx) }()
+
+	transport := <-transportReady
+
+	// Admit the first fragment so the send reaches the second one.
+	select {
+	case <-gate.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the transport never started writing the message")
+	}
+	gate.admit()
+
+	select {
+	case <-gate.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the transport never wrote the second fragment")
+	}
+	injected := errors.New("injected fragment write failure")
+	gate.failWith(injected)
+	gate.admit()
+
+	select {
+	case err := <-sendResult:
+		if !errors.Is(err, injected) {
+			t.Fatalf("chunked send err = %v, want the injected write failure", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the chunked send did not return after a fragment write failed")
+	}
+
+	later := make(chan error, 1)
+	go func() {
+		later <- transport.Send(context.Background(), ResponseMessage(NewIntID(10), json.RawMessage(`{"ok":true}`)))
+	}()
+	select {
+	case err := <-later:
+		if err == nil {
+			t.Fatal("a send after a failed chunked write succeeded on the dead connection")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a send after a failed chunked write blocked instead of failing")
+	}
 }

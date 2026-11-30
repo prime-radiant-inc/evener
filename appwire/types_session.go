@@ -655,4 +655,10 @@ type FeatureSet struct {
 	TranscriptDisplaySettings bool `json:"transcriptDisplaySettings,omitempty"`
 	KeybindingsSettings       bool `json:"keybindingsSettings,omitempty"`
 	ThreadStartIdempotency    bool `json:"threadStartIdempotency,omitempty"`
+	// FileInput marks a server that accepts {type:"file"} input items on
+	// input-bearing mutations and start paths.
+	FileInput bool `json:"fileInput,omitempty"`
+	// MutationStatusV1 marks a server that serves evener/mutation/status for
+	// ID-only reconnect settlement.
+	MutationStatusV1 bool `json:"mutationStatusV1,omitempty"`
 }

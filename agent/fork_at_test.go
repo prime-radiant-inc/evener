@@ -139,7 +139,7 @@ func TestForkSessionAtUserTurn_OmitsMachineryNoteFromOriginalInput(t *testing.T)
 		Data:      []byte{0x89, 0x50, 0x4e, 0x47},
 		Name:      "shot.png",
 		Path:      "/state/sessions/x/attachments/abcdef0123456789-shot.png",
-	}})
+	}}, nil)
 	turns := []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User("first task")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("first reply")),

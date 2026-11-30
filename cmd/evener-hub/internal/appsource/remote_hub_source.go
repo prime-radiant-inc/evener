@@ -196,6 +196,18 @@ func (s *RemoteHubSource) ThreadStartIdempotencySupportedIfAttached() bool {
 	return ok && client != nil && client.Features().ThreadStartIdempotency
 }
 
+// FileInputSupportedIfAttached reports whether this source is online and its
+// currently attached remote hub negotiated FeatureSet.FileInput, without
+// dialing. A missing connection is unknown and reads as unsupported, so
+// thread/start rejects a file-bearing forward before it sends anything.
+func (s *RemoteHubSource) FileInputSupportedIfAttached() bool {
+	if s == nil || !s.Online() || s.clientIfAttached == nil {
+		return false
+	}
+	client, ok := s.clientIfAttached(s.id)
+	return ok && client != nil && client.Features().FileInput
+}
+
 // call forwards one request over the current remote client and translates any
 // refs in the response back into the controller namespace. Errors bypass
 // response translation; StartThread translates its createdRef error evidence

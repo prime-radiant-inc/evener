@@ -22,6 +22,7 @@ func allRemoteThreadFeatures() appwire.FeatureSet {
 		ThreadClear:     true,
 		ThreadShutdown:  true,
 		ForkFromTurn:    true,
+		FileInput:       true,
 	}
 }
 
@@ -47,6 +48,7 @@ func allRemoteDaemonCapabilities() appwire.ThreadCapabilities {
 		CommandInput:               true,
 		StopSubagent:               true,
 		PageBefore:                 true,
+		FileInput:                  true,
 	}
 }
 
@@ -126,9 +128,25 @@ func TestRemoteHostEffectiveThreadCapabilitiesFollowThePeerHandshake(t *testing.
 		SkillInput:        true,
 		CommandInput:      true,
 		StopSubagent:      true,
+		FileInput:         true,
 	}
 	if got := listRemoteThreadCapabilities(t, registry); got != want {
 		t.Fatalf("remote thread capabilities = %+v, want %+v", got, want)
+	}
+}
+
+// File input crosses the host boundary only when the peer hub's handshake and
+// the remote daemon's own projection both claim it.
+func TestRemoteHostFileInputFollowsBothCapabilities(t *testing.T) {
+	for _, supported := range []bool{true, false} {
+		t.Run(map[bool]string{true: "supported", false: "unsupported"}[supported], func(t *testing.T) {
+			features := allRemoteThreadFeatures()
+			features.FileInput = supported
+			registry := remoteCapabilityFixture(t, appwire.ThreadStatusIdle, features)
+			if got := listRemoteThreadCapabilities(t, registry); got.FileInput != supported {
+				t.Fatalf("FileInput = %v, want %v", got.FileInput, supported)
+			}
+		})
 	}
 }
 

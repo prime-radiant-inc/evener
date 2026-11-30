@@ -377,6 +377,9 @@ func startInitialThreadTurn(
 	if err := appwire.ValidateCommandInputSupport(input, thread.Evener.Capabilities.CommandInput); err != nil {
 		return appwire.Turn{}, appwire.InvalidParams(err.Error())
 	}
+	if err := appwire.ValidateFileInputSupport(input, thread.Evener.Capabilities.FileInput); err != nil {
+		return appwire.Turn{}, appwire.InvalidParams(err.Error())
+	}
 	turnParams := appwire.TurnStartParams{
 		Ref: ref, ClientMutationID: clientMutationID, ExpectedInstanceID: expectedInstanceID, Input: input,
 	}
@@ -508,7 +511,22 @@ func finishLocalThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources 
 		liveEntry = &entry
 	}
 	turn, err := startInitialThreadTurn(ctx, cfg, source, ref, "", expectedInstanceID, clientMutationID, startEpoch, threadResp.Thread, liveEntry, params.Input)
+	if err == nil {
+		threadResp.Thread = restampStartedThreadScratch(cfg, threadResp.Thread)
+	}
 	return appwire.ThreadStartResponse{Thread: threadResp.Thread, Turn: turn}, err
+}
+
+// restampStartedThreadScratch re-reads the session's fresh meta after its
+// initial turn. An unsandboxed turn-1 file upload creates the scratch
+// directory while the turn runs, after the pre-turn read already answered the
+// capabilities; the start response must announce the same root the /doc/file
+// route then serves.
+func restampStartedThreadScratch(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
+	if scratch := hubScratchDir(cfg, thread.Evener.Ref); scratch != "" {
+		thread.Evener.ScratchDir = scratch
+	}
+	return thread
 }
 
 // routeThreadStart checks a thread/start's input and routing, and names the
@@ -518,6 +536,11 @@ func finishLocalThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources 
 func routeThreadStart(ctx context.Context, sources *appsource.Registry, params appwire.ThreadStartParams) (appsource.Source, appwire.ThreadStartParams, error) {
 	if err := validateAppWireInputItems(params.Input); err != nil {
 		return nil, appwire.ThreadStartParams{}, appwire.InvalidParams(err.Error())
+	}
+	if containsFileInputItem(params.Input) {
+		if _, err := appwire.NormalizeMutationInput(params.Input); err != nil {
+			return nil, appwire.ThreadStartParams{}, appwire.InvalidParams(err.Error())
+		}
 	}
 	sourceID := strings.TrimSpace(params.Source)
 	// Forward the normalized routing value, not the verbatim field the lookup
@@ -537,6 +560,13 @@ func routeThreadStart(ctx context.Context, sources *appsource.Registry, params a
 	if err := refuseHarnessNamingHost(sources, params.Harness); err != nil {
 		return nil, appwire.ThreadStartParams{}, err
 	}
+	// A harness naming a registered host is refused above for every start, file
+	// or not, so this check speaks only for harness values that name no source:
+	// they are harnesses this hub does not run, and it runs no other backend
+	// that consumes attachments.
+	if err := refuseNonEvenerHarnessFileInput(params); err != nil {
+		return nil, appwire.ThreadStartParams{}, err
+	}
 	// A request that arrived over a peer hub's attach bridge resolves only to
 	// this hub's local state (design §2 "Topology"; component 05, §"The
 	// receiving hub must reject a non-local resolution for a remote-originated
@@ -550,9 +580,41 @@ func routeThreadStart(ctx context.Context, sources *appsource.Registry, params a
 		if !ok || source == nil {
 			return nil, appwire.ThreadStartParams{}, appwire.Unavailable("spawn source is not available: " + sourceID)
 		}
+		if containsFileInputItem(params.Input) && !sourceFileInputSupported(source) {
+			return nil, appwire.ThreadStartParams{}, appwire.InvalidParams("file input is unsupported on source " + sourceID)
+		}
 		return source, forward, nil
 	}
 	return nil, appwire.ThreadStartParams{}, nil
+}
+
+// refuseNonEvenerHarnessFileInput fails a file-bearing start whose harness names
+// no source: the hub consumes attachments only through its own backend, and a
+// harness the hub cannot resolve never reaches one. A harness naming a
+// registered host is refused earlier by the routing rule; a host that does accept
+// files is selected with source, which carries the file through to it.
+// It runs before any spawn or forward, so a rejected start never creates a
+// session for a selection it cannot honour.
+func refuseNonEvenerHarnessFileInput(params appwire.ThreadStartParams) error {
+	if !containsFileInputItem(params.Input) {
+		return nil
+	}
+	if harness := strings.TrimSpace(params.Harness); harness != "" && harnessSourceID(harness) != "local" {
+		return appwire.InvalidParams("file input is unsupported on harness " + harness)
+	}
+	return nil
+}
+
+// fileInputSupportSource is a source that can prove, without dialing, whether
+// its currently attached peer negotiated file input. A source that cannot
+// answer is treated as unsupported: file input fails closed.
+type fileInputSupportSource interface {
+	FileInputSupportedIfAttached() bool
+}
+
+func sourceFileInputSupported(source appsource.Source) bool {
+	support, ok := source.(fileInputSupportSource)
+	return ok && support.FileInputSupportedIfAttached()
 }
 
 // localSpawnPlan is what a local thread/start spawns with, once every check
@@ -568,6 +630,9 @@ type localSpawnPlan struct {
 // a caller still waiting. Everything it refuses, it refuses before any session
 // exists.
 func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwire.ThreadStartParams) (localSpawnPlan, error) {
+	if err := refuseNonEvenerHarnessFileInput(params); err != nil {
+		return localSpawnPlan{}, err
+	}
 	if cfg.Spawner == nil {
 		return localSpawnPlan{}, wireRefusal(appwire.Unavailable, errSpawnerNotConfigured)
 	}

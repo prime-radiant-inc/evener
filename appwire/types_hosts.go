@@ -313,6 +313,10 @@ type HostRow struct {
 	LastAttachDiagnostic *HostDiagnostic `json:"lastAttachDiagnostic,omitempty"`
 	MidAttach            bool            `json:"midAttach"`
 	Removed              bool            `json:"removed"`
+	// FileInput reports whether an attached remote host advertises file input
+	// support. It is nil unless the host's SSH channel is attached and its
+	// feature set is known.
+	FileInput *bool `json:"fileInput,omitempty"`
 	// RetainedRows and RowsTruncated are the tombstone row's retained-projection
 	// fields (registry spec 08 §11, §15): RetainedRows is present on tombstone
 	// rows only — the count of rows the tombstone's bounded projection kept —

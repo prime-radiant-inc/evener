@@ -64,6 +64,14 @@ const (
 	WebSocketCompressionThreshold = 512
 )
 
+// wsSendChunkBytes bounds each frame a large outbound message is split into.
+// coder/websocket holds the connection's write lock for a whole frame, so an
+// unfragmented multi-megabyte attachment frame would block the peer's opPing
+// handling past its 5s bound and drop the connection. Writing through
+// conn.Writer in these chunks releases the lock between frames while still
+// sending one WebSocket message.
+const wsSendChunkBytes = 256 << 10
+
 func DialWebSocket(ctx context.Context, url string, client *http.Client) (*WSTransport, error) {
 	return DialWebSocketWithHeaders(ctx, url, client, nil)
 }
@@ -114,13 +122,45 @@ func (t *WSTransport) Send(ctx context.Context, msg Message) error {
 		return err
 	}
 	writeCtx, cancelWrite := frameWriteContext(ctx)
-	err = writeWebSocket(t.conn, writeCtx, websocket.MessageText, data)
-	cancelWrite()
+	defer cancelWrite()
+	if len(data) > wsSendChunkBytes {
+		err = t.writeChunked(writeCtx, data)
+	} else {
+		err = writeWebSocket(t.conn, writeCtx, websocket.MessageText, data)
+	}
 	if err != nil {
 		return err
 	}
 	if t.observer != nil {
 		t.observer.RecordSend(data)
+	}
+	return nil
+}
+
+// writeChunked sends one text message as wsSendChunkBytes frames. Each frame
+// write takes and releases the connection's write lock, so a control frame — a
+// peer ping's pong — can be written between chunks instead of waiting for the
+// whole message.
+func (t *WSTransport) writeChunked(ctx context.Context, data []byte) error {
+	w, err := t.conn.Writer(ctx, websocket.MessageText)
+	if err != nil {
+		return err
+	}
+	for len(data) > 0 {
+		n := min(len(data), wsSendChunkBytes)
+		if _, err := w.Write(data[:n]); err != nil {
+			// A failed fragment leaves the message unterminated and the
+			// library's message-writer lock held; only a successful Close
+			// releases it. Closing the connection is what lets a later write
+			// fail promptly instead of blocking on that lock.
+			_ = t.conn.CloseNow()
+			return err
+		}
+		data = data[n:]
+	}
+	if err := w.Close(); err != nil {
+		_ = t.conn.CloseNow()
+		return err
 	}
 	return nil
 }

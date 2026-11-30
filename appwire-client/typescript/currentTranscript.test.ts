@@ -662,6 +662,30 @@ describe("current transcript checkpoints", () => {
       },
     ],
     [
+      "overlay item attachment missing name",
+      (state: NonNullable<ReturnType<typeof currentTranscriptState>>) => {
+        const overlay = state.overlay["stream:s1:agentMessage"];
+        if (!overlay) throw new Error("fixture overlay missing");
+        overlay.item.files = [{ size: 12 }] as never;
+      },
+    ],
+    [
+      "overlay item attachment negative size",
+      (state: NonNullable<ReturnType<typeof currentTranscriptState>>) => {
+        const overlay = state.overlay["stream:s1:agentMessage"];
+        if (!overlay) throw new Error("fixture overlay missing");
+        overlay.item.files = [{ name: "report.csv", size: -1 }] as never;
+      },
+    ],
+    [
+      "overlay item attachment unknown key",
+      (state: NonNullable<ReturnType<typeof currentTranscriptState>>) => {
+        const overlay = state.overlay["stream:s1:agentMessage"];
+        if (!overlay) throw new Error("fixture overlay missing");
+        overlay.item.files = [{ name: "report.csv", size: 12, unexpected: "disk-extra" }] as never;
+      },
+    ],
+    [
       "display queue",
       (state: NonNullable<ReturnType<typeof currentTranscriptState>>) => {
         state.fields.queue = {} as never;
@@ -671,6 +695,18 @@ describe("current transcript checkpoints", () => {
       "queue extra fields",
       (state: NonNullable<ReturnType<typeof currentTranscriptState>>) => {
         state.fields.queue = { revision: 0, unexpected: "disk-extra" } as never;
+      },
+    ],
+    [
+      "queue image counts",
+      (state: NonNullable<ReturnType<typeof currentTranscriptState>>) => {
+        state.fields.queue = { revision: 0, imageCounts: [1, -1] } as never;
+      },
+    ],
+    [
+      "queue file counts",
+      (state: NonNullable<ReturnType<typeof currentTranscriptState>>) => {
+        state.fields.queue = { revision: 0, fileCounts: [1.5] } as never;
       },
     ],
     [
@@ -722,6 +758,21 @@ describe("current transcript checkpoints", () => {
     mutate(malformed);
 
     expect(decodeCurrentTranscriptState(malformed)).toBeUndefined();
+  });
+
+  it("accepts non-negative queue attachment counts", () => {
+    const encoded = currentTranscriptState(hydrateThread(currentRead("local:queue-counts"), "local:queue-counts", 10));
+    if (!encoded) throw new Error("versioned fixture history did not encode");
+    const decoded = decodeCurrentTranscriptState({
+      ...encoded,
+      fields: {
+        ...encoded.fields,
+        queue: { revision: 0, preview: [""], texts: [""], imageCounts: [1, 0], fileCounts: [2] },
+      },
+    });
+
+    expect(decoded?.fields.queue?.imageCounts).toEqual([1, 0]);
+    expect(decoded?.fields.queue?.fileCounts).toEqual([2]);
   });
 
   it.each([
@@ -1491,6 +1542,16 @@ describe("current transcript checkpoints", () => {
       fetchCursor: "fetch-cursor",
       outputImages: [
         { source: "tool", name: "o.png", mediaType: "image/png", size: 5, url: "u", sha: "abc", path: "/tmp/o.png" },
+      ],
+      files: [
+        {
+          name: "report.csv",
+          mediaType: "text/csv",
+          size: 12,
+          sha: "abc",
+          path: "/tmp/uploads/report.csv",
+          marker: 1,
+        },
       ],
       status: "completed",
       prevalOnly: true,

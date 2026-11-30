@@ -56,6 +56,7 @@ func isTransportLoss(err error) bool {
 		errors.Is(err, os.ErrClosed) ||
 		errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, appwire.ErrStreamClosed) ||
+		errors.Is(err, appwire.ErrStreamWriteTimeout) ||
 		errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}

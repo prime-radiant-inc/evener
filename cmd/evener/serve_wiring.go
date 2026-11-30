@@ -151,6 +151,15 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 	// thread/clear installs resolves on its own registry.
 	srv.SetCostLookupFunc(func(ref string) *registry.Cost { return live.session().CostFor(ref) })
 	srv.SetTasksFunc(func() []appwire.Task { return live.session().Tasks() })
+	// Resolved per call like the hooks above: the replacement session a
+	// thread/clear installs answers with its own journal.
+	if statusFn, ok := srv.(interface {
+		SetClientMutationStatusFunc(func([]string) []appwire.MutationReceipt)
+	}); ok {
+		statusFn.SetClientMutationStatusFunc(func(ids []string) []appwire.MutationReceipt {
+			return live.session().ClientMutationStatus(ids)
+		})
+	}
 	if sessionTools, ok := srv.(interface{ SetSessionTools(func() *agent.Session) }); ok {
 		sessionTools.SetSessionTools(live.session)
 	}

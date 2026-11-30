@@ -13,6 +13,7 @@ import {
 	normalizeText,
 	type PendingTurnEntry,
 	pendingEntryPreview,
+	queueEntryAt,
 } from "@evener/appwire-client/state/mutation";
 import type { NativeMutationRecoveryRow } from "../MutationRecoveryPanel";
 
@@ -283,8 +284,10 @@ function queueGhosts(session: GhostSource): Ghost[] {
 			: canDrain
 				? ["steerNow"]
 				: [];
-		// Edit restores text only, so an image-only message has nothing to edit.
-		const menu: GhostAction[] = fullText.trim() ? ["edit", "cancel"] : ["cancel"];
+		// Edit restores text only, so any attachment-bearing or textless row omits it.
+		const entry = queue ? queueEntryAt(queue, index) : undefined;
+		const carriesAttachments = (entry?.imageCount ?? 0) > 0 || (entry?.fileCount ?? 0) > 0;
+		const menu: GhostAction[] = fullText.trim() && !carriesAttachments ? ["edit", "cancel"] : ["cancel"];
 		return {
 			key: `queue:${id ?? `index-${index}`}`,
 			state,

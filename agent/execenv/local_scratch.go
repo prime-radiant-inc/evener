@@ -414,6 +414,52 @@ func (e *LocalExecutionEnvironment) newSessionScratch(root, session string) (*sa
 	return sandbox.NewSessionScratch(e.sandboxTmpBase, workspace)
 }
 
+// EnsureSessionScratch provisions this env's per-session scratch directory
+// eagerly and returns it, along with whether this call provisioned it (false
+// when an earlier call or EnableSandbox already owns one).
+//
+// Unlike unsandboxedScratchDir it never latches a failure and never falls back
+// to a disposable directory for a NAMED session: a session's durable
+// attachment materialization must land in its own scratch tree — the directory
+// the hub serves documents from and the session reopens on resume — so a
+// transient refusal (another process's lease, a planted path) returns the
+// error and leaves the env ready to retry once it clears. Only an unnamed
+// environment, which has no tree to land in, mints a disposable directory.
+//
+// The scratch it provisions is the same directory this env's spawned commands
+// receive as $EVENER_SCRATCH_DIR and its file tools are granted: it is stored
+// on the env, so every later accessor and the session's teardown see it.
+func (e *LocalExecutionEnvironment) EnsureSessionScratch() (dir string, created bool, err error) {
+	if e == nil {
+		return "", false, errors.New("execenv: nil environment has no session scratch")
+	}
+	if e.Wrapper != nil {
+		if tmp := e.Wrapper.SessionTmp(); tmp != "" {
+			return tmp, false, nil
+		}
+	}
+	e.scratchMu.Lock()
+	defer e.scratchMu.Unlock()
+	if tmp := e.ownedSessionTmp; tmp != nil {
+		return tmp.Dir, false, nil
+	}
+	if tmp := e.unsandboxedScratch; tmp != nil {
+		return tmp.Dir, false, nil
+	}
+	workspace := SessionScratchWorkspaceRoot(e.RootDir)
+	var scratch *sandbox.SessionScratch
+	if e.scratchRoot != "" && e.scratchSession != "" {
+		scratch, err = sandbox.OpenSessionScratch(e.sandboxTmpBase, workspace, e.scratchRoot, e.scratchSession)
+	} else {
+		scratch, err = sandbox.NewSessionScratch(e.sandboxTmpBase, workspace)
+	}
+	if err != nil {
+		return "", false, err
+	}
+	e.unsandboxedScratch = scratch
+	return scratch.Dir, true, nil
+}
+
 // SetScratchIdentity names the session this env's scratch belongs to: rootID is
 // the top-level session of the tree, sessionID this session (the root's own ID
 // for the root). Call it before the env mints a scratch — before EnableSandbox

@@ -141,7 +141,7 @@ type ContentPart struct {
 	// Machinery marks a text part as session-manufactured machinery — a
 	// notification for the model the user never typed — rather than
 	// user-facing prose. Producers set it at construction; consumers that
-	// build user-facing text (apptranscript.UserFacingText) rely on it
+	// build user-facing text (apptranscript.UserFacingTextForTurn) rely on it
 	// exclusively instead of matching the part's text shape.
 	Machinery bool `json:"machinery,omitempty"`
 }

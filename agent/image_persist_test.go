@@ -1,33 +1,28 @@
 package agent
 
 // Tests pinning the pasted-image persistence contract: when the session
-// accepts user input carrying image attachments and has a state directory,
-// each image's bytes are written under the session's attachments directory
-// at a unique, content-addressed path, and the user message gains a
-// <system-notification> part naming that path so the model can re-read the
-// file later (read_file routes image bytes back into context). Sessions
-// without a state directory, or whose attachments directory cannot be
-// written, keep today's behavior: the image rides the message inline and
-// no path is announced.
+// accepts user input carrying image attachments, each image's bytes are
+// materialized under the session scratch's uploads directory at the sanitized
+// original name, and the user message gains a <system-notification> part
+// naming that path so the model can re-read the file later (read_file routes
+// image bytes back into context). Sessions without a state directory, or whose
+// uploads directory cannot be written, keep today's behavior: the image rides
+// the message inline and no path is announced.
 //
 // Assertions are structural: the exact on-disk path (a machine contract:
-// content-addressed, stable across retries), the file's bytes, file modes,
-// and the presence of the system-notification tag around the path. The
-// natural-language sentence inside the tag is prompt prose and is never
+// stable across retries, deduplicating identical bytes), the file's bytes,
+// file modes, and the presence of the system-notification tag around the path.
+// The natural-language sentence inside the tag is prompt prose and is never
 // pinned.
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -53,8 +48,15 @@ func newImagePersistenceSession(t *testing.T, stateDir string, steps ...func(req
 // behavior under a sandboxed env.
 func newImagePersistenceSessionWithEnv(t *testing.T, stateDir string, env execenv.ExecutionEnvironment, steps ...func(req llm.Request) llm.Response) *Session {
 	t.Helper()
+	sess, _ := newImagePersistenceSessionWithEnvAndAdapter(t, stateDir, env, steps...)
+	return sess
+}
+
+func newImagePersistenceSessionWithEnvAndAdapter(t *testing.T, stateDir string, env execenv.ExecutionEnvironment, steps ...func(req llm.Request) llm.Response) (*Session, *fakeAdapter) {
+	t.Helper()
+	adapter := newFakeAdapter("openai", steps...)
 	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", steps...))
+	c.Register(adapter)
 	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), env, SessionConfig{StateDir: stateDir})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
@@ -69,7 +71,7 @@ func newImagePersistenceSessionWithEnv(t *testing.T, stateDir string, env execen
 		return llm.Response{Message: llm.Assistant(`{"name":""}`)}
 	}})
 	updateSessionTestConfig(sess, func(cfg *testConfig) { cfg.namerClient = namerClient })
-	return sess
+	return sess, adapter
 }
 
 // newSandboxedImagePersistenceSession builds the session with a sandboxed
@@ -77,6 +79,12 @@ func newImagePersistenceSessionWithEnv(t *testing.T, stateDir string, env execen
 // the daemon resolves a session policy at startup, so the file-tool scope the
 // tests pin is the real resolved policy, not a hand-built approximation.
 func newSandboxedImagePersistenceSession(t *testing.T, stateDir string, policy sandbox.SandboxPolicy, steps ...func(req llm.Request) llm.Response) *Session {
+	t.Helper()
+	sess, _ := newSandboxedImagePersistenceSessionWithAdapter(t, stateDir, policy, steps...)
+	return sess
+}
+
+func newSandboxedImagePersistenceSessionWithAdapter(t *testing.T, stateDir string, policy sandbox.SandboxPolicy, steps ...func(req llm.Request) llm.Response) (*Session, *fakeAdapter) {
 	t.Helper()
 	worktree := t.TempDir()
 	net := true
@@ -87,48 +95,50 @@ func newSandboxedImagePersistenceSession(t *testing.T, stateDir string, policy s
 	}
 	env := execenv.NewLocalExecutionEnvironment(worktree)
 	env.Sandbox = &rp
-	return newImagePersistenceSessionWithEnv(t, stateDir, env, steps...)
+	return newImagePersistenceSessionWithEnvAndAdapter(t, stateDir, env, steps...)
 }
 
-// expectedAttachmentPath derives the contract path for an attachment: a
-// sha256 prefix of the bytes, then the sanitized original name, under
-// <stateDir>/sessions/<sessionID>/attachments/.
-func expectedAttachmentPath(t *testing.T, stateDir, sessionID string, img ImageAttachment) string {
+// sessionScratchDir returns the session's scratch directory, provisioning it
+// when the turn has not materialized anything yet.
+func sessionScratchDir(t *testing.T, sess *Session) string {
 	t.Helper()
-	// The session records canonicalStateDir's resolution of the state dir, so
-	// the note names the canonical spelling; expectations must match it (see
-	// TestExpectedAttachmentPathUsesCanonicalStateDir).
-	stateDir = resolvedPath(t, stateDir)
-	sum := sha256.Sum256(img.Data)
-	return filepath.Join(stateDir, "sessions", sessionID, "attachments", hex.EncodeToString(sum[:])[:16]+"-"+sanitizeAttachmentName(img))
+	env, ok := sess.currentEnv().(*execenv.LocalExecutionEnvironment)
+	if !ok {
+		t.Fatalf("session environment is %T, want a local execution environment", sess.currentEnv())
+	}
+	dir, _, err := env.EnsureSessionScratch()
+	if err != nil {
+		t.Fatalf("EnsureSessionScratch: %v", err)
+	}
+	if dir == "" {
+		t.Fatal("EnsureSessionScratch returned no directory")
+	}
+	return dir
 }
 
-// TestExpectedAttachmentPathUsesCanonicalStateDir pins the fixture helper
-// itself: attachment-path expectations must use the canonical
-// (symlink-resolved) state-dir spelling, because the session records
-// canonicalStateDir's resolution and the announced note names that path. A
-// raw fixture spelling compares two names for one file and fails on hosts
-// whose temp roots sit behind symlinks (macOS /var, /tmp) — on Linux the two
-// spellings are identical, which is why CI never sees it (the skillFixtureRoot
-// trap, in miniature).
-func TestExpectedAttachmentPathUsesCanonicalStateDir(t *testing.T) {
-	t.Parallel()
-	physical := t.TempDir()
-	if err := os.Mkdir(filepath.Join(physical, "s"), 0o700); err != nil {
-		t.Fatalf("Mkdir: %v", err)
-	}
-	linkParent := t.TempDir()
-	link := filepath.Join(linkParent, "alias")
-	if err := os.Symlink(physical, link); err != nil {
-		t.Fatalf("Symlink: %v", err)
-	}
+// expectedUploadsDir returns <scratchDir>/uploads, creating the scratch when
+// needed so a test can plant an entry before the turn runs.
+func expectedUploadsDir(t *testing.T, sess *Session) string {
+	t.Helper()
+	return filepath.Join(sessionScratchDir(t, sess), uploadsSubdir)
+}
 
-	img := ImageAttachment{MediaType: "image/png", Data: []byte("png-bytes"), Name: "shot.png"}
-	want := expectedAttachmentPath(t, filepath.Join(physical, "s"), "sess-1", img)
-	got := expectedAttachmentPath(t, filepath.Join(link, "s"), "sess-1", img)
-	if got != want {
-		t.Fatalf("expectedAttachmentPath through symlinked state dir = %q, want the canonical %q", got, want)
-	}
+// expectedAttachmentPath derives the contract path for an attachment: the
+// sanitized original name under <scratchDir>/uploads/.
+func expectedAttachmentPath(t *testing.T, sess *Session, img ImageAttachment) string {
+	t.Helper()
+	return filepath.Join(expectedUploadsDir(t, sess), sanitizeAttachmentFilename(img.Name, img.MediaType))
+}
+
+// collisionPathFor derives the SHA fallback path a promotion takes when the
+// sanitized name already holds a different file. It is computed independently
+// of the production helper so the path convention itself is what the test
+// pins.
+func collisionPathFor(t *testing.T, uploadsDir, sanitizedName string, data []byte) string {
+	t.Helper()
+	ext := filepath.Ext(sanitizedName)
+	stem := strings.TrimSuffix(sanitizedName, ext)
+	return filepath.Join(uploadsDir, stem+"-"+sha256Hex(data)[:8]+ext)
 }
 
 // findSystemNotificationPart returns the first text part wrapped in the
@@ -216,10 +226,10 @@ func awaitWarningNaming(t *testing.T, ch <-chan events.SessionEvent, want string
 }
 
 // TestProcessInput_PersistsImageAttachmentToDisk pins the core contract:
-// an accepted image-bearing user turn writes the exact bytes to the
-// content-addressed path, the user message carries a system-notification
-// part containing that path, and re-pasting the same bytes reuses the same
-// path instead of accumulating duplicates.
+// an accepted image-bearing user turn writes the exact bytes to the sanitized
+// path under the session scratch's uploads directory, the user message carries
+// a system-notification part containing that path, and re-pasting the same
+// bytes reuses the same path instead of accumulating duplicates.
 func TestProcessInput_PersistsImageAttachmentToDisk(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -231,7 +241,10 @@ func TestProcessInput_PersistsImageAttachmentToDisk(t *testing.T) {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 
-	wantPath := expectedAttachmentPath(t, stateDir, sess.ID(), img)
+	wantPath := expectedAttachmentPath(t, sess, img)
+	if !strings.HasPrefix(wantPath, filepath.Join(sessionScratchDir(t, sess), "uploads")+string(filepath.Separator)) {
+		t.Fatalf("attachment path %q is not under the session scratch uploads directory", wantPath)
+	}
 	got, err := os.ReadFile(wantPath)
 	if err != nil {
 		t.Fatalf("attachment not persisted at %s: %v", wantPath, err)
@@ -245,9 +258,9 @@ func TestProcessInput_PersistsImageAttachmentToDisk(t *testing.T) {
 		t.Errorf("attachment mode = %o, want 600", perm)
 	}
 	if info, err := os.Stat(filepath.Dir(wantPath)); err != nil {
-		t.Fatalf("stat attachments dir: %v", err)
+		t.Fatalf("stat uploads dir: %v", err)
 	} else if perm := info.Mode().Perm(); perm != 0o700 {
-		t.Errorf("attachments dir mode = %o, want 700", perm)
+		t.Errorf("uploads dir mode = %o, want 700", perm)
 	}
 
 	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
@@ -262,21 +275,60 @@ func TestProcessInput_PersistsImageAttachmentToDisk(t *testing.T) {
 		t.Errorf("system-notification part does not name the stored path %q: %q", wantPath, note)
 	}
 
-	// The same bytes pasted again reuse the same content-addressed path.
+	// The same bytes pasted again reuse the same path (dedupe).
 	if _, err := sess.ProcessInput(context.Background(), "same shot again", []ImageAttachment{img}); err != nil {
 		t.Fatalf("second ProcessInput: %v", err)
 	}
 	entries, err := os.ReadDir(filepath.Dir(wantPath))
 	if err != nil {
-		t.Fatalf("ReadDir attachments: %v", err)
+		t.Fatalf("ReadDir uploads: %v", err)
 	}
 	if len(entries) != 1 {
-		t.Errorf("attachments dir holds %d files after re-pasting identical bytes, want 1: %+v", len(entries), entries)
+		t.Errorf("uploads dir holds %d files after re-pasting identical bytes, want 1: %+v", len(entries), entries)
 	}
 	second := lastTurnOfKind(t, sess, schema.TurnUserInput)
 	note2, ok := findSystemNotificationPart(second.Message)
 	if !ok || !strings.Contains(note2, wantPath) {
 		t.Errorf("second turn's system-notification part missing or wrong path: %q", note2)
+	}
+}
+
+// TestPersistInputImagesPersistsScratchMeta pins the durability point for the
+// scratch a turn-1 upload creates: materializing an image must save the
+// session metadata that names the scratch base, before any turn references a
+// path inside it. Removing the initial meta makes the write observable.
+func TestPersistInputImagesPersistsScratchMeta(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sess := newImagePersistenceSession(t, stateDir)
+	// NewSession probes capabilities through the session's environment, which
+	// mints its scratch. The durability point under test is the create path, so
+	// release that scratch's lease and start from an environment that has not
+	// minted one, named for this session the way the daemon names it.
+	if prior, ok := sess.env.(*execenv.LocalExecutionEnvironment); ok {
+		if err := prior.EndSessionScratch(); err != nil {
+			t.Fatalf("release the probe's session scratch: %v", err)
+		}
+	}
+	sess.env = execenv.NewLocalExecutionEnvironment(t.TempDir())
+	nameRootScratch(sess.env, sess.ID(), sess.ID())
+	if err := os.Remove(filepath.Join(stateDir, "sessions", sess.ID()+".meta.json")); err != nil {
+		t.Fatalf("remove initial session meta: %v", err)
+	}
+
+	png := validPNGFixture(t)
+	out := sess.persistInputImages([]ImageAttachment{{MediaType: "image/png", Data: png, Name: "shot.png"}})
+	if out[0].Path == "" {
+		t.Fatal("the image was not materialized")
+	}
+
+	meta, err := schema.LoadSessionMeta(stateDir, sess.ID())
+	if err != nil {
+		t.Fatalf("persistInputImages did not persist session meta: %v", err)
+	}
+	scratch := sessionScratchDir(t, sess)
+	if meta.ScratchTempDir == "" || !strings.HasPrefix(scratch, meta.ScratchTempDir+string(filepath.Separator)) {
+		t.Fatalf("persisted ScratchTempDir = %q, want the base containing %q", meta.ScratchTempDir, scratch)
 	}
 }
 
@@ -302,17 +354,13 @@ func TestProcessInput_NoStateDir_LeavesImageUnpersisted(t *testing.T) {
 	}
 }
 
-// TestProcessInput_RestrictedSandbox_UnreadableStateDir_OmitsAttachmentNote
-// pins the sandbox half of the annotation contract: a restricted session's
-// file tools may only read its worktree, so when the state dir lives outside
-// it the stored path is one read_file would deny — the note promising it must
-// not be attached. The bytes are still written (durability for unrestricted
-// readers — a later session, doctor tooling — is not the model's to lose), and
-// the image still rides the turn inline.
-func TestProcessInput_RestrictedSandbox_UnreadableStateDir_OmitsAttachmentNote(t *testing.T) {
+// TestProcessInput_RestrictedSandbox_AnnouncesScratchUploadPath pins the
+// sandbox half of the annotation contract: a restricted session's file tools
+// read the session scratch in every mode, so a path under
+// $EVENER_SCRATCH_DIR/uploads/ is one read_file can fetch and is announced.
+func TestProcessInput_RestrictedSandbox_AnnouncesScratchUploadPath(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newSandboxedImagePersistenceSession(t, stateDir, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, replyStep("reply"))
+	sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, replyStep("reply"))
 	png := validPNGFixture(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
@@ -320,31 +368,31 @@ func TestProcessInput_RestrictedSandbox_UnreadableStateDir_OmitsAttachmentNote(t
 		t.Fatalf("ProcessInput: %v", err)
 	}
 
-	wantPath := expectedAttachmentPath(t, stateDir, sess.ID(), img)
+	wantPath := expectedAttachmentPath(t, sess, img)
 	got, err := os.ReadFile(wantPath)
 	if err != nil || !bytes.Equal(got, png) {
-		t.Fatalf("attachment bytes must still be persisted for unrestricted readers: %v", err)
+		t.Fatalf("attachment bytes not materialized in the scratch uploads dir: %v", err)
+	}
+	if !sess.fileToolsCanRead(wantPath) {
+		t.Fatalf("restricted file tools cannot read the materialized path %q", wantPath)
 	}
 	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
 	if !hasImagePart(turn.Message) {
 		t.Error("image must still ride the turn inline")
 	}
-	if _, ok := findSystemNotificationPart(turn.Message); ok {
-		t.Errorf("restricted sandbox: the state dir %q is outside the file-tool read roots, so no read_file path may be announced: %+v", stateDir, turn.Message.Content)
+	note, ok := findSystemNotificationPart(turn.Message)
+	if !ok || !strings.Contains(note, wantPath) {
+		t.Errorf("restricted sandbox must announce the scratch upload path %q: note=%q", wantPath, note)
 	}
 }
 
-// TestProcessInput_RestrictedSandbox_ExtraReadRootStateDir_AnnouncesAttachmentNote
-// pins the complementary case: when the session's policy grants the file
-// tools a read of the state dir (ExtraReadRoots), the announcement contract
-// holds exactly as it does unconfined.
-func TestProcessInput_RestrictedSandbox_ExtraReadRootStateDir_AnnouncesAttachmentNote(t *testing.T) {
+// TestProcessInput_ReadOnlySandbox_AnnouncesScratchUploadPath pins the
+// read-only case: the bytes still materialize into the scratch (the daemon
+// writes them with os, not through the file tools) and the path is announced
+// because the file tools may read anywhere in that mode.
+func TestProcessInput_ReadOnlySandbox_AnnouncesScratchUploadPath(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	// The roots must carry the canonical spelling too: the announced path is
-	// built from the resolved state dir, and a raw root is a different name
-	// for the same directory on symlinked-temp hosts.
-	sess := newSandboxedImagePersistenceSession(t, stateDir, sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, ExtraReadRoots: []string{resolvedPath(t, stateDir)}}, replyStep("reply"))
+	sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly}, replyStep("reply"))
 	png := validPNGFixture(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
@@ -352,40 +400,36 @@ func TestProcessInput_RestrictedSandbox_ExtraReadRootStateDir_AnnouncesAttachmen
 		t.Fatalf("ProcessInput: %v", err)
 	}
 
-	wantPath := expectedAttachmentPath(t, stateDir, sess.ID(), img)
+	wantPath := expectedAttachmentPath(t, sess, img)
+	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("attachment bytes not materialized in the scratch uploads dir: %v", err)
+	}
 	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
 	note, ok := findSystemNotificationPart(turn.Message)
 	if !ok || !strings.Contains(note, wantPath) {
-		t.Errorf("with the state dir inside ExtraReadRoots the stored path must be announced: note=%q want path %q", note, wantPath)
+		t.Errorf("read-only sandbox must announce the scratch upload path %q: note=%q", wantPath, note)
 	}
 }
 
-// TestProcessInput_UnwritableAttachmentsDir_DegradesWithoutAnnotation pins
-// the failure mode: when the attachments directory cannot be created, the
-// turn still succeeds with the image inline, no path is announced, and a
-// warning reports the write failure.
-func TestProcessInput_UnwritableAttachmentsDir_DegradesWithoutAnnotation(t *testing.T) {
+// TestProcessInput_UnwritableUploadsDir_DegradesWithoutAnnotation pins the
+// failure mode: when the uploads directory cannot be created, the turn still
+// succeeds with the image inline, no path is announced, and a warning reports
+// the write failure naming the blocked directory.
+func TestProcessInput_UnwritableUploadsDir_DegradesWithoutAnnotation(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newImagePersistenceSession(t, stateDir, replyStep("reply"))
-	// The session records the canonical state dir, so the warning naming the
-	// blocked attachments path uses the resolved spelling; on hosts whose
-	// temp roots sit behind symlinks the raw and canonical spellings differ
-	// and a raw wantDir never matches (the resolvedPath rationale).
-	canonical := resolvedPath(t, stateDir)
-	// Block the attachments directory path with a regular file so MkdirAll
-	// fails at turn-build time.
-	blocking := filepath.Join(canonical, "sessions", sess.ID(), "attachments")
-	if err := os.WriteFile(blocking, []byte("not a directory"), 0o600); err != nil {
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+	wantDir := expectedUploadsDir(t, sess)
+	// Block the uploads directory path with a regular file so MkdirAll fails
+	// at turn-build time.
+	if err := os.WriteFile(wantDir, []byte("not a directory"), 0o600); err != nil {
 		t.Fatalf("create blocking file: %v", err)
 	}
-	wantDir := blocking
 	warnCh := collectWarnings(sess)
 
 	png := validPNGFixture(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-		t.Fatalf("ProcessInput with unwritable attachments dir: %v", err)
+		t.Fatalf("ProcessInput with unwritable uploads dir: %v", err)
 	}
 
 	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
@@ -395,26 +439,33 @@ func TestProcessInput_UnwritableAttachmentsDir_DegradesWithoutAnnotation(t *test
 	if _, ok := findSystemNotificationPart(turn.Message); ok {
 		t.Errorf("turn announced a stored path despite the failed write: %+v", turn.Message.Content)
 	}
-	// The failed write is visible: a warning naming the blocked attachments
-	// directory was emitted while the turn ran.
 	awaitWarningNaming(t, warnCh, wantDir)
 }
 
 // TestProcessInput_BlockedAttachmentFile_DegradesWithoutAnnotation pins the
-// per-file failure branch: when the content-addressed target path cannot be
-// written, that one attachment stays unannounced (and unpersisted) while the
-// turn still succeeds, and the warning names the attachment.
+// per-file failure branch: when both the sanitized name and its SHA fallback
+// already hold non-files, that one attachment stays unannounced (and
+// unpersisted) while the turn still succeeds, and the warning names the
+// attachment.
 func TestProcessInput_BlockedAttachmentFile_DegradesWithoutAnnotation(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newImagePersistenceSession(t, stateDir, replyStep("reply"))
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
 	png := validPNGFixture(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
-	// Block the content-addressed target with a directory of the same name,
-	// so the batch mkdir succeeds but this file's WriteFile fails.
-	if err := os.MkdirAll(expectedAttachmentPath(t, stateDir, sess.ID(), img), 0o700); err != nil {
-		t.Fatalf("block attachment path: %v", err)
+	uploadsDir := expectedUploadsDir(t, sess)
+	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll uploads: %v", err)
+	}
+	// Directories at both candidate names refuse the link without being
+	// overwritten.
+	for _, blocked := range []string{
+		filepath.Join(uploadsDir, "shot.png"),
+		collisionPathFor(t, uploadsDir, "shot.png", png),
+	} {
+		if err := os.MkdirAll(blocked, 0o700); err != nil {
+			t.Fatalf("block attachment path %q: %v", blocked, err)
+		}
 	}
 	warnCh := collectWarnings(sess)
 
@@ -452,7 +503,7 @@ func TestEnqueueWithImages_DrainPersistsAttachment(t *testing.T) {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 
-	wantPath := expectedAttachmentPath(t, stateDir, sess.ID(), img)
+	wantPath := expectedAttachmentPath(t, sess, img)
 	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
 		t.Fatalf("queued attachment not persisted at %s: %v", wantPath, err)
 	}
@@ -483,7 +534,7 @@ func TestConsumeSteeringMessage_PersistsAttachment(t *testing.T) {
 		t.Fatalf("consumeSteeringMessage = %v, want steeringDelivered", got)
 	}
 
-	wantPath := expectedAttachmentPath(t, stateDir, sess.ID(), img)
+	wantPath := expectedAttachmentPath(t, sess, img)
 	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
 		t.Fatalf("steering attachment not persisted at %s: %v", wantPath, err)
 	}
@@ -537,7 +588,7 @@ func TestFailedClientMutationStart_PersistsAttachmentOnRecordedTurn(t *testing.T
 		t.Fatalf("acceptUserInput error = %v, want the injected failure", err)
 	}
 
-	wantPath := expectedAttachmentPath(t, stateDir, sess.ID(), img)
+	wantPath := expectedAttachmentPath(t, sess, img)
 	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
 		t.Fatalf("failed start's attachment not persisted at %s: %v", wantPath, err)
 	}
@@ -554,66 +605,28 @@ func TestFailedClientMutationStart_PersistsAttachmentOnRecordedTurn(t *testing.T
 	}
 }
 
-// TestSanitizeAttachmentName pins the filename half of the path contract:
-// the stored name is safe for the filesystem, keeps its original stem when
-// one exists, and always ends with the canonical extension for the media
-// type.
-func TestSanitizeAttachmentName(t *testing.T) {
-	t.Parallel()
-	long := strings.Repeat("a", 300)
-	cases := []struct {
-		name  string
-		media string
-		want  string
-	}{
-		{name: "shot.png", media: "image/png", want: "shot.png"},
-		{name: "", media: "image/png", want: "image.png"},
-		{name: "photo.jpeg", media: "image/jpeg", want: "photo.jpg"},
-		{name: "noext", media: "image/png", want: "noext.png"},
-		{name: "shot.png", media: "image/jpeg", want: "shot.jpg"},
-		{name: "../../etc/passwd", media: "image/png", want: "passwd.png"},
-		{name: "my shot.png", media: "image/png", want: "my_shot.png"},
-		{name: ".png", media: "image/png", want: "image.png"},
-		{name: long + ".png", media: "image/png", want: strings.Repeat("a", 64) + ".png"},
-		{name: "anim.gif", media: "image/gif", want: "anim.gif"},
-		{name: "pic.webp", media: "image/webp", want: "pic.webp"},
-		{name: "bitmap.bmp", media: "image/bmp", want: "bitmap.bmp"},
-		{name: "scan.tiff", media: "image/tiff", want: "scan.tif"},
-		{name: "scan.tiff", media: "image/tif", want: "scan.tif"},
-		{name: "mystery.bin", media: "", want: "mystery.png"},
-	}
-	for _, tc := range cases {
-		img := ImageAttachment{Name: tc.name, MediaType: tc.media}
-		if got := sanitizeAttachmentName(img); got != tc.want {
-			t.Errorf("sanitizeAttachmentName(%q, %q) = %q, want %q", tc.name, tc.media, got, tc.want)
-		}
-	}
-}
-
 // TestProcessInput_SymlinkedAttachmentPath_NotFollowed pins the write half of
-// the storage contract: a symlink planted at the content-addressed leaf must
-// not be followed — the canary it points at survives untouched, no path is
-// announced, and the failure is reported as a warning like every other
-// attachment write failure.
+// the storage contract: a symlink planted at the sanitized attachment name must
+// not be followed or replaced — the canary it points at survives untouched,
+// and the bytes land at the SHA fallback, which the note announces.
 func TestProcessInput_SymlinkedAttachmentPath_NotFollowed(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newImagePersistenceSession(t, stateDir, replyStep("reply"))
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
 	png := validPNGFixture(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
-	wantPath := expectedAttachmentPath(t, stateDir, sess.ID(), img)
-	if err := os.MkdirAll(filepath.Dir(wantPath), 0o700); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
+	uploadsDir := expectedUploadsDir(t, sess)
+	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll uploads: %v", err)
 	}
+	primary := filepath.Join(uploadsDir, "shot.png")
 	canary := filepath.Join(t.TempDir(), "canary.txt")
 	if err := os.WriteFile(canary, []byte("canary"), 0o600); err != nil {
 		t.Fatalf("write canary: %v", err)
 	}
-	if err := os.Symlink(canary, wantPath); err != nil {
+	if err := os.Symlink(canary, primary); err != nil {
 		t.Fatalf("plant symlink: %v", err)
 	}
-	warnCh := collectWarnings(sess)
 
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -622,62 +635,71 @@ func TestProcessInput_SymlinkedAttachmentPath_NotFollowed(t *testing.T) {
 	if got, err := os.ReadFile(canary); err != nil || string(got) != "canary" {
 		t.Fatalf("canary was followed or disturbed: content=%q err=%v", got, err)
 	}
+	if info, err := os.Lstat(primary); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the planted symlink at %q was replaced: err=%v", primary, err)
+	}
+	wantPath := collisionPathFor(t, uploadsDir, "shot.png", png)
+	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("attachment bytes not materialized at the SHA fallback %s: %v", wantPath, err)
+	}
 	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
 	if !hasImagePart(turn.Message) {
 		t.Error("image must still ride the turn inline")
 	}
-	if _, ok := findSystemNotificationPart(turn.Message); ok {
-		t.Errorf("a refused (symlinked) attachment path must not be announced: %+v", turn.Message.Content)
+	note, ok := findSystemNotificationPart(turn.Message)
+	if !ok || !strings.Contains(note, wantPath) {
+		t.Errorf("the SHA fallback path must be announced: note=%q want path %q", note, wantPath)
 	}
-	awaitWarningNaming(t, warnCh, "shot.png")
 }
 
-// TestProcessInput_PlantedAttachmentFile_NotReplaced pins the
-// existing-entry half: the content-addressed name already holds DIFFERENT
-// bytes (a planted file), so the write must refuse rather than silently
-// replace them, and no path is announced.
+// TestProcessInput_PlantedAttachmentFile_NotReplaced pins the existing-entry
+// half: the sanitized name already holds DIFFERENT bytes (a planted file), so
+// the write must refuse to replace it, leave it untouched, and land at the SHA
+// fallback.
 func TestProcessInput_PlantedAttachmentFile_NotReplaced(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newImagePersistenceSession(t, stateDir, replyStep("reply"))
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
 	png := validPNGFixture(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
-	wantPath := expectedAttachmentPath(t, stateDir, sess.ID(), img)
-	if err := os.MkdirAll(filepath.Dir(wantPath), 0o700); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
+	uploadsDir := expectedUploadsDir(t, sess)
+	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll uploads: %v", err)
 	}
-	if err := os.WriteFile(wantPath, []byte("planted"), 0o644); err != nil {
+	primary := filepath.Join(uploadsDir, "shot.png")
+	if err := os.WriteFile(primary, []byte("planted"), 0o644); err != nil {
 		t.Fatalf("plant file: %v", err)
 	}
-	warnCh := collectWarnings(sess)
 
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 
-	if got, err := os.ReadFile(wantPath); err != nil || string(got) != "planted" {
+	if got, err := os.ReadFile(primary); err != nil || string(got) != "planted" {
 		t.Fatalf("planted file was replaced: content=%q err=%v", got, err)
 	}
-	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
-	if _, ok := findSystemNotificationPart(turn.Message); ok {
-		t.Errorf("a planted file's path must not be announced as the attachment: %+v", turn.Message.Content)
+	wantPath := collisionPathFor(t, uploadsDir, "shot.png", png)
+	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("attachment bytes not materialized at the SHA fallback %s: %v", wantPath, err)
 	}
-	awaitWarningNaming(t, warnCh, "shot.png")
+	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
+	note, ok := findSystemNotificationPart(turn.Message)
+	if !ok || !strings.Contains(note, wantPath) {
+		t.Errorf("the SHA fallback path must be announced: note=%q want path %q", note, wantPath)
+	}
 }
 
-// TestProcessInput_TightensPreexistingAttachmentsDirMode pins the mode half
-// of the storage contract: MkdirAll's 0700 applies only at creation, so an
-// attachments directory that already exists with a wider mode (a buggy
-// predecessor, a restore) is tightened when the session writes into it —
-// the attachments are private to the session's user.
-func TestProcessInput_TightensPreexistingAttachmentsDirMode(t *testing.T) {
+// TestProcessInput_TightensPreexistingUploadsDirMode pins the mode half of the
+// storage contract: MkdirAll's 0700 applies only at creation, so an uploads
+// directory that already exists with a wider mode (a buggy predecessor, a
+// restore) is tightened when the session writes into it — the attachments are
+// private to the session's user.
+func TestProcessInput_TightensPreexistingUploadsDirMode(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newImagePersistenceSession(t, stateDir, replyStep("reply"))
-	dir := filepath.Join(stateDir, "sessions", sess.ID(), "attachments")
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+	dir := expectedUploadsDir(t, sess)
 	if err := os.MkdirAll(dir, 0o777); err != nil {
-		t.Fatalf("MkdirAll pre-existing attachments dir: %v", err)
+		t.Fatalf("MkdirAll pre-existing uploads dir: %v", err)
 	}
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatalf("Chmod: %v", err)
@@ -690,9 +712,9 @@ func TestProcessInput_TightensPreexistingAttachmentsDirMode(t *testing.T) {
 	}
 
 	if info, err := os.Stat(dir); err != nil {
-		t.Fatalf("stat attachments dir: %v", err)
+		t.Fatalf("stat uploads dir: %v", err)
 	} else if perm := info.Mode().Perm(); perm != 0o700 {
-		t.Errorf("pre-existing attachments dir mode = %o, want 700 after a write into it", perm)
+		t.Errorf("pre-existing uploads dir mode = %o, want 700 after a write into it", perm)
 	}
 }
 
@@ -704,8 +726,7 @@ func TestProcessInput_TightensPreexistingAttachmentsDirMode(t *testing.T) {
 // already follow.
 func TestLiveActivitySessionLabelExcludesMachineryNote(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newImagePersistenceSession(t, stateDir, replyStep("reply"))
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
 	png := validPNGFixture(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
@@ -728,8 +749,7 @@ func TestLiveActivitySessionLabelExcludesMachineryNote(t *testing.T) {
 // persisted for later readers.
 func TestProcessInput_WithoutReadFileTool_OmitsAttachmentNote(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newImagePersistenceSession(t, stateDir, replyStep("reply"))
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
 	sess.reg.Remove("read_file")
 	png := validPNGFixture(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
@@ -738,7 +758,7 @@ func TestProcessInput_WithoutReadFileTool_OmitsAttachmentNote(t *testing.T) {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 
-	wantPath := expectedAttachmentPath(t, stateDir, sess.ID(), img)
+	wantPath := expectedAttachmentPath(t, sess, img)
 	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
 		t.Fatalf("attachment bytes must still be persisted: %v", err)
 	}
@@ -757,11 +777,9 @@ func TestProcessInput_WithoutReadFileTool_OmitsAttachmentNote(t *testing.T) {
 // raw machinery block recorded alongside the image.
 func TestExtractOriginalPromptExcludesMachineryNote(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newImagePersistenceSession(t, stateDir, replyStep("reply"))
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
 	png := validPNGFixture(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
-
 	if _, err := sess.ProcessInput(context.Background(), "look at this picture", []ImageAttachment{img}); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
@@ -771,151 +789,63 @@ func TestExtractOriginalPromptExcludesMachineryNote(t *testing.T) {
 	}
 }
 
-// TestProcessInput_SameBytesSymlink_NotAnnounced pins the dedupe half of the
-// refusal: a symlink at the content-addressed leaf whose target holds the
-// SAME bytes must not satisfy the dedupe compare — os.ReadFile follows the
-// link, so without an lstat gate the symlinked path is announced as if the
-// attachment were stored there, contradicting the refuse-symlinks guarantee.
-func TestProcessInput_SameBytesSymlink_NotAnnounced(t *testing.T) {
+// TestProcessInput_SameBytesSymlink_NotReused pins the dedupe half of the
+// refusal: a symlink at the sanitized name whose target holds the SAME bytes
+// must not satisfy the dedupe compare — the existing entry is not a regular
+// file, so the bytes land at the SHA fallback instead of announcing the
+// symlinked path as the attachment's storage.
+func TestProcessInput_SameBytesSymlink_NotReused(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newImagePersistenceSession(t, stateDir, replyStep("reply"))
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
 	png := validPNGFixture(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
-	wantPath := expectedAttachmentPath(t, stateDir, sess.ID(), img)
-	if err := os.MkdirAll(filepath.Dir(wantPath), 0o700); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
+	uploadsDir := expectedUploadsDir(t, sess)
+	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll uploads: %v", err)
 	}
+	primary := filepath.Join(uploadsDir, "shot.png")
 	target := filepath.Join(t.TempDir(), "twin.png")
 	if err := os.WriteFile(target, png, 0o600); err != nil {
 		t.Fatalf("write twin: %v", err)
 	}
-	if err := os.Symlink(target, wantPath); err != nil {
+	if err := os.Symlink(target, primary); err != nil {
 		t.Fatalf("plant same-bytes symlink: %v", err)
 	}
-	warnCh := collectWarnings(sess)
 
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 
+	wantPath := collisionPathFor(t, uploadsDir, "shot.png", png)
 	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
-	if _, ok := findSystemNotificationPart(turn.Message); ok {
-		t.Errorf("a same-bytes symlink must not satisfy the dedupe compare: %+v", turn.Message.Content)
+	note, ok := findSystemNotificationPart(turn.Message)
+	if !ok || !strings.Contains(note, wantPath) {
+		t.Errorf("a same-bytes symlink must not satisfy dedupe; want the SHA fallback %q announced: note=%q", wantPath, note)
 	}
-	awaitWarningNaming(t, warnCh, "shot.png")
-}
-
-// TestWriteAttachmentFileRemovesPartialWriteOnFailure pins the retry
-// contract: a failed content write must not leave a partial file at the
-// content-addressed name, where it would permanently poison dedupe for those
-// bytes (EEXIST with different content refuses forever). writeAttachmentFile
-// takes the content-write step as a parameter so the failure is injected
-// without a process-global seam racing parallel tests.
-func TestWriteAttachmentFileRemovesPartialWriteOnFailure(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "shot.png")
-	png := validPNGFixture(t)
-
-	var synced []string
-	err := writeAttachmentFile(path, png, func(*os.File, []byte) error {
-		return errors.New("injected write failure")
-	}, func(d string) error {
-		synced = append(synced, d)
-		return nil
-	})
-	if err == nil {
-		t.Fatal("writeAttachmentFile must propagate the content-write error")
+	if strings.Contains(note, primary) {
+		t.Errorf("the symlinked path %q was announced as the attachment's storage", primary)
 	}
-	if _, statErr := os.Lstat(path); !os.IsNotExist(statErr) {
-		t.Fatalf("partial file left at %q after a failed write (a retry of the same bytes must find the name free)", path)
-	}
-	if len(synced) != 0 {
-		t.Errorf("parent dir synced after a failed write (%v); nothing was created, so there is nothing to flush", synced)
+	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("attachment bytes not materialized at the SHA fallback %s: %v", wantPath, err)
 	}
 }
 
-// TestWriteAttachmentFileSyncsParentDirAfterCreate pins the durability tail:
-// the directory entry that names the synced file must itself be flushed
-// before writeAttachmentFile reports success, or a crash can leave the
-// transcript holding a promised path whose name never landed. The dir-sync
-// step is a parameter, like the content-write step, so tests observe and
-// inject it without process-global seams.
-func TestWriteAttachmentFileSyncsParentDirAfterCreate(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "shot.png")
-	png := validPNGFixture(t)
-
-	var synced []string
-	if err := writeAttachmentFile(path, png, writeAttachmentContents, func(d string) error {
-		synced = append(synced, d)
-		return nil
-	}); err != nil {
-		t.Fatalf("writeAttachmentFile: %v", err)
-	}
-	// The create flushes the entry naming the file (its directory) and the
-	// entry naming that directory (its parent, which held the directory's
-	// own creation).
-	want := []string{dir, filepath.Dir(dir)}
-	if !slices.Equal(synced, want) {
-		t.Errorf("dir syncs after create = %v, want %v", synced, want)
-	}
-}
-
-// TestWriteAttachmentFileSyncsDirectoryChainOnDedupe pins the retry half of
-// the flush: the dedupe no-op must flush the same directory chain, because a
-// fresh create whose dir sync failed leaves the file in place (the
-// jobs-store posture) and the next paste of the same bytes reaches this
-// branch — the flush it never completed happens here instead of being
-// masked by a dedupe success.
-func TestWriteAttachmentFileSyncsDirectoryChainOnDedupe(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "shot.png")
-	png := validPNGFixture(t)
-
-	var synced []string
-	sync := func(d string) error {
-		synced = append(synced, d)
-		return nil
-	}
-	if err := writeAttachmentFile(path, png, writeAttachmentContents, sync); err != nil {
-		t.Fatalf("first writeAttachmentFile: %v", err)
-	}
-	synced = synced[:0]
-	if err := writeAttachmentFile(path, png, writeAttachmentContents, sync); err != nil {
-		t.Fatalf("dedupe writeAttachmentFile: %v", err)
-	}
-	want := []string{dir, filepath.Dir(dir)}
-	if !slices.Equal(synced, want) {
-		t.Errorf("dir syncs on dedupe = %v, want %v (the dedupe must retry the flush a failed create left incomplete)", synced, want)
-	}
-}
-
-// TestProcessInput_PlantedAttachmentsDirSymlink_Refused pins the store's
+// TestProcessInput_PlantedUploadsDirSymlink_Refused pins the store's
 // directory leaf to the same no-follow guarantee the attachment files have:
-// MkdirAll's Stat follows a symlink planted at the attachments path, so
-// without a gate the batch succeeds, the mode tightening reaches the link's
-// target, and the bytes are written through it. The plant requires the
-// state-dir owner's own hand, but the store refuses the leaf where the
-// write lands, exactly as it refuses a symlink at the file's name.
-func TestProcessInput_PlantedAttachmentsDirSymlink_Refused(t *testing.T) {
+// the uploads directory itself must be a real directory, so a symlink planted
+// at that path is refused instead of having bytes written through it.
+func TestProcessInput_PlantedUploadsDirSymlink_Refused(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	sess := newImagePersistenceSession(t, stateDir, replyStep("reply"))
-	wantDir := filepath.Join(stateDir, "sessions", sess.ID(), "attachments")
-	if err := os.MkdirAll(filepath.Dir(wantDir), 0o700); err != nil {
-		t.Fatalf("MkdirAll session dir: %v", err)
-	}
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+	scratch := sessionScratchDir(t, sess)
+	wantDir := filepath.Join(scratch, uploadsSubdir)
 	outside := t.TempDir()
 	if err := os.Chmod(outside, 0o777); err != nil {
 		t.Fatalf("Chmod outside: %v", err)
 	}
 	if err := os.Symlink(outside, wantDir); err != nil {
-		t.Fatalf("plant attachments-dir symlink: %v", err)
+		t.Fatalf("plant uploads-dir symlink: %v", err)
 	}
 	warnCh := collectWarnings(sess)
 
@@ -942,56 +872,7 @@ func TestProcessInput_PlantedAttachmentsDirSymlink_Refused(t *testing.T) {
 		t.Error("image must still ride the turn inline")
 	}
 	if _, ok := findSystemNotificationPart(turn.Message); ok {
-		t.Errorf("a refused attachments dir must not yield an announced path: %+v", turn.Message.Content)
+		t.Errorf("a refused uploads dir must not yield an announced path: %+v", turn.Message.Content)
 	}
-	awaitWarningNaming(t, warnCh, "attachments")
-}
-
-// TestFsyncAttachmentDirSyncsRealDir exercises the production dir-sync step
-// against a real directory: open, sync, and close must succeed on the same
-// filesystems the state dir lives on.
-func TestFsyncAttachmentDirSyncsRealDir(t *testing.T) {
-	t.Parallel()
-	if err := fsyncAttachmentDir(t.TempDir()); err != nil {
-		t.Fatalf("fsyncAttachmentDir: %v", err)
-	}
-}
-
-// TestWriteAttachmentFileSyncFailurePropagates pins the failure half of the
-// dir sync: a directory that cannot be flushed fails the write (the path
-// stays unannounced), while the synced file itself remains on disk for later
-// readers — the same posture the jobs output store takes.
-func TestWriteAttachmentFileSyncFailurePropagates(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "shot.png")
-	png := validPNGFixture(t)
-
-	err := writeAttachmentFile(path, png, writeAttachmentContents, func(string) error {
-		return errors.New("injected dir-sync failure")
-	})
-	if err == nil {
-		t.Fatal("writeAttachmentFile must propagate the dir-sync error")
-	}
-	if _, statErr := os.Stat(path); statErr != nil {
-		t.Fatalf("the synced attachment must remain after a dir-sync failure: %v", statErr)
-	}
-}
-
-// TestWriteAttachmentFileToleratesUnsupportedDirSync pins the tolerance the
-// client-mutation store already applies: on a filesystem that cannot sync a
-// directory at all, the synced file is as durable as the platform allows and
-// the write still succeeds.
-func TestWriteAttachmentFileToleratesUnsupportedDirSync(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "shot.png")
-	png := validPNGFixture(t)
-
-	err := writeAttachmentFile(path, png, writeAttachmentContents, func(string) error {
-		return fmt.Errorf("sync attachments dir: %w", syscall.ENOSYS)
-	})
-	if err != nil {
-		t.Fatalf("an unsupported dir sync must be tolerated: %v", err)
-	}
+	awaitWarningNaming(t, warnCh, "uploads")
 }

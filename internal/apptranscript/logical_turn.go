@@ -850,10 +850,12 @@ func MergeThreadItems(existing, incoming appwire.ThreadItem) appwire.ThreadItem 
 	if incoming.ExitCode == nil {
 		incoming.ExitCode = existing.ExitCode
 	}
-	// Output and input images each have one rule: see appwire.MergeOutputImages
-	// and appwire.MergeInputImages.
+	// Output images, input images, and input files each have one rule: see
+	// appwire.MergeOutputImages, appwire.MergeInputImages, and
+	// appwire.MergeInputFiles.
 	incoming.OutputImages = appwire.MergeOutputImages(existing.OutputImages, incoming.OutputImages)
 	incoming.Images = appwire.MergeInputImages(existing.Images, incoming.Images)
+	incoming.Files = appwire.MergeInputFiles(existing.Files, incoming.Files)
 	if incoming.Text == "" {
 		incoming.Text = existing.Text
 	}

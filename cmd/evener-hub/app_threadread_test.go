@@ -1277,6 +1277,7 @@ func TestPastEntryThreadAdvertisesResumableCapabilities(t *testing.T) {
 		Rename:            true,
 		SkillInput:        true,
 		CommandInput:      true,
+		FileInput:         true,
 		Queue:             true,
 		// The hub pages the saved transcript from a before position itself.
 		PageBefore: true,

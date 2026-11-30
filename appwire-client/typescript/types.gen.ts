@@ -122,6 +122,15 @@ export interface ArchivedListResponse {
   unchanged?: boolean;
 }
 
+export interface AttachedFile {
+  name: string;
+  mediaType?: string;
+  size: number;
+  sha?: string;
+  path?: string;
+  marker?: number;
+}
+
 export interface AttentionChanged {
   ref?: string;
   /**
@@ -1356,6 +1365,16 @@ export interface FeatureSet {
   transcriptDisplaySettings?: boolean;
   keybindingsSettings?: boolean;
   threadStartIdempotency?: boolean;
+  /**
+   * FileInput marks a server that accepts {type:"file"} input items on
+   * input-bearing mutations and start paths.
+   */
+  fileInput?: boolean;
+  /**
+   * MutationStatusV1 marks a server that serves evener/mutation/status for
+   * ID-only reconnect settlement.
+   */
+  mutationStatusV1?: boolean;
 }
 
 export interface FencingEpoch {
@@ -1457,6 +1476,11 @@ export interface HarnessDescriptor {
   kind?: string;
   emptyTaskUnsupportedReason?: string;
   emptyTaskUnsupportedNextAction?: string;
+  /**
+   * FileInput is true for harnesses whose start path accepts file
+   * attachments. Older servers omit it, which a client reads as false.
+   */
+  fileInput?: boolean;
 }
 
 export interface HarnessListParams {
@@ -1730,6 +1754,12 @@ export interface HostRow {
   lastAttachDiagnostic?: HostDiagnostic;
   midAttach: boolean;
   removed: boolean;
+  /**
+   * FileInput reports whether an attached remote host advertises file input
+   * support. It is nil unless the host's SSH channel is attached and its
+   * feature set is known.
+   */
+  fileInput?: boolean;
   /**
    * RetainedRows and RowsTruncated are the tombstone row's retained-projection
    * fields (registry spec 08 §11, §15): RetainedRows is present on tombstone
@@ -2755,6 +2785,16 @@ export interface MutationReceipt {
   consumedClientMutationIds?: string[];
 }
 
+export interface MutationStatusParams {
+  ref?: string;
+  threadId?: string;
+  clientMutationIds: string[];
+}
+
+export interface MutationStatusResponse {
+  receipts: MutationReceipt[];
+}
+
 export interface NavigationCapability {
   version: number;
   generationId: string;
@@ -3593,6 +3633,12 @@ export interface QueueState {
    * "unknown", falling back to the preview's placeholder grammar.
    */
   imageCounts?: number[];
+  /**
+   * FileCounts is FIFO-aligned with Preview and carries each entry's file
+   * count. It is omitted whenever every queued entry has no files, so an
+   * older client's strict queue validation never sees the new key.
+   */
+  fileCounts?: number[];
 }
 
 export interface RemovedRow {
@@ -4928,6 +4974,12 @@ export interface ThreadCapabilities {
    */
   commandInput?: boolean;
   /**
+   * FileInput advertises support for {type:"file"} input items on the
+   * input-bearing turn mutations. ValidateFileInputSupport keeps file items
+   * rejected wherever this capability is false.
+   */
+  fileInput?: boolean;
+  /**
    * StopSubagent advertises evener/delegate/stop on a root session (S6):
    * true while its daemon wires the stop and the session is open. Absent
    * from an older daemon, from a session with no daemon running (it runs no
@@ -5264,6 +5316,12 @@ export interface ThreadItem {
    * for the item's key once it holds a non-zero value.
    */
   completedAtEntry?: number;
+  /**
+   * Files are the non-inline attachments carried by a user message. They
+   * never carry raw bytes; Path names the materialized upload on the host
+   * that serves the thread.
+   */
+  files?: AttachedFile[];
 }
 
 export interface ThreadItemPosition {
@@ -6197,6 +6255,7 @@ export const METHOD_NAMES = [
   "notes/human/set",
   "urls/remove",
   "evener/tasks/list",
+  "evener/mutation/status",
   "evener/jobs/list",
   "evener/jobs/output",
   "evener/jobs/get",
@@ -6820,11 +6879,12 @@ export const WIRE_FIELD_KEYS = {
   ThreadItemPosition: ["entry", "item", "sub"],
   TurnError: ["message", "additionalDetails", "codexErrorInfo", "source", "title", "hint", "cause"],
   DiagnosticCause: ["kind", "provider", "model", "status"],
-  ThreadItem: ["conversationProvenance", "actor", "observation", "authorship", "type", "id", "transcriptKey", "position", "turnId", "transcriptEntryIndex", "text", "delta", "images", "toolName", "callId", "argumentsJson", "description", "output", "error", "truncated", "truncatedBytes", "inFlight", "fetchCursor", "outputImages", "status", "prevalOnly", "startedAt", "completedAt", "durationMs", "exitCode", "raw", "eventKind", "source", "steeringKind", "clientMutationId", "conversationInputIds", "version", "roundId", "completedAtEntry"],
+  ThreadItem: ["conversationProvenance", "actor", "observation", "authorship", "type", "id", "transcriptKey", "position", "turnId", "transcriptEntryIndex", "text", "delta", "images", "toolName", "callId", "argumentsJson", "description", "output", "error", "truncated", "truncatedBytes", "inFlight", "fetchCursor", "outputImages", "status", "prevalOnly", "startedAt", "completedAt", "durationMs", "exitCode", "raw", "eventKind", "source", "steeringKind", "clientMutationId", "conversationInputIds", "version", "roundId", "completedAtEntry", "files"],
   InputItem: ["type", "text", "mentions", "url", "mediaType", "data", "name", "path", "metadata", "voicePresentation"],
   InputMention: ["kind", "name", "offset"],
   OutputImage: ["source", "name", "mediaType", "size", "url", "sha", "path"],
-  QueueState: ["depth", "revision", "preview", "ids", "clientMutationIds", "texts", "skillNames", "commandNames", "mentions", "imageCounts"],
+  AttachedFile: ["name", "mediaType", "size", "sha", "path", "marker"],
+  QueueState: ["depth", "revision", "preview", "ids", "clientMutationIds", "texts", "skillNames", "commandNames", "mentions", "imageCounts", "fileCounts"],
   EvenerUsage: ["inputTokens", "outputTokens", "cacheReadTokens", "totalTokens"],
   EvenerDelegateInfo: ["runGeneration", "delegateId", "ownerSessionId", "logicalOwnerSessionId", "rootSessionId", "childSessionId", "childRef", "transcriptRef", "parentDelegateId", "type", "lifecycle", "phase", "status", "outcome", "reason", "error", "terminal", "resumable", "needsAttention", "notResumableReason", "projectionRevision", "reportPreview", "reportPreviewTruncated", "task", "description", "agentType", "requestedModel", "resolvedProfileId", "resolvedModel", "model", "reasoningEffort", "originTurnId", "originToolCallId", "originItemId", "runStartedAt", "runEndedAt", "latestActivityAt", "drainHeldByJobs", "runningJobCount", "oldestRunningJobStartedAt", "drainHeldBySubagents", "runningSubagentCount", "holdSequence", "latestIntent", "runningForMs", "quietForMs", "durationMs", "packetKind", "message", "structuredResult", "structuredResultValid", "structuredResultReason", "warnings", "diagnostics", "exhaustionBudget", "exhaustionLimit", "exhaustionResumable", "delegationAllowance", "parentWatchGranted", "usage", "worktree"],
   JobActivityWorktree: ["path", "branch", "headSha", "ahead", "dirty"],
@@ -6885,6 +6945,7 @@ export interface MethodTypes {
   "notes/human/set": { params: NotesHumanSetParams; result: NotesHumanSetResponse };
   "urls/remove": { params: UrlsRemoveParams; result: UrlsRemoveResponse };
   "evener/tasks/list": { params: TaskListParams; result: TaskListResponse };
+  "evener/mutation/status": { params: MutationStatusParams; result: MutationStatusResponse };
   "evener/jobs/list": { params: JobsListParams; result: JobsListResponse };
   "evener/jobs/output": { params: JobsOutputParams; result: JobsOutputResponse };
   "evener/jobs/get": { params: JobsGetParams; result: JobsGetResponse };
