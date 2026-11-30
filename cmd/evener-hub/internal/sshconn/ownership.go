@@ -230,26 +230,45 @@ func (m *Manager) resolveLinuxOwnerWithMode(ctx context.Context, host hostreg.Ho
 	if err != nil {
 		return selectedOwner{}, fmt.Errorf("%w: process working directory unavailable", errOwnerEvidence)
 	}
-	if allowLegacyPredecessor && !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
-		verifiedExe, err := m.verifyLegacyLinuxBareExecutable(ctx, host, pid)
-		if err != nil {
-			return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
+	var verifiedBareLaunchArgv []string
+	if !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
+		verifiedExe, procErr := m.verifyLinuxBareExecutable(ctx, host, pid)
+		switch {
+		case procErr == nil:
+			verifiedBareLaunchArgv = slices.Clone(argv)
+			verifiedBareLaunchArgv[0] = verifiedExe
+		case allowLegacyPredecessor || errors.Is(procErr, errOwnerSelectionMismatch) || errors.Is(procErr, ErrRestart):
+			// An authoritative mismatch or restart error from /proc/<pid>/exe
+			// must never fall back to SSH's login PATH.
+			return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, procErr)
+		default:
+			if err := m.checkOwnerExecutable(ctx, host, argv[0], cwd); err != nil {
+				return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
+			}
 		}
-		argv = slices.Clone(argv)
-		argv[0] = verifiedExe
 	} else if err := m.checkOwnerExecutable(ctx, host, argv[0], cwd); err != nil {
 		return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
+	}
+	configArgv := argv
+	if verifiedBareLaunchArgv != nil {
+		configArgv = verifiedBareLaunchArgv
+		if allowLegacyPredecessor {
+			argv = verifiedBareLaunchArgv
+		}
 	}
 	env, err := m.ownerEnvironment(ctx, host, pid)
 	if err != nil {
 		return selectedOwner{}, err
 	}
-	if err := m.checkOwnerConfig(ctx, host, argv, cwd, env, report); err != nil {
+	if err := m.checkOwnerConfig(ctx, host, configArgv, cwd, env, report); err != nil {
 		return selectedOwner{}, err
 	}
-	sup, launchArgv, err := m.supervisorForOwner(ctx, host, pid, argv, cwd, env, report)
+	sup, launchArgv, err := m.supervisorForOwner(ctx, host, pid, configArgv, cwd, env, report)
 	if err != nil {
 		return selectedOwner{}, err
+	}
+	if sup.kind == supervisorNone && launchArgv == nil && verifiedBareLaunchArgv != nil {
+		launchArgv = verifiedBareLaunchArgv
 	}
 	owner := selectedOwner{host: host, pid: pid, supervisor: sup, generation: before, argv: argv, launchArgv: launchArgv, cwd: cwd, cwdIdentity: cwd, env: env, report: report, legacyPredecessor: allowLegacyPredecessor}
 	if sup.kind != supervisorNone {
@@ -285,7 +304,7 @@ func (m *Manager) resolveLinuxOwnerWithMode(ctx context.Context, host hostreg.Ho
 			return selectedOwner{}, err
 		}
 	} else {
-		currentSupervisor, _, err := m.supervisorForOwner(ctx, host, pid, argv, cwd, env, report)
+		currentSupervisor, _, err := m.supervisorForOwner(ctx, host, pid, configArgv, cwd, env, report)
 		if err != nil || currentSupervisor != sup || sup.kind == supervisorNone {
 			return selectedOwner{}, errOwnerEvidence
 		}
@@ -323,13 +342,13 @@ func (m *Manager) verifiedLaunchExecutablePath(host hostreg.Host, fallback strin
 	return fallback
 }
 
-// verifyLegacyLinuxBareExecutable verifies a legacy Linux predecessor launched
-// with a bare PATH name (such as `evener hub` from an interactive shell whose
-// PATH included ~/.local/bin, omitted by non-interactive SSH). It reads
-// /proc/<pid>/exe, strips Linux's post-rename " (deleted)" suffix, proves the
-// backing executable matches the confirmed install target, and returns the
-// verified absolute path for config inspection and relaunch.
-func (m *Manager) verifyLegacyLinuxBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
+// verifyLinuxBareExecutable verifies a Linux hub process launched with a bare
+// PATH name (such as `evener hub` from an interactive shell whose PATH included
+// ~/.local/bin, omitted by non-interactive SSH). It reads /proc/<pid>/exe,
+// strips Linux's post-rename " (deleted)" suffix, proves the backing executable
+// matches the confirmed install target, and returns the verified absolute path
+// for config inspection and relaunch.
+func (m *Manager) verifyLinuxBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
 	exe, err := m.procExePath(ctx, host, pid)
 	if err != nil {
 		return "", err

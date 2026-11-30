@@ -2844,3 +2844,87 @@ func TestResolveRunningExecutable(t *testing.T) {
 		}
 	})
 }
+
+func TestManagedLinuxOwnerResolvesBareArgvViaProcExe(t *testing.T) {
+	const (
+		confirmedTarget = "/home/jesse/.local/bin/evener"
+		realTarget      = "/home/jesse/.local/share/evener/bin/evener"
+		configPath      = "/home/jesse/.config/evener/hub.toml"
+		pid             = "4242"
+	)
+	host := hostreg.Host{Name: "alpha", SSH: "jesse@alpha.example", EvenerPath: confirmedTarget}
+	report := remoteEndpointFixture(configPath, "127.0.0.1:9180", "boot-1")
+	report.Running.PID = 4242
+	reportJSON, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buildRunner := func(procExe string) *fakeRunner {
+		return &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := argv[len(argv)-1]
+			switch {
+			case strings.Contains(remote, "boot_id"):
+				return []byte("kernel-boot\n12500\n"), nil
+			case strings.Contains(remote, "ps -o user="):
+				return []byte("jesse\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return []byte("evener\x00hub\x00"), nil
+			case remote == "readlink /proc/"+pid+"/cwd":
+				return []byte("/home/jesse\n"), nil
+			case remote == "readlink /proc/"+pid+"/exe":
+				return []byte(procExe + "\n"), nil
+			case strings.Contains(remote, "command -v evener"):
+				// SSH login PATH omits ~/.local/bin and points at an unrelated binary.
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/usr/local/bin/evener"):
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, confirmedTarget) || strings.Contains(remote, realTarget)):
+				return []byte(realTarget + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/opt/other/evener"):
+				return []byte("/opt/other/evener\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/environ"):
+				return []byte("HOME=/home/jesse\x00"), nil
+			case strings.Contains(remote, "endpoint --json"):
+				if !strings.Contains(remote, confirmedTarget) {
+					return nil, fmt.Errorf("config check used non-verified executable: %s", remote)
+				}
+				return reportJSON, nil
+			case strings.Contains(remote, "list-units"):
+				return []byte(""), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cgroup"):
+				return []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), nil
+			case strings.Contains(remote, "/proc/locks"), strings.Contains(remote, "fdinfo"):
+				return []byte(pid + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+	}
+
+	t.Run("matching /proc/<pid>/exe verifies managed bare argv even when SSH login PATH diverges", func(t *testing.T) {
+		m := newTestManager(t, testRegistry(t, host), buildRunner(realTarget), Options{})
+		owner, err := m.resolveLinuxOwner(context.Background(), host, report, pid, true)
+		if err != nil {
+			t.Fatalf("resolveLinuxOwner(bare argv matching /proc/<pid>/exe) = %v, want nil", err)
+		}
+		if len(owner.argv) == 0 || owner.argv[0] != "evener" {
+			t.Fatalf("owner.argv = %v, want raw /proc cmdline [evener ...]", owner.argv)
+		}
+		if got := owner.launchArguments(); len(got) == 0 || got[0] != confirmedTarget {
+			t.Fatalf("owner.launchArguments() = %v, want verified launch path %q", got, confirmedTarget)
+		}
+	})
+
+	t.Run("mismatched /proc/<pid>/exe returns ExecutableMismatchError without falling back to SSH PATH", func(t *testing.T) {
+		m := newTestManager(t, testRegistry(t, host), buildRunner("/opt/other/evener"), Options{})
+		_, err := m.resolveLinuxOwner(context.Background(), host, report, pid, true)
+		var mismatch *ExecutableMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("resolveLinuxOwner(mismatched /proc/<pid>/exe) = %v, want *ExecutableMismatchError", err)
+		}
+		if mismatch.ResolvedRunningPath != "/opt/other/evener" {
+			t.Fatalf("mismatch.ResolvedRunningPath = %q, want /opt/other/evener", mismatch.ResolvedRunningPath)
+		}
+	})
+}

@@ -3575,6 +3575,107 @@ test("update-controller heal reconciles a dropped upgrade on reconnect and offer
   act(() => resetHubUpdateStoreForTests());
 });
 
+test("hubUpdateStore reconciles a dropped upgrade even while HostSheet is closed and lets a failed check be retried on the same connection", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rpcOrder: string[] = [];
+  let checkAttempt = 0;
+
+  resetHubUpdateStoreForTests({
+    fetchImpl: (async () => ({
+      ok: true,
+      json: async () => ({ version: "0.4.0", started_at: "2026-11-30T16:00:00Z" }),
+    })) as unknown as typeof fetch,
+    reload: vi.fn(),
+  });
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "newer-host",
+        address: "newer.ts.net",
+        attached: false,
+        lastAttachDiagnostic: {
+          code: "protocol-newer",
+          summary: "Host speaks a newer protocol than this controller.",
+          heal: { kind: "update-controller" },
+        },
+      }),
+    ],
+  }));
+  fake.on("evener/update/check", () => {
+    checkAttempt += 1;
+    rpcOrder.push(`check#${checkAttempt}`);
+    if (checkAttempt === 2) {
+      // First reconciliation check after reconnect fails with an RPC error.
+      throw new WireError("temporary check failure", -32000);
+    }
+    const landed = checkAttempt >= 3;
+    return {
+      channel: "release",
+      buildChannel: "release",
+      currentVersion: "0.3.15",
+      currentCommit: "aaa1111",
+      startedAt: "2026-11-30T15:00:00Z",
+      latestVersion: "0.4.0",
+      latestCommit: "bbb2222",
+      updateAvailable: !landed,
+      installAvailable: !landed,
+      applicable: true,
+      restartSupported: true,
+      restartPending: landed,
+      installTargetMatchesLaunch: true,
+    };
+  });
+  fake.on("evener/upgrade", () => {
+    rpcOrder.push("upgrade");
+    connectionStore.setState({ state: "reconnecting", client: null });
+    throw new RequestTimeoutError("evener/upgrade timed out");
+  });
+  fake.on("evener/hub/restart", () => {
+    rpcOrder.push("restart");
+    return {
+      restarting: true,
+      incarnation: "inc-old",
+      currentVersion: "0.3.15",
+      targetVersion: "0.4.0",
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("newer-host");
+  await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
+  await waitFor(() => expect(rpcOrder).toEqual(["check#1", "upgrade"]));
+
+  // Close HostSheet BEFORE reconnect (unmounting HealActionButton).
+  await user.click(within(sheet).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "newer-host" })).toBeNull());
+
+  // Reconnect while HostSheet is closed: hubUpdateStore itself runs check#2 (which fails).
+  act(() => {
+    connectionStore.setState({ state: "ready", client: fake });
+  });
+  await waitFor(() => expect(rpcOrder).toEqual(["check#1", "upgrade", "check#2"]));
+  expect(hubUpdateStore.getState().installReconcile).toBe(true);
+
+  // Reopen HostSheet after the failed reconciliation check: error is visible inline
+  // and Retry update check is enabled on the same connection (never stuck disabled,
+  // never repeats evener/upgrade).
+  const reopened = await openHost("newer-host");
+  await waitFor(() => expect(within(reopened).getByText("temporary check failure")).toBeTruthy());
+  const retryBtn = await within(reopened).findByRole("button", { name: "Retry update check" });
+  expect((retryBtn as HTMLButtonElement).disabled).toBe(false);
+
+  await user.click(retryBtn);
+  await waitFor(() => expect(rpcOrder).toEqual(["check#1", "upgrade", "check#2", "check#3"]));
+  expect(hubUpdateStore.getState().installReconcile).toBe(false);
+
+  const restartBtn = await within(reopened).findByRole("button", { name: "Restart this hub" });
+  await user.click(restartBtn);
+  await waitFor(() => expect(rpcOrder).toEqual(["check#1", "upgrade", "check#2", "check#3", "restart"]));
+  act(() => resetHubUpdateStoreForTests());
+});
+
 test("restart-controller heal invokes evener/hub/restart and surfaces restart refusal on DeployDialog", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();

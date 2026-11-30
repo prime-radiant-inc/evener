@@ -743,6 +743,37 @@ function hubUpdateFailureRefusal(state: HubUpdateStoreState, includeInstall: boo
   return null;
 }
 
+function controllerUpdateInlineNotice(
+  state: HubUpdateStoreState,
+  connectionReady: boolean,
+): { tone: "danger" | undefined; message: string } | null {
+  if (state.installReconcile) {
+    if (state.checking) {
+      return { tone: undefined, message: "Verifying controller hub update after reconnect…" };
+    }
+    if (state.checkError !== null) {
+      return { tone: "danger", message: state.checkError };
+    }
+    if (!connectionReady) {
+      return {
+        tone: "danger",
+        message: "Connection dropped while installing the hub update; verifying hub status once reconnected…",
+      };
+    }
+    return {
+      tone: "danger",
+      message: "The previous controller update could not be verified; retry the update check before trying again.",
+    };
+  }
+  if (!state.checking && state.check?.restartPending) {
+    return {
+      tone: undefined,
+      message: "A controller hub update is staged on disk; click Restart this hub to finish updating.",
+    };
+  }
+  return null;
+}
+
 /**
  * HealActionButton renders one diagnostic's concrete repair: adopt the running
  * path, restart or check+update this controller hub, open/plan the legacy SSH
@@ -758,78 +789,19 @@ function HealActionButton({
   onRefused,
 }: HealActionButtonProps) {
   const [busy, setBusy] = useState(false);
-  const [awaitingReconcile, setAwaitingReconcile] = useState(false);
-  const connectionState = useConnectionStore((s) => s.state);
-  const installReconcile = useHubUpdateStore((s) => s.installReconcile);
-  const updateCheck = useHubUpdateStore((s) => s.check);
-  const checkingUpdate = useHubUpdateStore((s) => s.checking);
-  const updateCheckError = useHubUpdateStore((s) => s.checkError);
-  const onRefusedRef = useRef(onRefused);
-  onRefusedRef.current = onRefused;
-  const prevReconcileTrigger = useRef<{ ready: boolean; reconcile: boolean }>({
-    ready: connectionState === "ready",
-    reconcile: installReconcile,
-  });
+  const connectionReady = useConnectionStore((s) => s.state === "ready");
+  const updateState = useHubUpdateStore();
   const targetPath = heal.targetPath ?? "";
   const isUpdateHeal = heal.kind === "update-controller";
-  // If a prior install landed on disk (including after a dropped upgrade
-  // response reconciled on reconnect), offer the direct restart instead of
-  // starting a second install.
-  const stagedRestartReady = isUpdateHeal && !installReconcile && updateCheck?.restartPending === true;
 
-  // Reuse HubUpdates' readiness-driven reconciliation when an install started
-  // from Hosts lost its WebSocket mid-flight: issue one check once ready,
-  // keeping the upgrade RPC strictly single-shot.
-  useEffect(() => {
-    const ready = connectionState === "ready";
-    const prev = prevReconcileTrigger.current;
-    const becameReady = ready && !prev.ready;
-    const needsReconcile = installReconcile && !prev.reconcile;
-    prevReconcileTrigger.current = { ready, reconcile: installReconcile };
-    if (isUpdateHeal && ready && installReconcile && (becameReady || needsReconcile)) {
-      void hubUpdateStore.getState().runCheck();
-    }
-  }, [isUpdateHeal, connectionState, installReconcile]);
-
-  // Surface the settled reconciliation outcome inline on this host surface
-  // once the post-reconnect check completes.
-  useEffect(() => {
-    if (!isUpdateHeal || !awaitingReconcile || checkingUpdate) return;
-    if (installReconcile) {
-      if (updateCheckError !== null) {
-        onRefusedRef.current({ kind: "unknown", message: updateCheckError });
-      }
-      return;
-    }
-    setAwaitingReconcile(false);
-    if (updateCheckError !== null) {
-      onRefusedRef.current({ kind: "unknown", message: updateCheckError });
-      return;
-    }
-    if (updateCheck?.restartPending) {
-      onRefusedRef.current({
-        kind: "unknown",
-        message: "The controller update landed on disk; click Restart this hub to finish updating.",
-      });
-      return;
-    }
-    const responseCheckError = (updateCheck?.checkError ?? "").trim();
-    if (responseCheckError !== "") {
-      onRefusedRef.current({ kind: "unknown", message: responseCheckError });
-      return;
-    }
-    if (updateCheck !== null && (updateCheck.installAvailable ?? updateCheck.updateAvailable)) {
-      onRefusedRef.current({
-        kind: "unknown",
-        message: "Reconnected after the dropped update; the update did not land on disk. Try updating again.",
-      });
-      return;
-    }
-    onRefusedRef.current({
-      kind: "unknown",
-      message: "Reconnected after the dropped update; this hub is up to date.",
-    });
-  }, [isUpdateHeal, awaitingReconcile, checkingUpdate, installReconcile, updateCheck, updateCheckError]);
+  // Derive controller-update heal state directly from hubUpdateStore:
+  // reconciliation is owned by the store itself, so unmounting/remounting
+  // never misses a reconnect check and a failed check stays retryable inline
+  // without repeating the single-shot evener/upgrade RPC.
+  const unresolvedInstall = isUpdateHeal && updateState.installReconcile;
+  const stagedRestartReady =
+    isUpdateHeal && !unresolvedInstall && !updateState.checking && updateState.check?.restartPending === true;
+  const sharedUpdateNotice = isUpdateHeal ? controllerUpdateInlineNotice(updateState, connectionReady) : null;
 
   async function adopt(): Promise<void> {
     setBusy(true);
@@ -852,6 +824,18 @@ function HealActionButton({
       await hubUpdateStore.getState().restart();
       const refusal = hubUpdateFailureRefusal(hubUpdateStore.getState(), false);
       if (refusal !== null) onRefused(refusal);
+    } catch (error) {
+      onRefused(hostOpRefusal(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryReconcileCheck(): Promise<void> {
+    if (hubUpdateBusy(hubUpdateStore.getState()) || hubUpdateStore.getState().checking) return;
+    setBusy(true);
+    try {
+      await hubUpdateStore.getState().runCheck();
     } catch (error) {
       onRefused(hostOpRefusal(error));
     } finally {
@@ -925,14 +909,7 @@ function HealActionButton({
       }
       await hubUpdateStore.getState().installAndRestart();
       const after = hubUpdateStore.getState();
-      if (after.installReconcile) {
-        setAwaitingReconcile(true);
-        onRefused({
-          kind: "unknown",
-          message: "Connection dropped while installing the hub update; verifying hub status once reconnected…",
-        });
-        return;
-      }
+      if (after.installReconcile) return;
       const refusal = hubUpdateFailureRefusal(after, true);
       if (refusal !== null) onRefused(refusal);
     } catch (error) {
@@ -942,32 +919,60 @@ function HealActionButton({
     }
   }
 
+  let updateHandler = () => void updateController();
+  let updateLabel = healLabel(heal);
+  let updateDisabled = false;
+  if (unresolvedInstall) {
+    updateHandler = () => void retryReconcileCheck();
+    if (updateState.checking) {
+      updateLabel = "Checking…";
+      updateDisabled = true;
+    } else if (!connectionReady) {
+      updateLabel = "Waiting to reconnect…";
+      updateDisabled = true;
+    } else {
+      updateLabel = "Retry update check";
+    }
+  } else if (stagedRestartReady) {
+    updateHandler = () => void restartController();
+    updateLabel = "Restart this hub";
+  }
+
   const handlers: Record<string, (() => void) | undefined> = {
     "adopt-running-path": targetPath === "" ? undefined : () => void adopt(),
     "restart-controller": () => void restartController(),
-    "update-controller": stagedRestartReady ? () => void restartController() : () => void updateController(),
+    "update-controller": updateHandler,
     "upgrade-legacy-binary": onLegacyUpgrade,
     "edit-host": onEdit,
   };
   const handler = handlers[heal.kind];
   if (handler === undefined) return null;
-  const reconciling = isUpdateHeal && (installReconcile || awaitingReconcile);
-  const label = stagedRestartReady ? "Restart this hub" : healLabel(heal);
 
   return (
-    <Button
-      size="sm"
-      variant="quiet"
-      disabled={busy || reconciling}
-      onClick={() => {
-        // The new attempt's outcome replaces whatever the last one said, so a
-        // refusal from an earlier click never sits beside a later success.
-        onAttemptStart();
-        handler();
-      }}
-    >
-      {busy || reconciling ? "Repairing…" : label}
-    </Button>
+    <>
+      <Button
+        size="sm"
+        variant="quiet"
+        disabled={busy || updateDisabled}
+        onClick={() => {
+          // The new attempt's outcome replaces whatever the last one said, so a
+          // refusal from an earlier click never sits beside a later success.
+          onAttemptStart();
+          handler();
+        }}
+      >
+        {busy ? "Repairing…" : isUpdateHeal ? updateLabel : healLabel(heal)}
+      </Button>
+      {sharedUpdateNotice !== null && (
+        <InlineNotice
+          tone={sharedUpdateNotice.tone}
+          live={sharedUpdateNotice.tone === "danger" ? undefined : "off"}
+          data-reason={sharedUpdateNotice.tone === "danger" ? "unknown" : undefined}
+        >
+          {sharedUpdateNotice.message}
+        </InlineNotice>
+      )}
+    </>
   );
 }
 
