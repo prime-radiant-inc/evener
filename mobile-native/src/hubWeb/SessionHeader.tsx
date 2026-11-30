@@ -45,7 +45,7 @@ export function isSessionHeader(value: unknown): value is SessionHeaderState {
 const readerControls = {
 	back: { symbol: "chevron.backward", label: "Back" },
 	sessions: { symbol: "sidebar.leading", label: "Sessions" },
-	find: { symbol: "magnifyingglass", label: "Find in session" },
+	find: { symbol: "magnifyingglass", label: "Search" },
 	overview: { symbol: "sidebar.trailing", label: "Overview" },
 } as const satisfies Record<string, { symbol: SFSymbol; label: string }>;
 export type HeaderAction = keyof typeof readerControls;
@@ -54,6 +54,7 @@ const controls = {
 	back: { action: "back", ...readerControls.back },
 	sessions: { action: "sessions", ...readerControls.sessions },
 	find: { action: "find", ...readerControls.find },
+	search: { action: "search", ...readerControls.find },
 	overview: { action: "overview", ...readerControls.overview },
 	open: { action: "open", ...readerControls.sessions },
 	board: { action: "board", ...readerControls.sessions, label: "Board" },
@@ -66,24 +67,38 @@ const controls = {
 type EdgeControl = keyof typeof controls;
 export type EdgeAction = (typeof controls)[EdgeControl]["action"];
 
-const listActions = {
-	list: { leading: "hideSessions", trailing: ["newSession", "hubs", "settings"] },
-	launcher: { leading: "open", trailing: [] },
-} as const;
+const listTrailing = ["newSession", "hubs", "settings"] as const;
 const inspectionActions = ["find", "overview"] as const;
 const inspectionBackActions = ["back", "find", "overview"] as const;
 const overviewTrailing = ["hideOverview"] as const;
 const backTrailing = ["back"] as const;
+const backSearchTrailing = ["back", "search"] as const;
+const searchTrailing = ["search"] as const;
 const emptyTrailing = [] as const;
 export type SessionsToolbar =
-	| { id: string; mode: keyof typeof listActions }
+	| { id: string; mode: "list" }
+	| { id: string; mode: "launcher"; search?: boolean }
 	| { id: string; mode: "overview"; needsYou: number }
-	| { id: string; mode: "navigation"; back: boolean; destination: "open" | "board" | null; needsYou: number };
+	| {
+			id: string;
+			mode: "navigation";
+			back: boolean;
+			destination: "open" | "board" | null;
+			needsYou: number;
+			search?: boolean;
+	  };
 
 interface HeaderProps {
 	header: SessionHeaderState;
 	palette: Palette;
 	onAction(id: string, action: HeaderAction): void;
+}
+
+function navigationTrailing(back: boolean, search: boolean): readonly EdgeControl[] {
+	if (back && search) return backSearchTrailing;
+	if (back) return backTrailing;
+	if (search) return searchTrailing;
+	return emptyTrailing;
 }
 
 function edgeControls(
@@ -98,10 +113,12 @@ function edgeControls(
 		};
 	if (toolbar.mode === "overview")
 		return { leading: "sessions", trailing: overviewTrailing, needsYou: toolbar.needsYou };
-	if (toolbar.mode !== "navigation") return { ...listActions[toolbar.mode], needsYou: 0 };
+	if (toolbar.mode === "list") return { leading: "hideSessions", trailing: listTrailing, needsYou: 0 };
+	if (toolbar.mode === "launcher")
+		return { leading: "open", trailing: toolbar.search ? searchTrailing : emptyTrailing, needsYou: 0 };
 	return {
 		leading: toolbar.destination,
-		trailing: toolbar.back ? backTrailing : emptyTrailing,
+		trailing: navigationTrailing(toolbar.back, toolbar.search === true),
 		needsYou: toolbar.needsYou,
 	};
 }

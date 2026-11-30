@@ -19,6 +19,7 @@ import "../../panes/sessionPanels";
 import type {
   ItemModel,
   NavigationSessionSummary,
+  SearchResponse,
   SearchResult,
   ThreadModel,
   ThreadReadResponse,
@@ -28,7 +29,7 @@ import { keyID } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { manifest } from "@evener/appwire-client/testing/navigation";
 import { wireThread } from "@evener/appwire-client/testing/notifications";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { Composer } from "../../panes/session/composer/Composer";
 import { refreshPendingTurnsProjection } from "../../panes/session/composer/queue/pendingTurnsStore";
@@ -37,9 +38,18 @@ import { createTestComposerSource } from "../../panes/session/testing/composerSo
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { olderTranscriptPageKey, setProductionEntryCacheForTests } from "../../stores/entryTranscriptRoutes";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
+import { SESSION_CACHE_DATABASE_NAME } from "../../stores/sessionCacheSchema";
+import { SessionEntryCache } from "../../stores/sessionEntryCache";
+import {
+  acquireBackgroundThread,
+  resetThreadsStoreForTests,
+  setMutationStorageForTests,
+  settleEntryTranscriptForTests,
+  threadsStore,
+} from "../../stores/threads";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../stores/transcriptDisplay";
 import { chordLabel, Dialog, Toast } from "../../widgets";
 import chipStyles from "../../widgets/chip/chip.module.css";
@@ -50,7 +60,7 @@ import { updateNeedsYouPage } from "../needsYouTestUtils";
 import { navigate } from "../routing";
 import { isPaneOpen, resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { CommandPalette, commandErrorMessage } from "./CommandPalette";
-import { closePalette, openPalette, paletteStore } from "./paletteController";
+import { closePalette, openPalette, openSearchPalette, paletteStore } from "./paletteController";
 import {
   helpChords,
   paletteIndirectRows,
@@ -137,7 +147,7 @@ function focusSession(ref: string, overrides: Partial<ThreadModel> = {}): void {
 }
 
 beforeEach(() => {
-  paletteStore.setState({ open: false, query: "", openSeq: 0 });
+  paletteStore.setState({ open: false, query: "", searchFirst: false, openSeq: 0 });
   resetConnectionStoreForTests();
   useCommandCatalog.setState(useCommandCatalog.getInitialState());
   resetToastStoreForTests();
@@ -2231,4 +2241,802 @@ test("mounting alongside a Toast region does not throw", () => {
   );
   act(() => openPalette("/"));
   expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+test("openSearchPalette keeps unmatched slash paths (/home, /bin, /tmp/build.log) in literal search without sending, while keeping registered slash commands and desktop Cmd-K fallthrough", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient();
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  fake.on("turn/start", (params) => ({
+    receipt: {
+      clientMutationId: params.clientMutationId,
+      disposition: "applied",
+      threadId: "thr_ref_a",
+      projectionState: "reflected",
+    },
+    turn: { id: "t-slash", status: "inProgress", itemsView: "" },
+  }));
+  connectionStore.getState().connect(fake);
+  focusSession("ref_a", {
+    turns: [
+      turn([
+        item("i-home", "Check /home for user configs"),
+        item("i-bin", "Inspect /bin helpers"),
+        item("i-log", "Read /tmp/build.log output"),
+        item("i-comment", "// inline comment marker"),
+      ]),
+    ],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. /home matches dashboard's "home" keyword, and "//" strips to empty under
+  //    multi-slash stripping, but mobile Search only enters command mode for
+  //    registered slash command name prefixes and skips command rows in literal
+  //    slash search.
+  for (const [literal, itemId] of [
+    ["/home", "i-home"],
+    ["/bin", "i-bin"],
+    ["/tmp/build.log", "i-log"],
+    ["//", "i-comment"],
+  ] as const) {
+    act(() => openSearchPalette());
+    await user.type(screen.getByRole("combobox"), literal);
+    expect(paletteRowsOfKind("command")).toHaveLength(0);
+    expect(paletteRowsOfKind("insession")).toHaveLength(1);
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fake.calls.some((call) => call.method === "turn/start")).toBe(false);
+    expect(request.result.current).toMatchObject({ query: literal, target: "p1", itemId });
+  }
+
+  // 1b. Submitting "//" with a competing Live session match still selects the
+  //     in-session hit instead of stripping both slashes to empty and picking row 0.
+  fake.on("evener/search", () => ({
+    live: [{ id: "ref_a", ref: "ref_a", title: "Review // comments", project: "proj", state: "active", age: "now" }],
+    past: [],
+  }));
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "//");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  expect(paletteRowsOfKind("command")).toHaveLength(0);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{Enter}");
+  expect(request.result.current).toMatchObject({ query: "//", target: "p1", itemId: "i-comment" });
+
+  // 1c. Submitting literal slash queries with no matches ("//" or "/open", whose
+  //     word matches "Open settings" by title) skips command matching and leaves
+  //     the palette open instead of firing a command.
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  window.history.replaceState({}, "", "/s/ref_a");
+  focusSession("ref_a", { turns: [turn([item("i-plain", "no slash matches here")])] });
+  for (const literal of ["//", "/open"] as const) {
+    act(() => openSearchPalette());
+    await user.type(screen.getByRole("combobox"), literal);
+    expect(paletteRowsOfKind("command")).toHaveLength(0);
+    expect(paletteRowsOfKind("insession")).toHaveLength(0);
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(window.location.pathname).toBe("/s/ref_a");
+  }
+
+  // 2. Bare "/" and registered slash command prefixes remain in command-filter mode.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/set");
+  expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
+
+  // 3. Desktop Cmd-K preserves raw slash-message fallthrough for /tmp/build.log.
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "/tmp/build.log");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "turn/start")).toBe(true));
+});
+
+test("openSearchPalette prioritizes transcript matches ahead of Live rows and exact commands on Enter while preserving explicit selection and Cmd-K defaults", async () => {
+  const user = userEvent.setup();
+  scriptSearch({
+    live: [{ id: "ref_a", ref: "ref_a", title: "Settings review", project: "proj", state: "active", age: "now" }],
+    past: [],
+  });
+  focusSession("ref_a", {
+    turns: [turn([item("i-settings", "Adjust the settings file before deploying")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+  window.history.replaceState({}, "", "/s/ref_a");
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Mobile Search magnifier prioritizes the transcript hit over both Open settings and Live "Settings review".
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("false");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(window.location.pathname).toBe("/s/ref_a");
+  expect(request.result.current).toMatchObject({ query: "settings", target: "p1", itemId: "i-settings" });
+
+  // 2. Explicit ArrowUp past Live to Open settings still navigates to /settings.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  await user.keyboard("{ArrowUp}");
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{ArrowUp}");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  // 3. Explicit slash command from magnifier keeps command priority.
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/settings");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  // 4. Desktop Cmd-K preserves exact-command priority for plain-text "settings".
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+});
+
+test("ignores IME composition Enter and Escape (isComposing and keyCode 229) without submitting or closing the palette", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", {
+    turns: [turn([item("i-jp", "設定ファイルを確認")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openSearchPalette());
+  const input = screen.getByRole("combobox") as HTMLInputElement;
+  await user.type(input, "設定");
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+
+  // 1. IME composition Enter with isComposing: true must leave palette open without handing off.
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(request.result.current).toBeUndefined();
+
+  // 2. Legacy IME commit keydown reporting keyCode 229 without isComposing must also be ignored.
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(request.result.current).toBeUndefined();
+
+  // 3. IME composition Escape (isComposing or keyCode 229) must not bubble to OverlayPanel
+  //    to close the palette, and must leave defaultPrevented false for the browser IME.
+  const composingEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  Object.defineProperty(composingEsc, "isComposing", { value: true });
+  expect(fireEvent(input, composingEsc)).toBe(true);
+  expect(composingEsc.defaultPrevented).toBe(false);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(input.value).toBe("設定");
+
+  const legacyEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  Object.defineProperty(legacyEsc, "keyCode", { value: 229 });
+  expect(fireEvent(input, legacyEsc)).toBe(true);
+  expect(legacyEsc.defaultPrevented).toBe(false);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(input.value).toBe("設定");
+
+  // 4. Subsequent plain Enter activates the highlighted transcript match.
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "設定", target: "p1", itemId: "i-jp" });
+
+  // 5. Plain Escape after composition ends still closes the palette normally.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "設定");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("openSearchPalette offers a Find-in-session handoff when a paged session has older history and no loaded transcript match", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  connectionStore.getState().connect(fake);
+  focusSession("ref_a", {
+    olderCursor: "page-0",
+    turns: [turn([item("i-recent", "recent turn without the older needle")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Mobile Search in a paged session selects Find in session once hub search settles with no matching session or exact command.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "archived-needle");
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
+  await waitFor(() => expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("true"));
+
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "archived-needle", target: "p1" });
+  expect(request.result.current?.itemId).toBeUndefined();
+
+  // 2. When another Live session matches, default selection picks the matching session on Enter
+  //    while keeping the older-history shortcut visible to tap.
+  fake.on("evener/search", () => ({
+    live: [{ id: "ref_b", ref: "ref_b", title: "Release checklist", project: "proj", state: "active", age: "now" }],
+    past: [],
+  }));
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "Release checklist");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("true");
+  expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(window.location.pathname).toBe("/s/ref_b");
+
+  // Re-open in ref_a and tap the older-history row explicitly even while the Live session matches.
+  focusSession("ref_a", {
+    olderCursor: "page-0",
+    turns: [turn([item("i-recent", "recent turn without the older needle")])],
+  });
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "Release checklist");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  await user.click(paletteRowsOfKind("findInSession")[0] as HTMLElement);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "Release checklist", target: "p1" });
+  expect(request.result.current?.itemId).toBeUndefined();
+
+  // 3. When an exact command matches and hub search settles with no loaded turn or session match, default selection picks
+  //    the exact command while keeping the older-history row available to tap.
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
+  await waitFor(() => expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true"));
+  expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  // 4. When a loaded turn matches, keep direct item landing without showing the fallback row.
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "recent");
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
+  await user.keyboard("{Enter}");
+  expect(request.result.current).toMatchObject({ query: "recent", target: "p1", itemId: "i-recent" });
+
+  // 5. Ordinary desktop Cmd-K does not inject the touch fallback row.
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "archived-needle");
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
+});
+
+test('openSearchPalette treats bare "?" as a literal search query while keeping /help and desktop Cmd-K "?" help', async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", {
+    turns: [turn([item("i-question", "Ready to deploy to staging?")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Mobile Search treats bare "?" as a literal transcript search instead of opening shortcut help.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "?");
+  expect(paletteSection("help")).toBeNull();
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "?", target: "p1", itemId: "i-question" });
+
+  // 2. /help still opens keyboard shortcuts from mobile Search.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/help");
+  await user.keyboard("{Enter}");
+  expect(paletteSection("help")).not.toBeNull();
+
+  // 3. Desktop Cmd-K preserves the bare "?" shortcut-help gesture.
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "?");
+  expect(paletteSection("help")).not.toBeNull();
+});
+
+test("openSearchPalette skips indirect grouping anchors for default selection while keeping them selectable and preserving desktop Cmd-K default", async () => {
+  const user = userEvent.setup();
+  scriptSearch({
+    live: [],
+    past: [
+      {
+        id: "sub1",
+        ref: "local:sub1",
+        title: "delegate frobnitz",
+        project: "proj",
+        state: "ended",
+        age: "2h",
+        topLevel: { id: "root1", ref: "local:root1", title: "Alpha root", state: "ended", age: "3h" },
+      },
+    ],
+  });
+  focusSession("ref_a", {
+    turns: [turn([item("i-plain", "unrelated loaded turn")])],
+  });
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Mobile Search skips the synthesized indirect parent row and selects the matching subagent.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "frobnitz");
+  await waitFor(() => expect(paletteRowsOfKind("past")).toHaveLength(2));
+  const mobileRows = paletteRowsOfKind("past");
+  expect(mobileRows[0]?.getAttribute("aria-selected")).toBe("false");
+  expect(mobileRows[1]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(decodeURIComponent(window.location.pathname)).toBe("/s/local:sub1");
+
+  // 2. The indirect parent row remains visible and explicitly clickable.
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "frobnitz");
+  await waitFor(() => expect(paletteRowsOfKind("past")).toHaveLength(2));
+  await user.click(paletteRowsOfKind("past")[0] as HTMLElement);
+  expect(decodeURIComponent(window.location.pathname)).toBe("/s/local:root1");
+
+  // 3. Desktop Cmd-K preserves its existing default selection (first non-command row).
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "frobnitz");
+  await waitFor(() => expect(paletteRowsOfKind("past")).toHaveLength(2));
+  expect(paletteRowsOfKind("past")[0]?.getAttribute("aria-selected")).toBe("true");
+});
+
+test("openSearchPalette updates In session results when the focused session transcript arrives after the query settles", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  connectionStore.getState().connect(fake);
+
+  // Focus a session whose transcript has not loaded into threadsStore yet.
+  workspaceStore.setState({
+    panes: [{ id: "p1", type: "session", params: { ref: "ref_a" }, slot: "main" }],
+    focusedPaneId: "p1",
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "late arrival phrase");
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/search")).toBe(true));
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+
+  // Transcript arrives with no olderCursor and no plugin inventory change.
+  act(() => {
+    threadsStore.setState({
+      threads: new Map([
+        [
+          "ref_a",
+          testModel({
+            ref: "ref_a",
+            turns: [turn([item("i-late", "Found the late arrival phrase in this ended session")])],
+          }),
+        ],
+      ]),
+    });
+  });
+
+  // In session hit appears without another keystroke and Enter lands on it.
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "late arrival phrase", target: "p1", itemId: "i-late" });
+});
+
+test("openSearchPalette drops stale remote search rows while a replacement query is pending and keeps local transcript matches", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  const pending: Array<(resp: SearchResponse) => void> = [];
+  fake.on("evener/search", ({ query }) => {
+    if (query === "Release checklist") {
+      return {
+        live: [
+          { id: "rel1", ref: "local:rel1", title: "Release checklist", project: "proj", state: "active", age: "now" },
+        ],
+        past: [],
+      };
+    }
+    return new Promise<SearchResponse>((resolve) => {
+      pending.push(resolve);
+    });
+  });
+  connectionStore.getState().connect(fake);
+  window.history.replaceState({}, "", "/");
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. From Welcome, search for an existing Live session and wait for its result to appear.
+  act(() => openSearchPalette());
+  const input = screen.getByRole("combobox");
+  await user.type(input, "Release checklist");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+
+  // 2. Replace directly with an unmatched path (select-all + replace, without passing through "")
+  //    and press Enter while the new search is debouncing/pending.
+  fireEvent.change(input, { target: { value: "/tmp/build.log" } });
+  expect(paletteRowsOfKind("live")).toHaveLength(0);
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(window.location.pathname).toBe("/");
+
+  // 3. Inside a session, local In session hits stay immediately selectable while remote search is pending.
+  focusSession("ref_a", {
+    turns: [turn([item("i-log", "Inspect /tmp/build.log before shipping")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+  act(() => openSearchPalette());
+  const sessionInput = screen.getByRole("combobox");
+  await user.type(sessionInput, "Release checklist");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  fireEvent.change(sessionInput, { target: { value: "/tmp/build.log" } });
+  expect(paletteRowsOfKind("live")).toHaveLength(0);
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "/tmp/build.log", target: "p1", itemId: "i-log" });
+
+  // Settle any pending promise cleanly before teardown.
+  for (const resolve of pending) resolve({ live: [], past: [] });
+});
+
+test("openSearchPalette recognizes qualified /plugin:name catalog commands for composer handoff while keeping unmatched paths literal", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  connectionStore.getState().connect(fake);
+  useCommandCatalog.setState({
+    commands: [{ name: "review", source: "plugin", pluginName: "superpowers", description: "Review changes" }],
+  });
+  focusSession("ref_a", {
+    diagnostics: { plugins: [{ name: "superpowers" }] },
+    turns: [turn([item("i-plain", "ordinary message")])],
+  });
+  const insert = renderHook(() => useQuoteInsertRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Documented qualified /plugin:name form enters command-filter mode, shows handoff row, and inserts into composer.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/superpowers:review");
+  expect(paletteRowsOfKind("handoff")).toHaveLength(1);
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(insert.result.current?.text).toBe("/superpowers:review ");
+  expect(fake.calls.some((call) => call.method === "turn/start")).toBe(false);
+});
+
+test("openSearchPalette offers Find in session for a clipped job-notification excerpt in a fully loaded session while keeping truly unmatched queries open", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  const clippedNotification: ItemModel = {
+    id: "i-job",
+    turnId: "t1",
+    type: "steering",
+    text: [
+      '<job-notification job_id="j1" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="900" exit_code="0">',
+      "Job j1 completed.",
+      "excerpt:",
+      "clipped-secret-phrase-only-in-raw-disclosure",
+      "tail-output-padding ".repeat(40),
+      "</job-notification>",
+    ].join("\n"),
+  };
+  focusSession("ref_a", {
+    // Fully loaded session: no olderCursor.
+    turns: [turn([clippedNotification])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Phrase hidden only in the clipped notification's raw disclosure surfaces Find in session and hands off on Enter.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "clipped-secret-phrase");
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
+  expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "clipped-secret-phrase", target: "p1" });
+
+  // 2. Truly unmatched query in a fully loaded session does not inject Find in session and keeps the palette open.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "absent-phrase");
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+test("preserves an explicitly selected In session row across streaming assistant updates while the query is unchanged", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  const initialTurns = [
+    turn([item("i-1", "First needle occurrence"), item("i-2", "Second needle occurrence")]),
+    { id: "t2", status: "inProgress" as const, items: [item("i-stream", "Streaming reply so far")] },
+  ];
+  focusSession("ref_a", { turns: initialTurns });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "needle");
+  expect(paletteRowsOfKind("insession")).toHaveLength(2);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+
+  // Explicitly arrow to the second transcript match.
+  await user.keyboard("{ArrowDown}");
+  expect(paletteRowsOfKind("insession")[1]?.getAttribute("aria-selected")).toBe("true");
+
+  // Assistant streams a new delta, rebuilding the view via activeThread while query stays "needle".
+  act(() => {
+    threadsStore.setState({
+      threads: new Map([
+        [
+          "ref_a",
+          testModel({
+            ref: "ref_a",
+            turns: [
+              turn([item("i-1", "First needle occurrence"), item("i-2", "Second needle occurrence")]),
+              { id: "t2", status: "inProgress", items: [item("i-stream", "Streaming reply so far plus more tokens")] },
+            ],
+          }),
+        ],
+      ]),
+    });
+  });
+
+  // Selection stays on the second match, so Enter lands on i-2 instead of resetting to i-1.
+  expect(paletteRowsOfKind("insession")[1]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "needle", target: "p1", itemId: "i-2" });
+});
+
+test("openSearchPalette defers implicit command selection while hub search is pending while keeping loaded hits, explicit picks, and Cmd-K immediate", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  const pending: Array<(resp: SearchResponse) => void> = [];
+  fake.on(
+    "evener/search",
+    () =>
+      new Promise<SearchResponse>((resolve) => {
+        pending.push(resolve);
+      }),
+  );
+  connectionStore.getState().connect(fake);
+  window.history.replaceState({}, "", "/");
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. From Welcome, submitting "settings" while hub search is still pending leaves the palette open
+  //    instead of firing the exact Settings command before "Settings review" arrives.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(window.location.pathname).toBe("/");
+
+  // Once the hub search settles with "Settings review", Enter opens the session match.
+  await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+  act(() => {
+    pending.shift()?.({
+      live: [{ id: "set1", ref: "local:set1", title: "Settings review", project: "proj", state: "active", age: "now" }],
+      past: [],
+    });
+  });
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(decodeURIComponent(window.location.pathname)).toBe("/s/local:set1");
+
+  // 2. While a hub search is pending, an explicitly arrow-chosen command still runs immediately.
+  window.history.replaceState({}, "", "/");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{ArrowDown}");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  // 3. Loaded transcript matches still activate immediately without waiting on hub search.
+  focusSession("ref_a", {
+    turns: [turn([item("i-set", "Check the settings panel")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "settings", target: "p1", itemId: "i-set" });
+
+  // 4. Desktop Cmd-K preserves immediate exact-command selection even while hub search is pending.
+  window.history.replaceState({}, "", "/");
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  for (const resolve of pending) resolve({ live: [], past: [] });
+});
+
+test("openSearchPalette offers Find in session when a reopened bounded cache holds older local history with no server olderCursor", async () => {
+  const user = userEvent.setup();
+  const factory = new IDBFactory();
+  vi.stubGlobal("indexedDB", factory);
+  vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+  const entryCache = new SessionEntryCache({
+    databaseName: SESSION_CACHE_DATABASE_NAME,
+    indexedDB: factory,
+    keyRange: IDBKeyRange,
+  });
+  setProductionEntryCacheForTests(entryCache);
+
+  const ref = "local:cached";
+  const fake = new FakeClient("ready");
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  const turns = Array.from({ length: 205 }, (_, index) => ({
+    id: `t-${index + 1}`,
+    status: "completed" as const,
+    itemsView: "full" as const,
+    version: 1,
+    items: [
+      {
+        id: `m-${index + 1}`,
+        transcriptKey: `m-${index + 1}`,
+        turnId: `t-${index + 1}`,
+        version: 1,
+        type: "agentMessage" as const,
+        text: index === 0 ? "cached-older-needle only in oldest cached turn" : `recent turn ${index + 1}`,
+        position: { entry: index + 1, item: 0 },
+      },
+    ],
+  }));
+  fake.on(
+    "thread/read",
+    ({ requestGeneration }) =>
+      ({
+        thread: {
+          ...wireThread(ref, {
+            status: { type: "idle" },
+            evener: { ref, instanceId: "thread-cached", capabilities: CAPS, queue: { revision: 0 } },
+          }),
+          turns,
+        },
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: "inc-cached", length: turns.length },
+        requestGeneration,
+      }) satisfies ThreadReadResponse,
+  );
+  connectionStore.getState().connect(fake);
+
+  const background = acquireBackgroundThread(ref);
+  try {
+    // Populate the browser cache via the real background reader, then open the bounded local window.
+    await background.ready;
+    await settleEntryTranscriptForTests(ref);
+    await threadsStore.getState().ensureThread(ref);
+
+    const reopened = threadsStore.getState().threads.get(ref);
+    if (!reopened) throw new Error("expected reopened cached thread");
+    // A cursorless snapshot (olderCursor undefined) still has older local history
+    // reachable through entryTranscriptRoutes' olderTranscriptPageKey(ref).
+    threadsStore.setState((state) => ({
+      threads: new Map(state.threads).set(ref, { ...reopened, olderCursor: undefined }),
+    }));
+    expect(threadsStore.getState().threads.get(ref)?.olderCursor).toBeUndefined();
+    expect(olderTranscriptPageKey(ref)).toMatch(/^\["local",/);
+
+    workspaceStore.setState({
+      panes: [{ id: "p1", type: "session", params: { ref }, slot: "main" }],
+      focusedPaneId: "p1",
+    });
+    const request = renderHook(() => useFindRequest(ref, "p1"));
+
+    render(
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>,
+    );
+
+    act(() => openSearchPalette());
+    await user.type(screen.getByRole("combobox"), "cached-older-needle");
+    expect(paletteRowsOfKind("insession")).toHaveLength(0);
+    expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
+    await waitFor(() => expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(request.result.current).toMatchObject({ query: "cached-older-needle", target: "p1" });
+  } finally {
+    cleanup();
+    threadsStore.getState().releaseThread(ref);
+    await background.release();
+    resetThreadsStoreForTests();
+    entryCache.close();
+  }
 });

@@ -11,15 +11,16 @@ bottom of the reserved side gutter on the cover and in inner landscape so
 controls stay in fixed slots across surfaces. `Sessions` (or `Board` in split
 layout) holds the bottom-most slot (`SidebarIcon`) across closed, open drawer,
 and Overview states, with `Overview` (`OverviewIcon`) directly above it in
-conversation and Overview modes, and `Find` or `Back` stacked above that. Inner
-portrait keeps the actions above the reader. Attach, Send, and the composer
-menu stay with the text field in every pose. When the system bar is on the
-side, the Sessions drawer omits its inline header and uses the side bar for
-`New session`, `Hubs`, `Settings`, and the bottom-most `Sessions` toggle,
-keeping only the inline filter above the list. Opening Overview keeps the side
-bar mounted in `overview` mode (`Overview` to close, `Sessions` to switch to
-Sessions). Closing either surface restores the reader actions, or the
-`Sessions` button on Welcome.
+conversation and Overview modes, and `Search` (opening the command palette) or
+`Back` stacked above that. Inner portrait keeps the actions above the reader.
+Attach, Send, and the composer menu stay with the text field in every pose.
+When the system bar is on the side, the Sessions drawer omits its inline header
+and uses the side bar for `New session`, `Hubs`, `Settings`, and the
+bottom-most `Sessions` toggle, keeping only the pinned compact brand strip and
+inline filter above the list. Opening Overview keeps the side bar mounted in
+`overview` mode (`Overview` to close, `Sessions` to switch to Sessions).
+Closing either surface restores the reader actions, or `Search` and `Sessions`
+on Welcome.
 
 At larger text sizes, the inner portrait display can show Sessions as a drawer
 instead of a split Board. When iOS reserves no side edge, both the native app
@@ -31,19 +32,20 @@ action strip.
 A hub added to the Home Screen rotates on both displays. The installed workspace
 subtracts the horizontal safe-area insets before choosing its layout. When iOS
 leaves one side wide enough for touch controls, a shared bottom-anchored
-`EdgeGutterRail` moves `Sessions`/`Board` (bottom-most), `Overview`, `Find`,
-and `Back` into that edge. With no available edge, the actions stay above the
-reader. On single-pane layouts with a side gutter, the Sessions drawer places
-`New session`, `Settings`, and the bottom-most `Sessions` toggle in the same
-gutter, and Overview places `Overview` and `Sessions` there. In inner landscape
-split mode, the right gutter owns `Find`, `Overview`, and the bottom-most
-`Board` toggle while the docked Board keeps `Settings` in its header and
-`New session` aligned with Send in the adjacent composer.
+`EdgeGutterRail` moves `Sessions`/`Board` (bottom-most), `Overview`, `Search`
+(opening the command palette across Welcome, workspace, and conversation
+surfaces), and `Back` into that edge. With no available edge, the actions stay
+above the reader. On single-pane layouts with a side gutter, the Sessions drawer
+places `New session`, `Settings`, and the bottom-most `Sessions` toggle in the
+same gutter, and Overview places `Overview` and `Sessions` there. In inner
+landscape split mode, the right gutter owns `Search`, `Overview`, and the
+bottom-most `Board` toggle while the docked Board keeps `Settings` in its header
+and `New session` aligned with Send in the adjacent composer.
 
-The hosted app and Home Screen also use the available edge for `Back` and
-`Sessions` on workspace pages such as New session and Settings. Back follows
-the current pane's own navigation, including Settings sections. Find and
-Overview belong to conversations.
+The hosted app and Home Screen also use the available edge for `Back`, `Search`,
+and `Sessions` on workspace pages such as New session and Settings. Back follows
+the current pane's own navigation, including Settings sections. Overview belongs
+to conversations.
 
 Safari supplies its own browser controls and viewport. Workspace actions stay
 in the web header in a browser tab.

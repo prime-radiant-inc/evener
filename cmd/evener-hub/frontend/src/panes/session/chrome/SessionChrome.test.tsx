@@ -19,6 +19,7 @@ import {
 } from "../../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../../shell/clientContext";
 import { resetFocusedActivityScopeForTests } from "../../../shell/focusedSession";
+import { closePalette, paletteStore } from "../../../shell/palette/paletteController";
 import { registerPaneForTests } from "../../../shell/paneRegistry";
 import { LANDSCAPE_PHONE_QUERY, MOBILE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
@@ -451,9 +452,10 @@ test("desktop header offers only the icon-only Find action", () => {
   expect(screen.queryByRole("button", { name: "Overview" })).toBeNull();
 });
 
-test("the phone header pairs Find with Overview opening the tabbed inspector directly on About", async ({
+test("the phone header pairs Command-K Search with Overview opening the tabbed inspector directly on About", async ({
   onTestFinished,
 }) => {
+  closePalette();
   onTestFinished(installMobileViewport());
   const ref = "local:phone_sheet";
   const paneId = "pane_phone_sheet";
@@ -492,11 +494,17 @@ test("the phone header pairs Find with Overview opening the tabbed inspector dir
     </MotionProvider>,
   );
 
-  const find = screen.getByRole("button", { name: "Find in session" });
+  const search = screen.getByRole("button", { name: "Search" });
   const entry = screen.getByRole("button", { name: "Overview" });
-  expect(find.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-  await user.click(find);
-  expect(asked.result.current?.target).toBe(paneId);
+  expect(search.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  // Even when a browser suppresses mousedown focus on buttons (Safari), clicking
+  // Search focuses the button with preventScroll before opening the palette.
+  search.addEventListener("mousedown", (event) => event.preventDefault());
+  await user.click(search);
+  expect(document.activeElement).toBe(search);
+  expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
+  expect(asked.result.current).toBeUndefined();
+  act(() => closePalette());
 
   // Even when a browser suppresses mousedown focus on buttons, clicking
   // Overview opens the unified sidebar directly on About and restores focus

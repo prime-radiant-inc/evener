@@ -53,7 +53,6 @@ import {
 } from "react";
 import { AnimatePresence, m, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
 import { openSessionOverview, SessionInspectionActions } from "../../panes/session/chrome/SessionInspectionActions";
-import { requestFindInSession } from "../../panes/session/find/findRequest";
 import { readerScrollInput } from "../../panes/session/transcript/flow/useReaderGestures";
 import { returnFromAgentCascade } from "../../panes/zoom/actions";
 import { isCascadeReturnedOrigin } from "../../panes/zoom/inspectionOrigin";
@@ -93,11 +92,12 @@ import {
   tellIPhoneHost,
   useIPhoneEdgeToolbar,
 } from "../iPhoneHost";
+import { openSearchPalette, openSearchPaletteFromTrigger } from "../palette/paletteController";
 import { paneFor } from "../paneRegistry";
 import { PaneVisibilityContext } from "../paneVisibility";
 import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "../rail/RailResizeHandle";
 import { RailHeaderActionProvider } from "../rail/railHeaderAction";
-import { SidebarIcon } from "../rail/railIcons";
+import { SearchIcon, SidebarIcon } from "../rail/railIcons";
 import { navigate, paneToURL, refParam, urlToPane } from "../routing";
 import { openSessionByRef } from "../sessionPlacement";
 import { isSinglePaneRoute } from "../singlePane";
@@ -1174,6 +1174,15 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     closePanel();
     navigate("/new");
   };
+  const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && focusedSessionRef === undefined;
+  const paletteTrigger = !singlePane ? (
+    <IconButton
+      label="Search"
+      icon={<SearchIcon />}
+      variant="quiet"
+      onClick={(event) => openSearchPaletteFromTrigger(event.currentTarget)}
+    />
+  ) : null;
   const leading = (
     <div className={styles.leading}>
       {!boardVisible && boardToggle}
@@ -1182,13 +1191,15 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       ) : (
         focusedSessionRef !== undefined && drawer
       )}
+      {drawerLeads && paletteTrigger}
     </div>
   );
   const trailing = (
     <div className={styles.trailing}>
       {focusedSessionRef !== undefined && (
-        <SessionInspectionActions sessionRef={focusedSessionRef} paneId={focusedPane?.id} />
+        <SessionInspectionActions sessionRef={focusedSessionRef} paneId={focusedPane?.id} singlePane={singlePane} />
       )}
+      {focusedSessionRef === undefined && !drawerLeads && paletteTrigger}
       {focusedSessionRef === undefined && drawer}
     </div>
   );
@@ -1203,7 +1214,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     workspaceStore.getState().openPane("session", { ref });
   }
 
-  const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && focusedSessionRef === undefined;
   return (
     <div
       className={styles.host}
@@ -1266,6 +1276,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               mode="navigation"
               needsYou={needsYou}
               onBack={showBack ? goBack : undefined}
+              onSearch={openSearchPalette}
               destination={!tabletSplit ? "open" : "board"}
               onToggle={tabletSplit ? toggleBoard : () => setPanelOpen(true)}
             />
@@ -1292,7 +1303,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                     else setPanelOpen(true);
                     break;
                   case "find":
-                    requestFindInSession(focusedSessionRef, { target: focusedPane.id });
+                    openSearchPalette();
                     break;
                   case "overview":
                     openSessionOverview(focusedSessionRef, focusedPane.id, true);
@@ -1329,11 +1340,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               ? (opener) => openSessionOverview(focusedSessionRef, focusedPane?.id, true, opener)
               : undefined
           }
-          onFind={
-            focusedSessionRef !== undefined
-              ? () => requestFindInSession(focusedSessionRef, { target: focusedPane?.id })
-              : undefined
-          }
+          onSearch={(trigger) => openSearchPaletteFromTrigger(trigger)}
           onBack={showBack ? goBack : undefined}
         />
       )}
@@ -1386,6 +1393,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
             ) : undefined
           }
           onOpen={welcomeLauncher ? () => setPanelOpen(true) : undefined}
+          onSearch={welcomeLauncher ? openSearchPalette : undefined}
         />
       )}
     </div>

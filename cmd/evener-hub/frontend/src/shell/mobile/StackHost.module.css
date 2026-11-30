@@ -141,6 +141,7 @@
 }
 
 .topBar[data-drawer-leads] .leading {
+  justify-content: flex-end;
   min-width: calc(var(--tap-min) + var(--speaker-avatar-size) + var(--space-2) * 2);
 }
 

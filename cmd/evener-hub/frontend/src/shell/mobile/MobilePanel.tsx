@@ -78,6 +78,7 @@ export interface MobilePanelProps {
   open: boolean;
   onClose: () => void;
   onOpen?: () => void;
+  onSearch?: () => void;
   toolbarEdge?: "system" | null;
   edgeGutter?: ReactNode;
   compactHeader?: boolean;
@@ -89,6 +90,7 @@ export function MobilePanel({
   open,
   onClose,
   onOpen,
+  onSearch,
   toolbarEdge,
   edgeGutter,
   compactHeader = false,
@@ -168,7 +170,13 @@ export function MobilePanel({
         </Sheet>
       </DrawerOpenContext.Provider>
       {toolbarEdge === "system" && !open && onOpen && (
-        <IPhoneSessionsToolbar key="launcher" mode="launcher" panelAnchor={panelAnchor} onToggle={onOpen} />
+        <IPhoneSessionsToolbar
+          key="launcher"
+          mode="launcher"
+          panelAnchor={panelAnchor}
+          onToggle={onOpen}
+          onSearch={onSearch}
+        />
       )}
     </NavigationChromeProvider>
   );

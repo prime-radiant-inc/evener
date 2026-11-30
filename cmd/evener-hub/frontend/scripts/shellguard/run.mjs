@@ -1053,6 +1053,51 @@ function assertMobileResult(result) {
   return failures;
 }
 
+const SIMULATED_KEYBOARD_INSET_PX = 300;
+const LANDSCAPE_KEYBOARD_INSET_PX = 200;
+
+async function measurePaletteWithKeyboardInset(send, dialogByTitleExpr, insetPx, { scrollOptionIntoView = false } = {}) {
+  return evaluate(
+    send,
+    `(async () => {
+      const dialogByTitle = ${dialogByTitleExpr};
+      const root = document.documentElement;
+      root.style.setProperty('--keyboard-inset', '${insetPx}px');
+      try {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const palette = dialogByTitle("Command palette");
+        const input = palette?.querySelector('[role="combobox"]');
+        const results = palette?.querySelector('#palette-results');
+        const option = palette?.querySelector('[role="option"]');
+        if (${Boolean(scrollOptionIntoView)}) {
+          option?.scrollIntoView({ block: 'nearest' });
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        }
+        const pr = palette?.getBoundingClientRect();
+        const ir = input?.getBoundingClientRect();
+        const rr = results?.getBoundingClientRect();
+        const or = option?.getBoundingClientRect();
+        const inputTarget = ir ? document.elementFromPoint(ir.left + ir.width / 2, ir.top + ir.height / 2) : null;
+        const optionTarget =
+          or && or.width > 0 && or.height > 0
+            ? document.elementFromPoint(or.left + or.width / 2, or.top + or.height / 2)
+            : null;
+        return {
+          viewportHeight: innerHeight,
+          palette: pr ? { top: pr.top, bottom: pr.bottom, left: pr.left, right: pr.right, height: pr.height } : null,
+          inputHit: Boolean(input && inputTarget && (inputTarget === input || input.contains(inputTarget))),
+          resultsHeight: rr ? rr.height : null,
+          optionHeight: or ? or.height : null,
+          optionHit: Boolean(option && optionTarget && (optionTarget === option || option.contains(optionTarget))),
+        };
+      } finally {
+        root.style.removeProperty('--keyboard-inset');
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }
+    })()`,
+  );
+}
+
 async function measurePhoneSearchPalette(page) {
   const { send } = page;
   const dialogByTitleExpr = `(title) => [...document.querySelectorAll('[role="dialog"]')].find((el) => {
@@ -1103,6 +1148,7 @@ async function measurePhoneSearchPalette(page) {
     };
   })()`;
   const beforeToast = await evaluate(send, hitProbe);
+  const keyboardPalette = await measurePaletteWithKeyboardInset(send, dialogByTitleExpr, SIMULATED_KEYBOARD_INSET_PX);
   async function measureToast() {
     await evaluate(
       send,
@@ -1146,6 +1192,40 @@ async function measurePhoneSearchPalette(page) {
   );
   await settleFiniteAnimations(send);
   const landscapePhoneBoard = await evaluate(send, 'document.querySelector(\'[data-testid="board-column"]\') !== null');
+  await pressKey(send, "k", "KeyK", 75, 2);
+  await waitForDom(
+    send,
+    `Boolean((${dialogByTitleExpr})("Command palette"))`,
+    "Command palette opened on 844x390 landscape phone",
+  );
+  await settleFiniteAnimations(send);
+  const landscapeKeyboardPalette = await measurePaletteWithKeyboardInset(
+    send,
+    dialogByTitleExpr,
+    LANDSCAPE_KEYBOARD_INSET_PX,
+    { scrollOptionIntoView: true },
+  );
+  if (
+    !landscapeKeyboardPalette?.palette ||
+    landscapeKeyboardPalette.palette.top < -1 ||
+    landscapeKeyboardPalette.palette.bottom > landscapeKeyboardPalette.viewportHeight - LANDSCAPE_KEYBOARD_INSET_PX + 1 ||
+    landscapeKeyboardPalette.resultsHeight === null ||
+    landscapeKeyboardPalette.resultsHeight < 43 ||
+    landscapeKeyboardPalette.optionHeight === null ||
+    landscapeKeyboardPalette.optionHeight < 43 ||
+    !landscapeKeyboardPalette.optionHit
+  ) {
+    throw new Error(
+      `844x390 landscape phone Command palette crushed results at 190px visible height above keyboard: ${JSON.stringify(landscapeKeyboardPalette)}`,
+    );
+  }
+  await pressKey(send, "Escape", "Escape", 27);
+  await waitForDom(
+    send,
+    `!(${dialogByTitleExpr})("Command palette")`,
+    "Escape closes landscape phone Command palette",
+  );
+  await settleFiniteAnimations(send);
   await applyViewport(send, { ...MOBILE_VIEWPORT, width: 951, height: 669 });
   await waitForDom(
     send,
@@ -1224,6 +1304,7 @@ async function measurePhoneSearchPalette(page) {
   return {
     ...beforeToast,
     toast: withToast.toast,
+    keyboardPalette,
     afterEscape,
     phoneDrawerClearance,
     landscapePhoneBoard,
@@ -1297,6 +1378,18 @@ function assertPhoneSearchPalette(result) {
   if (!result.afterEscape.sessionsOpen || !result.afterEscape.searchFocused || !result.afterEscape.searchHit) {
     failures.push(
       `dismissing Command palette did not restore phone Sessions drawer/focus: ${JSON.stringify(result.afterEscape)}`,
+    );
+  }
+  const kp = result.keyboardPalette;
+  if (
+    !kp?.palette ||
+    kp.palette.top < -1 ||
+    kp.palette.bottom > kp.viewportHeight - SIMULATED_KEYBOARD_INSET_PX + 1 ||
+    !kp.inputHit ||
+    (kp.optionHeight !== null && kp.optionHeight < 43)
+  ) {
+    failures.push(
+      `phone Command palette overlapped --keyboard-inset or broke coarse tap floor: ${JSON.stringify(kp)}`,
     );
   }
   return failures;
@@ -1955,14 +2048,25 @@ async function measureTabletSplit(page) {
   await pressKey(send, "Home", "Home", 36);
   const home = await evaluate(send, snapState);
   await pressKey(send, "End", "End", 35);
-  await clickControl(send, '[data-testid="topbar"] button[aria-label="Find in session"]');
+  await clickControl(send, '[data-testid="topbar"] button[aria-label="Search"]');
+  await waitForDom(
+    send,
+    `document.activeElement?.matches('[role="combobox"][aria-label="Command palette"]')`,
+    "Command palette opened from tablet split topbar Search",
+  );
+  const findQuery = "graph 5";
+  await send("Input.insertText", { text: findQuery });
+  await waitForDom(
+    send,
+    `Boolean(document.querySelector('[data-kind="insession"]'))`,
+    "In-session result visible in Command palette",
+  );
+  await clickControl(send, '[data-kind="insession"]');
   await waitForDom(
     send,
     `document.activeElement?.matches('[data-find-bar] input[type="search"]')`,
     "Find query focus at maximum board width",
   );
-  const findQuery = "session";
-  await send("Input.insertText", { text: findQuery });
   await waitForDom(
     send,
     `document.querySelector('[data-find-bar]:not([data-find-status="idle"])')`,
@@ -2085,9 +2189,24 @@ async function checkNotesReadingPosition(send) {
   if (Math.abs(after.port - before.port) > 1 || Math.abs(after.line - before.line - 16) > 1) {
     throw new Error(`Notes reveal displaced the reader beyond the 16px gesture: ${JSON.stringify({ before, after })}`);
   }
-  await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label="Find in session"]').click()`);
+  await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label="Search"]').click()`);
+  await waitForDom(
+    send,
+    `Boolean(document.querySelector('[role="combobox"][aria-label="Command palette"]'))`,
+    "Command palette opened from the phone header",
+  );
+  await pressKey(send, "Escape", "Escape", 27);
+  await waitForDom(
+    send,
+    `!document.querySelector('[role="combobox"][aria-label="Command palette"]')`,
+    "Command palette dismissed from the phone header",
+  );
+  await evaluate(
+    send,
+    `import('/src/panes/session/find/findRequest.ts').then(({ requestFindInSession }) => requestFindInSession('local:p0-s1'))`,
+  );
   const query = "document.querySelector('[data-find-bar] input')";
-  await waitForDom(send, query, "Find opened from the phone header");
+  await waitForDom(send, query, "Find opened on the phone session");
   const visible = await evaluate(
     send,
     `(() => {
@@ -2554,7 +2673,7 @@ async function openPhoneOverview(send, selector, measure = false) {
     headerFind = await evaluate(
       send,
       `(() => {
-      const find = document.querySelector('[data-testid="topbar"] button[aria-label="Find in session"]');
+      const find = document.querySelector('[data-testid="topbar"] button[aria-label="Search"]');
       const overview = document.querySelector(${JSON.stringify(selector)})?.closest('button');
       if (!find || !overview) return { present: false };
       const tapMin = parseFloat(getComputedStyle(overview).getPropertyValue('--tap-min'));
@@ -3844,6 +3963,7 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
       const workspaceToolbarSel = `[role="toolbar"][data-home-toolbar="${edge}"]:not([hidden])`;
       const workspaceSessionsSel = `${workspaceToolbarSel} button[aria-label^="Sessions"]`;
       const workspaceBackSel = `${workspaceToolbarSel} button[aria-label="Back"]`;
+      const workspaceSearchSel = `${workspaceToolbarSel} button[aria-label="Search"]`;
       const workspaceOverviewSel = `${workspaceToolbarSel} button[aria-label="Overview"]`;
       const overviewToolbarSel = `[data-testid="activity-sidebar"] [role="toolbar"][data-home-toolbar="${edge}"][aria-label="Overview actions"]`;
       const overviewModalOverviewSel = `${overviewToolbarSel} button[aria-label="Overview"]`;
@@ -3919,20 +4039,52 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
       if (duoOuterMarkError) throw new Error(duoOuterMarkError);
       const welcomeSessions = await evaluate(send, readCenter(workspaceSessionsSel));
       assertGutterCenter(`outer ${edge} Welcome Sessions`, welcomeSessions, drawerSessions, minLeft, maxRight);
+      const welcomeSearch = await evaluate(send, readCenter(workspaceSearchSel));
+      assertGutterCenter(`outer ${edge} Welcome Search`, welcomeSearch, null, minLeft, maxRight);
 
       await evaluate(send, "import('/src/shell/routing.ts').then(({ navigate }) => navigate('/settings'))");
       await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(workspaceBackSel)}))`, `Duo ${edge} Settings gutter Back`);
       await settleFiniteAnimations(send);
       const settingsSessions = await evaluate(send, readCenter(workspaceSessionsSel));
       assertGutterCenter(`outer ${edge} Settings Sessions`, settingsSessions, drawerSessions, minLeft, maxRight);
+      const settingsSearch = await evaluate(send, readCenter(workspaceSearchSel));
+      assertGutterCenter(`outer ${edge} Settings Search`, settingsSearch, welcomeSearch, minLeft, maxRight);
 
       await evaluate(send, "window.overviewPane('other')");
       await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(workspaceOverviewSel)}))`, `Duo ${edge} workspace gutter Overview`);
       await settleFiniteAnimations(send);
       const workspaceSessions = await evaluate(send, readCenter(workspaceSessionsSel));
       const workspaceOverview = await evaluate(send, readCenter(workspaceOverviewSel));
+      const workspaceSearch = await evaluate(send, readCenter(workspaceSearchSel));
       assertGutterCenter(`outer ${edge} workspace Sessions`, workspaceSessions, drawerSessions, minLeft, maxRight);
       assertGutterCenter(`outer ${edge} workspace Overview`, workspaceOverview, null, minLeft, maxRight);
+      assertGutterCenter(`outer ${edge} workspace Search`, workspaceSearch, null, minLeft, maxRight);
+
+      // Clicking Search in Duo gutter opens Command palette clear of the reserved safe edge.
+      await clickControl(send, workspaceSearchSel);
+      await waitForDom(
+        send,
+        `Boolean(document.querySelector('[role="combobox"][aria-label="Command palette"]'))`,
+        `Duo ${edge} workspace Search opens Command palette`,
+      );
+      await settleFiniteAnimations(send);
+      const gutterPalette = await evaluate(
+        send,
+        `(() => {
+          const input = document.querySelector('[role="combobox"][aria-label="Command palette"]');
+          const dialog = input?.closest('[role="dialog"]');
+          const r = dialog?.getBoundingClientRect();
+          return r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null;
+        })()`,
+      );
+      const clearedLeft = edge === "left" ? DUO_OUTER_HOME_SCREEN.safeRight - 1 : -1;
+      const clearedRight = edge === "right" ? DUO_OUTER_HOME_SCREEN.width - DUO_OUTER_HOME_SCREEN.safeRight + 1 : DUO_OUTER_HOME_SCREEN.width + 1;
+      if (!gutterPalette || gutterPalette.left < clearedLeft || gutterPalette.right > clearedRight) {
+        throw new Error(`Duo ${edge} Command palette encroached on reserved safe gutter: ${JSON.stringify(gutterPalette)}`);
+      }
+      await pressKey(send, "Escape", "Escape", 27);
+      await waitForDom(send, `!document.querySelector('[role="combobox"][aria-label="Command palette"]')`, `Duo ${edge} workspace Command palette closed`);
+      await settleFiniteAnimations(send);
 
       await clickControl(send, workspaceOverviewSel);
       await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(overviewModalOverviewSel)}))`, `Duo ${edge} Overview gutter`);
