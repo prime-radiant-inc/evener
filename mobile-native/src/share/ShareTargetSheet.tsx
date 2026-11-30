@@ -6,7 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import type { SearchResult } from "@evener/appwire-client";
-import { countSearchMatches } from "@evener/appwire-client";
+import { countSearchMatches, formatBytes } from "@evener/appwire-client";
 import { useConnection } from "../ConnectionProvider";
 import { workspaceSessionPath } from "../location";
 import { isReady } from "../connectionDisplay";
@@ -92,7 +92,14 @@ export function ShareTargetSheet({ navigation, route, onChoose, onClosed, onDisc
 	/** Cancel drops the share, and only after asking: a swipe-down without a
 	 * choice keeps it pending for the next wake. */
 	function cancel() {
-		Alert.alert("Discard this share?", "The text will not be added to any session.", [
+		const hasFiles = (item.files?.length ?? 0) > 0;
+		const message =
+			item.text.trim() === ""
+				? "The files will not be added to any session."
+				: hasFiles
+					? "The text and files will not be added to any session."
+					: "The text will not be added to any session.";
+		Alert.alert("Discard this share?", message, [
 			{ text: "Keep share", style: "cancel" },
 			destructiveButton("Discard share", () => {
 				onDiscarded?.(item);
@@ -134,19 +141,43 @@ export function ShareTargetSheet({ navigation, route, onChoose, onClosed, onDisc
 			onScroll={reachedEnd}
 			scrollEventThrottle={64}
 		>
-			<Text
-				allowFontScaling={allowFontScaling}
-				numberOfLines={4}
-				style={{
-					marginHorizontal: 16,
-					marginTop: 16,
-					fontSize: 15 * scale,
-					lineHeight: 21 * scale,
-					color: palette.inkMid,
-				}}
-			>
-				{item.text}
-			</Text>
+			{item.text.trim() === "" ? null : (
+				<Text
+					testID="share-text-preview"
+					allowFontScaling={allowFontScaling}
+					numberOfLines={4}
+					style={{
+						marginHorizontal: 16,
+						marginTop: 16,
+						fontSize: 15 * scale,
+						lineHeight: 21 * scale,
+						color: palette.inkMid,
+					}}
+				>
+					{item.text}
+				</Text>
+			)}
+			{item.files && item.files.length > 0 ? (
+				<View testID="share-files-summary" style={{ marginHorizontal: 16, marginTop: 16, rowGap: 8 }}>
+					{item.files.map((file) => (
+						<View key={file.relPath} style={{ flexDirection: "row", alignItems: "center", columnGap: 12 }}>
+							<Text
+								allowFontScaling={allowFontScaling}
+								numberOfLines={1}
+								style={{ flexShrink: 1, fontSize: 15 * scale, color: palette.inkHi }}
+							>
+								{file.name}
+							</Text>
+							<Text
+								allowFontScaling={allowFontScaling}
+								style={{ marginLeft: "auto", fontSize: 13 * scale, color: palette.inkMid }}
+							>
+								{formatBytes(file.size)}
+							</Text>
+						</View>
+					))}
+				</View>
+			) : null}
 			<Pressable
 				testID="share-new-session"
 				accessibilityRole="button"

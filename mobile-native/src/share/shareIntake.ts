@@ -11,6 +11,9 @@ export interface ShareIntakeOptions {
 	 * sheet; nothing is deleted until the sheet's own placement completes. */
 	onShare(share: SharedPayload): void;
 	port: SharePort;
+	/** A share the live workspace already holds: skip it so a later pending
+	 * share can be offered while this one waits for its receipt. */
+	skip?(id: string): boolean;
 }
 
 export interface ShareIntake {
@@ -47,7 +50,7 @@ export function createShareIntake(options: ShareIntakeOptions): ShareIntake {
 		}
 		// The sheet may have opened while the directory was read.
 		if (active !== null || disposed) return;
-		const next = shares.find((share) => !done.has(share.id));
+		const next = shares.find((share) => !done.has(share.id) && !options.skip?.(share.id));
 		if (!next) return;
 		active = next.id;
 		options.onShare(next);

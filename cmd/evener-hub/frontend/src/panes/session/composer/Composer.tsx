@@ -19,6 +19,7 @@
 // ever touching the surrounding structure - see each slot's own comment.
 
 import {
+  attachmentMarkerKey,
   decideSteerRoute,
   type FileMentionTarget,
   markerText,
@@ -307,11 +308,6 @@ function ComposerWithSubmission({
     tellIPhoneHost({ type: "sharePlaced", id, path });
     setShareWriteFailure((pending) => (pending?.id === id ? null : pending));
   }
-  useIPhoneShare(focused && !activeRecoveryId ? sharePath : null, (id, text) => {
-    if (!sharePath) return;
-    if (source.placeShare(id, text)) acknowledgeShare(id, sharePath);
-    else setShareWriteFailure({ id, text, path: sharePath, ownerId: compositionOwnerId });
-  });
   function retryShareWrite(): void {
     if (!shareFailureIsCurrent || !shareWriteFailure || !sharePath) return;
     const { id, text, path } = shareWriteFailure;
@@ -659,6 +655,28 @@ function ComposerWithSubmission({
   const attachments = useAttachments(source.editor, source.attachments);
   const attachmentItemsRef = useRef(attachments.items);
   attachmentItemsRef.current = attachments.items;
+  // A text-only share is acknowledged as soon as its draft record saves. A
+  // share carrying files is not: its bytes are staged only in this page's
+  // memory until the turn commits to the durable outbox, and acknowledging
+  // early would let iOS delete the App Group copy the person has not sent yet.
+  useIPhoneShare(focused && !activeRecoveryId ? sharePath : null, (id, text, files) => {
+    if (!sharePath) return;
+    if (files.length === 0) {
+      if (source.placeShare(id, text)) acknowledgeShare(id, sharePath);
+      else setShareWriteFailure({ id, text, path: sharePath, ownerId: compositionOwnerId });
+      return;
+    }
+    if (source.hasAcceptedFileShare(id)) return;
+    if (text.trim()) editText(mergeDraftText(textRef.current, text));
+    const stagedKeys = () =>
+      new Set(source.attachments.getState().items.map((item) => attachmentMarkerKey(item.kind, item.marker)));
+    const before = stagedKeys();
+    attachments.ingestFiles(files, (message) => toasts.push("error", message, "attachment-rejected"), {
+      insertAt: "end",
+    });
+    const keys = new Set([...stagedKeys()].filter((key) => !before.has(key)));
+    source.acceptFileShare(id, sharePath, keys, files.length);
+  });
 
   const replaceComposerWithGoalDraft = (objective: string): void => {
     // Invalidate queued recovery work before clearing ownership. Any operation

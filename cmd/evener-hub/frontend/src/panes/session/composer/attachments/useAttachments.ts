@@ -259,7 +259,7 @@ export interface UseAttachmentsResult {
    * file) - the caller (Composer.tsx) wires this straight to
    * useToasts().push("error", ...), per the wave's failure-feedback
    * convention; this hook has no toast/DOM-banner opinion of its own. */
-  ingestFiles(files: File[], onRejected: (message: string) => void): void;
+  ingestFiles(files: File[], onRejected: (message: string) => void, options?: { insertAt?: "selection" | "end" }): void;
   /** Removes one item by its stable marker (not array index, which shifts
    * as items are added/removed) and strips its "[image N]" text from the
    * composer. Never resets the marker counter - only clearSubmitted does,
@@ -347,6 +347,23 @@ export function pendingToWebInputAttachments(
       ...(item.attachmentRefId === undefined ? {} : { attachmentRefId: item.attachmentRefId }),
       ...(item.name === undefined ? {} : { name: item.name }),
     }));
+}
+
+/** Removes every staged tile whose marker is in `markers`, leaving text alone;
+ * a removed tile's queued or in-flight encode is retired. */
+export function removeAttachmentsByMarker(store: AttachmentStore, markers: ReadonlySet<number>): void {
+  if (markers.size === 0) return;
+  const { items, nextMarkerRef, removedWhilePendingRef, encodeQueueRef } = store.getState();
+  const remaining = items.filter((item) => !markers.has(item.marker));
+  if (remaining.length === items.length) return;
+  for (const item of items) {
+    if (!markers.has(item.marker) || !item.pending) continue;
+    const token = operationToken(item);
+    removedWhilePendingRef.current.add(token);
+    encodeQueueRef.current = encodeQueueRef.current.filter((queued) => queued.token !== token);
+  }
+  store.setState({ items: remaining });
+  if (remaining.length === 0) nextMarkerRef.current = 0;
 }
 
 export function createAttachmentOperations(editor: TextEditor, store: AttachmentStore): UseAttachmentsResult {
@@ -550,7 +567,11 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
     onRejected(message);
   };
 
-  const ingestFiles = (files: File[], onRejected: (message: string) => void) => {
+  const ingestFiles = (
+    files: File[],
+    onRejected: (message: string) => void,
+    options?: { insertAt?: "selection" | "end" },
+  ) => {
     const generation = generationRef.current;
     const rejections: string[] = [];
     const accepted: AcceptedStaging[] = [];
@@ -594,6 +615,10 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
         text,
         selection: { start, end },
       } = editor.read();
+      if (options?.insertAt === "end") {
+        start = text.length;
+        end = text.length;
+      }
       const replacedSelection = start < end ? text.slice(start, end) : "";
       const replacedMentions = replacedSelection.length > 0 ? (editor.captureMentions?.(start, end) ?? []) : [];
       const selectionBatch =

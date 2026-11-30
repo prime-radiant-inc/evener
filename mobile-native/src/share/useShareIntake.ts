@@ -23,17 +23,28 @@ export interface ShareIntakeOptions {
 	/** Whether the hub connection is ready. Turning ready is a trigger, since a
 	 * share that arrived with no hub could not be placed. */
 	ready?: boolean;
+	/** Shares the live workspace already holds: skipped until their receipt
+	 * commits them, so an earlier assignee cannot block a later arrival. */
+	skip?(id: string): boolean;
 }
 
 /** Watches for pending shares for as long as the app is mounted. The returned
  * intake lets the sheet release the next share and forget the one it placed. */
-export function useShareIntake({ onShare, port, ready = false }: ShareIntakeOptions): ShareIntake {
+export function useShareIntake({ onShare, port, ready = false, skip }: ShareIntakeOptions): ShareIntake {
 	// One port for the app's life: the app group directory does not move.
 	const [sharePort] = useState<SharePort>(() => port ?? appGroupSharePort());
 	// The latest callback, so a rerender does not need a new intake.
 	const handler = useRef(onShare);
 	handler.current = onShare;
-	const [intake] = useState(() => createShareIntake({ port: sharePort, onShare: (share) => handler.current(share) }));
+	const skipRef = useRef(skip);
+	skipRef.current = skip;
+	const [intake] = useState(() =>
+		createShareIntake({
+			port: sharePort,
+			onShare: (share) => handler.current(share),
+			skip: (id) => skipRef.current?.(id) ?? false,
+		}),
+	);
 	const wasReady = useRef(ready);
 	useEffect(() => () => intake.dispose(), [intake]);
 	useEffect(() => {

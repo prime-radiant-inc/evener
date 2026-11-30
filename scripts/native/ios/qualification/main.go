@@ -221,6 +221,9 @@ func qualify(ctx context.Context, output, derivedData string) (result error) {
 		if err := r.buildForJourneys(ctx); err != nil {
 			return err
 		}
+		if err := r.runShareExtensionUnitTests(ctx); err != nil {
+			return err
+		}
 		return r.requireJourneyProducts(ctx)
 	})
 }
@@ -374,12 +377,95 @@ func (r *runner) buildForJourneys(ctx context.Context) error {
 	return err
 }
 
+// runShareExtensionUnitTests runs the unit bundle the build job compiled and
+// validates its xcresult. The exit code is retained even when xcodebuild
+// reports failure, because the result bundle still names which test broke;
+// either a failed validation or a nonzero exit fails the build.
+func (r *runner) runShareExtensionUnitTests(ctx context.Context) error {
+	udid := r.identity.SimulatorUDID
+	derived := r.derivedDataDir()
+	xcresult := filepath.Join(r.output, "share-extension-tests.xcresult")
+	if err := os.RemoveAll(xcresult); err != nil {
+		return err
+	}
+	_, testErr := r.commandOutput(ctx, "share-extension-tests", false, shareUnitTestsCommand(udid, derived, xcresult)...)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	exitCode := 0
+	if testErr != nil {
+		var exit *exec.ExitError
+		if !errors.As(testErr, &exit) {
+			return testErr
+		}
+		exitCode = procgroup.ExitCode(exit.ProcessState)
+	}
+	if err := os.WriteFile(filepath.Join(r.output, "share-extension-tests.exit"), []byte(strconv.Itoa(exitCode)+"\n"), 0o600); err != nil {
+		return err
+	}
+	// The shared script reads both result documents and proves every intended
+	// test executed and passed. Joining the xcodebuild error preserves it when
+	// the run failed before the bundle could be verified.
+	if _, verifyErr := r.commandOutput(ctx, "share-extension-tests-verify", false, verifyXCResultCommand(r.root, xcresult, r.output, shareExtensionUnitTests)...); verifyErr != nil {
+		return errors.Join(testErr, verifyErr)
+	}
+	if testErr != nil {
+		return fmt.Errorf("share extension unit tests exited %d: %w", exitCode, testErr)
+	}
+	return nil
+}
+
 func redPassCommand(udid, derivedData string) []string {
 	return []string{"xcodebuild", "test", "-workspace", "ios/Evener.xcworkspace", "-scheme", "Evener", "-configuration", "Release", "-only-testing:EvenerQualificationUITests/testSavedHubMarkdownAndDraftRecovery", "-destination", "platform=iOS Simulator,id=" + udid, "-derivedDataPath", derivedData, "ONLY_ACTIVE_ARCH=YES"}
 }
 
 func buildForTestingCommand(udid, derivedData string) []string {
 	return []string{"xcodebuild", "build-for-testing", "-workspace", "ios/Evener.xcworkspace", "-scheme", "Evener", "-configuration", "Release", "-destination", "platform=iOS Simulator,id=" + udid, "-derivedDataPath", derivedData, "ONLY_ACTIVE_ARCH=YES", "-quiet"}
+}
+
+// shareExtensionUnitTests is the exact set of Swift tests the generated unit
+// bundle must execute and pass. Absence and skips fail the run, so a bundle
+// that silently stopped running them cannot pass.
+var shareExtensionUnitTests = []string{
+	"testPublishesFilesDocumentWithExactNameAndBytes",
+	"testPublishesConcreteMediaRepresentationProvider",
+	"testRoutesFileURLWebURLAndPlainTextByUTIPrecedence",
+	"testDuplicateBasenamesGetDistinctDiskPathsAndKeepDisplayNames",
+	"testRejectsOverLimitShareAtomicallyLeavingNoArtifacts",
+	"testPrunesOldestSharesAndOrphanDirectories",
+}
+
+// shareUnitTestsCommand runs exactly the unit bundle the build job compiled,
+// against the same external DerivedData root the app build used.
+func shareUnitTestsCommand(udid, derivedData, xcresult string) []string {
+	return []string{
+		"xcodebuild", "test-without-building",
+		"-workspace", "ios/Evener.xcworkspace",
+		"-scheme", "Evener",
+		"-configuration", "Release",
+		"-only-testing:EvenerShareExtensionTests",
+		"-destination", "platform=iOS Simulator,id=" + udid,
+		"-derivedDataPath", derivedData,
+		"-resultBundlePath", xcresult,
+		"ONLY_ACTIVE_ARCH=YES",
+	}
+}
+
+// verifyXCResultCommand builds the shared result-bundle check the UI journeys
+// also use: it reads both result documents, then proves every intended test
+// executed and passed.
+func verifyXCResultCommand(root, xcresult, output string, intended []string) []string {
+	args := []string{
+		"bash", filepath.Join(root, "scripts", "native", "ios", "qualification", "verify-xcresult.sh"),
+		"--xcresult", xcresult,
+		"--summary-json", filepath.Join(output, "share-extension-tests-summary.json"),
+		"--summary-log", filepath.Join(output, "share-extension-tests-summary.log"),
+		"--tests-json", filepath.Join(output, "share-extension-tests-tests.json"),
+		"--tests-log", filepath.Join(output, "share-extension-tests-tests.log"),
+		"--label", "share-extension-tests",
+		"--",
+	}
+	return append(args, intended...)
 }
 
 // productsLayout is the products tree both jobs depend on. The journeys restore
@@ -604,6 +690,7 @@ var buildToolchain = []toolCheck{
 	{"cocoapods", []string{"bundle", "exec", "pod", "--version"}, "1.16.2"},
 	{"xcode", []string{"xcodebuild", "-version"}, ""},
 	{"go", []string{"go", "version"}, ""},
+	{"jq", []string{"jq", "--version"}, ""},
 }
 
 // journeyToolchain pins the tools the journeys entry itself invokes. The
@@ -613,6 +700,7 @@ var buildToolchain = []toolCheck{
 var journeyToolchain = []toolCheck{
 	{"xcode", []string{"xcodebuild", "-version"}, ""},
 	{"go", []string{"go", "version"}, ""},
+	{"jq", []string{"jq", "--version"}, ""},
 }
 
 func (r *runner) toolchain(ctx context.Context, tools []toolCheck) error {

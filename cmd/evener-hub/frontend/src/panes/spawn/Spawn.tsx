@@ -125,6 +125,7 @@ import {
   carryPendingShare,
   controllerDefaultDirectory,
   markModelChoice,
+  NO_SHARE,
   reseedSpawnDirectory,
   type SpawnDraft,
   selectSpawnDirectory,
@@ -749,7 +750,7 @@ function SpawnForm({
     return cancel;
   }, [client, draft, submittedSource]);
   const [busy, setBusy] = useDraftField(draft, "busy");
-  useIPhoneShare(focused && !busy ? "/new" : null, (id, text) => {
+  useIPhoneShare(focused && !busy ? "/new" : null, (id, text, files) => {
     if (draft.busyRef.current) return;
     const detachedShare = spawnDraftsStore.getState().detachedShare;
     if (detachedShare?.id === id && detachedShare.cwd === draft.cwd && detachedShare.url === window.location.href)
@@ -760,12 +761,39 @@ function SpawnForm({
       if (retained.fields.getState().shareId === id) return;
     }
     const current = draft.fields.getState();
-    const prompt = mergeDraftText(current.prompt, text);
-    updatePrompt(prompt);
+    if (files.length === 0) {
+      const prompt = mergeDraftText(current.prompt, text);
+      updatePrompt(prompt);
+      draft.fields.setState({
+        shareId: id,
+        shareHasFiles: false,
+        shareAttachmentMarkers: [],
+        shareFilesComplete: false,
+        shareText: text,
+        shareStart: prompt.length - text.length,
+        selectionRestoreRevision: current.selectionRestoreRevision + 1,
+      });
+      return;
+    }
+    const hasText = text.trim() !== "";
+    const beforeMarkers = new Set(draft.attachments.getState().items.map((item) => item.marker));
+    attachments.ingestFiles(files, (message) => toasts.push("error", message, "attachment-rejected"), {
+      insertAt: "end",
+    });
+    const shareAttachmentMarkers = draft.attachments
+      .getState()
+      .items.map((item) => item.marker)
+      .filter((marker) => !beforeMarkers.has(marker));
+    const afterFilesPrompt = draft.fields.getState().prompt;
+    const prompt = hasText ? mergeDraftText(afterFilesPrompt, text) : afterFilesPrompt;
+    if (hasText) updatePrompt(prompt);
     draft.fields.setState({
       shareId: id,
-      shareText: text,
-      shareStart: prompt.length - text.length,
+      shareHasFiles: true,
+      shareText: hasText ? text : null,
+      shareStart: hasText ? prompt.length - text.length : null,
+      shareAttachmentMarkers,
+      shareFilesComplete: shareAttachmentMarkers.length === files.length,
       selectionRestoreRevision: current.selectionRestoreRevision + 1,
     });
   });
@@ -2106,7 +2134,16 @@ function SpawnForm({
   // and its note read the same resolution, so each is derived once.
   const cwdText = cwd === "" ? "Choose a folder" : cwd;
   function changeWorkingDirectory(path: string): void {
-    carryPendingShare(draft, setCwd(path));
+    const outcome = carryPendingShare(draft, setCwd(path));
+    if (outcome === "pending") {
+      toasts.push("info", "Shared files stayed on the previous project while images finish preparing.", "share-carry");
+    } else if (outcome === "destination-full") {
+      toasts.push(
+        "info",
+        "Shared files stayed on the previous project because this draft is at the attachment limit.",
+        "share-carry",
+      );
+    }
   }
   const accessValue =
     resolveStatus === "ready"
@@ -2340,16 +2377,30 @@ function SpawnForm({
       : null;
 
   function captureLaunchPrompt() {
-    const { promptRevision, shareId, shareText, shareStart } = draft.fields.getState();
-    const containsShare =
-      shareText !== null &&
-      shareStart !== null &&
-      prompt.slice(shareStart, shareStart + shareText.length) === shareText;
+    const {
+      promptRevision,
+      shareId,
+      shareText,
+      shareStart,
+      shareHasFiles,
+      shareAttachmentMarkers,
+      shareFilesComplete,
+    } = draft.fields.getState();
     // Snapshot settled attachments and their tile keys together with the prompt
     // before directory preflight or creation awaits, so anything staged during
     // the wait stays in the draft rather than riding the earlier launch.
     const submittedAttachments = attachments.toInputAttachments();
     const submittedMarkers = new Set(submittedAttachments.map((item) => attachmentMarkerKey(item.kind, item.marker)));
+    const shareTextSurvives =
+      shareText !== null &&
+      shareStart !== null &&
+      prompt.slice(shareStart, shareStart + shareText.length) === shareText;
+    const submittedMarkerNumbers = new Set(submittedAttachments.map((item) => item.marker));
+    const allShareFilesSurvive =
+      shareFilesComplete &&
+      shareAttachmentMarkers.length > 0 &&
+      shareAttachmentMarkers.every((marker) => submittedMarkerNumbers.has(marker));
+    const containsShare = shareHasFiles ? allShareFilesSurvive : shareTextSurvives;
     return {
       revision: promptRevision,
       shareId: containsShare ? shareId : null,
@@ -2501,9 +2552,7 @@ function SpawnForm({
     const completed = draft.fields.getState();
     draft.fields.setState({
       pendingStart: null,
-      ...(submittedShareId && completed.shareId === submittedShareId
-        ? { shareId: null, shareText: null, shareStart: null }
-        : {}),
+      ...(submittedShareId && completed.shareId === submittedShareId ? NO_SHARE : {}),
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {
       // Post-start application runs AFTER navigation below: awaiting goal/set

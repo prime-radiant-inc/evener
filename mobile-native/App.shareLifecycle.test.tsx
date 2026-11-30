@@ -7,11 +7,13 @@ import type { WorkspaceScreen } from "./src/WorkspaceScreen";
 import { render, settleMicrotasks, unmountMountedTrees } from "./src/renderNative.testkit";
 import { answerFleetRead, fleetSession } from "./src/session/fleetTestUtils";
 import { share, sharePort } from "./src/share/shareTestkit";
-import type { SharePort } from "./src/share/sharePayload";
+import { type SharePort, shareFilesDirRelPath } from "./src/share/sharePayload";
+import { ShareTargetSheet } from "./src/share/ShareTargetSheet";
 
 const harness = vi.hoisted(() => ({
 	connection: {} as Record<string, unknown>,
 	port: null as SharePort | null,
+	urlListeners: [] as ((event: { url: string }) => void)[],
 }));
 
 vi.mock("@react-navigation/native-stack", async () => ({
@@ -26,7 +28,17 @@ vi.mock("@react-navigation/native", async () => ({
 }));
 vi.mock("react-native", async () => ({
 	...(await import("./src/renderNative.testkit")).nativeModuleMock(),
-	Linking: { getInitialURL: async () => null, addEventListener: () => ({ remove: () => {} }) },
+	Linking: {
+		getInitialURL: async () => null,
+		addEventListener: (_event: string, listener: (event: { url: string }) => void) => {
+			harness.urlListeners.push(listener);
+			return {
+				remove: () => {
+					harness.urlListeners = harness.urlListeners.filter((entry) => entry !== listener);
+				},
+			};
+		},
+	},
 	AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
 }));
 vi.mock("react-native-safe-area-context", () => ({
@@ -80,6 +92,7 @@ vi.mock("./src/ui", () => ({
 
 beforeEach(() => {
 	unmountMountedTrees();
+	harness.urlListeners = [];
 	const incoming = share("incoming", Date.UTC(2026, 10, 27));
 	harness.port = sharePort([incoming]);
 	harness.connection = {
@@ -135,4 +148,155 @@ it("routes an incoming share through its picker target and waits for the matchin
 	});
 	expect(workspace().props.share).toBeUndefined();
 	expect(await port.list()).toHaveLength(0);
+});
+
+it("forwards a file-bearing share intact and removes its record and copied files on placement", async () => {
+	const file = {
+		relPath: `${shareFilesDirRelPath("files-in")}/photo.heic`,
+		name: "photo.heic",
+		mediaType: "image/heic",
+		size: 4,
+	};
+	const incoming = {
+		id: "files-in",
+		text: "",
+		createdAt: new Date(Date.UTC(2026, 10, 27)).toISOString(),
+		files: [file],
+	};
+	const port = sharePort([incoming], { [file.relPath]: "aGVpYw==" });
+	harness.port = port;
+	const tree = render(<App />);
+	await settleMicrotasks();
+	expect(port.fileUri?.(file.relPath)).not.toBeNull();
+
+	const start = tree.root.find(
+		(node) => node.props.accessibilityRole === "button" && node.props.accessibilityLabel === "New session",
+	);
+	await act(async () => {
+		start.props.onPress();
+		await settleMicrotasks();
+	});
+	const workspace = () => tree.root.find((node) => (node.type as string) === "WorkspaceShare");
+	expect(workspace().props.route).toMatchObject({
+		name: "Workspace",
+		params: { hubId: "hub-1", path: "/new" },
+	});
+	expect(workspace().props.share).toMatchObject({
+		id: "files-in",
+		hubId: "hub-1",
+		path: "/new",
+		files: [file],
+	});
+	expect(workspace().props.sharePort).toBe(port);
+
+	await act(async () => {
+		workspace().props.onSharePlaced("files-in");
+		await settleMicrotasks();
+	});
+	expect(workspace().props.share).toBeUndefined();
+	expect(await port.list()).toHaveLength(0);
+	expect(port.fileUri?.(file.relPath)).toBeNull();
+});
+
+it("offers a second share while the first waits unsent, then commits both on their receipts", async () => {
+	const session = fleetSession("local:work", { title: "Build the picker", state: "active" });
+	const fleet = { live: [session], needsYou: [], sources: [] };
+	const client = Object.assign(new FakeClient("ready"), {
+		request: (method: string, params: unknown) => Promise.resolve(answerFleetRead(fleet, method, params) as never),
+		onNotification: () => () => {},
+	});
+	harness.connection.client = client;
+
+	const firstFile = {
+		relPath: `${shareFilesDirRelPath("share-one")}/one.heic`,
+		name: "one.heic",
+		mediaType: "image/heic",
+		size: 4,
+	};
+	const secondFile = {
+		relPath: `${shareFilesDirRelPath("share-two")}/two.heic`,
+		name: "two.heic",
+		mediaType: "image/heic",
+		size: 6,
+	};
+	const first = {
+		id: "share-one",
+		text: "",
+		createdAt: new Date(Date.UTC(2026, 10, 27)).toISOString(),
+		files: [firstFile],
+	};
+	const second = {
+		id: "share-two",
+		text: "",
+		createdAt: new Date(Date.UTC(2026, 10, 27, 0, 1)).toISOString(),
+		files: [secondFile],
+	};
+	let backing = sharePort([first], { [firstFile.relPath]: "b25l" });
+	const port: SharePort = {
+		list: () => backing.list(),
+		read: (name) => backing.read(name),
+		remove: (name) => backing.remove(name),
+		readFileBase64: (relPath) => backing.readFileBase64?.(relPath) ?? Promise.reject(new Error("no bytes")),
+		fileUri: (relPath) => backing.fileUri?.(relPath) ?? null,
+		removeDir: async (relPath) => {
+			await backing.removeDir?.(relPath);
+		},
+	};
+	harness.port = port;
+	const tree = render(<App />);
+	await settleMicrotasks();
+	const chooseSession = () =>
+		tree.root.find(
+			(node) =>
+				node.props.accessibilityRole === "button" &&
+				typeof node.props.accessibilityLabel === "string" &&
+				(node.props.accessibilityLabel as string).startsWith("Build the picker,"),
+		);
+	const workspace = () => tree.root.find((node) => (node.type as string) === "WorkspaceShare");
+	const sheetItem = () => tree.root.findByType(ShareTargetSheet).props.route.params.item;
+
+	// Share 1 is assigned to the workspace from its picker and waits for Send.
+	await act(async () => {
+		chooseSession().props.onPress();
+		await settleMicrotasks();
+	});
+	expect(workspace().props.share).toMatchObject({ id: "share-one", path: "/s/local%3Awork" });
+	expect(await port.list()).toHaveLength(1);
+	expect(port.fileUri?.(firstFile.relPath)).not.toBeNull();
+
+	// Share 2 lands while share 1 is unsent: the sheet offers share 2, not
+	// the assigned share 1.
+	backing = sharePort([first, second], { [firstFile.relPath]: "b25l", [secondFile.relPath]: "dHdv" });
+	await act(async () => {
+		for (const listener of harness.urlListeners) listener({ url: "evener-native://share" });
+		await settleMicrotasks();
+	});
+	expect(sheetItem()).toMatchObject({ id: "share-two" });
+
+	await act(async () => {
+		chooseSession().props.onPress();
+		await settleMicrotasks();
+	});
+	expect(workspace().props.share).toMatchObject({ id: "share-two", path: "/s/local%3Awork" });
+	// Both shares stay on disk until their own receipts arrive.
+	expect(await port.list()).toHaveLength(2);
+	expect(port.fileUri?.(firstFile.relPath)).not.toBeNull();
+	expect(port.fileUri?.(secondFile.relPath)).not.toBeNull();
+
+	await act(async () => {
+		workspace().props.onSharePlaced("share-one");
+		await settleMicrotasks();
+	});
+	expect(await port.list()).toHaveLength(1);
+	expect(port.fileUri?.(firstFile.relPath)).toBeNull();
+	expect(port.fileUri?.(secondFile.relPath)).not.toBeNull();
+
+	await act(async () => {
+		workspace().props.onSharePlaced("share-two");
+		await settleMicrotasks();
+	});
+	expect(workspace().props.share).toBeUndefined();
+	expect(await port.list()).toHaveLength(0);
+	expect(port.fileUri?.(firstFile.relPath)).toBeNull();
+	expect(port.fileUri?.(secondFile.relPath)).toBeNull();
 });
