@@ -334,7 +334,7 @@ func (s *relaySession) runDemandRollback(rollback relayDemandRollback) {
 		delete(rollback.lease.subscribedRefs, rollback.provisionalKey)
 	}
 	withdraw := !rollback.hadProvisional &&
-		!(rollback.recorded && rollback.canonicalKey != rollback.provisionalKey && rollback.hadCanonical)
+		(!rollback.recorded || rollback.canonicalKey == rollback.provisionalKey || !rollback.hadCanonical)
 	if withdraw {
 		if s.refDemandedLocked(rollback.provisional.Key) ||
 			s.wireDemandedLocked(rollback.provisional.WireRef, rollback.provisional.Params.ThreadID) {
@@ -404,31 +404,15 @@ func relayCanonicalDeliveryKey(params appwire.ThreadReadParams, response appwire
 	return relayDemandKey(params), replay
 }
 
-// relayMetadataReadParams strips every content selector from a stored read so
-// recovery re-establishes the subscription without replaying a window.
+// relayMetadataReadParams builds the metadata-only read recovery issues for one
+// target: its selector and subscribe decision, with every content selector left
+// zero, so recovery re-establishes a subscription without replaying a window.
 func relayMetadataReadParams(params appwire.ThreadReadParams) appwire.ThreadReadParams {
-	params.IncludeTurns = false
-	params.ItemsView = ""
-	params.ItemLimit = 0
-	params.HeldSnapshot = nil
-	params.TurnWindow = nil
-	params.FetchCursor = ""
-	params.WindowTransfer = nil
-	params.ThreadWindowParams = appwire.ThreadWindowParams{}
-	params.ThreadContentParams = appwire.ThreadContentParams{}
-	params.LiveOnly = false
-	params.AnswerContinuation = nil
-	params.Offset = nil
-	params.Limit = nil
-	params.ExpectedAskRevision = nil
-	params.ExpectedAskBootGeneration = ""
-	params.ReplaceSubscription = false
-	params.RequestGeneration = 0
-	params.ItemTypes = nil
-	params.PreviewBytes = 0
-	params.MessageBytes = 0
-	params.WindowBudgetBytes = 0
-	return params
+	return appwire.ThreadReadParams{
+		Ref:       params.Ref,
+		ThreadID:  params.ThreadID,
+		Subscribe: params.Subscribe,
+	}
 }
 
 func sameRelayTarget(a, b appwire.ThreadReadParams) bool {
@@ -991,21 +975,10 @@ func (s *relaySession) refDemandedLocked(ref string) bool {
 // Guarded by s.mu.
 func (s *relaySession) recoveryRefDemandedLocked(ref, threadID string) bool {
 	ref = strings.TrimSpace(ref)
-	threadID = strings.TrimSpace(threadID)
 	if ref != "" && s.refDemandedLocked(ref) {
 		return true
 	}
-	for _, lease := range s.leases {
-		for _, demand := range lease.subscribedRefs {
-			if ref != "" && demand.WireRef == ref {
-				return true
-			}
-			if ref == "" && threadID != "" && strings.TrimSpace(demand.Params.ThreadID) == threadID {
-				return true
-			}
-		}
-	}
-	return false
+	return s.wireDemandedLocked(ref, threadID)
 }
 
 // wireDemandedLocked reports whether a live lease still holds a subscription

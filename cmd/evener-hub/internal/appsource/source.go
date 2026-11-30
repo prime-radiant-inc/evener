@@ -166,22 +166,6 @@ func clampLegacyItemLimit(features appwire.FeatureSet, limit int) int {
 	return limit
 }
 
-// outlineCandidatesBefore clips a source page to the exclusive boundary.
-// A stateless page holds only items older than the cursor, never the cursor's
-// own item, so the selection cannot re-validate that item's presence.
-func outlineCandidatesBefore(candidates []appitempaging.TranscriptItemCandidate, before *appwire.ThreadItemPosition) []appitempaging.TranscriptItemCandidate {
-	if before == nil {
-		return candidates
-	}
-	older := make([]appitempaging.TranscriptItemCandidate, 0, len(candidates))
-	for _, candidate := range candidates {
-		if appitempaging.ComparePosition(candidate.Position, *before) < 0 {
-			older = append(older, candidate)
-		}
-	}
-	return older
-}
-
 // ItemReadCandidateSource converts the already-materialized result of an
 // item-mode thread/read into the private candidate contract. Implementations
 // must not issue another transcript read: this seam exists so the hub can keep
@@ -555,7 +539,13 @@ func shapeOutlineListCandidates(
 	if err := appitempaging.ValidateCandidates(candidates); err != nil {
 		return ItemCandidateResult{}, err
 	}
-	selected, hasOlder, err := appitempaging.SelectCandidatesForView(outlineCandidatesBefore(candidates, before), nil, itemLimit, appwire.ItemsViewOutline)
+	// A stateless page holds only items older than the cursor, never the
+	// cursor's own item, so the selection clips the page to the boundary
+	// instead of re-validating that item's presence.
+	if before != nil {
+		candidates = appitempaging.CandidatesBefore(candidates, *before, len(candidates))
+	}
+	selected, hasOlder, err := appitempaging.SelectCandidatesForView(candidates, nil, itemLimit, appwire.ItemsViewOutline)
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}

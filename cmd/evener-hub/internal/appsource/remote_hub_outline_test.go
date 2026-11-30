@@ -1,51 +1,12 @@
 package appsource
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
-	"sync"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
 )
-
-type outlineRemoteFixture struct {
-	features appwire.FeatureSet
-	dispatch func(*appwire.Request) (any, error)
-	mu       sync.Mutex
-	calls    []appwire.Request
-}
-
-func (f *outlineRemoteFixture) recordedCalls() []appwire.Request {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]appwire.Request(nil), f.calls...)
-}
-
-func newOutlineRemoteSource(t *testing.T, fixture *outlineRemoteFixture) *RemoteHubSource {
-	t.Helper()
-	transport := newScriptedReplyTransport(true, func(request *appwire.Request) (any, error) {
-		if request.Method == appwire.MethodInitialize {
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, Features: fixture.features}, nil
-		}
-		fixture.mu.Lock()
-		fixture.calls = append(fixture.calls, *request)
-		fixture.mu.Unlock()
-		return fixture.dispatch(request)
-	})
-	client := appwire.NewClient(transport)
-	client.Start(t.Context())
-	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
-		t.Fatalf("initialize remote fixture: %v", err)
-	}
-	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
-		return client, nil
-	})
-	t.Cleanup(func() { _ = client.Close() })
-	return source
-}
 
 func outlineRemoteRead(turns []appwire.Turn, incarnation, older string) appwire.ThreadReadResponse {
 	return appwire.ThreadReadResponse{
@@ -55,33 +16,30 @@ func outlineRemoteRead(turns []appwire.Turn, incarnation, older string) appwire.
 	}
 }
 
-func decodeRemoteParams[T any](request appwire.Request) (T, error) {
-	var params T
-	err := json.Unmarshal(request.Params, &params)
-	return params, err
+func decodeRemoteParams[T any](params json.RawMessage) (T, error) {
+	var decoded T
+	err := json.Unmarshal(params, &decoded)
+	return decoded, err
 }
 
 func TestRemoteHubOutlineFeatureGate(t *testing.T) {
-	fixture := &outlineRemoteFixture{
-		dispatch: func(request *appwire.Request) (any, error) {
-			switch request.Method {
-			case appwire.MethodThreadRead:
-				return outlineRemoteRead(outlinePositions(1, 3), "inc-1", ""), nil
-			case appwire.MethodThreadTurnsList:
-				return appwire.ThreadTurnsListResponse{Data: outlinePositions(1, 3), Snapshot: &appwire.SnapshotIdentity{Incarnation: "inc-1"}}, nil
-			case appwire.MethodThreadHistoryItemsFetch:
-				return appwire.ThreadHistoryItemsFetchResponse{}, nil
-			}
-			return nil, nil
-		},
-	}
-	source := newOutlineRemoteSource(t, fixture)
+	source, calls := newScriptedRemoteWithFeatures(t, "host", appwire.FeatureSet{}, func(method string, _ json.RawMessage) scriptedReply {
+		switch method {
+		case appwire.MethodThreadRead:
+			return scriptedReply{result: outlineRemoteRead(outlinePositions(1, 3), "inc-1", "")}
+		case appwire.MethodThreadTurnsList:
+			return scriptedReply{result: appwire.ThreadTurnsListResponse{Data: outlinePositions(1, 3), Snapshot: &appwire.SnapshotIdentity{Incarnation: "inc-1"}}}
+		case appwire.MethodThreadHistoryItemsFetch:
+			return scriptedReply{result: appwire.ThreadHistoryItemsFetchResponse{}}
+		}
+		return scriptedReply{}
+	})
 	outline := appwire.ThreadReadParams{Ref: "host:thread", ItemsView: appwire.ItemsViewOutline, IncludeTurns: true}
 	if _, err := source.ReadThread(t.Context(), outline); !appwire.IsOutlineUnsupported(err) {
 		t.Fatalf("legacy outline read = %v, want outline unsupported", err)
 	}
-	if calls := fixture.recordedCalls(); len(calls) != 0 {
-		t.Fatalf("refused outline read reached the remote: %+v", calls)
+	if recorded := wireCalls(calls()); len(recorded) != 0 {
+		t.Fatalf("refused outline read reached the remote: %+v", recorded)
 	}
 
 	full := outline
@@ -90,11 +48,11 @@ func TestRemoteHubOutlineFeatureGate(t *testing.T) {
 	if _, err := source.ReadThread(t.Context(), full); err != nil {
 		t.Fatalf("legacy full read: %v", err)
 	}
-	calls := fixture.recordedCalls()
-	if len(calls) != 1 {
-		t.Fatalf("legacy full read calls = %d, want 1", len(calls))
+	recorded := wireCalls(calls())
+	if len(recorded) != 1 {
+		t.Fatalf("legacy full read calls = %d, want 1", len(recorded))
 	}
-	forwarded, err := decodeRemoteParams[appwire.ThreadReadParams](calls[0])
+	forwarded, err := decodeRemoteParams[appwire.ThreadReadParams](recorded[0].params)
 	if err != nil {
 		t.Fatalf("decode forwarded read: %v", err)
 	}
@@ -102,45 +60,40 @@ func TestRemoteHubOutlineFeatureGate(t *testing.T) {
 		t.Fatalf("legacy read forwarded limit = %d, want %d", forwarded.ItemLimit, appwire.TranscriptItemPageLimit)
 	}
 
-	fixture.mu.Lock()
-	fixture.calls = nil
-	fixture.mu.Unlock()
 	if _, err := source.ListTurns(t.Context(), appwire.ThreadTurnsListParams{Ref: "host:thread", ItemsView: appwire.ItemsViewOutline}); !appwire.IsOutlineUnsupported(err) {
 		t.Fatalf("legacy outline list = %v, want outline unsupported", err)
 	}
-	if calls := fixture.recordedCalls(); len(calls) != 0 {
-		t.Fatalf("refused outline list reached the remote: %+v", calls)
+	if recorded := wireCalls(calls()); len(recorded) != 1 {
+		t.Fatalf("refused outline list reached the remote: %+v", recorded)
 	}
 
 	if _, err := source.FetchHistoryItems(t.Context(), appwire.ThreadHistoryItemsFetchParams{Ref: "host:thread", Incarnation: "inc-1", Positions: []appwire.ThreadItemPosition{{Entry: 1}}}); !appwire.IsOutlineUnsupported(err) {
 		t.Fatalf("legacy history items fetch = %v, want outline unsupported", err)
 	}
-	if calls := fixture.recordedCalls(); len(calls) != 0 {
-		t.Fatalf("refused history items fetch reached the remote: %+v", calls)
+	if recorded := wireCalls(calls()); len(recorded) != 1 {
+		t.Fatalf("refused history items fetch reached the remote: %+v", recorded)
 	}
 }
 
 func TestRemoteHubOutlineStatelessContinuation(t *testing.T) {
 	pageIncarnation := "inc-1"
 	var pageCall appwire.ThreadTurnsListParams
-	fixture := &outlineRemoteFixture{
-		features: appwire.FeatureSet{HistoryOutlineV1: true},
-		dispatch: func(request *appwire.Request) (any, error) {
-			if request.Method != appwire.MethodThreadTurnsList {
-				return nil, fmt.Errorf("unexpected %s", request.Method)
-			}
-			params, err := decodeRemoteParams[appwire.ThreadTurnsListParams](*request)
-			if err != nil {
-				return nil, err
-			}
-			pageCall = params
-			return appwire.ThreadTurnsListResponse{
-				Data:     outlinePositions(1, 500),
-				Snapshot: &appwire.SnapshotIdentity{Incarnation: pageIncarnation},
-			}, nil
-		},
-	}
-	source := newOutlineRemoteSource(t, fixture)
+	source, _ := newScriptedRemoteWithFeatures(t, "host", appwire.FeatureSet{HistoryOutlineV1: true}, func(method string, params json.RawMessage) scriptedReply {
+		if method != appwire.MethodThreadTurnsList {
+			t.Errorf("unexpected %s", method)
+			return scriptedReply{}
+		}
+		decoded, err := decodeRemoteParams[appwire.ThreadTurnsListParams](params)
+		if err != nil {
+			t.Errorf("decode turns list params: %v", err)
+			return scriptedReply{}
+		}
+		pageCall = decoded
+		return scriptedReply{result: appwire.ThreadTurnsListResponse{
+			Data:     outlinePositions(1, 500),
+			Snapshot: &appwire.SnapshotIdentity{Incarnation: pageIncarnation},
+		}}
+	})
 	read := appwire.ThreadReadParams{Ref: "host:thread", ItemsView: appwire.ItemsViewOutline, IncludeTurns: true}
 	result, err := source.ItemCandidatesFromRead(t.Context(), read, outlineRemoteRead(outlinePositions(1, 1500), "inc-1", "native-older"))
 	if err != nil {
@@ -192,26 +145,25 @@ func TestRemoteHubOutlineStatelessContinuation(t *testing.T) {
 }
 
 func TestRemoteHubReadItemCandidatesPreservesThreadIDAndServingFacts(t *testing.T) {
-	fixture := &outlineRemoteFixture{
-		features: appwire.FeatureSet{HistoryOutlineV1: true},
-		dispatch: func(request *appwire.Request) (any, error) {
-			if request.Method != appwire.MethodThreadHistoryRead {
-				return nil, fmt.Errorf("unexpected %s", request.Method)
-			}
-			params, err := decodeRemoteParams[appwire.ThreadReadParams](*request)
-			if err != nil {
-				return nil, err
-			}
-			if params.ThreadID != "" {
-				return nil, fmt.Errorf("forwarded thread id = %q, want empty", params.ThreadID)
-			}
-			return appwire.ThreadHistoryReadResponse{
-				ThreadReadResponse:  outlineRemoteRead(outlinePositions(1, 3), "inc-1", ""),
-				HistoryServingFacts: appwire.HistoryServingFacts{ServedFrom: "live-daemon", InstanceID: "instance-1"},
-			}, nil
-		},
-	}
-	source := newOutlineRemoteSource(t, fixture)
+	source, _ := newScriptedRemoteWithFeatures(t, "host", appwire.FeatureSet{HistoryOutlineV1: true}, func(method string, params json.RawMessage) scriptedReply {
+		if method != appwire.MethodThreadHistoryRead {
+			t.Errorf("unexpected %s", method)
+			return scriptedReply{}
+		}
+		forwarded, err := decodeRemoteParams[appwire.ThreadReadParams](params)
+		if err != nil {
+			t.Errorf("decode read params: %v", err)
+			return scriptedReply{}
+		}
+		if forwarded.ThreadID != "" {
+			t.Errorf("forwarded thread id = %q, want empty", forwarded.ThreadID)
+		}
+		return scriptedReply{result: appwire.ThreadHistoryReadResponse{
+			ThreadReadResponse: outlineRemoteRead(outlinePositions(1, 3), "inc-1", ""),
+			ServedFrom:         "live-daemon",
+			InstanceID:         "instance-1",
+		}}
+	})
 	result, err := source.ReadItemCandidates(appwire.WithHistoryServingFacts(t.Context()), appwire.ThreadReadParams{
 		Ref: "host:thread", ItemsView: appwire.ItemsViewOutline,
 	})
@@ -227,18 +179,16 @@ func TestRemoteHubReadItemCandidatesPreservesThreadIDAndServingFacts(t *testing.
 }
 
 func TestRemoteHubLegacyHistoryReadDowngrades(t *testing.T) {
-	fixture := &outlineRemoteFixture{
-		dispatch: func(request *appwire.Request) (any, error) {
-			switch request.Method {
-			case appwire.MethodThreadHistoryRead:
-				return nil, appwire.WireError{Code: appwire.CodeMethodNotFound, Message: "unknown method"}
-			case appwire.MethodThreadRead:
-				return outlineRemoteRead(outlinePositions(1, 2), "inc-1", ""), nil
-			}
-			return nil, fmt.Errorf("unexpected %s", request.Method)
-		},
-	}
-	source := newOutlineRemoteSource(t, fixture)
+	source, calls := newScriptedRemoteWithFeatures(t, "host", appwire.FeatureSet{}, func(method string, _ json.RawMessage) scriptedReply {
+		switch method {
+		case appwire.MethodThreadHistoryRead:
+			return scriptedReply{wireErr: &appwire.WireError{Code: appwire.CodeMethodNotFound, Message: "unknown method"}}
+		case appwire.MethodThreadRead:
+			return scriptedReply{result: outlineRemoteRead(outlinePositions(1, 2), "inc-1", "")}
+		}
+		t.Errorf("unexpected %s", method)
+		return scriptedReply{}
+	})
 	out, err := source.ReadThread(appwire.WithHistoryServingFacts(t.Context()), appwire.ThreadReadParams{
 		Ref: "host:thread", IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull),
 	})
@@ -248,9 +198,9 @@ func TestRemoteHubLegacyHistoryReadDowngrades(t *testing.T) {
 	if out.ServingFacts == nil || out.ServingFacts.ServingFactsUnavailableReason != "older-source" {
 		t.Fatalf("legacy serving facts = %+v, want older-source", out.ServingFacts)
 	}
-	calls := fixture.recordedCalls()
-	if len(calls) != 2 || calls[0].Method != appwire.MethodThreadHistoryRead || calls[1].Method != appwire.MethodThreadRead {
-		t.Fatalf("legacy downgrade calls = %+v, want history then legacy read", calls)
+	recorded := wireCalls(calls())
+	if len(recorded) != 2 || recorded[0].method != appwire.MethodThreadHistoryRead || recorded[1].method != appwire.MethodThreadRead {
+		t.Fatalf("legacy downgrade calls = %+v, want history then legacy read", recorded)
 	}
 }
 
@@ -266,19 +216,16 @@ func TestRemoteHubOutlineTranslation(t *testing.T) {
 		Images:       []appwire.InputItem{{Type: "image", URL: "/doc/image?session=child&path=a.png"}},
 		OutputImages: []appwire.OutputImage{{Source: "tool", URL: "/s/child/images/" + strings.Repeat("a", 64)}},
 	}
-	fixture := &outlineRemoteFixture{
-		features: appwire.FeatureSet{HistoryOutlineV1: true},
-		dispatch: func(request *appwire.Request) (any, error) {
-			if request.Method != appwire.MethodThreadHistoryItemsFetch {
-				return nil, fmt.Errorf("unexpected %s", request.Method)
-			}
-			return appwire.ThreadHistoryItemsFetchResponse{
-				Items:    []appwire.ThreadItem{item},
-				Snapshot: &appwire.SnapshotIdentity{Incarnation: "inc-1"},
-			}, nil
-		},
-	}
-	source := newOutlineRemoteSource(t, fixture)
+	source, _ := newScriptedRemoteWithFeatures(t, "host", appwire.FeatureSet{HistoryOutlineV1: true}, func(method string, _ json.RawMessage) scriptedReply {
+		if method != appwire.MethodThreadHistoryItemsFetch {
+			t.Errorf("unexpected %s", method)
+			return scriptedReply{}
+		}
+		return scriptedReply{result: appwire.ThreadHistoryItemsFetchResponse{
+			Items:    []appwire.ThreadItem{item},
+			Snapshot: &appwire.SnapshotIdentity{Incarnation: "inc-1"},
+		}}
+	})
 
 	translated := source.TranslateItem(item)
 	if translated.OutlineMeta == nil || translated.OutlineMeta.Delegate == nil || translated.OutlineMeta.Delegate.TranscriptRef != "host:child" {
@@ -301,23 +248,21 @@ func TestRemoteHubOutlineTranslation(t *testing.T) {
 		t.Fatalf("fetched outline item = %+v, want translated delegate ref", fetched.Items)
 	}
 	if !strings.Contains(fetched.Items[0].Images[0].URL, "host%3Achild") {
-		t.Fatalf("fetched outline image = %+v, want translated route", fetched.Items[0].Images)
+		t.Fatalf("fetched outline image = %+v, want translated route", fetched.Items)
 	}
 
-	changesFixture := &outlineRemoteFixture{
-		dispatch: func(request *appwire.Request) (any, error) {
-			if request.Method != appwire.MethodThreadRead {
-				return nil, fmt.Errorf("unexpected %s", request.Method)
-			}
-			return appwire.ThreadReadResponse{
-				Thread:    appwire.Thread{ID: "thread", Evener: appwire.EvenerThread{Ref: "local:thread"}},
-				Snapshot:  &appwire.SnapshotIdentity{Incarnation: "inc-1"},
-				Changes:   &appwire.HistoryChanges{Items: []appwire.ThreadItem{item}, Turns: []appwire.Turn{{ID: "t", Items: []appwire.ThreadItem{item}}}},
-				DeltaOnly: true,
-			}, nil
-		},
-	}
-	changesSource := newOutlineRemoteSource(t, changesFixture)
+	changesSource, _ := newScriptedRemoteWithFeatures(t, "host", appwire.FeatureSet{}, func(method string, _ json.RawMessage) scriptedReply {
+		if method != appwire.MethodThreadRead {
+			t.Errorf("unexpected %s", method)
+			return scriptedReply{}
+		}
+		return scriptedReply{result: appwire.ThreadReadResponse{
+			Thread:    appwire.Thread{ID: "thread", Evener: appwire.EvenerThread{Ref: "local:thread"}},
+			Snapshot:  &appwire.SnapshotIdentity{Incarnation: "inc-1"},
+			Changes:   &appwire.HistoryChanges{Items: []appwire.ThreadItem{item}, Turns: []appwire.Turn{{ID: "t", Items: []appwire.ThreadItem{item}}}},
+			DeltaOnly: true,
+		}}
+	})
 	read, err := changesSource.ReadThread(t.Context(), appwire.ThreadReadParams{Ref: "host:thread", IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull)})
 	if err != nil {
 		t.Fatalf("changes read: %v", err)

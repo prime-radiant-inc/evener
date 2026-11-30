@@ -736,10 +736,7 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 				rewriteItemImageURLs(s.id, &response.Changes.Items[i])
 			}
 			for i := range response.Changes.Turns {
-				for j := range response.Changes.Turns[i].Items {
-					s.translateItemRefs(&response.Changes.Turns[i].Items[j])
-					rewriteItemImageURLs(s.id, &response.Changes.Turns[i].Items[j])
-				}
+				s.translateTurnItems(&response.Changes.Turns[i])
 			}
 		}
 	case *appwire.ThreadStartResponse:

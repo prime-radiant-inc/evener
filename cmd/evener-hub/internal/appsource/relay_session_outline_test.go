@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -69,9 +70,7 @@ func relayLeaseDemands(t *testing.T, session *relaySession, lease RelaySessionLe
 		t.Fatalf("lease %d is not live", concrete.id)
 	}
 	demands := make(map[string]relaySubscriptionDemand, len(concrete.subscribedRefs))
-	for key, demand := range concrete.subscribedRefs {
-		demands[key] = demand
-	}
+	maps.Copy(demands, concrete.subscribedRefs)
 	return demands
 }
 
@@ -387,7 +386,6 @@ func assertMetadataOnlyRead(t *testing.T, params appwire.ThreadReadParams) {
 type outlineDaemonFixture struct {
 	features appwire.FeatureSet
 	dispatch func(*appwire.Request) (any, error)
-	dial     appwireDialFunc
 	mu       sync.Mutex
 	calls    []appwire.Request
 }
