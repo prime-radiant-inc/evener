@@ -510,6 +510,11 @@ type pendingRestartState struct {
 	// owner-process scraping because the serving hub's launch path matched the
 	// install target, so later repair uses the recorded target directly.
 	skipOwnerProbe bool
+	// allowLegacyPredecessor retains explicit legacy-upgrade consent on an
+	// unfinished deployment so Connect (Ensure) and Restart recovery keep
+	// legacy predecessor ownership proof when SSH drops before restart records
+	// a selected owner.
+	allowLegacyPredecessor bool
 	// start records that this command STARTS a hub where none was serving (the
 	// bootstrap path, which refuses to run while a listener holds the address)
 	// rather than replacing a process. A recovered start has no predecessor to
@@ -1673,10 +1678,6 @@ func (m *Manager) deploymentIntent(restart bool, replaced hubIdentity) pendingRe
 
 // Record only once source validation has reached a remote write. Source refusal
 // cannot leave a compatible host waiting for an operation that never began.
-func (m *Manager) deploymentRecorder(name string, intent pendingRestartState) func(string) error {
-	return m.deploymentRecorderWithSpec(name, intent, false)
-}
-
 func (m *Manager) deploymentRecorderWithSpec(name string, intent pendingRestartState, skipOwnerProbe bool) func(string) error {
 	return func(target string) error {
 		if err := m.checkEffectBinding(intent.binding); err != nil {

@@ -773,7 +773,11 @@ func (a *ensureAttempt) runDeployLeg() error {
 	}
 	resolvedTarget, err := m.deploySelected(deployCtx, host, a.facts, deployOpts{
 		realEndpointAuthority: a.liveIncompatible || (intent.deployment && intent.selected != nil),
-		record:                m.deploymentRecorder(host.Name, intent),
+		record:                m.deploymentRecorderWithSpec(host.Name, intent, intent.skipOwnerProbe),
+		spec: DeployTargetSpec{
+			SkipOwnerProbe:         intent.skipOwnerProbe,
+			AllowLegacyPredecessor: intent.allowLegacyPredecessor,
+		},
 	})
 	cancelDeploy()
 	if err != nil {

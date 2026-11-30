@@ -1045,12 +1045,13 @@ func (r *opRun) deployLegacy(plan *opPlan, beforeMutation func() error) error {
 		facts = attached
 	}
 	spec := sshconn.DeployTargetSpec{
-		TargetPath:      r.work.token.TargetPath,
-		ExpectedVersion: plan.targetVersion,
-		AllowChannelTip: channelAllowsTipMove(plan.channel),
-		Channel:         plan.channel,
-		CheckChannelTip: m.cfg.checkChannelTip,
-		SkipOwnerProbe:  true,
+		TargetPath:             r.work.token.TargetPath,
+		ExpectedVersion:        plan.targetVersion,
+		AllowChannelTip:        channelAllowsTipMove(plan.channel),
+		Channel:                plan.channel,
+		CheckChannelTip:        m.cfg.checkChannelTip,
+		SkipOwnerProbe:         true,
+		AllowLegacyPredecessor: true,
 	}
 	if plan.channel == "" {
 		spec.ExpectedGitSHA = buildinfo.GitSHA

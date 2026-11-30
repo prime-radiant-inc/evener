@@ -38,14 +38,15 @@ const buildinfoPkg = "primeradiant.com/evener/buildinfo"
 // pre-write SSH process scraping, and PredecessorStartedAt seeds the
 // predecessor start time for post-restart verification.
 type DeployTargetSpec struct {
-	TargetPath           string
-	ExpectedVersion      string
-	ExpectedGitSHA       string
-	AllowChannelTip      bool
-	Channel              string
-	CheckChannelTip      func(ctx context.Context, channel string) (string, error)
-	SkipOwnerProbe       bool
-	PredecessorStartedAt *time.Time
+	TargetPath             string
+	ExpectedVersion        string
+	ExpectedGitSHA         string
+	AllowChannelTip        bool
+	Channel                string
+	CheckChannelTip        func(ctx context.Context, channel string) (string, error)
+	SkipOwnerProbe         bool
+	AllowLegacyPredecessor bool
+	PredecessorStartedAt   *time.Time
 }
 
 // deployOutcome carries the installed target path alongside any verified

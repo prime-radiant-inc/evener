@@ -212,7 +212,14 @@ func (m *Manager) resolveLinuxOwnerWithMode(ctx context.Context, host hostreg.Ho
 	if err != nil {
 		return selectedOwner{}, fmt.Errorf("%w: process working directory unavailable", errOwnerEvidence)
 	}
-	if err := m.checkOwnerExecutable(ctx, host, argv[0], cwd); err != nil {
+	if allowLegacyPredecessor && !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
+		verifiedExe, err := m.verifyLegacyLinuxBareExecutable(ctx, host, pid)
+		if err != nil {
+			return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
+		}
+		argv = slices.Clone(argv)
+		argv[0] = verifiedExe
+	} else if err := m.checkOwnerExecutable(ctx, host, argv[0], cwd); err != nil {
 		return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
 	}
 	env, err := m.ownerEnvironment(ctx, host, pid)
@@ -270,6 +277,34 @@ func (m *Manager) resolveLinuxOwnerWithMode(ctx context.Context, host hostreg.Ho
 	}
 	m.rememberOwner(owner)
 	return owner.clone(), nil
+}
+
+// verifyLegacyLinuxBareExecutable verifies a legacy Linux predecessor launched
+// with a bare PATH name (such as `evener hub` from an interactive shell whose
+// PATH included ~/.local/bin, omitted by non-interactive SSH). It reads
+// /proc/<pid>/exe, strips Linux's post-rename " (deleted)" suffix, proves the
+// backing executable matches the confirmed install target, and returns the
+// verified absolute path for config inspection and relaunch.
+func (m *Manager) verifyLegacyLinuxBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
+	out, err := m.ownerRead(ctx, host, "readlink /proc/"+pid+"/exe")
+	if err != nil {
+		return "", err
+	}
+	rawExe, err := ownerPathOutput(out)
+	if err != nil {
+		return "", fmt.Errorf("process executable unavailable: %w", err)
+	}
+	exe := strings.TrimSuffix(rawExe, " (deleted)")
+	if !path.IsAbs(exe) {
+		return "", fmt.Errorf("process executable %q is not absolute", rawExe)
+	}
+	if err := m.hubExecutableMatches(ctx, host, exe); err != nil {
+		return "", err
+	}
+	if p := strings.TrimSpace(host.EvenerPath); path.IsAbs(p) {
+		return p, nil
+	}
+	return exe, nil
 }
 
 // A slash-relative argv[0] is relative to the process, not the SSH login cwd.

@@ -145,6 +145,7 @@ func (m *Manager) DeployForOperationWithSpec(ctx context.Context, host hostreg.H
 		intent.selected = nil
 		intent.command = ""
 	}
+	intent.allowLegacyPredecessor = spec.AllowLegacyPredecessor
 	intent.binding = newEffectBinding(registered, beforeMutation)
 	if journal != nil && intent.binding != nil {
 		intent.binding.operationID = journal.OperationID
@@ -231,7 +232,8 @@ func (m *Manager) RecoverDeploymentForRestart(ctx context.Context, host hostreg.
 	if m.reg == nil || !m.reg.SameRegistration(host.Name, host) {
 		return nil, fmt.Errorf("%w: %q", ErrHostNotFound, host.Name)
 	}
-	if pending := m.pendingRestart(host.Name); !pending.active() {
+	pending := m.pendingRestart(host.Name)
+	if !pending.active() {
 		return nil, nil
 	}
 	if !m.beginEnsure() {
@@ -252,8 +254,9 @@ func (m *Manager) RecoverDeploymentForRestart(ctx context.Context, host hostreg.
 	}
 	// Preserve host/environment refusals above, but let the authorized deployment
 	// repair preflight.launchErr. The restart path re-reads and validates the
-	// selected executable and retains the original build pin and predecessor.
-	result, err := m.restartForOperationWithMode(recoveryCtx, host, preflight.facts, beforeMutation, false)
+	// selected executable and retains the original build pin, legacy predecessor
+	// mode, and predecessor.
+	result, err := m.restartForOperationWithMode(recoveryCtx, host, preflight.facts, beforeMutation, pending.allowLegacyPredecessor)
 	return &result, err
 }
 
@@ -501,7 +504,9 @@ func (m *Manager) restartForOperationWithMode(ctx context.Context, host hostreg.
 		// An unusable contract must not block this already-authorized repair;
 		// deployForOperation validates both the installed contract and exact build.
 		cancel()
-		repair := DeployTargetSpec{}
+		repair := DeployTargetSpec{
+			AllowLegacyPredecessor: pending.allowLegacyPredecessor,
+		}
 		if pending.skipOwnerProbe {
 			// A SkipOwnerProbe deployment never resolved a live owner; its
 			// recorded target is the whole binding. Re-resolving the endpoint
@@ -540,7 +545,7 @@ func (m *Manager) restartForOperationWithMode(ctx context.Context, host hostreg.
 		}
 		var owner selectedOwner
 		var resolveErr error
-		if allowLegacyPredecessor {
+		if allowLegacyPredecessor || pending.allowLegacyPredecessor {
 			owner, resolveErr = m.resolveOwnedEndpointLegacy(restartCtx, host, facts)
 		} else {
 			owner, resolveErr = m.resolveOwnedEndpoint(restartCtx, host, facts)

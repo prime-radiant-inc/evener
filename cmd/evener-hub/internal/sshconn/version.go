@@ -333,7 +333,13 @@ func (m *Manager) restartHubWithStartProof(ctx context.Context, host hostreg.Hos
 	if err := m.checkEffectBinding(binding); err != nil {
 		return false, err
 	}
-	owner, err := m.resolveOwnedEndpoint(ctx, host, facts)
+	var owner selectedOwner
+	var err error
+	if pending.allowLegacyPredecessor {
+		owner, err = m.resolveOwnedEndpointLegacy(ctx, host, facts)
+	} else {
+		owner, err = m.resolveOwnedEndpoint(ctx, host, facts)
+	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrRestart, err)
 	}
@@ -998,7 +1004,7 @@ func (m *Manager) prepareAndStoreRestart(ctx context.Context, host hostreg.Host,
 		return pendingRestartState{}, err
 	}
 	pending.replaced, pending.binding = replaced, binding
-	pending.start = owner.report.State == "stopped"
+	pending.start = owner.report.State == "stopped" && owner.pid == "0"
 	m.storePendingRestart(host.Name, pending)
 	return pending, nil
 }

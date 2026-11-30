@@ -357,4 +357,63 @@ func TestRemoteOwnerStartingStateResolvesLiveOwnerBeforeStoppedFallback(t *testi
 			t.Fatalf("revalidate stopped-report flock predecessor = (%+v, %v), want pid 4242", reval, err)
 		}
 	})
+
+	t.Run("legacy Linux bare argv[0] verifies executable via /proc/pid/exe when SSH PATH omits install dir", func(t *testing.T) {
+		const (
+			installedLink = "/home/dev/.local/bin/evener"
+			sharedBacking = "/home/dev/.local/share/evener/bin/evener"
+		)
+		host, base := ownerCommands(t)
+		host.EvenerPath = installedLink
+		report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+		report.HubStateRoot = "/srv/state"
+		report.State, report.Reason, report.Running = "stopped", "", nil
+
+		buildPass := func(procExeOut string) []ownerCommand {
+			return []ownerCommand{
+				{installedLink + " hub endpoint --json --config /srv/selected.toml", mustOwnerJSON(t, report)},
+				base[1], // selected-lock -> 4242
+				base[2], // generation
+				base[3], // ps -o user= -> dev
+				{hubArgvRemote("4242"), "evener\x00hub\x00--config=/srv/selected.toml\x00--addr=[::]:0\x00"},
+				base[5], // readlink /proc/4242/cwd -> /srv
+				{"readlink /proc/4242/exe", procExeOut},
+				{resolveDeployCommand(sharedBacking), sharedBacking + "\n"},
+				{resolveDeployCommand(installedLink), sharedBacking + "\n"},
+				base[8], // ownerEnvironment
+				{ownerContext("/srv", []string{"HOME=/home/dev"}) + installedLink + " hub endpoint --json --config /srv/selected.toml --addr '[::]:0'", mustOwnerJSON(t, report)},
+				{systemctlListUnits, ""},
+				{systemctlListUnitsUser, ""},
+				{"cat /proc/4242/cgroup", "0::/user.slice/user-1000.slice/session-1.scope\n"},
+				base[16], // after generation
+				base[17], // re-check selected-lock -> 4242
+			}
+		}
+
+		pass := buildPass(sharedBacking + " (deleted)\n")
+		both := append(append([]ownerCommand{}, pass...), pass...)
+		fr, _ := ownerRunner(t, both)
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		facts := Preflight{OS: "linux", LaunchCheckKnown: true, HubEndpointSchema: 1}
+		got, err := m.resolveOwnedEndpointLegacy(t.Context(), host, facts)
+		if err != nil || got.pid != "4242" || !got.legacyPredecessor {
+			t.Fatalf("legacy bare argv[0] owner = (%+v, %v), want live pid 4242", got, err)
+		}
+		if len(got.argv) != 4 || got.argv[0] != installedLink || got.argv[1] != "hub" || got.argv[2] != "--config=/srv/selected.toml" {
+			t.Fatalf("got.argv = %q, want verified absolute %q with original flags preserved", got.argv, installedLink)
+		}
+		reval, err := m.revalidateOwnedEndpointUsing(t.Context(), host, facts, got, m.resolveHostEndpoint)
+		if err != nil || reval.pid != "4242" {
+			t.Fatalf("revalidate bare argv[0] legacy owner = (%+v, %v), want pid 4242", reval, err)
+		}
+
+		// A process whose /proc/<pid>/exe points to a different binary must still be refused.
+		mismatchCmds := buildPass("/opt/other/bin/evener (deleted)\n")[:9]
+		mismatchCmds[7] = ownerCommand{resolveDeployCommand("/opt/other/bin/evener"), "/opt/other/bin/evener\n"}
+		frBad, _ := ownerRunner(t, mismatchCmds)
+		mBad := newTestManager(t, testRegistry(t, host), frBad, Options{})
+		if _, err := mBad.resolveOwnedEndpointLegacy(t.Context(), host, facts); !errors.Is(err, errOwnerEvidence) {
+			t.Fatalf("mismatched /proc/pid/exe legacy owner = %v, want errOwnerEvidence", err)
+		}
+	})
 }
