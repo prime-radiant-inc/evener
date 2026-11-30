@@ -491,10 +491,19 @@ test("live streaming match in the current turn does not stop Search older messag
   expect(paletteRowsOfKind("searchOlder")).toHaveLength(0);
 });
 
-test("submitting a multi-component absolute path searches in-session and hands off to FindBar without sending a message", async () => {
+test("mobile Search magnifier searches multi-component absolute paths literally while desktop Cmd-K preserves raw slash fallthrough", async () => {
   const user = userEvent.setup();
   const client = connectReadyFakeClient();
   scriptPagedSession(client, [wireTurn("recent", "Inspect /tmp/build.log for details")], []);
+  client.on("turn/start", (params) => ({
+    receipt: {
+      clientMutationId: params.clientMutationId,
+      disposition: "applied",
+      threadId: `thr_${REF}`,
+      projectionState: "reflected",
+    },
+    turn: { id: "t-slash", status: "inProgress", itemsView: "" },
+  }));
   await hydrateFocusedSession();
   const request = renderHook(() => useFindRequest(REF, PANE_ID));
 
@@ -504,15 +513,21 @@ test("submitting a multi-component absolute path searches in-session and hands o
     </NeedsYouProvider>,
   );
 
-  act(() => openPalette());
-  const input = screen.getByRole("combobox");
-  await user.type(input, "/tmp/build.log");
+  // 1. Mobile Search magnifier keeps /tmp/build.log in literal search without sending.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/tmp/build.log");
   expect(paletteRowsOfKind("insession")).toHaveLength(1);
 
   await user.keyboard("{Enter}");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(client.calls.some((call) => call.method === "turn/start")).toBe(false);
   expect(request.result.current).toMatchObject({ query: "/tmp/build.log", target: PANE_ID, itemId: "recent-item" });
+
+  // 2. Desktop Cmd-K preserves raw slash-message fallthrough for /tmp/build.log.
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "/tmp/build.log");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(client.calls.some((call) => call.method === "turn/start")).toBe(true));
 });
 
 test("Search older messages stops when an older page adds a matching item inside the boundary turn", async () => {
@@ -688,10 +703,14 @@ test("mobile Search magnifier keeps unmatched single-component paths like /bin i
   expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
 });
 
-test("mobile Search magnifier prioritizes matching search results over exact commands on Enter while preserving explicit command access and Cmd-K defaults", async () => {
+test("mobile Search magnifier prioritizes transcript matches ahead of Live rows and exact commands on Enter while preserving explicit selection and Cmd-K defaults", async () => {
   const user = userEvent.setup();
   const client = connectReadyFakeClient();
   scriptPagedSession(client, [wireTurn("recent", "Adjust the settings file before deploying")], []);
+  client.on("evener/search", () => ({
+    live: [{ id: REF, ref: REF, title: "Settings review", project: "proj", state: "active", age: "now" }],
+    past: [],
+  }));
   await hydrateFocusedSession();
   const request = renderHook(() => useFindRequest(REF, PANE_ID));
   window.history.replaceState({}, "", `/s/${encodeURIComponent(REF)}`);
@@ -702,13 +721,15 @@ test("mobile Search magnifier prioritizes matching search results over exact com
     </NeedsYouProvider>,
   );
 
-  // 1. Plain-text query matching both an exact command ("settings") and a transcript hit
-  //    prioritizes the search match when opened from the Search magnifier.
+  // 1. Plain-text query matching an exact command ("settings"), a Live title ("Settings review"),
+  //    and a transcript hit prioritizes the in-session match when opened from the Search magnifier.
   act(() => openSearchPalette());
   await user.type(screen.getByRole("combobox"), "settings");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
   expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
   expect(paletteRowsOfKind("insession")).toHaveLength(1);
   expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("false");
   expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("false");
 
   await user.keyboard("{Enter}");
@@ -719,13 +740,17 @@ test("mobile Search magnifier prioritizes matching search results over exact com
   // 2. Explicit click on the command row still opens Settings.
   act(() => openSearchPalette());
   await user.type(screen.getByRole("combobox"), "settings");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
   await user.click(paletteRowsOfKind("command")[0] as HTMLElement);
   await waitFor(() => expect(window.location.pathname).toBe("/settings"));
 
-  // 3. Explicit ArrowUp to the command + Enter still activates Open settings.
+  // 3. Explicit ArrowUp past Live to the command + Enter still activates Open settings.
   window.history.replaceState({}, "", `/s/${encodeURIComponent(REF)}`);
   act(() => openSearchPalette());
   await user.type(screen.getByRole("combobox"), "settings");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  await user.keyboard("{ArrowUp}");
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("true");
   await user.keyboard("{ArrowUp}");
   expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
   await user.keyboard("{Enter}");
@@ -743,6 +768,7 @@ test("mobile Search magnifier prioritizes matching search results over exact com
   window.history.replaceState({}, "", `/s/${encodeURIComponent(REF)}`);
   act(() => openPalette());
   await user.type(screen.getByRole("combobox"), "settings");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
   expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
   await user.keyboard("{Enter}");
   await waitFor(() => expect(window.location.pathname).toBe("/settings"));

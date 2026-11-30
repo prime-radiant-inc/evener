@@ -23,7 +23,7 @@ import {
   sessionPluginNames,
 } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
-import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { requestComposerFocus } from "../../panes/session/composer/composerFocus";
 import { requestQuoteInsert } from "../../panes/session/composer/quoteInsert";
 import { findableItemIds } from "../../panes/session/find/findHits";
@@ -746,7 +746,7 @@ function PaletteBody({
   const previousViewRef = useRef(view);
   const previousQueryRef = useRef(query);
   const userMovedRef = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previousView = previousViewRef.current;
     const queryChanged = previousQueryRef.current !== query;
     previousViewRef.current = view;
@@ -762,13 +762,15 @@ function PaletteBody({
                 (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
             );
       const firstResult = q === "" ? -1 : view.items.findIndex((item) => item.kind !== "command");
+      const firstInSession = q === "" ? -1 : view.items.findIndex((item) => item.kind === "insession");
       const firstActionableResult =
         q === ""
           ? -1
           : view.items.findIndex((item) => item.kind !== "command" && !(item.kind === "searchOlder" && item.disabled));
+      const preferredSearch = firstInSession >= 0 ? firstInSession : firstActionableResult;
       const fallback =
-        mode === "search" && searchFirst && firstActionableResult >= 0
-          ? firstActionableResult
+        mode === "search" && searchFirst && preferredSearch >= 0
+          ? preferredSearch
           : exactCommand >= 0
             ? exactCommand
             : firstResult >= 0
