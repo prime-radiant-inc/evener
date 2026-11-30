@@ -6,7 +6,7 @@ import { connectIPhoneHost, useIPhoneShare } from "./iPhoneHost";
 const PATH = "/s/local%3Aone";
 const postMessage = vi.fn();
 
-function Host({ path, place }: { path: string; place: (id: string, text: string, files: File[]) => void }) {
+function Host({ path, place }: { path: string | null; place: (id: string, text: string, files: File[]) => void }) {
   useIPhoneShare(path, place);
   return null;
 }
@@ -207,4 +207,23 @@ test("connect advertises file-bearing shares alongside text and needs-you naviga
     capabilities: ["incomingShare", "incomingShareFiles", "needsYouNavigation"],
   });
   stop?.();
+});
+
+test("withdraws the share target when the composer releases it and re-announces it on return", () => {
+  const place = vi.fn();
+  const mounted = mountShare(place);
+  const targets = () =>
+    postMessage.mock.calls
+      .map(([raw]) => JSON.parse(raw as string) as { type: string })
+      .filter((message) => message.type === "shareTarget");
+  expect(targets()).toContainEqual({ type: "shareTarget", path: PATH });
+
+  mounted.rerender(createElement(Host, { path: null, place }));
+  expect(targets()).toContainEqual({ type: "shareTarget", path: null, from: PATH });
+
+  mounted.rerender(createElement(Host, { path: PATH, place }));
+  expect(targets().at(-1)).toEqual({ type: "shareTarget", path: PATH });
+
+  mounted.unmount();
+  expect(targets().at(-1)).toEqual({ type: "shareTarget", path: null, from: PATH });
 });

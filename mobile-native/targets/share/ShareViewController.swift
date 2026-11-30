@@ -294,7 +294,9 @@ final class ShareViewController: UIViewController {
 			// need to wait for on the main thread.
 			try await Task.detached(priority: .userInitiated) {
 				try data.write(to: file, options: .atomic)
-				try prunePendingShares(in: container)
+				// The share is saved once the atomic write lands. Pruning older
+				// shares is best-effort: a failure here must not delete it.
+				try? prunePendingShares(in: container)
 			}.value
 		} catch {
 			removeShareArtifacts(in: container, id: id)

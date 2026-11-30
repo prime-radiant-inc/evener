@@ -95,6 +95,7 @@ type HostMessage =
   | { type: "createButton"; id: string; frame: { x: number; y: number; width: number; height: number } | null }
   | { type: "route"; path: string }
   | { type: "shareTarget"; path: string }
+  | { type: "shareTarget"; path: null; from: string }
   | { type: "sharePlaced"; path: string; id: string }
   | { type: "editing" | "readingDocument" | "covered"; active: boolean }
   | { type: "shareDocument"; ref: string; path: string; namePath: string }
@@ -297,6 +298,9 @@ export function useIPhoneShare(path: string | null, place: (id: string, text: st
     return () => {
       window.removeEventListener("message", receive);
       clear();
+      // The composer released this document; native must stop streaming into
+      // a listener that no longer exists.
+      tellIPhoneHost({ type: "shareTarget", path: null, from: path });
     };
   }, [path]);
 }

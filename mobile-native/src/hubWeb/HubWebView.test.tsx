@@ -1172,3 +1172,159 @@ it("abandons an in-flight file stream when the document reloads", async () => {
 	expect((await pendingShares(port)).map((pending) => pending.id)).toEqual([share.id]);
 	act(() => tree.unmount());
 });
+
+it("releases an interrupted file share and streams it again when the workspace returns", async () => {
+	const profile = { id: "desk", name: "Desk", origin: "https://desk.example" };
+	const share = {
+		id: "covered-files",
+		hubId: profile.id,
+		path: "/new",
+		text: "shared-sentinel",
+		createdAt: new Date(1).toISOString(),
+		files: [{ relPath: "share-files/covered-files/photo.heic", name: "photo.heic", mediaType: "image/heic", size: 4 }],
+	};
+	const port = sharePort([share], { "share-files/covered-files/photo.heic": "aGVpYw==" });
+	const resolved: ((value: { data: string; mediaType: "image/jpeg" | "image/png" }) => void)[] = [];
+	const encodeSharedHeic = vi.fn(
+		() =>
+			new Promise<{ data: string; mediaType: "image/jpeg" | "image/png" }>((resolve) => {
+				resolved.push(resolve);
+			}),
+	);
+	const onSharePlaced = vi.fn();
+	const postMessage = vi.fn();
+	const tree = render(
+		<HubWebView
+			profile={profile}
+			token=""
+			initialPath={share.path}
+			onPath={vi.fn()}
+			onHubMenu={vi.fn()}
+			share={share}
+			onSharePlaced={onSharePlaced}
+			sharePort={port}
+			encodeSharedHeic={encodeSharedHeic}
+		/>,
+		{ createNodeMock: (node) => (node.type === "WebView" ? { postMessage } : null) },
+	);
+	const view = () => tree.root.findByType("WebView" as never);
+	const message = (data: object) =>
+		act(() =>
+			view().props.onMessage({ nativeEvent: { url: profile.origin + share.path, data: JSON.stringify(data) } }),
+		);
+	const frames = () => postMessage.mock.calls.map(([raw]) => JSON.parse(raw));
+	const begins = () => frames().filter((frame) => frame.type === "shareBegin");
+	const commits = () => frames().filter((frame) => frame.type === "shareCommit");
+
+	message({ type: "ready", capabilities: ["incomingShare", "incomingShareFiles"] });
+	message({ type: "shareTarget", path: share.path });
+	await settle();
+	expect(begins()).toHaveLength(1);
+	expect(resolved).toHaveLength(1);
+
+	// A picker covers the workspace while the first photo is still encoding.
+	message({ type: "covered", active: true });
+	expect(frames()).toContainEqual({ type: "shareAbort", path: share.path, id: share.id });
+	message({ type: "covered", active: false });
+	await settle();
+	// The receipt is released, so a fresh stream starts even though the first
+	// encode has not answered.
+	expect(begins()).toHaveLength(2);
+	expect(resolved).toHaveLength(2);
+	resolved[1]?.({ data: "anBlZw==", mediaType: "image/jpeg" });
+	await settle();
+	expect(frames()).toContainEqual({
+		type: "shareFileChunk",
+		path: share.path,
+		id: share.id,
+		index: 0,
+		chunkIndex: 0,
+		chunkCount: 1,
+		name: "photo.jpg",
+		mediaType: "image/jpeg",
+		data: "anBlZw==",
+	});
+	expect(commits()).toHaveLength(1);
+	// The abandoned first encode landing later neither commits nor aborts.
+	const settled = frames().length;
+	resolved[0]?.({ data: "b2xk", mediaType: "image/jpeg" });
+	await settle();
+	expect(frames().slice(settled)).toEqual([]);
+	message({ type: "sharePlaced", path: share.path, id: share.id });
+	await settle();
+	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id);
+	act(() => tree.unmount());
+});
+
+it("aborts a file share when the web withdraws its target and streams again when it returns", async () => {
+	const profile = { id: "desk", name: "Desk", origin: "https://desk.example" };
+	const share = {
+		id: "withdrawn-files",
+		hubId: profile.id,
+		path: "/new",
+		text: "shared-sentinel",
+		createdAt: new Date(1).toISOString(),
+		files: [
+			{ relPath: "share-files/withdrawn-files/photo.heic", name: "photo.heic", mediaType: "image/heic", size: 4 },
+		],
+	};
+	const port = sharePort([share], { "share-files/withdrawn-files/photo.heic": "aGVpYw==" });
+	const resolved: ((value: { data: string; mediaType: "image/jpeg" | "image/png" }) => void)[] = [];
+	const encodeSharedHeic = vi.fn(
+		() =>
+			new Promise<{ data: string; mediaType: "image/jpeg" | "image/png" }>((resolve) => {
+				resolved.push(resolve);
+			}),
+	);
+	const onSharePlaced = vi.fn();
+	const postMessage = vi.fn();
+	const tree = render(
+		<HubWebView
+			profile={profile}
+			token=""
+			initialPath={share.path}
+			onPath={vi.fn()}
+			onHubMenu={vi.fn()}
+			share={share}
+			onSharePlaced={onSharePlaced}
+			sharePort={port}
+			encodeSharedHeic={encodeSharedHeic}
+		/>,
+		{ createNodeMock: (node) => (node.type === "WebView" ? { postMessage } : null) },
+	);
+	const view = () => tree.root.findByType("WebView" as never);
+	const message = (data: object) =>
+		act(() =>
+			view().props.onMessage({ nativeEvent: { url: profile.origin + share.path, data: JSON.stringify(data) } }),
+		);
+	const frames = () => postMessage.mock.calls.map(([raw]) => JSON.parse(raw));
+	const begins = () => frames().filter((frame) => frame.type === "shareBegin");
+	const commits = () => frames().filter((frame) => frame.type === "shareCommit");
+
+	message({ type: "ready", capabilities: ["incomingShare", "incomingShareFiles"] });
+	message({ type: "shareTarget", path: share.path });
+	await settle();
+	expect(begins()).toHaveLength(1);
+
+	// A withdrawal naming another path leaves this target alone.
+	message({ type: "shareTarget", path: null, from: "/s/elsewhere" });
+	expect(frames().some((frame) => frame.type === "shareAbort")).toBe(false);
+	// The composer withdraws this target mid-stream.
+	message({ type: "shareTarget", path: null, from: share.path });
+	expect(frames()).toContainEqual({ type: "shareAbort", path: share.path, id: share.id });
+	// The abandoned encode landing later cannot commit into the withdrawn target.
+	resolved[0]?.({ data: "anBlZw==", mediaType: "image/jpeg" });
+	await settle();
+	expect(commits()).toHaveLength(0);
+
+	message({ type: "shareTarget", path: share.path });
+	await settle();
+	expect(begins()).toHaveLength(2);
+	resolved[1]?.({ data: "anBlZw==", mediaType: "image/jpeg" });
+	await settle();
+	expect(commits()).toHaveLength(1);
+	message({ type: "sharePlaced", path: share.path, id: share.id });
+	await settle();
+	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id);
+	act(() => tree.unmount());
+});

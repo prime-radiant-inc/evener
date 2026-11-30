@@ -106,7 +106,7 @@ export function HubWebView({
 	const [covered, setCovered] = useState(false);
 	const [shareTarget, setShareTarget] = useState<{ path: string } | null>(null);
 	const deliveredShares = useRef(new Map<string, { hubId: string; path: string; hasFiles: boolean }>());
-	const activeFileDeliveryRef = useRef<string | null>(null);
+	const activeFileDeliveryRef = useRef<{ id: string } | null>(null);
 	const documentGenerationRef = useRef(0);
 	const navigatedShareId = useRef<string | null>(null);
 	const [header, setHeader] = useState<SessionHeaderState | null>(null);
@@ -174,13 +174,15 @@ export function HubWebView({
 		if (!files) return;
 		// A file share streams once per document. The receipt is cleared by a
 		// reload, which is what lets a retry after a hub update run again.
-		if (deliveredShares.current.has(share.id) || activeFileDeliveryRef.current === share.id) return;
-		activeFileDeliveryRef.current = share.id;
+		if (deliveredShares.current.has(share.id) || activeFileDeliveryRef.current?.id === share.id) return;
+		const run = { id: share.id };
+		activeFileDeliveryRef.current = run;
 		const id = share.id;
 		const path = share.path;
 		const text = share.text;
 		const generation = documentGenerationRef.current;
 		let cancelled = false;
+		let settled = false;
 		void (async () => {
 			try {
 				deliveredShares.current.set(id, { hubId: share.hubId, path, hasFiles: true });
@@ -189,12 +191,9 @@ export function HubWebView({
 					const file = files[index];
 					if (!file) continue;
 					const prepared = await prepareSharedFile(file, effectiveSharePort, encodeSharedHeic);
-					if (cancelled || documentGenerationRef.current !== generation) {
-						// A reload already bumped the generation; its reset says nothing
-						// more is expected from this document.
-						if (documentGenerationRef.current === generation) post({ type: "shareAbort", path, id });
-						return;
-					}
+					// Cleanup cancelled this run and released its receipt already; a
+					// superseded prepare must post nothing into the live document.
+					if (cancelled || documentGenerationRef.current !== generation) return;
 					const chunks = chunkBase64(prepared.data);
 					for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
 						post({
@@ -210,9 +209,14 @@ export function HubWebView({
 						});
 					}
 				}
-				if (!cancelled && documentGenerationRef.current === generation) post({ type: "shareCommit", path, id });
+				if (!cancelled && documentGenerationRef.current === generation) {
+					settled = true;
+					post({ type: "shareCommit", path, id });
+				}
 			} catch {
-				if (documentGenerationRef.current === generation) {
+				// A superseded run's rejection must not clobber a newer retry.
+				if (!cancelled && documentGenerationRef.current === generation) {
+					settled = true;
 					deliveredShares.current.delete(id);
 					post({ type: "shareAbort", path, id });
 					Alert.alert(
@@ -221,10 +225,17 @@ export function HubWebView({
 					);
 				}
 			} finally {
-				if (activeFileDeliveryRef.current === id) activeFileDeliveryRef.current = null;
+				if (activeFileDeliveryRef.current === run) activeFileDeliveryRef.current = null;
 			}
 		})();
-		return () => void (cancelled = true);
+		return () => {
+			cancelled = true;
+			if (!settled && documentGenerationRef.current === generation) {
+				deliveredShares.current.delete(id);
+				if (activeFileDeliveryRef.current === run) activeFileDeliveryRef.current = null;
+				post({ type: "shareAbort", path, id });
+			}
+		};
 	}, [
 		inFront,
 		covered,
@@ -429,7 +440,11 @@ export function HubWebView({
 				);
 				break;
 			case "shareTarget":
-				if (data.path === new URL(nativeEvent.url).pathname) setShareTarget({ path: data.path });
+				if (data.path === null) {
+					setShareTarget((current) => (typeof data.from === "string" && current?.path !== data.from ? current : null));
+				} else if (typeof data.path === "string" && data.path === new URL(nativeEvent.url).pathname) {
+					setShareTarget({ path: data.path });
+				}
 				break;
 			case "sharePlaced": {
 				const delivery = deliveredShares.current.get(data.id);
