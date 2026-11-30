@@ -15,6 +15,9 @@ export interface SheetProps {
   open: boolean;
   onClose: () => void;
   title: string;
+  /** Decorative leading content anchored at the start of the header row,
+   * ahead of any leading dismiss control and title (e.g. the brand mark). */
+  headerLeading?: ReactNode;
   /** Actions beside the title, before the sheet's Close control. */
   headerActions?: ReactNode;
   /** Omits the visible header and Close button when an external edge gutter
@@ -74,6 +77,7 @@ export function Sheet({
   open,
   onClose,
   title,
+  headerLeading,
   headerActions,
   hideHeader,
   dismissControl,
@@ -117,6 +121,7 @@ export function Sheet({
       open={open}
       onClose={onClose}
       title={title}
+      headerLeading={headerLeading}
       headerActions={headerActions}
       hideHeader={hideHeader}
       dismissControl={dismissControl}

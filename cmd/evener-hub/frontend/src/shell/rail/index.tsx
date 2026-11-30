@@ -48,6 +48,7 @@ const CLASS = {
   fallbackHeader: requireClass(styles.fallbackHeader, "Rail.module.css", "fallbackHeader"),
   body: requireClass(styles.body, "Rail.module.css", "body"),
   parentScrollRail: requireClass(styles.parentScrollRail, "Rail.module.css", "parentScrollRail"),
+  parentScrollRailCompact: requireClass(styles.parentScrollRailCompact, "Rail.module.css", "parentScrollRailCompact"),
   parentScrollBody: requireClass(styles.parentScrollBody, "Rail.module.css", "parentScrollBody"),
   newSessionRow: requireClass(styles.newSessionRow, "Rail.module.css", "newSessionRow"),
 };
@@ -76,15 +77,21 @@ function RailFailure({ failure, retry, canReload }: ChunkFailureFallbackProps): 
   const headerAction = useRailHeaderAction();
   const dismissNavigationChrome = useDismissNavigationChrome();
   const hideCreateAction = useHideRailCreateAction();
-  const showDrawerCreate = dismissNavigationChrome !== null && !hideCreateAction;
+  const inDrawer = dismissNavigationChrome !== null;
+  const showDrawerCreate = inDrawer && !hideCreateAction;
+  const shellClassName = inDrawer
+    ? hideCreateAction
+      ? `${CLASS.failureShell} ${CLASS.parentScrollRail} ${CLASS.parentScrollRailCompact}`
+      : `${CLASS.failureShell} ${CLASS.parentScrollRail}`
+    : CLASS.failureShell;
   return (
     <div
-      className={showDrawerCreate ? `${CLASS.failureShell} ${CLASS.parentScrollRail}` : CLASS.failureShell}
+      className={shellClassName}
       style={{ [RAIL_WIDTH_PROPERTY]: `${sidebarWidth}px` } as CSSProperties}
       data-testid="rail-chunk-failure"
     >
       {headerAction !== null && <div className={CLASS.fallbackHeader}>{headerAction}</div>}
-      <div className={showDrawerCreate ? `${CLASS.body} ${CLASS.parentScrollBody}` : CLASS.body}>
+      <div className={inDrawer ? `${CLASS.body} ${CLASS.parentScrollBody}` : CLASS.body}>
         <EmptyState
           title="Couldn't load the sidebar"
           hint={failure}
