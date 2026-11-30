@@ -2463,12 +2463,12 @@ test("openSearchPalette offers a Find-in-session handoff when a paged session ha
     </NeedsYouProvider>,
   );
 
-  // 1. Mobile Search in a paged session selects Find in session when no loaded turn, session, or exact command matches.
+  // 1. Mobile Search in a paged session selects Find in session once hub search settles with no matching session or exact command.
   act(() => openSearchPalette());
   await user.type(screen.getByRole("combobox"), "archived-needle");
   expect(paletteRowsOfKind("insession")).toHaveLength(0);
   expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
-  expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("true");
+  await waitFor(() => expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("true"));
 
   await user.keyboard("{Enter}");
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -2505,7 +2505,7 @@ test("openSearchPalette offers a Find-in-session handoff when a paged session ha
   expect(request.result.current).toMatchObject({ query: "Release checklist", target: "p1" });
   expect(request.result.current?.itemId).toBeUndefined();
 
-  // 3. When an exact command matches and no loaded turn or session matches, default selection picks
+  // 3. When an exact command matches and hub search settles with no loaded turn or session match, default selection picks
   //    the exact command while keeping the older-history row available to tap.
   fake.on("evener/search", () => ({ live: [], past: [] }));
   window.history.replaceState({}, "", "/s/ref_a");
@@ -2513,7 +2513,7 @@ test("openSearchPalette offers a Find-in-session handoff when a paged session ha
   await user.type(screen.getByRole("combobox"), "settings");
   expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
   expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
-  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await waitFor(() => expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true"));
   expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("false");
   await user.keyboard("{Enter}");
   await waitFor(() => expect(window.location.pathname).toBe("/settings"));
@@ -2854,4 +2854,83 @@ test("preserves an explicitly selected In session row across streaming assistant
   await user.keyboard("{Enter}");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(request.result.current).toMatchObject({ query: "needle", target: "p1", itemId: "i-2" });
+});
+
+test("openSearchPalette defers implicit command selection while hub search is pending while keeping loaded hits, explicit picks, and Cmd-K immediate", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  const pending: Array<(resp: SearchResponse) => void> = [];
+  fake.on(
+    "evener/search",
+    () =>
+      new Promise<SearchResponse>((resolve) => {
+        pending.push(resolve);
+      }),
+  );
+  connectionStore.getState().connect(fake);
+  window.history.replaceState({}, "", "/");
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. From Welcome, submitting "settings" while hub search is still pending leaves the palette open
+  //    instead of firing the exact Settings command before "Settings review" arrives.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(window.location.pathname).toBe("/");
+
+  // Once the hub search settles with "Settings review", Enter opens the session match.
+  await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+  act(() => {
+    pending.shift()?.({
+      live: [{ id: "set1", ref: "local:set1", title: "Settings review", project: "proj", state: "active", age: "now" }],
+      past: [],
+    });
+  });
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(decodeURIComponent(window.location.pathname)).toBe("/s/local:set1");
+
+  // 2. While a hub search is pending, an explicitly arrow-chosen command still runs immediately.
+  window.history.replaceState({}, "", "/");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{ArrowDown}");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  // 3. Loaded transcript matches still activate immediately without waiting on hub search.
+  focusSession("ref_a", {
+    turns: [turn([item("i-set", "Check the settings panel")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "settings", target: "p1", itemId: "i-set" });
+
+  // 4. Desktop Cmd-K preserves immediate exact-command selection even while hub search is pending.
+  window.history.replaceState({}, "", "/");
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  for (const resolve of pending) resolve({ live: [], past: [] });
 });

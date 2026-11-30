@@ -500,6 +500,13 @@ function PaletteBody({
   const trimmedQuery = query.trim();
   const searchResp = searchResult !== null && searchResult.query === trimmedQuery ? searchResult.resp : null;
   const searchFailed = searchFailedQuery !== null && searchFailedQuery === trimmedQuery;
+  const searchPending =
+    mode === "search" &&
+    trimmedQuery !== "" &&
+    Boolean(searchClient) &&
+    connectionState === "ready" &&
+    searchResp === null &&
+    !searchFailed;
   const view = useMemo<ResultsView>(
     () =>
       buildView({
@@ -545,7 +552,7 @@ function PaletteBody({
     previousViewRef.current = view;
     previousQueryRef.current = query;
     setActiveIndex((previous) => {
-      const fallback = pickDefaultActiveIndex(view.items, query, mode, searchFirst);
+      const fallback = pickDefaultActiveIndex(view.items, query, mode, searchFirst, searchPending);
       if (queryChanged) {
         userMovedRef.current = false;
         return fallback;
@@ -556,7 +563,7 @@ function PaletteBody({
       userMovedRef.current = false;
       return fallback;
     });
-  }, [view, query, mode, searchFirst]);
+  }, [view, query, mode, searchFirst, searchPending]);
 
   function move(dir: number) {
     if (view.items.length === 0) return;
@@ -995,6 +1002,7 @@ function pickDefaultActiveIndex(
   query: string,
   mode: ReturnType<typeof computeMode>,
   searchFirst: boolean,
+  searchPending: boolean,
 ): number {
   const trimmed = query.trim();
   const q = query.replace(/^\/+/, "").trim().toLowerCase();
@@ -1013,6 +1021,10 @@ function pickDefaultActiveIndex(
         !((item.kind === "live" || item.kind === "past") && item.row.indirect === true),
     );
     if (firstDirectResult >= 0) return firstDirectResult;
+    // Wait for a pending hub search before implicitly selecting an exact
+    // command or older-history fallback so pressing Search on the mobile
+    // keyboard never fires a command before a matching session title arrives.
+    if (searchPending) return -1;
   }
   const exactCommand =
     q === ""
