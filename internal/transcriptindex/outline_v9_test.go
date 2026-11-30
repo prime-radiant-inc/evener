@@ -910,7 +910,7 @@ func TestOutlineSinceBudgetsChangedTurnSummaries(t *testing.T) {
 	if !fits || len(full.Items) == 0 || len(full.Turns) == 0 {
 		t.Fatalf("full delta: fits = %v, items = %d, turns = %d", fits, len(full.Items), len(full.Turns))
 	}
-	itemData, err := json.Marshal(full.Items[0])
+	itemData, err := json.Marshal(full.Items[0].Item)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -929,5 +929,70 @@ func TestOutlineSinceBudgetsChangedTurnSummaries(t *testing.T) {
 	}
 	if fits || len(changes.Items) != 0 || len(changes.Turns) != 0 {
 		t.Fatalf("items plus turn summaries over budget: fits = %v, changes = %+v", fits, changes)
+	}
+}
+
+// TestOutlineSinceBudgetsWirePayloadOnce covers a delta with many items in one
+// turn: each positioned item and each changed turn summary rides the wire once,
+// so the budget must not count the turn summary once per item.
+func TestOutlineSinceBudgetsWirePayloadOnce(t *testing.T) {
+	header := outlineHeader()
+	initial := []fixtureLine{entryLine(at(user("first"), 1))}
+	path := writeOutlineFixture(t, header, initial)
+	x := openIndex(t, path, DirFor(path))
+	held := x.meta.Length
+
+	calls := make([]llm.ContentPart, 0, 12)
+	for i := 0; i < 12; i++ {
+		calls = append(calls, call("c"+strconv.Itoa(i), "read_file", `{"file_path":"/repo/file`+strconv.Itoa(i)+`.go"}`))
+	}
+	appendBytes(t, path, encodeEntry(t, 2, at(user("second"), 2)))
+	appendBytes(t, path, encodeEntry(t, 3, at(assistant(calls...), 3)))
+	catchUp(t, x)
+
+	full, fits, err := x.OutlineSince(held, 100, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fits || len(full.Items) < 2 || len(full.Turns) == 0 {
+		t.Fatalf("full delta: fits = %v, items = %d, turns = %d", fits, len(full.Items), len(full.Turns))
+	}
+
+	wireBytes := 0
+	wrapperBytes := 0
+	for _, candidate := range full.Items {
+		data, err := json.Marshal(candidate.Item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wireBytes += len(data)
+		data, err = json.Marshal(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrapperBytes += len(data)
+	}
+	for _, turn := range full.Turns {
+		data, err := json.Marshal(turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wireBytes += len(data)
+		wrapperBytes += len(data)
+	}
+	if wrapperBytes <= wireBytes {
+		t.Fatalf("wrapper bytes %d <= wire bytes %d, test needs a delta whose turn summaries ride more than once", wrapperBytes, wireBytes)
+	}
+	budget := wireBytes + (wrapperBytes-wireBytes)/2
+	if budget <= wireBytes || budget >= wrapperBytes {
+		t.Fatalf("budget %d does not separate wire bytes %d from wrapper bytes %d", budget, wireBytes, wrapperBytes)
+	}
+
+	changes, fits, err := x.OutlineSince(held, 100, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fits || len(changes.Items) != len(full.Items) || len(changes.Turns) != len(full.Turns) {
+		t.Fatalf("wire-sized delta: fits = %v, items = %d, turns = %d, want %d/%d", fits, len(changes.Items), len(changes.Turns), len(full.Items), len(full.Turns))
 	}
 }

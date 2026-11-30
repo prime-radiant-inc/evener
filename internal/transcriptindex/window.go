@@ -1306,7 +1306,7 @@ func (x *Index) OutlineSince(length int64, limit int, byteBudget int) (Changes, 
 		delta.Items = outlined
 		bytesUsed = 0
 		for i := range outlined {
-			data, err := json.Marshal(outlined[i])
+			data, err := json.Marshal(outlined[i].Item)
 			if err != nil {
 				return x.fail(err)
 			}

@@ -887,72 +887,67 @@ func taskListMutates(args map[string]any) bool {
 	return false
 }
 
+// taskSummary names the last task mutation the call made, in the order the
+// full-history folded line reads it: additions first, then updates, then the
+// task the daemon started on the call's behalf. Recorded state fills in a
+// description or status an update left off.
 func taskSummary(item appwire.ThreadItem, args map[string]any) string {
-	for _, key := range []string{"add", "tasks"} {
-		list, ok := args[key].([]any)
-		if !ok {
-			continue
-		}
-		for _, raw := range list {
-			task, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			if summary := envvars.FirstNonEmpty(
-				stringArg(task, "description"),
-				stringArg(task, "activeForm"),
-				stringArg(task, "subject"),
-				stringArg(task, "content"),
-			); summary != "" {
-				return clipBytes(summary, outlineTaskSummaryClip)
-			}
-		}
-	}
-	updates, ok := args["update"].([]any)
-	if !ok {
-		updates, ok = args["updates"].([]any)
-	}
-	if !ok {
-		return ""
-	}
 	states := recordedTaskStates(item.Raw)
 	statesByID := make(map[float64]recordedTaskState, len(states))
 	for _, state := range states {
 		statesByID[state.ID] = state
 	}
-	var parts []string
+	last := ""
+	note := func(detail string) {
+		if detail != "" {
+			last = detail
+		}
+	}
+	for _, key := range []string{"add", "tasks"} {
+		list, _ := args[key].([]any)
+		for _, raw := range list {
+			task, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			note(taskFieldSummary(task))
+		}
+	}
 	named := make(map[float64]bool)
-	for _, raw := range updates {
-		task, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		id, _ := task["id"].(float64)
-		named[id] = true
-		summary := taskFieldSummary(task)
-		status := stringArg(task, "status")
-		if state, ok := statesByID[id]; ok {
-			if summary == "" {
-				summary = state.Description
+	for _, key := range []string{"update", "updates"} {
+		list, _ := args[key].([]any)
+		for _, raw := range list {
+			task, ok := raw.(map[string]any)
+			if !ok {
+				continue
 			}
-			if status == "" {
-				status = state.Status
+			summary := taskFieldSummary(task)
+			status := stringArg(task, "status")
+			if id, ok := task["id"].(float64); ok {
+				named[id] = true
+				if state, found := statesByID[id]; found {
+					if summary == "" {
+						summary = state.Description
+					}
+					if status == "" {
+						status = state.Status
+					}
+				}
 			}
-		}
-		if detail := joinDetail(summary, status); detail != "" {
-			parts = append(parts, detail)
+			note(joinDetail(summary, status))
 		}
 	}
 	// The daemon starts the next open task when an update settles the current
-	// one; name that task too, since the agent did not address it by id.
+	// one; that task is the call's last mutation, since the agent did not
+	// address it by id.
 	for _, state := range states {
 		if state.Status != "in_progress" || named[state.ID] {
 			continue
 		}
-		parts = append(parts, joinDetail(state.Description, state.Status))
+		note(joinDetail(state.Description, state.Status))
 		break
 	}
-	return clipBytes(strings.Join(parts, "; "), outlineTaskSummaryClip)
+	return clipBytes(last, outlineTaskSummaryClip)
 }
 
 func taskFieldSummary(task map[string]any) string {
@@ -1069,6 +1064,11 @@ func outlineWatchRecords(raw json.RawMessage, args map[string]any) ([]appwire.Ou
 	if json.Unmarshal(raw, &root) != nil {
 		return nil, "", false
 	}
+	operation := stringArg(args, "operation")
+	if operation == "" {
+		operation = watchResultOperation(root)
+	}
+	hasBody := operation != "clear"
 	entries := make([]any, 0)
 	if watches, ok := root["watches"].([]any); ok {
 		entries = append(entries, watches...)
@@ -1105,7 +1105,34 @@ func outlineWatchRecords(raw json.RawMessage, args map[string]any) ([]appwire.Ou
 		return nil, "", false
 	}
 	summary := records[0].ID + " · " + records[0].State
-	return records, summary, true
+	return records, summary, hasBody
+}
+
+// watchResultOperation names a recorded watch result's operation when the
+// call arguments do not carry one. Clear results are the summary-only shape;
+// list and inspect results keep their body.
+func watchResultOperation(root map[string]any) string {
+	if _, ok := root["watches"].([]any); ok {
+		return "list"
+	}
+	if _, ok := root["recent_watches"].([]any); ok {
+		return "list"
+	}
+	if _, ok := root["deliveries"].(float64); ok {
+		return "inspect"
+	}
+	if stringArg(root, "created_at") != "" || stringArg(root, "end_reason") != "" {
+		return "inspect"
+	}
+	if watching, ok := root["watching"].(bool); ok && !watching && stringArg(root, "watch_id") != "" {
+		if _, ok := root["replaced_existing"]; ok {
+			return "clear"
+		}
+		if _, ok := root["fired"]; ok {
+			return "clear"
+		}
+	}
+	return ""
 }
 
 func watchState(entry map[string]any) string {

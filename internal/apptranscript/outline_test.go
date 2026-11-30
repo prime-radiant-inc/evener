@@ -577,25 +577,95 @@ func TestExtractOutlineMetaSearchSummaryExcludesNotes(t *testing.T) {
 }
 
 func TestExtractOutlineMetaTaskUpdateNamesRecordedState(t *testing.T) {
-	raw := json.RawMessage(`[{"id":1,"description":"Reproduce the settle race","status":"done"},{"id":2,"description":"Order the drain before settle","status":"in_progress"},{"id":3,"description":"Run the race detector again","status":"open"}]`)
+	raw := json.RawMessage(`[{"id":1,"description":"Reproduce the settle race","status":"in_progress"},{"id":2,"description":"Order the drain before settle","status":"open"}]`)
 	item := appwire.ThreadItem{
 		Type:          "commandExecution",
 		ToolName:      "task_list",
-		ArgumentsJSON: `{"update":[{"id":1,"notes":"Reproduced in 3 of 20 runs.","status":"done"}]}`,
+		ArgumentsJSON: `{"update":[{"id":1,"notes":"Reproduced in 3 of 20 runs.","status":"in_progress"}]}`,
 		Raw:           raw,
 	}
 	meta := ExtractOutlineMeta(item)
 	if meta == nil || meta.TaskSummary == "" {
 		t.Fatalf("TaskSummary = %+v, want the updated task", meta)
 	}
-	if !strings.Contains(meta.TaskSummary, "Reproduce the settle race") {
-		t.Fatalf("TaskSummary = %q, want the updated task's description", meta.TaskSummary)
+	if meta.TaskSummary != "Reproduce the settle race · in_progress" {
+		t.Fatalf("TaskSummary = %q, want the updated task's description and status", meta.TaskSummary)
 	}
-	if !strings.Contains(meta.TaskSummary, "done") {
-		t.Fatalf("TaskSummary = %q, want the updated task's status", meta.TaskSummary)
+
+	raw = json.RawMessage(`[{"id":1,"description":"Reproduce the settle race","status":"done"},{"id":2,"description":"Order the drain before settle","status":"in_progress"},{"id":3,"description":"Run the race detector again","status":"open"}]`)
+	item = appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "task_list",
+		ArgumentsJSON: `{"update":[{"id":1,"notes":"Reproduced in 3 of 20 runs.","status":"done"}]}`,
+		Raw:           raw,
 	}
-	if !strings.Contains(meta.TaskSummary, "Order the drain before settle") {
-		t.Fatalf("TaskSummary = %q, want the auto-started task", meta.TaskSummary)
+	meta = ExtractOutlineMeta(item)
+	if meta == nil || meta.TaskSummary != "Order the drain before settle · in_progress" {
+		t.Fatalf("TaskSummary = %+v, want the auto-started task the full-history summary folds last", meta)
+	}
+}
+
+func TestExtractOutlineMetaTaskSummaryNamesLastMutation(t *testing.T) {
+	added := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "task_list",
+		ArgumentsJSON: `{"add":[{"description":"Reproduce the settle race"},{"description":"Order the drain before settle"},{"description":"Run the race detector again"}]}`,
+	}
+	meta := ExtractOutlineMeta(added)
+	if meta == nil || meta.TaskSummary != "Run the race detector again" {
+		t.Fatalf("added TaskSummary = %+v, want the last added task", meta)
+	}
+
+	combined := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "task_list",
+		ArgumentsJSON: `{"add":[{"description":"First add"}],"update":[{"id":1,"status":"done"}]}`,
+		Raw:           json.RawMessage(`[{"id":1,"description":"Existing task","status":"in_progress"},{"id":2,"description":"Next task","status":"open"}]`),
+	}
+	meta = ExtractOutlineMeta(combined)
+	if meta == nil || meta.TaskSummary != "Existing task · done" {
+		t.Fatalf("combined TaskSummary = %+v, want the update that follows the add", meta)
+	}
+}
+
+func TestExtractOutlineMetaWatchClearHasNoBody(t *testing.T) {
+	clear := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "job_watch",
+		ArgumentsJSON: `{"operation":"clear","watch_id":"watch_1"}`,
+		Raw:           json.RawMessage(`{"watch_id":"watch_1","source":"self","watching":false,"replaced_existing":false,"fired":false}`),
+	}
+	meta := ExtractOutlineMeta(clear)
+	if meta == nil || meta.WatchHasBody == nil {
+		t.Fatalf("clear meta = %+v, want watch metadata", meta)
+	}
+	if *meta.WatchHasBody {
+		t.Fatalf("clear WatchHasBody = true, want summary-only")
+	}
+	if len(meta.WatchRecords) != 1 || meta.WatchRecords[0].State != "cleared" {
+		t.Fatalf("clear WatchRecords = %+v, want the cleared record kept", meta.WatchRecords)
+	}
+
+	list := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "job_watch",
+		ArgumentsJSON: `{"operation":"list"}`,
+		Raw:           json.RawMessage(`{"watches":[{"watch_id":"watch_1","watching":true,"source":"self"}]}`),
+	}
+	meta = ExtractOutlineMeta(list)
+	if meta == nil || meta.WatchHasBody == nil || !*meta.WatchHasBody {
+		t.Fatalf("list WatchHasBody = %+v, want a body", meta)
+	}
+
+	inspect := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "job_watch",
+		ArgumentsJSON: `{"operation":"inspect","watch_id":"watch_1"}`,
+		Raw:           json.RawMessage(`{"watch_id":"watch_1","source":"self","watching":true,"deliveries":1}`),
+	}
+	meta = ExtractOutlineMeta(inspect)
+	if meta == nil || meta.WatchHasBody == nil || !*meta.WatchHasBody {
+		t.Fatalf("inspect WatchHasBody = %+v, want a body", meta)
 	}
 }
 
