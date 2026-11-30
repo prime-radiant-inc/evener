@@ -263,6 +263,13 @@
   }
 }
 
+/* Reserve the painted glyph width beside the label, including at touch size. */
+.button[data-compact-action] > .icon {
+  width: max-content;
+  grid-template-columns: auto;
+  flex: none;
+}
+
 /* Where the composer hides the label, give Send, Stop and Start the same
  * circular slot for both pointer and touch input. */
 @container (max-width: 559px) {
