@@ -14,9 +14,9 @@ const CLASS = {
   row: requireClass(styles.row, "seendivider.module.css", "row"),
 };
 
-export function SeenDivider() {
+export function SeenDivider({ turnId }: { turnId?: string }) {
   return (
-    <div className={CLASS.row} data-testid="seen-divider" data-seen-divider="">
+    <div className={CLASS.row} data-testid="seen-divider" data-seen-divider="" data-turn-id={turnId}>
       <Chip tone="neutral">New since your last visit</Chip>
     </div>
   );

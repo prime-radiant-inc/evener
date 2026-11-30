@@ -726,18 +726,35 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       const scrollTop = clampedScrollTop(target);
       const prevScrollTop = lastScrollTopRef.current;
       lastScrollTopRef.current = scrollTop;
-      const heightChanged = target.scrollHeight !== lastScrollHeightRef.current;
+      const previousScrollHeight = lastScrollHeightRef.current;
+      const heightChanged = target.scrollHeight !== previousScrollHeight;
       lastScrollHeightRef.current = target.scrollHeight;
       const type = focusedPaneRef.current?.type;
       const input = readerScrollInput.get(target);
-      // A content shift contributes no travel in either direction. A slow
-      // reversal can span several streaming updates.
-      if (heightChanged || input === "opening") return;
+      if (input === "opening") return;
       if (type !== "session" && type !== "sessionZoom" && type !== "transcript") return;
       if (headerPinnedRef.current || scrollTop === prevScrollTop) return;
-      collapseScrollerRef.current = target;
       const current = readingChromeRef.current;
       const step = scrollTop - prevScrollTop;
+      // A measurement that lands the reader (opening, folding chrome back in)
+      // moves the offset by the height it changed, so the two deltas match and
+      // the movement is not travel. An extent change below the viewport leaves
+      // the offset alone, so the travel that arrives with it keeps the
+      // reader's own direction; matching directions and a step at least as
+      // large as the change is the measurement. The first observed extent is
+      // the opening mount, which may carry an end jump and is never a gesture.
+      // An event that leaves the reader at the extent's end is a layout clamp,
+      // as a short history reaching its last line while the chrome folds.
+      const heightDelta = target.scrollHeight - previousScrollHeight;
+      const atExtentEnd = scrollTop >= target.scrollHeight - target.clientHeight;
+      if (
+        heightChanged &&
+        (previousScrollHeight === 0 ||
+          atExtentEnd ||
+          (Math.sign(step) === Math.sign(heightDelta) && Math.abs(step) >= Math.abs(heightDelta)))
+      )
+        return;
+      collapseScrollerRef.current = target;
       const direction = Math.sign(step);
       if (input === "followingEnd") {
         // Measurement can extend the tail again after the first confirmed

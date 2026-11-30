@@ -13,7 +13,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, vi } from "vitest";
 import { Driver } from "../skillguard/run.mjs";
-import { readerWheelDelta, repositionReader } from "./nativeWheel.mjs";
+import { createReaderWheelStepper, readerWheelDelta, repositionReader } from "./nativeWheel.mjs";
 
 const RUN_MJS = new URL("./run.mjs", import.meta.url);
 
@@ -36,6 +36,20 @@ test("a reader with less than a full wheel step above it scrolls down", () => {
 test("a reader away from the top keeps the established upward gesture", () => {
   expect(readerWheelDelta(RECORDED_INTERIOR)).toBe(-900);
   expect(readerWheelDelta(RECORDED_END)).toBe(-900);
+});
+
+test("the stepper sweeps down after reaching the top instead of reversing at the first step", () => {
+  const wheel = createReaderWheelStepper();
+  expect(wheel(RECORDED_INTERIOR)).toBe(-900);
+  expect(wheel({ scrollTop: 456, scrollHeight: 24026, clientHeight: 644 })).toBe(900);
+  expect(wheel({ scrollTop: 1356, scrollHeight: 24026, clientHeight: 644 })).toBe(900);
+  expect(wheel({ scrollTop: 2256, scrollHeight: 24026, clientHeight: 644 })).toBe(900);
+});
+
+test("the stepper turns back upward near the bottom", () => {
+  const wheel = createReaderWheelStepper();
+  expect(wheel({ scrollTop: 456, scrollHeight: 11755, clientHeight: 657 })).toBe(900);
+  expect(wheel({ scrollTop: 10600, scrollHeight: 11755, clientHeight: 657 })).toBe(-900);
 });
 
 test("a wheel that fails outright is retried and the retry's point is returned", async () => {
@@ -73,7 +87,7 @@ test("every attempt failing throws the last failure", async () => {
       throw new Error(`swallowed wheel ${wheels}`);
     },
     tallEntry: async () => "never sampled",
-  })).rejects.toThrow("swallowed wheel 3");
+  })).rejects.toThrow("swallowed wheel 10");
 });
 
 test("a violated input guarantee is not retried", async () => {
@@ -167,10 +181,21 @@ test("a load-widened wheel wait is capped so the retry still runs", async () => 
 
 test("the tall-entry gesture is retried as a unit at the call site", () => {
   const source = readFileSync(RUN_MJS, "utf8");
-  expect(source).toContain('import { readerWheelDelta, repositionReader } from "./nativeWheel.mjs";');
-  expect(source).toContain(
-    "wheel: (remaining) => nativeReaderWheel(portExpr, readerWheelDelta, { remaining })",
-  );
+  expect(source).toContain('import { createReaderWheelStepper, readerWheelDelta, repositionReader } from "./nativeWheel.mjs";');
+  expect(source).toContain("const wheelDelta = createReaderWheelStepper();");
+  expect(source).toContain("wheel: (remaining) => nativeReaderWheel(portExpr, wheelDelta, { remaining })");
+  expect(source).toContain("scrollHeight:port.scrollHeight, clientHeight:port.clientHeight");
   expect(source).toContain('withTimeout(driver.send("Input.dispatchMouseEvent", params), remaining(), label)');
   expect(source).not.toContain("await nativeReaderWheel(portExpr, -900);");
+});
+
+// The interruption leg prepares its port after a re-seed that can legitimately
+// park the reader at scrollTop 0 with no room upward. A fixed upward delta then
+// cannot move the port and the guard times out waiting for movement. The call
+// site passes the direction chooser, which nativeReaderWheel evaluates against
+// the point it measured, so the wheel points at the end that has room.
+test("the interruption wheel points at the end with room instead of a fixed delta", () => {
+  const source = readFileSync(RUN_MJS, "utf8");
+  expect(source).toContain("await nativeReaderWheel(sourcePortExpr, readerWheelDelta);");
+  expect(source).not.toContain("await nativeReaderWheel(sourcePortExpr, -900);");
 });

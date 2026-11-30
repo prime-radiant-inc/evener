@@ -17,7 +17,7 @@ import { retainsNewerReadingPoint } from "./releaseRetained.mjs";
 import { committedGeometryChanged, COMMITTED_GEOMETRY_TOLERANCE } from "./committedGeometry.mjs";
 import { attentionJourney } from "./attention.mjs";
 import { isHistoryReadMethod } from "../lib/historyMethods.mjs";
-import { readerWheelDelta, repositionReader } from "./nativeWheel.mjs";
+import { createReaderWheelStepper, readerWheelDelta, repositionReader } from "./nativeWheel.mjs";
 import { uncoveredCenter } from "../lib/pressPoint.mjs";
 
 const fixture = JSON.parse(readFileSync(0, "utf8"));
@@ -324,7 +324,8 @@ async function nativeReaderWheel(portExpr, deltaY, { remaining } = {}) {
       scrollTop:port.scrollTop, width:port.clientWidth, height:port.clientHeight,
       eventX:event.clientX, eventY:event.clientY, portBox:box(port), viewport:innerWidth
     }), { capture:true, once:true, passive:true });
-    return { x:r.x + r.width / 2, y:r.y + r.height / 2, scrollTop:port.scrollTop, eventIndex:window.__cascadeReaderWheels.length,
+    return { x:r.x + r.width / 2, y:r.y + r.height / 2, scrollTop:port.scrollTop,
+      scrollHeight:port.scrollHeight, clientHeight:port.clientHeight, eventIndex:window.__cascadeReaderWheels.length,
       portBox:box(port), intendedAtMeasure:port.contains(target), viewport:innerWidth,
       hitSurface:target?.closest('[data-pane-scaffold]')?.dataset.paneScaffold };
   })()`, "native wheel midpoint actually hits its intended reader");
@@ -348,14 +349,30 @@ function insideUsefulTallEntry(point) {
 }
 
 async function readInsideTallEntry(portExpr, label) {
+  const wheelDelta = createReaderWheelStepper();
   return repositionReader({
-    wheel: (remaining) => nativeReaderWheel(portExpr, readerWheelDelta, { remaining }),
-    tallEntry: (remaining, attempt) => hardWait(`(() => {
-      const point = ${readingPointExpr(portExpr)};
-      window.__cascadeReadingAttempt = { label:${q(label)}, attempt:${attempt}, point };
-      ${insideUsefulTallEntry.toString()}
-      return point?.useful && insideUsefulTallEntry(point) ? point : null;
-    })()`, `${label}, native wheel selects useful content inside a tall entry`, remaining),
+    wheel: (remaining) => nativeReaderWheel(portExpr, wheelDelta, { remaining }),
+    // Native wheel input coasts. Sampling the predicate while the reader is
+    // still moving reads the rows it passes between; with one row per item a
+    // short row (a tool card, a steering line) is what the top of the viewport
+    // lands on far more often than it did when a row was a whole turn. So each
+    // attempt wheels, waits for the reader to come to rest, and only then asks
+    // whether the resting line is inside a tall row.
+    tallEntry: async (remaining, attempt) => {
+      await waitForReaderAtRest(portExpr, `${label}, native wheel comes to rest`, remaining);
+      const point = await hardWait(`(() => {
+        const point = ${readingPointExpr(portExpr)};
+        return point?.useful ? point : null;
+      })()`, `${label}, native wheel settles on a painted reading point`, remaining);
+      await read(`window.__cascadeReadingAttempt = { label:${q(label)}, attempt:${attempt}, point:${JSON.stringify(point)} }`);
+      // A reader at rest on a short row stays there, so only another wheel step
+      // can reach a tall entry; failing this attempt spends one step instead of
+      // the whole repositioning budget.
+      if (!insideUsefulTallEntry(point)) {
+        throw new Error(`${label}, attempt ${attempt} came to rest on a short row`);
+      }
+      return point;
+    },
   });
 }
 
@@ -457,9 +474,9 @@ async function clickVerbosityChoice(label, role = "radio") {
 // A native smooth scroll has no known duration, so when a held measurement is
 // released has to come from the port's own geometry. Three consecutive stable
 // reads mean the reader has come to rest.
-async function waitForReaderAtRest(portExpr, label) {
+async function waitForReaderAtRest(portExpr, label, remaining) {
   await read("window.__cascadeRest = { top: null, frames: 0 }");
-  await wait(`(() => {
+  const atRest = `(() => {
     const port = ${portExpr};
     if (!port) return null;
     const state = window.__cascadeRest ?? { top: null, frames: 0 };
@@ -470,7 +487,9 @@ async function waitForReaderAtRest(portExpr, label) {
     }
     state.frames += 1;
     return state.frames >= 3 ? { scrollTop: port.scrollTop } : null;
-  })()`, label);
+  })()`;
+  if (remaining) await hardWait(atRest, label, remaining);
+  else await wait(atRest, label);
   return read("window.__cascadeRest.top");
 }
 
@@ -579,7 +598,7 @@ async function nativePositioningInterruption(input) {
     }
     await capture(`${input}-interruption-prepared`);
     if (input === "wheel") {
-      await nativeReaderWheel(sourcePortExpr, -900);
+      await nativeReaderWheel(sourcePortExpr, readerWheelDelta);
     } else if (input === "Shift-Space") {
       const target = await wait(`(() => {
         const port = ${sourcePortExpr}, bounds = port?.getBoundingClientRect();
@@ -1242,7 +1261,11 @@ async function sourceAnswersReleasedAncestor(ref, releasedAfter) {
     answer = report ? items.find(item => item.type === "agentMessage" && item.position?.entry > report.position.entry) ?? null : null;
     return answer !== null && completed.has(answer.turnId);
   }, "the source completes its answer to the released ancestor's final report");
-  await wait(`(${sourcePortExpr})?.querySelector(${q(`[data-view-anchor-id="${answer.id}"]`)}) != null`,
+  // The recorded transcript keys every row by its transcript key, not by the
+  // display id the wire item carries, so the anchor to look for is the one
+  // stableEntryKey resolves: transcriptKey when the daemon recorded one.
+  const answerAnchor = answer.transcriptKey ?? answer.id;
+  await wait(`(${sourcePortExpr})?.querySelector(${q(`[data-view-anchor-id="${answerAnchor}"]`)}) != null`,
     "the source reader renders its answer to the released ancestor's final report");
 }
 
@@ -2348,7 +2371,7 @@ try {
   driver.milestone("narrow-independent-scroll", narrow);
 
   const leafChrome = await read(`({ footer: document.querySelector(${q(inspectorFooter)}).textContent, sidebar: document.querySelector('[data-testid="activity-sidebar"]').textContent })`);
-  await read(`(() => { const node = document.querySelector(${q(column(fixture.refs[5]))}).querySelector('[data-testid="turn-block"]'); const range = document.createRange(); range.selectNodeContents(node); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); })()`);
+  await read(`(() => { const node = document.querySelector(${q(column(fixture.refs[5]))}).querySelector('[data-testid="transcript-row"][data-turn-id]'); const range = document.createRange(); range.selectNodeContents(node); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); })()`);
   assert.ok(await read("window.getSelection().toString().length > 0"));
   assert.equal(await read('document.querySelector("[data-testid=cascade-column][data-leaf]").dataset.scopeRef'), fixture.refs[6]);
   assert.deepEqual(await read(`({ footer: document.querySelector(${q(inspectorFooter)}).textContent, sidebar: document.querySelector('[data-testid="activity-sidebar"]').textContent })`), leafChrome);

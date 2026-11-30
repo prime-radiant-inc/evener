@@ -76,7 +76,7 @@ virtual-list row (TranscriptBody's `transcriptRowsForProjection`), rendered
 outside TurnBlock's `.turn` column. The horizontal-overflow scan cannot see
 the misalignment (nothing escapes a scroller), so this compares the
 top-level `details[data-testid="intent-group"]`'s box against a
-`[data-testid="turn-block"]` box directly at 1024px under the chat preset.
+`[data-testid="transcript-row"]` box directly at 1024px under the chat preset.
 
 **Mutation performed:** removed `max-width: var(--session-measure)` and
 `margin-inline: auto` from `.intentGroup` in
@@ -129,7 +129,7 @@ every delivered message above sits clamped and centered - the same
 trailing-row rule `.intentGroup` and AskDock's `.dock` already carry. The
 horizontal-overflow scan cannot see this (nothing escapes a scroller), so
 this compares the `[data-testid="pending-row-stack"]` box against a
-`[data-testid="turn-block"]` box directly at 1024px. The fixture seeds its
+`[data-testid="transcript-row"]` box directly at 1024px. The fixture seeds its
 one ghost through the real durable outbox path (`enqueueIntent` + the shared
 projection refresh), never a direct store write.
 
@@ -305,7 +305,7 @@ and the same at 1400px.
 ### The pressed disclosure's own state is the toggle oracle
 
 The toggle assertion first read "some disclosure differs from the pressed
-one's initial state". The harness holds five turn-block disclosures in mixed
+one's initial state". The harness holds five transcript-row disclosures in mixed
 states (before the press: `[false,false,false,true,false]`), so a sibling
 already in the other state satisfied that predicate even when the pressed
 disclosure never changed. The guard now records the pressed disclosure's index
@@ -323,7 +323,7 @@ read `"pressedOpenAfter":false` — the vacuous pass this finding named.
 
 **Result with the pressed-identity predicate:** FAIL at both widths,
 `composer outside-press click 390px ... FAIL - page eval threw: composer
-condition timed out: document.querySelectorAll('[data-testid="turn-block"]
+condition timed out: document.querySelectorAll('[data-testid="transcript-row"]
 details')[1].open !== false`, and the same at 1400px.
 
 **Result after restore:** PASS at both widths, with `"pressedOpenAfter":true`

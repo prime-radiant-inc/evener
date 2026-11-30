@@ -163,6 +163,20 @@ export function scrollRootOf(container: HTMLElement): HTMLElement {
   return container.querySelector(`.${ROOT_CLASS}`) as HTMLElement;
 }
 
+/**
+ * The distinct turn identities among the rendered transcript rows. A turn
+ * flattens to one row per item plus its footer row, so counting rows no
+ * longer counts turns; this reads the identity a whole-turn assertion means.
+ */
+export function renderedTurnIds(): string[] {
+  const ids = new Set<string>();
+  for (const row of document.querySelectorAll<HTMLElement>('[data-testid="transcript-row"][data-turn-id]')) {
+    const turnId = row.dataset.turnId;
+    if (turnId !== undefined) ids.add(turnId);
+  }
+  return [...ids];
+}
+
 export function stubScrolledAway(el: HTMLElement) {
   // Give the port real scrollable geometry and put the reader at the bottom
   // before the wheel: an upward wheel at scrollTop 0 cannot move the port, so

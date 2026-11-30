@@ -10,7 +10,7 @@
 // narrowing, shared with the session-details panel's own token derivation so
 // the two surfaces read one turn's tokens by exactly one rule.
 
-import type { TurnModel } from "@evener/appwire-client";
+import type { TranscriptMetadataVisibility, TurnModel } from "@evener/appwire-client";
 import { formatDurationMs, formatTokenCount } from "@evener/appwire-client";
 import { turnUsageTokens } from "../../chrome/detailsAccounting";
 
@@ -42,4 +42,21 @@ export function turnMetaParts(turn: TurnModel): TurnMetaParts {
   }
 
   return parts;
+}
+
+/** The parts a TurnSeparator actually shows under the reader's metadata
+ * preferences. The row planner shares this so a disabled separator gets no
+ * footer row, rather than an estimated row that measures to nothing. */
+export function visibleTurnMeta(turn: TurnModel, metadata: TranscriptMetadataVisibility): TurnMetaParts {
+  const parts = turnMetaParts(turn);
+  const visible: TurnMetaParts = {};
+  if (metadata.roundTimings && parts.duration !== undefined) visible.duration = parts.duration;
+  if (metadata.tokenCounts && parts.tokens !== undefined) visible.tokens = parts.tokens;
+  if (metadata.estimatedCost && parts.cost !== undefined) visible.cost = parts.cost;
+  return visible;
+}
+
+export function hasVisibleTurnMeta(turn: TurnModel, metadata: TranscriptMetadataVisibility): boolean {
+  const visible = visibleTurnMeta(turn, metadata);
+  return visible.duration !== undefined || visible.tokens !== undefined || visible.cost !== undefined;
 }

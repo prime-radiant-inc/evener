@@ -9,7 +9,6 @@
 // or clips away is shown by the row's own excerpt (toolCallHits.ts), never
 // counted and left unseen.
 import {
-  entryDisplayKey,
   findNeedle,
   findReadable,
   hidesThinkingTraces,
@@ -20,7 +19,6 @@ import {
   MEMORY_CONTEXT_EVENT_KIND,
   memoryContextEmptyText,
   type ProjectedEntry,
-  type ProjectedTurn,
   parseMemoryContext,
   projectThread,
   steeringNotificationFragments,
@@ -35,27 +33,30 @@ import {
   notificationRendersBody,
   rawDisclosureId,
 } from "../transcript/messages/notificationText";
+import { parseStreamItemType, stableEntryKey } from "../transcript/stableEntryKey";
 import { displayedIntentOf } from "../transcript/ToolCallItem";
-import { type TranscriptBodyRow, transcriptRowsForProjection } from "../transcript/TranscriptBody";
 import { toolRendererFor } from "../transcript/toolRenderers";
-import { foldTurnEntries, intentGroupId, intentRunAt } from "../transcript/toolRuns";
+import { type TranscriptBodyRow, transcriptRowsForProjection } from "../transcript/transcriptRows";
 import { markdownAsRead, messageAsShown, reasoningSummariesAsRead } from "./messageText";
 import { notificationCardsFor, notificationShownTexts } from "./notificationHits";
 import {
   groupedSystemNoticePlacement,
   type SystemNoticePlacement,
+  standaloneSystemNoticePlacement,
   systemMessageTexts,
-  systemNoticePlacement,
   warningTexts,
 } from "./systemNoticeHits";
 import { holdsNeedle, toolCallTexts } from "./toolCallHits";
 
 export interface FindHit {
-  /** The entry's display key: its identity across paging and re-projection,
-   * and the id its transcript anchor carries. */
+  /** The entry's immutable recorded key: its identity across paging and
+   * re-projection, and the id its transcript anchor carries. */
   readonly key: string;
   /** The source item, which is how a caller outside the transcript names it. */
   readonly itemId: string;
+  /** The item type, so a stream handoff can tell a reply from a thought that
+   * shares its round. */
+  readonly itemType?: string;
   /** The virtual row that renders it. */
   readonly rowIndex: number;
   /** The call that delivered the message, for one said through a tool call. */
@@ -117,7 +118,15 @@ export function indexOfMatch(
   if (chosen.itemId.startsWith(STREAM)) {
     const keyed = hits.findIndex((hit) => hit.key === chosen.key && !isOverlay(hit.itemId));
     if (keyed >= 0 || !chosen.roundId) return keyed;
-    return hits.findIndex((hit) => hit.roundId === chosen.roundId && !isOverlay(hit.itemId));
+    // A round holds a thought and its replies, so the round alone is not an
+    // identity: settling a streamed reply must never land on the thought.
+    const itemType = parseStreamItemType(chosen.itemId);
+    return hits.findIndex(
+      (hit) =>
+        hit.roundId === chosen.roundId &&
+        !isOverlay(hit.itemId) &&
+        (itemType === undefined || hit.itemType === itemType),
+    );
   }
   if (chosen.itemId.startsWith(PREVIEW)) {
     const callId = chosen.itemId.slice(PREVIEW.length);
@@ -315,6 +324,25 @@ function shownTexts(
   return text === null ? [] : [text];
 }
 
+function rowShownEntries(
+  row: TranscriptBodyRow,
+): readonly { readonly entry: ProjectedEntry; readonly turn: TurnModel | undefined }[] {
+  switch (row.kind) {
+    case "quietYieldGroup":
+      return row.entries.map((entry, idx) => ({ entry, turn: row.turns[idx]?.source }));
+    case "intentGroup":
+      return row.entries.map((entry) => ({ entry, turn: undefined }));
+    case "toolRun":
+      return row.run.entries.map((entry) => ({ entry, turn: row.turn }));
+    case "systemGroup":
+      return row.entries.map((entry) => ({ entry, turn: row.turn }));
+    case "item":
+      return [{ entry: row.entry, turn: row.turn }];
+    default:
+      return [];
+  }
+}
+
 /** What `config` shows, per source item: the texts Find searches there. The
  * palette lists only these, so every row it offers is one Find can land on. */
 export function projectedSearchTexts(
@@ -324,15 +352,7 @@ export function projectedSearchTexts(
   const version = mermaidRenderVersion();
   const shown = new Map<string, readonly string[]>();
   for (const row of transcriptRowsForProjection(projectThread(model, config))) {
-    if (row.kind === "quietYieldGroup") {
-      row.entries.forEach((entry, idx) => {
-        const texts = shownTexts(entry, row.turns[idx]?.source, config, version, model.cwd);
-        if (texts.length > 0) shown.set(entry.item.id, texts);
-      });
-      continue;
-    }
-    const turn = row.kind === "intentGroup" ? undefined : row.turn.source;
-    for (const entry of row.kind === "intentGroup" ? row.entries : row.turn.entries) {
+    for (const { entry, turn } of rowShownEntries(row)) {
       const texts = shownTexts(entry, turn, config, version, model.cwd);
       if (texts.length > 0) shown.set(entry.item.id, texts);
     }
@@ -351,10 +371,15 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
   const add = (
     entry: ProjectedEntry,
     rowIndex: number,
-    turn: ProjectedTurn | undefined,
+    turn: TurnModel | undefined,
     groupId?: string,
     ignoreGroupBaseline = false,
+    keyOverride?: string,
   ) => {
+    // The row's own immutable identity: the same key its view anchor and its
+    // disclosure carry, so a hit opens the row it names and `markTranscript`
+    // finds the mounted anchor.
+    const key = keyOverride ?? stableEntryKey(entry);
     if (entry.kind === "item" && entry.item.type === "commandExecution") {
       // A tool call's own lines are classified by where they sit (its intent
       // line, its summary line, its body).
@@ -362,8 +387,9 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
       if (own === null) return;
       const opens = [...(groupId !== undefined ? [groupId] : []), ...own];
       hits.push({
-        key: entryDisplayKey(entry),
+        key,
         itemId: entry.item.id,
+        itemType: entry.item.type,
         rowIndex,
         ...(entry.item.callId ? { callId: entry.item.callId } : {}),
         ...(entry.item.roundId ? { roundId: entry.item.roundId } : {}),
@@ -371,7 +397,7 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
       });
       return;
     }
-    const texts = shownTexts(entry, turn?.source, view.config, version, view.cwd);
+    const texts = shownTexts(entry, turn, view.config, version, view.cwd);
     const shownHere = texts.some((text) => readable(text).includes(needle));
     // A steer's cards open one by one: only a card whose painted words hold
     // the needle opens, and a card's raw frame opens only when its face does
@@ -406,10 +432,10 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
       placement =
         groupId !== undefined
           ? {
-              opens: [groupId, entryDisplayKey(entry)],
+              opens: [groupId, key],
               ...(ignoreGroupBaseline ? { opensIgnoreBaseline: true } : {}),
             }
-          : { opens: [entryDisplayKey(entry)] };
+          : { opens: [key] };
     } else if (groupId !== undefined)
       placement = groupedSystemNoticePlacement(
         entry.item,
@@ -417,17 +443,19 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
         (rendered) => readable(rendered).includes(needle),
         ignoreGroupBaseline,
       );
-    // A thought opens its own row; no other rule applies to it.
-    else if (turn !== undefined && view.config !== undefined)
-      placement = systemNoticePlacement(entry, turn, view.config);
+    // A thought opens its own row; no other rule applies to it. The row plan
+    // has already decided this notice's grouping, so a standalone notice's
+    // disclosure is read off the item the row renders.
+    else placement = standaloneSystemNoticePlacement(entry.item);
     const { id, callId, roundId } = entry.item;
     const itemId = entry.kind === "intent" ? entry.sourceItemId : id;
     const opensSession = dividerSpans(entry.item, version)?.flatMap((span) =>
       span.divider !== undefined && readable(span.text).includes(needle) ? [span.divider] : [],
     );
     hits.push({
-      key: placement?.key ?? entryDisplayKey(entry),
+      key,
       itemId,
+      itemType: entry.item.type,
       rowIndex,
       ...(callId ? { callId } : {}),
       ...(roundId ? { roundId } : {}),
@@ -438,37 +466,35 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
       ...(opensSession?.length ? { opensSession } : {}),
     });
   };
+  // The rows ARE the rendered transcript, so a hit's rowIndex is the virtual
+  // row that will paint it - including every member absorbed into a
+  // systemGroup or a folded tool run.
   rows.forEach((row, rowIndex) => {
-    if (row.kind === "intentGroup") {
-      for (const entry of row.entries) add(entry, rowIndex, undefined, row.id);
-      return;
-    }
-    if (row.kind === "quietYieldGroup") {
-      for (const [idx, entry] of row.entries.entries()) {
-        add(entry, rowIndex, row.turns[idx], row.id, true);
+    switch (row.kind) {
+      case "intentGroup":
+        for (const entry of row.entries) add(entry, rowIndex, undefined, row.id);
+        return;
+      case "quietYieldGroup":
+        for (const [idx, entry] of row.entries.entries()) {
+          add(entry, rowIndex, row.turns[idx]?.source, row.id, true);
+        }
+        return;
+      case "toolRun":
+        for (const member of row.run.entries) add(member, rowIndex, row.turn, row.id);
+        return;
+      case "systemGroup": {
+        // Every absorbed notice shares the group's row and disclosure; the
+        // group's stable leader key is what Full's baseline and Find open.
+        const leader = row.entries[0];
+        if (leader === undefined) return;
+        for (const entry of row.entries) add(entry, rowIndex, row.turn, row.disclosureKey, false, row.disclosureKey);
+        return;
       }
-      return;
-    }
-    // The turn's own entries, laid out the one way the transcript renders them
-    // (toolRuns.ts): a folded run is one row, so a hit inside it knows which
-    // disclosure opens it.
-    const laidOut = foldTurnEntries(row.turn);
-    for (let index = 0; index < laidOut.length; index += 1) {
-      const entry = laidOut[index];
-      if (entry === undefined) continue;
-      if (entry.kind === "run") {
-        for (const member of entry.entries) add(member, rowIndex, row.turn, entry.id);
-        continue;
-      }
-      if (entry.kind === "intent") {
-        // TurnBlock groups consecutive action rows under the first one's id.
-        const run = intentRunAt(laidOut, index);
-        const group = intentGroupId(run.entries[0]?.id);
-        for (const member of run.entries) add(member, rowIndex, row.turn, group);
-        index = run.end - 1;
-        continue;
-      }
-      add(entry, rowIndex, row.turn);
+      case "item":
+        add(row.entry, rowIndex, row.turn);
+        return;
+      default:
+        return;
     }
   });
   return hits;

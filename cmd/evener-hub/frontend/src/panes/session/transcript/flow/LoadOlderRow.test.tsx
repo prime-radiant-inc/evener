@@ -713,3 +713,152 @@ test("checks once and still renders in an environment that has no ResizeObserver
   expect(screen.getByTestId("load-older-row")).toBeTruthy();
   expect(onLoad).toHaveBeenCalledTimes(1);
 });
+
+// A page can advance the older cursor while adding no visible height: a
+// compact transcript at a low detail level prepends rows the projection hides.
+// No observed box changes, and the port still overflows, so the short-page
+// check declines - but a reader who is already up in history and still inside
+// the lookahead band is owed the next page, or its turns stay behind a scroll
+// they cannot reach.
+test("continues the lookahead for a reader up in history when a settled page changed no geometry", () => {
+  const port = OVERFLOWING();
+  port.el.scrollTop = 400; // inside the 1500px band above the top
+  const onLoad = vi.fn();
+  const readerScrolledUp = () => true;
+  const { rerender } = render(
+    <LoadOlderRow
+      onLoad={onLoad}
+      loading={false}
+      error={null}
+      pageKey="server:cursor_a"
+      scrollElement={() => port.el}
+      readerScrolledUp={readerScrolledUp}
+    />,
+  );
+  latestObserver().resize();
+  expect(onLoad).not.toHaveBeenCalled();
+
+  rerender(
+    <LoadOlderRow
+      onLoad={onLoad}
+      loading={false}
+      error={null}
+      pageKey="server:cursor_b"
+      scrollElement={() => port.el}
+      readerScrolledUp={readerScrolledUp}
+    />,
+  );
+
+  expect(onLoad).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  { name: "the reader never scrolled up", readerScrolledUp: () => false, scrollTop: 400 },
+  { name: "the reader is outside the lookahead band", readerScrolledUp: () => true, scrollTop: 1600 },
+])("adds no lookahead demand when $name", ({ readerScrolledUp, scrollTop }) => {
+  const port = OVERFLOWING();
+  port.el.scrollTop = scrollTop;
+  const onLoad = vi.fn();
+  const { rerender } = render(
+    <LoadOlderRow
+      onLoad={onLoad}
+      loading={false}
+      error={null}
+      pageKey="server:cursor_a"
+      scrollElement={() => port.el}
+      readerScrolledUp={readerScrolledUp}
+    />,
+  );
+  latestObserver().resize();
+
+  rerender(
+    <LoadOlderRow
+      onLoad={onLoad}
+      loading={false}
+      error={null}
+      pageKey="server:cursor_b"
+      scrollElement={() => port.el}
+      readerScrolledUp={readerScrolledUp}
+    />,
+  );
+
+  expect(onLoad).not.toHaveBeenCalled();
+});
+
+test("the lookahead continuation keeps the in-flight and failed guards", () => {
+  const port = OVERFLOWING();
+  port.el.scrollTop = 400;
+  const onLoad = vi.fn();
+  const readerScrolledUp = () => true;
+  const { rerender } = render(
+    <LoadOlderRow
+      onLoad={onLoad}
+      loading={false}
+      error={null}
+      pageKey="server:cursor_a"
+      scrollElement={() => port.el}
+      readerScrolledUp={readerScrolledUp}
+    />,
+  );
+  latestObserver().resize();
+
+  rerender(
+    <LoadOlderRow
+      onLoad={onLoad}
+      loading
+      error={null}
+      pageKey="server:cursor_b"
+      scrollElement={() => port.el}
+      readerScrolledUp={readerScrolledUp}
+    />,
+  );
+  expect(onLoad).not.toHaveBeenCalled();
+
+  rerender(
+    <LoadOlderRow
+      onLoad={onLoad}
+      loading={false}
+      error="request failed"
+      pageKey="server:cursor_c"
+      scrollElement={() => port.el}
+      readerScrolledUp={readerScrolledUp}
+    />,
+  );
+  expect(onLoad).not.toHaveBeenCalled();
+});
+
+// The store's recorded local opening stamps the port while the entry-backed
+// reader restores. Paging must hold through it whatever the geometry says:
+// the snapshot on screen is the background-evicted one, and a page fetched
+// then is a network read during an opening that is local-only.
+test("adds no lookahead demand while the local opening holds the port", () => {
+  const port = OVERFLOWING();
+  port.el.scrollTop = 400;
+  port.el.setAttribute("data-opening-hold", "");
+  const onLoad = vi.fn();
+  const readerScrolledUp = () => true;
+  const { rerender } = render(
+    <LoadOlderRow
+      onLoad={onLoad}
+      loading={false}
+      error={null}
+      pageKey="server:cursor_a"
+      scrollElement={() => port.el}
+      readerScrolledUp={readerScrolledUp}
+    />,
+  );
+  latestObserver().resize();
+
+  rerender(
+    <LoadOlderRow
+      onLoad={onLoad}
+      loading={false}
+      error={null}
+      pageKey="server:cursor_b"
+      scrollElement={() => port.el}
+      readerScrolledUp={readerScrolledUp}
+    />,
+  );
+
+  expect(onLoad).not.toHaveBeenCalled();
+});

@@ -611,7 +611,7 @@ export async function verifyComposerOutsidePressClick(endpoint, url, width) {
     const aim = await evaluate(
       send,
       `(() => {
-      const all = [...document.querySelectorAll('[data-testid="turn-block"] details')];
+      const all = [...document.querySelectorAll('[data-testid="transcript-row"] details')];
       const siblingsOpen = all.map((details) => details.open);
       for (const [index, details] of all.entries()) {
         const node = details.querySelector(':scope > summary');
@@ -655,7 +655,7 @@ export async function verifyComposerOutsidePressClick(endpoint, url, width) {
     // against the pressed one's initial state would pass on a sibling that
     // already sat in the other state, telling nothing about the click that
     // was pressed.
-    const pressed = `document.querySelectorAll('[data-testid="turn-block"] details')[${aim.index}]`;
+    const pressed = `document.querySelectorAll('[data-testid="transcript-row"] details')[${aim.index}]`;
     const toggledExpr = `${pressed}.open !== ${aim.open}`;
     await until(send, toggledExpr);
     // The fold runs in a zero-delay timer after the click, so data-folded
@@ -669,7 +669,7 @@ export async function verifyComposerOutsidePressClick(endpoint, url, width) {
       `({
       toggled: ${toggledExpr},
       pressedOpenAfter: ${pressed}.open,
-      othersUnchanged: [...document.querySelectorAll('[data-testid="turn-block"] details')]
+      othersUnchanged: [...document.querySelectorAll('[data-testid="transcript-row"] details')]
         .filter((_, index) => index !== ${aim.index})
         .every((d, index) => d.open === ${JSON.stringify(aim.others)}[index]),
       folded: document.querySelector('[data-testid="composer-input-card"]').getAttribute('data-folded'),
@@ -727,7 +727,7 @@ export async function verifyComposerOutsidePressClick(endpoint, url, width) {
     const dragStart = await evaluate(
       send,
       `(() => {
-      const node = document.querySelector('[data-testid="turn-block"] p');
+      const node = document.querySelector('[data-testid="transcript-row"] p');
       const r = node.getBoundingClientRect();
       return { x: r.left + 4, y: r.top + Math.min(8, r.height / 2) };
     })()`,

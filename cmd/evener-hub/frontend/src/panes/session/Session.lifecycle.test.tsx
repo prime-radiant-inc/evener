@@ -40,6 +40,7 @@ import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import {
   FAKE_CLOCK_ONLY,
   readResponse,
+  renderedTurnIds,
   scrollRootOf,
   stubScrolledAway,
   stubSessionSlots,
@@ -148,7 +149,7 @@ test("derives the live thread projection once per model revision", async ({ onTe
       <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
     </ClientProvider>,
   );
-  await waitFor(() => expect(screen.getAllByTestId("turn-block").length).toBe(1));
+  await waitFor(() => expect(renderedTurnIds()).toHaveLength(1));
 
   // Session and TranscriptBody receive the exact same model object and config
   // object, so one derivation per distinct pair means the call count equals
@@ -347,7 +348,9 @@ test("survives unmount/remount mid-stream: durable state lives in the store, not
       <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
     </ClientProvider>,
   );
-  await waitFor(() => expect(within(paneA.container).getByTestId("turn-block")).toBeTruthy());
+  // turn_1 has no items yet, and an empty turn's footer row is pruned, so the
+  // loaded transcript renders as an empty virtual list rather than a row.
+  await waitFor(() => expect(within(paneA.container).getByTestId("transcript-virtual-list")).toBeTruthy());
 
   // Streaming text lives in the overlay (overlay/upserted + overlay/delta),
   // never in history/updated - a recorded item only ever arrives complete,
@@ -502,7 +505,7 @@ test("scrolled away: a live item arriving shows the real NewContentPill, wired t
       <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
     </ClientProvider>,
   );
-  await waitFor(() => expect(screen.getByTestId("turn-block")).toBeTruthy());
+  await waitFor(() => expect(screen.getAllByTestId("transcript-row").length).toBeGreaterThan(0));
   expect(screen.queryByTestId("new-content-pill")).toBeNull();
 
   const root = scrollRootOf(container);
@@ -556,7 +559,7 @@ test("scrolled away with NO new content: the jump-to-latest pill still appears, 
       <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
     </ClientProvider>,
   );
-  await waitFor(() => expect(screen.getByTestId("turn-block")).toBeTruthy());
+  await waitFor(() => expect(screen.getAllByTestId("transcript-row").length).toBeGreaterThan(0));
   expect(screen.queryByTestId("new-content-pill")).toBeNull();
 
   const root = scrollRootOf(container);
@@ -600,7 +603,7 @@ test("scrolled away: a turn FAILING while unseen upgrades the real pill to the e
       <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
     </ClientProvider>,
   );
-  await waitFor(() => expect(screen.getByTestId("turn-block")).toBeTruthy());
+  await waitFor(() => expect(screen.getAllByTestId("transcript-row").length).toBeGreaterThan(0));
 
   const root = scrollRootOf(container);
   stubScrolledAway(root);
@@ -661,7 +664,7 @@ test("clicking the real NewContentPill clears it", async () => {
       <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
     </ClientProvider>,
   );
-  await waitFor(() => expect(screen.getByTestId("turn-block")).toBeTruthy());
+  await waitFor(() => expect(screen.getAllByTestId("transcript-row").length).toBeGreaterThan(0));
   const root = scrollRootOf(container);
   stubScrolledAway(root);
   fireEvent.scroll(root);
@@ -879,7 +882,14 @@ test("the live older control loads cached bodies without a server cursor after a
     await waitFor(() => expect(bodies()).toEqual(Array.from({ length: 225 }, (_, index) => `row-${index + 1}`)), {
       timeout: 5000,
     });
-    expect(screen.getByText("row-1")).toBeTruthy();
+    // The oldest row sits above the virtualizer's window while the reader is
+    // at the bottom, so bring it into view to prove the page rendered it.
+    const port = scrollRootOf(mounted.container);
+    await act(async () => {
+      port.scrollTop = 0;
+      fireEvent.scroll(port);
+    });
+    await waitFor(() => expect(screen.getByText("row-1")).toBeTruthy());
     // ConversationBody renders the row only while older history remains, so a
     // completed load removes it. Either absence or idle proves paging stopped.
     expect(screen.queryByTestId("load-older-row")?.getAttribute("data-state")).not.toBe("loading");

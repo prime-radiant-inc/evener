@@ -11,6 +11,7 @@ import {
   retainedTranscriptCapture,
 } from "./transcriptViewRegistry";
 import {
+  type AnchorSettlement,
   anchorFromCapture,
   captureElementView,
   captureTranscriptFocus,
@@ -36,6 +37,8 @@ export interface UseTranscriptViewRegistrationOptions {
   measure?: (el: HTMLElement) => ScrollMetrics;
   measureAnchors?: (el: HTMLElement) => ViewAnchorPosition[];
   anchorEntries?: readonly Omit<ViewAnchorPosition, "offset" | "height">[];
+  /** Resolves a pre-settlement stream anchor id to the recorded item's key. */
+  settlement?: AnchorSettlement;
   renderedRowCount?: number;
   /** Restore DOM focus only while this view still owns workspace focus. */
   canRestoreFocus?: () => boolean;
@@ -79,6 +82,11 @@ export function useTranscriptViewRegistration(
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const latestCaptureRef = useRef<CapturedTranscriptView | undefined>(undefined);
+  const previousAnchorEntriesRef = useRef(options.anchorEntries);
+  const observedPlanRef = useRef(false);
+  const heldForOpeningRef = useRef(false);
+  if ((options.anchorEntries?.length ?? 0) > 0) observedPlanRef.current = true;
+  const regroupCaptureRef = useRef<CapturedTranscriptView | undefined>(undefined);
   const committedLayoutRef = useRef<CommittedVirtualListLayout | undefined>(undefined);
   const pendingRef = useRef<PendingTranscriptViewRestore | null>(
     options.initialViewCapture && captureIsCurrent(options.initialViewCapture, readView)
@@ -107,6 +115,34 @@ export function useTranscriptViewRegistration(
     if (el) retainedPlacements.delete(el);
     placementIdentityRef.current = { id, logicalRef };
   }
+  // A live turn's completed calls render as standalone rows until the turn
+  // settles and its calls fold into one run row (toolRuns.ts). The coalesced
+  // row has a new virtual key, so the list's same-row measurement correction
+  // does not apply, and no viewport size changed to trip the reflow path:
+  // without a restore, the reader's place in the call they were reading is
+  // lost. An open intent or quiet-yield group does not change shape, but a
+  // prepend that adds actions ahead of its leader changes the group row's
+  // leader-based virtual key the same way, so the list's reading-point row no
+  // longer matches. The capture that holds that place is still current when
+  // this render starts, and a child's layout effect replaces it before this
+  // hook's effects run, so the transition is detected here and carried to the
+  // arming effect below.
+  if (options.anchorEntries !== previousAnchorEntriesRef.current) {
+    const previousEntries = previousAnchorEntriesRef.current;
+    previousAnchorEntriesRef.current = options.anchorEntries;
+    const held = pendingRef.current?.captured ?? latestCaptureRef.current;
+    const heldId = held?.anchorId;
+    if (held && heldId !== undefined && !held.followingBottom && previousEntries !== undefined) {
+      const heldIds = new Set([heldId, options.settlement?.resolveAnchorId(heldId)]);
+      const wasStandalone = previousEntries.some((entry) => heldIds.has(entry.id) && entry.members === undefined);
+      const movedIntoRun = options.anchorEntries?.some((entry) => entry.members?.some((member) => heldIds.has(member)));
+      const heldBefore = previousEntries.find((entry) => heldIds.has(entry.id));
+      const heldAfter = options.anchorEntries?.find((entry) => heldIds.has(entry.id));
+      const regroupedRow =
+        heldBefore?.rowKey !== undefined && heldAfter?.rowKey !== undefined && heldBefore.rowKey !== heldAfter.rowKey;
+      if ((wasStandalone && movedIntoRun) || regroupedRow) regroupCaptureRef.current = held;
+    }
+  }
 
   const restoreAfterMeasurement = useCallback(() => {
     const pending = pendingRef.current;
@@ -125,7 +161,12 @@ export function useTranscriptViewRegistration(
       return;
     }
     if (!currentOptions.enabled || !el || !committed?.isCurrent() || committed.virtualizer.scrollElement !== el) return;
-    if (currentOptions.logicalRef !== undefined && isEntryTranscriptLocalOpening(currentOptions.logicalRef)) return;
+    if (currentOptions.logicalRef !== undefined && isEntryTranscriptLocalOpening(currentOptions.logicalRef)) {
+      // An opening delays the restore by design; once it settles, an empty
+      // plan is the answer the reader gets, not a plan still to come.
+      heldForOpeningRef.current = true;
+      return;
+    }
 
     const confirmScrollOffset = () => {
       if (Math.abs(el.scrollTop - (committed.virtualizer.scrollOffset ?? 0)) > 1.5) {
@@ -162,7 +203,7 @@ export function useTranscriptViewRegistration(
       return;
     }
 
-    const anchor = anchorFromCapture(pending.captured, candidates);
+    const anchor = anchorFromCapture(pending.captured, candidates, currentOptions.settlement);
     if (!pending.anchorRestored) {
       const pendingTargetStillExists =
         pending.target === undefined || candidates.some((candidate) => candidate.id === pending.target?.id);
@@ -170,8 +211,38 @@ export function useTranscriptViewRegistration(
         pending.target = undefined;
         pending.scrollRequested = false;
       }
-      const restored = pending.target ?? (anchor ? restoreTopAnchor(anchor, candidates) : undefined);
+      // The capture can name a member call inside an expanded run: item-level
+      // rows mount each call with its own anchor, while the static inventory
+      // holds only the run row. Resolve the mounted member first, so the call's
+      // captured offset lands on the call rather than on the whole run's top.
+      // A run outside the rendered window still restores through its own row,
+      // and a closed run falls back to its summary because only that anchor is
+      // mounted.
+      const capturedAnchorId =
+        anchor === undefined ? undefined : (currentOptions.settlement?.resolveAnchorId(anchor.id) ?? anchor.id);
+      const mountedMember =
+        capturedAnchorId === undefined
+          ? undefined
+          : measured.find(
+              (position) => position.id === capturedAnchorId && position.height !== undefined && position.height > 0,
+            );
+      const restored =
+        mountedMember !== undefined
+          ? {
+              id: mountedMember.id,
+              index: mountedMember.index,
+              offset: anchor?.offset ?? pending.captured.anchorOffset,
+            }
+          : (pending.target ?? (anchor ? restoreTopAnchor(anchor, candidates, currentOptions.settlement) : undefined));
       if (!restored) {
+        // A mount can measure before its first row plan commits: the port is
+        // empty, so no candidate can answer for the captured row yet. When
+        // the capture names a row and this view has never committed a plan,
+        // keep the restore armed instead of falling back to a proportion of
+        // an empty port, which would land at the end once content arrives. A
+        // positional capture or a plan without the row still falls back.
+        const namesRow = anchor !== undefined || pending.captured.anchorId !== undefined;
+        if (candidates.length === 0 && namesRow && !observedPlanRef.current && !heldForOpeningRef.current) return;
         const metrics = measure(el);
         const scrollable = Math.max(0, metrics.scrollHeight - metrics.clientHeight);
         const offset = Math.max(0, Math.min(1, pending.captured.normalizedOffset)) * scrollable;
@@ -182,12 +253,39 @@ export function useTranscriptViewRegistration(
         if (!confirmScrollOffset()) return;
         pending.anchorRestored = true;
       } else {
-        const current = measured.find((position) => position.id === restored.id);
+        // A closed intent or quiet-yield group mounts only its summary, which
+        // stands in for every member. A prepend that replaces the leader makes
+        // the capture's old leader id exist only in that summary's member
+        // aliases. Its own id is one of the members, so a capture taken on the
+        // summary keeps its exact offset, while a capture taken on a now-hidden
+        // member lands at the summary's visible edge.
+        const current =
+          measured.find((position) => position.id === restored.id) ??
+          measured.find((position) => position.members?.includes(restored.id) === true);
         if (current) {
           if (!current.height || current.height <= 0) return;
-          const sameSource = anchor && positionForAnchor(anchor, candidates)?.id === restored.id;
+          // A member can disappear inside a group that folded or closed around
+          // it: the item rows become one run summary, and the capture resolves
+          // through that summary's members. The member's deep offset cannot
+          // apply to the short summary; landing it there scrolls the summary
+          // out of view and leaves the restore armed against the row it just
+          // scrolled past. Land the summary at the visible edge instead, and
+          // keep the captured offset whenever the member itself is mounted.
+          const resolvedAnchor =
+            anchor === undefined ? undefined : positionForAnchor(anchor, candidates, currentOptions.settlement);
+          const mountedSummary = current.id !== restored.id;
+          const capturedOnSummary = anchor?.members?.includes(anchor.id) === true;
+          const fellBackToGroup =
+            mountedMember === undefined &&
+            !capturedOnSummary &&
+            (mountedSummary || (resolvedAnchor?.members !== undefined && restored.id === resolvedAnchor.id));
+          const sameSource =
+            mountedMember !== undefined ||
+            (!fellBackToGroup &&
+              anchor !== undefined &&
+              positionForAnchor(anchor, candidates, currentOptions.settlement)?.id === restored.id);
           let desired: number;
-          if (!pending.viewportReflow) {
+          if (!pending.viewportReflow && !fellBackToGroup) {
             desired = restored.offset;
           } else if (sameSource) {
             desired = readingPointOffset(pending.captured, current.height, el.clientHeight, el.clientWidth);
@@ -301,6 +399,7 @@ export function useTranscriptViewRegistration(
   const restore = useCallback((captured: CapturedTranscriptView): void => {
     const readView = optionsRef.current.readView;
     if (!captureIsCurrent(captured, readView)) return;
+    heldForOpeningRef.current = false;
     pendingRef.current = {
       captured,
       readView,
@@ -397,6 +496,33 @@ export function useTranscriptViewRegistration(
       if (state.localOpenings.has(logicalRef) !== previous.localOpenings.has(logicalRef)) retryOpeningPlacement();
     });
   }, [enabled, logicalRef]);
+
+  // A coalesced run or a regrouped intent/quiet-yield row that swallowed the
+  // held reading point arms the ordinary captured-view restore: once the row
+  // mounts, the surviving mounted member lands at its prior viewport offset,
+  // and a closed run falls back to its summary. A reader following the live
+  // end stays pinned to the end instead.
+  useLayoutEffect(() => {
+    const captured = regroupCaptureRef.current;
+    if (captured === undefined) return;
+    regroupCaptureRef.current = undefined;
+    const currentOptions = optionsRef.current;
+    if (!currentOptions.enabled || currentOptions.readView?.alive === false) return;
+    if (currentOptions.followingBottom?.() === true) return;
+    if (!captureIsCurrent(captured, currentOptions.readView)) return;
+    heldForOpeningRef.current = false;
+    pendingRef.current = {
+      captured,
+      readView: currentOptions.readView,
+      positioningRevision: currentOptions.readView?.positioningRevision,
+      restoreFocus: false,
+      scrollRequested: false,
+      anchorRestored: false,
+      focusScrollRequested: false,
+      viewportReflow: false,
+    };
+    restoreAfterMeasurement();
+  });
 
   // A virtualizer notification can precede its sizer's DOM commit. Retry
   // after each commit as well as from the actual measurement callback.

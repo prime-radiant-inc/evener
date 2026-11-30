@@ -197,6 +197,24 @@ test("a hidden successful hook between notices does not split their run (open fi
   });
 });
 
+test("a tool-repair notice absorbed by a folded run lands on the group's words", async () => {
+  // Full projects the repair as a critical entry, and the system renderer
+  // folds it into its neighbours' run. The row list must keep it inside the
+  // group, or Find lands on a row that renders no words.
+  const repair = system("r", "repair needle", { eventKind: "tool_repair" });
+  const model = modelOf([turn([system("a", "first event"), repair, system("b", "third event")])]);
+  requestFindInSession(REF, { query: "repair needle" });
+  render(<Harness model={model} config={FULL} />);
+
+  await waitFor(() => expect(count()).toBe(1));
+  await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("a"));
+  await waitFor(() => {
+    expect(group()?.open).toBe(true);
+    expect(currentAnchor()?.textContent).toContain("repair needle");
+    expect(painted("evener-find-current")).toEqual(["repair needle"]);
+  });
+});
+
 // --- failures, attention warnings and errors break runs ----------------------
 
 test("a compact hook failure stays standalone and splits the notices around it", async () => {

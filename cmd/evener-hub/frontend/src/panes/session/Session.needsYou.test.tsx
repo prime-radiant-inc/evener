@@ -37,6 +37,7 @@ import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import {
   readResponse,
+  renderedTurnIds,
   scrollRootOf,
   stubScrolledAway,
   stubSessionSlots,
@@ -817,7 +818,9 @@ test("the measured clearance does not toggle New Content or move an end-followin
   const geometry = installTranscriptGeometry(() => ({
     width: 760,
     viewportHeight: 400,
-    rowHeights: [600, stackHeight],
+    // The turn's item row, its footer row (zero-height, as measured), and the
+    // synthetic clearance row.
+    rowHeights: [600, 0, stackHeight],
   }));
   try {
     const pane = attentionSession("clearance-pill-pane");
@@ -842,7 +845,7 @@ test("the measured clearance does not toggle New Content or move an end-followin
     };
 
     // One turn, already at the end (600 - 400), no clearance yet.
-    expect(screen.getAllByTestId("turn-block")).toHaveLength(1);
+    expect(renderedTurnIds()).toEqual(["turn_attention"]);
     expect(screen.queryByTestId("transcript-end-clearance")).toBeNull();
     expect(port.scrollTop).toBe(200);
     expectEndUnchanged();
@@ -857,7 +860,7 @@ test("the measured clearance does not toggle New Content or move an end-followin
     expect(clearance.closest('[data-row-id="live-edge"]')).toBeTruthy();
     expect(port.scrollTop).toBe(296);
     // No transcript item or turn left the projection for the clearance.
-    expect(screen.getAllByTestId("turn-block")).toHaveLength(1);
+    expect(renderedTurnIds()).toEqual(["turn_attention"]);
     expectEndUnchanged();
 
     stackHeight = 0;

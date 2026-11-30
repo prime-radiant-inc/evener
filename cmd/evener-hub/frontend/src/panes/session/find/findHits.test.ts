@@ -2,9 +2,9 @@ import {
   type ItemModel,
   makeTranscriptDisplayConfig,
   type ProjectedEntry,
-  type ProjectedTurn,
   projectThread,
   type ThreadModel,
+  type TranscriptProjection,
   type TurnModel,
 } from "@evener/appwire-client";
 import { notificationWireItem } from "@evener/appwire-client/testing/notificationWireFixtures";
@@ -164,12 +164,19 @@ function delegateAction(id: string, prompt: string): IntentEntry {
   };
 }
 
-function turnRow(id: string, entries: ProjectedEntry[], status = "completed"): TranscriptBodyRow {
-  // The source turn knows the items it projected, which is how the live rule
-  // tells a thought still at the turn's tail from one a later item overtook.
+function turnRows(id: string, entries: ProjectedEntry[], status = "completed"): readonly TranscriptBodyRow[] {
+  // Build the rows the way the transcript does: one row per visible entry,
+  // with folded tool runs, notice groups, and intent groups decided by the
+  // same flattening. The source turn knows the items it projected, which is
+  // how the live rule tells a thought still at the turn's tail from one a
+  // later item overtook.
   const source = { id, status, items: entries.map((entry) => entry.item) } as unknown as TurnModel;
-  const turn: ProjectedTurn = { id, source, entries, visibleItems: [] };
-  return { kind: "turn", id, turn, sourceTurnIndex: 0, showTurnSeparator: true };
+  const projection = {
+    turns: [{ id, source, entries, visibleItems: source.items }],
+    metadata: {},
+    eligibleDisclosureIds: [],
+  } as unknown as TranscriptProjection;
+  return transcriptRowsForProjection(projection);
 }
 
 /** A tool call rendered on its own row (the tool-call levels project every
@@ -206,20 +213,28 @@ const COLLAPSED_INTENT = makeTranscriptDisplayConfig({
 
 test("hits are the messages holding the words, oldest first, each on its row", () => {
   const rows = [
-    turnRow("t1", [message("u1", "Where is the Needle?", "userMessage"), message("a1", "Nowhere yet.")]),
-    turnRow("t2", [message("u2", "Look again", "userMessage"), message("a2", "Found the\nneedle here.")]),
+    ...turnRows("t1", [message("u1", "Where is the Needle?", "userMessage"), message("a1", "Nowhere yet.")]),
+    ...turnRows("t2", [message("u2", "Look again", "userMessage"), message("a2", "Found the\nneedle here.")]),
   ];
   expect(findHits(rows, "  the  NEEDLE ").map((hit) => [hit.key, hit.itemId, hit.rowIndex])).toEqual([
     ["u1", "u1", 0],
-    ["a2", "a2", 1],
+    // Rows are items now: u1, a1, u2, a2.
+    ["a2", "a2", 3],
   ]);
   expect(findHits(rows, "   ")).toEqual([]);
   expect(findHits(rows, "absent")).toEqual([]);
 });
 
-test("a hit goes by the entry's display key, which outlives the item's id", () => {
-  const streamed = { ...message("item_9", "the needle"), displayKey: "round:3" };
-  expect(findHits([turnRow("t", [streamed])], "needle")).toEqual([{ key: "round:3", itemId: "item_9", rowIndex: 0 }]);
+test("a hit goes by the entry's stable key, not the display key a streaming reply used", () => {
+  const entry = message("item_9", "the needle");
+  const recorded: ItemEntry = {
+    ...entry,
+    displayKey: "round:3",
+    item: { ...entry.item, transcriptKey: "recorded_9" },
+  };
+  expect(findHits([...turnRows("t", [recorded])], "needle")).toEqual([
+    { key: "recorded_9", itemId: "item_9", itemType: "agentMessage", rowIndex: 0 },
+  ]);
 });
 
 test("replies, prompts and user steers are searched as rendered Markdown, not raw source", () => {
@@ -241,7 +256,7 @@ test("replies, prompts and user steers are searched as rendered Markdown, not ra
       status: "completed",
     } as ItemModel,
   };
-  const rows = [turnRow("t", [message("a", reply), message("u", prompt, "userMessage"), userSteer])];
+  const rows = [...turnRows("t", [message("a", reply), message("u", prompt, "userMessage"), userSteer])];
   const keys = (query: string) => findHits(rows, query).map((hit) => hit.key);
   expect(keys("build failed in main.go, see the log")).toEqual(["a"]);
   expect(keys("keep my stars and my link")).toEqual(["u"]);
@@ -267,7 +282,7 @@ test("an in-progress reply searches auto-closed Markdown as its live row reads",
     const entry = message(id, "");
     return { ...entry, item: { ...entry.item, text: "", pendingText: [source], status: "inProgress" } };
   };
-  const rows = [turnRow("t", [live("bold", "the answer is **bo"), live("code", "type `needle")])];
+  const rows = [...turnRows("t", [live("bold", "the answer is **bo"), live("code", "type `needle")])];
   expect(findHits(rows, "is bo").map((hit) => hit.key)).toEqual(["bold"]);
   expect(findHits(rows, "**bo")).toEqual([]);
   expect(findHits(rows, "type needle").map((hit) => hit.key)).toEqual(["code"]);
@@ -320,9 +335,9 @@ test("messages, thoughts, actions, tool calls, steers, notices and warnings are 
 });
 
 test("a thought is searched by its rendered summary and its hit opens the thought", () => {
-  const rows = [turnRow("t", [reasoningEntry("r1", [["the **needle** sits here"]])])];
+  const rows = [...turnRows("t", [reasoningEntry("r1", [["the **needle** sits here"]])])];
   expect(findHits(rows, "needle sits here", { config: TOOLS })).toEqual([
-    { key: "r1", itemId: "r1", rowIndex: 0, opens: ["r1"] },
+    { key: "r1", itemId: "r1", itemType: "reasoning", rowIndex: 0, opens: ["r1"] },
   ]);
   // The summary's own formatting marks are not words on the page.
   expect(findHits(rows, "**needle**", { config: TOOLS })).toEqual([]);
@@ -331,7 +346,7 @@ test("a thought is searched by its rendered summary and its hit opens the though
 // A view that hides thinking traces shows only a placeholder, so the thought's
 // summary is not a match there (the chat preset).
 test("a thought is not searched where the chat view hides thinking traces", () => {
-  const rows = [turnRow("t", [reasoningEntry("r1", [["a hidden needle"]])])];
+  const rows = [...turnRows("t", [reasoningEntry("r1", [["a hidden needle"]])])];
   expect(findHits(rows, "needle", { config: CHAT })).toEqual([]);
   expect(findHits(rows, "needle", { config: TOOLS }).map((hit) => hit.key)).toEqual(["r1"]);
 });
@@ -340,9 +355,9 @@ test("a thought is not searched where the chat view hides thinking traces", () =
 // compact trace; it is read the same way and opens the same disclosure.
 test("a full-verbosity thought is searched by its summary", () => {
   const full = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
-  const rows = [turnRow("t", [reasoningEntry("r1", [["a needle thought"]], "item")])];
+  const rows = [...turnRows("t", [reasoningEntry("r1", [["a needle thought"]], "item")])];
   expect(findHits(rows, "needle thought", { config: full })).toEqual([
-    { key: "r1", itemId: "r1", rowIndex: 0, opens: ["r1"] },
+    { key: "r1", itemId: "r1", itemType: "reasoning", rowIndex: 0, opens: ["r1"] },
   ]);
 });
 
@@ -365,9 +380,9 @@ test("a folded notice run is searched over the rendered items and lands every me
   const rows = transcriptRowsForProjection(projectThread(model, config));
 
   expect(findHits(rows, "needle", { config })).toEqual([
-    { key: "a", itemId: "a", rowIndex: 0, opens: ["a"] },
-    { key: "a", itemId: "b", rowIndex: 0, opens: ["a"] },
-    { key: "a", itemId: "c", rowIndex: 0, opens: ["a"] },
+    { key: "a", itemId: "a", itemType: "systemMessage", rowIndex: 0, opens: ["a"] },
+    { key: "a", itemId: "b", itemType: "systemMessage", rowIndex: 0, opens: ["a"] },
+    { key: "a", itemId: "c", itemType: "systemMessage", rowIndex: 0, opens: ["a"] },
   ]);
 });
 
@@ -381,7 +396,7 @@ test("a scaffold is searched by its rendered Markdown, and a failed diagram foll
   const rows = transcriptRowsForProjection(projectThread(model, config));
 
   expect(findHits(rows, "bold instruction", { config })).toEqual([
-    { key: "p", itemId: "p", rowIndex: 0, opens: ["p"] },
+    { key: "p", itemId: "p", itemType: "systemMessage", rowIndex: 0, opens: ["p"] },
   ]);
   // The Markdown formatting marks are not words on the page.
   expect(findHits(rows, "**bold**", { config })).toEqual([]);
@@ -389,7 +404,7 @@ test("a scaffold is searched by its rendered Markdown, and a failed diagram foll
   expect(findHits(rows, "A-->B", { config, version: mermaidRenderVersion() })).toEqual([]);
   act(() => noteMermaidRender("graph TD; A-->B", "error"));
   expect(findHits(rows, "A-->B", { config, version: mermaidRenderVersion() })).toEqual([
-    { key: "p", itemId: "p", rowIndex: 0, opens: ["p"] },
+    { key: "p", itemId: "p", itemType: "systemMessage", rowIndex: 0, opens: ["p"] },
   ]);
 });
 
@@ -398,7 +413,7 @@ test("a scaffold is searched by its rendered Markdown, and a failed diagram foll
 // is not searched.
 test("a redacted thought is searched by its rendered label and summaries", () => {
   const rows = [
-    turnRow("t", [
+    ...turnRows("t", [
       redactedReasoning("r1", "Thought failed in main.go", [["the *needle* body"]], "raw needle that never renders"),
     ]),
   ];
@@ -410,16 +425,18 @@ test("a redacted thought is searched by its rendered label and summaries", () =>
 });
 
 test("an action is searched by its rationale and the hit opens its collapsed group", () => {
-  const rows = [turnRow("t", [intentEntry("c1", "list the repo"), intentEntry("c2", "grep for the needle")])];
+  const rows = [...turnRows("t", [intentEntry("c1", "list the repo"), intentEntry("c2", "grep for the needle")])];
   expect(findHits(rows, "grep for the needle", { config: COLLAPSED_INTENT })).toEqual([
-    { key: "intent:c2", itemId: "c2", rowIndex: 0, opens: ["intent-group:intent:c1"] },
+    { key: "intent:c2", itemId: "c2", itemType: "commandExecution", rowIndex: 0, opens: ["intent-group:intent:c1"] },
   ]);
   // A cross-turn action group names its own row id.
   const entries: IntentEntry[] = [intentEntry("c1", "list the repo"), intentEntry("c2", "grep for the needle")];
   const group: TranscriptBodyRow = {
     kind: "intentGroup",
     id: "intent-group:intent:c1",
+    turn: { id: "t", status: "completed", items: entries.map((entry) => entry.item) } as unknown as TurnModel,
     entries,
+    sourceTurnIndex: 0,
     sourceTurnIndexes: [0],
     sourceTurnIds: ["t"],
   };
@@ -429,14 +446,14 @@ test("an action is searched by its rationale and the hit opens its collapsed gro
 });
 
 test("an action row with no stated rationale is not searched by the projector's fallback", () => {
-  const rows = [turnRow("t", [rationaleLessAction("c1", "read_file", '{"file_path":"agent/tree.go"}')])];
+  const rows = [...turnRows("t", [rationaleLessAction("c1", "read_file", '{"file_path":"agent/tree.go"}')])];
   // The opened group shows read_file's own summary, never this neutral text.
   expect(findHits(rows, "action", { config: COLLAPSED_INTENT })).toEqual([]);
   expect(findHits(rows, "unavailable", { config: COLLAPSED_INTENT })).toEqual([]);
 });
 
 test("a suppressed action row is not searched, because it renders nothing", () => {
-  const rows = [turnRow("t", [suppressedAction("c1", "view the task list", '{"action":"view"}')])];
+  const rows = [...turnRows("t", [suppressedAction("c1", "view the task list", '{"action":"view"}')])];
   expect(findHits(rows, "view the task list", { config: COLLAPSED_INTENT })).toEqual([]);
 });
 
@@ -445,7 +462,7 @@ test("a suppressed action row is not searched, because it renders nothing", () =
 // the body - output, error, and the arguments a body renders.
 test("a tool call is searched where its row shows each text, and its hit opens what hides it", () => {
   const rows = [
-    turnRow("t", [
+    ...turnRows("t", [
       toolCallEntry("c1", {
         description: "list the sources",
         argumentsJSON: '{"command":"ls src"}',
@@ -466,20 +483,20 @@ test("a tool call is searched where its row shows each text, and its hit opens w
 
 test("a tool call inside a folded run opens the run before the call's own body", () => {
   const rows = [
-    turnRow("t", [
+    ...turnRows("t", [
       toolCallEntry("c1", { argumentsJSON: '{"command":"echo one"}', output: "one" }),
       toolCallEntry("c2", { argumentsJSON: '{"command":"echo two"}', output: "the needle" }),
       toolCallEntry("c3", { argumentsJSON: '{"command":"echo three"}', output: "three" }),
     ]),
   ];
   expect(findHits(rows, "needle", { config: TOOLS })).toEqual([
-    { key: "c2", itemId: "c2", rowIndex: 0, opens: ["run:c1", "c2"] },
+    { key: "c2", itemId: "c2", itemType: "commandExecution", rowIndex: 0, opens: ["run:c1", "c2"] },
   ]);
 });
 
 test("coloured tool output is searched with its terminal controls interpreted", () => {
   const rows = [
-    turnRow("t", [
+    ...turnRows("t", [
       toolCallEntry("c1", {
         argumentsJSON: '{"command":"make"}',
         output: "error \u001b[31mcode\u001b[0m here",
@@ -495,7 +512,7 @@ test("coloured tool output is searched with its terminal controls interpreted", 
 // the JSON around them - keys, braces, quotes - is not.
 test("argument values are searched where the row renders its arguments, and no JSON syntax is", () => {
   const rows = [
-    turnRow("t", [
+    ...turnRows("t", [
       toolCallEntry("c1", {
         toolName: "github: create_issue",
         argumentsJSON: JSON.stringify({ title: "Add needle support", labels: ["bug"] }),
@@ -510,7 +527,7 @@ test("argument values are searched where the row renders its arguments, and no J
 
 test("a suppressed tool call is not searched, because it renders nothing", () => {
   const rows = [
-    turnRow("t", [
+    ...turnRows("t", [
       toolCallEntry("c1", { toolName: "task_list", argumentsJSON: '{"action":"view"}', output: "needle" }),
     ]),
   ];
@@ -523,7 +540,7 @@ test("a delegate's clipped brief is searched where the intent line shows it", ()
   const shown = "alpha-brief";
   const clippedOff = "clippedneedle";
   const prompt = `${shown} ${"pad ".repeat(40)}${clippedOff}`;
-  const rows = [turnRow("t", [delegateAction("c1", prompt)])];
+  const rows = [...turnRows("t", [delegateAction("c1", prompt)])];
 
   expect(findHits(rows, shown, { config: COLLAPSED_INTENT }).map((hit) => [hit.itemId, hit.opens])).toEqual([
     ["c1", ["intent-group:intent:c1"]],
@@ -534,11 +551,13 @@ test("a delegate's clipped brief is searched where the intent line shows it", ()
 });
 
 test("a streaming thought's unclosed Markdown is read as its live row shows it", () => {
-  const live = [turnRow("t", [reasoningEntry("r1", [["check **the assumptions"]], "thinking", true)], "inProgress")];
+  const live = [
+    ...turnRows("t", [reasoningEntry("r1", [["check **the assumptions"]], "thinking", true)], "inProgress"),
+  ];
   expect(findHits(live, "check the assumptions", { config: TOOLS }).map((hit) => hit.key)).toEqual(["r1"]);
   // A settled thought shows the unbalanced marker literally, so the phrase
   // without it is not on screen.
-  const settled = [turnRow("t", [reasoningEntry("r1", [["check **the assumptions"]])])];
+  const settled = [...turnRows("t", [reasoningEntry("r1", [["check **the assumptions"]])])];
   expect(findHits(settled, "check the assumptions", { config: TOOLS })).toEqual([]);
 });
 
@@ -549,11 +568,11 @@ test("a thought a later item has overtaken is read settled, not live", () => {
   const thought = reasoningEntry("r1", [["check **the assumptions"]], "thinking", true);
   const reply = message("a1", "Answering now");
   const streaming: ProjectedEntry = { ...reply, item: { ...reply.item, status: "inProgress" } };
-  const overtaken = [turnRow("t", [thought, streaming], "inProgress")];
+  const overtaken = [...turnRows("t", [thought, streaming], "inProgress")];
   expect(findHits(overtaken, "check the assumptions", { config: TOOLS })).toEqual([]);
   expect(findHits(overtaken, "check **the assumptions", { config: TOOLS }).map((hit) => hit.key)).toEqual(["r1"]);
   // While the thought is still the turn's tail it reads live.
-  const tail = [turnRow("t", [thought], "inProgress")];
+  const tail = [...turnRows("t", [thought], "inProgress")];
   expect(findHits(tail, "check the assumptions", { config: TOOLS }).map((hit) => hit.key)).toEqual(["r1"]);
 });
 
@@ -562,7 +581,7 @@ test("a diagram's source is not searched once the reply shows the diagram instea
   const drawn = message("drawn", `The flow:\n\n${fence}mermaid\nflowchart TD\n  A --> B\n${fence}\n\nDone.`);
   // An unfinished fence still shows its source, as any code block does.
   const streaming = message("streaming", `The flow:\n\n${fence}mermaid\nflowchart TD\n  A --> B`);
-  const rows = [turnRow("t", [drawn, streaming])];
+  const rows = [...turnRows("t", [drawn, streaming])];
   expect(findHits(rows, "flowchart TD").map((hit) => hit.key)).toEqual(["streaming"]);
   expect(findHits(rows, "the flow").map((hit) => hit.key)).toEqual(["drawn", "streaming"]);
 });
@@ -573,7 +592,7 @@ test("a live Mermaid fence remains searchable until its real closing fence arriv
     const entry = message(id, "");
     return { ...entry, item: { ...entry.item, text: "", pendingText: [text], status: "inProgress" } };
   };
-  const rows = [turnRow("t", [live("open", source), live("closed", `${source}\n\`\`\``)])];
+  const rows = [...turnRows("t", [live("open", source), live("closed", `${source}\n\`\`\``)])];
   expect(findHits(rows, "flowchart TD").map((hit) => hit.key)).toEqual(["open"]);
 });
 
@@ -583,7 +602,7 @@ test("a live Mermaid fence remains searchable until its real closing fence arriv
 test("a fenced block's language label is on screen and searched", () => {
   const fence = "```";
   const reply = `Try this:\n\n${fence}go\nfunc main() {}\n${fence}\n\nThat is all.`;
-  const rows = [turnRow("t", [message("a", reply)])];
+  const rows = [...turnRows("t", [message("a", reply)])];
   expect(findHits(rows, "go").map((hit) => hit.key)).toEqual(["a"]);
   expect(findHits(rows, "func main").map((hit) => hit.key)).toEqual(["a"]);
   // The label is its own word, so it does not run on into the code.
@@ -593,7 +612,7 @@ test("a fenced block's language label is on screen and searched", () => {
 test("a character reference in a reply or prompt is searched as the character it shows", () => {
   const reply = "The R&amp;D report costs &#36;5 &lt;today&gt;.\n\n`a &amp; b` stays code, and \\&amp; stays escaped.";
   const rows = [
-    turnRow("t", [message("a", reply), message("u", "typed &amp; rendered, `kept &amp; literal`", "userMessage")]),
+    ...turnRows("t", [message("a", reply), message("u", "typed &amp; rendered, `kept &amp; literal`", "userMessage")]),
   ];
   const keys = (query: string) => findHits(rows, query).map((hit) => hit.key);
   expect(keys("R&D report costs $5 <today>")).toEqual(["a"]);
@@ -607,28 +626,32 @@ test("a character reference in a reply or prompt is searched as the character it
   expect(keys("&amp; stays escaped")).toEqual(["a"]);
   expect(keys("kept &amp; literal")).toEqual(["u"]);
   // An unterminated reference stays literal in the rendered reply.
-  const malformed = [turnRow("t", [message("unfinished", "costs &#36")])];
+  const malformed = [...turnRows("t", [message("unfinished", "costs &#36")])];
   expect(findHits(malformed, "$")).toEqual([]);
   expect(findHits(malformed, "&#36").map((hit) => hit.key)).toEqual(["unfinished"]);
 });
 
-test("the current match is found again by its message, whatever key that message goes by", () => {
+test("the current match is found again by its message, whatever key that message went by", () => {
   const reply = (id: string, text: string, fields: Partial<ItemModel> = {}, displayKey?: string): ItemEntry => {
     const entry = message(id, text);
     return { ...entry, displayKey, item: { ...entry.item, ...fields } };
   };
-  const hitsOf = (...entries: ItemEntry[]) => findHits([turnRow("t", entries)], "needle");
+  const hitsOf = (...entries: ItemEntry[]) => findHits([...turnRows("t", entries)], "needle");
 
-  // The same item under a new key: an earlier reply of its round took the round's key.
+  // A recorded reply's stable key never moves, so the item id and its key
+  // agree; a chosen key from before the settle resolves by item id.
   const renamed = hitsOf(reply("first", "needle one", {}, "round:r1"), reply("second", "needle two"));
   expect(indexOfMatch(renamed, { key: "round:r1", itemId: "second" })).toBe(1);
-  // The key now belongs to a different reply and the chosen one is not loaded.
+  // The chosen reply is not loaded, and its old display key names no hit.
   const taken = hitsOf(reply("second", "needle two", {}, "round:r1"));
   expect(indexOfMatch(taken, { key: "round:r1", itemId: "first" })).toBe(-1);
 
-  // A streamed reply being recorded keeps its key and takes a new item.
-  const recorded = hitsOf(reply("m1", "needle streamed", {}, "round:r2"));
-  expect(indexOfMatch(recorded, { key: "round:r2", itemId: "stream:r2/0:agentMessage" })).toBe(0);
+  // A streamed reply being recorded keeps its round, and the recorded reply
+  // that replaced it is found there.
+  const recorded = hitsOf(reply("m1", "needle streamed", { roundId: "r2" }, "round:r2"));
+  expect(
+    indexOfMatch(recorded, { key: "stream:r2/0:agentMessage", itemId: "stream:r2/0:agentMessage", roundId: "r2" }),
+  ).toBe(0);
 
   // An overlay id names live state no refresh can bring back, unlike a
   // recorded item id, whatever it looks like.
@@ -656,6 +679,27 @@ test("the current match is found again by its message, whatever key that message
   ).toBe(-1);
 });
 
+test("settling a streamed reply lands on the reply, never on the round's thought", () => {
+  const reply = (id: string, text: string): ItemEntry => {
+    const entry = message(id, text);
+    return { ...entry, item: { ...entry.item, roundId: "r2" } };
+  };
+  const rows = turnRows("t", [
+    reasoningEntry("thought", [["needle reasoning"]], "item"),
+    reply("first", "needle one"),
+    reply("second", "needle two"),
+  ]);
+  const hits = findHits(rows, "needle");
+  expect(hits.map((hit) => hit.itemType)).toEqual(["reasoning", "agentMessage", "agentMessage"]);
+  const settled = indexOfMatch(hits, {
+    key: "stream:r2/0:agentMessage",
+    itemId: "stream:r2/0:agentMessage",
+    roundId: "r2",
+  });
+  expect(hits[settled]?.itemType).toBe("agentMessage");
+  expect(hits[settled]?.itemId).toBe("first");
+});
+
 beforeEach(() => {
   resetMermaidRenderStateForTests();
 });
@@ -666,7 +710,7 @@ test("a failed diagram's source becomes searchable when it falls back to code", 
   const fence = "```";
   const source = "flowchart TD\n  A --> secretNode";
   const reply = `The flow:\n\n${fence}mermaid\n${source}\n${fence}\n\nDone.`;
-  const rows = [turnRow("t", [message("drawn", reply)])];
+  const rows = [...turnRows("t", [message("drawn", reply)])];
   expect(findHits(rows, "secretNode")).toEqual([]);
   act(() => noteMermaidRender(source, "error"));
   expect(findHits(rows, "secretNode").map((hit) => hit.key)).toEqual(["drawn"]);
@@ -681,7 +725,7 @@ test("a failed diagram's language header becomes searchable too", () => {
   const fence = "```";
   const source = "flowchart TD\n  A --> secretNode";
   const reply = `The flow:\n\n${fence}mermaid\n${source}\n${fence}\n\nDone.`;
-  const rows = [turnRow("t", [message("drawn", reply)])];
+  const rows = [...turnRows("t", [message("drawn", reply)])];
   expect(findHits(rows, "mermaid")).toEqual([]);
   act(() => noteMermaidRender(source, "error"));
   expect(findHits(rows, "mermaid").map((hit) => hit.key)).toEqual(["drawn"]);
@@ -696,7 +740,7 @@ test("a thought's failed diagram source becomes searchable when it falls back to
   const fence = "```";
   const source = "flowchart TD\n  A --> thoughtNode";
   const summary = `The flow:\n\n${fence}mermaid\n${source}\n${fence}\n\nDone.`;
-  const rows = [turnRow("t", [reasoningEntry("r1", [[summary]])])];
+  const rows = [...turnRows("t", [reasoningEntry("r1", [[summary]])])];
   // First read warms the thought's cache while the diagram still renders.
   expect(findHits(rows, "thoughtNode", { config: TOOLS })).toEqual([]);
   act(() => noteMermaidRender(source, "error"));
@@ -802,7 +846,13 @@ test("a delegate card is searched by its report and opens the card, never by its
   const item = { ...(notificationWireItem("delegate-reported") as unknown as ItemModel), id: "steer", turnId: "t" };
   const rows = steerRows([item]);
   expect(findHits(rows, "the settle pass now waits for the drain", { config: TOOLS, sessionRef: "ref_a" })).toEqual([
-    { key: "steer", itemId: "steer", rowIndex: 0, opens: ["notification:ref_a:dlg_1:steer:0"] },
+    {
+      key: "steer",
+      itemId: "steer",
+      itemType: "steering",
+      rowIndex: 0,
+      opens: ["notification:ref_a:dlg_1:steer:0"],
+    },
   ]);
   // Markdown marks are not words on the page.
   expect(findHits(rows, "**settle**", { config: TOOLS })).toEqual([]);
@@ -841,7 +891,9 @@ test("a static delegate head is searched by its visible words and opens no discl
       delegateCard({ kind: "reported", message: "", metadata: { outcome: "stopped", reason: "stopped_by_parent" } }),
     ),
   ]);
-  expect(findHits(rows, "Ledger audit", { config: TOOLS })).toEqual([{ key: "steer", itemId: "steer", rowIndex: 0 }]);
+  expect(findHits(rows, "Ledger audit", { config: TOOLS })).toEqual([
+    { key: "steer", itemId: "steer", itemType: "steering", rowIndex: 0 },
+  ]);
   expect(findHits(rows, 'delegate_id="dlg_7"', { config: TOOLS })).toEqual([]);
 });
 
@@ -939,7 +991,14 @@ test("quiet_yield demoted commentary is searchable standalone and inside a quiet
   });
   const standaloneRows = projectedRows([quietItem("qy_single", "turn_1", "quokka-single")]);
   expect(findHits(standaloneRows, "quokka-single", { config: TOOLS })).toEqual([
-    { key: "qy_single", itemId: "qy_single", rowIndex: 0, opens: ["qy_single"], opensIgnoreBaseline: true },
+    {
+      key: "qy_single",
+      itemId: "qy_single",
+      itemType: "systemMessage",
+      rowIndex: 0,
+      opens: ["qy_single"],
+      opensIgnoreBaseline: true,
+    },
   ]);
 
   const model: ThreadModel = {
@@ -952,7 +1011,14 @@ test("quiet_yield demoted commentary is searchable standalone and inside a quiet
   };
   const groupedRows = transcriptRowsForProjection(projectThread(model, TOOLS));
   expect(findHits(groupedRows, "quokka-grouped", { config: TOOLS })).toEqual([
-    { key: "qy_2", itemId: "qy_2", rowIndex: 0, opens: ["quiet-yield-group:qy_1", "qy_2"], opensIgnoreBaseline: true },
+    {
+      key: "qy_2",
+      itemId: "qy_2",
+      itemType: "systemMessage",
+      rowIndex: 0,
+      opens: ["quiet-yield-group:qy_1", "qy_2"],
+      opensIgnoreBaseline: true,
+    },
   ]);
 
   const completedNotif = notificationWireItem("job-shell-completed");
@@ -991,12 +1057,20 @@ test("quiet_yield demoted commentary is searchable standalone and inside a quiet
   const fullOpts = { config: FULL, sessionRef: "ref_a" };
   const groupId = "quiet-yield-group:r_1";
   expect(findHits(fullRows, "quokka-thought", fullOpts)).toEqual([
-    { key: "r_1", itemId: "r_1", rowIndex: 0, opens: [groupId, "r_1"], opensIgnoreBaseline: true },
+    {
+      key: "r_1",
+      itemId: "r_1",
+      itemType: "reasoning",
+      rowIndex: 0,
+      opens: [groupId, "r_1"],
+      opensIgnoreBaseline: true,
+    },
   ]);
   expect(findHits(fullRows, "Run the agent tests", fullOpts)).toEqual([
     {
       key: "steer_1",
       itemId: "steer_1",
+      itemType: "steering",
       rowIndex: 0,
       opens: [groupId, "notification:ref_a:job_7:steer_1:0"],
       opensIgnoreBaseline: true,
@@ -1006,13 +1080,21 @@ test("quiet_yield demoted commentary is searchable standalone and inside a quiet
     {
       key: "steer_1",
       itemId: "steer_1",
+      itemType: "steering",
       rowIndex: 0,
       opens: [groupId, "notification:ref_a:job_7:steer_1:0"],
       opensIgnoreBaseline: true,
     },
   ]);
   expect(findHits(fullRows, "quokka-commentary", fullOpts)).toEqual([
-    { key: "qy_w2", itemId: "qy_w2", rowIndex: 0, opens: [groupId, "qy_w2"], opensIgnoreBaseline: true },
+    {
+      key: "qy_w2",
+      itemId: "qy_w2",
+      itemType: "systemMessage",
+      rowIndex: 0,
+      opens: [groupId, "qy_w2"],
+      opensIgnoreBaseline: true,
+    },
   ]);
 
   const housekeepingConfig = makeTranscriptDisplayConfig(
@@ -1052,12 +1134,20 @@ test("quiet_yield demoted commentary is searchable standalone and inside a quiet
   const hkRows = transcriptRowsForProjection(projectThread(housekeepingModel, housekeepingConfig));
   const hkOpts = { config: housekeepingConfig, sessionRef: "ref_a" };
   expect(findHits(hkRows, "quokka-timing", hkOpts)).toEqual([
-    { key: "rt_1", itemId: "rt_1", rowIndex: 0, opens: ["quiet-yield-group:rt_1"], opensIgnoreBaseline: true },
+    {
+      key: "rt_1",
+      itemId: "rt_1",
+      itemType: "systemMessage",
+      rowIndex: 0,
+      opens: ["quiet-yield-group:rt_1"],
+      opensIgnoreBaseline: true,
+    },
   ]);
   expect(findHits(hkRows, "quokka-notes", hkOpts)).toEqual([
     {
       key: "notes_1",
       itemId: "notes_1",
+      itemType: "systemMessage",
       rowIndex: 0,
       opens: ["quiet-yield-group:rt_1", "notes_1"],
       opensIgnoreBaseline: true,

@@ -1010,14 +1010,14 @@ export class Driver {
     return `(() => document.body.innerText.length + "|" + document.body.innerText.slice(-4000))()`;
   }
 
-  // Every rendered turn-block's text, truncated per block. Used by failure
-  // reporting: a wait on a turn-block says only that nothing matched, while
+  // Every rendered transcript row's text, truncated per row. Used by failure
+  // reporting: a wait on a row says only that nothing matched, while
   // this says what the transcript actually contained -- in the session the
   // report is about when it is given a ref (see paneOrDocumentExpr).
   transcriptBlocksExpr(ref = null) {
     return `(() => { const root = ${this.paneOrDocumentExpr(ref)};
       if (!root) return null;
-      return [...root.querySelectorAll("[data-testid='turn-block']")].map((el) => (el.textContent ?? "").slice(0, 240)); })()`;
+      return [...root.querySelectorAll("[data-testid='transcript-row']")].map((el) => (el.textContent ?? "").slice(0, 240)); })()`;
   }
 
   durableRecordsExpr() {
@@ -1590,7 +1590,7 @@ export class Driver {
     })()`;
   }
 
-  // The turn-block ids this session's pane currently renders. Captured before
+  // The turn ids this session's pane currently renders. Captured before
   // the release that will dispatch a continuation leg, this is the baseline
   // that tells waitForContinuationReply which turns existed while that leg was
   // still undispatched -- see it for why that baseline is the wait's proof.
@@ -1608,7 +1608,10 @@ export class Driver {
     return `(() => {
       const pane = ${this.paneScopeExpr(ref)};
       if (!pane) return null;
-      return [...pane.querySelectorAll("[data-testid='turn-block']")].map((el) => el.getAttribute("data-turn-id"));
+      const ids = [...pane.querySelectorAll("[data-testid='transcript-row']")]
+        .map((el) => el.getAttribute("data-turn-id"))
+        .filter((id) => id !== null);
+      return [...new Set(ids)];
     })()`;
   }
 
@@ -1645,7 +1648,7 @@ export class Driver {
     return this.readTurnIdBaseline(this.turnIdsExpr(ref), `turnIds(${ref})`);
   }
 
-  // Every transcript wait below reads rendered turn-blocks. The transcript is
+  // Every transcript wait below reads rendered transcript rows. The transcript is
   // a VIRTUAL list: it mounts the rows near the reader's position plus a small
   // overscan, and by design it does not follow new rows for a reader who is
   // away from the bottom (the jump-to-latest pill is the affordance for that
@@ -1735,12 +1738,19 @@ export class Driver {
       const pane = ${this.paneScopeExpr(ref)};
       if (!pane) return null;
       const before = new Set(${JSON.stringify(turnsBefore)});
-      return [...pane.querySelectorAll("[data-testid='turn-block']")].some((el) => {
+      const texts = new Map();
+      for (const el of pane.querySelectorAll("[data-testid='transcript-row']")) {
         const id = el.getAttribute("data-turn-id");
-        if (!id || before.has(id)) return false;
-        const block = el.textContent ?? "";
+        if (!id) continue;
+        // A turn can arrive in several rows (its split prelude and its reply),
+        // so the leg's text and its reply are only adjacent in the turn's
+        // concatenated text, never guaranteed within one row.
+        texts.set(id, (texts.get(id) ?? "") + (el.textContent ?? ""));
+      }
+      for (const [id, block] of texts) {
+        if (before.has(id)) continue;
         const at = block.indexOf(${JSON.stringify(text)});
-        if (at < 0) return false;
+        if (at < 0) continue;
         // The reply must follow the continuation TEXT, not merely follow its
         // first character: slice from the end of the run itself ('at + 1'
         // scanned the continuation's own tail, harmless only while the two
@@ -1748,8 +1758,9 @@ export class Driver {
         // the reply sentinel would release on the input's own text, before the
         // continuation leg's reply existed, which is exactly the premature
         // release this wait was rewritten to prevent).
-        return block.slice(at + ${text.length}).includes(${JSON.stringify(REPLY_TEXT)});
-      }) ? true : null; })()`;
+        if (block.slice(at + ${text.length}).includes(${JSON.stringify(REPLY_TEXT)})) return true;
+      }
+      return null; })()`;
     try {
       await this.waitPage(this.withTranscriptTail(ref, expr), {
         timeoutMs,
@@ -1874,7 +1885,7 @@ export class Driver {
   }
 
   // turnTextsExpr evaluates to one session's mounted transcript text per turn:
-  // the pane's turn-blocks that share a data-turn-id, concatenated, because a
+  // the pane's rows that share a data-turn-id, concatenated, because a
   // turn can render as several segments (TranscriptBody's turnRow). Scoped to
   // the pane because turn ids are session-local and two sessions are mounted.
   // Only the rows near the READER are mounted, and which ones changes with the
@@ -1884,7 +1895,7 @@ export class Driver {
   turnTextsExpr(ref) {
     return `(() => { const byTurn = new Map();
       const pane = ${this.paneScopeExpr(ref)};
-      for (const el of pane ? pane.querySelectorAll("[data-testid='turn-block']") : []) {
+      for (const el of pane ? pane.querySelectorAll("[data-testid='transcript-row']") : []) {
         const id = el.getAttribute("data-turn-id");
         byTurn.set(id, (byTurn.get(id) ?? "") + (el.textContent ?? ""));
       }
@@ -1927,15 +1938,15 @@ export class Driver {
   // session gets diagnosed using another session's turns or queue).
   async dumpPageState(ref, error) {
     const [blocks, blockItems, queue, composer] = await Promise.all([
-      evaluate(this.send, this.transcriptBlocksExpr(ref)).catch((e) => `turn-block read failed: ${e}`),
-      evaluate(this.send, this.transcriptBlockItemsExpr(ref)).catch((e) => `turn-block items read failed: ${e}`),
+      evaluate(this.send, this.transcriptBlocksExpr(ref)).catch((e) => `transcript row read failed: ${e}`),
+      evaluate(this.send, this.transcriptBlockItemsExpr(ref)).catch((e) => `transcript row items read failed: ${e}`),
       evaluate(this.send, this.queueStripExpr(ref)).catch((e) => `queue read failed: ${e}`),
       evaluate(this.send, this.composerStateExpr(ref)).catch((e) => `composer read failed: ${e}`),
     ]);
     return new Error(
       `${error instanceof Error ? error.message : String(error)}\n` +
-        `  transcript turn-blocks: ${JSON.stringify(blocks)}\n` +
-        `  turn-block items (id: testids): ${JSON.stringify(blockItems)}\n` +
+        `  transcript rows: ${JSON.stringify(blocks)}\n` +
+        `  transcript row items (id: testids): ${JSON.stringify(blockItems)}\n` +
         `  queue strip: ${JSON.stringify(queue)}\n` +
         `  composer: ${JSON.stringify(composer)}`,
     );
@@ -1948,7 +1959,7 @@ export class Driver {
     return `(() => {
       const pane = ${this.paneScopeExpr(ref)};
       if (!pane) return null;
-      return [...pane.querySelectorAll("[data-testid='turn-block']")].map((el) => ({
+      return [...pane.querySelectorAll("[data-testid='transcript-row']")].map((el) => ({
         id: el.getAttribute("data-turn-id"),
         items: [...el.querySelectorAll("[data-testid]")].map((n) => n.getAttribute("data-testid")),
       }));
@@ -1956,7 +1967,7 @@ export class Driver {
   }
 
   // waitForTranscriptInput waits for `text` to appear in a rendered
-  // turn-block. On timeout it dumps what the transcript, the queue strip and
+  // row. On timeout it dumps what the transcript, the queue strip and
   // the composer actually showed: this condition is fed by a daemon push, so
   // the useful question when it fails is not "how long did we wait" but
   // "which of a late render, a queue-routed submit, or a wrong-session pane
@@ -2176,7 +2187,7 @@ async function runInlineEditing(driver) {
   // sentinel, so only the turn carrying this sentence is evidence of its reply.
   await driver.waitForReply(ref, TWO_SKILLS);
   await driver.waitPage(
-    `(() => [...document.querySelectorAll("[data-testid='turn-block']")].some((el) => el.textContent.includes(${JSON.stringify(TWO_SKILLS)})) ? true : null)()`,
+    `(() => [...document.querySelectorAll("[data-testid='transcript-row']")].some((el) => el.textContent.includes(${JSON.stringify(TWO_SKILLS)})) ? true : null)()`,
     { label: "exact two-reference sentence in visible transcript" },
   );
 }

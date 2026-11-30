@@ -29,6 +29,10 @@ import {
 } from "./jobLogWindow";
 import styles from "./transcript.module.css";
 
+// One job-output line. Stable across renders so an ordinary update does not
+// invalidate the virtualizer's measured offscreen rows.
+const estimateJobLogRow = () => 20;
+
 const CLASS = {
   body: requireClass(styles.body, "transcript.module.css", "body"),
   joblogCommand: requireClass(styles.joblogCommand, "transcript.module.css", "joblogCommand"),
@@ -398,7 +402,7 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
           <VirtualList
             count={rows.length}
             dynamic
-            estimateSize={() => 20}
+            estimateSize={estimateJobLogRow}
             anchorToEnd
             ref={list}
             onChange={onListChange}

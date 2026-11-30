@@ -99,6 +99,20 @@ function isIndependentVerticalScroller(el: Element): boolean {
 }
 
 /**
+ * Whether an independent vertical scroller between `target` and `port` has any
+ * room left in `direction`, so it answers the input and the port never sees it.
+ */
+function nestedScrollerAnswers(port: HTMLElement, target: EventTarget | null, direction: ScrollDirection): boolean {
+  // A popout's elements belong to another realm, not the opener's Element.
+  let node = target !== null && (target as Node).nodeType === 1 ? (target as Element) : null;
+  while (node !== null && node !== port) {
+    if (isIndependentVerticalScroller(node) && hasRoomToScroll(node, direction)) return true;
+    node = node.parentElement;
+  }
+  return false;
+}
+
+/**
  * Can a vertical input landing on `target` actually move `port`? Two ways it
  * cannot:
  *
@@ -150,11 +164,20 @@ export function verticalInputCanMovePort(
   direction: ScrollDirection,
 ): boolean {
   if (!portCanScroll(portMetrics, direction)) return false;
-  // A popout's elements belong to another realm, not the opener's Element.
-  let node = target !== null && (target as Node).nodeType === 1 ? (target as Element) : null;
-  while (node !== null && node !== port) {
-    if (isIndependentVerticalScroller(node) && hasRoomToScroll(node, direction)) return false;
-    node = node.parentElement;
-  }
-  return true;
+  return !nestedScrollerAnswers(port, target, direction);
+}
+
+/**
+ * Whether an upward input is asking an already-at-top port for more history.
+ * The port cannot scroll further, so no scroll event will carry the request;
+ * the caller forwards it to paging instead. A nested scroller with room still
+ * answers the input itself.
+ */
+export function upwardInputAtPortTop(
+  port: HTMLElement,
+  portMetrics: ScrollMetrics,
+  target: EventTarget | null,
+): boolean {
+  if (portMetrics.scrollTop > 0) return false;
+  return !nestedScrollerAnswers(port, target, -1);
 }

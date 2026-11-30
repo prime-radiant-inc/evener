@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, test } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
-import { readResponse, turnFixture } from "../panes/session/sessionTestUtils";
+import { readResponse, renderedTurnIds, turnFixture } from "../panes/session/sessionTestUtils";
 import { writeSeenWatermark } from "../panes/session/transcript/flow/seenWatermark";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
@@ -145,7 +145,7 @@ test.each(ENTRIES)("with the preference off, %s keeps the live end", async (entr
 
   await openFrom(entry);
 
-  await waitFor(() => expect(screen.getAllByTestId("turn-block").length).toBe(2));
+  await waitFor(() => expect(renderedTurnIds()).toEqual(["turn_1", "turn_2"]));
   expect(screen.queryByTestId("new-content-pill")).toBeNull();
 });
 
@@ -155,9 +155,9 @@ test.each(ENTRIES)("with the preference on, %s lands at the first unread reply",
 
   await openFrom(entry);
 
-  await waitFor(() => expect(screen.getAllByTestId("turn-block").length).toBe(2));
+  await waitFor(() => expect(renderedTurnIds()).toEqual(["turn_1", "turn_2"]));
   expect(screen.getByTestId("new-content-pill")).toBeTruthy();
-  expect(screen.getByTestId("seen-divider").closest('[data-testid="turn-block"]')?.getAttribute("data-turn-id")).toBe(
-    "turn_2",
-  );
+  expect(
+    screen.getByTestId("seen-divider").closest('[data-testid="transcript-row"]')?.getAttribute("data-turn-id"),
+  ).toBe("turn_2");
 });

@@ -704,7 +704,7 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
     };
     writeComposerDraft(originRef, structuredDraft);
 
-    const geometry = { width: 760, viewportHeight: 400, rowHeights: Array.from({ length: 5 }, () => 600) };
+    const geometry = { width: 760, viewportHeight: 400, rowHeights: Array.from({ length: 10 }, () => 600) };
     const external = installTranscriptGeometry((element) => {
       const id = element.closest<HTMLElement>("[data-reading-reader]")?.dataset.readingReader;
       return id ? (geometryByReader.get(id) ?? geometry) : geometry;
@@ -821,7 +821,7 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
         geometryByReader.set(paneId, {
           width: 760,
           viewportHeight: 400,
-          rowHeights: Array.from({ length: 5 }, () => 600),
+          rowHeights: Array.from({ length: 10 }, () => 600),
         });
         await act(async () => external.notify());
         const readerPort = await portFor(paneId);
@@ -837,13 +837,15 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
         expect(visibleAnchor.getBoundingClientRect().top - readerPort.getBoundingClientRect().top).toBe(expectedOffset);
         return { port: readerPort, anchorId: id, anchorOffset: expectedOffset, scrollTop };
       };
-      const originGeometry = { width: 760, viewportHeight: 400, rowHeights: Array.from({ length: 5 }, () => 600) };
+      const originGeometry = { width: 760, viewportHeight: 400, rowHeights: Array.from({ length: 10 }, () => 600) };
       geometryByReader.set(originPaneId, originGeometry);
       await act(async () => external.notify());
       const port = await portFor(originPaneId);
       await waitFor(() => expect(port.clientHeight).toBe(400));
       await act(async () => {
         fireEvent.wheel(port, { deltaY: 700 });
+        // One row per turn: this reader's five turns form five 600px rows, so
+        // 750px of scroll puts entry-1 (top 600) 150px above the viewport top.
         port.scrollTop = 750;
         fireEvent.scroll(port);
       });

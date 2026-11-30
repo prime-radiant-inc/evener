@@ -1,5 +1,5 @@
-import type { ItemModel, ProjectedEntry, ProjectedTurn, ThreadModel, TurnModel } from "@evener/appwire-client";
-import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
+import type { ItemModel, ProjectedEntry, ThreadModel, TranscriptProjection, TurnModel } from "@evener/appwire-client";
+import { makeTranscriptDisplayConfig, scopedDisclosureId } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef, type ReactNode } from "react";
@@ -14,7 +14,7 @@ import { resetThreadsStoreForTests } from "../../../stores/threads";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
 import type { VirtualListHandle } from "../../../widgets";
-import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
+import { resetDisclosureStoreForTests, setDisclosureOpen } from "../../../widgets/disclosure/disclosureStore";
 import Session from "../Session";
 // Registers the tool descriptors (fsTools' read_file is fold: "quiet") the
 // same way the real session pane does - through TurnBlock's side-effect
@@ -25,12 +25,13 @@ import {
   captureTranscriptView,
   resetTranscriptViewRegistryForTests,
 } from "./flow/transcriptViewRegistry";
-import { readingPointOffset } from "./flow/viewAnchor";
+import { positionForAnchor, readingPointOffset } from "./flow/viewAnchor";
 import {
   TranscriptBody,
-  type TranscriptTurnRow,
+  type TranscriptBodyRow,
   transcriptAnchorEntriesForRows,
-  transcriptRunDisclosureIdsForRows,
+  transcriptEligibleDisclosureIdsForRows,
+  transcriptRowsForProjection,
 } from "./TranscriptBody";
 import { mountReaderScene, readerTouch, readerWireTurns } from "./transcriptReaderTestUtils";
 import { holdReaderFrames, installTranscriptGeometry } from "./transcriptReadingGeometryTestUtils";
@@ -513,7 +514,13 @@ function toolItem(id: string, toolName: string, status = "completed"): ItemModel
   } as ItemModel;
 }
 
-function turnRow(items: ItemModel[], status: string): TranscriptTurnRow {
+// The item-level rows the body renders, derived from a real projection so
+// folding and grouping are decided by the same code the transcript uses.
+function turnProjection(
+  items: ItemModel[],
+  status: string,
+  eligibleDisclosureIds: readonly string[] = [],
+): TranscriptProjection {
   const source: TurnModel = { id: "t1", status, items } as TurnModel;
   const entries: ProjectedEntry[] = items.map((item, sourceIndex) => ({
     kind: "item",
@@ -523,8 +530,15 @@ function turnRow(items: ItemModel[], status: string): TranscriptTurnRow {
     item,
     isMessage: false,
   }));
-  const turn: ProjectedTurn = { id: "t1", source, entries, visibleItems: items };
-  return { kind: "turn", id: "t1", turn, sourceTurnIndex: 0, showTurnSeparator: true };
+  return {
+    turns: [{ id: "t1", source, entries, visibleItems: items }],
+    metadata: {},
+    eligibleDisclosureIds,
+  } as unknown as TranscriptProjection;
+}
+
+function turnRows(items: ItemModel[], status: string): readonly TranscriptBodyRow[] {
+  return transcriptRowsForProjection(turnProjection(items, status));
 }
 
 // roborev on PR #947: TurnBlock renders a folded run under ONE anchor
@@ -533,15 +547,40 @@ function turnRow(items: ItemModel[], status: string): TranscriptTurnRow {
 // restore after a remount looks for an id that is not in the DOM.
 test("a settled run of quiet tool calls registers one anchor under the run id", () => {
   const items = [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")];
-  const anchors = transcriptAnchorEntriesForRows([turnRow(items, "completed")]);
+  const anchors = transcriptAnchorEntriesForRows(turnRows(items, "completed"));
   // members: the ids the run stands in for, so a focus or scroll position
   // captured on the second or third call still resolves to the run.
-  expect(anchors).toEqual([{ id: "run:a", sourceIndex: 0, index: 0, isMessage: false, members: ["a", "b", "c"] }]);
+  expect(anchors).toEqual([
+    { id: "run:a", sourceIndex: 0, index: 0, isMessage: false, sourceItemId: "a", members: ["a", "b", "c"] },
+  ]);
+});
+
+test("a capture on a later Intent action resolves to the run its calls fold into", () => {
+  const items = [
+    { ...toolItem("a", "read_file"), transcriptKey: "key-a" },
+    { ...toolItem("b", "read_file"), transcriptKey: "key-b" },
+    { ...toolItem("c", "glob"), transcriptKey: "key-c" },
+  ];
+  const anchors = transcriptAnchorEntriesForRows(turnRows(items, "completed"));
+  // Intent names an action `intent:<item id>` while the run's anchor is keyed
+  // by its first call's item id, so each member answers to both identities.
+  expect(anchors).toEqual([
+    {
+      id: "run:a",
+      sourceIndex: 0,
+      index: 0,
+      isMessage: false,
+      sourceItemId: "a",
+      members: ["key-a", "a", "key-b", "b", "key-c", "c"],
+    },
+  ]);
+  const positions = anchors.map((anchor) => ({ ...anchor, offset: 0 }));
+  expect(positionForAnchor({ id: "intent:b", sourceIndex: 1 }, positions)?.id).toBe("run:a");
 });
 
 test("a live turn registers every entry, matching the rows TurnBlock renders while the agent works", () => {
   const items = [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")];
-  const anchors = transcriptAnchorEntriesForRows([turnRow(items, "inProgress")]);
+  const anchors = transcriptAnchorEntriesForRows(turnRows(items, "inProgress"));
   expect(anchors.map((anchor) => anchor.id)).toEqual(["a", "b", "c"]);
 });
 
@@ -552,7 +591,7 @@ test("a tool with no fold policy keeps its own anchor and breaks the run", () =>
     toolItem("c", "read_file"),
     toolItem("d", "glob"),
   ];
-  const anchors = transcriptAnchorEntriesForRows([turnRow(items, "completed")]);
+  const anchors = transcriptAnchorEntriesForRows(turnRows(items, "completed"));
   expect(anchors.map((anchor) => anchor.id)).toEqual(["a", "b", "c", "d"]);
 });
 
@@ -561,8 +600,16 @@ test("a tool with no fold policy keeps its own anchor and breaks the run", () =>
 // knows source item ids, not the run:<first> ids ToolRunGroup mints.
 test("a settled run's disclosure id joins the Full-baseline inventory; a live turn adds none", () => {
   const items = [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")];
-  expect(transcriptRunDisclosureIdsForRows([turnRow(items, "completed")])).toEqual(["run:a"]);
-  expect(transcriptRunDisclosureIdsForRows([turnRow(items, "inProgress")])).toEqual([]);
+  // The inventory is the projector's eligible item keys plus the ids the
+  // rendered rows own; a settled run owns its folded id, a live turn owns none.
+  const inventory = (status: string) => {
+    const projection = turnProjection(items, status, ["a", "b", "c"]);
+    return transcriptEligibleDisclosureIdsForRows(transcriptRowsForProjection(projection), projection);
+  };
+  // The run owns its folded id, and each member owns the body id its renderer
+  // keys by plus the summary id a command execution adds.
+  expect(inventory("completed")).toEqual(["run:a", "a", "summary:a", "b", "summary:b", "c", "summary:c"]);
+  expect(inventory("inProgress").some((id) => id.startsWith("run:"))).toBe(false);
 });
 
 // The behaviour that inventory buys: close a folded run in Full, leave Full,
@@ -599,6 +646,952 @@ test("re-entering Full view reopens a run the reader closed there", () => {
   rerender(view("tools"));
   rerender(view("full"));
   expect(run().open).toBe(true);
+});
+
+test("an expanded tool run keeps the reading call in place when an older page prepends into it", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 1000, 0],
+    entryBoxes: {
+      '[data-view-anchor-id="b"]': { top: 100, height: 40 },
+      '[data-view-anchor-id="c"]': { top: 200, height: 40 },
+      '[data-view-anchor-id="d"]': { top: 300, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map((id) => toolItem(id, "read_file")),
+  });
+  const base = { ...makeTranscriptPreviewModel(), turns: [turnWith(["b", "c", "d"])] };
+  const body = (ids: readonly string[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [turnWith(ids)] }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="readOnly"
+      disclosureScope="run-prepend"
+      viewId="run-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(["b", "c", "d"]));
+    await act(async () => external.notify());
+    const summary = screen.getByTestId("tool-run").querySelector("summary");
+    if (summary === null) throw new Error("the run rendered no summary");
+    fireEvent.click(summary);
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    // An open run mounts its members, so the reader's line can resolve to the
+    // surviving call rather than only the run's summary.
+    expect(port.querySelector('[data-view-anchor-id="b"]')).not.toBeNull();
+    await act(async () => {
+      port.scrollTop = 120;
+      fireEvent.scroll(port);
+    });
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="b"]')?.getBoundingClientRect().top).toBe(-20);
+
+    // The older page inserts a call ahead of b inside the same open run.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="a"]': { top: 60, height: 40 },
+      '[data-view-anchor-id="b"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="c"]': { top: 240, height: 40 },
+      '[data-view-anchor-id="d"]': { top: 340, height: 40 },
+    };
+    geometry.rowHeights = [680, 0];
+    mounted.rerender(body(["a", "b", "c", "d"]));
+    await act(async () => external.notify());
+    expect(port.querySelector('[data-view-anchor-id="run:a"]')).not.toBeNull();
+    expect(port.scrollTop).toBe(160);
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="b"]')?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("an expanded tool run keeps the reading call when the prepend also inserts a turn above it", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 0],
+    entryBoxes: {
+      '[data-view-anchor-id="b"]': { top: 100, height: 40 },
+      '[data-view-anchor-id="c"]': { top: 200, height: 40 },
+      '[data-view-anchor-id="d"]': { top: 300, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map((id) => toolItem(id, "read_file")),
+  });
+  const base = { ...makeTranscriptPreviewModel() };
+  const body = (turns: TurnModel[]) => (
+    <TranscriptBody
+      model={{ ...base, turns }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="readOnly"
+      disclosureScope="run-prepend-shift"
+      viewId="run-prepend-shift"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body([turnWith(["b", "c", "d"])]));
+    await act(async () => external.notify());
+    const summary = screen.getByTestId("tool-run").querySelector("summary");
+    if (summary === null) throw new Error("the run rendered no summary");
+    fireEvent.click(summary);
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    expect(port.querySelector('[data-view-anchor-id="b"]')).not.toBeNull();
+    await act(async () => {
+      port.scrollTop = 120;
+      fireEvent.scroll(port);
+    });
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="b"]')?.getBoundingClientRect().top).toBe(-20);
+
+    // The older page inserts a whole turn above the run and a call ahead of b
+    // inside it, so the run's row moves to a new index as well as growing.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="a"]': { top: 60, height: 40 },
+      '[data-view-anchor-id="b"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="c"]': { top: 240, height: 40 },
+      '[data-view-anchor-id="d"]': { top: 340, height: 40 },
+    };
+    geometry.rowHeights = [200, 680, 0];
+    mounted.rerender(body([readingRow("head"), turnWith(["a", "b", "c", "d"])]));
+    await act(async () => external.notify());
+    // The second frame carries the inserted turn's measured height into the
+    // list, so the restore lands on real geometry rather than its estimate.
+    await act(async () => external.notify());
+    expect(port.querySelector('[data-view-anchor-id="run:a"]')).not.toBeNull();
+    // The inserted turn above the run moves it down by its 200px, and the 40px
+    // call inserted above b is the extra displacement the reading point pays.
+    expect(port.scrollTop).toBe(360);
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="b"]')?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("an expanded system notice group keeps the reading notice when an older page prepends into it", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [200, 640],
+    entryBoxes: {
+      '[data-view-anchor-id="s2"]': { top: -100, height: 40 },
+      '[data-view-anchor-id="system-group-member:s2"]': { top: -100, height: 40 },
+      '[data-view-anchor-id="system-group-member:s3"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 140, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const notice = (id: string): ItemModel => ({
+    id,
+    turnId: "t1",
+    type: "systemMessage",
+    text: `notice ${id}`,
+    status: "completed",
+  });
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map(notice),
+  });
+  const head: TurnModel = {
+    id: "head",
+    status: "completed",
+    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
+  };
+  const base = { ...makeTranscriptPreviewModel(), turns: [head, turnWith(["s2", "s3", "s4"])] };
+  const body = (ids: readonly string[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [head, turnWith(ids)] }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" }, { systemEvents: true })}
+      surface="readOnly"
+      disclosureScope="notice-prepend"
+      viewId="notice-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(["s2", "s3", "s4"]));
+    await act(async () => external.notify());
+    const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    if (!group.open) {
+      const summary = group.querySelector(":scope > summary");
+      if (summary === null) throw new Error("the notice group rendered no summary");
+      fireEvent.click(summary);
+      await act(async () => external.notify());
+    }
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    // An open group anchors every notice, so the reader's line can resolve to
+    // the notice rather than only the group's summary.
+    expect(port.querySelector('[data-view-anchor-id="system-group-member:s3"]')).not.toBeNull();
+    await act(async () => {
+      port.scrollTop = 260;
+      fireEvent.scroll(port);
+    });
+    const readingNotice = () => port.querySelector<HTMLElement>('[data-view-anchor-id="system-group-member:s3"]');
+    expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
+    expect(captureTranscriptView("notice-prepend")).toMatchObject({
+      anchorId: "system-group-member:s3",
+      anchorOffset: -20,
+    });
+
+    // The older page inserts a notice ahead of the group's leader.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="system-group-member:s2"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s3"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 240, height: 40 },
+    };
+    geometry.rowHeights = [200, 740];
+    mounted.rerender(body(["s1", "s2", "s3", "s4"]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    expect(port.querySelector('[data-view-anchor-id="s1"]')).not.toBeNull();
+    expect((screen.getByTestId("system-notice-group") as HTMLDetailsElement).open).toBe(true);
+    expect(readingNotice()).not.toBeNull();
+    expect(port.scrollTop).toBe(360);
+    expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("an expanded system notice group keeps the first notice when an older page prepends into it", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [200, 640],
+    entryBoxes: {
+      // The summary anchor wraps the whole group. Before the first notice has
+      // an anchor of its own it wears the notice's id, so the members-qualified
+      // selector measures it at the group's top in both shapes.
+      '[data-view-anchor-id="s2"][data-view-anchor-members]': { top: 0, height: 640 },
+      '[data-view-anchor-id="system-group-member:s2"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s3"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 240, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const notice = (id: string): ItemModel => ({
+    id,
+    turnId: "t1",
+    type: "systemMessage",
+    text: `notice ${id}`,
+    status: "completed",
+  });
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map(notice),
+  });
+  const head: TurnModel = {
+    id: "head",
+    status: "completed",
+    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
+  };
+  const base = { ...makeTranscriptPreviewModel(), turns: [head, turnWith(["s2", "s3", "s4"])] };
+  const body = (ids: readonly string[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [head, turnWith(ids)] }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" }, { systemEvents: true })}
+      surface="readOnly"
+      disclosureScope="notice-first-prepend"
+      viewId="notice-first-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(["s2", "s3", "s4"]));
+    await act(async () => external.notify());
+    const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    if (!group.open) {
+      const summary = group.querySelector(":scope > summary");
+      if (summary === null) throw new Error("the notice group rendered no summary");
+      fireEvent.click(summary);
+      await act(async () => external.notify());
+    }
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = 260;
+      fireEvent.scroll(port);
+    });
+
+    // The older page inserts a notice ahead of the group's leader, growing the
+    // group. Keeping the first notice at its own reading point must scroll by
+    // exactly the inserted notice's height, never also by the summary above it.
+    geometry.entryBoxes = {
+      // The plain ids measure the pre-fix DOM, where only notices after the
+      // leader carry an anchor; the prefixed ids measure the fixed DOM.
+      '[data-view-anchor-id="s2"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="system-group-member:s2"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="s3"]': { top: 240, height: 40 },
+      '[data-view-anchor-id="system-group-member:s3"]': { top: 240, height: 40 },
+      '[data-view-anchor-id="s4"]': { top: 340, height: 40 },
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 340, height: 40 },
+    };
+    geometry.rowHeights = [200, 740];
+    mounted.rerender(body(["s1", "s2", "s3", "s4"]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    expect(port.querySelector('[data-view-anchor-id="s1"]')).not.toBeNull();
+    expect((screen.getByTestId("system-notice-group") as HTMLDetailsElement).open).toBe(true);
+    expect(port.scrollTop).toBe(360);
+    const readingNotice = () => port.querySelector<HTMLElement>('[data-view-anchor-id="system-group-member:s2"]');
+    expect(readingNotice()).not.toBeNull();
+    expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("a separate older system notice group keeps the reading group mounted and its notice in place", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [200, 640],
+    entryBoxes: {
+      '[data-view-anchor-id="system-group-member:s4"]': { top: -100, height: 40 },
+      '[data-view-anchor-id="system-group-member:s5"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s6"]': { top: 140, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const notice = (id: string): ItemModel => ({
+    id,
+    turnId: "t1",
+    type: "systemMessage",
+    text: `notice ${id}`,
+    status: "completed",
+  });
+  const bridge = (): ItemModel => ({
+    id: "bridge",
+    turnId: "t1",
+    type: "agentMessage",
+    text: "between the notice groups",
+    status: "completed",
+  });
+  const head: TurnModel = {
+    id: "head",
+    status: "completed",
+    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
+  };
+  const base = { ...makeTranscriptPreviewModel(), turns: [head] };
+  const body = (items: ItemModel[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [head, { id: "t1", status: "completed", items }] }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" }, { systemEvents: true })}
+      surface="readOnly"
+      disclosureScope="notice-separate-prepend"
+      viewId="notice-separate-prepend"
+      listRef={listRef}
+    />
+  );
+  const readingGroup = () =>
+    screen
+      .getAllByTestId("system-notice-group")
+      .find(
+        (group) => group.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id") === "system-group:s4",
+      );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body([notice("s4"), notice("s5"), notice("s6")]));
+    await act(async () => external.notify());
+    const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    if (!group.open) {
+      const summary = group.querySelector(":scope > summary");
+      if (summary === null) throw new Error("the notice group rendered no summary");
+      fireEvent.click(summary);
+      await act(async () => external.notify());
+    }
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = 260;
+      fireEvent.scroll(port);
+    });
+    const readingNotice = () => port.querySelector<HTMLElement>('[data-view-anchor-id="system-group-member:s5"]');
+    expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
+    expect(captureTranscriptView("notice-separate-prepend")).toMatchObject({
+      anchorId: "system-group-member:s5",
+      anchorOffset: -20,
+    });
+    const row = group.closest('[data-testid="transcript-row"]');
+    expect(row?.getAttribute("data-row-id")).toBe("system-group:s4");
+
+    // The older page inserts a second, older notice group in the same turn,
+    // ahead of the group the reader is in. The inserted group shifts the
+    // reading group's ordinal without changing its own members.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s5"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="system-group-member:s6"]': { top: 240, height: 40 },
+    };
+    geometry.rowHeights = [200, 240, 40, 640];
+    mounted.rerender(
+      body([notice("s1"), notice("s2"), notice("s3"), bridge(), notice("s4"), notice("s5"), notice("s6")]),
+    );
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    expect(readingGroup()).toBeDefined();
+    expect((readingGroup() as HTMLDetailsElement).open).toBe(true);
+    expect(readingGroup()?.closest('[data-testid="transcript-row"]')).toBe(row);
+    expect(port.scrollTop).toBe(640);
+    expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("an expanded intent group keeps the reading action when an older page prepends ahead of its leader", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 0],
+    entryBoxes: {
+      '[data-view-anchor-id="intent:b"]': { top: 100, height: 40 },
+      '[data-view-anchor-id="intent:c"]': { top: 200, height: 40 },
+      '[data-view-anchor-id="intent:d"]': { top: 300, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map((id) => toolItem(id, "read_file")),
+  });
+  const base = { ...makeTranscriptPreviewModel(), turns: [turnWith(["b", "c", "d"])] };
+  const body = (ids: readonly string[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [turnWith(ids)] }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "intent" })}
+      surface="readOnly"
+      disclosureScope="intent-leader-prepend"
+      viewId="intent-leader-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(["b", "c", "d"]));
+    await act(async () => external.notify());
+    expect((screen.getByTestId("intent-group") as HTMLDetailsElement).open).toBe(true);
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    // The open group anchors every action, so the reader's line resolves to
+    // the action rather than only the group's summary.
+    expect(port.querySelector('[data-view-anchor-id="intent:b"]')).not.toBeNull();
+    await act(async () => {
+      port.scrollTop = 120;
+      fireEvent.scroll(port);
+    });
+    const readingAction = () => port.querySelector<HTMLElement>('[data-view-anchor-id="intent:b"]');
+    expect(readingAction()?.getBoundingClientRect().top).toBe(-20);
+    expect(captureTranscriptView("intent-leader-prepend")).toMatchObject({
+      anchorId: "intent:b",
+      anchorOffset: -20,
+    });
+
+    // The older page adds an action ahead of the group's leader. The group
+    // row is keyed by that leader, so the virtual row key changes even though
+    // the reader's action stays mounted and the group stays open.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="intent:a"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="intent:b"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="intent:c"]': { top: 240, height: 40 },
+      '[data-view-anchor-id="intent:d"]': { top: 340, height: 40 },
+    };
+    geometry.rowHeights = [680, 0];
+    mounted.rerender(body(["a", "b", "c", "d"]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    expect(port.querySelector('[data-view-anchor-id="intent:a"]')).not.toBeNull();
+    expect((screen.getByTestId("intent-group") as HTMLDetailsElement).open).toBe(true);
+    expect(readingAction()).not.toBeNull();
+    expect(port.scrollTop).toBe(160);
+    expect(readingAction()?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("a collapsed quiet-yield group keeps the reader's summary when an older page prepends into its leader", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 0],
+    entryBoxes: {
+      '[data-view-anchor-id="item_turn_q1"]': { top: 100, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const quietTurn = (id: string): TurnModel => ({
+    id,
+    status: "completed",
+    items: [
+      {
+        id: `item_${id}`,
+        turnId: id,
+        type: "systemMessage",
+        text: "quiet-sentinel",
+        eventKind: "quiet_yield",
+        status: "completed",
+      },
+    ],
+  });
+  const base = makeTranscriptPreviewModel();
+  const body = (turns: TurnModel[]) => (
+    <TranscriptBody
+      model={{ ...base, turns }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+      surface="readOnly"
+      disclosureScope="quiet-summary-prepend"
+      viewId="quiet-summary-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body([quietTurn("turn_q1"), quietTurn("turn_q2")]));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    const readingSummary = () => port.querySelector<HTMLElement>('[data-view-anchor-id="item_turn_q1"]');
+    await act(async () => {
+      port.scrollTop = 120;
+      fireEvent.scroll(port);
+    });
+    expect(readingSummary()?.getBoundingClientRect().top).toBe(-20);
+    expect(captureTranscriptView("quiet-summary-prepend")).toMatchObject({
+      anchorId: "item_turn_q1",
+      anchorOffset: -20,
+    });
+    expect((screen.getByTestId("quiet-yield-group") as HTMLDetailsElement).open).toBe(false);
+
+    // The older page adds an earlier quiet yield to the same collapsed group.
+    // The summary now wears the new leader's id while the capture still names
+    // the old leader, which only exists as a member alias of the summary.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="item_turn_q0"]': { top: 100, height: 40 },
+    };
+    mounted.rerender(body([quietTurn("turn_q0"), quietTurn("turn_q1"), quietTurn("turn_q2")]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+
+    const grown = screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
+    expect(grown.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe(
+      "quiet-yield-group:item_turn_q0",
+    );
+    expect(grown.open).toBe(false);
+    expect(port.scrollTop).toBe(120);
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="item_turn_q0"]')?.getBoundingClientRect().top).toBe(
+      -20,
+    );
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("a collapsed intent group keeps the reader's summary when an older page prepends into its leader", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 0],
+    entryBoxes: {
+      // readAnchorPositions measures a closed intent group by its summary.
+      '[data-testid="intent-group"] > summary': { top: 100, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const intentCall = (id: string, description: string): ItemModel => ({
+    id,
+    turnId: "turn_intent",
+    type: "commandExecution",
+    text: "",
+    toolName: "read_file",
+    description,
+    status: "completed",
+  });
+  const turn = (items: ItemModel[]): TurnModel => ({ id: "turn_intent", status: "completed", items });
+  const base = makeTranscriptPreviewModel();
+  const body = (items: ItemModel[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [turn(items)] }}
+      config={makeTranscriptDisplayConfig({
+        kind: "custom",
+        toolIntent: true,
+        toolCalls: false,
+        reasoning: false,
+        expandByDefault: false,
+        thinkingOpenByDefault: false,
+      })}
+      surface="readOnly"
+      disclosureScope="intent-summary-prepend"
+      viewId="intent-summary-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body([intentCall("tool_b", "Two")]));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    const readingSummary = () => screen.getByTestId("intent-group").querySelector<HTMLElement>(":scope > summary");
+    await act(async () => {
+      port.scrollTop = 120;
+      fireEvent.scroll(port);
+    });
+    expect(readingSummary()?.getBoundingClientRect().top).toBe(-20);
+    expect(captureTranscriptView("intent-summary-prepend")).toMatchObject({
+      anchorId: "intent:tool_b",
+      anchorOffset: -20,
+    });
+    expect((screen.getByTestId("intent-group") as HTMLDetailsElement).open).toBe(false);
+
+    // The older page adds an action ahead of the group's leader, so the closed
+    // summary moves to the new leader's id and keeps the old one as a member.
+    mounted.rerender(body([intentCall("tool_a", "One"), intentCall("tool_b", "Two")]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+
+    const grown = screen.getByTestId("intent-group") as HTMLDetailsElement;
+    expect(grown.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe(
+      "intent-group:intent:tool_a",
+    );
+    expect(grown.open).toBe(false);
+    expect(port.scrollTop).toBe(120);
+    expect(readingSummary()?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+// A width reflow must restore the call the reader is looking at, not the
+// expanded run's summary above it. The run's static anchor is the only one the
+// inventory knows, so the mounted member anchor has to win.
+test("an expanded tool run restores the reading call through a width reflow", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 0],
+    entryBoxes: {
+      '[data-view-anchor-id="a"]': { top: 0, height: 40 },
+      '[data-view-anchor-id="b"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="c"]': { top: 80, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const items = [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")];
+  const model = { ...makeTranscriptPreviewModel(), turns: [{ id: "t1", status: "completed", items }] };
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(
+      <TranscriptBody
+        model={model}
+        config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+        surface="readOnly"
+        disclosureScope="run-width-reflow"
+        viewId="run-width-reflow"
+        listRef={listRef}
+      />,
+    );
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    // Full renders the run open, so every member has its own mounted anchor.
+    expect(port.querySelector('[data-view-anchor-id="c"]')).not.toBeNull();
+    await act(async () => {
+      port.scrollTop = 100;
+      fireEvent.scroll(port);
+    });
+    const readingCall = () => port.querySelector<HTMLElement>('[data-view-anchor-id="c"]');
+    expect(readingCall()?.getBoundingClientRect().top).toBe(-20);
+
+    geometry.width = 352;
+    geometry.rowHeights[0] = 700;
+    geometry.entryBoxes['[data-view-anchor-id="c"]'] = { top: 80, height: 60 };
+    await act(async () => external.notify());
+    await waitFor(() => expect(port.scrollTop).toBe(120));
+    expect(readingCall()?.getBoundingClientRect().top).toBe(-40);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+// A live turn renders its completed calls as standalone rows, then folds them
+// into one run row with a new virtual key when it settles. Nothing changes the
+// viewport size, so the reflow path never runs; the reading call must still
+// keep its place once the run mounts.
+test("a live turn's coalesced run keeps the reading call where it was", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes?: Record<string, { top: number; height: number }>;
+  } = { width: 500, viewportHeight: 400, rowHeights: [300, 200, 200, 200, 1000, 0] };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const opener = { id: "u", turnId: "t1", type: "userMessage", text: "look around", status: "completed" } as ItemModel;
+  const items = [opener, toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "read_file")];
+  const tail = readingRow("tail");
+  const live = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "inProgress", items }, tail],
+  } as unknown as ThreadModel;
+  const settled = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "completed", items }, tail],
+  } as unknown as ThreadModel;
+  const body = (model: ThreadModel) => (
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+      surface="readOnly"
+      disclosureScope="live-fold"
+      viewId="live-fold"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(live));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = 720;
+      fireEvent.scroll(port);
+    });
+    const readingCall = () => port.querySelector<HTMLElement>('[data-view-anchor-id="c"]');
+    expect(readingCall()?.getBoundingClientRect().top).toBe(-20);
+
+    geometry.rowHeights = [300, 700, 1000, 0];
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="run:a"]': { top: 0, height: 700 },
+      '[data-view-anchor-id="a"]': { top: 0, height: 200 },
+      '[data-view-anchor-id="b"]': { top: 240, height: 200 },
+      '[data-view-anchor-id="c"]': { top: 480, height: 200 },
+    };
+    mounted.rerender(body(settled));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await waitFor(() => expect(port.scrollTop).toBe(800));
+    expect(readingCall()?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("a live turn's coalesced run keeps a following reader on the live end", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+  } = { width: 500, viewportHeight: 400, rowHeights: [300, 200, 200, 200, 1000, 0] };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const opener = { id: "u", turnId: "t1", type: "userMessage", text: "look around", status: "completed" } as ItemModel;
+  const items = [opener, toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "read_file")];
+  const tail = readingRow("tail");
+  const live = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "inProgress", items }, tail],
+  } as unknown as ThreadModel;
+  const settled = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "completed", items }, tail],
+  } as unknown as ThreadModel;
+  const body = (model: ThreadModel) => (
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+      surface="readOnly"
+      disclosureScope="live-fold-bottom"
+      viewId="live-fold-bottom"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(live));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = Number.MAX_SAFE_INTEGER;
+      fireEvent.scroll(port);
+    });
+    expect(captureTranscriptView("live-fold-bottom")).toMatchObject({ followingBottom: true });
+
+    geometry.rowHeights = [300, 700, 1000, 0];
+    mounted.rerender(body(settled));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await waitFor(() => expect(port.scrollTop + port.clientHeight).toBeGreaterThanOrEqual(port.scrollHeight - 1.5));
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+// A turn that folds into a closed run replaces the call's own row with a short
+// summary. The call's captured offset is meaningless against that summary:
+// landing the summary there scrolls it out of view and leaves the restore armed
+// against the row it just scrolled past. The summary must land visible and the
+// restore must complete.
+test("a live turn's fold into a closed run lands the summary visible", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+  } = { width: 500, viewportHeight: 400, rowHeights: [300, 200, 200, 200, 1000, 0] };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const opener = { id: "u", turnId: "t1", type: "userMessage", text: "look around", status: "completed" } as ItemModel;
+  const items = [opener, toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "read_file")];
+  const tail = readingRow("tail");
+  const live = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "inProgress", items }, tail],
+  } as unknown as ThreadModel;
+  const settled = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "completed", items }, tail],
+  } as unknown as ThreadModel;
+  const body = (model: ThreadModel) => (
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+      surface="readOnly"
+      disclosureScope="closed-fold"
+      viewId="closed-fold"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(live));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = 800;
+      fireEvent.scroll(port);
+    });
+    const readingCall = () => port.querySelector<HTMLElement>('[data-view-anchor-id="c"]');
+    expect(readingCall()?.getBoundingClientRect().top).toBe(-100);
+
+    // The settled calls fold into a run the reader keeps closed.
+    setDisclosureOpen(scopedDisclosureId("closed-fold", "run:a"), false);
+    geometry.rowHeights = [300, 40, 1000, 0];
+    mounted.rerender(body(settled));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    const summary = port.querySelector<HTMLElement>('[data-view-anchor-id="run:a"]');
+    await waitFor(() => expect(summary?.getBoundingClientRect().top).toBe(0));
+    expect(port.scrollTop).toBe(300);
+    // A completed restore captures the summary the reader now sees, not the
+    // call it was reading when the run folded.
+    expect(captureTranscriptView("closed-fold")).toMatchObject({ anchorId: "run:a", anchorOffset: 0 });
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
 });
 
 // A capture taken at a 400px-high, 152px-wide viewport, offset into an entry.
@@ -866,7 +1859,8 @@ test.each([
 });
 
 test("width-only reflow preserves useful content beside a Chat-filtered daemon steer", async () => {
-  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 0, 1000] };
+  // The Chat-filtered turn renders no row at all, and the end inset is last.
+  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 1000, 0] };
   const external = installTranscriptGeometry(() => geometry);
   const listRef = createRef<VirtualListHandle>();
   let mounted: ReturnType<typeof render> | undefined;
@@ -904,13 +1898,11 @@ test("width-only reflow preserves useful content beside a Chat-filtered daemon s
     const port = listRef.current?.getScrollElement();
     if (!port) throw new Error("Real Chat reader has no scroll port");
     await startReading(port, external.notify);
-    const filtered = port.querySelector('[data-row-id="filtered"]');
-    expect(filtered?.textContent).toBe("");
-    expect(filtered?.getBoundingClientRect().height).toBe(0);
+    expect(port.querySelector('[data-row-id="turn-footer:filtered"]')).toBeNull();
     expect(port.querySelector('[data-view-anchor-id="filtered-steer"]')).toBeNull();
     expect(port.scrollTop).toBe(900);
     geometry.width = 352;
-    geometry.rowHeights[0] = 700;
+    geometry.rowHeights = [700, 1000, 0];
     await act(async () => external.notify());
     await waitFor(() => expect(port.scrollTop).toBe(225));
     await waitFor(() =>
@@ -930,7 +1922,9 @@ test("width-only reflow preserves useful content beside a Chat-filtered daemon s
 });
 
 test("width-only reflow preserves the first visible row beside a fractional predecessor", async () => {
-  const geometry = { width: 777, viewportHeight: 400, rowHeights: [4156.484375, 29.3125, 4156.484375] };
+  // The reading row itself measures 29.3125, so the reader's line rests on a
+  // fractional offset that a reflow above it must not disturb.
+  const geometry = { width: 777, viewportHeight: 400, rowHeights: [4156.484375, 29.3125, 4156.484375, 0] };
   const external = installTranscriptGeometry(() => geometry);
   const listRef = createRef<VirtualListHandle>();
   let mounted: ReturnType<typeof render> | undefined;
@@ -963,15 +1957,15 @@ test("width-only reflow preserves the first visible row beside a fractional pred
       port.scrollTop += entry.getBoundingClientRect().top + 28;
       fireEvent.scroll(port);
     });
-    expect(firstVisibleRow()).toBe("current");
+    expect(firstVisibleRow()).toBe("current-entry");
     const before = captureTranscriptView("fractional-reading");
     expect(before).toMatchObject({ anchorId: "current-entry" });
     geometry.width = 364;
-    geometry.rowHeights = [7036.171875, 29.3125, 7036.171875];
+    geometry.rowHeights = [7036.171875, 29.3125, 7036.171875, 0];
     await act(async () => external.notify());
-    await waitFor(() => expect(firstVisibleRow()).toBe("current"));
-    // The separator's 1.3px tail stays where it was: its height is unchanged,
-    // so its offset is too.
+    await waitFor(() => expect(firstVisibleRow()).toBe("current-entry"));
+    // The reading row keeps its fractional height, so the reading offset is
+    // unchanged too.
     expect(captureTranscriptView("fractional-reading")).toMatchObject({
       anchorId: "current-entry",
       anchorOffset: before?.anchorOffset,
@@ -998,7 +1992,7 @@ async function startReading(port: HTMLElement, notify: () => void): Promise<void
 }
 
 test("width-only reflow keeps end following without restoring stale entry focus", async () => {
-  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 1000] };
+  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 1000, 0] };
   const external = installTranscriptGeometry(() => geometry);
   const listRef = createRef<VirtualListHandle>();
   let mounted: ReturnType<typeof render> | undefined;
@@ -1032,7 +2026,7 @@ test("width-only reflow keeps end following without restoring stale entry focus"
     const outside = screen.getByRole("button", { name: "Outside follower" });
     outside.focus();
     geometry.width = 352;
-    geometry.rowHeights = [700, 1000];
+    geometry.rowHeights = [700, 1000, 0];
     await act(async () => external.notify());
     await waitFor(() => expect(port.scrollTop).toBe(1300));
     expect(document.activeElement).toBe(outside);
@@ -1222,7 +2216,7 @@ test("width-only reflow transfers the original point through real display captur
 });
 
 test("width-only reflow applies a real 300px prepend once", async () => {
-  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 1000] };
+  const geometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 1000, 0] };
   const external = installTranscriptGeometry(() => geometry);
   const listRef = createRef<VirtualListHandle>();
   const model = { ...makeTranscriptPreviewModel(), turns: [readingRow("current"), readingRow("tail")] };
@@ -1243,7 +2237,7 @@ test("width-only reflow applies a real 300px prepend once", async () => {
     if (!port) throw new Error("Prepend reader has no port");
     await startReading(port, external.notify);
     geometry.width = 352;
-    geometry.rowHeights = [300, 1000, 1000];
+    geometry.rowHeights = [300, 1000, 1000, 0];
     const { rerender } = mounted;
     await act(async () => rerender(body({ ...model, turns: [readingRow("older"), ...model.turns] })));
     await act(async () => external.notify());
@@ -1356,7 +2350,7 @@ test.each(["tools", "intent"] as const)(
     const geometry = {
       width: 152,
       viewportHeight: 400,
-      rowHeights: [1600, 1000],
+      rowHeights: [1600, 0, 1000, 0, 0],
       entryBoxes: { summary: { top: 0, height: 40 } },
     };
     const external = installTranscriptGeometry(() => geometry);
@@ -1402,8 +2396,6 @@ test.each(["tools", "intent"] as const)(
       expect(port.querySelector('[data-view-anchor-id="run:a"]')?.getBoundingClientRect().top).toBe(-900);
       const outside = screen.getByRole("button", { name: "Outside reader" });
       outside.focus();
-      geometry.width = 352;
-      geometry.rowHeights = [80, 1000];
       mounted.rerender(body(level));
       if (level === "intent") {
         const summary = port.querySelector('details[data-testid="intent-group"] > summary');
@@ -1411,6 +2403,14 @@ test.each(["tools", "intent"] as const)(
         fireEvent.click(summary);
         expect(summary.parentElement?.hasAttribute("open")).toBe(false);
       }
+      // The mode switch mounts its new rows first: their observer registrations
+      // attach in a microtask, which a browser finishes before it delivers the
+      // next observation. Flush that before the reflow arrives.
+      await act(async () => {});
+      // The width reflow arrives after the mode switch, as a browser's
+      // observer delivers it, so the new row set is measured at the new width.
+      geometry.width = 352;
+      geometry.rowHeights = [80, 0, 1000, 0, 0];
       await act(async () => external.notify());
       await waitFor(() => expect(port.scrollTop).toBe(0));
       const closed = port.querySelector<HTMLDetailsElement>(
@@ -1438,7 +2438,7 @@ test.each([
 ])(
   "width-only reflow uses the equally near earlier message at $earlierHeight when its source is removed",
   async ({ earlierHeight, want, wantOffset }) => {
-    const geometry = { width: 152, viewportHeight: 400, rowHeights: [200, 1600, 200, 1000] };
+    const geometry = { width: 152, viewportHeight: 400, rowHeights: [200, 1600, 200, 1000, 0] };
     const external = installTranscriptGeometry(() => geometry);
     const listRef = createRef<VirtualListHandle>();
     const model = {
@@ -1486,8 +2486,9 @@ test.each([
         fireEvent.scroll(port);
       });
       expect(port.querySelector('[data-view-anchor-id="removed"]')?.getBoundingClientRect().top).toBe(-900);
+      // The hidden source turn renders no row at all.
       geometry.width = 352;
-      geometry.rowHeights = [earlierHeight, 20, 200, 1000];
+      geometry.rowHeights = [earlierHeight, 200, 1000, 0];
       mounted.rerender(body(true));
       expect(port.querySelector('[data-view-anchor-id="intent:removed"]')).toBeNull();
       await act(async () => external.notify());
@@ -1569,7 +2570,7 @@ test("a real body restores the same entry and offset after collapse and an older
   const geometry = {
     width: 500,
     viewportHeight: 500,
-    rowHeights: [500, 4500],
+    rowHeights: [500, 4500, 0],
     entryBoxes: { "[data-view-anchor-id]": { top: 0, height: 120 } },
   };
   const external = installTranscriptGeometry(() => geometry);
@@ -1620,7 +2621,7 @@ test("a real body restores the same entry and offset after collapse and an older
     expect(capture).toMatchObject({ anchorId: "current-entry", anchorOffset: -20, followingBottom: false });
     if (!capture) throw new Error("body capture is absent");
     first.unmount();
-    geometry.rowHeights = [500, 500, 4500];
+    geometry.rowHeights = [500, 500, 4500, 0];
     const returnedRef = createRef<VirtualListHandle>();
     returned = await renderMeasured(
       <TranscriptBody

@@ -1,4 +1,4 @@
-import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
+import type { ItemModel, ThreadModel, TranscriptProjection, TurnModel } from "@evener/appwire-client";
 import * as appwireClient from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -16,7 +16,8 @@ import { activityClient, activitySummary } from "../../../stores/sessionActivity
 import { threadsStore } from "../../../stores/threads";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import type { VirtualListHandle } from "../../../widgets";
-import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
+import * as disclosureModule from "../../../widgets/disclosure/disclosureStore";
+import { resetDisclosureStoreForTests, setDisclosureOpen } from "../../../widgets/disclosure/disclosureStore";
 import {
   captureTranscriptViews,
   prepareTranscriptViewRemount,
@@ -26,8 +27,14 @@ import {
 } from "./flow/transcriptViewRegistry";
 import * as flowModule from "./flow/useTranscriptScroll";
 import * as registrationModule from "./flow/useTranscriptViewRegistration";
-import { TranscriptBody, transcriptAnchorEntriesForRows, transcriptRowsForProjection } from "./TranscriptBody";
+import {
+  TranscriptBody,
+  type TranscriptBodyRow,
+  transcriptAnchorEntriesForRows,
+  transcriptRowsForProjection,
+} from "./TranscriptBody";
 import { installTranscriptGeometry } from "./transcriptReadingGeometryTestUtils";
+import * as transcriptRowsModule from "./transcriptRows";
 import { threadFingerprintForItem } from "./types";
 
 function preset(level: "chat" | "intent" | "tools" | "activity" | "full") {
@@ -100,6 +107,46 @@ const ordinaryToolFixture = {
           status: "completed",
         },
         { id: "ordinary_agent_2", turnId: "ordinary_turn", type: "agentMessage", text: "read", status: "completed" },
+      ],
+    },
+  ],
+} as unknown as ThreadModel;
+
+// A recorded call whose immutable transcript key differs from its item id, so
+// Tools names it by the key while Intent names it `intent:<item id>`. Two
+// calls stay standalone in Tools (a run needs three) and share one intent
+// group, whose closed anchor in Chat names only the first.
+const keyedToolFixture = {
+  ...fixture,
+  turns: [
+    {
+      id: "turn_keyed",
+      status: "completed",
+      items: [
+        { id: "keyed_user", turnId: "turn_keyed", type: "userMessage", text: "inspect", status: "completed" },
+        {
+          id: "tool_a",
+          transcriptKey: "key-a",
+          turnId: "turn_keyed",
+          type: "commandExecution",
+          text: "",
+          toolName: "read_file",
+          description: "Inspect the first file",
+          output: "first output",
+          status: "completed",
+        },
+        {
+          id: "tool_b",
+          transcriptKey: "key-b",
+          turnId: "turn_keyed",
+          type: "commandExecution",
+          text: "",
+          toolName: "read_file",
+          description: "Inspect the second file",
+          output: "second output",
+          status: "completed",
+        },
+        { id: "keyed_agent", turnId: "turn_keyed", type: "agentMessage", text: "Done", status: "completed" },
       ],
     },
   ],
@@ -397,6 +444,98 @@ describe("TranscriptBody", () => {
       await waitFor(() => expect(document.activeElement).toBe(summary));
       expect(group.hasAttribute("open")).toBe(false);
       expect(announce).toHaveBeenCalledWith("Chat");
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
+
+  test("moves focus from a keyed Tools call to its Intent action", async () => {
+    const external = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [900] }));
+    try {
+      const listRef = createRef<VirtualListHandle>();
+      let showIntent: () => void = () => {
+        throw new Error("keyed focus harness did not mount");
+      };
+      function KeyedFocusHarness() {
+        const [config, setConfig] = useState(preset("tools"));
+        showIntent = () => setConfig(preset("intent"));
+        return (
+          <TranscriptBody
+            model={keyedToolFixture}
+            config={config}
+            surface="live"
+            disclosureScope="live:keyed-focus"
+            viewId="keyed-focus"
+            listRef={listRef}
+          />
+        );
+      }
+      render(<KeyedFocusHarness />);
+      await act(async () => external.notify());
+      const call = document.querySelector('[data-view-anchor-id="key-b"]');
+      if (!(call instanceof HTMLElement)) throw new Error("the keyed Tools call did not render an anchor");
+      const trigger = call.querySelector('[data-testid="tool-row-trigger"]');
+      if (!(trigger instanceof HTMLElement)) throw new Error("the keyed Tools call did not render a trigger");
+      trigger.focus();
+      expect(document.activeElement).toBe(trigger);
+      expect(captureTranscriptViews().get("keyed-focus")?.focusedEntryId).toBe("key-b");
+
+      // Intent names the same source item intent:<item id>, never the recorded
+      // transcript key the Tools row wears.
+      act(() => {
+        transitionTranscriptViews(showIntent, "Intent", { fingerprint: "intent" });
+      });
+      await act(async () => external.notify());
+      await waitFor(() => {
+        expect(document.activeElement).not.toBe(screen.getByRole("region", { name: "Transcript" }));
+        expect(document.activeElement?.closest('[data-view-anchor-id="intent:tool_b"]')).not.toBeNull();
+      });
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
+
+  test("falls back to the transcript region when Chat hides a keyed Tools call", async () => {
+    const external = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [900] }));
+    try {
+      const listRef = createRef<VirtualListHandle>();
+      let showChat: () => void = () => {
+        throw new Error("keyed Chat fallback harness did not mount");
+      };
+      function KeyedChatFallbackHarness() {
+        const [config, setConfig] = useState(preset("tools"));
+        showChat = () => setConfig(preset("chat"));
+        return (
+          <TranscriptBody
+            model={keyedToolFixture}
+            config={config}
+            surface="live"
+            disclosureScope="live:keyed-chat-fallback"
+            viewId="keyed-chat-fallback"
+            listRef={listRef}
+          />
+        );
+      }
+      render(<KeyedChatFallbackHarness />);
+      await act(async () => external.notify());
+      const call = document.querySelector('[data-view-anchor-id="key-b"]');
+      if (!(call instanceof HTMLElement)) throw new Error("the keyed Tools call did not render an anchor");
+      const trigger = call.querySelector('[data-testid="tool-row-trigger"]');
+      if (!(trigger instanceof HTMLElement)) throw new Error("the keyed Tools call did not render a trigger");
+      trigger.focus();
+      expect(document.activeElement).toBe(trigger);
+
+      // Chat folds both actions into one closed group whose own anchor names
+      // only the first action. The focused second action is hidden, so focus
+      // falls back to the region rather than matching the group by position.
+      act(() => {
+        transitionTranscriptViews(showChat, "Chat", { fingerprint: "chat" });
+      });
+      await act(async () => external.notify());
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Transcript" })));
+      expect(document.body.contains(trigger)).toBe(false);
     } finally {
       cleanup();
       external.restore();
@@ -942,8 +1081,9 @@ describe("TranscriptBody", () => {
     // ToolCallItem renders eagerly inside the intent group (jsdom does not hide
     // <details> children), so 3 tool-call-items are present for 3 coalesced actions.
     expect(screen.getAllByTestId("tool-call-item")).toHaveLength(3);
-    expect(screen.getAllByTestId("transcript-row")).toHaveLength(2);
-    expect(screen.getAllByTestId("transcript-row")[0]?.getAttribute("data-row-id")).toBe("intent-group:intent:tool_a");
+    const bodyRows = screen.getAllByTestId("transcript-row");
+    // The coalesced group is its own virtual row, ahead of the turn's reply.
+    expect(bodyRows.map((row) => row.getAttribute("data-row-id"))).toEqual(["intent-group:intent:tool_a", "agent_c"]);
     expect(
       document.querySelector('[data-view-anchor-id="intent:tool_b"]')?.getAttribute("data-view-anchor-turn-id"),
     ).toBe("turn_b");
@@ -982,9 +1122,10 @@ describe("TranscriptBody", () => {
     const { rerender } = render(
       <TranscriptBody model={initial} config={config} surface="preview" disclosureScope="preview:cross-stream" />,
     );
-    const row = screen.getByTestId("transcript-row");
-    const rowId = row.getAttribute("data-row-id");
     const group = screen.getByTestId("intent-group");
+    const row = group.closest<HTMLElement>('[data-testid="transcript-row"]');
+    if (row === null) throw new Error("intent group row did not render");
+    const rowId = row.getAttribute("data-row-id");
     const summary = group.querySelector("summary");
     if (summary === null) throw new Error("cross-turn streaming summary did not render");
     expect(group.hasAttribute("open")).toBe(true);
@@ -995,7 +1136,7 @@ describe("TranscriptBody", () => {
       <TranscriptBody model={streamed} config={config} surface="preview" disclosureScope="preview:cross-stream" />,
     );
 
-    expect(screen.getByTestId("transcript-row")).toBe(row);
+    expect(group.closest('[data-testid="transcript-row"]')).toBe(row);
     expect(row.getAttribute("data-row-id")).toBe(rowId);
     expect(screen.getByTestId("intent-group")).toBe(group);
     expect(group.textContent).toContain("3 actions");
@@ -1026,8 +1167,9 @@ describe("TranscriptBody", () => {
         />,
       ),
     );
-    const row = screen.getByTestId("transcript-row");
     const group = screen.getByTestId("intent-group");
+    const row = group.closest<HTMLElement>('[data-testid="transcript-row"]');
+    if (row === null) throw new Error("intent group row did not render");
     const divider = screen.getByTestId("seen-divider");
     const separator = screen.getByTestId("turn-separator");
     const firstAnchor = document.querySelector('[data-view-anchor-id="intent:tool_a"]');
@@ -1062,7 +1204,7 @@ describe("TranscriptBody", () => {
       ),
     );
 
-    expect(screen.getByTestId("transcript-row")).toBe(row);
+    expect(group.closest('[data-testid="transcript-row"]')).toBe(row);
     expect(row.getAttribute("data-row-id")).toBe("intent-group:intent:tool_a");
     expect(screen.getByTestId("intent-group")).toBe(group);
     expect(group.querySelectorAll('[data-testid="tool-call-item"]')).toHaveLength(2);
@@ -1070,10 +1212,15 @@ describe("TranscriptBody", () => {
     expect(group.parentElement?.getAttribute("data-transcript-source-turn-ids")).toBe("turn_a,turn_b");
     expect(screen.getByTestId("seen-divider")).toBe(divider);
     expect(divider.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(screen.getByTestId("turn-separator")).toBe(separator);
-    expect(group.compareDocumentPosition(separator) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    // The first turn folds into the grown group, so its own footer separator
+    // goes away and the group's last turn carries the single remaining one.
+    const streamedSeparators = screen.getAllByTestId("turn-separator");
+    expect(streamedSeparators).toHaveLength(1);
+    const streamedSeparator = streamedSeparators[0];
+    if (streamedSeparator === undefined) throw new Error("streamed separator did not render");
+    expect(group.compareDocumentPosition(streamedSeparator) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     // The separator now reports the streamed turn, not the first one.
-    expect(separator.textContent).not.toBe(separatorBefore);
+    expect(streamedSeparator.textContent).not.toBe(separatorBefore);
     expect(document.querySelector('[data-view-anchor-id="intent:tool_a"]')).toBe(openAnchor);
     expect(openAnchor.getAttribute("data-view-anchor-source-index")).toBe("0");
     expect(
@@ -1264,7 +1411,7 @@ describe("trailingRow", () => {
     );
 
     const rows = screen.getAllByTestId("transcript-row");
-    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual(["user_1", "tool_1", "agent_1", "live-edge"]);
     const last = rows.at(-1);
     expect(last?.getAttribute("data-row-id")).toBe("live-edge");
     const sentinel = screen.getByTestId("trailing-sentinel");
@@ -1305,8 +1452,81 @@ describe("trailingRow", () => {
       ),
     );
     const rows = screen.getAllByTestId("transcript-row");
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.getAttribute("data-row-id")).toBe("turn_1");
+    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual(["user_1", "tool_1", "agent_1"]);
+    expect(rows.some((row) => row.getAttribute("data-row-id") === "live-edge")).toBe(false);
+  });
+});
+
+describe("append height stability", () => {
+  // Long enough that the row height estimate differs between the reading
+  // width and the estimator's no-port fallback width.
+  const LONG_TEXT = "word ".repeat(800);
+
+  function manyTurns(turns: number): ThreadModel {
+    return {
+      ...fixture,
+      turns: Array.from({ length: turns }, (_, turn) => ({
+        id: `turn_${turn}`,
+        status: "completed",
+        items: [
+          {
+            id: `agent_${turn}`,
+            turnId: `turn_${turn}`,
+            type: "agentMessage",
+            text: `reply ${turn} ${LONG_TEXT}`,
+            status: "completed",
+          },
+        ],
+      })),
+    } as unknown as ThreadModel;
+  }
+
+  test("appending a turn never shrinks the transcript's scrollable height", async () => {
+    const geometry = {
+      width: 480,
+      viewportHeight: 300,
+      rowHeights: Array.from({ length: 400 }, () => 5000),
+    };
+    const external = installTranscriptGeometry(() => geometry);
+    const listRef = createRef<VirtualListHandle>();
+    try {
+      const body = (model: ThreadModel) => (
+        <TranscriptBody
+          model={model}
+          config={preset("chat")}
+          surface="live"
+          disclosureScope="live:append-height"
+          listRef={listRef}
+        />
+      );
+      const { rerender } = render(body(manyTurns(20)));
+      await act(async () => external.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript port did not mount");
+      const sizerHeight = () => Number.parseFloat((port.firstElementChild as HTMLElement).style.height);
+
+      // Measure the end window, then leave those rows cached and unmounted at
+      // the top. Appending rows adds height; re-seeding the cached rows at the
+      // fallback width would instead shrink them.
+      await act(async () => {
+        port.scrollTop = port.scrollHeight - port.clientHeight;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      await act(async () => {
+        port.scrollTop = 0;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      const before = sizerHeight();
+
+      await act(async () => rerender(body(manyTurns(21))));
+
+      expect(sizerHeight()).toBeGreaterThan(before);
+    } finally {
+      cleanup();
+      external.restore();
+    }
   });
 });
 
@@ -1332,12 +1552,14 @@ describe("trailingRow scroll coordination", () => {
           />,
         ),
       );
-      // One turn row + the synthetic trailing row + the end inset row: the
-      // inset is always last (the floating-composer reserve on the phone), so
-      // following-bottom view's restore target of renderedRowCount - 1 lands
-      // on it - showing the last turn clear of the composer - and the count
-      // must cover both synthetic rows or the dock restores one row short.
-      expect(capturedCounts.at(-1)).toBe(3);
+      // Every transcript row + the synthetic trailing row + the end inset
+      // row: the inset is always last (the floating-composer reserve on the
+      // phone), so following-bottom view's restore target of
+      // renderedRowCount - 1 lands on it - showing the last turn clear of the
+      // composer - and the count must cover both synthetic rows or the dock
+      // restores one row short.
+      const renderedRows = screen.getAllByTestId("transcript-row");
+      expect(capturedCounts.at(-1)).toBe(renderedRows.length + 1);
     } finally {
       spy.mockRestore();
     }
@@ -1368,6 +1590,38 @@ describe("prepared view", () => {
     expect(screen.getByTestId("tool-row-intent").textContent).toBe("Inspect the tree");
   });
 
+  test("consumes a prepared view without re-deriving rows when its seen divider matches", async () => {
+    const project = vi.spyOn(appwireClient, "projectThread");
+    const deriveRows = vi.spyOn(transcriptRowsModule, "transcriptRowsForProjection");
+    const projection = appwireClient.projectThread(fixture, preset("tools"));
+    const rows = transcriptRowsForProjection(projection, "turn_1");
+    const anchorEntries = transcriptAnchorEntriesForRows(rows);
+    project.mockClear();
+    deriveRows.mockClear();
+
+    try {
+      await act(async () =>
+        render(
+          <TranscriptBody
+            model={fixture}
+            config={preset("tools")}
+            preparedView={{ projection, rows, anchorEntries, seenDividerTurnId: "turn_1" }}
+            showSeenDividerTurnId="turn_1"
+            surface="live"
+            disclosureScope="live:prepared-divider"
+          />,
+        ),
+      );
+
+      expect(project).not.toHaveBeenCalled();
+      expect(deriveRows).not.toHaveBeenCalled();
+      expect(screen.getByTestId("seen-divider")).toBeTruthy();
+    } finally {
+      project.mockRestore();
+      deriveRows.mockRestore();
+    }
+  });
+
   test("a caller without a prepared view still derives its own (preview/read-only unchanged)", () => {
     const project = vi.spyOn(appwireClient, "projectThread");
 
@@ -1377,6 +1631,110 @@ describe("prepared view", () => {
 
     expect(project).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("tool-row-intent").textContent).toBe("Inspect the tree");
+  });
+});
+
+describe("coalesced group disclosure migration", () => {
+  test("splitting a cross-turn intent group preserves the surviving leader's explicit disclosure choice", async () => {
+    const config = preset("chat");
+    const { rerender } = await act(async () =>
+      render(
+        <TranscriptBody model={crossTurnFixture} config={config} surface="live" disclosureScope="live:split-intent" />,
+      ),
+    );
+    const initialGroup = screen.getByTestId("intent-group");
+    expect(initialGroup.hasAttribute("open")).toBe(false);
+    const summary = initialGroup.querySelector("summary");
+    if (summary === null) throw new Error("intent group summary did not render");
+    fireEvent.click(summary);
+    expect(initialGroup.hasAttribute("open")).toBe(true);
+
+    // Stamping the second member turn failed splits the single cross-turn run
+    // into the surviving leader (turn_a) and a new tail group (turn_b + turn_c).
+    const splitFixture = {
+      ...crossTurnFixture,
+      turns: crossTurnFixture.turns.map((turn) =>
+        turn.id === "turn_b" ? { ...turn, status: "failed", error: { message: "tool failed" } } : turn,
+      ),
+    } as unknown as ThreadModel;
+
+    await act(async () =>
+      rerender(
+        <TranscriptBody model={splitFixture} config={config} surface="live" disclosureScope="live:split-intent" />,
+      ),
+    );
+
+    const groups = screen.getAllByTestId("intent-group");
+    expect(groups.length).toBeGreaterThanOrEqual(2);
+    const leader = groups.find(
+      (el) => el.parentElement?.getAttribute("data-transcript-row-id") === "intent-group:intent:tool_a",
+    );
+    const tail = groups.find(
+      (el) => el.parentElement?.getAttribute("data-transcript-row-id") === "intent-group:intent:tool_b",
+    );
+    if (leader === undefined || tail === undefined) throw new Error("split intent groups did not render");
+    expect(leader.hasAttribute("open")).toBe(true);
+    expect(tail.hasAttribute("open")).toBe(false);
+  });
+});
+
+describe("row disclosure defaults", () => {
+  // A scope's baseline inventory names the row's own id (beginBaseline stores
+  // raw ids), so the height context must ask for the default with that same
+  // id - never one already scoped, which no inventory entry can match.
+  test("an intent group's height context resolves its default from the row id", async () => {
+    const items = ["a", "b"].map(
+      (id) =>
+        ({
+          id,
+          turnId: "turn_intent",
+          type: "commandExecution",
+          text: "",
+          toolName: "shell",
+          description: `Look at ${id}`,
+          status: "completed",
+        }) as ItemModel,
+    );
+    const source = { id: "turn_intent", status: "completed", items } as TurnModel;
+    const entries = items.map((item, sourceIndex) => ({
+      kind: "intent" as const,
+      id: `intent:${item.id}` as const,
+      turnId: "turn_intent",
+      sourceIndex,
+      sourceItemId: item.id,
+      rationale: "",
+      failed: false,
+      item,
+    }));
+    const projection = {
+      turns: [{ id: "turn_intent", source, entries, visibleItems: items }],
+      metadata: {},
+      eligibleDisclosureIds: [],
+    } as unknown as TranscriptProjection;
+    const rows = transcriptRowsForProjection(projection);
+    const group = rows.find((row) => row.kind === "intentGroup");
+    if (group === undefined) throw new Error("the projection produced no intent group row");
+    const defaults = vi.spyOn(disclosureModule, "disclosureDefault");
+    try {
+      await act(async () =>
+        render(
+          <TranscriptBody
+            model={{ ...fixture, turns: [source] } as unknown as ThreadModel}
+            config={preset("chat")}
+            preparedView={{ projection, rows, anchorEntries: transcriptAnchorEntriesForRows(rows) }}
+            surface="live"
+            disclosureScope="live:intent-default"
+          />,
+        ),
+      );
+      // The height context and the rendered group both resolve this one
+      // disclosure's default, and both must name the id its baseline uses.
+      const resolvedIds = defaults.mock.calls.map(([, id]) => id);
+      expect(resolvedIds.length).toBeGreaterThan(0);
+      expect(new Set(resolvedIds)).toEqual(new Set([group.id]));
+    } finally {
+      defaults.mockRestore();
+    }
   });
 });
 
@@ -1636,9 +1994,9 @@ describe("retained transcript placement", () => {
       loadOlder: async () => {},
       viewId,
       keepViewRemount: keepRemount,
-      // One turn row plus the end inset row (the floating-composer reserve),
-      // mirroring ConversationBody's count; an empty transcript keeps zero.
-      renderedRowCount: loaded && !empty ? 2 : 0,
+      // Every item-level row plus the end inset row (the floating-composer
+      // reserve), mirroring ConversationBody's count; empty keeps zero.
+      renderedRowCount: loaded && !empty ? longRows.length + 1 : 0,
     });
     return currentModel ? (
       <TranscriptBody
@@ -1665,6 +2023,16 @@ describe("retained transcript placement", () => {
       element.scrollTop = top;
       fireEvent.scroll(element);
     });
+  }
+
+  const longRows = transcriptRowsForProjection(appwireClient.projectThread(longModel, preset("full")));
+  // Every seam row measures at the stubbed height, so the sizer's extent is
+  // the fixture's transcript rows plus the always-last end inset row.
+  function seamExtent(height: number) {
+    return (longRows.length + 1) * height;
+  }
+  function latestTop(height: number) {
+    return seamExtent(height) - port().clientHeight;
   }
 
   test("keeps the coherent long-row anchor when CSS reflows before viewport capture", async () => {
@@ -1731,11 +2099,10 @@ describe("retained transcript placement", () => {
     expect(port().scrollTop).toBe(0);
     rowHeight = 4368;
     await resized();
-    // The end inset row is the list's second row here and measures at the
-    // seam's row height like any other row: the sizer carries both, and the
-    // normalized 0.5 restore lands at half of the two-row extent.
-    expect((port().firstElementChild as HTMLElement).style.height).toBe("8736px");
-    expect(port().scrollTop).toBe(4040);
+    // The end inset measures at the seam's row height like any other row, and
+    // the normalized 0.5 restore lands at half of the full extent.
+    expect((port().firstElementChild as HTMLElement).style.height).toBe(`${seamExtent(4368)}px`);
+    expect(port().scrollTop).toBe(seamExtent(4368) / 2 - port().clientHeight / 2);
   });
 
   test("an actually empty transcript consumes its normalized fallback without waiting for nonexistent rows", async () => {
@@ -1802,9 +2169,9 @@ describe("retained transcript placement", () => {
     rowHeight = 4368;
     await act(async () => rerender(<Harness session="local:new-session" />));
     await resized();
-    // Two rows (one turn + the end inset) at the seam height: latest sits
-    // one port above the sizer end.
-    expect(port().scrollTop).toBe(8080);
+    // Every seam row and the end inset at the seam height: latest sits one
+    // port above the sizer end.
+    expect(port().scrollTop).toBe(latestTop(4368));
   });
 
   test.each([false, true])(
@@ -1819,10 +2186,10 @@ describe("retained transcript placement", () => {
       const scrollingElement = port();
       await resized();
       expect(listRef.current?.isMeasurementReady?.()).toBe(true);
-      // One turn row + the end inset row, both at the seam's row height.
-      expect(scrollingElement.scrollHeight).toBe(8736);
+      // Every transcript row plus the end inset, all at the seam's row height.
+      expect(scrollingElement.scrollHeight).toBe(seamExtent(4368));
       expect(scrollingElement.clientHeight).toBe(656);
-      expect(scrollingElement.scrollTop).toBe(8080);
+      expect(scrollingElement.scrollTop).toBe(latestTop(4368));
 
       readBack(3292);
       const captured = captureTranscriptViews();
@@ -1850,7 +2217,7 @@ describe("retained transcript placement", () => {
       await resized();
       expect(port()).toBe(scrollingElement);
       expect(listRef.current?.isMeasurementReady?.()).toBe(true);
-      expect(scrollingElement.scrollTop).toBe(8080);
+      expect(scrollingElement.scrollTop).toBe(latestTop(4368));
       readBack(3000);
       expect(captureTranscriptViews().get("retained-pane")).toMatchObject({
         anchorOffset: -3000,
@@ -1861,7 +2228,7 @@ describe("retained transcript placement", () => {
       await resized();
       expect(port()).toBe(scrollingElement);
       expect(listRef.current?.isMeasurementReady?.()).toBe(true);
-      expect(scrollingElement.scrollTop).toBe(8080);
+      expect(scrollingElement.scrollTop).toBe(latestTop(4368));
     },
   );
 
@@ -1870,8 +2237,8 @@ describe("retained transcript placement", () => {
     const { rerender } = await act(async () => render(<Harness key="outgoing" listRef={listRef} />));
     await resized();
     expect(listRef.current?.isMeasurementReady?.()).toBe(true);
-    // One turn row + the end inset row at the seam height, latest at the end.
-    expect(port().scrollTop).toBe(8080);
+    // Every transcript row plus the end inset at the seam height, latest at the end.
+    expect(port().scrollTop).toBe(latestTop(4368));
     readBack(3292);
     await act(async () => prepareTranscriptViewRemount(captureTranscriptViews(), "desktop"));
     // Registration is the only incoming restore. Do not replay a transition's
@@ -1889,8 +2256,8 @@ describe("retained transcript placement", () => {
     await act(async () => rerender(<p>Closed pane</p>));
     await act(async () => rerender(<Harness />));
     await resized();
-    // Latest again spans both rows (turn + end inset) at the seam height.
-    expect(port().scrollTop).toBe(8080);
+    // Latest again spans every row plus the end inset at the seam height.
+    expect(port().scrollTop).toBe(latestTop(4368));
   });
 
   test("two exact views keep distinct positions through same-view content reload", async () => {
@@ -1993,6 +2360,15 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
     };
   }
 
+  /** The rows are item-level; the coalesced wake group is one row among them. */
+  function quietGroupIn(rows: readonly TranscriptBodyRow[]) {
+    const index = rows.findIndex((row) => row.kind === "quietYieldGroup");
+    if (index < 0) throw new Error("expected quietYieldGroup");
+    const found = rows[index];
+    if (found?.kind !== "quietYieldGroup") throw new Error("expected quietYieldGroup");
+    return { index, group: found };
+  }
+
   test("folds 2+ consecutive quiet-only turns into one collapsed group while keeping a single quiet yield after actions standalone", () => {
     const model: ThreadModel = {
       ...fixture,
@@ -2026,9 +2402,11 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
 
     const twoQuietProjection = appwireClient.projectThread(model, preset("intent"));
     const twoQuietRows = transcriptRowsForProjection(twoQuietProjection);
-    expect(twoQuietRows.map((row) => row.kind)).toEqual(["turn", "quietYieldGroup"]);
-    const group = twoQuietRows[1];
-    if (group?.kind !== "quietYieldGroup") throw new Error("expected quietYieldGroup");
+    const twoQuiet = quietGroupIn(twoQuietRows);
+    // The action turn's own rows precede the group, and the group is last.
+    expect(twoQuiet.index).toBeGreaterThan(0);
+    expect(twoQuietRows.slice(twoQuiet.index)).toHaveLength(1);
+    const group = twoQuiet.group;
     expect(group.sourceTurnIds).toEqual(["turn_q1", "turn_q2"]);
 
     const threeQuietModel: ThreadModel = {
@@ -2036,7 +2414,7 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
       turns: [...model.turns, quietTurn("turn_q3", "commentary-3")],
     };
     const threeQuietRows = transcriptRowsForProjection(appwireClient.projectThread(threeQuietModel, preset("intent")));
-    expect(threeQuietRows[1]?.id).toBe(group.id);
+    expect(threeQuietRows[twoQuiet.index]?.id).toBe(group.id);
     expect(transcriptAnchorEntriesForRows(threeQuietRows).map((a) => a.id)).toContain("item_turn_q3");
 
     render(
@@ -2089,9 +2467,8 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
         ],
       };
       const rows = transcriptRowsForProjection(appwireClient.projectThread(model, preset(level)));
-      expect(rows.map((row) => row.kind)).toEqual(["turn", "quietYieldGroup"]);
-      const group = rows[1];
-      if (group?.kind !== "quietYieldGroup") throw new Error("expected quietYieldGroup");
+      const { group } = quietGroupIn(rows);
+      expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
       expect(group.sourceTurnIds).toEqual(["turn_w1", "turn_w2"]);
       expect(group.quietCount).toBe(2);
 
@@ -2206,9 +2583,10 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
         ],
       };
       const rows = transcriptRowsForProjection(appwireClient.projectThread(model, preset(level)));
-      expect(rows.map((row) => row.kind)).toEqual(["turn", "turn", "quietYieldGroup"]);
-      const group = rows[2];
-      if (group?.kind !== "quietYieldGroup") throw new Error("expected quietYieldGroup");
+      const { group } = quietGroupIn(rows);
+      // The failed wake is rendered outside the group, before it.
+      expect(rows.filter((row) => row.kind === "item" && row.entry.turnId === "turn_fail")).not.toHaveLength(0);
+      expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
       expect(group.sourceTurnIds).toEqual(["turn_ok1", "turn_ok2"]);
       expect(group.quietCount).toBe(2);
     },
@@ -2251,9 +2629,8 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
         ],
       };
       const rows = transcriptRowsForProjection(appwireClient.projectThread(model, preset(level)));
-      expect(rows.map((row) => row.kind)).toEqual(["turn", "quietYieldGroup"]);
-      const group = rows[1];
-      if (group?.kind !== "quietYieldGroup") throw new Error("expected quietYieldGroup");
+      const { group } = quietGroupIn(rows);
+      expect(rows.at(-1)?.kind).toBe("quietYieldGroup");
       expect(group.sourceTurnIds).toEqual(["turn_r1", "turn_r2"]);
       expect(group.quietCount).toBe(2);
 
@@ -2312,7 +2689,11 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
         ],
       };
       const brokenRows = transcriptRowsForProjection(appwireClient.projectThread(brokenModel, preset(level)));
-      expect(brokenRows.map((row) => row.kind)).toEqual(["turn", "quietYieldGroup", "turn", "turn"]);
+      const brokenGroups = brokenRows.flatMap((row, index) => (row.kind === "quietYieldGroup" ? [index] : []));
+      expect(brokenGroups).toHaveLength(1);
+      // The failed thought and the live one are ordinary rows after the group.
+      expect(brokenRows.some((row) => row.kind === "item" && row.entry.turnId === "turn_failed_r")).toBe(true);
+      expect(brokenRows.some((row) => row.kind === "item" && row.entry.turnId === "turn_live_r")).toBe(true);
     },
   );
 
@@ -2514,9 +2895,8 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
       ],
     };
     const rows = transcriptRowsForProjection(appwireClient.projectThread(model, config));
-    expect(rows.map((row) => row.kind)).toEqual(["turn", "quietYieldGroup", "turn", "turn", "turn", "turn"]);
-    const group = rows[1];
-    if (group?.kind !== "quietYieldGroup") throw new Error("expected quietYieldGroup");
+    const { group } = quietGroupIn(rows);
+    expect(rows.filter((row) => row.kind === "quietYieldGroup")).toHaveLength(1);
     expect(group.sourceTurnIds).toEqual(["turn_rt1", "turn_rt2"]);
     expect(group.quietCount).toBe(2);
   });
@@ -2628,5 +3008,353 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
       fireEvent.click(trailingSummary);
     });
     expect(trailingRow?.querySelectorAll('[data-testid="turn-separator"]')).toHaveLength(2);
+  });
+});
+
+describe("item-level tool cards", () => {
+  const call = (id: string, turnId: string): ItemModel => ({
+    id,
+    turnId,
+    type: "commandExecution",
+    text: "",
+    toolName: "read_file",
+    description: `Read ${id}`,
+    status: "completed",
+  });
+
+  test("item rows carry their call's tool card position on both surfaces", () => {
+    // A live turn never folds, so three calls render as three item rows and
+    // take the card's first, middle, and last positions.
+    const model = {
+      ...fixture,
+      turns: [
+        {
+          id: "turn_cards",
+          status: "inProgress",
+          items: [call("a", "turn_cards"), call("b", "turn_cards"), call("c", "turn_cards")],
+        },
+      ],
+    } as ThreadModel;
+    const planned = transcriptRowsForProjection(appwireClient.projectThread(model, preset("tools")))
+      .map((row) => (row.kind === "item" ? row.toolCardPosition : undefined))
+      .filter((position) => position !== undefined);
+    expect(planned).toEqual(["first", "middle", "last"]);
+
+    for (const surface of ["preview", "live"] as const) {
+      const view = render(
+        <TranscriptBody
+          model={model}
+          config={preset("tools")}
+          surface={surface}
+          disclosureScope={`cards:${surface}`}
+        />,
+      );
+      expect(screen.getAllByTestId("run-content").map((node) => node.getAttribute("data-tool-card"))).toEqual(planned);
+      view.unmount();
+    }
+
+    // A lone call between prose is the whole card.
+    const single = {
+      ...fixture,
+      turns: [{ id: "turn_one", status: "completed", items: [call("only", "turn_one")] }],
+    } as ThreadModel;
+    render(<TranscriptBody model={single} config={preset("tools")} surface="preview" disclosureScope="cards:one" />);
+    expect(screen.getAllByTestId("run-content").map((node) => node.getAttribute("data-tool-card"))).toEqual(["only"]);
+  });
+});
+
+describe("coalesced group disclosure migration on prepend", () => {
+  interface PrependCase {
+    readonly name: string;
+    readonly config: ReturnType<typeof preset>;
+    readonly before: ThreadModel;
+    readonly after: ThreadModel;
+    readonly testId: string;
+    readonly rowIdBefore: string;
+    readonly rowIdAfter: string;
+  }
+
+  const toolCall = (id: string): ItemModel => ({
+    id,
+    turnId: "turn_tools",
+    type: "commandExecution",
+    text: "",
+    toolName: "read_file",
+    description: `Read ${id}`,
+    status: "completed",
+  });
+  const toolModel = (ids: string[]): ThreadModel => ({
+    ...fixture,
+    turns: [{ id: "turn_tools", status: "completed", items: ids.map(toolCall) }],
+  });
+
+  const notice = (id: string): ItemModel => ({ id, turnId: "turn_sys", type: "systemMessage", text: `notice ${id}` });
+  const noticeModel = (ids: string[]): ThreadModel => ({
+    ...fixture,
+    turns: [{ id: "turn_sys", status: "completed", items: ids.map(notice) }],
+  });
+
+  const intentCall = (id: string, description: string): ItemModel => ({
+    id,
+    turnId: "turn_intent",
+    type: "commandExecution",
+    text: "",
+    toolName: "read_file",
+    description,
+    status: "completed",
+  });
+  const intentModel = (items: ItemModel[]): ThreadModel => ({
+    ...fixture,
+    turns: [{ id: "turn_intent", status: "completed", items }],
+  });
+
+  const quietTurn = (id: string): TurnModel => ({
+    id,
+    status: "completed",
+    items: [{ id: `item_${id}`, turnId: id, type: "systemMessage", text: "quiet-sentinel", eventKind: "quiet_yield" }],
+  });
+  const quietModel = (ids: string[]): ThreadModel => ({ ...fixture, turns: ids.map(quietTurn) });
+
+  const systemNoticeConfig = makeTranscriptDisplayConfig(
+    {
+      kind: "custom",
+      toolIntent: false,
+      toolCalls: false,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: false,
+    },
+    { roundTimings: true, systemEvents: true, promptEvents: true },
+  );
+
+  const cases: PrependCase[] = [
+    {
+      name: "a folded tool run",
+      config: preset("tools"),
+      before: toolModel(["call_b", "call_c", "call_d"]),
+      after: toolModel(["call_a", "call_b", "call_c", "call_d"]),
+      testId: "tool-run",
+      rowIdBefore: "run:call_b",
+      rowIdAfter: "run:call_a",
+    },
+    {
+      name: "a system notice group",
+      config: systemNoticeConfig,
+      before: noticeModel(["s2", "s3", "s4"]),
+      after: noticeModel(["s1", "s2", "s3", "s4"]),
+      testId: "system-notice-group",
+      rowIdBefore: "system-group:s2",
+      rowIdAfter: "system-group:s1",
+    },
+    {
+      name: "an intent group",
+      config: makeTranscriptDisplayConfig({
+        kind: "custom",
+        toolIntent: true,
+        toolCalls: false,
+        reasoning: false,
+        expandByDefault: false,
+        thinkingOpenByDefault: false,
+      }),
+      before: intentModel([intentCall("tool_b", "Two")]),
+      after: intentModel([intentCall("tool_a", "One"), intentCall("tool_b", "Two")]),
+      testId: "intent-group",
+      rowIdBefore: "intent-group:intent:tool_b",
+      rowIdAfter: "intent-group:intent:tool_a",
+    },
+    {
+      name: "a quiet-yield group",
+      config: preset("full"),
+      before: quietModel(["turn_q1", "turn_q2"]),
+      after: quietModel(["turn_q0", "turn_q1", "turn_q2"]),
+      testId: "quiet-yield-group",
+      rowIdBefore: "quiet-yield-group:item_turn_q1",
+      rowIdAfter: "quiet-yield-group:item_turn_q0",
+    },
+  ];
+
+  test.each(cases)(
+    "$name keeps the reader's expansion when older items prepend into its leader",
+    async ({ config, before, after, testId, rowIdBefore, rowIdAfter }) => {
+      const scope = `prepend:${testId}`;
+      const { rerender } = render(
+        <TranscriptBody model={before} config={config} surface="preview" disclosureScope={scope} />,
+      );
+      const group = screen.getByTestId(testId) as HTMLDetailsElement;
+      expect(group.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe(rowIdBefore);
+      expect(group.open).toBe(false);
+      const summary = group.querySelector(":scope > summary");
+      if (summary === null) throw new Error("group summary did not render");
+      await act(async () => {
+        fireEvent.click(summary);
+      });
+      expect(group.open).toBe(true);
+
+      await act(async () => {
+        rerender(<TranscriptBody model={after} config={config} surface="preview" disclosureScope={scope} />);
+      });
+      const grown = screen.getByTestId(testId) as HTMLDetailsElement;
+      expect(grown.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe(rowIdAfter);
+      expect(grown.open).toBe(true);
+    },
+  );
+
+  test("an appended notice keeps the group's mounted row so the reader's selection survives", async () => {
+    const scope = "append:system-notice-group";
+    const { rerender } = render(
+      <TranscriptBody
+        model={noticeModel(["s2", "s3", "s4"])}
+        config={systemNoticeConfig}
+        surface="live"
+        disclosureScope={scope}
+      />,
+    );
+    const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    const summary = group.querySelector(":scope > summary");
+    if (summary === null) throw new Error("group summary did not render");
+    await act(async () => {
+      fireEvent.click(summary);
+    });
+    const row = group.closest('[data-testid="transcript-row"]');
+    expect(row?.getAttribute("data-row-id")).toBe("system-group:s2");
+
+    await act(async () => {
+      rerender(
+        <TranscriptBody
+          model={noticeModel(["s2", "s3", "s4", "s5"])}
+          config={systemNoticeConfig}
+          surface="live"
+          disclosureScope={scope}
+        />,
+      );
+    });
+    const grown = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    expect(grown.closest('[data-testid="transcript-row"]')).toBe(row);
+    expect(grown.open).toBe(true);
+  });
+});
+
+describe("stream settlement", () => {
+  test("a settled streamed thought keeps its DOM node and the reader's expansion", async () => {
+    const streamId = "stream:r1/0:reasoning";
+    const summary = [["thinking about the needle"]];
+    const live = {
+      ...fixture,
+      turns: [
+        {
+          id: "turn_reason",
+          status: "inProgress",
+          items: [
+            {
+              id: streamId,
+              turnId: "turn_reason",
+              type: "reasoning",
+              text: "",
+              status: "inProgress",
+              roundId: "r1",
+              reasoningSummaries: summary,
+            },
+          ],
+        },
+      ],
+    } as ThreadModel;
+    const settled = {
+      ...fixture,
+      turns: [
+        {
+          id: "turn_reason",
+          status: "completed",
+          items: [
+            {
+              id: "recorded_reason",
+              turnId: "turn_reason",
+              type: "reasoning",
+              text: "thinking about the needle",
+              status: "completed",
+              roundId: "r1",
+              reasoningSummaries: summary,
+            },
+          ],
+        },
+      ],
+    } as ThreadModel;
+
+    const { rerender } = await act(async () =>
+      render(<TranscriptBody model={live} config={preset("tools")} surface="live" disclosureScope="settle:thought" />),
+    );
+    const thought = screen.getByTestId("think-block");
+    const details = thought.querySelector("details");
+    const thoughtSummary = details?.querySelector(":scope > summary");
+    if (details === null || details === undefined || thoughtSummary === null || thoughtSummary === undefined)
+      throw new Error("thought disclosure did not render");
+    expect(details.open).toBe(false);
+    await act(async () => {
+      fireEvent.click(thoughtSummary);
+    });
+    expect(details.open).toBe(true);
+
+    await act(async () => {
+      rerender(
+        <TranscriptBody model={settled} config={preset("tools")} surface="live" disclosureScope="settle:thought" />,
+      );
+    });
+    const grown = screen.getByTestId("think-block");
+    expect(grown).toBe(thought);
+    const grownDetails = grown.querySelector("details");
+    expect(grownDetails?.open).toBe(true);
+  });
+});
+
+describe("quiet-yield group disclosures", () => {
+  test("a settled thought inside a quiet-yield group opens under its stable key", async () => {
+    // The thought's display key names its round; its stable key is the
+    // recorded identity. Find's `opens` and settlement migration both name the
+    // stable key, so the nested ThinkBlock must be keyed by it too.
+    const config = preset("tools");
+    const quietTurn = (id: string, items: ItemModel[]): TurnModel => ({ id, status: "completed", items });
+    const model = {
+      ...fixture,
+      turns: [
+        quietTurn("turn_q1", [
+          {
+            id: "reason_streamed",
+            transcriptKey: "reason_stable",
+            turnId: "turn_q1",
+            type: "reasoning",
+            text: "looked at it",
+            status: "completed",
+            roundId: "r1",
+            reasoningSummaries: [["thinking it over"]],
+          },
+          { id: "qy_1", turnId: "turn_q1", type: "systemMessage", text: "quiet-sentinel", eventKind: "quiet_yield" },
+        ]),
+        quietTurn("turn_q2", [
+          { id: "qy_2", turnId: "turn_q2", type: "systemMessage", text: "quiet-sentinel", eventKind: "quiet_yield" },
+        ]),
+      ],
+    } as ThreadModel;
+    const rows = transcriptRowsForProjection(appwireClient.projectThread(model, config));
+    const groupRow = rows.find((row) => row.kind === "quietYieldGroup");
+    if (groupRow?.kind !== "quietYieldGroup") throw new Error("quiet group did not project");
+    const thought = groupRow.entries.find((entry) => entry.item.type === "reasoning");
+    if (thought === undefined) throw new Error("quiet group did not carry the thought");
+    expect(appwireClient.entryDisplayKey(thought)).toBe("round:r1:reasoning");
+    expect(thought.item.transcriptKey).toBe("reason_stable");
+
+    render(<TranscriptBody model={model} config={config} surface="preview" disclosureScope="quiet-thought:scope" />);
+    const group = screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
+    const groupSummary = group.querySelector(":scope > summary");
+    if (groupSummary === null) throw new Error("quiet group summary did not render");
+    await act(async () => {
+      fireEvent.click(groupSummary);
+    });
+    const details = screen.getByTestId("think-block").querySelector("details");
+    if (details === null) throw new Error("nested thought disclosure did not render");
+    expect(details.open).toBe(false);
+
+    await act(async () => {
+      setDisclosureOpen(appwireClient.scopedDisclosureId("quiet-thought:scope", "reason_stable"), true);
+    });
+    expect(details.open).toBe(true);
   });
 });

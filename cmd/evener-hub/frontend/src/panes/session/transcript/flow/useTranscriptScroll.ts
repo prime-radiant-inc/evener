@@ -33,18 +33,19 @@
 //    can land while a loadOlder request is still in flight, and diffing the
 //    data's own shape stays correct regardless of that interleaving.
 
-import type { ThreadModel } from "@evener/appwire-client";
+import type { ThreadModel, TurnModel } from "@evener/appwire-client";
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { threadsStore } from "../../../../stores/threads";
 import type { CommittedVirtualListLayout, VirtualListHandle } from "../../../../widgets";
+import { stableItemKey } from "../stableEntryKey";
 import { isDormantTranscript } from "../transcriptVisibility";
 import {
   contentGrewBelowViewport,
   contentIsUnmeasured,
   isAtBottom,
   isEndBelowFold,
-  isNearTop,
+  isWithinLookahead,
   portGeometryTargets,
   readScrollMetrics,
   type ScrollMetrics,
@@ -54,6 +55,7 @@ import { failedTurnCount, isAttentionWorthy, isFailedTurn, totalItemCount } from
 import { type CapturedTranscriptView, retainTranscriptView } from "./transcriptViewRegistry";
 import { readerScrollInput, useReaderGestures } from "./useReaderGestures";
 import {
+  type AnchorSettlement,
   captureTopAnchor,
   type PendingViewAnchor,
   readAnchorPositions,
@@ -95,6 +97,8 @@ export interface UseTranscriptScrollOptions {
   measureAnchors?: (el: HTMLElement) => ViewAnchorPosition[];
   /** All entries in the active representation, including those in virtualized-out rows. */
   anchorEntries?: readonly Omit<ViewAnchorPosition, "offset" | "height">[];
+  /** Resolves a pre-settlement stream anchor id to the recorded item's key. */
+  settlement?: AnchorSettlement;
   /** Number of rows in the active transformed representation. */
   renderedRowCount?: number;
   /** Source turn id to active transformed-row index. */
@@ -146,6 +150,73 @@ const LANDING_TOLERANCE_PX = 1.5;
 // leading-edge change's re-target all make exactly this request.
 function scrollToLastRow(listRef: RefObject<VirtualListHandle | null>, count: number): void {
   if (count > 0) listRef.current?.scrollToIndex(count - 1, { align: "end" });
+}
+
+/** Where the anchored failed turn sits relative to the scroll port's visible
+ * box: `undefined` when nothing in the viewport can say. */
+interface ErrorAnchorPlacement {
+  intersects: boolean;
+  above: boolean;
+}
+
+/**
+ * Whether the anchored failed turn's own `[data-turn-error]` end cap (or, for a
+ * row that renders the failure inline, the row itself) is inside the scroll
+ * port's box, and if not, whether it sits above it.
+ *
+ * The rendered range is only a proxy: a row can be inside the virtualizer's
+ * overscan and still be off screen, and the error cap can be taller or shorter
+ * than its row. Real rects decide it whenever the anchor's row is mounted.
+ *
+ * A handle that has no `[data-index]` rows at all (unit tests' bare fake list,
+ * or a virtualizer that has not rendered yet) has no rects to read, so the
+ * measured visible range answers instead, as this check did before the end cap
+ * existed.
+ */
+function errorAnchorPlacement(
+  port: HTMLElement,
+  anchor: number,
+  range: { startIndex: number; endIndex: number } | null,
+): ErrorAnchorPlacement | undefined {
+  if (port.querySelector("[data-index]") === null) {
+    if (range === null) return undefined;
+    return { intersects: anchor >= range.startIndex && anchor <= range.endIndex, above: anchor < range.startIndex };
+  }
+  const row = port.querySelector<HTMLElement>(`[data-index="${anchor}"]`);
+  if (row === null) {
+    // Not mounted: the range still says which side of the viewport it is on.
+    if (range === null) return undefined;
+    return { intersects: false, above: anchor < range.startIndex };
+  }
+  const target = row.querySelector<HTMLElement>("[data-turn-error]") ?? row;
+  const rect = target.getBoundingClientRect();
+  const portRect = port.getBoundingClientRect();
+  return {
+    intersects: rect.bottom > portRect.top && rect.top < portRect.bottom,
+    above: rect.bottom <= portRect.top,
+  };
+}
+
+/** The stable identity of the first item in the first turn that has one. */
+function firstItemIdentity(turns: readonly TurnModel[]): string | undefined {
+  for (const turn of turns) {
+    const first = turn.items[0];
+    if (first !== undefined) return stableItemKey(first);
+  }
+  return undefined;
+}
+
+/** Where an item's stable identity sits in `turns`: its turn and how many
+ * items precede it. */
+function itemsBefore(turns: readonly TurnModel[], key: string): { turnIndex: number; itemCount: number } | undefined {
+  let itemCount = 0;
+  for (const [turnIndex, turn] of turns.entries()) {
+    for (const each of turn.items) {
+      if (stableItemKey(each) === key) return { turnIndex, itemCount };
+      itemCount += 1;
+    }
+  }
+  return undefined;
 }
 
 export interface UseTranscriptScrollResult {
@@ -208,10 +279,29 @@ export interface UseTranscriptScrollResult {
    * list must not follow new output while this is set. */
   holdsPlace: boolean;
   markGesture: (readerIntent?: boolean, beforeOffset?: number) => void;
+  /** Records that the reader is up in history, for scroll writes this hook
+   * cannot observe (the transcript's keyboard chords). Arms the 3-viewport
+   * lookahead band; cleared by ref changes, remounts, arriving at the bottom,
+   * and the jumps the reader asks for (jumpToBottom, jumpToRow and Find). */
+  markReaderScrolledUp: () => void;
+  /** Whether the reader is up in history (see markReaderScrolledUp). The paging
+   * row re-checks its own geometry against this. */
+  isReaderScrolledUp: () => boolean;
+  /** The guarded older-page request an upward input at an already-at-top port
+   * makes. The chord itself cannot move the port, so useTranscriptScrollKeys
+   * forwards its top-boundary chords through this demand. */
+  requestOlderAtTop: () => void;
   /** Capture the top stable row immediately before changing view mode. */
   captureViewAnchor: () => void;
   /** Finish a pending restore after VirtualList reports new measurements. */
   restoreViewAnchorAfterMeasurement: (layout?: CommittedVirtualListLayout) => void;
+  /**
+   * True only while the unseen-reply opening landing is still in flight. The
+   * consumer gates the list's end anchor on this so the opening can win the
+   * mount race, but the gate lifts the moment the landing settles instead of
+   * staying on for as long as the reply is unread.
+   */
+  openingAtRow: boolean;
 }
 
 export function useTranscriptScroll({
@@ -229,6 +319,7 @@ export function useTranscriptScroll({
   measureUnseenLanding = unseenReplyLandingOffset,
   measureAnchors = readAnchorPositions,
   anchorEntries,
+  settlement,
   renderedRowCount: renderedRowCountInput,
   sourceTurnRowIndexes,
   askDockPending = false,
@@ -298,12 +389,30 @@ export function useTranscriptScroll({
   const noteWheelAway = useCallback((beforeOffset: number) => {
     wheelAwayOffsetRef.current = beforeOffset;
   }, []);
+  // Whether the reader is up in history. The near-top trigger used to page on
+  // ANY scroll that left scrollTop small, including the mount's own placement
+  // and the virtualizer's measurement corrections, which is how a session open
+  // could page history over the network before the reader touched anything.
+  // The latch says the reader moved up; only then does the lookahead band above
+  // the top authorize a page. It starts false, clears whenever the hook places
+  // the reader somewhere itself (a fresh open, a jump, a remount), and is set
+  // by genuine reader upward movement and by the keyboard chords this hook
+  // cannot see (markReaderScrolledUp).
+  const readerScrolledUpRef = useRef(false);
   const pendingInitialEndRef = useRef<string | null>(null);
   // The session whose opening placement has been chosen. A transcript that
   // remounts under the same session is not a second open, so it never sends a
   // reader back to the unseen reply they have since read past.
   const openedRef = useRef<string | null>(null);
   const pendingViewAnchorRef = useRef<PendingViewAnchor | null>(null);
+  const [openingAtRow, setOpeningAtRow] = useState(false);
+  // The pending anchor and the opening-row render flag are one piece of state:
+  // a write to the ref always updates the flag that gates the open-at-row
+  // behavior, so the two cannot drift apart.
+  const setPendingViewAnchor = useCallback((next: PendingViewAnchor | null) => {
+    pendingViewAnchorRef.current = next;
+    setOpeningAtRow(next?.openingRow !== undefined);
+  }, []);
   // Reader-gesture state for the bottom-hold correction (see the scroll
   // listener). Hook-level rather than effect-local so markGesture can be handed
   // out with a stable identity.
@@ -333,6 +442,7 @@ export function useTranscriptScroll({
   // the same effect pass, before the scroll listener is attached, so no handler
   // can ever read the previous session's geometry.
   const lastScrollGeometryRef = useRef<ScrollMetrics>({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
+  const requestOlderAtTopRef = useRef<(() => void) | undefined>(undefined);
   const {
     pointerDraggingRef,
     middleButtonHeldRef,
@@ -359,9 +469,12 @@ export function useTranscriptScroll({
     pendingViewAnchorRef,
     pendingBottomJumpRef,
     pendingInitialEndRef,
+    requestOlderRef: requestOlderAtTopRef,
+    readerScrolledUpRef,
   });
 
   const firstTurnIdRef = useRef<string | undefined>(undefined);
+  const firstItemKeyRef = useRef<string | undefined>(undefined);
   const baselineItemCountRef = useRef(0);
   const initializedRef = useRef(false);
   // The ref this hook's per-ref state was initialized for. The Session pane
@@ -421,6 +534,12 @@ export function useTranscriptScroll({
   const turnsLength = model?.turns.length ?? 0;
   const renderedRowCount = renderedRowCountInput ?? turnsLength;
   const firstTurnId = model?.turns[0]?.id;
+  // A prepend can leave the leading turn's id alone (a split turn: items appear
+  // above the reader inside turn 0) or move it while the reader's first loaded
+  // item stays put (a whole turn inserted above an empty leading turn). The
+  // first ITEM's stable identity catches both; firstTurnId alone catches
+  // neither.
+  const firstItemKey = firstItemIdentity(model?.turns ?? []);
   // Content-changed effect trigger (see that effect's own dependency-array
   // comment for why itemCount/firstTurnId alone can't reach a bare-stamp
   // turn failure).
@@ -473,6 +592,18 @@ export function useTranscriptScroll({
   const openingPending = useStore(threadsStore, (state) => state.localOpenings.has(ref));
   const openingPendingRef = useRef(openingPending);
   openingPendingRef.current = openingPending;
+  // An upward input on an at-top port scrolls nothing, so the lookahead
+  // trigger below never sees it. Record the demand before the guards: a
+  // recorded restore still painting its rows and a port with nothing measured
+  // yet must not page now, but the settlement check pages for this demand once
+  // placement is committed.
+  requestOlderAtTopRef.current = () => {
+    const el = listRef.current?.getScrollElement();
+    if (!el) return;
+    readerScrolledUpRef.current = true;
+    if (openingPendingRef.current || contentIsUnmeasured(el)) return;
+    loadOlderRef.current().catch(() => {});
+  };
   // The previous-pending transition is scoped to the ref AND the port it was
   // observed on. Session persists across ref changes (see refForInitRef below),
   // so an unkeyed boolean would read the NEXT session's ordinary state as THIS
@@ -505,7 +636,11 @@ export function useTranscriptScroll({
       openingTransitionRef.current = { ref, port, pending: false };
       port.removeAttribute("data-opening-hold");
       const metrics = measure(port);
-      if (isNearTop(metrics.scrollTop) && !contentIsUnmeasured(port)) loadOlderRef.current().catch(() => {});
+      // Only a reader who is up in history authorizes a page by position; a
+      // mounting pane's own placement near the top does not. A genuinely short
+      // page still fills via shouldAutoLoadOlder.
+      if (readerScrolledUpRef.current && isWithinLookahead(metrics) && !contentIsUnmeasured(port))
+        loadOlderRef.current().catch(() => {});
       else if (shouldAutoLoadOlder(port)) loadOlderRef.current().catch(() => {});
     },
     [ref, listRef, measure],
@@ -546,17 +681,18 @@ export function useTranscriptScroll({
     return Math.max(0, Math.min(mapped, Math.max(0, renderedRowCountRef.current - 1)));
   }, []);
 
-  const clearPill = useCallback(() => {
+  // The count half of the pill's state: what arrived below the reader, and the
+  // baseline it is counted from. Cleared whenever the reader is caught up.
+  const clearNewContent = useCallback(() => {
     setPillCount(0);
     baselineItemCountRef.current = itemCountRef.current;
-    // The reader is caught up (this fires both on a manual scroll-to-bottom
-    // and on jumpToBottom below) - any pending error anchor is resolved
-    // too, the same "they saw it" reasoning the at-bottom append path
-    // already uses when deciding whether to set one in the first place.
-    // Synchronous ref assignment alongside the state setter, exactly like
-    // baselineItemCountRef above: a caller that immediately re-reads
-    // errorAnchorIndexRef in the same tick (handleScroll does) must see
-    // the cleared value without waiting for the next render.
+  }, []);
+
+  // The anchor half, deliberately separate: a failed turn is only "seen" when
+  // its own row (or its `[data-turn-error]` cap) is inside the viewport. Being
+  // at the bottom while the failure sits a page up is not seeing it, so the
+  // count's "caught up" reasoning must not resolve the anchor.
+  const clearErrorAnchor = useCallback(() => {
     setErrorAnchorIndex(null);
     errorAnchorIndexRef.current = null;
     errorAnchorTurnIdRef.current = undefined;
@@ -567,10 +703,38 @@ export function useTranscriptScroll({
     setPillArrowDirection("down");
   }, []);
 
+  // Re-evaluate the active error anchor against the viewport: clear only the
+  // anchor (leaving unrelated unseen counts intact) once its cap intersects
+  // the viewport, and keep the arrow direction pointed toward it otherwise.
+  const reconcileErrorAnchor = useCallback(
+    (el: HTMLElement) => {
+      const anchor = errorAnchorIndexRef.current;
+      if (anchor !== null) {
+        const placement = errorAnchorPlacement(el, anchor, listRef.current?.getVisibleRange() ?? null);
+        if (placement?.intersects) {
+          clearErrorAnchor();
+        } else if (placement?.above) {
+          setPillArrowDirection("up");
+        } else {
+          // Inside the viewport, below it, or not yet measurable: the normal
+          // case, where the way to latest is down.
+          setPillArrowDirection("down");
+        }
+      } else {
+        // No error anchor - always point down (new content is below).
+        setPillArrowDirection("down");
+      }
+    },
+    [clearErrorAnchor, listRef],
+  );
+
   const holdPosition = useCallback(() => {
-    pendingViewAnchorRef.current = null;
+    setPendingViewAnchor(null);
     pendingBottomJumpRef.current = null;
     readerGestureRef.current = undefined;
+    // A place the hook placed the reader at is not history they scrolled into:
+    // a Find landing inside the lookahead band must not page older turns.
+    readerScrolledUpRef.current = false;
     readerCallbacksRef.current.onReaderIntent?.();
     // Wherever the reader is held, it is not the bottom until measured
     // geometry says so.
@@ -578,7 +742,7 @@ export function useTranscriptScroll({
     endFollowIntentRef.current = false;
     setAwayFromBottom(true);
     setHeld(true);
-  }, [setHeld]);
+  }, [setHeld, setPendingViewAnchor]);
 
   const releaseHold = useCallback(() => {
     if (!heldRef.current) return;
@@ -599,9 +763,10 @@ export function useTranscriptScroll({
   );
 
   const jumpToBottom = useCallback(() => {
-    pendingViewAnchorRef.current = null;
+    setPendingViewAnchor(null);
     pendingBottomJumpRef.current = null;
     readerGestureRef.current = undefined;
+    readerScrolledUpRef.current = false;
     readerCallbacksRef.current.onReaderIntent?.();
     const anchor = errorAnchorIndexRef.current;
     if (anchor === null) cancelOlder?.();
@@ -641,7 +806,7 @@ export function useTranscriptScroll({
         // scroll event (content growth above the viewport, measurement
         // corrections), leaving the trackers stale at at-bottom, and a stale
         // at-bottom would let an append in the landing window auto-stick and
-        // would hide the pill the moment clearPill() runs below.
+        // would hide the pill the moment clearNewContent() runs below.
         wasAtBottomRef.current = false;
         endFollowIntentRef.current = false;
         setAwayFromBottom(true);
@@ -687,22 +852,27 @@ export function useTranscriptScroll({
         }
       }
     }
-    clearPill();
-  }, [listRef, clearPill, measure, cancelOlder, setHeld]);
+    // An active error anchor is NOT resolved by the click: the jump lands on
+    // its turn, and only the landing's own geometry says the reader saw it.
+    clearNewContent();
+  }, [listRef, clearNewContent, measure, cancelOlder, setHeld, setPendingViewAnchor]);
 
   const captureViewAnchor = useCallback(() => {
     pendingInitialEndRef.current = null;
     const el = listRef.current?.getScrollElement();
-    if (!el) return;
+    if (!el) {
+      setOpeningAtRow(false);
+      return;
+    }
     const m = measure(el);
     const scrollable = Math.max(0, m.scrollHeight - m.clientHeight);
     const positions = measureAnchors(el);
     const firstVisible = topVisiblePosition(positions);
-    pendingViewAnchorRef.current = {
+    setPendingViewAnchor({
       anchor: firstVisible ? captureTopAnchor(firstVisible) : undefined,
       proportion: scrollable > 0 ? m.scrollTop / scrollable : 0,
-    };
-  }, [listRef, measure, measureAnchors]);
+    });
+  }, [listRef, measure, measureAnchors, setPendingViewAnchor]);
 
   const restorePendingViewAnchor = useCallback(
     (layout?: CommittedVirtualListLayout) => {
@@ -736,7 +906,19 @@ export function useTranscriptScroll({
         // every row that holds the boundary turn renders the divider, so the
         // measurement that commits the row finds it.
         const landingOffset = measureUnseenLanding(el);
-        if (landingOffset === undefined) return;
+        if (landingOffset === undefined) {
+          // The mount's request runs while the sizer is still estimates, so an
+          // early commit can carry the port past the row and leave the divider
+          // outside every rendered window. A list that can place rows now
+          // answers the same request against measured geometry; one retry is
+          // enough because the landing itself then takes over.
+          const list = listRef.current;
+          if (!pending.rowPlacementRetried && list?.isMeasurementReady?.() === true) {
+            pending.rowPlacementRetried = true;
+            list.scrollToIndex(pending.openingRow, { align: "start" });
+          }
+          return;
+        }
         const bounds = measure(el);
         const landing = Math.max(0, Math.min(el.scrollTop + landingOffset, bounds.scrollHeight - bounds.clientHeight));
         const list = listRef.current;
@@ -753,7 +935,7 @@ export function useTranscriptScroll({
           list?.scrollToOffset?.(landing);
         }
         if (!placesOnce && (!inPlace || layout?.isCurrent() !== true)) return;
-        pendingViewAnchorRef.current = null;
+        setPendingViewAnchor(null);
         // Retire whatever target the virtualizer still holds from the
         // placements on the way here, or its next reconcile would return to it.
         layout?.cancelPendingScroll();
@@ -769,18 +951,19 @@ export function useTranscriptScroll({
 
       const measured = measureAnchors(el);
       const positions = anchorEntries?.map((entry) => ({ ...entry, offset: 0 })) ?? measured;
-      const restored = pending.target ?? (pending.anchor ? restoreTopAnchor(pending.anchor, positions) : undefined);
+      const restored =
+        pending.target ?? (pending.anchor ? restoreTopAnchor(pending.anchor, positions, settlement) : undefined);
       if (!restored) {
         const m = measure(el);
         el.scrollTop = pending.proportion * Math.max(0, m.scrollHeight - m.clientHeight);
-        pendingViewAnchorRef.current = null;
+        setPendingViewAnchor(null);
         return;
       }
 
       const current = measured.find((position) => position.id === restored.id);
       if (current) {
         el.scrollTop += current.offset - restored.offset;
-        pendingViewAnchorRef.current = null;
+        setPendingViewAnchor(null);
         return;
       }
 
@@ -793,15 +976,21 @@ export function useTranscriptScroll({
         listRef.current?.scrollToIndex(restored.index, { align: "start" });
       }
     },
-    [ref, listRef, measure, measureAnchors, measureUnseenLanding, anchorEntries],
+    [ref, listRef, measure, measureAnchors, measureUnseenLanding, anchorEntries, settlement, setPendingViewAnchor],
   );
 
   const restoreViewAnchorAfterMeasurement = useCallback(
     (layout?: CommittedVirtualListLayout) => {
       restorePendingViewAnchor(layout);
-      if (layout) resumeOpening(layout);
+      if (layout) {
+        resumeOpening(layout);
+        if (layout.isCurrent() && errorAnchorIndexRef.current !== null) {
+          const port = listRef.current?.getScrollElement();
+          if (port) reconcileErrorAnchor(port);
+        }
+      }
     },
-    [restorePendingViewAnchor, resumeOpening],
+    [restorePendingViewAnchor, resumeOpening, listRef, reconcileErrorAnchor],
   );
 
   // Mount / (re)attach. Guarded by initializedRef so the one-time restore-
@@ -838,9 +1027,11 @@ export function useTranscriptScroll({
       setAwayFromBottom(false);
       setHeld(false);
       firstTurnIdRef.current = undefined;
+      firstItemKeyRef.current = undefined;
+      readerScrolledUpRef.current = false;
       baselineItemCountRef.current = 0;
       pendingInitialEndRef.current = null;
-      pendingViewAnchorRef.current = null;
+      setPendingViewAnchor(null);
       pendingBottomJumpRef.current = null;
       wheelAwayOffsetRef.current = null;
       resolvedFailedTurnIdsRef.current = new Set();
@@ -881,12 +1072,12 @@ export function useTranscriptScroll({
         // The divider's exact place is only known once its row renders:
         // the pending anchor finishes the landing from the measurement
         // callback, and a reader's own movement cancels it like any other.
-        pendingViewAnchorRef.current = {
+        setPendingViewAnchor({
           anchor: undefined,
           proportion: 0,
           openingRow: openAtRow,
           scrollRequested: true,
-        };
+        });
         listRef.current?.scrollToIndex(openAtRow, { align: "start" });
       } else if (freshOpen) {
         pendingEndTargetRef.current = true;
@@ -906,6 +1097,7 @@ export function useTranscriptScroll({
       endFollowIntentRef.current = wasAtBottomRef.current;
       setAwayFromBottom(!wasAtBottomRef.current);
       firstTurnIdRef.current = firstTurnId;
+      firstItemKeyRef.current = firstItemKey;
       baselineItemCountRef.current = itemCountRef.current;
       // Turns present at mount (e.g. a cold-opened session whose history
       // already contains a failed turn) are not "newly appended" - see the
@@ -1028,11 +1220,14 @@ export function useTranscriptScroll({
         }
         if (!gesture?.admitted) {
           readerScrollInput.delete(el);
-          pendingViewAnchorRef.current = null;
+          setPendingViewAnchor(null);
           readerCallbacksRef.current.onReaderIntent?.();
         }
         readerCallbacksRef.current.onReaderMovement?.(beforeOffset);
         readerGestureRef.current = { beforeOffset: m.scrollTop, admitted: true };
+        // A reader who moved the transcript UP is reading history, and the
+        // lookahead band below may fetch them the next page.
+        if (m.scrollTop < beforeOffset) readerScrolledUpRef.current = true;
       }
       lastScrollGeometryRef.current = m;
       // A reader's own movement replaces an END target the virtualizer is still
@@ -1043,7 +1238,11 @@ export function useTranscriptScroll({
       // must still land on its row.
       if (atBottom) {
         pendingEndTargetRef.current = false;
-      } else if (pendingEndTargetRef.current && m.scrollTop !== previous.scrollTop) {
+      } else if (
+        pendingEndTargetRef.current &&
+        (gestured || pointerDraggingRef.current || heightsHeld) &&
+        m.scrollTop !== previous.scrollTop
+      ) {
         pendingEndTargetRef.current = false;
         listRef.current?.scrollToOffset?.(m.scrollTop);
       }
@@ -1073,12 +1272,26 @@ export function useTranscriptScroll({
       // A backward measurement can also leave the old sizer's end before
       // commit. Keep established end-follow intent through that passive gap,
       // but let the reader leave immediately, including during reflow.
+      // A measurement above the reader moves the offset by exactly the extent it
+      // lost, and no other passive write moves it backward, so a fall smaller
+      // than both the shrink and the viewport is a correction. A fall of more
+      // than a whole screenful while nothing shrank is the reader's own travel:
+      // no correction accounts for it, and only a marked jump writes the offset
+      // backward. A background session opened at the live end is still measuring
+      // its rows below the viewer - the extent still growing - when the reader
+      // scrolls up, so held heights cannot decide this one.
+      const measurementShrink = Math.max(0, previous.scrollHeight - m.scrollHeight);
+      const readerBackward =
+        !pendingEndTargetRef.current &&
+        m.scrollTop < previous.scrollTop &&
+        previous.scrollTop - m.scrollTop > Math.max(measurementShrink, m.clientHeight);
       const preserveEndFollow =
         wasAtBottomRef.current &&
         !gestured &&
         !pointerDraggingRef.current &&
         m.clientHeight === previous.clientHeight &&
-        !layoutCurrent;
+        !layoutCurrent &&
+        !readerBackward;
       const wasFollowingBefore = wasAtBottomRef.current;
       // Neither a held place nor an unseen-reply landing is an arrival at
       // the end, even when the end is temporarily in view.
@@ -1113,36 +1326,35 @@ export function useTranscriptScroll({
         } else if (heightsHeld) {
           // A scrollbar drag has no gesture marker; stable geometry and a
           // backward offset is the reader leaving.
-          if (m.scrollTop < previous.scrollTop) endFollowIntentRef.current = false;
+          if (m.scrollTop < previous.scrollTop) {
+            endFollowIntentRef.current = false;
+            // Same reading for lookahead, but only where nothing of the hook's
+            // own is placing the reader: a jump, a held place or a pending
+            // anchor moves the port too, and that is not history they scrolled
+            // into.
+            if (layoutCurrent && !heldRef.current && pendingViewAnchorRef.current === null)
+              readerScrolledUpRef.current = true;
+          }
+        } else if (readerBackward) {
+          // The same reading while a reflow is uncommitted.
+          endFollowIntentRef.current = false;
+          if (!heldRef.current && pendingViewAnchorRef.current === null && !openingPendingRef.current)
+            readerScrolledUpRef.current = true;
         }
       }
       setAwayFromBottom(!wasAtBottomRef.current);
-      if (wasAtBottomRef.current) clearPill();
-      // The error anchor also clears on its own once its failed turn
-      // scrolls into the rendered range - narrower than clearPill above
-      // (only the anchor, not the rest of the pill: other still-unseen
-      // content below it is unrelated and must stay counted). A1's
-      // getVisibleRange() is exactly this widget-level lever; null (nothing
-      // measured/rendered) reads as "don't know, assume not visible".
-      const anchor = errorAnchorIndexRef.current;
-      const range = listRef.current?.getVisibleRange();
-      if (anchor !== null) {
-        if (range && anchor >= range.startIndex && anchor <= range.endIndex) {
-          setErrorAnchorIndex(null);
-          errorAnchorTurnIdRef.current = undefined;
-        }
-        // Update arrow direction: point up if anchor is above the visible
-        // range, down otherwise. When no range is yet available (before
-        // mount), assume down (the normal case).
-        if (range && anchor < range.startIndex) {
-          setPillArrowDirection("up");
-        } else {
-          setPillArrowDirection("down");
-        }
-      } else {
-        // No error anchor - always point down (new content is below).
-        setPillArrowDirection("down");
+      if (wasAtBottomRef.current) {
+        clearNewContent();
+        // The live end is not history; a fresh scroll up arms it again.
+        readerScrolledUpRef.current = false;
       }
+      // The error anchor also clears on its own once its failed turn
+      // is actually inside the viewport - narrower than clearNewContent above
+      // (only the anchor, not the rest of the pill: other still-unseen
+      // content below it is unrelated and must stay counted). The virtualizer's
+      // range puts a row in the OVERSCAN too, which is why the end cap's own
+      // rect decides whenever the row is mounted.
+      reconcileErrorAnchor(el);
       // useTranscript.ts's own loadOlder has no internal catch - a rejected
       // thread/turns/list request propagates through its returned promise
       // uncaught unless the caller handles it; best-effort here, matching
@@ -1166,7 +1378,12 @@ export function useTranscriptScroll({
       // recorded restore, including rows react-virtual has already MEASURED at
       // zero (the evicted first paint): measurement readiness alone cannot tell
       // those rows from a settled transcript's legitimately empty turn.
-      if (isNearTop(m.scrollTop) && !contentIsUnmeasured(el) && !openingPendingRef.current)
+      // Position authorizes a page only for a reader who is up in history: the
+      // mount's own placement, the opening hold, and the virtualizer's
+      // corrections all leave a small scrollTop without the reader having
+      // asked to read back. The lookahead band is the whole test: its 1500px
+      // floor already covers the near-top range.
+      if (readerScrolledUpRef.current && isWithinLookahead(m) && !contentIsUnmeasured(el) && !openingPendingRef.current)
         loadOlderRef.current().catch(() => {});
     }
 
@@ -1331,7 +1548,8 @@ export function useTranscriptScroll({
     // true, when this gated block no longer runs at all - so a later
     // effect re-run with a stale firstTurnId in its closure, if one ever
     // happened, still wouldn't read it. The listener itself also needs no
-    // re-attachment when content changes: clearPill/loadOlderRef.current
+    // re-attachment when content changes: clearNewContent/clearErrorAnchor
+    // and loadOlderRef.current
     // read fresh state at call time regardless.
     //
     // hasContent is listed despite not being read in this effect's body at
@@ -1347,7 +1565,8 @@ export function useTranscriptScroll({
     ref,
     listRef,
     measure,
-    clearPill,
+    clearNewContent,
+    reconcileErrorAnchor,
     hasContent,
     markNativeKey,
     markWheel,
@@ -1360,6 +1579,7 @@ export function useTranscriptScroll({
     endAutoscrollOnFocusLoss,
     forgetGesturesWhenHidden,
     forgetPendingMarker,
+    setPendingViewAnchor,
   ]);
 
   // A mode change commits a different row set into the same VirtualList. This
@@ -1384,7 +1604,7 @@ export function useTranscriptScroll({
     const pending = pendingViewAnchorRef.current;
     if (pending?.openingRow === undefined || pending.openingRow === openAtRow) return;
     if (openAtRow === undefined) {
-      pendingViewAnchorRef.current = null;
+      setPendingViewAnchor(null);
       pendingEndTargetRef.current = true;
       wasAtBottomRef.current = true;
       endFollowIntentRef.current = true;
@@ -1394,7 +1614,16 @@ export function useTranscriptScroll({
     }
     pending.openingRow = openAtRow;
     listRef.current?.scrollToIndex(openAtRow, { align: "start" });
-  }, [openAtRow, listRef]);
+  }, [openAtRow, listRef, setPendingViewAnchor]);
+
+  // The gate follows the landing itself, so any path that clears the pending
+  // anchor (a reader gesture, a view-mode capture, a withdrawal) lifts it too.
+  // The explicit writes above keep it correct within the commit that settles
+  // the landing; this keeps it honest for the paths this hook does not own.
+  useLayoutEffect(() => {
+    const opening = pendingViewAnchorRef.current?.openingRow !== undefined;
+    setOpeningAtRow((current) => (current === opening ? current : opening));
+  });
 
   // The ask dock's activation edge (see the options' own doc comments): new
   // answerable content appeared below without any transcript shape change.
@@ -1445,10 +1674,24 @@ export function useTranscriptScroll({
 
     const currentModel = modelRef.current;
     const prevFirstTurnId = firstTurnIdRef.current;
-    const isPrepend = prevFirstTurnId !== undefined && firstTurnId !== undefined && firstTurnId !== prevFirstTurnId;
+    const prevFirstItemKey = firstItemKeyRef.current;
+    const firstItemMoved =
+      prevFirstItemKey !== undefined && firstItemKey !== undefined && firstItemKey !== prevFirstItemKey;
+    // The turn-id signal covers a prepended turn that has no items of its own:
+    // a bare-stamp failed turn, or any empty turn, inserted above the leading
+    // turn moves the id while the first item's identity stays put. Without
+    // this clause that insertion reads as ordinary growth, and the historical
+    // failure it carries could be anchored as if it were live.
+    const isPrepend =
+      firstItemMoved || (prevFirstTurnId !== undefined && firstTurnId !== undefined && firstTurnId !== prevFirstTurnId);
 
     if (isPrepend && currentModel) {
-      const prevIndex = currentModel.turns.findIndex((t) => t.id === prevFirstTurnId);
+      // Where the old leading item sits now. A split turn prepends items
+      // INSIDE the leading turn, where the turn id alone reads "nothing
+      // happened" and a turn-index count would treat the newly arrived items
+      // as history even though they are the prepend itself.
+      const moved = prevFirstItemKey === undefined ? undefined : itemsBefore(currentModel.turns, prevFirstItemKey);
+      const prevIndex = moved?.turnIndex ?? currentModel.turns.findIndex((t) => t.id === prevFirstTurnId);
       if (prevIndex === -1) {
         // Not a simple prepend (e.g. a full resync after reconnect) - don't
         // misattribute; re-baseline entirely rather than guess. An existing
@@ -1458,10 +1701,10 @@ export function useTranscriptScroll({
         // wholesale rather than risk stale entries.
         baselineItemCountRef.current = itemCount;
         resolvedFailedTurnIdsRef.current = new Set();
-        setErrorAnchorIndex(null);
-        errorAnchorTurnIdRef.current = undefined;
+        clearErrorAnchor();
       } else {
-        const prependedCount = currentModel.turns.slice(0, prevIndex).reduce((sum, t) => sum + t.items.length, 0);
+        const prependedCount =
+          moved?.itemCount ?? currentModel.turns.slice(0, prevIndex).reduce((sum, t) => sum + t.items.length, 0);
         // Prepended history is backfill, not "new" - advance the baseline by
         // exactly what loadOlder added so the pill count stays unaffected.
         baselineItemCountRef.current += prependedCount;
@@ -1545,6 +1788,7 @@ export function useTranscriptScroll({
     }
 
     firstTurnIdRef.current = firstTurnId;
+    firstItemKeyRef.current = firstItemKey;
     // model is read via modelRef.current (see above), not closed over here,
     // specifically so this effect does NOT re-run on every streaming delta.
     // failedTurns is the one exception to "primitives derived from model
@@ -1552,7 +1796,18 @@ export function useTranscriptScroll({
     // failure can flip with NEITHER itemCount NOR firstTurnId changing (the
     // bare-stamp settle above), so without it this whole failed-turn branch
     // would silently never run for that real wire shape.
-  }, [itemCount, firstTurnId, failedTurns, listRef, measure, renderedRowCount, sourceTurnRowIndexes, rowIndexForTurn]);
+  }, [
+    itemCount,
+    firstTurnId,
+    firstItemKey,
+    failedTurns,
+    listRef,
+    measure,
+    renderedRowCount,
+    sourceTurnRowIndexes,
+    rowIndexForTurn,
+    clearErrorAnchor,
+  ]);
 
   // A transformed row set can change without changing the source turn/item
   // shape (for example, an Intent run coalescing three turns into one row).
@@ -1576,9 +1831,21 @@ export function useTranscriptScroll({
   // even in the gap between a content change and the next scroll event.
   const pillVisible = awayFromBottom || pillCount > 0 || errorAnchorIndex !== null;
 
+  const markReaderScrolledUp = useCallback(() => {
+    readerScrolledUpRef.current = true;
+  }, []);
+  const isReaderScrolledUp = useCallback(() => readerScrolledUpRef.current, []);
+
   return {
     pillCount,
+    openingAtRow,
     markGesture,
+    markReaderScrolledUp,
+    isReaderScrolledUp,
+    // The request an upward input at an already-at-top port makes: the port
+    // cannot move, so no scroll event carries the demand. useTranscriptScrollKeys
+    // forwards its own top-boundary chords through this same guarded request.
+    requestOlderAtTop: () => requestOlderAtTopRef.current?.(),
     pillVisible,
     // needs-you is gated on VISIBILITY, not on a nonzero count: an awaiting
     // flip that lands after the reader scrolled away (no new items at all)

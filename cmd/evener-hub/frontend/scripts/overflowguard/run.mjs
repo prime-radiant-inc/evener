@@ -2320,7 +2320,8 @@ async function main() {
       paging.duplicateItemIds.length !== 0 ||
       paging.missingItemIds.length !== 0 ||
       paging.toolRows !== 1 ||
-      Math.abs(paging.anchorDelta) > 1
+      Math.abs(paging.anchorDelta) > 1 ||
+      paging.oldestLoadedItemId !== "paging-item-0"
     ) {
       failed++;
       console.log(`atomic item paging ... FAIL - ${JSON.stringify(paging)}`);

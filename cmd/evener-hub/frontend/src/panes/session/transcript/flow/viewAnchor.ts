@@ -8,6 +8,10 @@ export interface ViewAnchorPosition {
   id: string;
   /** Item position in the unfiltered transcript; shared across every representation. */
   sourceIndex: number;
+  /** The source item this anchor stands for, stable across views that name it
+   * by different ids (a recorded transcript key in Tools, `intent:<item id>`
+   * in Intent). Focus restoration matches it after a detail change. */
+  sourceItemId?: string;
   /** VirtualList row containing this entry. */
   index: number;
   /** Row top relative to the scroll viewport top. */
@@ -19,6 +23,10 @@ export interface ViewAnchorPosition {
   /** For a folded tool run (toolRuns.ts): the entry ids it stands in for. A
    * capture on any of them resolves to this anchor. */
   members?: readonly string[];
+  /** Virtual row key of the row that owns this entry. A row keyed by its
+   * leader (an intent or quiet-yield group) changes when a prepend adds
+   * actions ahead of it, so a held member's row no longer matches. */
+  rowKey?: string;
 }
 
 export interface ViewAnchor {
@@ -26,6 +34,9 @@ export interface ViewAnchor {
   sourceIndex: number;
   offset: number;
   isMessage: boolean;
+  /** Entry ids a closed group summary stands in for (TurnBlock's
+   * data-view-anchor-members). Its own id is one of them. */
+  members?: readonly string[];
 }
 
 export interface RestoredViewAnchor {
@@ -34,12 +45,20 @@ export interface RestoredViewAnchor {
   offset: number;
 }
 
+/** The part of a mounted stream's settlement handoff an anchor lookup needs:
+ * a stream id captured before the round was recorded still names the reply
+ * that replaced it. */
+export interface AnchorSettlement {
+  resolveAnchorId(id: string): string;
+}
+
 export function captureTopAnchor(position: ViewAnchorPosition): ViewAnchor {
   return {
     id: position.id,
     sourceIndex: position.sourceIndex,
     offset: position.offset,
     isMessage: position.isMessage,
+    ...(position.members ? { members: position.members } : {}),
   };
 }
 
@@ -48,30 +67,53 @@ export function captureTopAnchor(position: ViewAnchorPosition): ViewAnchor {
 // Tools/Full, tools:<id>:… for a summary, run:<id> once it folds - so after
 // the literal id, match the source identity (sourceIdentity strips the view
 // prefixes) with the source index agreeing where the capture carries one,
-// then a folded run whose members carry the item (roborev on PR #947).
+// then a folded run whose members explicitly carry the item (roborev on PR
+// #947). Membership outranks the index fallback: a split-turn prepend can put
+// an unrelated item at the captured index while the run still names the call
+// the reader was on.
 export function positionForAnchor(
   anchor: { id: string; sourceIndex?: number },
   positions: readonly ViewAnchorPosition[],
+  settlement?: AnchorSettlement,
 ): ViewAnchorPosition | undefined {
-  const exact = positions.find((position) => position.id === anchor.id);
+  // A capture made while a reply was still streaming names the stream slot.
+  // The projection has since recorded the reply under its own stable key, so
+  // resolve the id through the settlement handoff before matching.
+  const anchorId = settlement?.resolveAnchorId(anchor.id) ?? anchor.id;
+  const exact = positions.find((position) => position.id === anchorId);
   if (exact) return exact;
-  const identity = sourceIdentity(anchor.id);
+  const identity = sourceIdentity(anchorId);
   const sameSource = positions.find(
     (position) =>
       sourceIdentity(position.id) === identity &&
       (anchor.sourceIndex === undefined || position.sourceIndex === anchor.sourceIndex),
   );
   if (sameSource) return sameSource;
-  return positions.find((position) =>
-    position.members?.some((member) => member === anchor.id || sourceIdentity(member) === identity),
+  // A folded run's members are the entries it stands in for. Resolve them
+  // before the positional fallback: a prepend can occupy the captured source
+  // index, and the run's own member list still identifies the reader's call.
+  const member = positions.find((position) =>
+    position.members?.some((candidate) => candidate === anchorId || sourceIdentity(candidate) === identity),
   );
+  if (member) return member;
+  // A view change renames one source item: Intent names an action
+  // `intent:<item id>` while Tools names the recorded item by its transcript
+  // key. The projection's source index names the source item in every
+  // representation, so it resolves the pair their ids cannot when no member
+  // list names it.
+  if (anchor.sourceIndex !== undefined) {
+    const sameIndex = positions.find((position) => position.sourceIndex === anchor.sourceIndex);
+    if (sameIndex) return sameIndex;
+  }
+  return undefined;
 }
 
 export function restoreTopAnchor(
   anchor: ViewAnchor,
   positions: readonly ViewAnchorPosition[],
+  settlement?: AnchorSettlement,
 ): RestoredViewAnchor | undefined {
-  const same = positionForAnchor(anchor, positions);
+  const same = positionForAnchor(anchor, positions, settlement);
   if (same) return { id: same.id, index: same.index, offset: anchor.offset };
 
   const nearest = positions
@@ -91,9 +133,11 @@ export function readAnchorPositions(el: HTMLElement): ViewAnchorPosition[] {
     const rect = (closedGroupSummary(row) ?? row).getBoundingClientRect();
     const sourceIndex = Number(row.dataset.viewAnchorSourceIndex ?? renderedIndex);
     const members = row.dataset.viewAnchorMembers;
+    const sourceItemId = row.dataset.viewAnchorSourceItem;
     return {
       id: row.dataset.viewAnchorId ?? "",
       sourceIndex,
+      ...(sourceItemId ? { sourceItemId } : {}),
       index: Number(row.dataset.viewAnchorIndex ?? sourceIndex),
       offset: rect.top - viewportTop,
       height: rect.height,
@@ -109,18 +153,25 @@ const OPENING_CONTEXT_SHARE = 0.4;
 
 /** Where a session opening at its unseen reply lands, as an offset from the
  * top of the scroll port's viewport; undefined while the row holding the
- * divider is not rendered. The landing is the top of the divider's turn, so
- * the reader's own message gives the reply its context, unless that message
+ * divider is not rendered. The landing is the top of the divider's turn - the
+ * turn's first row, found by the `data-turn-id` every item-level row carries -
+ * so the reader's own message gives the reply its context, unless that message
  * is long enough to push the divider down the viewport: then it is the
  * divider itself. */
 export function unseenReplyLandingOffset(port: HTMLElement): number | undefined {
-  const divider = port.querySelector("[data-seen-divider]");
+  const divider = port.querySelector<HTMLElement>("[data-seen-divider]");
   if (!divider) return undefined;
   const portTop = port.getBoundingClientRect().top;
   const dividerTop = divider.getBoundingClientRect().top - portTop;
-  const turn = divider.closest("[data-turn-id]");
-  if (!turn) return dividerTop;
-  const turnTop = turn.getBoundingClientRect().top - portTop;
+  const turnId = divider.dataset.turnId ?? divider.closest<HTMLElement>("[data-turn-id]")?.dataset.turnId;
+  if (turnId === undefined) return dividerTop;
+  // Rows are siblings, not one wrapper, so the turn's top is its FIRST row in
+  // document order - the user message that opened it.
+  const firstRow = Array.from(port.querySelectorAll<HTMLElement>("[data-turn-id]")).find(
+    (row) => row.dataset.turnId === turnId,
+  );
+  if (!firstRow) return dividerTop;
+  const turnTop = firstRow.getBoundingClientRect().top - portTop;
   return dividerTop - turnTop <= port.clientHeight * OPENING_CONTEXT_SHARE ? turnTop : dividerTop;
 }
 
@@ -174,6 +225,7 @@ export function readingEntryPoint(
 interface CapturedFocusMetadata {
   readonly anchorId: string;
   readonly sourceIdentity: string;
+  readonly sourceItemId?: string;
   readonly sourceIndex?: number;
   readonly descendantPath: readonly number[];
   readonly element: HTMLElement;
@@ -190,6 +242,10 @@ function sourceIdentity(id: string): string {
   // still resolves to the run it folded into.
   if (id.startsWith("run:")) return id.slice("run:".length);
   if (id.startsWith("tools:")) return id.slice("tools:".length).split(":")[0] ?? id;
+  // A system notice group's mounted notices wear member ids under this prefix
+  // (TurnBlock's memberIdFor) so they stay distinct from the group's own
+  // anchor, which keeps the leader's key for Find.
+  if (id.startsWith("system-group-member:")) return id.slice("system-group-member:".length);
   return id;
 }
 
@@ -235,9 +291,11 @@ function focusMetadataFor(el: HTMLElement): CapturedFocusMetadata | undefined {
   );
   const anchorId = anchor?.dataset.viewAnchorId;
   if (!anchor || !anchorId) return undefined;
+  const sourceItemId = anchor.dataset.viewAnchorSourceItem;
   return {
     anchorId,
     sourceIdentity: sourceIdentity(anchorId),
+    ...(sourceItemId ? { sourceItemId } : {}),
     sourceIndex: sourceIndexFromDataset(anchor),
     descendantPath: descendantPath(anchor, active),
     element: active,
@@ -318,11 +376,15 @@ export function readingPointOffset(
 export function anchorFromCapture(
   captured: CapturedTranscriptView,
   candidates: readonly ViewAnchorPosition[],
+  settlement?: AnchorSettlement,
 ): ViewAnchor | undefined {
   const metadata = capturedAnchorMetadata.get(captured);
-  if (metadata) return metadata;
+  // A capture made while a reply was still streaming names its slot; the
+  // recorded reply it became is what the restored rows carry.
+  if (metadata)
+    return settlement === undefined ? metadata : { ...metadata, id: settlement.resolveAnchorId(metadata.id) };
   if (captured.anchorId === undefined) return undefined;
-  const source = positionForAnchor({ id: captured.anchorId }, candidates);
+  const source = positionForAnchor({ id: captured.anchorId }, candidates, settlement);
   if (!source) return undefined;
   return captureTopAnchor({ ...source, offset: captured.anchorOffset });
 }
@@ -340,6 +402,7 @@ function membersMatch(members: readonly string[] | undefined, metadata: Captured
 function focusCandidateMatches(candidate: ViewAnchorPosition, metadata: CapturedFocusMetadata): boolean {
   if (candidate.id === metadata.anchorId) return true;
   if (membersMatch(candidate.members, metadata)) return true;
+  if (metadata.sourceItemId !== undefined && candidate.sourceItemId === metadata.sourceItemId) return true;
   if (sourceIdentity(candidate.id) !== metadata.sourceIdentity) return false;
   return metadata.sourceIndex === undefined || candidate.sourceIndex === metadata.sourceIndex;
 }
@@ -347,6 +410,8 @@ function focusCandidateMatches(candidate: ViewAnchorPosition, metadata: Captured
 function focusNodeMatches(candidate: HTMLElement, metadata: CapturedFocusMetadata): boolean {
   if (candidate.dataset.viewAnchorId === metadata.anchorId) return true;
   if (membersMatch(candidate.dataset.viewAnchorMembers?.split(","), metadata)) return true;
+  const sourceItemId = candidate.dataset.viewAnchorSourceItem;
+  if (metadata.sourceItemId !== undefined && sourceItemId === metadata.sourceItemId) return true;
   if (sourceIdentity(candidate.dataset.viewAnchorId ?? "") !== metadata.sourceIdentity) return false;
   const sourceIndex = sourceIndexFromDataset(candidate);
   return metadata.sourceIndex === undefined || sourceIndex === undefined || sourceIndex === metadata.sourceIndex;
@@ -417,7 +482,12 @@ export function focusCapturedEntry(
       listRef.current.scrollToIndex(logicalFocus.index, { align: "start" });
       return "waiting";
     }
-    return pending.focusScrollRequested ? "waiting" : "missing";
+    if (!pending.focusScrollRequested) return "missing";
+    // The list was asked to bring the candidate's row into view. A rendered
+    // row with no matching anchor means the anchor is hidden by a closed
+    // disclosure: waiting cannot mount it, and the section fallback takes over.
+    const row = el.querySelector<HTMLElement>(`[data-index="${logicalFocus.index}"]`);
+    return row === null ? "waiting" : "missing";
   }
   return "missing";
 }
@@ -442,4 +512,6 @@ export interface PendingViewAnchor {
   /** Set for a session opening at its unseen reply: the row holding the seen
    * divider, which the landing puts at the top of the viewport. */
   openingRow?: number;
+  /** The opening row request was re-issued after the list could place rows. */
+  rowPlacementRetried?: boolean;
 }

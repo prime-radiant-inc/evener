@@ -58,7 +58,7 @@
 
 // Expanded-trace anatomy adapted from Beautiful UI's Thinking component (beautifului.dev, MIT © 2026 Shane Levine) — see LICENSES/beautiful-ui.txt.
 
-import type { ItemModel, TurnModel } from "@evener/appwire-client";
+import type { ItemModel } from "@evener/appwire-client";
 import { formatDurationMs, formatTokenCount, isLiveCurrentReasoning } from "@evener/appwire-client";
 import { memo, type ReactNode } from "react";
 import {
@@ -76,6 +76,7 @@ import {
   thoughtDurationMs,
 } from "./reasoningFormat";
 import styles from "./thinkblock.module.css";
+import { isCurrentThought } from "./thoughtState";
 import { useTranscriptDisclosure } from "./useTranscriptDisclosure";
 
 const CLASS = {
@@ -406,25 +407,6 @@ function RedactedThinkBlock({
   );
 }
 
-// isCurrentThought: whether this reasoning item is still the turn's CURRENT
-// activity - the tail of turn.items. The wire never emits item/completed for
-// a reasoning item (only turn/completed settles it; TurnBlock's isItemLive
-// comment defers this per-type nuance HERE), so wire status alone would keep
-// a thought "live" for the whole rest of the turn - a finished thought would
-// sit open in its draft italic while the assistant answers, instead of
-// collapsing to its one-line summary. Tail position is the honest signal:
-// the projector abandons its reasoning item exactly when the next activity
-// starts. An item absent from turn.items falls back to current (true), which
-// keeps wire status the only signal for a renderer exercised outside
-// TurnBlock and fails toward showing MORE, never less.
-function isCurrentThought(item: ItemModel, turn: TurnModel): boolean {
-  const items = turn.items;
-  // The tail check answers the common case in O(1); only a non-tail item
-  // needs the id scan that decides "absent falls back to current".
-  if (items.length === 0 || items[items.length - 1]?.id === item.id) return true;
-  return !items.some((candidate) => candidate.id === item.id);
-}
-
 // The compact trace row's live bit: the projector's own bit, stamped on the
 // "thinking" entry from the SOURCE turn, so a successor the level hides still
 // supersedes the thought. Direct leaf renders carry no bit and ask the same
@@ -445,7 +427,7 @@ function effectiveCompactLive(props: ItemRenderProps): boolean {
 function thinkBlockPropsEqual(prev: ItemRenderProps, next: ItemRenderProps): boolean {
   return (
     ignoringTurn(prev, next) &&
-    isCurrentThought(prev.item, prev.turn) === isCurrentThought(next.item, next.turn) &&
+    isCurrentThought(prev.item, prev.turn.items) === isCurrentThought(next.item, next.turn.items) &&
     effectiveCompactLive(prev) === effectiveCompactLive(next)
   );
 }
@@ -499,7 +481,7 @@ export const ThinkBlock = memo(function ThinkBlock({
       />
     );
   }
-  const isLive = (live || item.status === "inProgress") && isCurrentThought(item, turn);
+  const isLive = (live || item.status === "inProgress") && isCurrentThought(item, turn.items);
   if (isLive) return <LiveThinkBlock item={item} />;
 
   const paragraphs = joinedReasoningParagraphs(item.reasoningSummaries);

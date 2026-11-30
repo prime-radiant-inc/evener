@@ -56,6 +56,14 @@ const UNSEEN_OPEN = { seen: "turn_35", opensAt: "turn_36" };
 // carrying the visible older reply. The dock's compact outer height bounds what
 // counts as a compact port here.
 const STALL_CURSORS = ["cursor_stall_a", "cursor_stall_b", "cursor_stall_c"];
+// The reading-hold passes grow one element by exactly this much inside the
+// reader's row. Growth above the reading line must move the port up by it;
+// growth below must not move the port at all.
+const GROWTH_PX = 120;
+// ScrollTop/geometry readback rounds, so the compensated offset is pinned
+// within 2px; the reading line itself is held within 1px.
+const GROWTH_SCROLL_TOLERANCE_PX = 2;
+const READING_DRIFT_TOLERANCE_PX = 1;
 // The model's item count going into each request: 40 installed, then one 40-item
 // hidden page merged before each next ask. The third page's 5 items (one visible
 // reply, four hidden) make 125.
@@ -812,6 +820,44 @@ async function main() {
           failures.push(`${kind} prepend: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
+
+      // The item-level reading-hold shapes: a diagram growing ABOVE the
+      // visible paragraph inside one message body, an image gallery growing
+      // BELOW it, and a split turn whose older page prepends rows above the
+      // reader's place. Each must hold the reading line still.
+      for (const [name, query, run] of [
+        ["mermaid growth", "?growth=mermaid", "runMermaidGrowthAbove"],
+        ["gallery growth", "?growth=gallery", "runGalleryGrowthBelow"],
+        ["split-turn prepend", "?splitprepend=1", "runSplitTurnPrepend"],
+      ]) {
+        try {
+          await navigateTo(page, `http://127.0.0.1:${vitePort}/transcriptscrollguard.html${query}`, BOOT);
+          await waitForFonts(send);
+          const result = JSON.parse(await evaluate(send, `window.${run}().then(JSON.stringify)`));
+          console.log(`${name} geometry`, JSON.stringify(result));
+          if (result.errors.length > 0) failures.push(`page errors on ${name}: ${result.errors.join("; ")}`);
+          if (name === "split-turn prepend") {
+            if (result.itemsAdded !== 12)
+              failures.push(`split-turn prepend did not merge the older page: ${JSON.stringify(result)}`);
+            if (!(Math.abs(result.rowDrift) <= READING_DRIFT_TOLERANCE_PX))
+              failures.push(`split-turn prepend moved the reading row ${result.rowDrift}px: ${JSON.stringify(result)}`);
+            if (result.pillChanged)
+              failures.push(`split-turn prepend was announced as new content: ${JSON.stringify(result)}`);
+          } else {
+            if (result.grew < GROWTH_PX - 1)
+              failures.push(`${name} never grew its element (${result.grew}px): ${JSON.stringify(result)}`);
+            if (!(Math.abs(result.paragraphDrift) <= READING_DRIFT_TOLERANCE_PX))
+              failures.push(`${name} moved the reading paragraph ${result.paragraphDrift}px: ${JSON.stringify(result)}`);
+            const expected = name === "mermaid growth" ? GROWTH_PX : 0;
+            if (!(Math.abs(result.scrollTopDelta - expected) <= GROWTH_SCROLL_TOLERANCE_PX))
+              failures.push(
+                `${name} moved the port ${result.scrollTopDelta}px, expected ${expected}px: ${JSON.stringify(result)}`,
+              );
+          }
+        } catch (error) {
+          failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
     } finally {
       await clearViewportOverride(send);
       page.close();
@@ -828,6 +874,9 @@ async function main() {
           `opened at that reply with it on; ` +
           `a large ended dock session merged older history and preserved its measured keyed-row geometry; ` +
           `the session-ref transcript pane recovered as the live conversation and did the same; deferred hydration waited for the mounted paged viewport; ` +
+          `a Mermaid diagram growing above a visible paragraph kept that paragraph still with the port compensated by ` +
+          `exactly the growth, an image gallery growing below visible text moved neither, and a split-turn prepend ` +
+          `kept the reading row still without announcing the backfill as new; ` +
           `a compact Chat and a compact Intent transcript each demanded one 40-item older page per cursor with ` +
           `40, 80, and 120 items held from an unmoved port through two height-free advances, until the oldest ` +
           `page's visible reply and exhaustion, while a settled overflowing compact control made no request on open; ` +

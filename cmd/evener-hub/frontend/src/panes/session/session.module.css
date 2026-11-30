@@ -92,6 +92,22 @@
   min-width: 0;
 }
 
+/* TranscriptBody's per-row wrapper. The live list virtualizes one item per
+ * row, so no whole-turn .turn box carries the reading measure any more: each
+ * row is its own column, clamped and centered on --session-measure exactly as
+ * .turn was. Without this every row - prose, tool cards, the seen divider,
+ * and promoted group rows - runs the full pane width while the docked rows
+ * that do compose .measureColumn stay centered. */
+.transcriptRow {
+  composes: measureColumn from "../../styles/surface.module.css";
+  display: flex;
+  flex-direction: column;
+  /* Same containment chain as .turn's own min-width: 0 - a wide child must
+   * shrink rather than widen the virtual list's item.
+   */
+  min-width: 0;
+}
+
 /* Projected intent-only actions fold under the same rule Disclosure (a caption
  * centred between hairlines) on every TranscriptBody surface, including
  * read-only and preview. */

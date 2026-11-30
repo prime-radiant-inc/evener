@@ -17,7 +17,7 @@ import type { TurnModel } from "@evener/appwire-client";
 import { Fragment, type ReactNode } from "react";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { turnMetaParts } from "./turnMeta";
+import { visibleTurnMeta } from "./turnMeta";
 import styles from "./turnseparator.module.css";
 
 const CLASS = {
@@ -49,12 +49,9 @@ export interface TurnSeparatorProps {
 
 export function TurnSeparator({ turn }: TurnSeparatorProps) {
   const { metadata } = useTranscriptRenderContext();
-  const showTimings = metadata.roundTimings;
-  const showTokens = metadata.tokenCounts;
-  const showCost = metadata.estimatedCost;
-  const parts = turnMetaParts(turn);
+  const parts = visibleTurnMeta(turn, metadata);
   const segments: { key: string; node: ReactNode }[] = [];
-  if (showTimings && parts.duration) {
+  if (parts.duration) {
     segments.push({
       key: "duration",
       node: (
@@ -65,8 +62,8 @@ export function TurnSeparator({ turn }: TurnSeparatorProps) {
       ),
     });
   }
-  if (showTokens && parts.tokens) segments.push({ key: "tokens", node: parts.tokens });
-  if (showCost && parts.cost) segments.push({ key: "cost", node: parts.cost });
+  if (parts.tokens) segments.push({ key: "tokens", node: parts.tokens });
+  if (parts.cost) segments.push({ key: "cost", node: parts.cost });
   // A turn with none of the three enabled or none of the three present yet
   // (still in progress, or a source that never reports any of them) shows
   // nothing rather than an empty row - "fields may be absent" per the wave-4

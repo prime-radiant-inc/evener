@@ -329,7 +329,7 @@ const intentTailSnapshot: ThreadReadResponse = {
 
 // ?heldtail=1: the trailing held-steer ghost fixture. PendingRowStack renders
 // as Session's trailing virtual-list row, so this reuses the main snapshot's
-// settled turn (a real [data-testid="turn-block"] to measure against) under a
+// settled turn (a real [data-testid="transcript-row"] to measure against) under a
 // ref of its own, keeping the thread active (the live gate Session's
 // heldSurfaceLive reads). The ghost itself is seeded below through the REAL
 // durable outbox path every submission takes, never a direct store write, so
@@ -1590,15 +1590,18 @@ async function inspectIntentColumn(): Promise<IntentColumnMeasurement> {
     const group = await waitFor(
       () =>
         Array.from(pane.querySelectorAll<HTMLDetailsElement>('details[data-testid="intent-group"]')).find(
-          // The nested (mid-turn) group lives INSIDE .turn and is aligned by
-          // construction; only the top-level row's geometry is in question.
-          (details) => details.closest('[data-testid="turn-block"]') === null,
+          // A promoted group's own wrapper carries the transcript row id; a
+          // nested (mid-turn) group does not own one, so this picks the
+          // top-level row whose column is the check's subject.
+          (details) => details.parentElement?.hasAttribute("data-transcript-row-id") === true,
         ),
       "Intent column",
       "top-level intent group",
     );
     const turn = await waitFor(
-      () => pane.querySelector<HTMLElement>('[data-testid="turn-block"]'),
+      // The live list renders no whole-turn box: the virtual row itself is
+      // the reading column every row-level span is measured against.
+      () => pane.querySelector<HTMLElement>('[data-testid="transcript-row"][data-turn-id]'),
       "Intent column",
       "turn block",
     );
@@ -1647,7 +1650,7 @@ async function inspectHeldSteerColumn(): Promise<HeldSteerColumnMeasurement> {
     "held steer stack",
   );
   const turn = await waitFor(
-    () => pane.querySelector<HTMLElement>('[data-testid="turn-block"]'),
+    () => pane.querySelector<HTMLElement>('[data-testid="transcript-row"][data-turn-id]'),
     "Held steer column",
     "turn block",
   );
@@ -2075,21 +2078,73 @@ function pagingAnchorRows(): HTMLElement[] {
   return Array.from(document.querySelectorAll<HTMLElement>("[data-view-anchor-id]"));
 }
 
+// The virtual list's scroll port (its root), found from a rendered row so the
+// probe never depends on a class name.
+function pagingScrollPort(row: HTMLElement): HTMLElement {
+  let element: HTMLElement | null = row;
+  while (element !== null) {
+    if (element.scrollHeight > element.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(element).overflowY)) {
+      return element;
+    }
+    element = element.parentElement;
+  }
+  throw new Error("paging harness has no scroll port");
+}
+
+// The row at the top of the reader's viewport: the position an older page
+// arriving above it must leave untouched.
+function pagingReadingRow(port: HTMLElement): HTMLElement {
+  const bounds = port.getBoundingClientRect();
+  const visible = pagingAnchorRows()
+    .filter((row) => {
+      const top = row.getBoundingClientRect().top;
+      return top >= bounds.top - 1 && top < bounds.bottom;
+    })
+    .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+  const reading = visible[0];
+  if (!reading) throw new Error("paging harness has no reading row in the viewport");
+  return reading;
+}
+
 async function verifyItemPaging(): Promise<{
   duplicateItemIds: string[];
   missingItemIds: string[];
   toolRows: number;
   anchorDelta: number;
+  oldestLoadedItemId: string | null;
 }> {
   if (!pagingMode) throw new Error("verifyItemPaging requires ?paging=1");
   const pane = document.getElementById("oh-pane");
   if (!pane) throw new Error("paging harness pane never mounted");
   const first = pagingAnchorRows()[0];
   if (!first) throw new Error("paging harness has no visible transcript anchor");
-  const firstID = first.dataset.viewAnchorId ?? "";
-  const firstTop = first.getBoundingClientRect().top;
+  // Page the way a reader pages: scroll up into the lookahead band from a
+  // reading position. A probe that asks for the older page while pinned to
+  // the end measures the wrong invariant - the end stays pinned by design, so
+  // every row above it moves - and the folded tool row is legitimately
+  // unmounted up there.
+  const port = pagingScrollPort(first);
+  port.scrollTop = 500;
+  port.dispatchEvent(new Event("scroll", { bubbles: true }));
+  // Captured synchronously: the request the scroll just issued cannot have
+  // answered yet, so every measured shift is the prepend's own.
+  const reading = pagingReadingRow(port);
+  const readingID = reading.dataset.viewAnchorId ?? "";
+  const readingTop = reading.getBoundingClientRect().top;
+  const prependTarget = "paging-item-0";
   await threadsStore.getState().loadOlderTurns(PAGING_REF);
   await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+  // Wait for the page, then let the virtualizer's re-measure settle: the
+  // frame that commits a newly rendered row also corrects its estimate.
+  let loadedIds = new Set<string>();
+  for (let frame = 0; frame < 120; frame += 1) {
+    const model = threadsStore.getState().threads.get(PAGING_REF);
+    loadedIds = new Set(model?.turns.flatMap((turn) => turn.items.map((item) => item.id)) ?? []);
+    if (loadedIds.has(prependTarget)) break;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    if (frame === 119) throw new Error(`paging never delivered ${prependTarget}`);
+  }
 
   let previous = "";
   let stableFrames = 0;
@@ -2128,12 +2183,13 @@ async function verifyItemPaging(): Promise<{
   const missingItemIds = PAGING_EXPECTED_IDS.filter(
     (id) => !loaded.has(id) && !(id === "item_tool_result_paging" && foldedResultObserved),
   );
-  const current = rows.find((element) => element.dataset.viewAnchorId === firstID);
+  const current = rows.find((element) => element.dataset.viewAnchorId === readingID);
   return {
     duplicateItemIds,
     missingItemIds,
     toolRows: toolRows.length,
-    anchorDelta: current ? current.getBoundingClientRect().top - firstTop : Number.POSITIVE_INFINITY,
+    anchorDelta: current ? current.getBoundingClientRect().top - readingTop : Number.POSITIVE_INFINITY,
+    oldestLoadedItemId: PAGING_EXPECTED_IDS.find((id) => loaded.has(id)) ?? null,
   };
 }
 
