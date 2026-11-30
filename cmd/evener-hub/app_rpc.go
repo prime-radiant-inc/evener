@@ -436,15 +436,15 @@ func listItemTurns(
 	params appwire.ThreadTurnsListParams,
 	log *slog.Logger,
 ) (appwire.ThreadTurnsListResponse, bool, error) {
-	// An outline page keeps its view so the packer applies the outline default
-	// and maximum; every other list request keeps the legacy fragment view.
-	// A native source decodes the cursor it minted from the requested view: an
-	// outline cursor names the outline view, so keep it; every other page is a
-	// fragment page, and a legacy source only ever serves fragments.
+	// The request's view selects the limit and the packer's selection mode. The
+	// legacy empty view still forwards the fragment view a source expects. A
+	// native source decodes the cursor it minted from the requested view, so
+	// keep that view; every other page is a fragment page, and a legacy source
+	// only ever serves fragments.
+	itemsView := params.ItemsView
 	_, nativeSource := source.(appsource.ItemCandidateSource)
-	itemsView := ""
-	if nativeSource && params.ItemsView == appwire.ItemsViewOutline {
-		itemsView = appwire.ItemsViewOutline
+	if !nativeSource {
+		itemsView = ""
 	}
 	itemLimit, err := appwire.NormalizeTranscriptItemLimitForView(params.ItemLimit, itemsView)
 	if err != nil {

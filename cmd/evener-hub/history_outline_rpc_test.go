@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/llm"
 )
 
@@ -357,6 +358,146 @@ func TestRemoteOutlineItemsFetchStripsHubRelativeRoutes(t *testing.T) {
 	}
 }
 
+func TestLiveDeltaOnlyReadSkipsSavedFallbackAndEnrichesChanges(t *testing.T) {
+	cfg, entry, _ := seedIndexedPastSession(t,
+		execution("saved", schema.NewTurn(schema.TurnUserInput, llm.User("saved-only"))),
+		completedExecution("saved"),
+	)
+	sessionID := entry.Meta.ID
+	cwd := t.TempDir()
+	writeOutputImageFixture(t, cwd, "shot.png", []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a})
+	sources := appsource.NewRegistry()
+	source := &servingLiveSource{read: appwire.ThreadReadResponse{
+		Thread: appwire.Thread{
+			ID: sessionID, SessionID: sessionID, CWD: cwd,
+			Evener: appwire.EvenerThread{Ref: "local:" + sessionID},
+		},
+		BootGeneration: "42", Epoch: 7, DeltaOnly: true,
+		Changes: &appwire.HistoryChanges{Items: []appwire.ThreadItem{{
+			Type: "commandExecution", ID: "change-1", TranscriptKey: "change-1",
+			ToolName: "read_file", Status: appwire.TurnStatusCompleted,
+			OutputImages: []appwire.OutputImage{{
+				Source: "tool-result", SHA: "abc", URL: "/s/" + sessionID + "/images/abc",
+			}},
+			OutlineMeta: &appwire.ThreadItemOutlineMeta{OutputImagePaths: []string{"shot.png"}},
+		}}},
+	}}
+	source.canceled = make(chan struct{})
+	sources.Add(source)
+	client := dialHubClientForConfig(t, cfg, sources)
+
+	response, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
+		Ref: "local:" + sessionID, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline,
+		HeldSnapshot: &appwire.SnapshotIdentity{Incarnation: "live-incarnation", Length: 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !response.DeltaOnly {
+		t.Fatalf("live delta read deltaOnly=%t, want true", response.DeltaOnly)
+	}
+	if len(response.Thread.Turns) != 0 {
+		t.Fatalf("live delta read returned %d turns, want none", len(response.Thread.Turns))
+	}
+	if response.FallbackReason != "" {
+		t.Fatalf("live delta read fallback=%q, want no saved fallback", response.FallbackReason)
+	}
+	if response.ServedFrom != "live-daemon" {
+		t.Fatalf("live delta read served from %q", response.ServedFrom)
+	}
+	if response.Changes == nil || len(response.Changes.Items) != 1 {
+		t.Fatalf("live delta changes=%+v, want one changed item", response.Changes)
+	}
+	images := response.Changes.Items[0].OutputImages
+	if !hasOutputImage(images, func(image appwire.OutputImage) bool { return image.Path == "shot.png" && image.URL != "" }) {
+		t.Fatalf("live delta output images=%#v, want the file-backed shot.png descriptor", images)
+	}
+	if !hasOutputImage(images, func(image appwire.OutputImage) bool { return image.URL == "/s/"+sessionID+"/images/abc" }) {
+		t.Fatalf("live delta output images=%#v, want the local sha route kept", images)
+	}
+}
+
+func TestRemoteDeltaOnlyReadSkipsFallbackAndStripsChangesImages(t *testing.T) {
+	remote, calls := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{
+				ProtocolVersion: appwire.ProtocolVersion, SourceID: "local",
+				Features: appwire.FeatureSet{HistoryOutlineV1: true},
+			}
+		case appwire.MethodThreadHistoryRead:
+			return appwire.ThreadReadResponse{
+				Thread:         appwire.Thread{ID: "t1", SessionID: "t1", Source: "local", Evener: appwire.EvenerThread{Ref: "local:t1"}},
+				BootGeneration: "1", Epoch: 1, DeltaOnly: true,
+				Changes: &appwire.HistoryChanges{Items: []appwire.ThreadItem{{
+					Type: "commandExecution", ID: "change-1",
+					OutputImages: []appwire.OutputImage{{
+						Source: "tool-result", SHA: "deadbeef", URL: "/s/remote-session/images/deadbeef",
+					}},
+				}}},
+			}
+		default:
+			return appwire.EmptyResponse{}
+		}
+	})
+	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
+	hub := newWebSourceTestServer(t, source)
+	client := dialHubRPCInitialized(t, hub)
+
+	response, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
+		Ref: "h1:t1", IncludeTurns: true, ItemsView: appwire.ItemsViewOutline,
+		HeldSnapshot: &appwire.SnapshotIdentity{Incarnation: "remote-incarnation", Length: 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !response.DeltaOnly {
+		t.Fatalf("remote delta read deltaOnly=%t, want true", response.DeltaOnly)
+	}
+	if len(response.Thread.Turns) != 0 {
+		t.Fatalf("remote delta read returned %d turns, want none", len(response.Thread.Turns))
+	}
+	if response.FallbackReason != "" {
+		t.Fatalf("remote delta read fallback=%q, want no saved fallback", response.FallbackReason)
+	}
+	if response.Changes == nil || len(response.Changes.Items) != 1 || len(response.Changes.Items[0].OutputImages) != 1 {
+		t.Fatalf("remote delta changes=%+v", response.Changes)
+	}
+	if url := response.Changes.Items[0].OutputImages[0].URL; url != "" {
+		t.Fatalf("remote delta kept hub-relative route %q", url)
+	}
+	params := scriptedRemoteHubParams[appwire.ThreadReadParams](t, calls(), appwire.MethodThreadHistoryRead)
+	outlineReads := 0
+	for _, param := range params {
+		if param.Ref == "local:t1" && param.ItemsView == appwire.ItemsViewOutline {
+			outlineReads++
+		}
+	}
+	if outlineReads == 0 {
+		t.Fatalf("remote read params=%+v", params)
+	}
+}
+
+func TestListItemTurnsFullViewAcceptsLargerItemLimit(t *testing.T) {
+	source := &itemPackingRPCSource{readCandidates: appsource.ItemCandidateResult{
+		Candidates: appitempaging.TranscriptItemWindow{Candidates: testItemCandidates(45)},
+		Identity:   appitempaging.CursorIdentity{ThreadRef: "codex:full-view", Incarnation: "full-view", ProjectionVersion: 1},
+		Exhausted:  true,
+	}}
+	response, handled, err := listItemTurns(context.Background(), source, appwire.ThreadTurnsListParams{
+		Ref: "codex:full-view", ItemsView: string(appwire.TurnItemsViewFull), ItemLimit: 45,
+	}, nil)
+	if err != nil {
+		t.Fatalf("listItemTurns full view itemLimit 45: %v", err)
+	}
+	if !handled {
+		t.Fatal("listItemTurns handled = false, want true")
+	}
+	if got := len(flattenTestItems(response.Data)); got != 45 {
+		t.Fatalf("listItemTurns full view returned %d items, want 45", got)
+	}
+}
+
 func outlineItemPositions(t *testing.T, turns []appwire.Turn) []appwire.ThreadItemPosition {
 	t.Helper()
 	var positions []appwire.ThreadItemPosition
@@ -369,6 +510,15 @@ func outlineItemPositions(t *testing.T, turns []appwire.Turn) []appwire.ThreadIt
 		}
 	}
 	return positions
+}
+
+func hasOutputImage(images []appwire.OutputImage, match func(appwire.OutputImage) bool) bool {
+	for _, image := range images {
+		if match(image) {
+			return true
+		}
+	}
+	return false
 }
 
 func requireOutlineUnsupported(t *testing.T, err error) {

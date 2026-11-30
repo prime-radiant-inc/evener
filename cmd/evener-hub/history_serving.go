@@ -23,7 +23,6 @@ type pastTranscriptView interface {
 	// budgets; fits=false asks the caller for a replacing outline window.
 	OutlineSince(length int64, limit int, byteBudget int) (transcriptindex.Changes, bool, error)
 	CandidatesAt([]appwire.ThreadItemPosition) ([]appitempaging.TranscriptItemCandidate, []appwire.ThreadItemPosition, error)
-	PendingCommunicate() bool
 	ResolveTurnWindow(appwire.ThreadTurnWindow) (transcriptindex.ResolvedTurnWindow, error)
 	Incarnation() (string, error)
 	DerivedTotals(int) (*appwire.EvenerUsage, int, error)
