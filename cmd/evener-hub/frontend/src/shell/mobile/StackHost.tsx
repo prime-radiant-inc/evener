@@ -92,7 +92,7 @@ import {
   tellIPhoneHost,
   useIPhoneEdgeToolbar,
 } from "../iPhoneHost";
-import { openPalette } from "../palette/paletteController";
+import { openSearchPalette } from "../palette/paletteController";
 import { paneFor } from "../paneRegistry";
 import { PaneVisibilityContext } from "../paneVisibility";
 import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "../rail/RailResizeHandle";
@@ -1159,7 +1159,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   };
   const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && focusedSessionRef === undefined;
   const paletteTrigger = !singlePane ? (
-    <IconButton label="Search" icon={<SearchIcon />} variant="quiet" onClick={() => openPalette()} />
+    <IconButton label="Search" icon={<SearchIcon />} variant="quiet" onClick={() => openSearchPalette()} />
   ) : null;
   const leading = (
     <div className={styles.leading}>
@@ -1280,7 +1280,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                     else setPanelOpen(true);
                     break;
                   case "find":
-                    openPalette();
+                    openSearchPalette();
                     break;
                   case "overview":
                     openSessionOverview(focusedSessionRef, focusedPane.id, true);
@@ -1317,7 +1317,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               ? (opener) => openSessionOverview(focusedSessionRef, focusedPane?.id, true, opener)
               : undefined
           }
-          onSearch={() => openPalette()}
+          onSearch={() => openSearchPalette()}
           onBack={showBack ? goBack : undefined}
         />
       )}

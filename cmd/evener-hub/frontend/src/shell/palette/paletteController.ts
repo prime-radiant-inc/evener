@@ -11,9 +11,17 @@ import { createStore } from "zustand/vanilla";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { buildPaletteContext } from "./paletteContext";
 
+export interface OpenPaletteOptions {
+  /** Opened from a touch Search magnifier: unmatched slash-prefixed queries
+   * (such as "/bin" or "/tmp/build.log") fall back to literal search instead
+   * of forwarding to the focused session as a raw message. */
+  literalUnmatchedSlash?: boolean;
+}
+
 export interface PaletteState {
   open: boolean;
   query: string;
+  literalUnmatchedSlash: boolean;
   // Bumped on every openPalette call. The overlay keys its body on this so
   // EVERY open (even one issued while already open) remounts the body fresh,
   // which is how the atomic "reset state on open" contract (§2.1,
@@ -22,15 +30,29 @@ export interface PaletteState {
   openSeq: number;
 }
 
-export const paletteStore = createStore<PaletteState>(() => ({ open: false, query: "", openSeq: 0 }));
+export const paletteStore = createStore<PaletteState>(() => ({
+  open: false,
+  query: "",
+  literalUnmatchedSlash: false,
+  openSeq: 0,
+}));
 
-export function openPalette(initialQuery = ""): void {
-  paletteStore.setState((s) => ({ open: true, query: initialQuery, openSeq: s.openSeq + 1 }));
+export function openPalette(initialQuery = "", opts?: OpenPaletteOptions): void {
+  paletteStore.setState((s) => ({
+    open: true,
+    query: initialQuery,
+    literalUnmatchedSlash: opts?.literalUnmatchedSlash === true,
+    openSeq: s.openSeq + 1,
+  }));
   if (buildPaletteContext().sessionRef !== null) void useCommandCatalog.getState().refresh();
 }
 
+export function openSearchPalette(): void {
+  openPalette("", { literalUnmatchedSlash: true });
+}
+
 export function closePalette(): void {
-  paletteStore.setState({ open: false, query: "" });
+  paletteStore.setState({ open: false, query: "", literalUnmatchedSlash: false });
 }
 
 export function usePaletteStore<T>(selector: (state: PaletteState) => T): T {

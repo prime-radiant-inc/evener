@@ -369,6 +369,7 @@ export function CommandPalette() {
   const { controller, snapshot } = useNeedsYou();
   const open = usePaletteStore((s) => s.open);
   const query = usePaletteStore((s) => s.query);
+  const literalUnmatchedSlash = usePaletteStore((s) => s.literalUnmatchedSlash);
   const openSeq = usePaletteStore((s) => s.openSeq);
   const pendingSelection = useRef<(() => void) | null>(null);
   useEffect(
@@ -405,6 +406,7 @@ export function CommandPalette() {
         <PaletteHost
           key={openSeq}
           initialQuery={query}
+          literalUnmatchedSlash={literalUnmatchedSlash}
           needsYouChoices={snapshot.choices}
           onNeedsYouSelect={selectNeedsYou}
           onNeedsYouNext={nextNeedsYou}
@@ -416,6 +418,7 @@ export function CommandPalette() {
 
 interface PaletteHostProps {
   initialQuery: string;
+  literalUnmatchedSlash: boolean;
   needsYouChoices: readonly NeedsYouChoice[];
   onNeedsYouSelect: (ref: string) => void;
   onNeedsYouNext: () => void;
@@ -457,6 +460,7 @@ function PaletteBody({
   ctx,
   sessionHistory,
   initialQuery,
+  literalUnmatchedSlash,
   needsYouChoices,
   onNeedsYouSelect,
   onNeedsYouNext,
@@ -492,22 +496,6 @@ function PaletteBody({
   const searchTokenRef = useRef(0);
   const requestedNeedsPages = useRef(new Set<string>());
 
-  const mode = computeMode({ query, hasSelectedCommand: selectedCommand !== null });
-  useEffect(() => {
-    if (mode !== "search" || query.trim()) return;
-    const needsYouCount = needsYouChoices.length;
-    const initialDemand =
-      needsYouCount === 0 && !!navigation.manifest?.data && selectSectionCanDemand("needs_you", navigation);
-    const overflowDemand =
-      needsYouCount > 0 && activeIndex === needsYouCount - 1 && selectSectionRemaining("needs_you", navigation) > 0;
-    if (!initialDemand && !overflowDemand) return;
-    const offset = selectNextSectionOffset("needs_you", navigation);
-    const pageID = keyID({ kind: "section", section: "needs_you", offset, limit: 50 });
-    if (requestedNeedsPages.current.has(pageID)) return;
-    requestedNeedsPages.current.add(pageID);
-    void navigationStore.getState().loadSection("needs_you", offset);
-  }, [activeIndex, mode, navigation, needsYouChoices.length, query]);
-
   const activeThread = sessionHistory?.model;
   const olderPageKey = sessionHistory?.olderPageKey;
   const hasOlder = Boolean(sessionHistory?.hasOlder);
@@ -526,6 +514,33 @@ function PaletteBody({
     () => visibleCatalogCommands(catalogCommands, activePluginNames),
     [activePluginNames, catalogCommands],
   );
+  const rawMode = computeMode({ query, hasSelectedCommand: selectedCommand !== null });
+  // When opened from a touch Search magnifier, an unmatched slash-prefixed
+  // query (such as "/bin") stays in literal search rather than forwarding to
+  // threadsStore.send; bare "/" and any matching command keep command-filter.
+  const mode = useMemo(() => {
+    if (!literalUnmatchedSlash || rawMode !== "command-filter") return rawMode;
+    const stripped = query.replace(/^\/+/, "").trim();
+    if (stripped === "") return rawMode;
+    const { recent, commands } = filterCommands(ctx, query);
+    if (recent.length > 0 || commands.length > 0 || sessionScopedHandoffMatch(query, visibleCatalog)) return rawMode;
+    return "search";
+  }, [literalUnmatchedSlash, rawMode, query, ctx, visibleCatalog]);
+
+  useEffect(() => {
+    if (mode !== "search" || query.trim()) return;
+    const needsYouCount = needsYouChoices.length;
+    const initialDemand =
+      needsYouCount === 0 && !!navigation.manifest?.data && selectSectionCanDemand("needs_you", navigation);
+    const overflowDemand =
+      needsYouCount > 0 && activeIndex === needsYouCount - 1 && selectSectionRemaining("needs_you", navigation) > 0;
+    if (!initialDemand && !overflowDemand) return;
+    const offset = selectNextSectionOffset("needs_you", navigation);
+    const pageID = keyID({ kind: "section", section: "needs_you", offset, limit: 50 });
+    if (requestedNeedsPages.current.has(pageID)) return;
+    requestedNeedsPages.current.add(pageID);
+    void navigationStore.getState().loadSection("needs_you", offset);
+  }, [activeIndex, mode, navigation, needsYouChoices.length, query]);
   const ui: PaletteUi = {
     clearToSearch: () => {
       setSelectedCommand(null);
@@ -985,7 +1000,7 @@ function PaletteBody({
       // text went NOWHERE, so its reason surfaces as a toast (the admission's
       // own refusal text among them) and the palette stays open with the typed
       // input instead of silently closing over a lost message.
-      if (firstToken !== "" && ctx.sessionRef) {
+      if (!literalUnmatchedSlash && firstToken !== "" && ctx.sessionRef) {
         void threadsStore
           .getState()
           .send(ctx.sessionRef, query)

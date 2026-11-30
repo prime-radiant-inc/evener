@@ -10,7 +10,7 @@ import {
   activitySidebarStore,
   useActivitySidebarOpenFor,
 } from "../../../shell/activitybar/activitySidebarStore";
-import { openPalette } from "../../../shell/palette/paletteController";
+import { openSearchPalette } from "../../../shell/palette/paletteController";
 import { OverviewIcon, SearchIcon } from "../../../shell/rail/railIcons";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { workspaceStore } from "../../../shell/workspace";
@@ -80,7 +80,7 @@ export function SessionInspectionActions({ sessionRef, paneId }: { sessionRef: s
           icon={<SearchIcon />}
           variant="quiet"
           data-pane-id={paneId}
-          onClick={() => openPalette()}
+          onClick={() => openSearchPalette()}
         />
         <MobileOverviewButton sessionRef={sessionRef} paneId={paneId} />
       </>

@@ -23,7 +23,7 @@ import { resetToastStoreForTests } from "../../widgets/toast/store";
 import { NeedsYouProvider } from "../NeedsYouProvider";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { CommandPalette } from "./CommandPalette";
-import { closePalette, openPalette, paletteStore } from "./paletteController";
+import { closePalette, openPalette, openSearchPalette, paletteStore } from "./paletteController";
 import { paletteRowsOfKind, paletteSection, renderPalette as render } from "./paletteTestUtils";
 
 const REF = "ref_history";
@@ -129,7 +129,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  paletteStore.setState({ open: false, query: "", openSeq: 0 });
+  paletteStore.setState({ open: false, query: "", literalUnmatchedSlash: false, openSeq: 0 });
   resetTranscriptPagingForTests();
   resetConnectionStoreForTests();
   useCommandCatalog.setState(useCommandCatalog.getInitialState());
@@ -657,4 +657,33 @@ test("live stream updates preserve the highlighted in-session search result acro
 
   await user.keyboard("{Enter}");
   expect(request.result.current).toMatchObject({ query: "frobnitz", target: PANE_ID, itemId: "hit-second" });
+});
+
+test("mobile Search magnifier keeps unmatched single-component paths like /bin in literal search without sending, while keeping matching slash commands", async () => {
+  const user = userEvent.setup();
+  const client = connectReadyFakeClient();
+  scriptPagedSession(client, [wireTurn("recent", "Check /bin for the helper")], []);
+  await hydrateFocusedSession();
+  const request = renderHook(() => useFindRequest(REF, PANE_ID));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Opening from the Search magnifier and submitting /bin finds the in-session hit without sending.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/bin");
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(client.calls.some((call) => call.method === "turn/start")).toBe(false);
+  expect(request.result.current).toMatchObject({ query: "/bin", target: PANE_ID, itemId: "recent-item" });
+
+  // 2. Explicit matching slash commands (e.g. /settings) remain selectable from the magnifier.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/set");
+  expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
 });

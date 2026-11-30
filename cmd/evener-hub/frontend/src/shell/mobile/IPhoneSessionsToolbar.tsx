@@ -1,6 +1,6 @@
 import { type RefObject, useEffectEvent, useId, useLayoutEffect } from "react";
 import { FLOATING_WEB_LAYER, iPhoneCommand, tellIPhoneHost } from "../iPhoneHost";
-import { openPalette } from "../palette/paletteController";
+import { openSearchPalette } from "../palette/paletteController";
 import { useOpenRailDestination } from "../rail/RailNavigationActions";
 import { navigate } from "../routing";
 
@@ -86,13 +86,13 @@ export function IPhoneSessionsToolbar({
       if (command?.type !== "sessionsAction" || command.id !== id || !ownsActions()) return;
       if (mode === "navigation") {
         if (command.action === "back" && canGoBack) back();
-        else if (command.action === "search") openPalette();
+        else if (command.action === "search") openSearchPalette();
         else if (destination && command.action === destination) toggle();
       } else if (mode === "overview") {
         if (command.action === "close") toggle();
         else if (command.action === "sessions") openSessions();
       } else if (command.action === (mode === "list" ? "close" : "open")) toggle();
-      else if (mode === "launcher" && command.action === "search") openPalette();
+      else if (mode === "launcher" && command.action === "search") openSearchPalette();
       else if (mode === "list" && command.action === "newSession") {
         toggle();
         navigate("/new");

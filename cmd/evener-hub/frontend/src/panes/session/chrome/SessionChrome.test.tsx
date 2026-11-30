@@ -498,7 +498,7 @@ test("the phone header pairs Command-K Search with Overview opening the tabbed i
   const entry = screen.getByRole("button", { name: "Overview" });
   expect(search.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   await user.click(search);
-  expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+  expect(paletteStore.getState()).toMatchObject({ open: true, query: "", literalUnmatchedSlash: true });
   expect(asked.result.current).toBeUndefined();
   act(() => closePalette());
 
