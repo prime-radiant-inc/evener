@@ -2728,3 +2728,130 @@ test("openSearchPalette drops stale remote search rows while a replacement query
   // Settle any pending promise cleanly before teardown.
   for (const resolve of pending) resolve({ live: [], past: [] });
 });
+
+test("openSearchPalette recognizes qualified /plugin:name catalog commands for composer handoff while keeping unmatched paths literal", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  connectionStore.getState().connect(fake);
+  useCommandCatalog.setState({
+    commands: [{ name: "review", source: "plugin", pluginName: "superpowers", description: "Review changes" }],
+  });
+  focusSession("ref_a", {
+    diagnostics: { plugins: [{ name: "superpowers" }] },
+    turns: [turn([item("i-plain", "ordinary message")])],
+  });
+  const insert = renderHook(() => useQuoteInsertRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Documented qualified /plugin:name form enters command-filter mode, shows handoff row, and inserts into composer.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/superpowers:review");
+  expect(paletteRowsOfKind("handoff")).toHaveLength(1);
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(insert.result.current?.text).toBe("/superpowers:review ");
+  expect(fake.calls.some((call) => call.method === "turn/start")).toBe(false);
+});
+
+test("openSearchPalette offers Find in session for a clipped job-notification excerpt in a fully loaded session while keeping truly unmatched queries open", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  const clippedNotification: ItemModel = {
+    id: "i-job",
+    turnId: "t1",
+    type: "steering",
+    text: [
+      '<job-notification job_id="j1" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="900" exit_code="0">',
+      "Job j1 completed.",
+      "excerpt:",
+      "clipped-secret-phrase-only-in-raw-disclosure",
+      "tail-output-padding ".repeat(40),
+      "</job-notification>",
+    ].join("\n"),
+  };
+  focusSession("ref_a", {
+    // Fully loaded session: no olderCursor.
+    turns: [turn([clippedNotification])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Phrase hidden only in the clipped notification's raw disclosure surfaces Find in session and hands off on Enter.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "clipped-secret-phrase");
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
+  expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "clipped-secret-phrase", target: "p1" });
+
+  // 2. Truly unmatched query in a fully loaded session does not inject Find in session and keeps the palette open.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "absent-phrase");
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+test("preserves an explicitly selected In session row across streaming assistant updates while the query is unchanged", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  const initialTurns = [
+    turn([item("i-1", "First needle occurrence"), item("i-2", "Second needle occurrence")]),
+    { id: "t2", status: "inProgress" as const, items: [item("i-stream", "Streaming reply so far")] },
+  ];
+  focusSession("ref_a", { turns: initialTurns });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "needle");
+  expect(paletteRowsOfKind("insession")).toHaveLength(2);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+
+  // Explicitly arrow to the second transcript match.
+  await user.keyboard("{ArrowDown}");
+  expect(paletteRowsOfKind("insession")[1]?.getAttribute("aria-selected")).toBe("true");
+
+  // Assistant streams a new delta, rebuilding the view via activeThread while query stays "needle".
+  act(() => {
+    threadsStore.setState({
+      threads: new Map([
+        [
+          "ref_a",
+          testModel({
+            ref: "ref_a",
+            turns: [
+              turn([item("i-1", "First needle occurrence"), item("i-2", "Second needle occurrence")]),
+              { id: "t2", status: "inProgress", items: [item("i-stream", "Streaming reply so far plus more tokens")] },
+            ],
+          }),
+        ],
+      ]),
+    });
+  });
+
+  // Selection stays on the second match, so Enter lands on i-2 instead of resetting to i-1.
+  expect(paletteRowsOfKind("insession")[1]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "needle", target: "p1", itemId: "i-2" });
+});

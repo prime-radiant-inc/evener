@@ -768,8 +768,14 @@ export function sessionScopedHandoffMatch(rawFilter: string, catalog: CommandDes
   const builtinIds = buildCommands()
     .filter((c) => c.scope === "session")
     .map((c) => c.id);
-  const catalogNames = catalog.map((c) => c.name.toLowerCase());
-  return [...builtinIds, ...catalogNames].some((name) => name.startsWith(firstToken));
+  const matchQualified = firstToken.includes(":");
+  const catalogTokens = catalog.flatMap((c) => {
+    const bare = c.name.toLowerCase();
+    if (!matchQualified) return [bare];
+    const qualified = slashCommandInvocation(c).replace(/^\//, "").toLowerCase();
+    return qualified !== bare ? [bare, qualified] : [bare];
+  });
+  return [...builtinIds, ...catalogTokens].some((name) => name.startsWith(firstToken));
 }
 
 export { slashCommandInvocation, visibleCatalogCommands };

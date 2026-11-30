@@ -125,7 +125,7 @@ type PaletteItem =
   // recedes greyed — both stay ordinary activatable rows.
   | { kind: "live" | "past"; row: GroupedSearchRow }
   | { kind: "insession"; match: InSessionMatch }
-  | { kind: "findInSession"; query: string }
+  | { kind: "findInSession"; query: string; hasLoadedMatch: boolean }
   | { kind: "command"; command: ScopedCommand }
   | { kind: "arg"; item: CommandArgsEnumItem }
   // UX fix: the empty-query view's needs-you list (Mod+J's palette-visible
@@ -551,11 +551,9 @@ function PaletteBody({
         return fallback;
       }
       if (!userMovedRef.current) return fallback;
-      const selected = previousView.items[previous];
-      if (selected?.kind === "command") {
-        const next = view.items.findIndex((item) => item.kind === "command" && item.command.id === selected.command.id);
-        if (next >= 0) return next;
-      }
+      const preserved = findPreservedActiveIndex(previousView.items, previous, view.items);
+      if (preserved >= 0) return preserved;
+      userMovedRef.current = false;
       return fallback;
     });
   }, [view, query, mode, searchFirst]);
@@ -936,6 +934,56 @@ function PaletteBody({
   }
 }
 
+function paletteItemIdentity(item: PaletteItem): string {
+  switch (item.kind) {
+    case "command":
+      return `command:${item.command.id}`;
+    case "live":
+      return `live:${item.row.result.ref}`;
+    case "past":
+      return `past:${item.row.result.ref}`;
+    case "insession":
+      return `insession:${item.match.itemId}`;
+    case "findInSession":
+      return `findInSession:${item.query}`;
+    case "needsYou":
+      return `needsYou:${item.choice.summary.ref}`;
+    case "handoff":
+      return `handoff:${item.query}`;
+    case "arg":
+      return `arg:${item.item.id}`;
+  }
+}
+
+// Preserves an explicitly arrow-selected row across list rebuilds (such as
+// late search responses or streaming assistant deltas) when the query has not
+// changed, matching by stable row identity and same-key occurrence ordinal.
+function findPreservedActiveIndex(
+  previousItems: readonly PaletteItem[],
+  previousIndex: number,
+  nextItems: readonly PaletteItem[],
+): number {
+  const selected = previousItems[previousIndex];
+  if (!selected) return -1;
+  const target = paletteItemIdentity(selected);
+  let occurrence = 0;
+  for (let i = 0; i < previousIndex; i += 1) {
+    const item = previousItems[i];
+    if (item && paletteItemIdentity(item) === target) occurrence += 1;
+  }
+  let seen = 0;
+  let lastMatch = -1;
+  for (let i = 0; i < nextItems.length; i += 1) {
+    const item = nextItems[i];
+    if (item && paletteItemIdentity(item) === target) {
+      if (seen === occurrence) return i;
+      lastMatch = i;
+      seen += 1;
+    }
+  }
+  return lastMatch;
+}
+
 // Default active row for a rebuilt list (§2.3/§2.4): an empty query highlights
 // row 0; under searchFirst (mobile Search magnifier) plain-text search prefers
 // a loaded transcript match, then a direct matching session (skipping
@@ -954,7 +1002,9 @@ function pickDefaultActiveIndex(
   const firstResult = items.findIndex((item) => item.kind !== "command" && item.kind !== "findInSession");
   const firstFallback = items.findIndex((item) => item.kind === "findInSession");
   if (mode === "search" && searchFirst) {
-    const firstInSession = items.findIndex((item) => item.kind === "insession");
+    const firstInSession = items.findIndex(
+      (item) => item.kind === "insession" || (item.kind === "findInSession" && item.hasLoadedMatch),
+    );
     if (firstInSession >= 0) return firstInSession;
     const firstDirectResult = items.findIndex(
       (item) =>
@@ -1064,9 +1114,8 @@ function buildView(args: {
     // command matching for it.
     if (!trimmed.startsWith("/")) pushCommandMatches(query);
     const grouped = groupSearchResults(searchResp?.live ?? [], searchResp?.past ?? []);
-    const inSession = activeThread
-      ? findInSessionMatches(activeThread, trimmed, transcriptDisplayStore.getState().effective())
-      : [];
+    const displayConfig = transcriptDisplayStore.getState().effective();
+    const inSession = activeThread ? findInSessionMatches(activeThread, trimmed, displayConfig) : [];
     if (grouped.live.length) {
       entries.push({ type: "header", section: "live", label: "Live" });
       for (const row of grouped.live) {
@@ -1082,9 +1131,16 @@ function buildView(args: {
     if (inSession.length) {
       entries.push({ type: "header", section: "in-session", label: `In session · ${inSession.length}` });
       for (const match of inSession) push({ kind: "insession", match });
-    } else if (searchFirst && ctx.sessionRef !== null && activeThread?.olderCursor) {
-      entries.push({ type: "header", section: "in-session", label: "In session" });
-      push({ kind: "findInSession", query: trimmed });
+    } else if (searchFirst && ctx.sessionRef !== null) {
+      // Offer Find in session when unloaded older history exists or when Find
+      // itself can match loaded content the palette preview omits (such as
+      // clipped job-notification excerpts behind a raw disclosure).
+      const hasLoadedMatch =
+        activeThread !== undefined && findableItemIds(activeThread, displayConfig, trimmed).size > 0;
+      if (hasLoadedMatch || activeThread?.olderCursor) {
+        entries.push({ type: "header", section: "in-session", label: "In session" });
+        push({ kind: "findInSession", query: trimmed, hasLoadedMatch });
+      }
     }
     return { entries, items };
   }
@@ -1330,7 +1386,7 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
           ↳
         </span>
         <span className={CLASS.title}>Find in session</span>
-        <span className={CLASS.hint}>Search older messages</span>
+        <span className={CLASS.hint}>{item.hasLoadedMatch ? "Open in session Find" : "Search older messages"}</span>
       </>
     );
   }
