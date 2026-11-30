@@ -1606,3 +1606,48 @@ test("admits eight 9 MiB PNG screenshots in one batch and checks combined bytes 
   expect(result.current.items).toHaveLength(8);
   expect(result.current.items.every((item) => item.kind === "image" && !item.pending)).toBe(true);
 });
+
+test("staging an encoded PNG hashes its Blob directly without base64 round-trips and honors removal during hashing", async () => {
+  const editor = makeFakeEditor("", 0);
+  const onRejected = vi.fn();
+  const { result } = renderHook(() => useAttachments(editor));
+  const btoaSpy = vi.spyOn(globalThis, "btoa");
+  const atobSpy = vi.spyOn(globalThis, "atob");
+
+  act(() => {
+    result.current.ingestFiles([makeFile("direct.png")], onRejected);
+  });
+  await flush();
+
+  expect(btoaSpy).not.toHaveBeenCalled();
+  expect(atobSpy).not.toHaveBeenCalled();
+  expect(result.current.items).toHaveLength(1);
+  expect(result.current.items[0]?.blob).toBeInstanceOf(Blob);
+  expect(result.current.items[0]?.contentSha).toMatch(/^[0-9a-f]{64}$/);
+
+  // Removing a tile while its post-encode Blob hash is still awaiting discards it cleanly.
+  let releaseHash: ((buf: ArrayBuffer) => void) | undefined;
+  let hashStarted = false;
+  const heldBlob = new Blob([new Uint8Array([9, 8, 7])], { type: "image/png" });
+  heldBlob.arrayBuffer = () => {
+    hashStarted = true;
+    return new Promise<ArrayBuffer>((resolve) => {
+      releaseHash = resolve;
+    });
+  };
+  encodeSpy.mockResolvedValueOnce({ blob: heldBlob, mediaType: "image/png", width: 100, height: 80 });
+  act(() => {
+    result.current.ingestFiles([makeFile("removed-during-hash.png")], onRejected);
+  });
+  await flush();
+  expect(hashStarted).toBe(true);
+
+  act(() => {
+    result.current.removeItem(2, "image");
+  });
+  releaseHash?.(new Uint8Array([9, 8, 7]).buffer);
+  await flush();
+
+  expect(result.current.items.map((item) => item.name)).toEqual(["direct.png"]);
+  expect(onRejected).not.toHaveBeenCalled();
+});

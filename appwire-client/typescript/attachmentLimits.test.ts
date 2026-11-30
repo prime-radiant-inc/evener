@@ -112,11 +112,9 @@ test("recognizes raster image media types", () => {
   expect(isRasterImageMediaType("IMAGE/PNG")).toBe(true);
 });
 
-test("admits HEIC as a raster image only when the caller can decode it", () => {
+test("treats HEIC/HEIF as non-inline files in the web raster classifier", () => {
   expect(isRasterImageMediaType("image/heic")).toBe(false);
   expect(isRasterImageMediaType("image/heif")).toBe(false);
-  expect(isRasterImageMediaType("image/heic", { includeHeic: true })).toBe(true);
-  expect(isRasterImageMediaType("image/heif", { includeHeic: true })).toBe(true);
 });
 
 test("classifies a raster source within the decode bound as an image", () => {
@@ -130,7 +128,6 @@ test("classifies oversized rasters and every non-raster as files", () => {
   expect(classifyAttachmentKind({ type: "application/pdf", size: 10 })).toBe("file");
   expect(classifyAttachmentKind({ type: "", size: 0 })).toBe("file");
   expect(classifyAttachmentKind({ type: "image/heic", size: 10 })).toBe("file");
-  expect(classifyAttachmentKind({ type: "image/heic", size: 10 }, { includeHeic: true })).toBe("image");
 });
 
 const capItem = (kind: AttachmentKind, size: number) => ({ kind, size });

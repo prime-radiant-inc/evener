@@ -36,12 +36,8 @@ import {
 import { type SetStateAction, useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import {
-  computeBase64Sha256,
-  computeBlobSha256,
-  type WebInputAttachment,
-} from "../../../../stores/attachmentHydration";
-import { base64ToBytes, encodeImage, ImageEncodeError } from "./encodeImage";
+import { computeBlobSha256, type WebInputAttachment } from "../../../../stores/attachmentHydration";
+import { encodeImage, ImageEncodeError } from "./encodeImage";
 
 const MAX_SOURCE_MEGAPIXELS = Math.floor(MAX_SOURCE_PIXELS / 1_000_000);
 const MAX_ATTACHMENT_MB = Math.round(MAX_ATTACHMENT_BYTES / (1024 * 1024));
@@ -104,12 +100,6 @@ function admissionFor(
 
 function mediaTypeForFile(file: File): string {
   return file.type || "application/octet-stream";
-}
-
-/** The encoded bytes encodeImage returned as a Blob, so the durable outbox
- * stages exactly the bytes the wire would have carried. */
-function blobFromBase64(data: string, mediaType: string): Blob {
-  return new Blob([base64ToBytes(data)], { type: mediaType });
 }
 
 function isFallbackEncodeFailure(error: unknown): error is ImageEncodeError {
@@ -711,11 +701,10 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
               return;
             }
             try {
-              const { data, mediaType, width, height } = await encodeImage(file);
+              const { blob, mediaType, width, height } = await encodeImage(file);
               if (discarded(token)) return;
-              // The encoded bytes, not the pre-decode source: this is exactly
-              // what the wire would have carried as base64.
-              const blob = blobFromBase64(data, mediaType);
+              const contentSha = await computeBlobSha256(blob);
+              if (discarded(token)) return;
               const otherBudget = budgetOf(store.getState().items.filter((item) => operationToken(item) !== token));
               if (otherBudget.totalBytes + blob.size > MAX_TOTAL_ATTACHMENT_BYTES) {
                 discardStaged(
@@ -733,7 +722,7 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
                 width,
                 height,
                 size: blob.size,
-                contentSha: computeBase64Sha256(data),
+                contentSha,
               });
             } catch (error) {
               if (discarded(token)) return;

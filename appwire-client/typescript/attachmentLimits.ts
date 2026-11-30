@@ -39,23 +39,18 @@ export type AttachmentRejection = "notImage" | "tooMany" | "tooLarge" | "totalFi
 
 /** Bytes already staged, so an admission check sees one running budget. */
 export interface AttachmentBudget {
-  count: number;
   fileBytes: number;
   totalBytes: number;
 }
 
 const RASTER_IMAGE_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"]);
-const HEIC_IMAGE_MEDIA_TYPES = new Set(["image/heic", "image/heif"]);
 
 /**
- * Whether a media type is a raster image a client can normalize and send
- * inline. HEIC/HEIF are raster too, but only a client that can convert them
- * (iOS' expo-image-manipulator) opts in.
+ * Whether a media type is a raster image the web composer can normalize and
+ * send inline.
  */
-export function isRasterImageMediaType(mediaType: string, options?: { includeHeic?: boolean }): boolean {
-  const normalized = mediaType.trim().toLowerCase();
-  if (RASTER_IMAGE_MEDIA_TYPES.has(normalized)) return true;
-  return options?.includeHeic === true && HEIC_IMAGE_MEDIA_TYPES.has(normalized);
+export function isRasterImageMediaType(mediaType: string): boolean {
+  return RASTER_IMAGE_MEDIA_TYPES.has(mediaType.trim().toLowerCase());
 }
 
 /**
@@ -63,11 +58,8 @@ export function isRasterImageMediaType(mediaType: string, options?: { includeHei
  * attempted as an image; everything else, including an oversized raster and a
  * non-raster image such as SVG, goes straight to a file.
  */
-export function classifyAttachmentKind(
-  file: { type: string; size: number },
-  options?: { includeHeic?: boolean },
-): AttachmentKind {
-  if (isRasterImageMediaType(file.type, options) && file.size <= MAX_IMAGE_SOURCE_BYTES) return "image";
+export function classifyAttachmentKind(file: { type: string; size: number }): AttachmentKind {
+  if (isRasterImageMediaType(file.type) && file.size <= MAX_IMAGE_SOURCE_BYTES) return "image";
   return "file";
 }
 
@@ -114,11 +106,10 @@ export function admissionRejection(
   file: { type: string; size?: number },
   reservedCount: number,
   budget?: Partial<AttachmentBudget>,
-  options?: { includeHeic?: boolean },
 ): AttachmentRejection | undefined {
   if (reservedCount >= MAX_ATTACHMENTS) return "tooMany";
   const size = usableSize(file.size);
-  const kind = classifyAttachmentKind({ type: file.type, size }, options);
+  const kind = classifyAttachmentKind({ type: file.type, size });
   if (kind === "file") {
     if (size > sizeLimit(kind)) return "tooLarge";
     if (usableSize(budget?.fileBytes) + size > MAX_TOTAL_FILE_BYTES) return "totalFileTooLarge";
@@ -144,13 +135,12 @@ export function rejectionReason(
   file: RejectableFile,
   reservedCount: number,
   budget?: Partial<AttachmentBudget>,
-  options?: { includeHeic?: boolean },
 ): string | undefined {
   const name = file.name || "unknown";
-  const kind = classifyAttachmentKind({ type: file.type, size: file.size }, options);
+  const kind = classifyAttachmentKind({ type: file.type, size: file.size });
   // Admission exempts a raster that will be scaled, but a caller passing bytes
   // it is about to send still measures them: keep the raw-size check.
-  switch (admissionRejection(file, reservedCount, budget, options) ?? sizeRejection(file.size, kind)) {
+  switch (admissionRejection(file, reservedCount, budget) ?? sizeRejection(file.size, kind)) {
     case "notImage":
       return name;
     case "tooMany":

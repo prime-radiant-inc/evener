@@ -16,7 +16,7 @@ import {
 export type EncodedImageMediaType = "image/png" | "image/jpeg";
 
 export interface EncodedImage {
-  data: string; // base64 bytes, no "data:" prefix
+  blob: Blob;
   mediaType: EncodedImageMediaType;
   width: number;
   height: number;
@@ -116,20 +116,6 @@ function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality?: number)
   });
 }
 
-async function toEncodedImage(
-  out: Blob,
-  mediaType: EncodedImageMediaType,
-  width: number,
-  height: number,
-): Promise<EncodedImage> {
-  return {
-    data: arrayBufferToBase64(await out.arrayBuffer()),
-    mediaType,
-    width,
-    height,
-  };
-}
-
 export async function encodeImage(blob: Blob): Promise<EncodedImage> {
   const decoded = await decodeImage(blob);
   let canvas: HTMLCanvasElement | null = null;
@@ -170,7 +156,7 @@ export async function encodeImage(blob: Blob): Promise<EncodedImage> {
       // The browser can inflate a fitting PNG past the send limit; fall through
       // to the JPEG branch on this same canvas instead of refusing it.
       if (sizeRejection(png.size) === undefined) {
-        return await toEncodedImage(png, "image/png", target.width, target.height);
+        return { blob: png, mediaType: "image/png", width: target.width, height: target.height };
       }
     }
 
@@ -182,7 +168,7 @@ export async function encodeImage(blob: Blob): Promise<EncodedImage> {
     if (sizeRejection(jpeg.size) === "tooLarge") {
       throw new ImageEncodeError("tooLarge", "encoded image exceeds 8 MB limit");
     }
-    return await toEncodedImage(jpeg, "image/jpeg", target.width, target.height);
+    return { blob: jpeg, mediaType: "image/jpeg", width: target.width, height: target.height };
   } finally {
     decoded.close();
     // iOS Safari keeps a canvas backing store until the element is collected,

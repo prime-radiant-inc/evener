@@ -243,14 +243,19 @@ describe("encodeImage decoding", () => {
     expect(probe.toBlobCalls).toHaveLength(1);
   });
 
-  test("keeps a fitting PNG as image/png with its exact canvas bytes and no white fill", async () => {
+  test("keeps a fitting PNG as image/png with its exact canvas Blob and no white fill or base64 round-trip", async () => {
     const blob = blobOf("image/png", [1, 2, 3]);
     const { bitmap } = installBitmap(800, 600);
-    const probe = installCanvas({ toBlob: () => blobOf("image/png", [1, 2, 3, 4]) });
+    const out = blobOf("image/png", [1, 2, 3, 4]);
+    const probe = installCanvas({ toBlob: () => out });
+    const btoaSpy = vi.spyOn(globalThis, "btoa");
 
     const result = await encodeImage(blob);
 
-    expect(result).toEqual({ data: "AQIDBA==", mediaType: "image/png", width: 800, height: 600 });
+    expect(result).toEqual({ blob: out, mediaType: "image/png", width: 800, height: 600 });
+    expect(result.blob).toBe(out);
+    expect(btoaSpy).not.toHaveBeenCalled();
+    expect(arrayBufferToBase64(await result.blob.arrayBuffer())).toBe("AQIDBA==");
     expect(probe.toBlobCalls).toEqual([{ type: "image/png", quality: undefined, width: 800, height: 600 }]);
     const context = firstContext(probe);
     expect(context.drawImageCalls).toEqual([[bitmap, 0, 0, 800, 600]]);
@@ -280,7 +285,8 @@ describe("encodeImage decoding", () => {
     const blob = blobOf("image/svg+xml", [1]);
     const { createImageBitmap } = installBitmap(800, 600);
     const images = installImageDecode(300, 200);
-    const probe = installCanvas({ toBlob: () => blobOf("image/jpeg", [1, 2, 3]) });
+    const out = blobOf("image/jpeg", [1, 2, 3]);
+    const probe = installCanvas({ toBlob: () => out });
 
     const result = await encodeImage(blob);
 
@@ -289,7 +295,8 @@ describe("encodeImage decoding", () => {
     expect(createObjectURLMock).toHaveBeenCalledWith(blob);
     expect(revokeObjectURLMock).toHaveBeenCalledWith("blob:test-url");
     expect(firstContext(probe).drawImageCalls).toEqual([[firstImage(images), 0, 0, 300, 200]]);
-    expect(result).toEqual({ data: "AQID", mediaType: "image/jpeg", width: 300, height: 200 });
+    expect(result).toEqual({ blob: out, mediaType: "image/jpeg", width: 300, height: 200 });
+    expect(result.blob).toBe(out);
   });
 
   test("rejects with decodeFailed and revokes the object URL when HTMLImageElement cannot decode", async () => {
@@ -362,7 +369,8 @@ describe("encodeImage format selection", () => {
       [bitmap, 0, 0, 800, 600],
       [bitmap, 0, 0, 800, 600],
     ]);
-    expect(result).toEqual({ data: "CQgH", mediaType: "image/jpeg", width: 800, height: 600 });
+    expect(result).toEqual({ blob: jpeg, mediaType: "image/jpeg", width: 800, height: 600 });
+    expect(result.blob).toBe(jpeg);
   });
 
   test("rejects with tooLarge when the inflated PNG and its fallback JPEG both exceed 8 MB", async () => {
@@ -394,13 +402,15 @@ describe("encodeImage format selection", () => {
   test("encodes a raw PNG over 8 MB as JPEG even when it fits the long edge", async () => {
     const blob = new Blob([new Uint8Array(MAX_ATTACHMENT_BYTES + 1)], { type: "image/png" });
     installBitmap(800, 600);
-    const probe = installCanvas({ toBlob: () => blobOf("image/jpeg", [1, 2, 3]) });
+    const jpeg = blobOf("image/jpeg", [1, 2, 3]);
+    const probe = installCanvas({ toBlob: () => jpeg });
 
     const result = await encodeImage(blob);
 
     expect(probe.toBlobCalls).toEqual([{ type: "image/jpeg", quality: 0.85, width: 800, height: 600 }]);
     expect(firstContext(probe).fillRectCalls).toHaveLength(1);
-    expect(result).toEqual({ data: "AQID", mediaType: "image/jpeg", width: 800, height: 600 });
+    expect(result).toEqual({ blob: jpeg, mediaType: "image/jpeg", width: 800, height: 600 });
+    expect(result.blob).toBe(jpeg);
   });
 
   test.each(["image/jpeg", "image/webp", "image/svg+xml", "image/png"])(
@@ -408,11 +418,13 @@ describe("encodeImage format selection", () => {
     async (type) => {
       installBitmap(4032, 3024);
       installImageDecode(4032, 3024);
-      const probe = installCanvas({ toBlob: () => blobOf("image/jpeg", [9, 8, 7]) });
+      const jpeg = blobOf("image/jpeg", [9, 8, 7]);
+      const probe = installCanvas({ toBlob: () => jpeg });
 
       const result = await encodeImage(blobOf(type, [1]));
 
-      expect(result).toEqual({ data: "CQgH", mediaType: "image/jpeg", width: 2048, height: 1536 });
+      expect(result).toEqual({ blob: jpeg, mediaType: "image/jpeg", width: 2048, height: 1536 });
+      expect(result.blob).toBe(jpeg);
       const context = firstContext(probe);
       expect(context.fillRectCalls).toEqual([{ x: 0, y: 0, width: 2048, height: 1536, fillStyle: "#ffffff" }]);
       expect(context.imageSmoothingEnabled).toBe(true);
