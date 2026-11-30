@@ -628,6 +628,98 @@ func TestExtractOutlineMetaTaskSummaryNamesLastMutation(t *testing.T) {
 	}
 }
 
+func TestExtractOutlineMetaTaskSummaryUsesRecordedStart(t *testing.T) {
+	addOnly := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "task_list",
+		ArgumentsJSON: `{"add":[{"description":"First follow-up"},{"description":"Second follow-up"}]}`,
+		Raw:           json.RawMessage(`[{"id":1,"description":"Active task","status":"in_progress","started":false}]`),
+	}
+	meta := ExtractOutlineMeta(addOnly)
+	if meta == nil || meta.TaskSummary != "Second follow-up" {
+		t.Fatalf("add-only TaskSummary = %+v, want the last addition rather than the unchanged active task", meta)
+	}
+
+	genuine := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "task_list",
+		ArgumentsJSON: `{"update":[{"id":1,"status":"done"}]}`,
+		Raw:           json.RawMessage(`[{"id":1,"description":"Active task","status":"done","settled":true},{"id":2,"description":"Next task","status":"in_progress","started":true}]`),
+	}
+	meta = ExtractOutlineMeta(genuine)
+	if meta == nil || meta.TaskSummary != "Next task · in_progress" {
+		t.Fatalf("genuine auto-start TaskSummary = %+v, want the task this call started", meta)
+	}
+
+	legacy := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "task_list",
+		ArgumentsJSON: `{"update":[{"id":1,"status":"done"}]}`,
+		Raw:           json.RawMessage(`[{"id":1,"description":"Active task","status":"done"},{"id":2,"description":"Next task","status":"in_progress"}]`),
+	}
+	meta = ExtractOutlineMeta(legacy)
+	if meta == nil || meta.TaskSummary != "Next task · in_progress" {
+		t.Fatalf("legacy fallback TaskSummary = %+v, want the auto-started task after a completion", meta)
+	}
+
+	reasserted := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "task_list",
+		ArgumentsJSON: `{"update":[{"id":1,"status":"done"}]}`,
+		Raw:           json.RawMessage(`[{"id":1,"description":"Active task","status":"done","settled":true},{"id":2,"description":"Already active","status":"in_progress","started":false}]`),
+	}
+	meta = ExtractOutlineMeta(reasserted)
+	if meta == nil || meta.TaskSummary != "Active task · done" {
+		t.Fatalf("reasserted TaskSummary = %+v, want the update rather than an unchanged task", meta)
+	}
+}
+
+func TestExtractOutlineMetaWatchListSummaryCounts(t *testing.T) {
+	twoActive := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "job_watch",
+		ArgumentsJSON: `{"operation":"list"}`,
+		Raw:           json.RawMessage(`{"watches":[{"watch_id":"w1","source":"self","watching":true},{"watch_id":"w2","source":"self","watching":true}],"count":2}`),
+	}
+	meta := ExtractOutlineMeta(twoActive)
+	if meta == nil || len(meta.WatchRecords) != 2 || meta.WatchSummary != "2 active" {
+		t.Fatalf("two-active list = %+v, want 2 active with both records kept", meta)
+	}
+
+	zeroActive := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "job_watch",
+		ArgumentsJSON: `{"operation":"list"}`,
+		Raw:           json.RawMessage(`{"watches":[],"recent_watches":[{"watch_id":"w0","source":"self","end_reason":"fired"}]}`),
+	}
+	meta = ExtractOutlineMeta(zeroActive)
+	if meta == nil || len(meta.WatchRecords) != 1 || meta.WatchSummary != "0 active · 1 ended" {
+		t.Fatalf("zero-active list = %+v, want 0 active and 1 ended", meta)
+	}
+
+	inspect := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "job_watch",
+		ArgumentsJSON: `{"operation":"inspect","watch_id":"w1"}`,
+		Raw:           json.RawMessage(`{"watch_id":"w1","source":"self","watching":true,"deliveries":1}`),
+	}
+	meta = ExtractOutlineMeta(inspect)
+	if meta == nil || meta.WatchSummary != "w1 · watching" {
+		t.Fatalf("inspect summary = %+v, want the single watch id and state", meta)
+	}
+
+	cleared := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "job_watch",
+		ArgumentsJSON: `{"operation":"clear","watch_id":"w1"}`,
+		Raw:           json.RawMessage(`{"watch_id":"w1","source":"self","watching":false,"replaced_existing":false,"fired":false}`),
+	}
+	meta = ExtractOutlineMeta(cleared)
+	if meta == nil || meta.WatchSummary != "w1 · cleared" {
+		t.Fatalf("clear summary = %+v, want the single watch id and state", meta)
+	}
+}
+
 func TestExtractOutlineMetaWatchClearHasNoBody(t *testing.T) {
 	cleared := appwire.ThreadItem{
 		Type:          "commandExecution",

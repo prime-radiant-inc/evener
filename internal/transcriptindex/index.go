@@ -268,10 +268,11 @@ func validatePersistedPos(m meta, p persistedPos) error {
 // persistedCommCall is one builder.commCalls entry (see commState), persisted
 // so restoreBuilder can reconstruct it without a rebuild.
 type persistedCommCall struct {
-	ID           string `json:"id"`
-	RawArgs      string `json:"raw_args"`
-	persistedPos        // flattened: offset, ordinal, length
-	TurnID       string `json:"turn_id"`
+	ID           string                       `json:"id"`
+	RawArgs      string                       `json:"raw_args"`
+	persistedPos                              // flattened: offset, ordinal, length
+	TurnID       string                       `json:"turn_id"`
+	Authorship   *schema.TranscriptAuthorship `json:"authorship,omitempty"`
 }
 
 // EntryError reports the entry the index could not apply: a decode failure or
@@ -1180,7 +1181,7 @@ func (x *Index) restoreBuilder() error {
 func restoreDeferredState(b *builder, m meta, below uint64) {
 	for _, c := range m.CommCalls {
 		if c.Ordinal < below {
-			b.commCalls[c.ID] = commState{rawArgs: c.RawArgs, pos: c.contributor(), turnID: c.TurnID}
+			b.commCalls[c.ID] = commState{rawArgs: c.RawArgs, pos: c.contributor(), turnID: c.TurnID, authorship: c.Authorship.Clone()}
 		}
 	}
 	b.lastAssistantText, b.lastAssistantTurnID, b.lastAssistantKnown = m.LastAssistantText, m.LastAssistantTurnID, m.LastAssistantKnown
@@ -1673,7 +1674,7 @@ func persistCommCalls(m map[string]commState) []persistedCommCall {
 	}
 	list := make([]persistedCommCall, 0, len(m))
 	for id, state := range m {
-		list = append(list, persistedCommCall{ID: id, RawArgs: state.rawArgs, persistedPos: posOf(state.pos), TurnID: state.turnID})
+		list = append(list, persistedCommCall{ID: id, RawArgs: state.rawArgs, persistedPos: posOf(state.pos), TurnID: state.turnID, Authorship: state.authorship.Clone()})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
 	return list

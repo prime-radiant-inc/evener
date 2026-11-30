@@ -895,6 +895,92 @@ func TestQuietYieldEmptyCallArgumentsKeepsAuthorship(t *testing.T) {
 	}
 }
 
+// TestQuietYieldOutlineStoresRecordedAuthorship covers a quiet-yield result
+// whose companion commentary is large enough to store an outline: the stored
+// outline must carry the same author and inheritance flag as the full item the
+// reader replays from the saved communicate context.
+func TestQuietYieldOutlineStoresRecordedAuthorship(t *testing.T) {
+	t.Parallel()
+	author := &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "root-session"}}
+	commentary := strings.Repeat("companion prose kept with the quiet yield. ", 80)
+	quietState, err := json.Marshal(map[string]any{
+		"communicate_accepted":         true,
+		"communicate_end_turn":         true,
+		"communicate_quiet":            true,
+		"communicate_quiet_note":       "waiting",
+		"communicate_quiet_commentary": commentary,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx := fixture{
+		name: "quiet-outline-authorship",
+		lines: []fixtureLine{
+			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("go")}, 1)),
+			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Authorship: author, Kind: schema.TurnAssistant, Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{
+					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_q", Name: "communicate", Arguments: json.RawMessage(`{"message":"waiting"}`)}},
+				},
+			}}, 2)),
+			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", RoundID: "r_1", Kind: schema.TurnToolResults, Message: llm.Message{
+				Role:    llm.RoleTool,
+				Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_q", Name: "communicate", ToolState: quietState}}},
+			}}, 3)),
+			entryLine(at(schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn_1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}}, 4)),
+		},
+	}
+	for _, split := range []bool{false, true} {
+		name := "cold"
+		if split {
+			name = "split_catchup"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path, lines := writeHeaderOnly(t, fx)
+			var x *Index
+			if split {
+				for _, line := range lines[:2] {
+					appendBytes(t, path, line)
+				}
+				x = openIndex(t, path, t.TempDir())
+				for _, line := range lines[2:] {
+					appendBytes(t, path, line)
+				}
+				catchUp(t, x)
+			} else {
+				for _, line := range lines {
+					appendBytes(t, path, line)
+				}
+				x = openIndex(t, path, t.TempDir())
+			}
+			outline, err := x.Outline(40, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			full, err := x.Latest(40)
+			if err != nil {
+				t.Fatal(err)
+			}
+			outlineItem := findOutlineCandidate(t, outline, func(item appwire.ThreadItem) bool {
+				return item.EventKind == appwire.ThreadItemEventKindQuietYield
+			})
+			fullItem := findOutlineCandidate(t, full, func(item appwire.ThreadItem) bool {
+				return item.EventKind == appwire.ThreadItemEventKindQuietYield
+			})
+			if fullItem.Item.Authorship == nil {
+				t.Fatalf("full quiet yield Authorship = nil, want recorded authorship")
+			}
+			if !reflect.DeepEqual(outlineItem.Item.Authorship, fullItem.Item.Authorship) {
+				t.Fatalf("outline Authorship = %+v, full Authorship = %+v, want the same recorded authorship", outlineItem.Item.Authorship, fullItem.Item.Authorship)
+			}
+			if outlineItem.Item.Authorship.Author.SessionRef != "local:root-session" || outlineItem.Item.Authorship.Inherited {
+				t.Fatalf("outline Authorship = %+v, want local:root-session and not inherited", outlineItem.Item.Authorship)
+			}
+		})
+	}
+}
+
 // A quiet identity communicate call the unpublished tail announces may be new
 // or a re-announcement of one the cut already holds pending, and the announce
 // leaves no committed record that tells them apart, so a cut read must replay

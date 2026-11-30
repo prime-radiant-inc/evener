@@ -914,6 +914,7 @@ func taskSummary(item appwire.ThreadItem, args map[string]any) string {
 		}
 	}
 	named := make(map[float64]bool)
+	completedAny := false
 	for _, key := range []string{"update", "updates"} {
 		list, _ := args[key].([]any)
 		for _, raw := range list {
@@ -923,6 +924,9 @@ func taskSummary(item appwire.ThreadItem, args map[string]any) string {
 			}
 			summary := taskFieldSummary(task)
 			status := stringArg(task, "status")
+			if status == "done" || status == "cancelled" {
+				completedAny = true
+			}
 			if id, ok := task["id"].(float64); ok {
 				named[id] = true
 				if state, found := statesByID[id]; found {
@@ -937,17 +941,39 @@ func taskSummary(item appwire.ThreadItem, args map[string]any) string {
 			note(joinDetail(summary, status))
 		}
 	}
-	// The daemon starts the next open task when an update settles the current
-	// one; that task is the call's last mutation, since the agent did not
-	// address it by id.
-	for _, state := range states {
+	if state := autoStartedTask(states, named, completedAny); state != nil {
+		note(joinDetail(state.Description, state.Status))
+	}
+	return clipBytes(last, outlineTaskSummaryClip)
+}
+
+// autoStartedTask names the task the daemon advanced into progress on the
+// call's behalf. A snapshot that carries the recorded started marker answers
+// directly; an older snapshot without it falls back to the first unnamed
+// in_progress task once the call completed or cancelled one, which is only
+// when the daemon advances.
+func autoStartedTask(states []recordedTaskState, named map[float64]bool, completedAny bool) *recordedTaskState {
+	if !completedAny {
+		return nil
+	}
+	flagged := false
+	for i := range states {
+		if states[i].Status == "in_progress" && states[i].Started != nil {
+			flagged = true
+			break
+		}
+	}
+	for i := range states {
+		state := &states[i]
 		if state.Status != "in_progress" || named[state.ID] {
 			continue
 		}
-		note(joinDetail(state.Description, state.Status))
-		break
+		if flagged && (state.Started == nil || !*state.Started) {
+			continue
+		}
+		return state
 	}
-	return clipBytes(last, outlineTaskSummaryClip)
+	return nil
 }
 
 func taskFieldSummary(task map[string]any) string {
@@ -963,6 +989,10 @@ type recordedTaskState struct {
 	ID          float64 `json:"id"`
 	Description string  `json:"description"`
 	Status      string  `json:"status"`
+	// Started is the recorded marker the task tool stamps on every
+	// in_progress task of a mutation snapshot: true only when this call moved
+	// the task into progress. Older snapshots lack it.
+	Started *bool `json:"started"`
 }
 
 func recordedTaskStates(raw json.RawMessage) []recordedTaskState {
@@ -1105,7 +1135,34 @@ func outlineWatchRecords(raw json.RawMessage, args map[string]any) ([]appwire.Ou
 		return nil, "", false
 	}
 	summary := records[0].ID + " · " + records[0].State
+	if operation == "list" {
+		summary = watchListSummary(records)
+	}
 	return records, summary, hasBody
+}
+
+// watchListSummary counts a list result's rows the way the full-history list
+// line does: active always, pending and ended only when nonzero.
+func watchListSummary(records []appwire.OutlineWatchRecord) string {
+	active, pending, ended := 0, 0, 0
+	for _, record := range records {
+		switch record.State {
+		case "watching":
+			active++
+		case "pending":
+			pending++
+		default:
+			ended++
+		}
+	}
+	parts := []string{fmt.Sprintf("%d active", active)}
+	if pending > 0 {
+		parts = append(parts, fmt.Sprintf("%d pending", pending))
+	}
+	if ended > 0 {
+		parts = append(parts, fmt.Sprintf("%d ended", ended))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // watchResultOperation names a recorded watch result's operation when the

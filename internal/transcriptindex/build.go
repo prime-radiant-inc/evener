@@ -38,9 +38,10 @@ type toolName struct {
 // the assistant entry that set them (for the paired result's Context), and
 // the logical turn id that entry projected under.
 type commState struct {
-	rawArgs string
-	pos     contributor
-	turnID  string
+	rawArgs    string
+	pos        contributor
+	turnID     string
+	authorship *schema.TranscriptAuthorship
 }
 
 // builder applies entries, in file order, to the index's records.
@@ -165,6 +166,9 @@ type builder struct {
 	seedBuf     map[string]string
 	regNames    map[string]string
 	regCommArgs map[string]string
+	// regCommAuthorship mirrors registryCommArgs for the announcing entry's
+	// authorship, which a deferred result projects into its visible item.
+	regCommAuthorship map[string]*schema.TranscriptAuthorship
 	// entryAwaitingText carries the awaiting assistant entry's echo text for
 	// the one entry being projected: a COMMUNICATE entry that echoesAwaiting
 	// already decided is not a repeat seeds "" so the projection, which reads
@@ -181,9 +185,12 @@ type builder struct {
 func newBuilder(x *Index) builder {
 	return builder{
 		x: x, calls: map[string]uint64{}, names: map[string]toolName{}, open: map[string]uint64{}, models: map[string]strRef{},
-		commCalls: map[string]commState{},
-		seedBuf:   map[string]string{}, regNames: map[string]string{}, regCommArgs: map[string]string{},
-		failures: transcript.NewFailureCounter(0),
+		commCalls:         map[string]commState{},
+		seedBuf:           map[string]string{},
+		regNames:          map[string]string{},
+		regCommArgs:       map[string]string{},
+		regCommAuthorship: map[string]*schema.TranscriptAuthorship{},
+		failures:          transcript.NewFailureCounter(0),
 	}
 }
 
@@ -256,6 +263,7 @@ func (b *builder) applyLegacy(ordinal uint64, offset int64, length uint32, entry
 	reg := &apptranscript.ToolCallRegistry{
 		Names:               b.registryNames(seed),
 		CommRawArgs:         b.registryCommArgs(),
+		CommAuthorship:      b.registryCommAuthorship(),
 		LastAssistantText:   b.lastAssistantText,
 		LastAssistantTurnID: b.lastAssistantTurnID,
 	}
@@ -331,6 +339,20 @@ func (b *builder) registryCommArgs() map[string]string {
 		}
 	}
 	return b.regCommArgs
+}
+
+// registryCommAuthorship refills the builder's scratch CommAuthorship snapshot
+// from commCalls, the same way registryCommArgs refills CommRawArgs: the
+// projection deletes from it as results consume calls, and the refill restores
+// the snapshot for the next entry.
+func (b *builder) registryCommAuthorship() map[string]*schema.TranscriptAuthorship {
+	clear(b.regCommAuthorship)
+	for id, state := range b.commCalls {
+		if state.authorship != nil {
+			b.regCommAuthorship[id] = state.authorship
+		}
+	}
+	return b.regCommAuthorship
 }
 
 // resultContextTarget reports whether item produced by entry needs a
@@ -420,7 +442,7 @@ func (b *builder) recordCommState(entry *schema.Turn, turnID string, seed map[st
 			if !deferredCommCall(entry, part) {
 				continue
 			}
-			state := commState{pos: c, turnID: turnID}
+			state := commState{pos: c, turnID: turnID, authorship: entry.Authorship.Clone()}
 			if entry.Format != schema.TurnFormatIdentity || (entry.Authorship != nil && entry.Authorship.Inherited) {
 				state.rawArgs = part.ToolCall.SentArguments()
 			}
@@ -754,6 +776,7 @@ func (b *builder) interruptAwaitedCalls(summary turnRecord, completion contribut
 func (b *builder) appendItems(slot uint64, entry *schema.Turn, c contributor, seed map[string]string, absorb func(appwire.ThreadItem) (bool, error)) error {
 	reg := &apptranscript.ToolCallRegistry{
 		Names: b.registryNames(seed), CommRawArgs: b.registryCommArgs(),
+		CommAuthorship:    b.registryCommAuthorship(),
 		LastAssistantText: b.lastAssistantText, LastAssistantTurnID: b.lastAssistantTurnID,
 		CommAwaitingText: b.entryAwaitingText,
 	}
