@@ -2,6 +2,7 @@ package sshconn
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -2430,4 +2431,286 @@ func TestEnsureAttachesToAnotherBuildWhenProtocolMatches(t *testing.T) {
 	// No deploy path is configured, so nothing may be pushed or installed: the
 	// host's own binary stays, and the difference is reported rather than repaired.
 	requireNoRemoteOps(t, fr, "a deploy ran on a host with no deploy path configured", opBinaryInstall)
+}
+
+func TestCanPushTargetHonorsFixedArtifactTarget(t *testing.T) {
+	host := hostreg.Host{Name: "m5max", SSH: "m5max.example"}
+	buildCalled := false
+	installerCalled := false
+	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+		cmd := strings.Join(argv, " ")
+		remote := argv[len(argv)-1]
+		switch {
+		case strings.Contains(cmd, "install") || strings.Contains(cmd, "sh -s"):
+			installerCalled = true
+			return nil, fmt.Errorf("unexpected installer fallback: %s", cmd)
+		case strings.Contains(remote, "command -v evener"):
+			return []byte("/Users/jesse/.local/bin/evener\n"), nil
+		case strings.Contains(remote, "evener_resolve"):
+			return []byte("/Users/jesse/.local/bin/evener\n"), nil
+		case strings.Contains(cmd, "launch-check"):
+			return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected remote command: %s", cmd)
+		}
+	}}
+	artifactOS, artifactArch := "linux", "amd64"
+	m := newTestManager(t, testRegistry(t, host), fr, Options{
+		BuildBinary: func(_ context.Context, goos, goarch, _ string) error {
+			buildCalled = true
+			return fmt.Errorf("%w: artifact targets %s/%s, host needs %s/%s", ErrDeployArtifactUnusable, artifactOS, artifactArch, goos, goarch)
+		},
+		DeployArtifactTarget: func() (string, string) {
+			return artifactOS, artifactArch
+		},
+	})
+	if !m.CanPushTarget(Preflight{OS: "linux", Arch: "amd64"}) {
+		t.Fatal("CanPushTarget(matching fixed target) = false, want true")
+	}
+	if m.CanPushTarget(Preflight{OS: "darwin", Arch: "arm64"}) {
+		t.Fatal("CanPushTarget(mismatched fixed target) = true, want false")
+	}
+	if !m.WillPush(Preflight{OS: "darwin", Arch: "arm64"}) {
+		t.Fatal("WillPush(mismatched explicit -deploy-binary) = false, want true so shared deploy refuses with ErrDeployArtifactUnusable instead of running installer")
+	}
+	if m.PushesOwnExecutable() {
+		t.Fatal("PushesOwnExecutable = true for explicit -deploy-binary, want false")
+	}
+	if !m.HasExplicitDeploySource() {
+		t.Fatal("HasExplicitDeploySource = false for explicit -deploy-binary, want true")
+	}
+	_, err := m.deployWithSpec(context.Background(), host, Preflight{Host: host.Name, OS: "darwin", Arch: "arm64", Home: "/Users/jesse"}, nil, nil, DeployTargetSpec{})
+	if !errors.Is(err, ErrDeployArtifactUnusable) {
+		t.Fatalf("deployWithSpec(mismatched explicit binary) = %v, want ErrDeployArtifactUnusable", err)
+	}
+	if !buildCalled {
+		t.Fatal("BuildBinary was not invoked to enforce explicit artifact target refusal")
+	}
+	if installerCalled {
+		t.Fatal("shared deploy path fell back to remote installer despite explicit -deploy-binary")
+	}
+	// Replacing the on-disk --deploy-binary artifact with a darwin/arm64 build
+	// updates CanPushTarget immediately without restarting the controller.
+	artifactOS, artifactArch = "darwin", "arm64"
+	if !m.CanPushTarget(Preflight{OS: "darwin", Arch: "arm64"}) {
+		t.Fatal("CanPushTarget(after on-disk artifact replacement to darwin/arm64) = false, want true")
+	}
+	if m.CanPushTarget(Preflight{OS: "linux", Arch: "amd64"}) {
+		t.Fatal("CanPushTarget(old linux/amd64 after artifact replacement) = true, want false")
+	}
+}
+
+func TestManagedLinuxOwnerResolvesBareArgvViaProcExe(t *testing.T) {
+	const (
+		confirmedTarget = "/home/jesse/.local/bin/evener"
+		realTarget      = "/home/jesse/.local/share/evener/bin/evener"
+		configPath      = "/home/jesse/.config/evener/hub.toml"
+		pid             = "4242"
+	)
+	host := hostreg.Host{Name: "alpha", SSH: "jesse@alpha.example", EvenerPath: confirmedTarget}
+	report := remoteEndpointFixture(configPath, "127.0.0.1:9180", "boot-1")
+	report.Running.PID = 4242
+	reportJSON, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buildRunner := func(procExe string) *fakeRunner {
+		return &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := argv[len(argv)-1]
+			switch {
+			case strings.Contains(remote, "boot_id"):
+				return []byte("kernel-boot\n12500\n"), nil
+			case strings.Contains(remote, "ps -o user="):
+				return []byte("jesse\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return []byte("evener\x00hub\x00"), nil
+			case remote == "readlink /proc/"+pid+"/cwd":
+				return []byte("/home/jesse\n"), nil
+			case remote == "readlink /proc/"+pid+"/exe":
+				return []byte(procExe + "\n"), nil
+			case strings.Contains(remote, "command -v evener"):
+				// SSH login PATH omits ~/.local/bin and points at an unrelated binary.
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/usr/local/bin/evener"):
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, confirmedTarget) || strings.Contains(remote, realTarget)):
+				return []byte(realTarget + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/opt/other/evener"):
+				return []byte("/opt/other/evener\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/environ"):
+				return []byte("HOME=/home/jesse\x00"), nil
+			case strings.Contains(remote, "endpoint --json"):
+				if !strings.Contains(remote, confirmedTarget) {
+					return nil, fmt.Errorf("config check used non-verified executable: %s", remote)
+				}
+				return reportJSON, nil
+			case strings.Contains(remote, "list-units"):
+				return []byte(""), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cgroup"):
+				return []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), nil
+			case strings.Contains(remote, "/proc/locks"), strings.Contains(remote, "fdinfo"):
+				return []byte(pid + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+	}
+
+	t.Run("matching /proc/<pid>/exe verifies managed bare argv even when SSH login PATH diverges", func(t *testing.T) {
+		fr := buildRunner(realTarget)
+		baseRun := fr.runFn
+		fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			remote := argv[len(argv)-1]
+			if !strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "pwd -P") {
+				return []byte("/home/jesse\n"), nil
+			}
+			return baseRun(ctx, argv, stdin)
+		}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		owner, err := m.resolveLinuxOwner(context.Background(), host, report, pid, true)
+		if err != nil {
+			t.Fatalf("resolveLinuxOwner(bare argv matching /proc/<pid>/exe) = %v, want nil", err)
+		}
+		if len(owner.argv) == 0 || owner.argv[0] != "evener" {
+			t.Fatalf("owner.argv = %v, want raw /proc cmdline [evener ...]", owner.argv)
+		}
+		if got := owner.launchArguments(); len(got) == 0 || got[0] != confirmedTarget {
+			t.Fatalf("owner.launchArguments() = %v, want verified launch path %q", got, confirmedTarget)
+		}
+		relaunchCmd := selectedRelaunch(owner)
+		if !strings.Contains(relaunchCmd, confirmedTarget) {
+			t.Fatalf("selectedRelaunch(owner) = %q, want verified launch path %q", relaunchCmd, confirmedTarget)
+		}
+		relaunchTarget, err := m.selectedRelaunchTarget(context.Background(), host, owner)
+		if err != nil || relaunchTarget != realTarget {
+			t.Fatalf("selectedRelaunchTarget = (%q, %v), want (%q, nil)", relaunchTarget, err, realTarget)
+		}
+		if _, err := m.checkSelectedReplacement(context.Background(), host, Preflight{OS: "linux"}, owner, false, nil); err != nil {
+			t.Fatalf("checkSelectedReplacement(stopped ad-hoc bare argv) = %v, want nil", err)
+		}
+		successor := owner.clone()
+		successor.pid = "5555"
+		successor.generation = "kernel-boot:12600"
+		successor.argv = []string{confirmedTarget, "hub"}
+		successor.launchArgv = nil
+		if !sameLaunchWithEnv(successor, owner, owner.env) {
+			t.Fatalf("sameLaunchWithEnv(relaunched absolute successor, bare predecessor) = false, want true")
+		}
+		mutatedLive := owner.clone()
+		mutatedLive.argv = []string{confirmedTarget, "hub"}
+		if sameLaunchWithEnv(mutatedLive, owner, owner.env) {
+			t.Fatalf("sameLaunchWithEnv(same live PID with mutated raw argv) = true, want false")
+		}
+	})
+
+	t.Run("mismatched /proc/<pid>/exe returns ExecutableMismatchError without falling back to SSH PATH", func(t *testing.T) {
+		m := newTestManager(t, testRegistry(t, host), buildRunner("/opt/other/evener"), Options{})
+		_, err := m.resolveLinuxOwner(context.Background(), host, report, pid, true)
+		var mismatch *ExecutableMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("resolveLinuxOwner(mismatched /proc/<pid>/exe) = %v, want *ExecutableMismatchError", err)
+		}
+		if mismatch.ResolvedRunningPath != "/opt/other/evener" {
+			t.Fatalf("mismatch.ResolvedRunningPath = %q, want /opt/other/evener", mismatch.ResolvedRunningPath)
+		}
+	})
+}
+
+func TestManagedDarwinOwnerResolvesBareArgvViaMappedTxt(t *testing.T) {
+	const (
+		confirmedTarget = "/Users/jesse/.local/bin/evener"
+		realTarget      = "/Users/jesse/.local/share/evener/bin/evener"
+		configPath      = "/Users/jesse/.config/evener/hub.toml"
+		pid             = "5151"
+	)
+	host := hostreg.Host{Name: "m5max", SSH: "jesse@m5max.example", EvenerPath: confirmedTarget}
+	report := remoteEndpointFixture(configPath, "127.0.0.1:9180", "boot-darwin-1")
+	report.Running.PID = 5151
+	reportJSON, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buildRunner := func(mappedPath string) *fakeRunner {
+		return &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := argv[len(argv)-1]
+			switch {
+			case remote == "launchctl list":
+				return []byte("PID\tStatus\tLabel\n"), nil
+			case strings.Contains(remote, "ps -p "+pid+" -o lstart="):
+				return []byte("Mon Nov 30 12:00:00 2026\n"), nil
+			case strings.Contains(remote, "ps -o user="):
+				return []byte("jesse\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return nil, nil
+			case strings.Contains(remote, "ps -p "+pid+" -ww -o command="):
+				return []byte("evener hub\n"), nil
+			case remote == "lsof -a -p "+pid+" -d cwd -Fn":
+				return []byte("p" + pid + "\nfcwd\nn/Users/jesse\n"), nil
+			case remote == "lsof -a -p "+pid+" -d txt -F pftn":
+				return []byte("p" + pid + "\nftxt\ntREG\nn" + mappedPath + "\nftxt\ntREG\nn/usr/lib/dyld\n"), nil
+			case strings.Contains(remote, "command -v evener"):
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/usr/local/bin/evener"):
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, confirmedTarget) || strings.Contains(remote, realTarget)):
+				return []byte(realTarget + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/opt/other/evener"):
+				return []byte("/opt/other/evener\n"), nil
+			case strings.Contains(remote, "ps eww"):
+				return []byte("HOME=/Users/jesse\n"), nil
+			case strings.Contains(remote, "endpoint --json"):
+				if !strings.Contains(remote, confirmedTarget) {
+					return nil, fmt.Errorf("config check used non-verified executable: %s", remote)
+				}
+				return reportJSON, nil
+			case !strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "pwd -P"):
+				return []byte("/Users/jesse\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+	}
+
+	t.Run("matching Darwin mapped txt verifies managed bare argv even when SSH login PATH diverges", func(t *testing.T) {
+		m := newTestManager(t, testRegistry(t, host), buildRunner(realTarget), Options{})
+		owner, err := m.resolveDarwinOwner(context.Background(), host, Preflight{OS: "darwin", UID: "501"}, report)
+		if err != nil {
+			t.Fatalf("resolveDarwinOwner(bare argv matching lsof txt) = %v, want nil", err)
+		}
+		if len(owner.argv) == 0 || owner.argv[0] != "evener" {
+			t.Fatalf("owner.argv = %v, want raw [evener ...]", owner.argv)
+		}
+		if got := owner.launchArguments(); len(got) == 0 || got[0] != confirmedTarget {
+			t.Fatalf("owner.launchArguments() = %v, want verified launch path %q", got, confirmedTarget)
+		}
+		relaunchCmd := selectedRelaunch(owner)
+		if !strings.Contains(relaunchCmd, confirmedTarget) {
+			t.Fatalf("selectedRelaunch(owner) = %q, want verified launch path %q", relaunchCmd, confirmedTarget)
+		}
+		relaunchTarget, err := m.selectedRelaunchTarget(context.Background(), host, owner)
+		if err != nil || relaunchTarget != realTarget {
+			t.Fatalf("selectedRelaunchTarget = (%q, %v), want (%q, nil)", relaunchTarget, err, realTarget)
+		}
+		if _, err := m.checkSelectedReplacement(context.Background(), host, Preflight{OS: "darwin", UID: "501"}, owner, false, nil); err != nil {
+			t.Fatalf("checkSelectedReplacement(stopped Darwin ad-hoc bare argv) = %v, want nil", err)
+		}
+		successor := owner.clone()
+		successor.pid = "6161"
+		successor.generation = "Mon Nov 30 12:05:00 2026"
+		successor.argv = []string{confirmedTarget, "hub"}
+		successor.launchArgv = nil
+		if !sameLaunchWithEnv(successor, owner, owner.env) {
+			t.Fatal("sameLaunchWithEnv(relaunched Darwin absolute successor, bare predecessor) = false, want true")
+		}
+	})
+
+	t.Run("mismatched Darwin mapped txt refuses without falling back to SSH PATH", func(t *testing.T) {
+		m := newTestManager(t, testRegistry(t, host), buildRunner("/opt/other/evener"), Options{})
+		_, err := m.resolveDarwinOwner(context.Background(), host, Preflight{OS: "darwin", UID: "501"}, report)
+		if !errors.Is(err, errOwnerSelectionMismatch) {
+			t.Fatalf("resolveDarwinOwner(mismatched lsof txt) = %v, want errOwnerSelectionMismatch", err)
+		}
+	})
 }

@@ -345,12 +345,40 @@ var ErrControllerDirty = errors.New("sshconn: controller build is a dirty tree")
 // build: the protocol, not the build label, decides whether it may attach.
 var ErrDeployUnstamped = errors.New("sshconn: deployed build is not stamped by this controller")
 
+// fixedArtifactTarget reads the current GOOS/GOARCH of an explicit
+// -deploy-binary artifact when one is configured.
+func (m *Manager) fixedArtifactTarget() (goos, goarch string, ok bool) {
+	if strings.TrimSpace(m.opts.BuildSource) != "" || m.opts.BuildBinary == nil || m.opts.OwnExecutable || m.opts.DeployArtifactTarget == nil {
+		return "", "", false
+	}
+	targetOS, targetArch := m.opts.DeployArtifactTarget()
+	if targetOS == "" || targetArch == "" {
+		return "", "", false
+	}
+	return targetOS, targetArch, true
+}
+
 // WillPush reports whether deploy will push a binary directly onto the
 // resolved target rather than falling back to the cross-platform installer
 // script (which can replace a configured alias symlink with a link into its
-// own install prefix).
+// own install prefix). An explicit -deploy-binary stays on the push path so a
+// wrong-platform artifact refuses terminally with ErrDeployArtifactUnusable
+// instead of falling back to the published installer.
 func (m *Manager) WillPush(facts Preflight) bool {
 	return m.canBuild() && !m.ownExecutableCannotServe(facts)
+}
+
+// CanPushTarget reports whether this manager's push source can serve facts'
+// OS/architecture for plan-time strategy selection, honoring fixed
+// -deploy-binary target metadata in addition to WillPush.
+func (m *Manager) CanPushTarget(facts Preflight) bool {
+	if !m.WillPush(facts) {
+		return false
+	}
+	if targetOS, targetArch, ok := m.fixedArtifactTarget(); ok {
+		return TargetMatches(targetOS, targetArch, facts.OS, facts.Arch)
+	}
+	return true
 }
 
 // deploy installs a matching build on the host. The cross-compile + push path is
@@ -1319,7 +1347,7 @@ func (m *Manager) deploySelectedWithOutcome(ctx context.Context, host hostreg.Ho
 			if !hostreg.SameRegistrationAndPresence(now.host, prior.host) || now.report.ConfigPath != prior.report.ConfigPath || now.report.HubStateRoot != prior.report.HubStateRoot {
 				return errOwnerSelectionMismatch
 			}
-			if err := m.checkOwnerConfig(ctx, host, prior.argv, prior.cwd, prior.env, now.report); err != nil {
+			if err := m.checkOwnerConfig(ctx, host, prior.launchArguments(), prior.cwd, prior.env, now.report); err != nil {
 				return err
 			}
 			if prior.supervisor.kind != supervisorNone {
@@ -1556,7 +1584,7 @@ func (m *Manager) reinstallRetainedTarget(ctx context.Context, host hostreg.Host
 		if prior.supervisor.kind != supervisorNone {
 			return m.revalidateStoppedService(ctx, host, facts, prior)
 		}
-		sup, _, err := m.supervisorForOwner(ctx, host, "0", prior.argv, prior.cwd, prior.env, prior.report)
+		sup, _, err := m.supervisorForOwner(ctx, host, "0", prior.launchArguments(), prior.cwd, prior.env, prior.report)
 		if err != nil || sup.kind != supervisorNone {
 			return errOwnerSelectionMismatch
 		}
@@ -1584,7 +1612,7 @@ func (m *Manager) reinstallRetainedTarget(ctx context.Context, host hostreg.Host
 	if err := m.deployedBuildNotStamped(host.Name, after, pending.expectedVersion); err != nil {
 		return "", err
 	}
-	if err := m.checkOwnerConfig(ctx, host, prior.argv, prior.cwd, prior.env, prior.report); err != nil {
+	if err := m.checkOwnerConfig(ctx, host, prior.launchArguments(), prior.cwd, prior.env, prior.report); err != nil {
 		return "", fmt.Errorf("%w: %w", endpointMigration(host), err)
 	}
 	return prior.host.EvenerPath, nil

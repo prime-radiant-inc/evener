@@ -55,6 +55,18 @@ func newHostAttachState() *hostAttachState {
 	return &hostAttachState{records: map[string]*hostAttachRecord{}}
 }
 
+// lastDiagnostic returns a copy of the name's last attach failure
+// classification without dialing, respecting retired entry generations.
+func (s *hostAttachState) lastDiagnostic(name string, generation uint64) *appwire.HostDiagnostic {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec := s.records[name]
+	if rec == nil || (generation != 0 && generation <= rec.retiredThrough) {
+		return nil
+	}
+	return cloneHostDiagnostic(rec.lastDiagnostic)
+}
+
 // observe records one SSH lifecycle event. It only writes the map: it runs
 // from sshconn's OnEvent with the per-host lock held, so it must never call
 // back into the manager.

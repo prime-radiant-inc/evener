@@ -586,6 +586,10 @@ func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 			Code:    appwire.HostDiagnosticCodeEvenerPathMismatch,
 			Summary: "summary",
 			Detail:  "raw",
+			Heal: &appwire.HostHealAction{
+				Kind:       appwire.HostHealKindAdoptRunningPath,
+				TargetPath: "/opt/evener/bin/evener",
+			},
 		}
 		if _, err := store.Transition(record.ID, StateFailed, func(r *Record) {
 			r.Result = &Result{OK: false, Message: "summary", Diagnostic: diagnostic}
@@ -594,13 +598,16 @@ func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 		}
 
 		// The store owns every value it adopts: mutating the caller's
-		// diagnostic must not reach the stored record.
+		// diagnostic or nested heal must not reach the stored record.
 		diagnostic.Detail = "tampered"
+		diagnostic.Heal.TargetPath = "/tampered/evener"
 		stored, ok := store.Record(record.ID)
 		if !ok || stored.Result == nil || stored.Result.Diagnostic == nil {
 			t.Fatalf("stored record = %+v, want its diagnostic", stored)
 		}
-		if stored.Result.Diagnostic.Detail != "raw" {
+		if stored.Result.Diagnostic.Detail != "raw" ||
+			stored.Result.Diagnostic.Heal == nil ||
+			stored.Result.Diagnostic.Heal.TargetPath != "/opt/evener/bin/evener" {
 			t.Fatalf("stored diagnostic aliases the caller's value: %+v", stored.Result.Diagnostic)
 		}
 
@@ -610,8 +617,34 @@ func TestStoreRoundTripsDiagnosticAndLoadsLegacyRecords(t *testing.T) {
 			t.Fatalf("reloaded record = %+v, want its diagnostic", got)
 		}
 		if got.Result.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch ||
-			got.Result.Diagnostic.Summary != "summary" || got.Result.Diagnostic.Detail != "raw" {
+			got.Result.Diagnostic.Summary != "summary" || got.Result.Diagnostic.Detail != "raw" ||
+			got.Result.Diagnostic.Heal == nil ||
+			got.Result.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
+			got.Result.Diagnostic.Heal.TargetPath != "/opt/evener/bin/evener" {
 			t.Fatalf("reloaded diagnostic = %+v", got.Result.Diagnostic)
+		}
+	})
+
+	t.Run("invalid heal UTF-8 rejected", func(t *testing.T) {
+		store, _ := openTestStore(t)
+		mirrorTestBoundary(t, store, "m5max", 2, "inc-m5max", 3)
+		record := readTestRecord(t, store, "m5max", "op-bad-heal", 2, "inc-m5max")
+		_, err := store.Transition(record.ID, StateFailed, func(r *Record) {
+			r.Result = &Result{
+				OK:      false,
+				Message: "summary",
+				Diagnostic: &appwire.HostDiagnostic{
+					Code:    appwire.HostDiagnosticCodeEvenerPathMismatch,
+					Summary: "summary",
+					Heal: &appwire.HostHealAction{
+						Kind:       appwire.HostHealKindAdoptRunningPath,
+						TargetPath: string([]byte{0xff, 0xfe}),
+					},
+				},
+			}
+		})
+		if !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("Transition(invalid heal UTF-8) = %v, want ErrInvalidRecord", err)
 		}
 	})
 

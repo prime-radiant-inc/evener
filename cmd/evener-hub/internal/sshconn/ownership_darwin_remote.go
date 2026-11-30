@@ -3,6 +3,7 @@ package sshconn
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -302,24 +303,35 @@ func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, f
 	if err != nil {
 		return selectedOwner{}, err
 	}
-	var actualCwd string
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if strings.HasPrefix(line, "n/") {
-			actualCwd = strings.TrimPrefix(line, "n")
-		}
-	}
-	if !path.IsAbs(actualCwd) {
+	actualCwd, err := parseDarwinLsofCwd(out)
+	if err != nil {
 		return selectedOwner{}, fmt.Errorf("%w: Darwin process cwd disagrees", errOwnerEvidence)
 	}
-	if allowLegacyPredecessor && !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
-		verifiedExe, err := m.verifyLegacyDarwinBareExecutable(ctx, host, pid)
-		if err != nil {
-			return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
+	var verifiedBareLaunchArgv []string
+	if !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
+		verifiedExe, procErr := m.verifyDarwinBareExecutable(ctx, host, pid)
+		switch {
+		case procErr == nil:
+			verifiedBareLaunchArgv = slices.Clone(argv)
+			verifiedBareLaunchArgv[0] = verifiedExe
+		case allowLegacyPredecessor || errors.Is(procErr, errOwnerSelectionMismatch) || errors.Is(procErr, ErrRestart):
+			// An authoritative mismatch or restart refusal from mapped-txt
+			// inspection must never fall back to SSH's login PATH.
+			return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, procErr)
+		default:
+			if err := m.checkOwnerExecutable(ctx, host, argv[0], actualCwd); err != nil {
+				return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
+			}
 		}
-		argv = slices.Clone(argv)
-		argv[0] = verifiedExe
 	} else if err := m.checkOwnerExecutable(ctx, host, argv[0], actualCwd); err != nil {
 		return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
+	}
+	configArgv := argv
+	if verifiedBareLaunchArgv != nil {
+		configArgv = verifiedBareLaunchArgv
+		if allowLegacyPredecessor {
+			argv = verifiedBareLaunchArgv
+		}
 	}
 	if sup.kind != supervisorNone {
 		matches, err := m.sameDirectory(ctx, host, actualCwd, def.cwd)
@@ -340,10 +352,10 @@ func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, f
 		if err != nil {
 			return selectedOwner{}, err
 		}
-		if err := m.checkOwnerConfig(ctx, host, argv, def.cwd, def.env, report); err != nil {
+		if err := m.checkOwnerConfig(ctx, host, configArgv, def.cwd, def.env, report); err != nil {
 			return selectedOwner{}, err
 		}
-	} else if !m.supervisorArgvMatches(ctx, host, pid, argv, def.argv, report, def.env, true) {
+	} else if !m.supervisorArgvMatches(ctx, host, pid, configArgv, def.argv, report, def.env, true) {
 		return selectedOwner{}, errOwnerEvidence
 	}
 	owner := selectedOwner{host: host, pid: pid, supervisor: sup, generation: generation, argv: argv, cwd: def.cwd, cwdIdentity: actualCwd, env: def.env, report: report, legacyPredecessor: allowLegacyPredecessor}
@@ -355,6 +367,8 @@ func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, f
 		if report.Running == nil && !slices.Equal(argv, def.argv) && !m.hasOwnerWitness(owner) {
 			return selectedOwner{}, errOwnerEvidence
 		}
+	} else if verifiedBareLaunchArgv != nil {
+		owner.launchArgv = verifiedBareLaunchArgv
 	}
 	// A witness is scoped to birth plus the entire independently selected launch,
 	// never a PID alone. Without continuity, re-establish root-lock vnode
@@ -481,14 +495,14 @@ func (m *Manager) darwinMappedExecutablePaths(ctx context.Context, host hostreg.
 	return mapped, nil
 }
 
-// verifyLegacyDarwinBareExecutable verifies a legacy macOS predecessor launched
-// with a bare PATH name (such as `evener hub` from an interactive shell whose
-// PATH included ~/.local/bin, omitted by non-interactive SSH). On Darwin,
-// `ps -o comm=` prints bare argv[0], whereas `lsof -a -p <pid> -d txt -F pftn`
-// reports the mapped executable vnode path even after atomic replacement. Prove
-// a mapped executable matches the confirmed install target and return the
-// verified absolute path for config inspection and relaunch.
-func (m *Manager) verifyLegacyDarwinBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
+// verifyDarwinBareExecutable verifies a macOS hub process launched with a bare
+// PATH name (such as `evener hub` from an interactive shell whose PATH included
+// ~/.local/bin, omitted by non-interactive SSH). On Darwin, `ps -o comm=`
+// prints bare argv[0], whereas `lsof -a -p <pid> -d txt -F pftn` reports the
+// mapped executable vnode path even after atomic replacement. Prove a mapped
+// executable matches the confirmed install target and return the verified
+// absolute path for config inspection and relaunch.
+func (m *Manager) verifyDarwinBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
 	mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
 	if err != nil {
 		return "", err
@@ -646,4 +660,17 @@ func (m *Manager) revalidateStoppedLaunchd(ctx context.Context, host hostreg.Hos
 		return fmt.Errorf("%w: stopped launchd selection changed", errOwnerEvidence)
 	}
 	return nil
+}
+
+func parseDarwinLsofCwd(out []byte) (string, error) {
+	var cwd string
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if strings.HasPrefix(line, "n/") {
+			cwd = strings.TrimPrefix(line, "n")
+		}
+	}
+	if !path.IsAbs(cwd) || strings.ContainsAny(cwd, "\r\n") {
+		return "", errors.New("process working directory unavailable")
+	}
+	return cwd, nil
 }
