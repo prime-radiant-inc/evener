@@ -124,6 +124,7 @@ type PaletteItem =
   // recedes greyed — both stay ordinary activatable rows.
   | { kind: "live" | "past"; row: GroupedSearchRow }
   | { kind: "insession"; match: InSessionMatch }
+  | { kind: "findInSession"; query: string }
   | { kind: "command"; command: ScopedCommand }
   | { kind: "arg"; item: CommandArgsEnumItem }
   // UX fix: the empty-query view's needs-you list (Mod+J's palette-visible
@@ -493,11 +494,14 @@ function PaletteBody({
   // The results view (rows + parallel nav list), rebuilt only when its data
   // deps change - never on a bare activeIndex change, so arrow-key navigation
   // doesn't reset the selection (see the reset effect below).
+  const hasOlder = Boolean(activeThread?.olderCursor);
   const view = useMemo<ResultsView>(
     () =>
       buildView({
         mode,
         query,
+        searchFirst,
+        hasOlder,
         ctx,
         searchResp,
         selectedCommand,
@@ -506,7 +510,19 @@ function PaletteBody({
         catalogCommands: visibleCatalog,
         needsYouChoices,
       }),
-    [mode, query, ctx, searchResp, selectedCommand, enumItems, showingHelp, visibleCatalog, needsYouChoices],
+    [
+      mode,
+      query,
+      searchFirst,
+      hasOlder,
+      ctx,
+      searchResp,
+      selectedCommand,
+      enumItems,
+      showingHelp,
+      visibleCatalog,
+      needsYouChoices,
+    ],
   );
 
   // Reset the active row whenever the row list is rebuilt (§2.3/§2.4): an
@@ -675,6 +691,12 @@ function PaletteBody({
       // before closing, covering the paint-to-keypress window.
       if (!item.choice.selectable) return;
       onNeedsYouSelect(item.choice.summary.ref);
+      return;
+    }
+    if (item.kind === "findInSession") {
+      const { sessionRef, sessionPaneId } = runContext();
+      closePalette();
+      if (sessionRef !== null) showFindIn(sessionRef, sessionPaneId, { query: item.query });
       return;
     }
     if (item.kind === "insession") {
@@ -915,7 +937,7 @@ function pickDefaultActiveIndex(
   if (trimmed === "" || (mode === "command-filter" && q === "")) return items.length > 0 ? 0 : -1;
   const firstResult = items.findIndex((item) => item.kind !== "command");
   if (mode === "search" && searchFirst) {
-    const firstInSession = items.findIndex((item) => item.kind === "insession");
+    const firstInSession = items.findIndex((item) => item.kind === "insession" || item.kind === "findInSession");
     if (firstInSession >= 0) return firstInSession;
     if (firstResult >= 0) return firstResult;
   }
@@ -936,6 +958,8 @@ function pickDefaultActiveIndex(
 function buildView(args: {
   mode: ReturnType<typeof computeMode>;
   query: string;
+  searchFirst: boolean;
+  hasOlder: boolean;
   ctx: ReturnType<typeof buildPaletteContext>;
   searchResp: SearchResponse | null;
   selectedCommand: Command | null;
@@ -944,8 +968,19 @@ function buildView(args: {
   catalogCommands: CommandDescriptor[];
   needsYouChoices: readonly NeedsYouChoice[];
 }): ResultsView {
-  const { mode, query, ctx, searchResp, selectedCommand, enumItems, showingHelp, catalogCommands, needsYouChoices } =
-    args;
+  const {
+    mode,
+    query,
+    searchFirst,
+    hasOlder,
+    ctx,
+    searchResp,
+    selectedCommand,
+    enumItems,
+    showingHelp,
+    catalogCommands,
+    needsYouChoices,
+  } = args;
   const entries: Entry[] = [];
   const items: PaletteItem[] = [];
   const push = (item: PaletteItem) => {
@@ -1023,6 +1058,9 @@ function buildView(args: {
     if (inSession.length) {
       entries.push({ type: "header", section: "in-session", label: `In session · ${inSession.length}` });
       for (const match of inSession) push({ kind: "insession", match });
+    } else if (searchFirst && ctx.sessionRef !== null && hasOlder) {
+      entries.push({ type: "header", section: "in-session", label: "In session" });
+      push({ kind: "findInSession", query: trimmed });
     }
     return { entries, items };
   }
@@ -1258,6 +1296,17 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
         <StatusDot state={cadenceStateFor(state, { askPending, approvalPending })} />
         <span className={CLASS.title}>{item.choice.summary.title}</span>
         {refusal ? <span className={CLASS.unavailable}>{refusal}</span> : <span className={CLASS.hint}>needs you</span>}
+      </>
+    );
+  }
+  if (item.kind === "findInSession") {
+    return (
+      <>
+        <span className={CLASS.glyph} aria-hidden="true">
+          ↳
+        </span>
+        <span className={CLASS.title}>Find in session</span>
+        <span className={CLASS.hint}>Search older messages</span>
       </>
     );
   }

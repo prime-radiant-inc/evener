@@ -2422,3 +2422,44 @@ test("ignores IME composition Enter (isComposing and keyCode 229) before activat
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(request.result.current).toMatchObject({ query: "設定", target: "p1", itemId: "i-jp" });
 });
+
+test("openSearchPalette offers a Find-in-session handoff when a paged session has older history and no loaded transcript match", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", {
+    olderCursor: "page-0",
+    turns: [turn([item("i-recent", "recent turn without the older needle")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Mobile Search in a paged session offers Find in session when no loaded turn matches.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "archived-needle");
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
+  expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("true");
+
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "archived-needle", target: "p1" });
+  expect(request.result.current?.itemId).toBeUndefined();
+
+  // 2. When a loaded turn matches, keep direct item landing without showing the fallback row.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "recent");
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
+  await user.keyboard("{Enter}");
+  expect(request.result.current).toMatchObject({ query: "recent", target: "p1", itemId: "i-recent" });
+
+  // 3. Ordinary desktop Cmd-K does not inject the touch fallback row.
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "archived-needle");
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
+});
