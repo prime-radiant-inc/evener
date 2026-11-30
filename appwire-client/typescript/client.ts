@@ -211,6 +211,9 @@ interface PendingRequest {
   resolve: (result: unknown) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  /** Absolute clock deadline while this request carries staged attachment bytes,
+   * so the application heartbeat waits for a ping queued behind a large upload. */
+  uploadDeadlineAt?: number;
 }
 
 const INITIALIZE_RESPONSE_KEYS = ["serverInfo", "protocolVersion", "sourceId", "features"] as const;
@@ -315,10 +318,7 @@ export function decodeInitializeResponse(value: unknown): InitializeResponse {
 export class AppwireClient {
   private readonly url: string;
   private readonly socketFactory: (url: string) => WebSocketLike;
-  // Heartbeat/reconnect scheduling here is timer-based (setTimeout), not
-  // timestamp-based, so `now` is unused; kept for callers that want a
-  // controllable clock for other purposes (e.g. future timestamp-stamped
-  // telemetry) without changing this constructor's shape.
+  // Clock used to bound heartbeat waits behind in-flight attachment uploads.
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly clientInfo: { name: string; version: string };
@@ -577,10 +577,12 @@ export class AppwireClient {
     // (never lowers it) for a request that carries staged bytes.
     const timeoutPolicy = METHOD_TIMEOUT_POLICIES[method];
     const configuredTimeoutMs = timeoutPolicy?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-    const uploadTimeoutMs = opts?.timeoutMs === undefined ? attachmentUploadTimeoutMs(method, params) : undefined;
+    const uploadTimeoutMs = attachmentUploadTimeoutMs(method, params);
     const timeoutMs =
       opts?.timeoutMs ??
       (uploadTimeoutMs === undefined ? configuredTimeoutMs : Math.max(configuredTimeoutMs, uploadTimeoutMs));
+    const uploadDeadlineAt =
+      uploadTimeoutMs === undefined ? undefined : this.now() + (opts?.timeoutMs ?? uploadTimeoutMs);
     const id = this.nextId++;
     return new Promise<MethodTypes[M]["result"]>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -601,7 +603,12 @@ export class AppwireClient {
         }
         reject(new RequestTimeoutError(`AppwireClient: "${method}" timed out after ${timeoutMs}ms`));
       }, timeoutMs);
-      this.pending.set(id, { resolve: resolve as (result: unknown) => void, reject, timer });
+      this.pending.set(id, {
+        resolve: resolve as (result: unknown) => void,
+        reject,
+        timer,
+        ...(uploadDeadlineAt !== undefined ? { uploadDeadlineAt } : {}),
+      });
       try {
         socket.send(JSON.stringify({ id, method, params }));
       } catch (err) {
@@ -907,11 +914,22 @@ export class AppwireClient {
   // Request timeouts are not a liveness signal either: they measure a
   // handler's latency, and a silent drop is already caught within
   // HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS of the last frame received.
+  private heartbeatTimeoutMs(): number {
+    const now = this.now();
+    let timeoutMs = HEARTBEAT_TIMEOUT_MS;
+    for (const entry of this.pending.values()) {
+      if (entry.uploadDeadlineAt !== undefined) {
+        timeoutMs = Math.max(timeoutMs, entry.uploadDeadlineAt - now);
+      }
+    }
+    return timeoutMs;
+  }
+
   private sendHeartbeat(): void {
     if (this.connectionState !== "ready") return;
     const socket = this.socket;
     if (!socket) return;
-    this.request("ping", {}, { timeoutMs: HEARTBEAT_TIMEOUT_MS }).catch(() => {
+    this.request("ping", {}, { timeoutMs: this.heartbeatTimeoutMs() }).catch(() => {
       // Ignore rejections caused by an unrelated disconnect that already
       // moved the socket on: only retire it if this ping's own socket is still
       // the live one.

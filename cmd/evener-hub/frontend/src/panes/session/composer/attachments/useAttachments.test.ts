@@ -686,6 +686,105 @@ test("images fall back to files while the cumulative file budget has room, and a
   expect(result.current.hasPending).toBe(false);
 });
 
+test("image fallback rechecks live file and total byte budgets after hashing and preserves concurrent files", async () => {
+  const editor = makeFakeEditor("", 0);
+  const { result } = renderHook(() => useAttachments(editor));
+  const onRejected = vi.fn();
+
+  // Hold the unreadable PNG's source read so a 10 MiB PDF arrives while the
+  // fallback hash is still in flight and the PNG still counts as a pending image.
+  const brokenPng = makeSizedFile("broken.png", "image/png", 15 * 1024 * 1024);
+  let releaseHash: ((buf: ArrayBuffer) => void) | undefined;
+  let hashStarted = false;
+  brokenPng.arrayBuffer = () => {
+    hashStarted = true;
+    return new Promise<ArrayBuffer>((resolve) => {
+      releaseHash = resolve;
+    });
+  };
+
+  encodeSpy.mockRejectedValueOnce(new ImageEncoding.ImageEncodeError("decodeFailed", "image decode failed"));
+  act(() => {
+    result.current.ingestFiles([brokenPng], onRejected);
+  });
+  await flush();
+  expect(hashStarted).toBe(true);
+  expect(editor.getText()).toBe("[image 1]");
+
+  // Admit a 10 MiB PDF while broken.png is hashing its fallback bytes.
+  act(() => {
+    result.current.ingestFiles([makeSizedFile("concurrent.pdf", "application/pdf", 10 * 1024 * 1024)], onRejected);
+  });
+  expect(editor.getText()).toBe("[image 1][file 2]");
+
+  // Finish the PNG fallback hash: 10 MiB + 15 MiB exceeds the 20 MiB file cap,
+  // so broken.png must be rejected while concurrent.pdf settles cleanly.
+  releaseHash?.(new Uint8Array([1, 2, 3, 4]).buffer);
+  await flush();
+
+  expect(editor.getText()).toBe("[file 2]");
+  expect(result.current.items.map((item) => ({ marker: item.marker, kind: item.kind, pending: item.pending }))).toEqual(
+    [{ marker: 2, kind: "file", pending: false }],
+  );
+  expect(onRejected).toHaveBeenCalledTimes(1);
+  expect(onRejected.mock.calls[0]?.[0]).toContain("broken.png");
+  expect(result.current.hasPending).toBe(false);
+});
+
+test("image fallback rechecks live combined attachment byte budget after hashing", async () => {
+  const editor = makeFakeEditor("[image 1][image 2][image 3][image 4][image 5][image 6]", 54);
+  const { result } = renderHook(() => useAttachments(editor));
+  const onRejected = vi.fn();
+
+  // Seed 48 MiB of settled inline images (6 x 8 MiB).
+  act(() => {
+    result.current.replaceWithSettled(
+      Array.from({ length: 6 }, (_, index) => ({
+        marker: index + 1,
+        kind: "image" as const,
+        name: `img-${index + 1}.png`,
+        mediaType: "image/png",
+        blob: new Blob(["x"], { type: "image/png" }),
+        size: 8 * 1024 * 1024,
+        contentSha: `sha-${index + 1}`,
+        pending: false,
+      })),
+    );
+  });
+
+  // Drop a 15 MiB unreadable PNG (fits 48 + 15 = 63 <= 64 MiB at decode fail)
+  // and hold its fallback hash while a 4 MiB file arrives (48 + 4 = 52 MiB).
+  const brokenPng = makeSizedFile("broken-total.png", "image/png", 15 * 1024 * 1024);
+  let releaseHash: ((buf: ArrayBuffer) => void) | undefined;
+  let hashStarted = false;
+  brokenPng.arrayBuffer = () => {
+    hashStarted = true;
+    return new Promise<ArrayBuffer>((resolve) => {
+      releaseHash = resolve;
+    });
+  };
+  encodeSpy.mockRejectedValueOnce(new ImageEncoding.ImageEncodeError("decodeFailed", "image decode failed"));
+  act(() => {
+    result.current.ingestFiles([brokenPng], onRejected);
+  });
+  await flush();
+  expect(hashStarted).toBe(true);
+
+  act(() => {
+    result.current.ingestFiles([makeSizedFile("four.pdf", "application/pdf", 4 * 1024 * 1024)], onRejected);
+  });
+  // Now live budget is 48 MiB images + 4 MiB file = 52 MiB total; 52 + 15 = 67 > 64 MiB,
+  // even though fileBytes alone is 4 + 15 = 19 <= 20 MiB.
+  releaseHash?.(new Uint8Array([5, 6, 7, 8]).buffer);
+  await flush();
+
+  expect(result.current.items.map((item) => item.name)).toContain("four.pdf");
+  expect(result.current.items.map((item) => item.name)).not.toContain("broken-total.png");
+  expect(onRejected).toHaveBeenCalledTimes(1);
+  expect(onRejected.mock.calls[0]?.[0]).toContain("broken-total.png");
+  expect(result.current.hasPending).toBe(false);
+});
+
 test("a failed decode settles as a file without rewriting the user's typed [image N] prose", async () => {
   const editor = makeFakeEditor("", 0);
   // The staged marker had positional provenance but is no longer in the text:

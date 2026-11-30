@@ -1812,6 +1812,85 @@ test("a request carrying a file uses the attachment upload budget", async () => 
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test("heartbeat ping behind an in-flight attachment upload waits up to the upload deadline", async () => {
+  const socket = new FakeSocket({ autoInitialize: true });
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });
+  try {
+    await connectReady(socket, client);
+    // Stop auto-replying to ping so the ping stays queued behind the buffered
+    // file upload, matching a slow WebSocket where the hub cannot read the
+    // ping until the large upload message finishes arriving.
+    socket.autoInitialize = false;
+
+    const started = client.request("turn/start", {
+      clientMutationId: "mutation-slow-upload",
+      expectedInstanceId: "instance-slow-upload",
+      input: [{ type: "file", mediaType: "application/zip", name: "archive.zip", data: "AAAA" }],
+    });
+    const settled = trackSettled(started);
+
+    // At HEARTBEAT_INTERVAL_MS (20s) the heartbeat sends its ping. Advancing
+    // well past HEARTBEAT_TIMEOUT_MS (30s total) while the upload is still in
+    // flight (45s total, inside the 60s upload budget) must NOT retire the socket.
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS + 15_000);
+    expect(client.state).toBe("ready");
+    expect(socket.closeRequests).toEqual([]);
+    expect(settled()).toBe(false);
+
+    // When the hub finishes reading the upload at 45s and answers both the
+    // queued ping and the upload, the turn succeeds on the original socket.
+    const frames = sentFrames(socket);
+    const pingFrame = frames.find((frame) => frame.method === "ping");
+    const uploadFrame = frames.find((frame) => frame.method === "turn/start");
+    expect(pingFrame?.id).toBeTypeOf("number");
+    expect(uploadFrame?.id).toBeTypeOf("number");
+    socket.receive({ id: pingFrame?.id, result: {} });
+    const turnResult = { turn: { id: "turn_upload", status: "inProgress" } };
+    socket.receive({ id: uploadFrame?.id, result: turnResult });
+    await expect(started).resolves.toEqual(turnResult);
+    expect(client.state).toBe("ready");
+
+    // Once no upload is pending, a subsequent unanswered ping still retires the
+    // socket after the normal HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS.
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS - 1);
+    expect(client.state).toBe("ready");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.state).toBe("reconnecting");
+    expect(socket.closeRequests).toHaveLength(1);
+  } finally {
+    client.close();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("heartbeat retires a genuinely dead socket when an upload deadline expires unanswered", async () => {
+  const socket = new FakeSocket({ autoInitialize: true });
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });
+  try {
+    await connectReady(socket, client);
+    socket.autoInitialize = false;
+
+    const started = client.request("turn/start", {
+      clientMutationId: "mutation-dead-upload",
+      expectedInstanceId: "instance-dead-upload",
+      input: [{ type: "file", mediaType: "application/zip", name: "archive.zip", data: "AAAA" }],
+    });
+    const rejected = expect(started).rejects.toBeInstanceOf(RequestTimeoutError);
+
+    await vi.advanceTimersByTimeAsync(ATTACHMENT_UPLOAD_TIMEOUT_MS - 1);
+    expect(client.state).toBe("ready");
+    expect(socket.closeRequests).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(client.state).toBe("reconnecting");
+    expect(socket.closeRequests).toHaveLength(1);
+  } finally {
+    client.close();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test("a request carrying more than the upload threshold uses the attachment upload budget", async () => {
   const socket = new FakeSocket({ autoInitialize: true });
   const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });

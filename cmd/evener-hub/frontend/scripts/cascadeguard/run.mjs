@@ -830,7 +830,8 @@ const readImageDataUrl = (selector) => read(`(async () => {
   const src = document.querySelector(${q(selector)})?.src;
   if (!src) return null;
   if (src.startsWith('data:')) return src;
-  const blob = await fetch(src).then(r => r.blob());
+  const blob = window.__cascadeBlobUrls?.get(src);
+  if (!blob) throw new Error('missing tracked blob URL: ' + src);
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -2064,6 +2065,19 @@ try {
   });
   await driver.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
     const Native = window.WebSocket;
+    const blobUrls = new Map();
+    window.__cascadeBlobUrls = blobUrls;
+    const nativeCreateObjectURL = URL.createObjectURL.bind(URL);
+    const nativeRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = function(obj) {
+      const url = nativeCreateObjectURL(obj);
+      if (obj instanceof Blob) blobUrls.set(url, obj);
+      return url;
+    };
+    URL.revokeObjectURL = function(url) {
+      blobUrls.delete(url);
+      return nativeRevokeObjectURL(url);
+    };
     window.__cascadeSockets = [];
     window.__cascadeNativeHits = [];
     window.__cascadeStartupTrace = [];
@@ -2500,7 +2514,7 @@ try {
   // control and its hops own the browser.
   await attentionJourney({
     driver, fixture, read, wait, capture, key, frames, sent, answered, reconnect,
-    drill, upload, holdCanvasCompletion, sourcePortExpr, settledReadingPoint, assertReadingContinuity,
+    drill, upload, holdCanvasCompletion, readImageDataUrl, sourcePortExpr, settledReadingPoint, assertReadingContinuity,
   });
   assert.deepEqual(errors, [], "unexpected browser errors or warnings");
 } catch (error) {

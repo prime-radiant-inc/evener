@@ -754,6 +754,30 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
                   if (discarded(token)) return;
                   const settledItem = store.getState().items.find((item) => operationToken(item) === token);
                   if (!settledItem) return;
+                  // Recheck live budgets after hashing: a concurrent file or
+                  // settled image admitted while the fallback hash ran can
+                  // exhaust the file or combined byte budget before settlement.
+                  const liveOtherBudget = budgetOf(
+                    store.getState().items.filter((item) => operationToken(item) !== token),
+                  );
+                  if (liveOtherBudget.fileBytes + file.size > MAX_TOTAL_FILE_BYTES) {
+                    discardStaged(
+                      token,
+                      selectionBatch,
+                      `${file.name || "unknown"} (maximum ${MAX_TOTAL_FILE_MB} MB of files)`,
+                      onRejected,
+                    );
+                    return;
+                  }
+                  if (liveOtherBudget.totalBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+                    discardStaged(
+                      token,
+                      selectionBatch,
+                      `${file.name || "unknown"} (maximum ${MAX_TOTAL_ATTACHMENT_MB} MB total)`,
+                      onRejected,
+                    );
+                    return;
+                  }
                   // The tile becomes a file BEFORE its marker is rewritten, so
                   // the draft save the rewrite triggers names the occurrence as
                   // a file's, not an image's.

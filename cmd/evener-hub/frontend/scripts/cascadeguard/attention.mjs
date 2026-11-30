@@ -365,6 +365,7 @@ export async function attentionJourney(ctx) {
     reconnect,
     upload,
     holdCanvasCompletion,
+    readImageDataUrl,
     sourcePortExpr,
     settledReadingPoint,
     assertReadingContinuity,
@@ -798,16 +799,7 @@ export async function attentionJourney(ctx) {
 
   // A real native encoder completion after the round trip: the exact bytes
   // settle into the original reader without touching the newer draft.
-  const readStagedDataUrl = () => read(`(async () => {
-    const src = document.querySelector('button[aria-label="View staged.png"] img')?.src;
-    if (!src) return null;
-    if (src.startsWith('data:')) return src;
-    const blob = await fetch(src).then(r => r.blob());
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    let bin = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return 'data:' + blob.type + ';base64,' + btoa(bin);
-  })()`);
+  const readStagedDataUrl = () => readImageDataUrl('button[aria-label="View staged.png"] img');
   await read("window.__cascadeEncode.release(true)");
   await wait(`(() => { const img = document.querySelector('button[aria-label="View staged.png"] img'); return !!img?.src && (img.src.startsWith('blob:') || img.src.startsWith('data:image/')) && img.complete && img.naturalWidth > 0; })()`, "the late native PNG settles in the original source reader");
   const settledDraft = await driver.composerState(rootRef);
