@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -463,5 +464,231 @@ func TestDerivedDataSizeLogCoversProductsAndTopLevelDirectories(t *testing.T) {
 		if !strings.Contains(string(log), want) {
 			t.Fatalf("size log does not name %s:\n%s", want, log)
 		}
+	}
+}
+
+// passingShareResults is the result every intended share-extension test
+// reports when the run is green.
+func passingShareResults() map[string]string {
+	results := make(map[string]string, len(shareExtensionUnitTests))
+	for _, id := range shareExtensionUnitTests {
+		results[id] = "Passed"
+	}
+	return results
+}
+
+// xcresultTestsJSON renders the `xcresulttool get test-results tests` shape: a
+// suite node whose children are the executed test cases.
+func xcresultTestsJSON(t *testing.T, results map[string]string) []byte {
+	t.Helper()
+	children := make([]map[string]any, 0, len(results))
+	for _, id := range shareExtensionUnitTests {
+		result, ok := results[id]
+		if !ok {
+			continue
+		}
+		children = append(children, map[string]any{"name": id + "()", "result": result})
+	}
+	data, err := json.Marshal(map[string]any{
+		"testNodes": []map[string]any{{
+			"name":     "EvenerShareExtensionTests",
+			"result":   "Passed",
+			"children": children,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// The unit run only passes when all six intended tests actually executed and
+// passed; absence and skips are failures, never a green run.
+func TestValidateShareExtensionTestResults(t *testing.T) {
+	t.Parallel()
+	summaryOK := []byte(`{"testFailures":[]}`)
+	skipped := passingShareResults()
+	skipped[shareExtensionUnitTests[0]] = "Skipped"
+	failed := passingShareResults()
+	failed[shareExtensionUnitTests[1]] = "Failed"
+	missing := passingShareResults()
+	delete(missing, shareExtensionUnitTests[2])
+
+	cases := []struct {
+		name    string
+		summary []byte
+		tests   []byte
+		wantErr bool
+	}{
+		{"all six passed", summaryOK, xcresultTestsJSON(t, passingShareResults()), false},
+		{"recorded failure", []byte(`{"testFailures":[{"name":"x"}]}`), xcresultTestsJSON(t, passingShareResults()), true},
+		{"malformed summary", []byte(`{`), xcresultTestsJSON(t, passingShareResults()), true},
+		{"malformed tests", summaryOK, []byte(`{`), true},
+		{"skipped test", summaryOK, xcresultTestsJSON(t, skipped), true},
+		{"failed test", summaryOK, xcresultTestsJSON(t, failed), true},
+		{"missing test", summaryOK, xcresultTestsJSON(t, missing), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := validateShareExtensionTestResults(tc.summary, tc.tests, shareExtensionUnitTests)
+			if tc.wantErr && err == nil {
+				t.Fatal("invalid result bundle accepted")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("valid result bundle rejected: %v", err)
+			}
+		})
+	}
+}
+
+// The unit run targets only the share-extension bundle and builds in the
+// workflow's external DerivedData root.
+func TestShareUnitTestsCommandTargetsTheUnitBundle(t *testing.T) {
+	t.Parallel()
+	got := shareUnitTestsCommand("UDID", "/derived", "/out/result.xcresult")
+	want := []string{
+		"xcodebuild", "test-without-building",
+		"-workspace", "ios/Evener.xcworkspace",
+		"-scheme", "Evener",
+		"-configuration", "Release",
+		"-only-testing:EvenerShareExtensionTests",
+		"-destination", "platform=iOS Simulator,id=UDID",
+		"-derivedDataPath", "/derived",
+		"-resultBundlePath", "/out/result.xcresult",
+		"ONLY_ACTIVE_ARCH=YES",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("share unit command = %v, want %v", got, want)
+	}
+}
+
+// fakeShareUnitTools puts stub xcodebuild and xcrun binaries on PATH. The
+// xcodebuild stub records its arguments and exits with XCODEBUILD_EXIT; the
+// xcrun stub answers the two xcresulttool reads from fixture files.
+func fakeShareUnitTools(t *testing.T, dir string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(dir, "share-unit-calls")
+	xcode := `#!/bin/sh
+printf 'xcodebuild %s\n' "$*" >> "$CALLS"
+exit "${XCODEBUILD_EXIT:-0}"
+`
+	xcrun := `#!/bin/sh
+printf 'xcrun %s\n' "$*" >> "$CALLS"
+case "$*" in
+"xcresulttool get test-results summary --path "*) cat "$XCRESULT_SUMMARY_FILE" ;;
+"xcresulttool get test-results tests --path "*) cat "$XCRESULT_TESTS_FILE" ;;
+esac
+exit 0
+`
+	for name, script := range map[string]string{"xcodebuild": xcode, "xcrun": xcrun} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CALLS", record)
+	return record
+}
+
+func writeShareFixture(t *testing.T, dir, name string, data []byte) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	writeTestFile(t, path, data)
+	return path
+}
+
+// A green unit run records its exit code and both xcresult reads, and the
+// run asks for exactly the unit bundle in the external DerivedData root.
+func TestRunShareExtensionUnitTestsRecordsEvidenceAndValidates(t *testing.T) {
+	dir := t.TempDir()
+	record := fakeShareUnitTools(t, dir)
+	t.Setenv("XCRESULT_SUMMARY_FILE", writeShareFixture(t, dir, "summary.json", []byte(`{"testFailures":[]}`)))
+	t.Setenv("XCRESULT_TESTS_FILE", writeShareFixture(t, dir, "tests.json", xcresultTestsJSON(t, passingShareResults())))
+	derived := t.TempDir()
+	output := filepath.Join(dir, "output")
+	if err := os.Mkdir(output, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := &runner{native: dir, output: output, derived: derived}
+	r.identity.SimulatorUDID = journeyFixtureUDID
+	if err := r.runShareExtensionUnitTests(context.Background()); err != nil {
+		t.Fatalf("share extension unit tests: %v", err)
+	}
+
+	calls := readCalls(t, record)
+	xcodeCall := ""
+	xcrunReads := 0
+	for _, call := range calls {
+		if strings.HasPrefix(call, "xcodebuild ") {
+			xcodeCall = call
+		}
+		if strings.HasPrefix(call, "xcrun xcresulttool ") {
+			xcrunReads++
+		}
+	}
+	if !strings.Contains(xcodeCall, "-only-testing:EvenerShareExtensionTests") {
+		t.Errorf("share unit run did not target the unit bundle:\n%s", xcodeCall)
+	}
+	if !strings.Contains(xcodeCall, "-derivedDataPath "+derived) {
+		t.Errorf("share unit run did not use the external DerivedData root:\n%s", xcodeCall)
+	}
+	if xcrunReads != 2 {
+		t.Errorf("xcresult reads = %d, want the summary and tests reads", xcrunReads)
+	}
+	exitData, err := os.ReadFile(filepath.Join(output, "share-extension-tests.exit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(exitData)); got != "0" {
+		t.Fatalf("share unit exit evidence = %q, want 0", got)
+	}
+	for _, name := range []string{"share-extension-tests-summary.json", "share-extension-tests-tests.json"} {
+		if _, err := os.Stat(filepath.Join(output, name)); err != nil {
+			t.Fatalf("%s was not retained: %v", name, err)
+		}
+	}
+}
+
+// A missing test, a failed test or a nonzero xcodebuild exit fails the run
+// even when the other tests passed.
+func TestRunShareExtensionUnitTestsFailsOnUnhealthyExecution(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(map[string]string)
+		exit   string
+	}{
+		{"missing test", func(results map[string]string) {
+			delete(results, shareExtensionUnitTests[0])
+		}, ""},
+		{"failed test", func(results map[string]string) {
+			results[shareExtensionUnitTests[1]] = "Failed"
+		}, ""},
+		{"nonzero xcodebuild", func(map[string]string) {}, "65"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			_ = fakeShareUnitTools(t, dir)
+			results := passingShareResults()
+			tc.mutate(results)
+			t.Setenv("XCRESULT_SUMMARY_FILE", writeShareFixture(t, dir, "summary.json", []byte(`{"testFailures":[]}`)))
+			t.Setenv("XCRESULT_TESTS_FILE", writeShareFixture(t, dir, "tests.json", xcresultTestsJSON(t, results)))
+			t.Setenv("XCODEBUILD_EXIT", tc.exit)
+			derived := t.TempDir()
+			output := filepath.Join(dir, "output")
+			if err := os.Mkdir(output, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			r := &runner{native: dir, output: output, derived: derived}
+			r.identity.SimulatorUDID = journeyFixtureUDID
+			if err := r.runShareExtensionUnitTests(context.Background()); err == nil {
+				t.Fatal("an unhealthy share unit run passed")
+			}
+		})
 	}
 }

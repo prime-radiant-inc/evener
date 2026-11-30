@@ -435,6 +435,7 @@ set +e
 run_xcodebuild "$output/xcodebuild-test.log" \
 	xcodebuild test-without-building \
 	-xctestrun "$private_run" \
+	-only-testing:EvenerQualificationUITests \
 	-configuration Release \
 	-derivedDataPath "$derived_data" \
 	-destination "id=$sim_udid" \

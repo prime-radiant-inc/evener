@@ -221,6 +221,9 @@ func qualify(ctx context.Context, output, derivedData string) (result error) {
 		if err := r.buildForJourneys(ctx); err != nil {
 			return err
 		}
+		if err := r.runShareExtensionUnitTests(ctx); err != nil {
+			return err
+		}
 		return r.requireJourneyProducts(ctx)
 	})
 }
@@ -374,12 +377,89 @@ func (r *runner) buildForJourneys(ctx context.Context) error {
 	return err
 }
 
+// runShareExtensionUnitTests runs the unit bundle the build job compiled and
+// validates its xcresult. The exit code is retained even when xcodebuild
+// reports failure, because the result bundle still names which test broke;
+// either a failed validation or a nonzero exit fails the build.
+func (r *runner) runShareExtensionUnitTests(ctx context.Context) error {
+	udid := r.identity.SimulatorUDID
+	derived := r.derivedDataDir()
+	xcresult := filepath.Join(r.output, "share-extension-tests.xcresult")
+	if err := os.RemoveAll(xcresult); err != nil {
+		return err
+	}
+	_, testErr := r.commandOutput(ctx, "share-extension-tests", false, shareUnitTestsCommand(udid, derived, xcresult)...)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	exitCode := 0
+	if testErr != nil {
+		var exit *exec.ExitError
+		if !errors.As(testErr, &exit) {
+			return testErr
+		}
+		exitCode = procgroup.ExitCode(exit.ProcessState)
+	}
+	if err := os.WriteFile(filepath.Join(r.output, "share-extension-tests.exit"), []byte(strconv.Itoa(exitCode)+"\n"), 0o600); err != nil {
+		return err
+	}
+	summary, err := r.command(ctx, "share-extension-tests-summary", "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", xcresult)
+	if err != nil {
+		return errors.Join(testErr, err)
+	}
+	if err := os.WriteFile(filepath.Join(r.output, "share-extension-tests-summary.json"), summary, 0o600); err != nil {
+		return err
+	}
+	tests, err := r.command(ctx, "share-extension-tests-tests", "xcrun", "xcresulttool", "get", "test-results", "tests", "--path", xcresult)
+	if err != nil {
+		return errors.Join(testErr, err)
+	}
+	if err := os.WriteFile(filepath.Join(r.output, "share-extension-tests-tests.json"), tests, 0o600); err != nil {
+		return err
+	}
+	if err := validateShareExtensionTestResults(summary, tests, shareExtensionUnitTests); err != nil {
+		return err
+	}
+	if testErr != nil {
+		return fmt.Errorf("share extension unit tests exited %d: %w", exitCode, testErr)
+	}
+	return nil
+}
+
 func redPassCommand(udid, derivedData string) []string {
 	return []string{"xcodebuild", "test", "-workspace", "ios/Evener.xcworkspace", "-scheme", "Evener", "-configuration", "Release", "-only-testing:EvenerQualificationUITests/testSavedHubMarkdownAndDraftRecovery", "-destination", "platform=iOS Simulator,id=" + udid, "-derivedDataPath", derivedData, "ONLY_ACTIVE_ARCH=YES"}
 }
 
 func buildForTestingCommand(udid, derivedData string) []string {
 	return []string{"xcodebuild", "build-for-testing", "-workspace", "ios/Evener.xcworkspace", "-scheme", "Evener", "-configuration", "Release", "-destination", "platform=iOS Simulator,id=" + udid, "-derivedDataPath", derivedData, "ONLY_ACTIVE_ARCH=YES", "-quiet"}
+}
+
+// shareExtensionUnitTests is the exact set of Swift tests the generated unit
+// bundle must execute and pass. Absence and skips fail the run, so a bundle
+// that silently stopped running them cannot pass.
+var shareExtensionUnitTests = []string{
+	"testPublishesFilesDocumentWithExactNameAndBytes",
+	"testPublishesConcreteMediaRepresentationProvider",
+	"testRoutesFileURLWebURLAndPlainTextByUTIPrecedence",
+	"testDuplicateBasenamesGetDistinctDiskPathsAndKeepDisplayNames",
+	"testRejectsOverLimitShareAtomicallyLeavingNoArtifacts",
+	"testPrunesOldestSharesAndOrphanDirectories",
+}
+
+// shareUnitTestsCommand runs exactly the unit bundle the build job compiled,
+// against the same external DerivedData root the app build used.
+func shareUnitTestsCommand(udid, derivedData, xcresult string) []string {
+	return []string{
+		"xcodebuild", "test-without-building",
+		"-workspace", "ios/Evener.xcworkspace",
+		"-scheme", "Evener",
+		"-configuration", "Release",
+		"-only-testing:EvenerShareExtensionTests",
+		"-destination", "platform=iOS Simulator,id=" + udid,
+		"-derivedDataPath", derivedData,
+		"-resultBundlePath", xcresult,
+		"ONLY_ACTIVE_ARCH=YES",
+	}
 }
 
 // productsLayout is the products tree both jobs depend on. The journeys restore
@@ -465,6 +545,64 @@ func xctestRuns(productsRoot string) ([]string, error) {
 	}
 	slices.Sort(runs)
 	return runs, nil
+}
+
+// validateShareExtensionTestResults proves every intended unit test executed
+// and passed. A recorded failure, a skipped test, an absent test or an
+// unreadable result bundle all fail; absence is never a green run.
+func validateShareExtensionTestResults(summaryJSON, testsJSON []byte, intended []string) error {
+	var summary struct {
+		TestFailures []json.RawMessage `json:"testFailures"` //nolint:tagliatelle // xcresulttool emits camelCase.
+	}
+	if err := json.Unmarshal(summaryJSON, &summary); err != nil {
+		return fmt.Errorf("parse xcresult summary: %w", err)
+	}
+	if len(summary.TestFailures) > 0 {
+		return fmt.Errorf("%d test failure(s) recorded in the xcresult", len(summary.TestFailures))
+	}
+	var tests any
+	if err := json.Unmarshal(testsJSON, &tests); err != nil {
+		return fmt.Errorf("parse xcresult tests: %w", err)
+	}
+	// The tests document nests suites and cases arbitrarily; collect every
+	// node that both names a test and reports a result. A test that appears
+	// more than once (a retry) must have passed every time.
+	observed := make(map[string][]string, len(intended))
+	var walk func(any)
+	walk = func(node any) {
+		switch value := node.(type) {
+		case map[string]any:
+			name, named := value["name"].(string)
+			result, hasResult := value["result"].(string)
+			if named && hasResult {
+				for _, id := range intended {
+					if strings.HasPrefix(name, id) {
+						observed[id] = append(observed[id], result)
+					}
+				}
+			}
+			for _, child := range value {
+				walk(child)
+			}
+		case []any:
+			for _, child := range value {
+				walk(child)
+			}
+		}
+	}
+	walk(tests)
+	for _, id := range intended {
+		results := observed[id]
+		if len(results) == 0 {
+			return fmt.Errorf("intended test %s did not execute", id)
+		}
+		for _, result := range results {
+			if result != "Passed" {
+				return fmt.Errorf("intended test %s finished as %s", id, result)
+			}
+		}
+	}
+	return nil
 }
 
 // requireJourneyProducts records the DerivedData sizes the build job reports,
