@@ -7,7 +7,7 @@ import styles from "../../styles/actionSymbol.module.css";
 export function SendIcon() {
   return (
     <svg
-      viewBox="0 0 14 14"
+      viewBox="0 0 16 14"
       className={styles.symbol}
       aria-hidden="true"
       fill="none"
@@ -16,7 +16,10 @@ export function SendIcon() {
       strokeLinecap="round"
       strokeLinejoin="round"
     >
-      <path d="M12.8 1.2 8.8 12.8 6.4 7.6 1.2 5.2Z M12.8 1.2 6.4 7.6" />
+      <path
+        transform="translate(-0.25 1.25) scale(1.15 0.92)"
+        d="M12.8 1.2 8.8 12.8 6.4 7.6 1.2 5.2Z M12.8 1.2 6.4 7.6"
+      />
     </svg>
   );
 }
