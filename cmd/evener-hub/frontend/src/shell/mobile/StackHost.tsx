@@ -92,7 +92,7 @@ import {
   tellIPhoneHost,
   useIPhoneEdgeToolbar,
 } from "../iPhoneHost";
-import { openPalette, openPaletteFromTrigger } from "../palette/paletteController";
+import { openSearchPalette, openSearchPaletteFromTrigger } from "../palette/paletteController";
 import { paneFor } from "../paneRegistry";
 import { PaneVisibilityContext } from "../paneVisibility";
 import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "../rail/RailResizeHandle";
@@ -1180,7 +1180,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       label="Search"
       icon={<SearchIcon />}
       variant="quiet"
-      onClick={(event) => openPaletteFromTrigger(event.currentTarget)}
+      onClick={(event) => openSearchPaletteFromTrigger(event.currentTarget)}
     />
   ) : null;
   const leading = (
@@ -1276,7 +1276,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               mode="navigation"
               needsYou={needsYou}
               onBack={showBack ? goBack : undefined}
-              onSearch={openPalette}
+              onSearch={openSearchPalette}
               destination={!tabletSplit ? "open" : "board"}
               onToggle={tabletSplit ? toggleBoard : () => setPanelOpen(true)}
             />
@@ -1303,7 +1303,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                     else setPanelOpen(true);
                     break;
                   case "find":
-                    openPalette();
+                    openSearchPalette();
                     break;
                   case "overview":
                     openSessionOverview(focusedSessionRef, focusedPane.id, true);
@@ -1340,7 +1340,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               ? (opener) => openSessionOverview(focusedSessionRef, focusedPane?.id, true, opener)
               : undefined
           }
-          onSearch={(trigger) => openPaletteFromTrigger(trigger)}
+          onSearch={(trigger) => openSearchPaletteFromTrigger(trigger)}
           onBack={showBack ? goBack : undefined}
         />
       )}
@@ -1393,7 +1393,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
             ) : undefined
           }
           onOpen={welcomeLauncher ? () => setPanelOpen(true) : undefined}
-          onSearch={welcomeLauncher ? openPalette : undefined}
+          onSearch={welcomeLauncher ? openSearchPalette : undefined}
         />
       )}
     </div>

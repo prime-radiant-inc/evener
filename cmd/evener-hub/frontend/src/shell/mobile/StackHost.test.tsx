@@ -530,7 +530,7 @@ test("the Duo edge controls open and dismiss Sessions and yield to a nested dial
     send(toolbar?.id, "close");
     await waitFor(() => expect(toolbar?.mode).toBe("launcher"));
     send(toolbar?.id, "search");
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
     act(() => closePalette());
     send(toolbar?.id, "open");
     await waitFor(() => expect(toolbar?.mode).toBe("list"));
@@ -543,7 +543,7 @@ test("the Duo edge controls open and dismiss Sessions and yield to a nested dial
     await waitFor(() => expect(toolbar).toMatchObject({ mode: "navigation", back: true, destination: "open" }));
     expect(within(screen.getByTestId("topbar")).queryByRole("button")).toBeNull();
     send(toolbar?.id, "search");
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
     act(() => closePalette());
     modes.length = 0;
     act(() => setNeedsYouCount(2));
@@ -639,7 +639,7 @@ test("a focused session's top bar orders Search before Overview and opens the co
     expect(search.compareDocumentPosition(overview) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
 
     await user.click(search);
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
   } finally {
     restoreViewport();
   }
@@ -661,7 +661,7 @@ test("non-session phone top bars expose Search without breaking drawer-leads or 
     welcomeSearch.addEventListener("mousedown", (event) => event.preventDefault());
     await user.click(welcomeSearch);
     expect(document.activeElement).toBe(welcomeSearch);
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
     act(() => closePalette());
 
     // Settings has Back -> normal order: Back leading, Search then Sessions trailing.
@@ -676,7 +676,7 @@ test("non-session phone top bars expose Search without breaking drawer-leads or 
     expect(settingsBack.compareDocumentPosition(settingsSearch) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(settingsSearch.compareDocumentPosition(settingsSessions) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     await user.click(settingsSearch);
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
     act(() => closePalette());
 
     // Doc pane also exposes Search alongside Back and Sessions.
@@ -685,7 +685,7 @@ test("non-session phone top bars expose Search without breaking drawer-leads or 
     });
     await screen.findByText(/doc pane: readme/);
     await user.click(within(topBar).getByRole("button", { name: "Search" }));
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
   } finally {
     restoreViewport();
   }
@@ -703,7 +703,7 @@ test("tablet split top bar exposes Search on both non-session and session panes"
     const topBar = await screen.findByTestId("topbar");
     const welcomeSearch = within(topBar).getByRole("button", { name: "Search" });
     await user.click(welcomeSearch);
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
     act(() => closePalette());
 
     act(() => {
@@ -713,7 +713,7 @@ test("tablet split top bar exposes Search on both non-session and session panes"
     const settingsBack = within(topBar).getByRole("button", { name: "Back" });
     expect(settingsBack.compareDocumentPosition(settingsSearch) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     await user.click(settingsSearch);
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
     act(() => closePalette());
 
     act(() => {
@@ -723,7 +723,7 @@ test("tablet split top bar exposes Search on both non-session and session panes"
     const overview = within(topBar).getByRole("button", { name: "Overview" });
     expect(sessionSearch.compareDocumentPosition(overview) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     await user.click(sessionSearch);
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
   } finally {
     restoreViewport();
   }
@@ -788,7 +788,7 @@ test("the iPhone controls stay above inline Find and follow the focused reader",
     expect(header()?.collapsed).toBe(true);
     expect(scroller.scrollTop).toBe(240 - foldedHeight);
     await press(pane, "find");
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
     act(() => closePalette());
     // Handing off to inline Find (e.g. from Command-K) still pins the native header uncollapsed.
     act(() => {
@@ -2993,7 +2993,7 @@ test("Duo PWA right gutter keeps Sessions drawer and Overview rails inside their
     workspaceSearchTrigger.addEventListener("mousedown", (event) => event.preventDefault());
     await user.click(workspaceSearchTrigger);
     expect(document.activeElement).toBe(workspaceSearchTrigger);
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
     act(() => closePalette());
 
     await user.click(workspaceSessionsTrigger);
@@ -3045,7 +3045,7 @@ test("Duo PWA right gutter keeps Sessions drawer and Overview rails inside their
       ).toEqual(["Back", "Search", "Sessions"]),
     );
     await user.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Search" }));
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
     act(() => closePalette());
 
     act(() => {
@@ -3059,7 +3059,7 @@ test("Duo PWA right gutter keeps Sessions drawer and Overview rails inside their
         .map((b) => b.getAttribute("aria-label")),
     ).toEqual(["Search", "Sessions"]);
     await user.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Search" }));
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
   } finally {
     cleanup();
     document.documentElement.style.removeProperty("--home-safe-right");
@@ -3244,7 +3244,7 @@ test("native Duo edge toolbar owns Overview and drawer New session without dupli
 
     // Tapping Search on the native Duo edge toolbar sends the compatible find headerAction and opens the command palette.
     send({ type: "headerAction", id: sessionPaneId, action: "find" });
-    expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+    expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
     act(() => closePalette());
 
     // Opening Sessions drawer uses compactHeader, suppresses Rail's create button, and handles newSession.

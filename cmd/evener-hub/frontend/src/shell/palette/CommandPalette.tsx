@@ -7,7 +7,7 @@
 // panel - all ported from search.js, adapted to React state instead of
 // imperative innerHTML.
 
-import type { CommandDescriptor, GroupedSearchRow, SearchResponse } from "@evener/appwire-client";
+import type { CommandDescriptor, GroupedSearchRow, SearchResponse, ThreadModel } from "@evener/appwire-client";
 import {
   countSearchMatches,
   errorText,
@@ -16,8 +16,9 @@ import {
   sessionPluginNames,
 } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
+import { isIMECompositionKeydown } from "../../keybindings/dispatcher";
 import { requestComposerFocus } from "../../panes/session/composer/composerFocus";
 import { requestQuoteInsert } from "../../panes/session/composer/quoteInsert";
 import { findableItemIds } from "../../panes/session/find/findHits";
@@ -104,6 +105,7 @@ const CLASS = {
 // (real-browser report) checked every settings section but never learned
 // this palette even has a "/" command mode or a "?" shortcut view.
 const SEARCH_PLACEHOLDER = "search · / commands · ? help";
+const SEARCH_FIRST_PLACEHOLDER = "search · / commands";
 const SEARCH_DEBOUNCE_MS = 150;
 
 // Live-row status dot: the search API's normalized state (hubcore.
@@ -123,6 +125,7 @@ type PaletteItem =
   // recedes greyed — both stay ordinary activatable rows.
   | { kind: "live" | "past"; row: GroupedSearchRow }
   | { kind: "insession"; match: InSessionMatch }
+  | { kind: "findInSession"; query: string; hasLoadedMatch: boolean }
   | { kind: "command"; command: ScopedCommand }
   | { kind: "arg"; item: CommandArgsEnumItem }
   // UX fix: the empty-query view's needs-you list (Mod+J's palette-visible
@@ -255,6 +258,7 @@ export function CommandPalette() {
   const { controller, snapshot } = useNeedsYou();
   const open = usePaletteStore((s) => s.open);
   const query = usePaletteStore((s) => s.query);
+  const searchFirst = usePaletteStore((s) => s.searchFirst);
   const openSeq = usePaletteStore((s) => s.openSeq);
   const pendingSelection = useRef<(() => void) | null>(null);
   useEffect(
@@ -291,6 +295,7 @@ export function CommandPalette() {
         <PaletteBody
           key={openSeq}
           initialQuery={query}
+          searchFirst={searchFirst}
           needsYouChoices={snapshot.choices}
           onNeedsYouSelect={selectNeedsYou}
           onNeedsYouNext={nextNeedsYou}
@@ -302,11 +307,13 @@ export function CommandPalette() {
 
 function PaletteBody({
   initialQuery,
+  searchFirst,
   needsYouChoices,
   onNeedsYouSelect,
   onNeedsYouNext,
 }: {
   initialQuery: string;
+  searchFirst: boolean;
   needsYouChoices: readonly NeedsYouChoice[];
   onNeedsYouSelect: (ref: string) => void;
   onNeedsYouNext: () => void;
@@ -327,28 +334,12 @@ function PaletteBody({
   const [error, setError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [showingHelp, setShowingHelp] = useState(false);
-  const [searchResp, setSearchResp] = useState<SearchResponse | null>(null);
-  const [searchFailed, setSearchFailed] = useState(false);
+  const [searchResult, setSearchResult] = useState<{ query: string; resp: SearchResponse } | null>(null);
+  const [searchFailedQuery, setSearchFailedQuery] = useState<string | null>(null);
   const [enumStatus, setEnumStatus] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const [enumItems, setEnumItems] = useState<CommandArgsEnumItem[]>([]);
   const searchTokenRef = useRef(0);
   const requestedNeedsPages = useRef(new Set<string>());
-
-  const mode = computeMode({ query, hasSelectedCommand: selectedCommand !== null });
-  useEffect(() => {
-    if (mode !== "search" || query.trim()) return;
-    const needsYouCount = needsYouChoices.length;
-    const initialDemand =
-      needsYouCount === 0 && !!navigation.manifest?.data && selectSectionCanDemand("needs_you", navigation);
-    const overflowDemand =
-      needsYouCount > 0 && activeIndex === needsYouCount - 1 && selectSectionRemaining("needs_you", navigation) > 0;
-    if (!initialDemand && !overflowDemand) return;
-    const offset = selectNextSectionOffset("needs_you", navigation);
-    const pageID = keyID({ kind: "section", section: "needs_you", offset, limit: 50 });
-    if (requestedNeedsPages.current.has(pageID)) return;
-    requestedNeedsPages.current.add(pageID);
-    void navigationStore.getState().loadSection("needs_you", offset);
-  }, [activeIndex, mode, navigation, needsYouChoices.length, query]);
 
   // The palette's context is fixed at open time - focus is trapped inside the
   // overlay, so the focused session can't change while it's open. Computing it
@@ -369,6 +360,35 @@ function PaletteBody({
     () => visibleCatalogCommands(catalogCommands, activePluginNames),
     [activePluginNames, catalogCommands],
   );
+  const rawMode = computeMode({ query, hasSelectedCommand: selectedCommand !== null });
+  const globalCommandIds = useMemo(() => appGlobalCommandsInScope(ctx).map((c) => c.id.toLowerCase()), [ctx]);
+  // When opened from a touch Search magnifier, enter command-filter mode only
+  // for bare "/" or registered slash command names/prefixes (never keyword-only
+  // fuzzy matches such as "/home" -> /dashboard), keeping paths and "//" literal.
+  const mode = useMemo(() => {
+    if (!searchFirst || rawMode !== "command-filter") return rawMode;
+    const stripped = query.replace(/^\//, "").trim().toLowerCase();
+    if (stripped === "") return rawMode;
+    const firstToken = stripped.split(/\s+/, 1)[0] ?? "";
+    const hasArgs = stripped.length > firstToken.length;
+    const matchesGlobal = globalCommandIds.some((id) => (hasArgs ? id === firstToken : id.startsWith(firstToken)));
+    if (matchesGlobal || sessionScopedHandoffMatch(query, visibleCatalog)) return rawMode;
+    return "search";
+  }, [searchFirst, rawMode, query, globalCommandIds, visibleCatalog]);
+  useEffect(() => {
+    if (mode !== "search" || query.trim()) return;
+    const needsYouCount = needsYouChoices.length;
+    const initialDemand =
+      needsYouCount === 0 && !!navigation.manifest?.data && selectSectionCanDemand("needs_you", navigation);
+    const overflowDemand =
+      needsYouCount > 0 && activeIndex === needsYouCount - 1 && selectSectionRemaining("needs_you", navigation) > 0;
+    if (!initialDemand && !overflowDemand) return;
+    const offset = selectNextSectionOffset("needs_you", navigation);
+    const pageID = keyID({ kind: "section", section: "needs_you", offset, limit: 50 });
+    if (requestedNeedsPages.current.has(pageID)) return;
+    requestedNeedsPages.current.add(pageID);
+    void navigationStore.getState().loadSection("needs_you", offset);
+  }, [activeIndex, mode, navigation, needsYouChoices.length, query]);
   const ui: PaletteUi = {
     clearToSearch: () => {
       setSelectedCommand(null);
@@ -387,7 +407,9 @@ function PaletteBody({
   }
 
   // Debounced search (§2.3): an empty query clears locally with no backend
-  // call; otherwise a stale-drop token guards out-of-order responses.
+  // call; otherwise a stale-drop token guards out-of-order responses, and the
+  // response is keyed to the trimmed query that produced it so stale rows are
+  // never shown or selected while a replacement query is pending.
   useEffect(() => {
     if (mode !== "search") {
       searchTokenRef.current += 1;
@@ -396,14 +418,14 @@ function PaletteBody({
     const q = query.trim();
     if (!q) {
       searchTokenRef.current += 1;
-      setSearchResp(null);
-      setSearchFailed(false);
+      setSearchResult(null);
+      setSearchFailedQuery(null);
       return;
     }
     if (!searchClient || connectionState !== "ready") {
       searchTokenRef.current += 1;
-      setSearchResp(null);
-      setSearchFailed(false);
+      setSearchResult(null);
+      setSearchFailedQuery(null);
       return;
     }
     const timer = setTimeout(() => {
@@ -411,14 +433,14 @@ function PaletteBody({
       fetchSearch(q, searchClient).then(
         (resp) => {
           if (searchTokenRef.current === token) {
-            setSearchResp(resp);
-            setSearchFailed(false);
+            setSearchResult({ query: q, resp });
+            setSearchFailedQuery(null);
           }
         },
         () => {
           if (searchTokenRef.current === token) {
-            setSearchResp(null);
-            setSearchFailed(true);
+            setSearchResult(null);
+            setSearchFailedQuery(q);
           }
         },
       );
@@ -475,11 +497,16 @@ function PaletteBody({
   // The results view (rows + parallel nav list), rebuilt only when its data
   // deps change - never on a bare activeIndex change, so arrow-key navigation
   // doesn't reset the selection (see the reset effect below).
+  const trimmedQuery = query.trim();
+  const searchResp = searchResult !== null && searchResult.query === trimmedQuery ? searchResult.resp : null;
+  const searchFailed = searchFailedQuery !== null && searchFailedQuery === trimmedQuery;
   const view = useMemo<ResultsView>(
     () =>
       buildView({
         mode,
         query,
+        searchFirst,
+        activeThread,
         ctx,
         searchResp,
         selectedCommand,
@@ -488,7 +515,19 @@ function PaletteBody({
         catalogCommands: visibleCatalog,
         needsYouChoices,
       }),
-    [mode, query, ctx, searchResp, selectedCommand, enumItems, showingHelp, visibleCatalog, needsYouChoices],
+    [
+      mode,
+      query,
+      searchFirst,
+      activeThread,
+      ctx,
+      searchResp,
+      selectedCommand,
+      enumItems,
+      showingHelp,
+      visibleCatalog,
+      needsYouChoices,
+    ],
   );
 
   // Reset the active row whenever the row list is rebuilt (§2.3/§2.4): an
@@ -500,37 +539,24 @@ function PaletteBody({
   const previousViewRef = useRef(view);
   const previousQueryRef = useRef(query);
   const userMovedRef = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previousView = previousViewRef.current;
     const queryChanged = previousQueryRef.current !== query;
     previousViewRef.current = view;
     previousQueryRef.current = query;
     setActiveIndex((previous) => {
-      const q = query.replace(/^\/+/, "").trim().toLowerCase();
-      const exactCommand =
-        q === ""
-          ? -1
-          : view.items.findIndex(
-              (item) =>
-                item.kind === "command" &&
-                (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
-            );
-      const firstResult = q === "" ? -1 : view.items.findIndex((item) => item.kind !== "command");
-      const fallback =
-        exactCommand >= 0 ? exactCommand : firstResult >= 0 ? firstResult : q === "" && view.items.length > 0 ? 0 : -1;
+      const fallback = pickDefaultActiveIndex(view.items, query, mode, searchFirst);
       if (queryChanged) {
         userMovedRef.current = false;
         return fallback;
       }
       if (!userMovedRef.current) return fallback;
-      const selected = previousView.items[previous];
-      if (selected?.kind === "command") {
-        const next = view.items.findIndex((item) => item.kind === "command" && item.command.id === selected.command.id);
-        if (next >= 0) return next;
-      }
+      const preserved = findPreservedActiveIndex(previousView.items, previous, view.items);
+      if (preserved >= 0) return preserved;
+      userMovedRef.current = false;
       return fallback;
     });
-  }, [view, query]);
+  }, [view, query, mode, searchFirst]);
 
   function move(dir: number) {
     if (view.items.length === 0) return;
@@ -670,6 +696,12 @@ function PaletteBody({
       onNeedsYouSelect(item.choice.summary.ref);
       return;
     }
+    if (item.kind === "findInSession") {
+      const { sessionRef, sessionPaneId } = runContext();
+      closePalette();
+      if (sessionRef !== null) showFindIn(sessionRef, sessionPaneId, { query: item.query });
+      return;
+    }
     if (item.kind === "insession") {
       // A message, thought or action the conversation shows is handed to its
       // own Find, which opens on these words, lands on that entry, opens what
@@ -748,7 +780,7 @@ function PaletteBody({
       // text went NOWHERE, so its reason surfaces as a toast (the admission's
       // own refusal text among them) and the palette stays open with the typed
       // input instead of silently closing over a lost message.
-      if (firstToken !== "" && ctx.sessionRef) {
+      if (!searchFirst && firstToken !== "" && ctx.sessionRef) {
         void threadsStore
           .getState()
           .send(ctx.sessionRef, query)
@@ -779,6 +811,12 @@ function PaletteBody({
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (isIMECompositionKeydown(e.nativeEvent)) {
+      // Keep a composing Escape from bubbling to OverlayPanel's Escape-to-close
+      // handler without preventing the browser's own IME cancellation default.
+      if (e.key === "Escape") e.stopPropagation();
+      return;
+    }
     if (e.key === "ArrowDown") {
       e.preventDefault();
       move(1);
@@ -812,7 +850,11 @@ function PaletteBody({
   }
 
   const activeId = activeIndex >= 0 && activeIndex < view.items.length ? `palette-row-${activeIndex}` : undefined;
-  const placeholder = selectedCommand?.args ? selectedCommand.args.placeholder : SEARCH_PLACEHOLDER;
+  const placeholder = selectedCommand?.args
+    ? selectedCommand.args.placeholder
+    : searchFirst
+      ? SEARCH_FIRST_PLACEHOLDER
+      : SEARCH_PLACEHOLDER;
 
   return (
     <div className={CLASS.palette}>
@@ -831,19 +873,23 @@ function PaletteBody({
         aria-expanded="true"
         aria-controls="palette-results"
         aria-activedescendant={activeId}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint={mode === "search" ? "search" : "go"}
         placeholder={placeholder}
         value={query}
         onChange={(e) => {
           const next = e.target.value;
           setQuery(next);
           // Typing anything leaves the help panel and resumes filtering
-          // (§2.8) - EXCEPT a bare "?" (FIX 2), which opens it: a user
-          // hunting for the shortcut legend reasonably types the
+          // (§2.8) - EXCEPT a bare "?" in Cmd-K (FIX 2), which opens it: a
+          // user hunting for the shortcut legend reasonably types the
           // conventional "?" gesture, and mode.ts's own leading-"/" rule
-          // never routes a bare "?" into command-filter mode at all, so
-          // without this it silently searches live/past sessions for a
-          // literal "?" and finds nothing (observed with a real user).
-          setShowingHelp(next.trim() === "?");
+          // never routes a bare "?" into command-filter mode at all. Under
+          // searchFirst (mobile Search), bare "?" stays a literal search query
+          // while /help remains available from either entry point.
+          setShowingHelp(!searchFirst && next.trim() === "?");
         }}
         onKeyDown={onKeyDown}
       />
@@ -888,12 +934,105 @@ function PaletteBody({
   }
 }
 
+function paletteItemIdentity(item: PaletteItem): string {
+  switch (item.kind) {
+    case "command":
+      return `command:${item.command.id}`;
+    case "live":
+      return `live:${item.row.result.ref}`;
+    case "past":
+      return `past:${item.row.result.ref}`;
+    case "insession":
+      return `insession:${item.match.itemId}`;
+    case "findInSession":
+      return `findInSession:${item.query}`;
+    case "needsYou":
+      return `needsYou:${item.choice.summary.ref}`;
+    case "handoff":
+      return `handoff:${item.query}`;
+    case "arg":
+      return `arg:${item.item.id}`;
+  }
+}
+
+// Preserves an explicitly arrow-selected row across list rebuilds (such as
+// late search responses or streaming assistant deltas) when the query has not
+// changed, matching by stable row identity and same-key occurrence ordinal.
+function findPreservedActiveIndex(
+  previousItems: readonly PaletteItem[],
+  previousIndex: number,
+  nextItems: readonly PaletteItem[],
+): number {
+  const selected = previousItems[previousIndex];
+  if (!selected) return -1;
+  const target = paletteItemIdentity(selected);
+  let occurrence = 0;
+  for (let i = 0; i < previousIndex; i += 1) {
+    const item = previousItems[i];
+    if (item && paletteItemIdentity(item) === target) occurrence += 1;
+  }
+  let seen = 0;
+  let lastMatch = -1;
+  for (let i = 0; i < nextItems.length; i += 1) {
+    const item = nextItems[i];
+    if (item && paletteItemIdentity(item) === target) {
+      if (seen === occurrence) return i;
+      lastMatch = i;
+      seen += 1;
+    }
+  }
+  return lastMatch;
+}
+
+// Default active row for a rebuilt list (§2.3/§2.4): an empty query highlights
+// row 0; under searchFirst (mobile Search magnifier) plain-text search prefers
+// a loaded transcript match, then a direct matching session (skipping
+// synthesized indirect grouping anchors), then an exact command, and only
+// selects the older-history fallback when those are absent; ordinary Cmd-K
+// keeps exact-command priority ahead of non-command rows.
+function pickDefaultActiveIndex(
+  items: readonly PaletteItem[],
+  query: string,
+  mode: ReturnType<typeof computeMode>,
+  searchFirst: boolean,
+): number {
+  const trimmed = query.trim();
+  const q = query.replace(/^\/+/, "").trim().toLowerCase();
+  if (trimmed === "" || (mode === "command-filter" && q === "")) return items.length > 0 ? 0 : -1;
+  const firstResult = items.findIndex((item) => item.kind !== "command" && item.kind !== "findInSession");
+  const firstFallback = items.findIndex((item) => item.kind === "findInSession");
+  if (mode === "search" && searchFirst) {
+    const firstInSession = items.findIndex(
+      (item) => item.kind === "insession" || (item.kind === "findInSession" && item.hasLoadedMatch),
+    );
+    if (firstInSession >= 0) return firstInSession;
+    const firstDirectResult = items.findIndex(
+      (item) =>
+        item.kind !== "command" &&
+        item.kind !== "findInSession" &&
+        !((item.kind === "live" || item.kind === "past") && item.row.indirect === true),
+    );
+    if (firstDirectResult >= 0) return firstDirectResult;
+  }
+  const exactCommand =
+    q === ""
+      ? -1
+      : items.findIndex(
+          (item) =>
+            item.kind === "command" && (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
+        );
+  if (exactCommand >= 0) return exactCommand;
+  return firstResult >= 0 ? firstResult : firstFallback;
+}
+
 // buildView computes the ordered rows for the current mode plus the parallel
 // flat nav list. Section headers carry no index; rows carry the flat index
 // matching their position in `items`.
 function buildView(args: {
   mode: ReturnType<typeof computeMode>;
   query: string;
+  searchFirst: boolean;
+  activeThread: ThreadModel | undefined;
   ctx: ReturnType<typeof buildPaletteContext>;
   searchResp: SearchResponse | null;
   selectedCommand: Command | null;
@@ -902,8 +1041,19 @@ function buildView(args: {
   catalogCommands: CommandDescriptor[];
   needsYouChoices: readonly NeedsYouChoice[];
 }): ResultsView {
-  const { mode, query, ctx, searchResp, selectedCommand, enumItems, showingHelp, catalogCommands, needsYouChoices } =
-    args;
+  const {
+    mode,
+    query,
+    searchFirst,
+    activeThread,
+    ctx,
+    searchResp,
+    selectedCommand,
+    enumItems,
+    showingHelp,
+    catalogCommands,
+    needsYouChoices,
+  } = args;
   const entries: Entry[] = [];
   const items: PaletteItem[] = [];
   const push = (item: PaletteItem) => {
@@ -959,10 +1109,13 @@ function buildView(args: {
     // Subagent hits group under their top-level session (shared client
     // rule): a matched live anchor nests its family inline, an absent anchor
     // arrives greyed, and a topLevel-less (older-hub) response stays flat.
-    pushCommandMatches(query);
+    // A slash-prefixed query that reached search mode (such as "//" or "/open"
+    // from mobile Search) was already classified as a literal search, so skip
+    // command matching for it.
+    if (!trimmed.startsWith("/")) pushCommandMatches(query);
     const grouped = groupSearchResults(searchResp?.live ?? [], searchResp?.past ?? []);
-    const model = focusedModel(ctx.sessionRef);
-    const inSession = model ? findInSessionMatches(model, trimmed, transcriptDisplayStore.getState().effective()) : [];
+    const displayConfig = transcriptDisplayStore.getState().effective();
+    const inSession = activeThread ? findInSessionMatches(activeThread, trimmed, displayConfig) : [];
     if (grouped.live.length) {
       entries.push({ type: "header", section: "live", label: "Live" });
       for (const row of grouped.live) {
@@ -978,6 +1131,16 @@ function buildView(args: {
     if (inSession.length) {
       entries.push({ type: "header", section: "in-session", label: `In session · ${inSession.length}` });
       for (const match of inSession) push({ kind: "insession", match });
+    } else if (searchFirst && ctx.sessionRef !== null) {
+      // Offer Find in session when unloaded older history exists or when Find
+      // itself can match loaded content the palette preview omits (such as
+      // clipped job-notification excerpts behind a raw disclosure).
+      const hasLoadedMatch =
+        activeThread !== undefined && findableItemIds(activeThread, displayConfig, trimmed).size > 0;
+      if (hasLoadedMatch || activeThread?.olderCursor) {
+        entries.push({ type: "header", section: "in-session", label: "In session" });
+        push({ kind: "findInSession", query: trimmed, hasLoadedMatch });
+      }
     }
     return { entries, items };
   }
@@ -1213,6 +1376,17 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
         <StatusDot state={cadenceStateFor(state, { askPending, approvalPending })} />
         <span className={CLASS.title}>{item.choice.summary.title}</span>
         {refusal ? <span className={CLASS.unavailable}>{refusal}</span> : <span className={CLASS.hint}>needs you</span>}
+      </>
+    );
+  }
+  if (item.kind === "findInSession") {
+    return (
+      <>
+        <span className={CLASS.glyph} aria-hidden="true">
+          ↳
+        </span>
+        <span className={CLASS.title}>Find in session</span>
+        <span className={CLASS.hint}>{item.hasLoadedMatch ? "Open in session Find" : "Search older messages"}</span>
       </>
     );
   }

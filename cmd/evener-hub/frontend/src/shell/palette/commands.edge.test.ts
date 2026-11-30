@@ -128,10 +128,18 @@ test("sessionScopedHandoffMatch returns true when first token matches a builtin 
   expect(sessionScopedHandoffMatch("/cl", [])).toBe(true);
 });
 
-test("sessionScopedHandoffMatch returns true when first token matches a catalog command name", () => {
-  const catalog: CommandDescriptor[] = [{ name: "custom-cmd", source: "plugin", pluginName: "test", description: "" }];
+test("sessionScopedHandoffMatch returns true when first token matches a catalog command name or qualified /plugin:name invocation", () => {
+  const catalog: CommandDescriptor[] = [
+    { name: "custom-cmd", source: "plugin", pluginName: "test", description: "" },
+    { name: "check", source: "plugin", pluginName: "home-tools", description: "" },
+  ];
   expect(sessionScopedHandoffMatch("/custom", catalog)).toBe(true);
   expect(sessionScopedHandoffMatch("/custom-c", catalog)).toBe(true);
+  expect(sessionScopedHandoffMatch("/test:custom-cmd", catalog)).toBe(true);
+  expect(sessionScopedHandoffMatch("/test:cus", catalog)).toBe(true);
+  expect(sessionScopedHandoffMatch("/test:custom-cmd arg1", catalog)).toBe(true);
+  // A bare path without ":" does not match a plugin's namespace prefix.
+  expect(sessionScopedHandoffMatch("/home", catalog)).toBe(false);
 });
 
 test("sessionScopedHandoffMatch returns false when no command matches", () => {

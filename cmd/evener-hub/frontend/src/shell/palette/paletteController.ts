@@ -14,6 +14,12 @@ import { buildPaletteContext } from "./paletteContext";
 export interface PaletteState {
   open: boolean;
   query: string;
+  // True when opened from a Search trigger (mobile/Duo/native magnifier or
+  // mobile-stack Board Search): keeps slash paths and bare "?" as literal
+  // search queries unless a registered command prefix matches, prioritizes
+  // in-session matches on Enter, and offers a Find in session handoff when
+  // older history or Find-only loaded matches exist.
+  searchFirst: boolean;
   // Bumped on every openPalette call. The overlay keys its body on this so
   // EVERY open (even one issued while already open) remounts the body fresh,
   // which is how the atomic "reset state on open" contract (§2.1,
@@ -22,17 +28,14 @@ export interface PaletteState {
   openSeq: number;
 }
 
-export const paletteStore = createStore<PaletteState>(() => ({ open: false, query: "", openSeq: 0 }));
+export const paletteStore = createStore<PaletteState>(() => ({
+  open: false,
+  query: "",
+  searchFirst: false,
+  openSeq: 0,
+}));
 
-export function openPalette(initialQuery = ""): void {
-  paletteStore.setState((s) => ({ open: true, query: initialQuery, openSeq: s.openSeq + 1 }));
-  if (buildPaletteContext().sessionRef !== null) void useCommandCatalog.getState().refresh();
-}
-
-/** Focus the clicked trigger with preventScroll before opening the palette so
- * FocusScope restores focus to that trigger on dismissal even in browsers
- * (such as Safari) that do not focus a button on tap or click. */
-export function openPaletteFromTrigger(trigger: EventTarget | null | undefined, initialQuery = ""): void {
+function focusPaletteTrigger(trigger: EventTarget | null | undefined): void {
   if (
     trigger !== null &&
     typeof trigger === "object" &&
@@ -45,11 +48,33 @@ export function openPaletteFromTrigger(trigger: EventTarget | null | undefined, 
       element.focus({ preventScroll: true });
     }
   }
+}
+
+export function openPalette(initialQuery = ""): void {
+  paletteStore.setState((s) => ({ open: true, query: initialQuery, searchFirst: false, openSeq: s.openSeq + 1 }));
+  if (buildPaletteContext().sessionRef !== null) void useCommandCatalog.getState().refresh();
+}
+
+export function openSearchPalette(initialQuery = ""): void {
+  paletteStore.setState((s) => ({ open: true, query: initialQuery, searchFirst: true, openSeq: s.openSeq + 1 }));
+  if (buildPaletteContext().sessionRef !== null) void useCommandCatalog.getState().refresh();
+}
+
+/** Focus the clicked trigger with preventScroll before opening the palette so
+ * FocusScope restores focus to that trigger on dismissal even in browsers
+ * (such as Safari) that do not focus a button on tap or click. */
+export function openPaletteFromTrigger(trigger: EventTarget | null | undefined, initialQuery = ""): void {
+  focusPaletteTrigger(trigger);
   openPalette(initialQuery);
 }
 
+export function openSearchPaletteFromTrigger(trigger: EventTarget | null | undefined, initialQuery = ""): void {
+  focusPaletteTrigger(trigger);
+  openSearchPalette(initialQuery);
+}
+
 export function closePalette(): void {
-  paletteStore.setState({ open: false, query: "" });
+  paletteStore.setState({ open: false, query: "", searchFirst: false });
 }
 
 export function usePaletteStore<T>(selector: (state: PaletteState) => T): T {

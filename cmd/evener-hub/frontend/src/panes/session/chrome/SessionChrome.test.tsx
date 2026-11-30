@@ -502,7 +502,7 @@ test("the phone header pairs Command-K Search with Overview opening the tabbed i
   search.addEventListener("mousedown", (event) => event.preventDefault());
   await user.click(search);
   expect(document.activeElement).toBe(search);
-  expect(paletteStore.getState()).toMatchObject({ open: true, query: "" });
+  expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
   expect(asked.result.current).toBeUndefined();
   act(() => closePalette());
 
