@@ -119,11 +119,13 @@ func (x *Index) reconstructAtCut(length int64) *Index {
 		return nil
 	}
 	view := &Index{readView: true, transcript: x.transcript, path: x.path,
-		strings: x.strings, prelude: x.prelude, turnSlots: x.turnSlots,
+		strings: x.strings, outlines: x.outlines, prelude: x.prelude, turnSlots: x.turnSlots,
 		meta: meta{Incarnation: x.meta.Incarnation, Length: length, Entries: cutOrdinal,
 			HeaderOffset: x.meta.HeaderOffset, HeaderLength: x.meta.HeaderLength,
 			LatestExecutionTurnSlot: latestExecution},
 		items: items, turns: *turns, updates: updates}
+	// The cut view borrows outlines for reads but must never write them.
+	view.outlinesEnabled = false
 	view.builder = newBuilder(view)
 	restoreDeferredState(&view.builder, x.meta, cutOrdinal)
 	view.meta.PendingCommunicate = len(view.builder.commCalls) > 0
@@ -390,6 +392,11 @@ func (x *Index) truncateItemContributors(record itemRecord, cutOrdinal uint64, s
 		record.Middle.Len = uint32(kept-1) * contributorSize
 		record.Version = contributors[kept-1].Ordinal + 1
 	}
+	// The stored outline described the pre-cut item body. Drop it and its
+	// original byte count so the cut view re-strips the pre-cut contributors
+	// instead of serving post-cut output.
+	record.Outline = strRef{}
+	record.BodyBytes = 0
 	return record, nil
 }
 

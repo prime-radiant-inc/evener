@@ -52,10 +52,15 @@ func TestChangedSinceReturnsWhatLaterEntriesChanged(t *testing.T) {
 		for _, candidate := range after {
 			current[candidate.Position] = candidate
 		}
+		currentWithMeta := map[appwire.ThreadItemPosition]appitempaging.TranscriptItemCandidate{}
+		for position, candidate := range current {
+			candidate.Item = changedItemCurrentForm(candidate.Item)
+			currentWithMeta[position] = candidate
+		}
 		returned := map[appwire.ThreadItemPosition]bool{}
 		for _, candidate := range changes.Items {
-			if !reflect.DeepEqual(candidate, current[candidate.Position]) {
-				t.Fatalf("cut %d: changed item %v is not its current form:\n got: %s\nwant: %s", cut, candidate.Position, dump(candidate), dump(current[candidate.Position]))
+			if !reflect.DeepEqual(candidate, currentWithMeta[candidate.Position]) {
+				t.Fatalf("cut %d: changed item %v is not its current form:\n got: %s\nwant: %s", cut, candidate.Position, dump(candidate), dump(currentWithMeta[candidate.Position]))
 			}
 			returned[candidate.Position] = true
 		}

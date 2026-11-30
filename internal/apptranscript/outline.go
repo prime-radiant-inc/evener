@@ -1,0 +1,951 @@
+package apptranscript
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"primeradiant.com/evener/appwire"
+)
+
+// Outline stripping thresholds. They are the wire contract: appwire-client
+// applies the same numbers to live items, and transcriptindex stores the Go
+// result once at build time.
+const (
+	outlineMessageInlineLimit    = 16 << 10
+	outlinePreviewLimit          = 512
+	outlineSystemInlineLimit     = 2 << 10
+	outlineCommandArgsLimit      = 2 << 10
+	outlineAskUserArgsLimit      = 16 << 10
+	outlineCommandOutputLimit    = 512
+	outlineCommandRawLimit       = 2 << 10
+	outlineReasoningInlineLimit  = 512
+	outlineFirstLineLimit        = 256
+	outlineThoughtPreviewLimit   = 120
+	outlineSummaryTargetClip     = 120
+	outlineTaskSummaryClip       = 160
+	outlineOutputImagePathLimit  = 8
+	outlineEssentialRawByteLimit = outlineSystemInlineLimit
+)
+
+var (
+	legacyExitFooter = regexp.MustCompile(`\[exit (-?\d+)(?:[^\]\n]*)\]\s*$`)
+	binaryPayload    = regexp.MustCompile(`^\[(image|document): `)
+	outputImagePath  = regexp.MustCompile(`(?i)[A-Za-z0-9_./~+@%=-]+\.(?:png|jpe?g|gif|webp)\b`)
+	notificationOpen = regexp.MustCompile(`<(job|delegate|watch|watch-send)-notification\s+([^>]*)>`)
+	notificationAttr = regexp.MustCompile(`([A-Za-z0-9_:-]+)="([^"]*)"`)
+	notificationBody = regexp.MustCompile(`(?s)<(?:job|delegate|watch|watch-send)-notification\s+[^>]*>.*?</(?:job|delegate|watch|watch-send)-notification>`)
+	patchFileHeader  = regexp.MustCompile(`^\*\*\* (?:Add|Update|Delete) File: (.+)$`)
+	jobStopFooter    = regexp.MustCompile(`^\[([^\]\n]*)\]`)
+)
+
+// ExtractOutlineMeta pre-extracts the collapsed-row display metadata of a
+// full projected item. It never mutates or truncates the item.
+func ExtractOutlineMeta(item appwire.ThreadItem) *appwire.ThreadItemOutlineMeta {
+	meta := &appwire.ThreadItemOutlineMeta{}
+	switch item.Type {
+	case "agentMessage":
+		meta.FirstSubstantiveLine = firstSubstantiveLine(item.Text)
+	case "reasoning":
+		meta.ThoughtCharCount = utf8.RuneCountInString(item.Text)
+		meta.ThoughtPreview = lastMeaningfulThoughtLine(item.Text)
+	case "systemMessage":
+		meta.HasQuietYieldCommentary = item.EventKind == appwire.ThreadItemEventKindQuietYield && hasQuietYieldCommentary(item.Raw)
+		meta.EchoesTurnError = item.EventKind == appwire.ThreadItemEventKindError
+	case "steering":
+		headers, routine := notificationHeaders(item.Text)
+		if len(headers) > 0 {
+			meta.NotificationHeaders = headers
+			meta.RoutineNotification = boolPointer(routine)
+		}
+	case "commandExecution":
+		extractCommandOutlineMeta(meta, item)
+	}
+	if outlineMetaEmpty(meta) {
+		return nil
+	}
+	return meta
+}
+
+func outlineMetaEmpty(meta *appwire.ThreadItemOutlineMeta) bool {
+	return meta.SummaryTarget == "" &&
+		meta.SummaryDetail == "" &&
+		meta.TaskMutation == nil &&
+		meta.TaskSummary == "" &&
+		meta.Delegate == nil &&
+		meta.FirstSubstantiveLine == "" &&
+		meta.JobSummary == "" &&
+		meta.WatchSummary == "" &&
+		meta.WatchHasBody == nil &&
+		len(meta.WatchRecords) == 0 &&
+		meta.AskUser == nil &&
+		meta.BinaryPayloadKind == "" &&
+		len(meta.OutputImagePaths) == 0 &&
+		meta.ThoughtCharCount == 0 &&
+		meta.ThoughtPreview == "" &&
+		meta.RoutineNotification == nil &&
+		len(meta.NotificationHeaders) == 0 &&
+		!meta.HasQuietYieldCommentary &&
+		!meta.EchoesTurnError
+}
+
+func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire.ThreadItem) {
+	args := parseArguments(item.ArgumentsJSON)
+	switch item.ToolName {
+	case "read_file", "write_file", "edit_file":
+		meta.SummaryTarget = filePathArg(args)
+		if meta.SummaryTarget == "" {
+			meta.SummaryTarget = patchTargets(args) // edit_file's patch form
+		}
+		if strings.HasPrefix(item.Output, "[image:") {
+			meta.BinaryPayloadKind = "image"
+		} else if strings.HasPrefix(item.Output, "[document:") {
+			meta.BinaryPayloadKind = "document"
+		}
+		switch item.ToolName {
+		case "read_file":
+			if meta.BinaryPayloadKind == "" {
+				meta.SummaryDetail = readLineRange(args, item.Output)
+			}
+		case "write_file":
+			meta.SummaryDetail = formatByteCount(len(stringArg(args, "content")))
+		case "edit_file":
+			meta.SummaryDetail = diffStats(args)
+		}
+	case "apply_patch":
+		meta.SummaryTarget = patchTargets(args)
+		meta.SummaryDetail = diffStats(args)
+	case "grep":
+		if pattern := stringArg(args, "pattern"); pattern != "" {
+			meta.SummaryTarget = `"` + clipBytes(pattern, outlineSummaryTargetClip) + `"`
+			meta.SummaryDetail = searchResultCount(item.Output, "hits")
+		}
+	case "glob":
+		if pattern := firstNonEmpty(stringArg(args, "pattern"), stringArg(args, "glob")); pattern != "" {
+			meta.SummaryTarget = pattern
+			meta.SummaryDetail = searchResultCount(item.Output, "matches")
+		}
+	case "list_dir":
+		if path := firstNonEmpty(stringArg(args, "path"), stringArg(args, "pattern")); path != "" {
+			meta.SummaryTarget = path
+		}
+	case "shell":
+		meta.SummaryTarget = clipBytes(firstLine(firstNonEmpty(stringArg(args, "command"), stringArg(args, "cmd"))), outlineSummaryTargetClip)
+	case "web_fetch":
+		meta.SummaryTarget = stringArg(args, "url")
+		if item.Output != "" {
+			meta.SummaryDetail = formatByteCount(len(item.Output))
+		}
+	case "web_search":
+		if query := firstNonEmpty(stringArg(args, "query"), stringArg(args, "q")); query != "" {
+			meta.SummaryTarget = `"` + clipBytes(query, outlineSummaryTargetClip) + `"`
+			meta.SummaryDetail = searchResultCount(item.Output, "results")
+		}
+	case "ask_user":
+		if ask := outlineAskUser(args); ask != nil {
+			meta.AskUser = ask
+			meta.SummaryTarget = ask.Questions[0].Header
+			meta.SummaryDetail = pluralCount(len(ask.Questions), "question", "questions")
+		}
+	case "task_list":
+		mutation := taskListMutates(args)
+		meta.TaskMutation = boolPointer(mutation)
+		meta.TaskSummary = taskSummary(args)
+	case "delegate", "delegate_send":
+		meta.Delegate = outlineDelegate(item.ToolName, args)
+	case "job_status", "job_stop":
+		target := firstNonEmpty(stringArg(args, "target"), stringArg(args, "job_id"))
+		status := jobStatus(item.ToolName, item.Output)
+		meta.SummaryTarget = target
+		meta.JobSummary = joinDetail(target, status)
+	case "job_list":
+		meta.JobSummary = "jobs"
+	case "job_watch":
+		records, summary, hasBody := outlineWatchRecords(item.Raw, args)
+		if len(records) > 0 {
+			meta.WatchRecords = records
+			meta.WatchSummary = summary
+			meta.WatchHasBody = boolPointer(hasBody)
+		}
+	}
+	if len(meta.OutputImagePaths) == 0 {
+		meta.OutputImagePaths = outputImagePaths(item.Output)
+	}
+	if meta.SummaryTarget == "" {
+		meta.SummaryTarget = item.ToolName
+	}
+}
+
+// outlineStoreBodyLimit is the body size above which keeping a pre-stripped
+// outline saves a collapsed row from re-projecting the source entry. Items
+// below every threshold in their kind are left out of the outline file and
+// built on demand, which produces the same row for a fraction of the rebuild
+// cost.
+const outlineStoreBodyLimit = 2 << 10
+
+// StripToOutline reduces a full projected item to an outline row. It is the
+// single source of truth for outline thresholds; clients normalize live items
+// with the same numbers. Scalar identity and lifecycle fields stay intact.
+func StripToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	switch item.Type {
+	case "userMessage", "agentMessage":
+		return stripMessageToOutline(item)
+	case "steering":
+		return stripSteeringToOutline(item)
+	case "systemMessage":
+		return stripSystemMessageToOutline(item)
+	case "commandExecution":
+		return stripCommandToOutline(item)
+	case "reasoning":
+		return stripReasoningToOutline(item)
+	}
+	return item
+}
+
+// OutlineStorageNeeded reports whether an item is worth storing in the
+// outlines file: either its kind's stripping thresholds would clear or
+// truncate a body field, or a body field is large enough that re-projecting
+// it for a collapsed row would cost real work. Items that answer false are
+// stripped on demand.
+func OutlineStorageNeeded(item appwire.ThreadItem) bool {
+	switch item.Type {
+	case "userMessage", "agentMessage", "steering":
+		return len(item.Text) > outlineStoreBodyLimit
+	case "systemMessage":
+		return len(item.Text) > outlineSystemInlineLimit || len(item.Raw) > outlineSystemInlineLimit
+	case "commandExecution":
+		argsLimit := outlineCommandArgsLimit
+		if item.ToolName == "ask_user" {
+			argsLimit = outlineAskUserArgsLimit
+		}
+		return len(item.ArgumentsJSON) > argsLimit ||
+			len(item.ArgumentsJSON) > outlineStoreBodyLimit ||
+			len(item.Output) > outlineCommandOutputLimit ||
+			len(item.Raw) > outlineCommandRawLimit
+	case "reasoning":
+		return len(item.Text) > outlineReasoningInlineLimit
+	}
+	return false
+}
+
+// PromoteLegacyExitCode promotes a legacy "[exit N]" footer in a
+// commandExecution item's output onto ExitCode without changing the body.
+func PromoteLegacyExitCode(item appwire.ThreadItem) appwire.ThreadItem {
+	if item.ExitCode != nil || item.Type != "commandExecution" {
+		return item
+	}
+	text := strings.TrimSpace(item.Output)
+	line := lastLine(text)
+	match := legacyExitFooter.FindStringSubmatch(line)
+	if match == nil {
+		return item
+	}
+	var code int64
+	if _, err := fmt.Sscanf(match[1], "%d", &code); err != nil {
+		return item
+	}
+	item.ExitCode = &code
+	return item
+}
+
+func stripMessageToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	if len(item.Text) <= outlineMessageInlineLimit {
+		return item
+	}
+	original := item.Text
+	item.Text = truncateUTF8(original, outlinePreviewLimit)
+	item.BodyOmitted = true
+	item.BodyBytes = len(original)
+	if item.Type == "agentMessage" {
+		if meta := ExtractOutlineMeta(appwire.ThreadItem{Type: item.Type, Text: original}); meta != nil {
+			item.OutlineMeta = meta
+		}
+	}
+	return item
+}
+
+func stripSteeringToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	if len(item.Text) <= outlineMessageInlineLimit {
+		return item
+	}
+	original := item.Text
+	headers, routine := notificationHeaders(original)
+	if len(headers) > 0 {
+		item.OutlineMeta = &appwire.ThreadItemOutlineMeta{
+			RoutineNotification: boolPointer(routine),
+			NotificationHeaders: headers,
+		}
+		item.Text = ""
+	} else {
+		item.Text = truncateUTF8(strings.TrimSpace(notificationBody.ReplaceAllString(original, "")), outlinePreviewLimit)
+	}
+	item.BodyOmitted = true
+	item.BodyBytes = len(original)
+	return item
+}
+
+func stripSystemMessageToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	text := item.Text
+	raw := item.Raw
+	stripped := false
+	if len(text) > outlineSystemInlineLimit {
+		if scaffoldEventKind(item.EventKind) {
+			item.Text = ""
+		} else {
+			item.Text = truncateUTF8(text, outlinePreviewLimit)
+		}
+		stripped = true
+	}
+	if len(raw) > outlineSystemInlineLimit {
+		item.Raw = essentialRaw(raw)
+		stripped = true
+	}
+	if !stripped {
+		return item
+	}
+	item.BodyOmitted = true
+	item.BodyBytes = len(text)
+	if len(raw) > item.BodyBytes {
+		item.BodyBytes = len(raw)
+	}
+	if meta := ExtractOutlineMeta(appwire.ThreadItem{
+		Type:      item.Type,
+		EventKind: item.EventKind,
+		Text:      text,
+		Raw:       raw,
+	}); meta != nil {
+		item.OutlineMeta = meta
+	}
+	return item
+}
+
+func stripCommandToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	item = PromoteLegacyExitCode(item)
+	meta := ExtractOutlineMeta(item)
+	argsLimit := outlineCommandArgsLimit
+	if item.ToolName == "ask_user" {
+		argsLimit = outlineAskUserArgsLimit
+	}
+	originalArgs, originalOutput, originalRaw := len(item.ArgumentsJSON), len(item.Output), len(item.Raw)
+	stripped := false
+	if originalArgs > argsLimit {
+		item.ArgumentsJSON = ""
+		stripped = true
+	}
+	if originalOutput > outlineCommandOutputLimit {
+		item.Output = ""
+		stripped = true
+	}
+	if originalRaw > outlineCommandRawLimit {
+		item.Raw = nil
+		stripped = true
+	}
+	if stripped {
+		item.BodyOmitted = true
+		item.BodyBytes = originalArgs
+		if originalOutput > item.BodyBytes {
+			item.BodyBytes = originalOutput
+		}
+		if originalRaw > item.BodyBytes {
+			item.BodyBytes = originalRaw
+		}
+	}
+	if meta != nil {
+		item.OutlineMeta = meta
+	}
+	return item
+}
+
+func stripReasoningToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	if len(item.Text) <= outlineReasoningInlineLimit {
+		return item
+	}
+	original := item.Text
+	item.OutlineMeta = &appwire.ThreadItemOutlineMeta{
+		ThoughtCharCount: utf8.RuneCountInString(original),
+		ThoughtPreview:   lastMeaningfulThoughtLine(original),
+	}
+	item.Text = ""
+	item.BodyOmitted = true
+	item.BodyBytes = len(original)
+	return item
+}
+
+func scaffoldEventKind(kind appwire.ThreadItemEventKind) bool {
+	switch kind {
+	case appwire.ThreadItemEventKindSystemPrompt,
+		appwire.ThreadItemEventKindCompaction,
+		appwire.ThreadItemEventKindContextCompaction,
+		appwire.ThreadItemEventKindNotesContext,
+		appwire.ThreadItemEventKindMemoryContext:
+		return true
+	}
+	return false
+}
+
+// essentialRaw keeps the classifier subfields clients still need after an
+// oversized systemMessage raw is cleared.
+func essentialRaw(raw json.RawMessage) json.RawMessage {
+	var decoded struct {
+		MemoryContext    *MemoryContextDisplay `json:"memoryContext"`
+		Warning          json.RawMessage       `json:"warning"`
+		Compaction       json.RawMessage       `json:"compaction"`
+		PluginLoaded     json.RawMessage       `json:"pluginLoaded"`
+		ApprovalDecision json.RawMessage       `json:"approvalDecision"`
+		RoundTimings     json.RawMessage       `json:"roundTimings"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return nil
+	}
+	if decoded.MemoryContext != nil {
+		mc := *decoded.MemoryContext
+		mc.Content = ""
+		encoded, err := json.Marshal(map[string]MemoryContextDisplay{"memoryContext": mc})
+		if err == nil && len(encoded) <= outlineEssentialRawByteLimit {
+			return encoded
+		}
+	}
+	for _, field := range []struct {
+		key string
+		raw json.RawMessage
+	}{
+		{"warning", decoded.Warning},
+		{"compaction", decoded.Compaction},
+		{"pluginLoaded", decoded.PluginLoaded},
+		{"approvalDecision", decoded.ApprovalDecision},
+		{"roundTimings", decoded.RoundTimings},
+	} {
+		if len(field.raw) == 0 || string(field.raw) == "null" {
+			continue
+		}
+		encoded, err := json.Marshal(map[string]json.RawMessage{field.key: field.raw})
+		if err != nil || len(encoded) > outlineEssentialRawByteLimit {
+			continue
+		}
+		return encoded
+	}
+	return nil
+}
+
+func hasQuietYieldCommentary(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var decoded struct {
+		Commentary string `json:"commentary"`
+	}
+	return json.Unmarshal(raw, &decoded) == nil && strings.TrimSpace(decoded.Commentary) != ""
+}
+
+func notificationHeaders(text string) ([]appwire.OutlineNotificationHeader, bool) {
+	matches := notificationOpen.FindAllStringSubmatch(text, -1)
+	if len(matches) == 0 {
+		return nil, false
+	}
+	headers := make([]appwire.OutlineNotificationHeader, 0, len(matches))
+	for _, match := range matches {
+		kind := match[1]
+		attrs := parseQuotedAttrs(match[2])
+		status := strings.ToLower(strings.TrimSpace(firstNonEmpty(attrs["status"], attrs["event"])))
+		if status == "watch" || kind == "watch" || kind == "watch-send" {
+			kind = "watch"
+		}
+		headers = append(headers, appwire.OutlineNotificationHeader{
+			Type: kind,
+			Title: firstNonEmpty(
+				attrs["intent"],
+				attrs["description"],
+				attrs["name"],
+				attrs["job_id"],
+				attrs["delegate_id"],
+				attrs["watch_id"],
+				kind,
+			),
+			Tone: notificationTone(kind, attrs, status),
+		})
+	}
+	return headers, true
+}
+
+func notificationTone(kind string, attrs map[string]string, status string) string {
+	switch {
+	case status == "command_exited_nonzero",
+		status == "command_killed",
+		status == "error",
+		status == "exhausted",
+		strings.Contains(status, "fail"):
+		return "error"
+	case status == "cancelled", status == "stopped":
+		return "warning"
+	case status == "completed", status == "done":
+		if exit := strings.TrimSpace(attrs["exit_code"]); exit != "" && exit != "0" {
+			return "error"
+		}
+		return "success"
+	}
+	if exit := strings.TrimSpace(attrs["exit_code"]); exit != "" && exit != "0" {
+		return "error"
+	}
+	return "neutral"
+}
+
+func parseQuotedAttrs(src string) map[string]string {
+	attrs := make(map[string]string)
+	for _, match := range notificationAttr.FindAllStringSubmatch(src, -1) {
+		attrs[match[1]] = match[2]
+	}
+	return attrs
+}
+
+func parseArguments(encoded string) map[string]any {
+	if strings.TrimSpace(encoded) == "" {
+		return nil
+	}
+	var args map[string]any
+	if json.Unmarshal([]byte(encoded), &args) != nil {
+		return nil
+	}
+	return args
+}
+
+func stringArg(args map[string]any, key string) string {
+	if args == nil {
+		return ""
+	}
+	value, _ := args[key].(string)
+	return value
+}
+
+func numberArg(args map[string]any, key string) (float64, bool) {
+	if args == nil {
+		return 0, false
+	}
+	value, ok := args[key].(float64)
+	return value, ok
+}
+
+func filePathArg(args map[string]any) string {
+	return firstNonEmpty(stringArg(args, "file_path"), stringArg(args, "path"))
+}
+
+func patchTargets(args map[string]any) string {
+	patch := stringArg(args, "patch")
+	if patch == "" {
+		return ""
+	}
+	seen := make(map[string]bool)
+	var targets []string
+	for _, line := range strings.Split(patch, "\n") {
+		match := patchFileHeader.FindStringSubmatch(line)
+		if match == nil || seen[match[1]] {
+			continue
+		}
+		seen[match[1]] = true
+		targets = append(targets, match[1])
+	}
+	return strings.Join(targets, ", ")
+}
+
+func diffStats(args map[string]any) string {
+	var added, removed int
+	var walk func(value any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			for _, line := range strings.Split(typed, "\n") {
+				switch {
+				case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"):
+				case strings.HasPrefix(line, "+"):
+					added++
+				case strings.HasPrefix(line, "-"):
+					removed++
+				}
+			}
+		case map[string]any:
+			for _, nested := range typed {
+				walk(nested)
+			}
+		case []any:
+			for _, nested := range typed {
+				walk(nested)
+			}
+		}
+	}
+	walk(args)
+	if added == 0 && removed == 0 {
+		return ""
+	}
+	return fmt.Sprintf("+%d -%d", added, removed)
+}
+
+func readLineRange(args map[string]any, output string) string {
+	output = strings.TrimSuffix(output, "\n")
+	if output == "" {
+		return ""
+	}
+	count := strings.Count(output, "\n") + 1
+	start := 1
+	if offset, ok := numberArg(args, "offset"); ok && offset > 0 {
+		start = int(offset)
+	}
+	if count == 1 {
+		return fmt.Sprintf("line %d", start)
+	}
+	return fmt.Sprintf("lines %d-%d", start, start+count-1)
+}
+
+func searchResultCount(output, noun string) string {
+	count := len(nonEmptyLines(output))
+	if count == 0 {
+		return ""
+	}
+	singular := noun
+	switch noun {
+	case "hits":
+		singular = "hit"
+	case "matches":
+		singular = "match"
+	case "results":
+		singular = "result"
+	}
+	return pluralCount(count, singular, noun)
+}
+
+func pluralCount(count int, singular, plural string) string {
+	if count == 1 {
+		return fmt.Sprintf("1 %s", singular)
+	}
+	return fmt.Sprintf("%d %s", count, plural)
+}
+
+func nonEmptyLines(text string) []string {
+	var lines []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func formatByteCount(n int) string {
+	if n == 0 {
+		return ""
+	}
+	if n == 1 {
+		return "1 byte"
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+func outlineAskUser(args map[string]any) *appwire.OutlineAskUserMeta {
+	rawQuestions, ok := args["questions"].([]any)
+	if !ok || len(rawQuestions) == 0 {
+		return nil
+	}
+	questions := make([]appwire.OutlineAskUserQuestion, 0, len(rawQuestions))
+	for _, raw := range rawQuestions {
+		question, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		entry := appwire.OutlineAskUserQuestion{
+			Header:   stringArg(question, "header"),
+			Question: stringArg(question, "question"),
+		}
+		if options, ok := question["options"].([]any); ok {
+			for _, rawOption := range options {
+				if option, ok := rawOption.(map[string]any); ok {
+					if label := stringArg(option, "label"); label != "" {
+						entry.OptionLabels = append(entry.OptionLabels, label)
+					}
+				}
+			}
+		}
+		questions = append(questions, entry)
+	}
+	if len(questions) == 0 {
+		return nil
+	}
+	return &appwire.OutlineAskUserMeta{Questions: questions}
+}
+
+func taskListMutates(args map[string]any) bool {
+	nonEmpty := func(value any) bool {
+		list, ok := value.([]any)
+		return ok && len(list) > 0
+	}
+	switch stringArg(args, "action") {
+	case "":
+		return nonEmpty(args["add"]) || nonEmpty(args["update"])
+	case "append":
+		return nonEmpty(args["tasks"])
+	case "update":
+		return nonEmpty(args["updates"])
+	}
+	return false
+}
+
+func taskSummary(args map[string]any) string {
+	for _, key := range []string{"add", "tasks", "updates"} {
+		list, ok := args[key].([]any)
+		if !ok {
+			continue
+		}
+		for _, raw := range list {
+			task, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if summary := firstNonEmpty(
+				stringArg(task, "description"),
+				stringArg(task, "activeForm"),
+				stringArg(task, "subject"),
+				stringArg(task, "content"),
+			); summary != "" {
+				return clipBytes(summary, outlineTaskSummaryClip)
+			}
+		}
+	}
+	return ""
+}
+
+func outlineDelegate(toolName string, args map[string]any) *appwire.OutlineDelegateMeta {
+	prompt := firstNonEmpty(stringArg(args, "prompt"), stringArg(args, "message"))
+	meta := &appwire.OutlineDelegateMeta{
+		DelegateID:    firstNonEmpty(stringArg(args, "delegate_id"), stringArg(args, "target"), stringArg(args, "id")),
+		PromptPreview: clipBytes(prompt, outlineSummaryTargetClip),
+		Action:        firstNonEmpty(stringArg(args, "action"), toolName),
+	}
+	if background, ok := args["run_in_background"].(bool); ok {
+		meta.RunningInBackground = background
+	}
+	if *meta == (appwire.OutlineDelegateMeta{}) {
+		return nil
+	}
+	return meta
+}
+
+func jobStatus(toolName, output string) string {
+	if toolName == "job_stop" {
+		match := jobStopFooter.FindStringSubmatch(strings.TrimSpace(output))
+		if match != nil {
+			parts := strings.Split(match[1], " · ")
+			if len(parts) > 1 {
+				return strings.TrimSpace(parts[1])
+			}
+		}
+		return ""
+	}
+	var decoded struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal([]byte(output), &decoded) == nil && decoded.Status != "" {
+		return decoded.Status
+	}
+	return ""
+}
+
+func outlineWatchRecords(raw json.RawMessage, args map[string]any) ([]appwire.OutlineWatchRecord, string, bool) {
+	if len(raw) == 0 {
+		return nil, "", false
+	}
+	var root map[string]any
+	if json.Unmarshal(raw, &root) != nil {
+		return nil, "", false
+	}
+	entries := make([]any, 0)
+	if watches, ok := root["watches"].([]any); ok {
+		entries = append(entries, watches...)
+	}
+	if recent, ok := root["recent_watches"].([]any); ok {
+		entries = append(entries, recent...)
+	}
+	if len(entries) == 0 {
+		entries = append(entries, root)
+	}
+	records := make([]appwire.OutlineWatchRecord, 0, len(entries))
+	for _, rawEntry := range entries {
+		entry, ok := rawEntry.(map[string]any)
+		if !ok {
+			continue
+		}
+		record := appwire.OutlineWatchRecord{
+			ID:        stringArg(entry, "id"),
+			State:     watchState(entry),
+			Source:    stringArg(entry, "source"),
+			Condition: firstNonEmpty(stringArg(entry, "condition"), watchCondition(args)),
+			Note:      stringArg(entry, "note"),
+			EndReason: stringArg(entry, "end_reason"),
+		}
+		if deliveries, ok := numberArg(entry, "deliveries"); ok {
+			record.Deliveries = int(deliveries)
+		}
+		if record.ID == "" {
+			continue
+		}
+		records = append(records, record)
+	}
+	if len(records) == 0 {
+		return nil, "", false
+	}
+	summary := records[0].ID + " · " + records[0].State
+	return records, summary, true
+}
+
+func watchState(entry map[string]any) string {
+	if terminal, ok := entry["terminal_catchup"].(bool); ok && terminal {
+		return "terminal-catch-up"
+	}
+	if stringArg(entry, "end_reason") != "" {
+		return "ended"
+	}
+	watching, watchingPresent := entry["watching"].(bool)
+	if watching {
+		return "watching"
+	}
+	if _, replaced := entry["replaced_existing"]; replaced {
+		return "cleared"
+	}
+	if _, fired := entry["fired"]; fired {
+		return "cleared"
+	}
+	if watchingPresent {
+		return "pending"
+	}
+	return "missing"
+}
+
+func watchCondition(args map[string]any) string {
+	if match := stringArg(args, "output_match"); match != "" {
+		return "output_match: " + clipBytes(match, outlineSummaryTargetClip)
+	}
+	if seconds, ok := numberArg(args, "after_seconds"); ok {
+		return fmt.Sprintf("after_seconds: %d", int(seconds))
+	}
+	if seconds, ok := numberArg(args, "repeat_seconds"); ok {
+		return fmt.Sprintf("repeat_seconds: %d", int(seconds))
+	}
+	return ""
+}
+
+// firstSubstantiveLine mirrors the web's plainQuoteLine: the first non-empty
+// line that is not a heading, with emphasis and code markers removed.
+func firstSubstantiveLine(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = markdownPlain(line)
+		if line == "" {
+			continue
+		}
+		return truncateUTF8(line, outlineFirstLineLimit)
+	}
+	return ""
+}
+
+// lastMeaningfulThoughtLine mirrors lastMeaningfulThoughtLine in the client's
+// reasoning formatter: the last non-empty paragraph line, in plain markdown.
+func lastMeaningfulThoughtLine(text string) string {
+	lines := strings.Split(text, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := markdownPlain(strings.TrimSpace(lines[i]))
+		if line == "" {
+			continue
+		}
+		return clipRunes(line, outlineThoughtPreviewLimit)
+	}
+	return ""
+}
+
+func markdownPlain(line string) string {
+	line = strings.TrimSpace(line)
+	line = strings.TrimLeft(line, "#> ")
+	line = strings.NewReplacer("**", "", "__", "", "`", "", "*", "", "_", "").Replace(line)
+	return strings.TrimSpace(line)
+}
+
+func firstLine(text string) string {
+	if index := strings.IndexByte(text, '\n'); index >= 0 {
+		return text[:index]
+	}
+	return text
+}
+
+func lastLine(text string) string {
+	if index := strings.LastIndexByte(text, '\n'); index >= 0 {
+		return text[index+1:]
+	}
+	return text
+}
+
+func joinDetail(target, detail string) string {
+	if target == "" {
+		return detail
+	}
+	if detail == "" {
+		return target
+	}
+	return target + " · " + detail
+}
+
+func outputImagePaths(output string) []string {
+	matches := outputImagePath.FindAllString(output, outlineOutputImagePathLimit)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool)
+	paths := make([]string, 0, len(matches))
+	for _, match := range matches {
+		if seen[match] {
+			continue
+		}
+		seen[match] = true
+		paths = append(paths, match)
+	}
+	return paths
+}
+
+func truncateUTF8(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
+}
+
+func clipRunes(text string, limit int) string {
+	if utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	count := 0
+	for index := range text {
+		if count == limit {
+			return text[:index]
+		}
+		count++
+	}
+	return text
+}
+
+func clipBytes(text string, limit int) string {
+	return truncateUTF8(strings.TrimSpace(text), limit)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func boolPointer(value bool) *bool { return &value }

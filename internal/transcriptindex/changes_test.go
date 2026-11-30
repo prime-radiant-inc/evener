@@ -50,6 +50,7 @@ func TestChangedSinceReturnsCreatedAndUpdatedRecords(t *testing.T) {
 		for _, c := range afterItems {
 			old, existed := beforeItemAt[c.Position]
 			if !existed || !reflect.DeepEqual(old.Item, c.Item) {
+				c.Item = changedItemCurrentForm(c.Item)
 				wantItems = append(wantItems, c)
 			}
 		}

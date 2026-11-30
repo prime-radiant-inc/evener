@@ -1,0 +1,376 @@
+package apptranscript
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"primeradiant.com/evener/appwire"
+)
+
+func bigText(prefix string, n int) string {
+	return prefix + strings.Repeat("x", n)
+}
+
+func assertUTF8Within(t *testing.T, label, value string, limit int) {
+	t.Helper()
+	if len(value) > limit {
+		t.Fatalf("%s = %d bytes, want <= %d", label, len(value), limit)
+	}
+	if !utf8.ValidString(value) {
+		t.Fatalf("%s is not valid UTF-8: %q", label, value)
+	}
+}
+
+func TestStripToOutlineKeepsSmallItemsInline(t *testing.T) {
+	cases := []appwire.ThreadItem{
+		{Type: "userMessage", ID: "u", Text: "hello"},
+		{Type: "agentMessage", ID: "a", Text: "hi"},
+		{Type: "reasoning", ID: "r", Text: "think"},
+		{Type: "commandExecution", ID: "c", ToolName: "shell", ArgumentsJSON: `{"cmd":"ls"}`, Output: "ok", Raw: json.RawMessage(`{"exit_code":0}`)},
+	}
+	for _, item := range cases {
+		got := StripToOutline(item)
+		if got.BodyOmitted {
+			t.Fatalf("%s: BodyOmitted = true, want false for a small body", item.Type)
+		}
+		if got.BodyBytes != 0 {
+			t.Fatalf("%s: BodyBytes = %d, want 0 for a small body", item.Type, got.BodyBytes)
+		}
+		if got.Text != item.Text || got.Output != item.Output || got.ArgumentsJSON != item.ArgumentsJSON {
+			t.Fatalf("%s: small body fields changed:\n got %+v\nwant %+v", item.Type, got, item)
+		}
+	}
+}
+
+func TestStripToOutlineAgentMessagePreviewAndFirstLine(t *testing.T) {
+	line := "## Heading skipped"
+	body := line + "\n\n   \n**First substantive line** with `code`\n" + bigText("tail ", 17<<10)
+	item := appwire.ThreadItem{Type: "agentMessage", ID: "a", Text: body}
+	got := StripToOutline(item)
+	if !got.BodyOmitted || got.BodyBytes != len(body) {
+		t.Fatalf("BodyOmitted/BodyBytes = %v/%d, want true/%d", got.BodyOmitted, got.BodyBytes, len(body))
+	}
+	assertUTF8Within(t, "preview", got.Text, 512)
+	if !strings.HasPrefix(got.Text, "## Heading skipped") {
+		t.Fatalf("preview does not retain the body prefix: %q", got.Text)
+	}
+	if got.OutlineMeta == nil {
+		t.Fatal("OutlineMeta = nil, want FirstSubstantiveLine")
+	}
+	if got.OutlineMeta.FirstSubstantiveLine != "First substantive line with code" {
+		t.Fatalf("FirstSubstantiveLine = %q", got.OutlineMeta.FirstSubstantiveLine)
+	}
+	if item.Text != body {
+		t.Fatal("StripToOutline mutated its input")
+	}
+}
+
+func TestStripToOutlineUTF8SafePreviews(t *testing.T) {
+	// Pad so the 512-byte boundary falls inside a multibyte rune.
+	body := strings.Repeat("x", 511) + strings.Repeat("é", 20) + bigText("tail ", 17<<10)
+	agent := StripToOutline(appwire.ThreadItem{Type: "agentMessage", Text: body})
+	assertUTF8Within(t, "agent preview", agent.Text, 512)
+
+	reasoning := StripToOutline(appwire.ThreadItem{Type: "reasoning", Text: strings.Repeat("é", 400)})
+	assertUTF8Within(t, "thought preview", reasoning.OutlineMeta.ThoughtPreview, 120*4)
+	if !utf8.ValidString(reasoning.OutlineMeta.ThoughtPreview) {
+		t.Fatal("ThoughtPreview is not valid UTF-8")
+	}
+}
+
+func TestStripToOutlineReasoning(t *testing.T) {
+	text := "first thought\n\nsecond paragraph\n" + bigText("filler ", 600) + "\n**last meaningful line** here\n"
+	item := appwire.ThreadItem{Type: "reasoning", ID: "r", Text: text}
+	got := StripToOutline(item)
+	if got.Text != "" {
+		t.Fatalf("Text = %q, want cleared", got.Text)
+	}
+	if !got.BodyOmitted || got.BodyBytes != len(text) {
+		t.Fatalf("BodyOmitted/BodyBytes = %v/%d, want true/%d", got.BodyOmitted, got.BodyBytes, len(text))
+	}
+	if got.OutlineMeta == nil {
+		t.Fatal("OutlineMeta = nil")
+	}
+	if got.OutlineMeta.ThoughtCharCount != utf8.RuneCountInString(text) {
+		t.Fatalf("ThoughtCharCount = %d, want %d", got.OutlineMeta.ThoughtCharCount, utf8.RuneCountInString(text))
+	}
+	if got.OutlineMeta.ThoughtPreview != "last meaningful line here" {
+		t.Fatalf("ThoughtPreview = %q", got.OutlineMeta.ThoughtPreview)
+	}
+}
+
+func TestStripToOutlineSystemMessageScaffolds(t *testing.T) {
+	large := bigText("prompt ", 3<<10)
+	for _, kind := range []appwire.ThreadItemEventKind{
+		appwire.ThreadItemEventKindSystemPrompt,
+		appwire.ThreadItemEventKindCompaction,
+		appwire.ThreadItemEventKindContextCompaction,
+		appwire.ThreadItemEventKindNotesContext,
+	} {
+		item := appwire.ThreadItem{Type: "systemMessage", EventKind: kind, Text: large}
+		got := StripToOutline(item)
+		if got.Text != "" {
+			t.Fatalf("%s: Text not cleared", kind)
+		}
+		if !got.BodyOmitted || got.BodyBytes != len(large) {
+			t.Fatalf("%s: BodyOmitted/BodyBytes = %v/%d", kind, got.BodyOmitted, got.BodyBytes)
+		}
+	}
+
+	warning := StripToOutline(appwire.ThreadItem{Type: "systemMessage", EventKind: appwire.ThreadItemEventKindWarning, Text: large})
+	assertUTF8Within(t, "warning preview", warning.Text, 512)
+	if warning.Text == "" || !warning.BodyOmitted {
+		t.Fatalf("warning preview = %q, BodyOmitted = %v", warning.Text, warning.BodyOmitted)
+	}
+
+	failure := StripToOutline(appwire.ThreadItem{Type: "systemMessage", EventKind: appwire.ThreadItemEventKindError, Text: large})
+	if failure.OutlineMeta == nil || !failure.OutlineMeta.EchoesTurnError {
+		t.Fatalf("failure EchoesTurnError = %+v", failure.OutlineMeta)
+	}
+}
+
+func TestStripToOutlineSystemMessageRawClassifiers(t *testing.T) {
+	raw := json.RawMessage(`{"memoryContext":{"scope":"personal","state":"current","truncated":true,"content":"` + strings.Repeat("y", 3<<10) + `"}}`)
+	item := appwire.ThreadItem{Type: "systemMessage", EventKind: appwire.ThreadItemEventKindMemoryContext, Text: "memory", Raw: raw}
+	got := StripToOutline(item)
+	if !got.BodyOmitted {
+		t.Fatal("BodyOmitted = false, want true after stripping oversized raw")
+	}
+	if len(got.Raw) > 2<<10 {
+		t.Fatalf("Raw = %d bytes, want <= 2 KiB", len(got.Raw))
+	}
+	var decoded struct {
+		MemoryContext struct {
+			Scope     string `json:"scope"`
+			State     string `json:"state"`
+			Truncated bool   `json:"truncated"`
+			Content   string `json:"content"`
+		} `json:"memoryContext"`
+	}
+	if err := json.Unmarshal(got.Raw, &decoded); err != nil {
+		t.Fatalf("Raw does not decode: %v: %s", err, got.Raw)
+	}
+	mc := decoded.MemoryContext
+	if mc.Scope != "personal" || mc.State != "current" || !mc.Truncated || mc.Content != "" {
+		t.Fatalf("memoryContext = %+v, want scope/state/truncated preserved and content cleared", mc)
+	}
+
+	warningRaw := json.RawMessage(`{"warning":{"code":"W1","title":"Careful","hint":"do not"}, "noise":"` + strings.Repeat("z", 3<<10) + `"}`)
+	warning := StripToOutline(appwire.ThreadItem{Type: "systemMessage", EventKind: appwire.ThreadItemEventKindWarning, Text: "warn", Raw: warningRaw})
+	var warn struct {
+		Warning struct {
+			Code  string `json:"code"`
+			Title string `json:"title"`
+			Hint  string `json:"hint"`
+		} `json:"warning"`
+	}
+	if err := json.Unmarshal(warning.Raw, &warn); err != nil {
+		t.Fatalf("warning Raw does not decode: %v: %s", err, warning.Raw)
+	}
+	if warn.Warning.Code != "W1" || warn.Warning.Title != "Careful" || warn.Warning.Hint != "do not" {
+		t.Fatalf("warning raw = %+v", warn.Warning)
+	}
+}
+
+func TestStripToOutlineQuietYieldCommentary(t *testing.T) {
+	item := appwire.ThreadItem{
+		Type:      "systemMessage",
+		EventKind: appwire.ThreadItemEventKindQuietYield,
+		Text:      "quiet",
+		Raw:       json.RawMessage(`{"commentary":"a longer remark"}`),
+	}
+	got := ExtractOutlineMeta(item)
+	if got == nil || !got.HasQuietYieldCommentary {
+		t.Fatalf("HasQuietYieldCommentary = %+v", got)
+	}
+}
+
+func TestStripToOutlineSteeringNotifications(t *testing.T) {
+	text := "<job-notification job_id=\"job_1\" intent=\"Build finished\" status=\"completed\" exit_code=\"0\">done</job-notification>\n" +
+		"<delegate-notification delegate_id=\"dlg_1\" name=\"scout\" status=\"failed\">bad</delegate-notification>\n" +
+		bigText("prose ", 17<<10)
+	item := appwire.ThreadItem{Type: "steering", Text: text}
+	got := StripToOutline(item)
+	if !got.BodyOmitted || got.BodyBytes != len(text) {
+		t.Fatalf("BodyOmitted/BodyBytes = %v/%d", got.BodyOmitted, got.BodyBytes)
+	}
+	if got.OutlineMeta == nil || got.OutlineMeta.RoutineNotification == nil || !*got.OutlineMeta.RoutineNotification {
+		t.Fatalf("RoutineNotification = %+v", got.OutlineMeta)
+	}
+	headers := got.OutlineMeta.NotificationHeaders
+	if len(headers) != 2 {
+		t.Fatalf("len(NotificationHeaders) = %d, want 2: %+v", len(headers), headers)
+	}
+	if headers[0].Type != "job" || headers[0].Title != "Build finished" || headers[0].Tone != "success" {
+		t.Fatalf("job header = %+v", headers[0])
+	}
+	if headers[1].Type != "delegate" || headers[1].Tone != "error" {
+		t.Fatalf("delegate header = %+v", headers[1])
+	}
+	if strings.Contains(got.Text, "<job-notification") {
+		t.Fatalf("preview retained XML notification markup: %q", got.Text)
+	}
+	assertUTF8Within(t, "steering preview", got.Text, 512)
+
+	plain := bigText("plain steering prose ", 17<<10)
+	plainGot := StripToOutline(appwire.ThreadItem{Type: "steering", Text: plain})
+	if plainGot.OutlineMeta != nil && plainGot.OutlineMeta.RoutineNotification != nil {
+		t.Fatalf("plain prose RoutineNotification = %v, want nil", *plainGot.OutlineMeta.RoutineNotification)
+	}
+	if len(plainGot.Text) == 0 || strings.HasPrefix(plainGot.Text, "<") {
+		t.Fatalf("plain steering preview = %q", plainGot.Text)
+	}
+}
+
+func TestStripToOutlineCommandArgumentsAndOutput(t *testing.T) {
+	longPath := "/workspace/" + strings.Repeat("deep/", 120) + "file.go"
+	args := `{"file_path":"` + longPath + `","offset":1,"limit":40}`
+	args += strings.Repeat(" ", 3<<10) // force > 2 KiB without changing the path value
+	item := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ID:            "c1",
+		ToolName:      "read_file",
+		CallID:        "call_1",
+		Description:   "Read a file",
+		ArgumentsJSON: args,
+		Output:        bigText("line\n", 2<<10),
+		Raw:           json.RawMessage(`{"noise":"` + strings.Repeat("r", 3<<10) + `"}`),
+		Status:        appwire.TurnStatusCompleted,
+	}
+	got := StripToOutline(item)
+	if got.Description != item.Description {
+		t.Fatalf("Description = %q, want preserved", got.Description)
+	}
+	if got.ArgumentsJSON != "" {
+		t.Fatalf("ArgumentsJSON = %d bytes, want cleared", len(got.ArgumentsJSON))
+	}
+	if got.Output != "" {
+		t.Fatalf("Output = %d bytes, want cleared", len(got.Output))
+	}
+	if len(got.Raw) != 0 {
+		t.Fatalf("Raw = %d bytes, want cleared", len(got.Raw))
+	}
+	if !got.BodyOmitted {
+		t.Fatal("BodyOmitted = false")
+	}
+	if got.BodyBytes != len(args) {
+		t.Fatalf("BodyBytes = %d, want %d (largest original body)", got.BodyBytes, len(args))
+	}
+	if got.OutlineMeta == nil {
+		t.Fatal("OutlineMeta = nil")
+	}
+	if got.OutlineMeta.SummaryTarget != longPath {
+		t.Fatalf("SummaryTarget = %d bytes, want the exact %d-byte path", len(got.OutlineMeta.SummaryTarget), len(longPath))
+	}
+	if got.OutlineMeta.SummaryDetail == "" {
+		t.Fatal("SummaryDetail is empty for read_file")
+	}
+	if got.CallID != "call_1" {
+		t.Fatal("scalar fields were not preserved")
+	}
+}
+
+func TestStripToOutlineAskUserKeepsLargerArguments(t *testing.T) {
+	questions := make([]map[string]any, 0, 2)
+	questions = append(questions, map[string]any{
+		"header":   "Deploy",
+		"question": "Ship it?",
+		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	})
+	questions = append(questions, map[string]any{"header": "Notify", "question": "Tell the team?"})
+	encoded, err := json.Marshal(map[string]any{"questions": questions, "padding": strings.Repeat("p", 3<<10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := appwire.ThreadItem{Type: "commandExecution", ToolName: "ask_user", ArgumentsJSON: string(encoded)}
+	got := StripToOutline(item)
+	if got.ArgumentsJSON != string(encoded) {
+		t.Fatalf("ask_user arguments were stripped at %d bytes", len(encoded))
+	}
+	if got.BodyOmitted {
+		t.Fatal("BodyOmitted = true, want false for inline ask_user arguments")
+	}
+	if got.OutlineMeta == nil || got.OutlineMeta.AskUser == nil || len(got.OutlineMeta.AskUser.Questions) != 2 {
+		t.Fatalf("AskUser meta = %+v", got.OutlineMeta)
+	}
+	q := got.OutlineMeta.AskUser.Questions[0]
+	if q.Header != "Deploy" || q.Question != "Ship it?" || len(q.OptionLabels) != 2 || q.OptionLabels[0] != "Yes" {
+		t.Fatalf("first question = %+v", q)
+	}
+}
+
+func TestStripToOutlinePromotesLegacyExitCode(t *testing.T) {
+	for _, output := range []string{"some output\n[exit 3]", "some output\n[exit 0 · output windowed to 40 lines]"} {
+		item := appwire.ThreadItem{Type: "commandExecution", ToolName: "shell", Output: output}
+		got := StripToOutline(item)
+		if got.ExitCode == nil {
+			t.Fatalf("output %q: ExitCode = nil", output)
+		}
+		want := int64(3)
+		if strings.Contains(output, "[exit 0") {
+			want = 0
+		}
+		if *got.ExitCode != want {
+			t.Fatalf("output %q: ExitCode = %d, want %d", output, *got.ExitCode, want)
+		}
+	}
+}
+
+func TestStripToOutlineBinaryAndImages(t *testing.T) {
+	item := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "read_file",
+		ArgumentsJSON: `{"file_path":"shot.png"}`,
+		Output:        "[image: image/png, base64 data follows]\n",
+	}
+	got := StripToOutline(item)
+	if got.OutlineMeta == nil || got.OutlineMeta.BinaryPayloadKind != "image" {
+		t.Fatalf("BinaryPayloadKind = %+v", got.OutlineMeta)
+	}
+
+	shell := appwire.ThreadItem{
+		Type:     "commandExecution",
+		ToolName: "shell",
+		Output:   "wrote /tmp/a.png and /tmp/b.JPEG\n",
+	}
+	got = StripToOutline(shell)
+	if got.OutlineMeta == nil || len(got.OutlineMeta.OutputImagePaths) != 2 {
+		t.Fatalf("OutputImagePaths = %+v", got.OutlineMeta)
+	}
+	if got.OutlineMeta.OutputImagePaths[0] != "/tmp/a.png" || got.OutlineMeta.OutputImagePaths[1] != "/tmp/b.JPEG" {
+		t.Fatalf("OutputImagePaths = %v", got.OutlineMeta.OutputImagePaths)
+	}
+}
+
+func TestExtractOutlineMetaTaskMutationAndWatch(t *testing.T) {
+	task := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "task_list",
+		ArgumentsJSON: `{"add":[{"description":"Write tests","status":"in_progress"}]}`,
+	}
+	meta := ExtractOutlineMeta(task)
+	if meta == nil || meta.TaskMutation == nil || !*meta.TaskMutation {
+		t.Fatalf("TaskMutation = %+v", meta)
+	}
+	if !strings.Contains(meta.TaskSummary, "Write tests") {
+		t.Fatalf("TaskSummary = %q", meta.TaskSummary)
+	}
+
+	watchRaw := json.RawMessage(`{"watches":[{"id":"w1","watching":true,"source":"shell","condition":"output_match: done","deliveries":2}],"recent_watches":[{"id":"w0","source":"shell","end_reason":"fired"}]}`)
+	watch := appwire.ThreadItem{Type: "commandExecution", ToolName: "job_watch", Raw: watchRaw}
+	meta = ExtractOutlineMeta(watch)
+	if meta == nil || len(meta.WatchRecords) != 2 {
+		t.Fatalf("WatchRecords = %+v", meta)
+	}
+	if meta.WatchRecords[0].ID != "w1" || meta.WatchRecords[0].State != "watching" || meta.WatchRecords[0].Deliveries != 2 {
+		t.Fatalf("watch record = %+v", meta.WatchRecords[0])
+	}
+	if meta.WatchRecords[1].State != "ended" || meta.WatchRecords[1].EndReason != "fired" {
+		t.Fatalf("recent watch record = %+v", meta.WatchRecords[1])
+	}
+	if meta.WatchSummary == "" || meta.WatchHasBody == nil {
+		t.Fatalf("WatchSummary/WatchHasBody = %q/%v", meta.WatchSummary, meta.WatchHasBody)
+	}
+}

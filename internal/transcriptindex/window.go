@@ -2,6 +2,7 @@ package transcriptindex
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -483,6 +484,9 @@ type Changes struct {
 	Turns       []appwire.Turn
 	Incarnation string
 	Length      int64
+	// itemSlots parallels Items with the item-table slot each candidate came
+	// from, so an outline delta can pre-budget against the stored outline.
+	itemSlots []uint64
 }
 
 // ChangedSince returns the items and turns whose record an entry at or past
@@ -544,7 +548,11 @@ func (x *Index) changedSince(length int64) (Changes, error) {
 		if err != nil {
 			return Changes{}, err
 		}
+		x.attachOutlineMeta(candidates)
 		changes.Items = append(changes.Items, candidates...)
+		for range candidates {
+			changes.itemSlots = append(changes.itemSlots, slot)
+		}
 	}
 	for _, slot := range slices.Sorted(maps.Keys(turns)) {
 		stamped, err := r.turn(uint32(slot))
@@ -1183,4 +1191,321 @@ func foldCall(item appwire.ThreadItem, later []appwire.ThreadItem, callID string
 		}
 	}
 	return item
+}
+
+// Outline reads the newest outline window. The window is pre-budgeted against
+// byteBudget (default 1 MiB) using the stored outline sizes, and it includes
+// the stripped prelude and any pending-communicate flush.
+func (x *Index) Outline(limit int, byteBudget int) (Window, error) {
+	limit, err := appwire.NormalizeTranscriptItemLimitForView(limit, appwire.ItemsViewOutline)
+	if err != nil {
+		return Window{}, err
+	}
+	budget := normalizeOutlineBudget(byteBudget)
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.readWindow(func(r *reader) (Window, error) {
+		flush, err := x.pendingFlush(r)
+		if err != nil {
+			return Window{}, err
+		}
+		return x.outlineWindow(r, x.preludeCount()+x.items.n+uint64(len(flush)), limit, budget, flush)
+	})
+}
+
+// OutlineBefore reads the outline window ending just before the position.
+func (x *Index) OutlineBefore(before appwire.ThreadItemPosition, limit int, byteBudget int) (Window, error) {
+	limit, err := appwire.NormalizeTranscriptItemLimitForView(limit, appwire.ItemsViewOutline)
+	if err != nil {
+		return Window{}, err
+	}
+	budget := normalizeOutlineBudget(byteBudget)
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.readWindow(func(r *reader) (Window, error) {
+		flush, err := x.pendingFlush(r)
+		if err != nil {
+			return Window{}, err
+		}
+		end, err := x.rank(before, flush)
+		if err != nil {
+			return Window{}, err
+		}
+		return x.outlineWindow(r, end, limit, budget, flush)
+	})
+}
+
+// OutlineSince returns the current outline form of everything that changed at
+// or after length. deltaFits is false when the update log cannot answer, a
+// communicate call is pending, or the delta exceeds limit or byteBudget.
+func (x *Index) OutlineSince(length int64, limit int, byteBudget int) (Changes, bool, error) {
+	limit, err := appwire.NormalizeTranscriptItemLimitForView(limit, appwire.ItemsViewOutline)
+	if err != nil {
+		return Changes{}, false, err
+	}
+	budget := normalizeOutlineBudget(byteBudget)
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	var changes Changes
+	fits := true
+	err = x.locked(false, func() error {
+		if x.meta.PendingCommunicate {
+			fits = false
+			return nil
+		}
+		delta, err := x.changedSince(length)
+		if errors.Is(err, ErrUpdateLogTruncated) {
+			fits = false
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if len(delta.Items) > limit {
+			fits = false
+			return nil
+		}
+		bytesUsed := 0
+		outlined := make([]appitempaging.TranscriptItemCandidate, 0, len(delta.Items))
+		for i, candidate := range delta.Items {
+			item := apptranscript.StripToOutline(candidate.Item)
+			size := outlineJSONSize(item)
+			if i < len(delta.itemSlots) {
+				if buf, err := x.items.read(delta.itemSlots[i], 1); err == nil {
+					if record := decodeItem(buf); record.Outline.Len > 0 {
+						size = int(record.Outline.Len)
+					}
+				}
+			}
+			if bytesUsed+size > budget {
+				fits = false
+				return nil
+			}
+			candidate.Item = item
+			outlined = append(outlined, candidate)
+			bytesUsed += size
+		}
+		delta.Items = outlined
+		changes = delta
+		return nil
+	})
+	return changes, fits, err
+}
+
+// PendingCommunicate reports whether the transcript's tail is a communicate
+// call with no result yet.
+func (x *Index) PendingCommunicate() bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	pending := false
+	_ = x.locked(false, func() error {
+		pending = x.meta.PendingCommunicate
+		return nil
+	})
+	return pending
+}
+
+// CandidatesAt returns the full projected items at positions, plus the
+// positions the snapshot does not hold, under one shared lock.
+func (x *Index) CandidatesAt(positions []appwire.ThreadItemPosition) ([]appitempaging.TranscriptItemCandidate, []appwire.ThreadItemPosition, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	var found []appitempaging.TranscriptItemCandidate
+	var missing []appwire.ThreadItemPosition
+	err := x.locked(false, func() error {
+		r := newReader(x)
+		flush, err := x.pendingFlush(r)
+		if err != nil {
+			return err
+		}
+		seen := make(map[appwire.ThreadItemPosition]bool, len(positions))
+		for _, position := range positions {
+			if seen[position] {
+				continue
+			}
+			seen[position] = true
+			rank, err := x.rank(position, flush)
+			if err != nil {
+				missing = append(missing, position)
+				continue
+			}
+			prelude := x.preludeCount()
+			switch {
+			case rank < prelude:
+				found = append(found, x.preludeCandidate(int(rank)))
+			case rank < prelude+x.items.n:
+				candidates, err := x.span(r, rank-prelude, rank-prelude+1)
+				if err != nil {
+					return err
+				}
+				found = append(found, candidates...)
+			default:
+				index := rank - (prelude + x.items.n)
+				if index >= uint64(len(flush)) {
+					missing = append(missing, position)
+					continue
+				}
+				found = append(found, flush[index])
+			}
+		}
+		return nil
+	})
+	return found, missing, err
+}
+
+// outlineWindow reads outline candidates ranked [end-limit, end), stopping
+// once byteBudget would be exceeded. At least one candidate is always served.
+func (x *Index) outlineWindow(r *reader, end uint64, limit, byteBudget int, flush []appitempaging.TranscriptItemCandidate) (Window, error) {
+	window := Window{Incarnation: x.meta.Incarnation, Length: x.meta.Length}
+	if end == 0 {
+		return window, nil
+	}
+	start := end - min(end, uint64(limit))
+	bytesUsed := 0
+	for rank := start; rank < end; rank++ {
+		candidate, size, err := x.outlineCandidateAt(r, rank, flush)
+		if err != nil {
+			return Window{}, err
+		}
+		if len(window.Candidates) > 0 && bytesUsed+size > byteBudget {
+			break
+		}
+		window.Candidates = append(window.Candidates, candidate)
+		bytesUsed += size
+	}
+	window.HasOlder = start > 0
+	return window, nil
+}
+
+// outlineCandidateAt reads and strips the outline candidate at rank.
+func (x *Index) outlineCandidateAt(r *reader, rank uint64, flush []appitempaging.TranscriptItemCandidate) (appitempaging.TranscriptItemCandidate, int, error) {
+	prelude := x.preludeCount()
+	if rank < prelude {
+		candidate := x.preludeCandidate(int(rank))
+		candidate.Item = apptranscript.StripToOutline(candidate.Item)
+		return candidate, outlineJSONSize(candidate.Item), nil
+	}
+	if rank < prelude+x.items.n {
+		slot := rank - prelude
+		buf, err := x.items.read(slot, 1)
+		if err != nil {
+			return appitempaging.TranscriptItemCandidate{}, 0, x.fail(err)
+		}
+		record := decodeItem(buf)
+		stamped, err := r.turn(record.Turn)
+		if err != nil {
+			return appitempaging.TranscriptItemCandidate{}, 0, x.fail(err)
+		}
+		item, err := x.outlineItem(r, record, stamped.turn.ID)
+		if err != nil {
+			return appitempaging.TranscriptItemCandidate{}, 0, err
+		}
+		position := appwire.ThreadItemPosition{Entry: record.Entry, Item: record.Part}
+		if item.Position != nil {
+			position = *item.Position
+		}
+		candidate := appitempaging.TranscriptItemCandidate{
+			TurnID:          stamped.turn.ID,
+			Turn:            stamped.turn,
+			Item:            item,
+			Position:        position,
+			HasEarlierItems: record.ItemIndex > 0,
+			HasLaterItems:   uint64(record.ItemIndex)+1 < uint64(stamped.count),
+			Model:           stamped.model,
+		}
+		size := int(record.Outline.Len)
+		if size == 0 {
+			size = outlineJSONSize(item)
+		}
+		return candidate, size, nil
+	}
+	index := rank - (prelude + x.items.n)
+	candidate := flush[index]
+	candidate.Item = apptranscript.StripToOutline(candidate.Item)
+	candidate.Item.EphemeralFlush = true
+	return candidate, outlineJSONSize(candidate.Item), nil
+}
+
+// outlineItem reads the stored stripped item when the record names one and
+// falls back to projecting and stripping the live item otherwise.
+func (x *Index) outlineItem(r *reader, record itemRecord, turnID string) (appwire.ThreadItem, error) {
+	if record.Outline.Len > 0 && x.outlines.file != nil {
+		data, err := x.outlines.get(record.Outline)
+		if err == nil {
+			var item appwire.ThreadItem
+			if json.Unmarshal(data, &item) == nil {
+				item.Version = record.Version
+				if item.Position == nil {
+					item.Position = &appwire.ThreadItemPosition{Entry: record.Entry, Item: record.Part}
+				}
+				return item, nil
+			}
+		}
+	}
+	item, err := r.item(record, turnID)
+	if err != nil {
+		return appwire.ThreadItem{}, err
+	}
+	item = apptranscript.StripToOutline(item)
+	item.Version = record.Version
+	return item, nil
+}
+
+// attachOutlineMeta adds the pre-extracted display metadata the live
+// history/updated frame needs, without touching any full body field.
+func (x *Index) attachOutlineMeta(candidates []appitempaging.TranscriptItemCandidate) {
+	if len(candidates) == 0 {
+		return
+	}
+	item := &candidates[0].Item
+	item.ExitCode = apptranscript.PromoteLegacyExitCode(*item).ExitCode
+	var meta *appwire.ThreadItemOutlineMeta
+	position := item.Position
+	if position == nil && len(candidates) == 1 {
+		position = &candidates[0].Position
+	}
+	if position != nil {
+		if slot, found, err := x.findItem(*position); err == nil && found {
+			if buf, err := x.items.read(slot, 1); err == nil {
+				meta = x.storedOutlineMeta(decodeItem(buf))
+			}
+		}
+	}
+	if meta == nil {
+		meta = apptranscript.ExtractOutlineMeta(*item)
+	}
+	if meta != nil {
+		item.OutlineMeta = meta
+	}
+}
+
+// storedOutlineMeta reads an item record's stored outline metadata.
+func (x *Index) storedOutlineMeta(record itemRecord) *appwire.ThreadItemOutlineMeta {
+	if record.Outline.Len == 0 || x.outlines.file == nil {
+		return nil
+	}
+	data, err := x.outlines.get(record.Outline)
+	if err != nil {
+		return nil
+	}
+	var item appwire.ThreadItem
+	if json.Unmarshal(data, &item) != nil {
+		return nil
+	}
+	return item.OutlineMeta
+}
+
+func normalizeOutlineBudget(byteBudget int) int {
+	if byteBudget <= 0 {
+		return 1 << 20
+	}
+	return byteBudget
+}
+
+func outlineJSONSize(item appwire.ThreadItem) int {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return 0
+	}
+	return len(data)
 }

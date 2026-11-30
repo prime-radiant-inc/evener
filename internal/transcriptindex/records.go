@@ -10,7 +10,7 @@ import (
 // Record sizes. Records are fixed-size so a record's slot names its offset,
 // and an append can rewrite one in place.
 const (
-	itemRecordSize   = 132
+	itemRecordSize   = 148
 	turnRecordSize   = 168
 	contributorSize  = 32
 	contextEntrySize = contributorSize + 12 // contributor + TurnID strRef
@@ -71,6 +71,13 @@ type itemRecord struct {
 	// no in-progress item and reg.CommRawArgs/LastAssistantText must be
 	// replayed from elsewhere before it can be reconstructed.
 	Context strRef
+	// Outline names the item's stripped outline JSON in the outlines file.
+	// Zero when no outline was stored (an unreadable item, or a build that
+	// predates the file), in which case readers strip the projected item.
+	Outline strRef
+	// BodyBytes is the outline row's original body length, stored beside the
+	// outline so a reader can answer without decoding it.
+	BodyBytes uint32
 }
 
 // Item record flags.
@@ -273,6 +280,8 @@ func encodeItemInto(dst []byte, r itemRecord) []byte {
 	c.putU32(r.Flags)
 	c.putU32(r.ItemIndex)
 	c.putRef(r.Context)
+	c.putRef(r.Outline)
+	c.putU32(r.BodyBytes)
 	return c.buf
 }
 
@@ -290,6 +299,8 @@ func decodeItem(buf []byte) itemRecord {
 	c.u32(&r.Flags)
 	c.u32(&r.ItemIndex)
 	c.ref(&r.Context)
+	c.ref(&r.Outline)
+	c.u32(&r.BodyBytes)
 	return r
 }
 
