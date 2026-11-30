@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"primeradiant.com/evener/appwire"
@@ -111,13 +113,40 @@ type DeploymentJournal struct {
 // The phase is bounded by the deploy limit, and the caller's context (the
 // operation worker's controller-lifetime context) cancels it.
 func (m *Manager) DeployForOperation(ctx context.Context, host hostreg.Host, facts Preflight, restart bool, beforeMutation func() error, journal *DeploymentJournal) (string, Preflight, error) {
+	return m.DeployForOperationWithSpec(ctx, host, facts, restart, beforeMutation, journal, DeployTargetSpec{})
+}
+
+// DeployForOperationWithSpec is DeployForOperation narrowed to a confirmed
+// operation plan. The zero DeployTargetSpec is exactly DeployForOperation's
+// behavior, so existing callers keep the original path.
+func (m *Manager) DeployForOperationWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, restart bool, beforeMutation func() error, journal *DeploymentJournal, spec DeployTargetSpec) (string, Preflight, error) {
+	registered := host
+	if spec.TargetPath != "" {
+		if strings.TrimSpace(host.EvenerPath) == "" {
+			host.EvenerPath = spec.TargetPath
+		}
+		m.setResolvedTarget(host.Name, spec.TargetPath)
+	}
 	intent := m.deploymentIntent(restart, hubIdentity{})
-	intent.binding = newEffectBinding(host, beforeMutation)
+	if spec.ExpectedVersion != "" {
+		intent.expectedVersion = spec.ExpectedVersion
+	}
+	if spec.ExpectedGitSHA != "" {
+		intent.expectedGitSHA = spec.ExpectedGitSHA
+	}
+	if spec.PredecessorStartedAt != nil {
+		intent.replaced.startedAt = *spec.PredecessorStartedAt
+	}
+	if spec.SkipOwnerProbe {
+		intent.selected = nil
+		intent.command = ""
+	}
+	intent.binding = newEffectBinding(registered, beforeMutation)
 	if journal != nil && intent.binding != nil {
 		intent.binding.operationID = journal.OperationID
 		prior := m.pendingRestart(host.Name)
 		if prior.active() && prior.binding != nil && prior.binding.operationID != "" && prior.binding.operationID != journal.OperationID && journal.Supersede != nil {
-			if !hostreg.SameRegistration(prior.binding.registration, host) {
+			if !hostreg.SameRegistration(prior.binding.registration, registered) {
 				return "", facts, fmt.Errorf("%w: %q", ErrHostNotFound, host.Name)
 			}
 			if err := m.checkEffectBinding(intent.binding); err != nil {
@@ -126,37 +155,42 @@ func (m *Manager) DeployForOperation(ctx context.Context, host hostreg.Host, fac
 			if facts.ExecutableMissing {
 				return "", facts, endpointMigration(host)
 			}
-			return m.deployForOperation(ctx, host, facts, intent, func() error {
+			return m.deployForOperationWithSpec(ctx, host, facts, intent, func() error {
 				if err := m.checkEffectBinding(intent.binding); err != nil {
 					return err
 				}
 				return journal.Supersede(prior.binding.operationID)
-			})
+			}, spec)
 		}
 	}
-	return m.deployForOperation(ctx, host, facts, intent, nil)
+	return m.deployForOperationWithSpec(ctx, host, facts, intent, nil, spec)
 }
 
 func (m *Manager) deployForOperation(ctx context.Context, host hostreg.Host, facts Preflight, intent pendingRestartState, supersede func() error) (string, Preflight, error) {
+	return m.deployForOperationWithSpec(ctx, host, facts, intent, supersede, DeployTargetSpec{})
+}
+
+func (m *Manager) deployForOperationWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, intent pendingRestartState, supersede func() error, spec DeployTargetSpec) (string, Preflight, error) {
 	deployCtx, cancel := context.WithTimeout(ctx, m.opts.deployLimit())
 	defer cancel()
 	beforeWrite := func(target string) error {
-		if intent.restart && intent.replaced.startedAt.IsZero() && intent.command == "" {
+		if !spec.SkipOwnerProbe && intent.restart && intent.replaced.startedAt.IsZero() && intent.command == "" {
 			intent.replaced, _ = m.probeRunningHub(deployCtx, host, facts)
 		}
 		if supersede != nil {
 			// The supersession callback already validated the binding and appended
 			// the journal note. Publication below cannot fail after that note.
-			m.recordDeployment(host.Name, intent, target)
+			m.recordDeploymentWithSpec(host.Name, intent, target, spec.SkipOwnerProbe)
 			return nil
 		}
-		return m.deploymentRecorder(host.Name, intent)(target)
+		return m.deploymentRecorderWithSpec(host.Name, intent, spec.SkipOwnerProbe)(target)
 	}
 	retained := m.pendingRestart(host.Name)
 	target, err := m.deploySelected(deployCtx, host, facts, deployOpts{
-		realEndpointAuthority: supersede == nil && retained.deployment && retained.selected != nil,
+		realEndpointAuthority: supersede == nil && !spec.SkipOwnerProbe && retained.deployment && retained.selected != nil,
 		supersede:             supersede,
 		record:                beforeWrite,
+		spec:                  spec,
 	})
 	if err != nil {
 		return "", facts, err
@@ -238,6 +272,166 @@ func (m *Manager) RestartForOperation(ctx context.Context, host hostreg.Host, fa
 	return result.TargetVersion, err
 }
 
+// CheckInstalledProtocol re-reads the launch contract of the selected remote
+// executable, refuses before mutation when it speaks a newer AppWire protocol
+// than this controller, and returns the staged executable's build version so
+// standalone in-place restarts bind their expected target before exec.
+func (m *Manager) CheckInstalledProtocol(ctx context.Context, host hostreg.Host, facts Preflight) (string, error) {
+	m.applyResolvedTarget(&host)
+	fresh, err := m.reReadLaunchContract(ctx, host, facts)
+	if fresh.LaunchCheckKnown && appwire.NewerProtocolVersion(fresh.Protocol) {
+		return "", fmt.Errorf("%w: host %q's installed executable speaks %q, newer than this controller's %q; update the controller instead of downgrading the host",
+			ErrHostProtocolNewer, host.Name, fresh.Protocol, appwire.ProtocolVersion)
+	}
+	if err != nil {
+		return "", err
+	}
+	return fresh.Version, nil
+}
+
+// ValidateEndpointConfig runs the selected remote executable's read-only
+// `hub endpoint --json` check under the deploy phase limit so a malformed
+// remote hub.toml refuses before an in-place restart takes a healthy hub
+// offline.
+func (m *Manager) ValidateEndpointConfig(ctx context.Context, host hostreg.Host, facts Preflight) error {
+	checkCtx, cancel := context.WithTimeout(ctx, m.opts.deployLimit())
+	defer cancel()
+	_, err := m.resolveHostEndpoint(checkCtx, host, facts)
+	return err
+}
+
+// HostServiceManaged reports whether the selected running hub on host is
+// supervised by a systemd unit or launchd job that sshconn's supervisor-aware
+// restart path manages. Standalone restarts route service-managed hubs through
+// SSH so service unit/plist environment updates (such as EnvironmentFile edits)
+// take effect, while ad-hoc hubs keep fast in-place exec.
+func (m *Manager) HostServiceManaged(ctx context.Context, host hostreg.Host, facts Preflight) (bool, error) {
+	checkCtx, cancel := context.WithTimeout(ctx, m.opts.deployLimit())
+	defer cancel()
+	report, err := m.resolveHostEndpoint(checkCtx, host, facts)
+	if err != nil {
+		return false, err
+	}
+	if report.Running == nil || report.Running.PID <= 0 {
+		return true, nil
+	}
+	pid := strconv.Itoa(report.Running.PID)
+	switch facts.OS {
+	case "linux":
+		out, err := m.ownerRead(checkCtx, host, "cat /proc/"+pid+"/cgroup")
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return true, nil
+		}
+		return cgroupHasEvenerHubService(out), nil
+	case "darwin":
+		out, err := m.ownerRead(checkCtx, host, "launchctl list")
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return true, nil
+		}
+		return launchctlListsEvenerHubPID(out, pid), nil
+	default:
+		return true, nil
+	}
+}
+
+func cgroupHasEvenerHubService(out []byte) bool {
+	for _, component := range strings.FieldsFunc(string(out), func(r rune) bool { return r == '/' || r == '\n' }) {
+		if strings.HasSuffix(component, ".service") && isEvenerHubName(component) {
+			return true
+		}
+	}
+	return false
+}
+
+func launchctlListsEvenerHubPID(out []byte, pid string) bool {
+	for line := range strings.SplitSeq(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[0] == pid && isEvenerHubName(fields[2]) {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveRemotePath canonicalizes target on host through the same remote link
+// resolver ownership checks use, so symlinked aliases to the same executable
+// compare equal while distinct installations stay distinct.
+func (m *Manager) ResolveRemotePath(ctx context.Context, host hostreg.Host, target string) (string, error) {
+	return m.resolveRemotePath(ctx, host, target)
+}
+
+// MarkInPlaceRestartDispatched records that the hub's own restart RPC was sent.
+// The intent stays active (and unverified) so ensureOnce attaches to the
+// restarted hub directly instead of running a duplicate SSH restart leg.
+func (m *Manager) MarkInPlaceRestartDispatched(name string, holder hostops.Holder) error {
+	if !m.hostGateHeldBy(name, holder) {
+		return fmt.Errorf("%w: host %q; marking an in-place restart requires the caller's hold", hostops.ErrGateNotHeld, name)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pending := m.pendingRestarts[name]
+	if !pending.active() {
+		// Standalone restarts run without a prior deployment intent.
+		// Fabricating an empty-version intent here would later leave
+		// RetainStartupRecoveryForOperation with an unprovable
+		// expectedVersion == "" that wedges automatic reconnect.
+		return nil
+	}
+	pending.inPlaceDispatched = true
+	m.pendingRestarts[name] = pending
+	return nil
+}
+
+// ClearPendingRestartForOperation drops the intent only after its own
+// verification proved the replacement healthy.
+func (m *Manager) ClearPendingRestartForOperation(name string, holder hostops.Holder) error {
+	if !m.hostGateHeldBy(name, holder) {
+		return fmt.Errorf("%w: host %q; clearing an in-place restart requires the caller's hold", hostops.ErrGateNotHeld, name)
+	}
+	m.clearPendingRestart(name)
+	return nil
+}
+
+// RetainStartupRecoveryForOperation converts an unverified in-place restart
+// into a start intent, so the supervisor's reconnect loop recovers an ad-hoc
+// hub that crashed instead of stranding it. For a standalone in-place restart
+// with no prior deployment intent, it records an entry-bound start intent when
+// expectedVersion is known, and remains a no-op when expectedVersion is empty
+// so reconnect never wedges on an unprovable build label.
+func (m *Manager) RetainStartupRecoveryForOperation(host hostreg.Host, holder hostops.Holder, expectedVersion string, beforeMutation func() error) error {
+	if !m.hostGateHeldBy(host.Name, holder) {
+		return fmt.Errorf("%w: host %q; retaining startup recovery requires the caller's hold", hostops.ErrGateNotHeld, host.Name)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pending := m.pendingRestarts[host.Name]
+	if !pending.active() {
+		if expectedVersion == "" {
+			return nil
+		}
+		m.pendingRestarts[host.Name] = pendingRestartState{
+			start:           true,
+			expectedVersion: expectedVersion,
+			binding:         newEffectBinding(host, beforeMutation),
+		}
+		return nil
+	}
+	pending.start = true
+	pending.deployment = false
+	pending.inPlaceDispatched = false
+	if pending.expectedVersion == "" && expectedVersion != "" {
+		pending.expectedVersion = expectedVersion
+	}
+	m.pendingRestarts[host.Name] = pending
+	return nil
+}
+
 func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (RestartResult, error) {
 	binding, err := m.renewRestartBinding(host, beforeMutation)
 	if err != nil {
@@ -283,7 +477,14 @@ func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, fa
 		// An unusable contract must not block this already-authorized repair;
 		// deployForOperation validates both the installed contract and exact build.
 		cancel()
-		_, facts, err = m.deployForOperation(ctx, host, facts, pending, nil)
+		repair := DeployTargetSpec{}
+		if pending.skipOwnerProbe {
+			// A SkipOwnerProbe deployment never resolved a live owner; its
+			// recorded target is the whole binding. Re-resolving the endpoint
+			// would require a launch contract the repair exists to replace.
+			repair.SkipOwnerProbe = true
+		}
+		_, facts, err = m.deployForOperationWithSpec(ctx, host, facts, pending, nil, repair)
 		m.applyResolvedTarget(&host)
 		// Deployment and the ensuing restart retain their separate phase budgets.
 		restartCtx, cancel = context.WithTimeout(ctx, m.opts.deployLimit())

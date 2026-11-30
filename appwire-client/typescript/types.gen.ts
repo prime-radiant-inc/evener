@@ -1795,6 +1795,9 @@ export interface HostRunningResponse {
   buildRevision: string;
   healthy: boolean;
   processStartTime?: string;
+  launchPath?: string;
+  resolvedLaunchPath?: string;
+  restartSupported?: boolean;
 }
 
 export interface HostStatusParams {

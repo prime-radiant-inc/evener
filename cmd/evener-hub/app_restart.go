@@ -10,12 +10,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
+	"primeradiant.com/evener/internal/hubendpoint"
 )
 
 // hubLaunchEntrypoint is the path the process was started through, resolved
@@ -32,6 +34,41 @@ var (
 	launchDigest     string
 )
 
+type publishedHubEndpoint struct {
+	configPath   string
+	stateRoot    string
+	configExists bool
+}
+
+var (
+	publishedEndpointMu sync.Mutex
+	publishedEndpoint   publishedHubEndpoint
+)
+
+func setHubPublishedEndpoint(configPath, stateRoot string, configExists bool) publishedHubEndpoint {
+	publishedEndpointMu.Lock()
+	defer publishedEndpointMu.Unlock()
+	prev := publishedEndpoint
+	publishedEndpoint = publishedHubEndpoint{
+		configPath:   configPath,
+		stateRoot:    stateRoot,
+		configExists: configExists,
+	}
+	return prev
+}
+
+func restoreHubPublishedEndpoint(prev publishedHubEndpoint) {
+	publishedEndpointMu.Lock()
+	defer publishedEndpointMu.Unlock()
+	publishedEndpoint = prev
+}
+
+func currentHubPublishedEndpoint() publishedHubEndpoint {
+	publishedEndpointMu.Lock()
+	defer publishedEndpointMu.Unlock()
+	return publishedEndpoint
+}
+
 var errHubRestartLaunchPath = errors.New("hub launch path is unavailable")
 var errHubProbeTimeout = errors.New("version probe timed out")
 
@@ -47,6 +84,10 @@ var scheduleHubRestartOnly = scheduleHubRestartOnlyAfterResponse
 // target changing between the pin and the probe.
 var probeHubBinaryFn = probeHubBinary
 
+// validateHubRestartConfigFn validates the staged binary against the config
+// selector, working directory, and environment the in-place exec will inherit.
+var validateHubRestartConfigFn = validateHubRestartConfig
+
 func scheduleHubRestartOnlyAfterResponse(ctx context.Context, pin restartPin, binary string, args []string) {
 	scheduleRestartAfterResponse(ctx, pin, binary, args, "restart", pin.shareBinDir != "")
 }
@@ -61,13 +102,13 @@ const hubProbeOutputLimit = 4 << 10
 // launch path in place, after verifying it is a working Evener binary.
 func hubRestart(ctx context.Context, _ appwire.HubRestartParams) (appwire.HubRestartResponse, error) {
 	if !hubRestartSupported() {
-		return appwire.HubRestartResponse{}, errInPlaceRestartUnsupported
+		return appwire.HubRestartResponse{}, wireRefusal(appwire.InPlaceRestartUnsupported, errInPlaceRestartUnsupported)
 	}
 	if errHubLaunchEntrypoint != nil {
-		return appwire.HubRestartResponse{}, errHubLaunchEntrypoint
+		return appwire.HubRestartResponse{}, wireRefusal(appwire.InPlaceRestartUnsupported, errHubLaunchEntrypoint)
 	}
 	if hubLaunchEntrypoint == "" {
-		return appwire.HubRestartResponse{}, errHubRestartLaunchPath
+		return appwire.HubRestartResponse{}, wireRefusal(appwire.InPlaceRestartUnsupported, errHubRestartLaunchPath)
 	}
 	if _, err := regularLaunchTarget(hubLaunchEntrypoint); err != nil {
 		return appwire.HubRestartResponse{}, err
@@ -80,6 +121,10 @@ func hubRestart(ctx context.Context, _ appwire.HubRestartParams) (appwire.HubRes
 	if err != nil {
 		return appwire.HubRestartResponse{}, err
 	}
+	restartArgs := hubRestartArgsForOrigin(ctx, hubProcessArgs())
+	if err := validateHubRestartConfigFn(ctx, hubLaunchEntrypoint, restartArgs); err != nil {
+		return appwire.HubRestartResponse{}, wireRefusal(appwire.RestartConfigInvalid, err)
+	}
 	// The probe runs the file, so a concurrent build can replace it between
 	// the pin and the probe. The response must name the bytes the scheduler
 	// will later exec.
@@ -88,9 +133,9 @@ func hubRestart(ctx context.Context, _ appwire.HubRestartParams) (appwire.HubRes
 	}
 	pin.shareBinDir = hubLaunchShareBinDir
 	if err := tryLockHubUpdate(); err != nil {
-		return appwire.HubRestartResponse{}, err
+		return appwire.HubRestartResponse{}, wireRefusal(appwire.UpdateInProgress, err)
 	}
-	scheduleHubRestartOnly(ctx, pin, hubLaunchEntrypoint, hubRestartArgs(hubProcessArgs()))
+	scheduleHubRestartOnly(ctx, pin, hubLaunchEntrypoint, restartArgs)
 	return appwire.HubRestartResponse{
 		Restarting:     true,
 		Incarnation:    hubProcessStartedAt,
@@ -185,6 +230,129 @@ func launchBinaryDigest(path string) (string, error) {
 	sum := sha256.Sum256(data)
 	launchDigestInfo, launchDigest = info, hex.EncodeToString(sum[:])
 	return launchDigest, nil
+}
+
+func hubEndpointCommandArgs(restartArgs []string) []string {
+	var endpointArgs []string
+	flagArgs := restartArgs
+	if len(restartArgs) > 0 && restartArgs[0] == "hub" {
+		endpointArgs = []string{"hub", "endpoint", "--json"}
+		flagArgs = restartArgs[1:]
+	} else {
+		endpointArgs = []string{"endpoint", "--json"}
+	}
+	var configSelector, addrOverride string
+	var configSet, addrSet bool
+	for i := 0; i < len(flagArgs); i++ {
+		arg := flagArgs[i]
+		if arg == "--" {
+			break
+		}
+		if val, consumed, ok := parseHubFlagValue(flagArgs, i, "config"); ok {
+			configSelector, configSet = val, true
+			i += consumed
+			continue
+		}
+		if val, consumed, ok := parseHubFlagValue(flagArgs, i, "addr"); ok {
+			addrOverride, addrSet = val, true
+			i += consumed
+			continue
+		}
+		if isOtherHubStringFlag(arg) && i+1 < len(flagArgs) {
+			i++
+		}
+	}
+	if configSet {
+		endpointArgs = append(endpointArgs, "--config="+configSelector)
+	}
+	if addrSet {
+		endpointArgs = append(endpointArgs, "--addr="+addrOverride)
+	}
+	return endpointArgs
+}
+
+func parseHubFlagValue(args []string, idx int, name string) (string, int, bool) {
+	arg := args[idx]
+	if arg == "-"+name || arg == "--"+name {
+		if idx+1 < len(args) {
+			return args[idx+1], 1, true
+		}
+		return "", 0, false
+	}
+	if v, ok := strings.CutPrefix(arg, "-"+name+"="); ok {
+		return v, 0, true
+	}
+	if v, ok := strings.CutPrefix(arg, "--"+name+"="); ok {
+		return v, 0, true
+	}
+	return "", 0, false
+}
+
+func isOtherHubStringFlag(arg string) bool {
+	switch arg {
+	case "-evener", "--evener",
+		"-appwire-trace", "--appwire-trace",
+		"-deploy-binary", "--deploy-binary",
+		"-build-source", "--build-source":
+		return true
+	default:
+		return false
+	}
+}
+
+// validateHubRestartConfig invokes the staged binary's read-only `endpoint
+// --json` subcommand in this process's own working directory and environment
+// with the exact --config and --addr flags that syscall.Exec will inherit, so a
+// malformed or repointed config refuses while the running hub stays attached.
+func validateHubRestartConfig(ctx context.Context, binary string, restartArgs []string) error {
+	probeCtx, cancel := context.WithTimeout(ctx, hubProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, binary, hubEndpointCommandArgs(restartArgs)...)
+	cmd.Stdin = nil
+	cmd.WaitDelay = 250 * time.Millisecond
+	stdout := &cappedBuffer{limit: hubProbeOutputLimit}
+	stderr := &cappedBuffer{limit: hubProbeOutputLimit}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	if probeCtx.Err() != nil && ctx.Err() == nil {
+		return errHubProbeTimeout
+	}
+	if err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = strings.TrimSpace(stdout.String())
+		}
+		if detail != "" {
+			return fmt.Errorf("restart config validation: %w: %s", err, detail)
+		}
+		return fmt.Errorf("restart config validation: %w", err)
+	}
+	report, err := hubendpoint.DecodeReport(strings.NewReader(stdout.String()))
+	if err != nil {
+		return fmt.Errorf("restart config validation: invalid endpoint report: %w", err)
+	}
+	if err := checkHubRestartEndpointIdentity(report); err != nil {
+		return err
+	}
+	return nil
+}
+
+func checkHubRestartEndpointIdentity(report hubendpoint.Report) error {
+	published := currentHubPublishedEndpoint()
+	if published.stateRoot != "" && report.HubStateRoot != published.stateRoot {
+		return fmt.Errorf("restart config validation: staged config selects hub_state_root %q, expected %q", report.HubStateRoot, published.stateRoot)
+	}
+	expectedConfig := published.configPath
+	if expectedConfig != "" && !published.configExists && report.ConfigExists {
+		if resolved, err := filepath.EvalSymlinks(expectedConfig); err == nil {
+			expectedConfig = resolved
+		}
+	}
+	if expectedConfig != "" && report.ConfigPath != expectedConfig {
+		return fmt.Errorf("restart config validation: staged config selects %q, expected %q", report.ConfigPath, expectedConfig)
+	}
+	return nil
 }
 
 // probeHubBinary runs the target's --version with a deadline, a closed stdin,

@@ -28,9 +28,11 @@ func TestHubRestartRefusesUnsupportedPlatform(t *testing.T) {
 	hubRestartSupported = func() bool { return false }
 	t.Cleanup(func() { hubRestartSupported = previous })
 
-	if _, err := hubRestart(context.Background(), appwire.HubRestartParams{}); !errors.Is(err, errInPlaceRestartUnsupported) {
+	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if !errors.Is(err, errInPlaceRestartUnsupported) {
 		t.Fatalf("hubRestart error = %v, want %v", err, errInPlaceRestartUnsupported)
 	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorInPlaceRestartUnsupported)
 }
 
 func TestHubRestartRefusesMissingLaunchPath(t *testing.T) {
@@ -41,10 +43,15 @@ func TestHubRestartRefusesMissingLaunchPath(t *testing.T) {
 	previousPath := hubLaunchEntrypoint
 	hubLaunchEntrypoint = ""
 	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	previousLaunchErr := errHubLaunchEntrypoint
+	errHubLaunchEntrypoint = nil
+	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
 
-	if _, err := hubRestart(context.Background(), appwire.HubRestartParams{}); err == nil {
-		t.Fatal("hubRestart accepted an empty launch path")
+	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if !errors.Is(err, errHubRestartLaunchPath) {
+		t.Fatalf("hubRestart error = %v, want %v", err, errHubRestartLaunchPath)
 	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorInPlaceRestartUnsupported)
 }
 
 func TestHubRestartRefusesNonEvenerTarget(t *testing.T) {
@@ -58,6 +65,282 @@ func TestHubRestartRefusesNonEvenerTarget(t *testing.T) {
 
 	if _, err := hubRestart(context.Background(), appwire.HubRestartParams{}); err == nil {
 		t.Fatal("hubRestart accepted a non-Evener binary")
+	}
+}
+
+func TestHubRestartRefusesRepointedMalformedConfigSymlink(t *testing.T) {
+	setBuild(t, "abc1234", "release")
+	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
+
+	previousSupported := hubRestartSupported
+	hubRestartSupported = func() bool { return true }
+	t.Cleanup(func() { hubRestartSupported = previousSupported })
+
+	dir := t.TempDir()
+	goodCfg := filepath.Join(dir, "good.toml")
+	badCfg := filepath.Join(dir, "bad.toml")
+	linkCfg := filepath.Join(dir, "hub.toml")
+	if err := os.WriteFile(goodCfg, []byte("addr = \"127.0.0.1:9180\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badCfg, []byte("addr = [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(badCfg, linkCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a real evener binary once per test binary (shared liveStackBinaries
+	// cache) so hubRestart executes the actual production `hub endpoint --json`
+	// TOML parser in the process's own cwd and environment.
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("abs repo root: %v", err)
+	}
+	bin := filepath.Join(liveStackBinaries(t, repoRoot), "evener")
+	previousPath := hubLaunchEntrypoint
+	hubLaunchEntrypoint = bin
+	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	previousLaunchErr := errHubLaunchEntrypoint
+	errHubLaunchEntrypoint = nil
+	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
+
+	// Launch through the relative config symlink from dir to prove cwd + symlink
+	// + env resolution match what syscall.Exec inherits.
+	t.Chdir(dir)
+	previousArgs := hubProcessArgs
+	hubProcessArgs = func() []string { return []string{bin, "hub", "--config", "./hub.toml"} }
+	t.Cleanup(func() { hubProcessArgs = previousArgs })
+
+	scheduled := 0
+	previousSchedule := scheduleHubRestartOnly
+	scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) { scheduled++ }
+	t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
+
+	_, err = hubRestart(context.Background(), appwire.HubRestartParams{})
+	if err == nil {
+		t.Fatal("hubRestart scheduled an exec despite repointed malformed hub.toml symlink")
+	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorRestartConfigInvalid)
+	if scheduled != 0 {
+		t.Fatalf("scheduled = %d, want 0 on malformed config symlink", scheduled)
+	}
+
+	// Repoint the symlink back to the valid config: hubRestart now succeeds.
+	if err := os.Remove(linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(goodCfg, linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if err != nil {
+		t.Fatalf("hubRestart with valid config symlink: %v", err)
+	}
+	if !resp.Restarting || scheduled != 1 {
+		t.Fatalf("resp=%+v scheduled=%d, want restarting=true scheduled=1", resp, scheduled)
+	}
+}
+
+func TestHubRestartRefusesMovedStateRootOrRepointedConfig(t *testing.T) {
+	setBuild(t, "abc1234", "release")
+	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
+
+	previousSupported := hubRestartSupported
+	hubRestartSupported = func() bool { return true }
+	t.Cleanup(func() { hubRestartSupported = previousSupported })
+
+	dir := t.TempDir()
+	stateA := filepath.Join(dir, "state-a")
+	stateB := filepath.Join(dir, "state-b")
+	goodCfg := filepath.Join(dir, "good.toml")
+	otherCfg := filepath.Join(dir, "other.toml")
+	linkCfg := filepath.Join(dir, "hub.toml")
+	writeTOML := func(path, addr, root string) {
+		t.Helper()
+		content := "addr = \"" + addr + "\"\nhub_state_root = \"" + root + "\"\n"
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTOML(goodCfg, "127.0.0.1:19180", stateA)
+	writeTOML(otherCfg, "127.0.0.1:19180", stateB)
+	if err := os.Symlink(goodCfg, linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	goodCanonical, err := filepath.EvalSymlinks(goodCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevPublished := setHubPublishedEndpoint(goodCanonical, stateA, true)
+	t.Cleanup(func() { restoreHubPublishedEndpoint(prevPublished) })
+
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("abs repo root: %v", err)
+	}
+	bin := filepath.Join(liveStackBinaries(t, repoRoot), "evener")
+	previousPath := hubLaunchEntrypoint
+	hubLaunchEntrypoint = bin
+	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	previousLaunchErr := errHubLaunchEntrypoint
+	errHubLaunchEntrypoint = nil
+	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
+
+	t.Chdir(dir)
+	previousArgs := hubProcessArgs
+	hubProcessArgs = func() []string { return []string{bin, "hub", "--config", "./hub.toml"} }
+	t.Cleanup(func() { hubProcessArgs = previousArgs })
+
+	scheduled := 0
+	previousSchedule := scheduleHubRestartOnly
+	scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) { scheduled++ }
+	t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
+
+	// 1. Repointing the config symlink to another valid TOML with a different
+	// hub_state_root must refuse with RestartConfigInvalid while staying attached.
+	if err := os.Remove(linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherCfg, linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	_, err = hubRestart(context.Background(), appwire.HubRestartParams{})
+	if err == nil {
+		t.Fatal("hubRestart scheduled exec after config symlink moved to a different hub_state_root")
+	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorRestartConfigInvalid)
+	if scheduled != 0 {
+		t.Fatalf("scheduled = %d, want 0 after symlink redirect", scheduled)
+	}
+
+	// 2. Same config symlink restored, but editing hub_state_root in place also refuses.
+	if err := os.Remove(linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(goodCfg, linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	writeTOML(goodCfg, "127.0.0.1:19180", stateB)
+	_, err = hubRestart(context.Background(), appwire.HubRestartParams{})
+	if err == nil {
+		t.Fatal("hubRestart scheduled exec after hub_state_root changed in place")
+	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorRestartConfigInvalid)
+	if scheduled != 0 {
+		t.Fatalf("scheduled = %d, want 0 after state root change", scheduled)
+	}
+
+	// 3. Listener change within the same canonical config and state root succeeds.
+	writeTOML(goodCfg, "127.0.0.1:19181", stateA)
+	resp, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if err != nil {
+		t.Fatalf("hubRestart after in-place listener change: %v", err)
+	}
+	if !resp.Restarting || scheduled != 1 {
+		t.Fatalf("resp=%+v scheduled=%d, want restarting=true scheduled=1", resp, scheduled)
+	}
+}
+
+func TestHubRestartForwardsAddrOverrideToEndpointValidation(t *testing.T) {
+	setBuild(t, "abc1234", "release")
+	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
+
+	previousSupported := hubRestartSupported
+	hubRestartSupported = func() bool { return true }
+	t.Cleanup(func() { hubRestartSupported = previousSupported })
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "hub.toml")
+	if err := os.WriteFile(cfgPath, []byte("hub_state_root = \""+filepath.Join(dir, "state")+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("abs repo root: %v", err)
+	}
+	bin := filepath.Join(liveStackBinaries(t, repoRoot), "evener")
+	previousPath := hubLaunchEntrypoint
+	hubLaunchEntrypoint = bin
+	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	previousLaunchErr := errHubLaunchEntrypoint
+	errHubLaunchEntrypoint = nil
+	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
+
+	// Empty EVENER_HUB_LISTEN_ADDR is invalid when no --addr flag overrides it,
+	// but startup accepts a valid --addr override under flag > env > config
+	// precedence. Staged endpoint validation must honor that same --addr.
+	t.Setenv("EVENER_HUB_LISTEN_ADDR", "")
+
+	cases := []struct {
+		name           string
+		ctx            context.Context
+		procArgs       []string
+		boundAddr      string
+		bindEphemeral  bool
+		wantEndpoint   []string
+		wantRestartArg string
+	}{
+		{
+			name:           "direct browser explicit --addr overrides empty env",
+			ctx:            context.Background(),
+			procArgs:       []string{bin, "hub", "--config", cfgPath, "--addr", "127.0.0.1:19180"},
+			wantEndpoint:   []string{"hub", "endpoint", "--json", "--config=" + cfgPath, "--addr=127.0.0.1:19180"},
+			wantRestartArg: "127.0.0.1:19180",
+		},
+		{
+			name:           "direct browser ephemeral :0 forwards bound port",
+			ctx:            context.Background(),
+			procArgs:       []string{bin, "hub", "--config=" + cfgPath, "-addr=127.0.0.1:0"},
+			boundAddr:      "127.0.0.1:43210",
+			bindEphemeral:  true,
+			wantEndpoint:   []string{"hub", "endpoint", "--json", "--config=" + cfgPath, "--addr=127.0.0.1:43210"},
+			wantRestartArg: "127.0.0.1:43210",
+		},
+		{
+			name:           "bridge origin ephemeral :0 keeps port zero",
+			ctx:            withHostRoutingOrigin(context.Background(), hostRoutingOriginBridge),
+			procArgs:       []string{bin, "hub", "--config", cfgPath, "--addr", "127.0.0.1:0"},
+			boundAddr:      "127.0.0.1:43210",
+			bindEphemeral:  true,
+			wantEndpoint:   []string{"hub", "endpoint", "--json", "--config=" + cfgPath, "--addr=127.0.0.1:0"},
+			wantRestartArg: "127.0.0.1:0",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hubUpdateMu = sync.Mutex{}
+			prevArgs := hubProcessArgs
+			hubProcessArgs = func() []string { return tc.procArgs }
+			t.Cleanup(func() { hubProcessArgs = prevArgs })
+			prevBound, prevEph := hubBoundAddr, hubBindWasEphemeral
+			hubBoundAddr, hubBindWasEphemeral = tc.boundAddr, tc.bindEphemeral
+			t.Cleanup(func() { hubBoundAddr, hubBindWasEphemeral = prevBound, prevEph })
+
+			var scheduledArgs []string
+			prevSchedule := scheduleHubRestartOnly
+			scheduleHubRestartOnly = func(_ context.Context, _ restartPin, _ string, args []string) {
+				scheduledArgs = append([]string(nil), args...)
+			}
+			t.Cleanup(func() { scheduleHubRestartOnly = prevSchedule })
+
+			resp, err := hubRestart(tc.ctx, appwire.HubRestartParams{})
+			if err != nil {
+				t.Fatalf("hubRestart(%s): %v", tc.name, err)
+			}
+			if !resp.Restarting {
+				t.Fatalf("resp.Restarting = false, want true")
+			}
+			if !strings.Contains(strings.Join(scheduledArgs, " "), tc.wantRestartArg) {
+				t.Fatalf("scheduledArgs = %q, want %q", scheduledArgs, tc.wantRestartArg)
+			}
+			restartArgs := hubRestartArgsForOrigin(tc.ctx, hubProcessArgs())
+			gotEndpoint := hubEndpointCommandArgs(restartArgs)
+			if strings.Join(gotEndpoint, "\x00") != strings.Join(tc.wantEndpoint, "\x00") {
+				t.Fatalf("hubEndpointCommandArgs(%q) = %q, want %q", restartArgs, gotEndpoint, tc.wantEndpoint)
+			}
+		})
 	}
 }
 
@@ -158,9 +441,11 @@ func TestHubRestartRefusesWhenUpdateInProgress(t *testing.T) {
 	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
 
 	hubUpdateMu.Lock()
-	if _, err := hubRestart(context.Background(), appwire.HubRestartParams{}); !errors.Is(err, errHubUpdateInProgress) {
+	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if !errors.Is(err, errHubUpdateInProgress) {
 		t.Fatalf("hubRestart error = %v, want %v", err, errHubUpdateInProgress)
 	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorUpdateInProgress)
 }
 
 func TestHubRestartAbortsWhenTargetChangesDuringProbe(t *testing.T) {
@@ -634,8 +919,72 @@ func TestHubRestartRPCIsRegistered(t *testing.T) {
 func writeProbeScript(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "evener")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+	endpointStub := ""
+	if strings.Contains(body, "evener ") && !strings.Contains(body, "sleep") {
+		endpointStub = "if [ \"$1\" = \"endpoint\" ] || [ \"$2\" = \"endpoint\" ]; then\n" +
+			"printf '%s\\n' '{\"schema_version\":1,\"state\":\"stopped\",\"config_path\":\"/tmp/hub.toml\",\"hub_state_root\":\"/tmp/state\",\"configured_listen_addr\":\"127.0.0.1:9180\",\"listen_source\":\"default\"}'\n" +
+			"exit 0\n" +
+			"fi\n"
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+endpointStub+body+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// assertEvenerErrorInfo asserts err carries the appwire discriminator the
+// controller branches on, without matching the refusal's prose.
+func assertEvenerErrorInfo(t *testing.T, err error, want appwire.ErrorInfo) {
+	t.Helper()
+	_, data := wireErrorData(t, err)
+	if data.EvenerErrorInfo != want {
+		t.Fatalf("evenerErrorInfo = %q, want %q", data.EvenerErrorInfo, want)
+	}
+}
+
+// TestHubRestartEntrypointFailureCarriesItsInPlaceRefusal pins the refusal
+// discriminator for a controller whose launch entrypoint could not be resolved:
+// the remote must read it as the in-place-restart arm it falls back from.
+func TestHubRestartEntrypointFailureCarriesItsInPlaceRefusal(t *testing.T) {
+	previousSupported := hubRestartSupported
+	hubRestartSupported = func() bool { return true }
+	previousEntrypoint, previousErr := hubLaunchEntrypoint, errHubLaunchEntrypoint
+	hubLaunchEntrypoint, errHubLaunchEntrypoint = "/opt/evener/bin/evener", errors.New("entrypoint resolution failed")
+	t.Cleanup(func() {
+		hubRestartSupported = previousSupported
+		hubLaunchEntrypoint, errHubLaunchEntrypoint = previousEntrypoint, previousErr
+	})
+	_, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if !errors.Is(err, errHubLaunchEntrypoint) {
+		t.Fatalf("hubRestart err = %v, want the entrypoint failure preserved", err)
+	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorInPlaceRestartUnsupported)
+}
+
+// TestHubRestartRefusalCarriesItsDiscriminatorOverRPC pins the bytes a remote
+// controller actually reads: the in-place-restart refusal crosses JSON-RPC with
+// its evenerErrorInfo discriminator intact.
+func TestHubRestartRefusalCarriesItsDiscriminatorOverRPC(t *testing.T) {
+	previousSupported := hubRestartSupported
+	hubRestartSupported = func() bool { return false }
+	t.Cleanup(func() { hubRestartSupported = previousSupported })
+
+	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{}), appsource.NewRegistry())
+	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+
+	var resp appwire.HubRestartResponse
+	err := client.Request(context.Background(), appwire.MethodEvenerHubRestart, appwire.HubRestartParams{}, &resp)
+	var wire appwire.WireError
+	if !errors.As(err, &wire) {
+		t.Fatalf("error = %T %v, want an appwire.WireError", err, err)
+	}
+	data, ok := wire.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("wire data = %#v, want the decoded error data object", wire.Data)
+	}
+	if data["evenerErrorInfo"] != string(appwire.ErrorInPlaceRestartUnsupported) {
+		t.Fatalf("evenerErrorInfo = %#v, want %q", data["evenerErrorInfo"], appwire.ErrorInPlaceRestartUnsupported)
+	}
 }
