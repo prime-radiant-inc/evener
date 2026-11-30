@@ -1,3 +1,4 @@
+import "../../../testing/cloneableBlob";
 import { type Thread, type ThreadCapabilities, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";

@@ -1929,6 +1929,10 @@ test("thread/start keeps its extended start budget when it carries an attachment
   const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });
   try {
     await connectReady(socket, client);
+    // Stop auto-replying to ping so the heartbeat ping waits behind the
+    // buffered thread/start upload past the 60s attachment budget up to the
+    // 180s launch deadline.
+    socket.autoInitialize = false;
     const started = client.request("thread/start", {
       cwd: "/tmp/upload-start",
       input: [{ type: "file", mediaType: "text/csv", name: "a.csv", data: "AAAA" }],
@@ -1937,17 +1941,21 @@ test("thread/start keeps its extended start budget when it carries an attachment
     const settled = trackSettled(started);
 
     // The upload budget is shorter than the start policy, so Math.max keeps
-    // the 180 s start deadline rather than shrinking it to 60 s.
-    await vi.advanceTimersByTimeAsync(ATTACHMENT_UPLOAD_TIMEOUT_MS);
-    expect(settled()).toBe(false);
-    await vi.advanceTimersByTimeAsync(START_REQUEST_TIMEOUT_MS - ATTACHMENT_UPLOAD_TIMEOUT_MS - 1);
+    // the 180 s start deadline and the heartbeat ping waits behind the upload
+    // past 60 s instead of retiring the socket early.
+    await vi.advanceTimersByTimeAsync(ATTACHMENT_UPLOAD_TIMEOUT_MS + 15_000);
     expect(settled()).toBe(false);
     expect(client.state).toBe("ready");
+    expect(socket.closeRequests).toEqual([]);
+    await vi.advanceTimersByTimeAsync(START_REQUEST_TIMEOUT_MS - ATTACHMENT_UPLOAD_TIMEOUT_MS - 15_000 - 1);
+    expect(settled()).toBe(false);
+    expect(client.state).toBe("ready");
+    expect(socket.closeRequests).toEqual([]);
 
     await vi.advanceTimersByTimeAsync(1);
     await rejected;
-    expect(client.state).toBe("ready");
-    expect(socket.closeRequests).toEqual([]);
+    expect(client.state).toBe("reconnecting");
+    expect(socket.closeRequests).toHaveLength(1);
   } finally {
     client.close();
   }

@@ -581,8 +581,7 @@ export class AppwireClient {
     const timeoutMs =
       opts?.timeoutMs ??
       (uploadTimeoutMs === undefined ? configuredTimeoutMs : Math.max(configuredTimeoutMs, uploadTimeoutMs));
-    const uploadDeadlineAt =
-      uploadTimeoutMs === undefined ? undefined : this.now() + (opts?.timeoutMs ?? uploadTimeoutMs);
+    const uploadDeadlineAt = uploadTimeoutMs === undefined ? undefined : this.now() + timeoutMs;
     const id = this.nextId++;
     return new Promise<MethodTypes[M]["result"]>((resolve, reject) => {
       const timer = setTimeout(() => {
