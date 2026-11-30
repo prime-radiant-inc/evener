@@ -2612,6 +2612,166 @@ describe("anchorToEnd", () => {
     }
   });
 
+  // An expanded run can put the reading line on a call summary with no leaf
+  // block. An older page inserting calls above that member moves it inside the
+  // row, and the correction shares the leaf path's iOS gesture deferral.
+  async function renderMemberAnchorRow() {
+    const geometry = {
+      width: 500,
+      viewportHeight: CONTAINER_HEIGHT,
+      rowHeights: [6000, 1000, 6000, 6000, 6000],
+      entryBoxes: {
+        "[data-member]": { top: 100, height: 40 },
+      },
+    };
+    const external = installTranscriptGeometry(
+      () => geometry,
+      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
+    );
+    const frames = holdReaderFrames();
+    const ref = createRef<VirtualListHandle>();
+    let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
+    let port: HTMLElement | undefined;
+    const readingPoint = () => {
+      const element = port;
+      if (!element) return undefined;
+      const rowElement = element.querySelector<HTMLElement>('[data-index="1"]');
+      const member = rowElement?.querySelector<HTMLElement>("[data-member]");
+      if (!rowElement || !member) return undefined;
+      const rect = member.getBoundingClientRect();
+      return {
+        row: 1,
+        id: "member-1",
+        offset: rect.top - element.getBoundingClientRect().top,
+        offsetInRow: rect.top - rowElement.getBoundingClientRect().top,
+        height: rect.height,
+        width: element.clientWidth,
+        viewport: element.clientHeight,
+      };
+    };
+    render(
+      <VirtualList
+        ref={ref}
+        dynamic
+        anchorToEnd
+        count={geometry.rowHeights.length}
+        estimateSize={() => 96}
+        getItemKey={(index) => `row-${index}`}
+        readingPoint={readingPoint}
+        onChange={(value) => {
+          instance = value;
+        }}
+        renderRow={(index) => (
+          <div>
+            <div data-call-above="" />
+            <div data-view-anchor-id={`member-${index}`} data-member="" />
+          </div>
+        )}
+      />,
+    );
+    const root = ref.current?.getScrollElement();
+    if (!root) throw new Error("the list port did not mount");
+    port = root;
+    const current = () => {
+      if (!instance) throw new Error("the virtualizer did not mount");
+      return instance;
+    };
+    try {
+      await act(async () => external.notify());
+    } catch (error) {
+      cleanup();
+      external.restore();
+      frames.restore();
+      throw error;
+    }
+    const scroll = async (offset: number) => {
+      await act(async () => {
+        root.scrollTop = offset;
+        fireEvent.scroll(root);
+      });
+    };
+    const grow = async () => {
+      geometry.rowHeights[1] = (geometry.rowHeights[1] ?? 0) + 100;
+      geometry.entryBoxes["[data-member]"].top += 100;
+      await act(async () => external.notify((target) => target.dataset.index === "1"));
+    };
+    return {
+      root,
+      current,
+      scroll,
+      grow,
+      restore: () => {
+        cleanup();
+        external.restore();
+        frames.restore();
+      },
+    };
+  }
+
+  test("a member-anchored row growing during an iOS fling defers until momentum settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const scene = await renderMemberAnchorRow();
+    try {
+      await scene.scroll(6100);
+      fireEvent.touchStart(scene.root);
+      fireEvent.touchEnd(scene.root);
+      await act(async () => vi.advanceTimersByTime(200));
+      // The fling still owns the port and lands inside the reading member.
+      await scene.scroll(6110);
+      expect(scene.current().isScrolling).toBe(true);
+
+      await scene.grow();
+      expect(scene.root.scrollTop).toBe(6110);
+
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6210);
+      expect(scene.current().scrollOffset).toBe(6210);
+    } finally {
+      scene.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  test("a member-anchored correction is dropped when the fling leaves the member", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoreUserAgent = installIosUserAgent();
+    const scene = await renderMemberAnchorRow();
+    try {
+      await scene.scroll(6100);
+      fireEvent.touchStart(scene.root);
+      fireEvent.touchEnd(scene.root);
+      await act(async () => vi.advanceTimersByTime(200));
+      // The fling carries the reading line above the member's own top.
+      await scene.scroll(6090);
+      expect(scene.current().isScrolling).toBe(true);
+
+      await scene.grow();
+      expect(scene.root.scrollTop).toBe(6090);
+
+      await act(async () => vi.advanceTimersByTime(200));
+      expect(scene.root.scrollTop).toBe(6090);
+      expect(scene.current().scrollOffset).toBe(6090);
+    } finally {
+      scene.restore();
+      restoreUserAgent();
+      vi.useRealTimers();
+    }
+  });
+
+  test("a member-anchored row growing on desktop corrects immediately", async () => {
+    const scene = await renderMemberAnchorRow();
+    try {
+      await scene.scroll(6100);
+      await scene.grow();
+      expect(scene.root.scrollTop).toBe(6200);
+      expect(scene.current().scrollOffset).toBe(6200);
+    } finally {
+      scene.restore();
+    }
+  });
+
   // TanStack keeps its own itemSizeCache across estimateSize callback changes.
   // A cached size from another width bucket or estimator must not survive, or
   // an offscreen row remounts at a stale estimate.

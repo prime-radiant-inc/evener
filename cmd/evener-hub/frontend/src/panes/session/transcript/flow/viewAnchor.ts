@@ -59,7 +59,10 @@ export function captureTopAnchor(position: ViewAnchorPosition): ViewAnchor {
 // Tools/Full, tools:<id>:… for a summary, run:<id> once it folds - so after
 // the literal id, match the source identity (sourceIdentity strips the view
 // prefixes) with the source index agreeing where the capture carries one,
-// then a folded run whose members carry the item (roborev on PR #947).
+// then a folded run whose members explicitly carry the item (roborev on PR
+// #947). Membership outranks the index fallback: a split-turn prepend can put
+// an unrelated item at the captured index while the run still names the call
+// the reader was on.
 export function positionForAnchor(
   anchor: { id: string; sourceIndex?: number },
   positions: readonly ViewAnchorPosition[],
@@ -78,17 +81,23 @@ export function positionForAnchor(
       (anchor.sourceIndex === undefined || position.sourceIndex === anchor.sourceIndex),
   );
   if (sameSource) return sameSource;
+  // A folded run's members are the entries it stands in for. Resolve them
+  // before the positional fallback: a prepend can occupy the captured source
+  // index, and the run's own member list still identifies the reader's call.
+  const member = positions.find((position) =>
+    position.members?.some((candidate) => candidate === anchorId || sourceIdentity(candidate) === identity),
+  );
+  if (member) return member;
   // A view change renames one source item: Intent names an action
   // `intent:<item id>` while Tools names the recorded item by its transcript
   // key. The projection's source index names the source item in every
-  // representation, so it resolves the pair their ids cannot.
+  // representation, so it resolves the pair their ids cannot when no member
+  // list names it.
   if (anchor.sourceIndex !== undefined) {
     const sameIndex = positions.find((position) => position.sourceIndex === anchor.sourceIndex);
     if (sameIndex) return sameIndex;
   }
-  return positions.find((position) =>
-    position.members?.some((member) => member === anchorId || sourceIdentity(member) === identity),
-  );
+  return undefined;
 }
 
 export function restoreTopAnchor(

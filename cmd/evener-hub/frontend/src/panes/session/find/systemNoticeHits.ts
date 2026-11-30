@@ -5,14 +5,11 @@
 // every row through these rules, so a counted match is always words on screen.
 import {
   attentionWarningNotice,
-  entryDisplayKey,
   type ItemModel,
   isErrorEvent,
   isInformationalWarning,
   isQuietYield,
   MEMORY_CONTEXT_EVENT_KIND,
-  type ProjectedEntry,
-  type ProjectedTurn,
   systemEventWords,
   type TranscriptDisplayConfigV1,
   type TurnModel,
@@ -25,8 +22,6 @@ import {
   isRoundTimingsItem,
   isScaffoldItem,
   noticeText,
-  renderSystemRunFor,
-  shouldGroup,
 } from "../transcript/messages/systemGrouping";
 import { FAILURE_FALLBACK_LABEL, failureText } from "../transcript/turnFailure";
 import { markdownAsRead } from "./messageText";
@@ -97,24 +92,13 @@ export interface SystemNoticePlacement {
   readonly opensIgnoreBaseline?: boolean;
 }
 
-export function systemNoticePlacement(
-  entry: ProjectedEntry,
-  turn: ProjectedTurn,
-  config: TranscriptDisplayConfigV1,
-): SystemNoticePlacement | null {
-  const item = entry.item;
+/** Where a notice rendered as its own row puts its words: a quiet line's
+ * Markdown or a scaffold's text sits behind its own disclosure, and a
+ * scaffold's notes snapshot ignores the expand-all baseline. The row plan has
+ * already decided the notice's grouping, so this reads the item alone rather
+ * than reclassifying the turn the row came from. */
+export function standaloneSystemNoticePlacement(item: ItemModel): SystemNoticePlacement | null {
   if (item.type !== "systemMessage") return null;
-  // Grouping reads the items TurnBlock actually renders (visibleItems), so a
-  // hook the metadata hides cannot split a run its reader never sees.
-  const run = renderSystemRunFor(turn.visibleItems, item.id, config.advanced);
-  if (run !== undefined && shouldGroup(run)) {
-    const leader = run.items[0];
-    if (leader === undefined) return {};
-    const leaderEntry = turn.entries.find(
-      (candidate) => candidate.kind !== "intent" && candidate.item.id === leader.id,
-    );
-    return { key: leaderEntry === undefined ? leader.id : entryDisplayKey(leaderEntry), opens: [leader.id] };
-  }
   if (isQuietYield(item) && systemEventWords(item).rendersMarkdown) {
     return { opens: [item.id], opensIgnoreBaseline: true };
   }

@@ -19,7 +19,6 @@ import {
   MEMORY_CONTEXT_EVENT_KIND,
   memoryContextEmptyText,
   type ProjectedEntry,
-  type ProjectedTurn,
   parseMemoryContext,
   projectThread,
   steeringNotificationFragments,
@@ -43,8 +42,8 @@ import { notificationCardsFor, notificationShownTexts } from "./notificationHits
 import {
   groupedSystemNoticePlacement,
   type SystemNoticePlacement,
+  standaloneSystemNoticePlacement,
   systemMessageTexts,
-  systemNoticePlacement,
   warningTexts,
 } from "./systemNoticeHits";
 import { holdsNeedle, toolCallTexts } from "./toolCallHits";
@@ -444,13 +443,10 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
         (rendered) => readable(rendered).includes(needle),
         ignoreGroupBaseline,
       );
-    // A thought opens its own row; no other rule applies to it.
-    else if (turn !== undefined && view.config !== undefined) {
-      // Placement reads only the items the row displays; this row already
-      // carries its turn's displayed (visibleItems) shape.
-      const placementTurn: ProjectedTurn = { id: turn.id, source: turn, entries: [], visibleItems: turn.items };
-      placement = systemNoticePlacement(entry, placementTurn, view.config);
-    }
+    // A thought opens its own row; no other rule applies to it. The row plan
+    // has already decided this notice's grouping, so a standalone notice's
+    // disclosure is read off the item the row renders.
+    else placement = standaloneSystemNoticePlacement(entry.item);
     const { id, callId, roundId } = entry.item;
     const itemId = entry.kind === "intent" ? entry.sourceItemId : id;
     const opensSession = dividerSpans(entry.item, version)?.flatMap((span) =>

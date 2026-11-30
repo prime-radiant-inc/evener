@@ -64,6 +64,27 @@ describe("positionForAnchor", () => {
     expect(positionForAnchor({ id: "intent:tool_a", sourceIndex: 4 }, positions)).toBe(positions[0]);
     expect(positionForAnchor({ id: "intent:tool_a" }, positions)).toBeUndefined();
   });
+
+  test("resolves a folded run's member before a prepended item at the captured source index", () => {
+    // An older split-turn page prepends a prompt and an adjacent read. The
+    // prompt lands at the captured call's old source index, while the call
+    // itself has folded into the run whose members still name it.
+    const positions: ViewAnchorPosition[] = [
+      position("key-prompt", 0, 4),
+      {
+        id: "tools:key-read-b:0",
+        sourceIndex: 6,
+        index: 1,
+        offset: 0,
+        isMessage: false,
+        members: ["key-read-a", "key-read-b"],
+      },
+    ];
+
+    expect(positionForAnchor({ id: "key-read-b", sourceIndex: 4 }, positions)).toBe(positions[1]);
+    // A view change with no identity or member match keeps the index fallback.
+    expect(positionForAnchor({ id: "intent:tool_a", sourceIndex: 4 }, positions)).toBe(positions[0]);
+  });
 });
 
 describe("unseenReplyLandingOffset", () => {

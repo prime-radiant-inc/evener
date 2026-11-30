@@ -169,8 +169,6 @@ function keyString(key: RowHeightCacheKey): string {
 export interface RowHeightCache {
   get(key: RowHeightCacheKey): number | undefined;
   set(key: RowHeightCacheKey, height: number): void;
-  readonly size: number;
-  clear(): void;
 }
 
 /** A least-recently-used map of measured row heights. A re-read counts as a
@@ -184,12 +182,6 @@ export function createRowHeightCache(maxEntries = 1000): RowHeightCache {
     },
     set(key, height) {
       entries.set(keyString(key), height);
-    },
-    get size() {
-      return entries.size;
-    },
-    clear() {
-      entries.clear();
     },
   };
 }

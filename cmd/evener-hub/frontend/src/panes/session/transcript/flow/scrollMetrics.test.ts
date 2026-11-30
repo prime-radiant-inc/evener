@@ -4,10 +4,8 @@ import {
   contentGrewBelowViewport,
   isAtBottom,
   isEndBelowFold,
-  isNearTop,
   isWithinLookahead,
   lookaheadThresholdPx,
-  NEAR_TOP_THRESHOLD_PX,
   readScrollMetrics,
   type ScrollMetrics,
   shouldAutoLoadOlder,
@@ -88,29 +86,6 @@ test("AT_BOTTOM_THRESHOLD_PX is the 4px default (rounding-safe, smaller than one
   expect(AT_BOTTOM_THRESHOLD_PX).toBe(4);
 });
 
-// isNearTop: legacy parity threshold (parity doc §15) - "scrollTop < 200
-// triggers older-turn paging".
-test("isNearTop: true below the 200px threshold", () => {
-  expect(isNearTop(199)).toBe(true);
-});
-
-test("isNearTop: false at exactly the 200px threshold (strict less-than, matching legacy)", () => {
-  expect(isNearTop(200)).toBe(false);
-});
-
-test("isNearTop: true at scrollTop 0", () => {
-  expect(isNearTop(0)).toBe(true);
-});
-
-test("isNearTop: accepts a custom threshold, overriding the 200px default", () => {
-  expect(isNearTop(150, 100)).toBe(false);
-  expect(isNearTop(50, 100)).toBe(true);
-});
-
-test("NEAR_TOP_THRESHOLD_PX is the legacy-matching 200px default", () => {
-  expect(NEAR_TOP_THRESHOLD_PX).toBe(200);
-});
-
 // The upward lookahead band: three viewports, never less than 1500px. The
 // near-top trigger alone pages too late for a fast upward flick - by the time
 // scrollTop is under 200px the reader has already outrun the page they are
@@ -132,11 +107,10 @@ test("isWithinLookahead: true at the very top", () => {
 });
 
 test("isWithinLookahead: true just inside the band, far past the 200px near-top edge", () => {
-  expect(isNearTop(1499)).toBe(false);
   expect(isWithinLookahead({ scrollTop: 1499, scrollHeight: 5000, clientHeight: 500 })).toBe(true);
 });
 
-test("isWithinLookahead: false at exactly the threshold (strict less-than, matching isNearTop)", () => {
+test("isWithinLookahead: false at exactly the threshold (strict less-than)", () => {
   expect(isWithinLookahead({ scrollTop: 1500, scrollHeight: 5000, clientHeight: 500 })).toBe(false);
 });
 

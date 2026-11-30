@@ -6,7 +6,6 @@
 export interface RecencyMap<V> {
   get(key: string): V | undefined;
   set(key: string, value: V): void;
-  readonly size: number;
   clear(): void;
 }
 
@@ -44,9 +43,6 @@ export function createRecencyMap<V>({ maxEntries, maxKeyCharacters }: RecencyMap
         entries.delete(oldest);
         characters -= oldest.length;
       }
-    },
-    get size() {
-      return entries.size;
     },
     clear() {
       entries.clear();

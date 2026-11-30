@@ -26,6 +26,7 @@ import {
   steeringNotificationFragments,
 } from "@evener/appwire-client";
 import { renderSystemRunFor, type SystemRun, shouldGroup } from "./messages/systemGrouping";
+import { isCurrentThought } from "./messages/thoughtState";
 import { hasVisibleTurnMeta } from "./messages/turnMeta";
 import { stableEntryKey } from "./stableEntryKey";
 import { foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
@@ -210,13 +211,6 @@ function isSuppressedEntry(entry: ProjectedEntry): boolean {
 /** An empty settled reply/thought renders nothing (AgentMessageItem's empty
  * finalize rule, ThinkBlock's removed-empty-thought rule); a live one keeps
  * its placeholder row. */
-/** ThinkBlock's own live rule: a thought is live only while the displayed turn
- * is still working and the thought is that turn's current tail. */
-function isCurrentThought(item: ItemModel, turnItems: readonly ItemModel[]): boolean {
-  if (turnItems.length === 0 || turnItems[turnItems.length - 1]?.id === item.id) return true;
-  return !turnItems.some((candidate) => candidate.id === item.id);
-}
-
 function isZeroRenderEntry(entry: ProjectedEntry, turnItems: readonly ItemModel[]): boolean {
   if (entry.kind === "thinking") {
     return !entry.live && joinedReasoningParagraphs(entry.item.reasoningSummaries).length === 0;

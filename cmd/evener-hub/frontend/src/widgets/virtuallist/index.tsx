@@ -862,6 +862,11 @@ export function VirtualList({
     return offset + recorded.viewport < instance.getTotalSize() - 4;
   };
 
+  // A touch, its momentum tail, or a fling owns the port on iOS: corrections
+  // wait for the settled offset instead of being written through the finger.
+  const iosGestureActive = (instance: Virtualizer<HTMLDivElement, HTMLDivElement>): boolean =>
+    isIosWebKit() && (iosTouchingRef.current || iosJustTouchEndedRef.current || instance.isScrolling);
+
   // The reading point can be a member of a row whose siblings above it grew:
   // an older page can insert calls into an expanded run. The member keeps its
   // place in the content but moves on screen, which keepsReadingEntry rejects.
@@ -871,7 +876,7 @@ export function VirtualList({
     item: { index: number; key: ItemKey },
     instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
     offset: number,
-  ): number | undefined => {
+  ): { element: HTMLElement; offsetInRow: number; adjustment: number } | undefined => {
     const port = instance.scrollElement;
     const recorded = readingPointRef.current;
     const block = readingBlockRef.current;
@@ -889,7 +894,28 @@ export function VirtualList({
     );
     if (!anchor) return undefined;
     const displacement = anchor.getBoundingClientRect().top - row.getBoundingClientRect().top - recorded.offsetInRow;
-    return Math.abs(displacement) <= 1 ? undefined : Math.round(displacement);
+    return Math.abs(displacement) <= 1
+      ? undefined
+      : { element: anchor, offsetInRow: recorded.offsetInRow, adjustment: Math.round(displacement) };
+  };
+
+  // A member correction shares the leaf path's deferral: while an iOS gesture
+  // owns the port, hold the member's recorded place and let the settled flush
+  // pay the displacement if the reader is still on that member.
+  const deferReadingAnchor = (
+    displacement: { element: HTMLElement; offsetInRow: number; adjustment: number },
+    instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+  ): boolean => {
+    if (!iosGestureActive(instance)) return false;
+    deferredCrossingRef.current ??= {
+      element: displacement.element,
+      offsetInRow: displacement.offsetInRow,
+      // The reading line sat inside the member when it was captured, so the
+      // member's recorded top is the line's floor: a fling above it carried
+      // the reader onto other content.
+      minLine: displacement.offsetInRow,
+    };
+    return true;
   };
 
   // A leaf block inside a backward crossing row moved because content above it
@@ -916,7 +942,7 @@ export function VirtualList({
     const displacement =
       block.element.getBoundingClientRect().top - rowElement.getBoundingClientRect().top - block.offsetInRow;
     if (Math.abs(displacement) <= 1) return false;
-    if (isIosWebKit() && (iosTouchingRef.current || iosJustTouchEndedRef.current || instance.isScrolling)) {
+    if (iosGestureActive(instance)) {
       // Keep the first baseline for the whole gesture: later measurements in
       // the same gesture measure the same leaf from the place it started.
       deferredCrossingRef.current ??= {
@@ -958,8 +984,9 @@ export function VirtualList({
         if (wasMeasured && item.start < offset && item.end > offset) {
           const anchorDisplacement = readingAnchorDisplacement(item, instance, offset);
           if (anchorDisplacement !== undefined) {
-            writeScroll(offset, { adjustments: anchorDisplacement, behavior: undefined }, instance);
-            instance.scrollOffset = Math.max(0, offset + anchorDisplacement);
+            if (deferReadingAnchor(anchorDisplacement, instance)) return false;
+            writeScroll(offset, { adjustments: anchorDisplacement.adjustment, behavior: undefined }, instance);
+            instance.scrollOffset = Math.max(0, offset + anchorDisplacement.adjustment);
             return false;
           }
           if (backward || _delta < 0) {
