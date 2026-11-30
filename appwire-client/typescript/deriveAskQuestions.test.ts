@@ -377,3 +377,24 @@ test("a delta that leaves an earlier ask_user item untouched does not re-parse i
     parse.mockRestore();
   }
 });
+
+test("surfaces outline question metadata for a body-omitted pending ask", () => {
+  const model: ThreadModel = {
+    askPending: true,
+    turns: [
+      turn("t1", [
+        askItem("i1", "t1", "call_1", {
+          argumentsJSON: undefined,
+          bodyOmitted: true,
+          outlineMeta: {
+            askUser: { questions: [{ header: "H1", question: "Q1?", optionLabels: ["A"] }] },
+          },
+        }),
+      ]),
+    ],
+  } as unknown as ThreadModel;
+
+  const refs = liveAskQuestions(model);
+  expect(refs).toHaveLength(1);
+  expect(refs[0]).toMatchObject({ key: "call_1:0", header: "H1", question: "Q1?", bodyOmitted: true });
+});

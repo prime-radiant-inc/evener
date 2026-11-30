@@ -12,6 +12,7 @@ import {
   workspaceStore,
 } from "../../../../shell/workspace";
 import { installLocalStorage, MemoryStorage } from "../../../../storageTestUtils";
+import { BodyHydrator } from "../../../../stores/bodyHydrator";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetThreadsStoreForTests } from "../../../../stores/threads";
 import { readModuleCss, topRuleBlock } from "../../../../styles/cssBlock";
@@ -570,6 +571,47 @@ describe("per-message fork affordance", () => {
     );
     // ...with the original text seeded into its composer draft (never auto-sent).
     expect(readDraft("local/child_1")).toBe("fix the bug");
+  });
+
+  test("forking from an omitted prompt requests the body and forks from the item key", async () => {
+    const user = userEvent.setup();
+    const fake = connectForkClient();
+    const positions: unknown[] = [];
+    fake.on("evener/thread/history/items/fetch", (params) => {
+      positions.push(...params.positions);
+      return { items: [] };
+    });
+    let called: unknown;
+    fake.on("thread/fork", (params) => {
+      called = params;
+      return { thread: forkWireThread(), originalInput: "fix the bug" };
+    });
+    const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_1" });
+    render(
+      <UserMessageItem
+        item={item({
+          text: "",
+          transcriptKey: "apptranscript-item-v2:turn_1:4:0",
+          position: { entry: 5, item: 0 },
+          version: 2,
+          bodyOmitted: true,
+        })}
+        turn={turn}
+        live={false}
+        sessionRef="ref_a"
+        hydrator={hydrator}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /fork from here/i }));
+
+    await waitFor(() => expect(positions).toEqual([{ entry: 5, item: 0 }]));
+    await waitFor(() =>
+      expect(called).toEqual({
+        ref: "ref_a",
+        sourceItemKey: "apptranscript-item-v2:turn_1:4:0",
+        deferInput: true,
+      }),
+    );
   });
 
   test("a failed fork surfaces an error toast and opens no pane", async () => {

@@ -8,7 +8,8 @@ import { useEntityViews } from "../../../transcriptDisplay/entityViews";
 
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
 import { hasErrorText, isExitOnly, parseArgs, scopedDisclosureId, str, toolExitCode } from "@evener/appwire-client";
-import { memo, useId, useLayoutEffect, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useState } from "react";
+import { layerHydratedItem } from "../../../stores/bodyHydrator";
 import { useThreadsStore } from "../../../stores/threads";
 import {
   disclosureScopeForSession,
@@ -28,11 +29,12 @@ import {
   holdsNeedle,
   toolCallTexts,
 } from "../find/toolCallHits";
+import { useBodyHydration, useBodyHydratorRevision } from "./bodyHydration";
 import { clipCodePoints } from "./clipCodePoints";
 import { FileOpenBesideButton, fileDocParams } from "./fileOpenBeside";
 import { ImageGallery } from "./flow/ImageGallery";
 import { OpenTranscriptButton } from "./openTranscript";
-import { statedIntentOf, ToolRow } from "./ToolRow";
+import { statedIntentOf, ToolBodyPlaceholder, ToolRow } from "./ToolRow";
 import styles from "./toolcallitem.module.css";
 import { type ToolRendererDescriptor, toolCallFailed, toolRendererFor } from "./toolRenderers";
 import { rowFromDelegateItem } from "./tools/subagentModule";
@@ -324,6 +326,22 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
     disclosureFallback,
     descriptor.foldByDefault ? { ignoreBaseline: true } : undefined,
   );
+  // An outlined row has identity and collapsed-row metadata only. Opening its
+  // disclosure is a demand for the body: pin it against eviction, ask as a
+  // high-priority disclosure read, and render the house placeholder until the
+  // body arrives. A collapsed row never asks.
+  const hydrator = useBodyHydration();
+  useBodyHydratorRevision(hydrator);
+  const omittedBody = item.bodyOmitted === true;
+  const hydratedItem = layerHydratedItem(item, hydrator);
+  const hydrating = expanded && omittedBody && hydrator?.bodyFor(item) === undefined;
+  const disclosureTranscriptKey = item.transcriptKey;
+  useEffect(() => {
+    if (hydrator === undefined || !expanded || !omittedBody || disclosureTranscriptKey === undefined) return;
+    hydrator.pin("disclosure", disclosureTranscriptKey);
+    hydrator.requestItems([item], "disclosure", true);
+    return () => hydrator.unpin("disclosure", disclosureTranscriptKey);
+  }, [hydrator, expanded, omittedBody, disclosureTranscriptKey, item]);
 
   // The descriptor's statusLine hook renders the row's standalone status
   // line in the slot below the summary; the delegate descriptor is the one
@@ -496,9 +514,15 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
           open, and a collapsed row costs nothing to render. */}
       {expanded && (
         <div id={bodyId} className={CLASS.body} data-testid="tool-call-body">
-          {showErrorText && <div className={CLASS.error}>{item.error}</div>}
-          {Body && <Body item={item} live={live} sessionRef={sessionRef} cwd={cwd} />}
-          <ImageGallery images={item.outputImages} size={descriptor.outputImageSize} />
+          {hydrating ? (
+            <ToolBodyPlaceholder />
+          ) : (
+            <>
+              {showErrorText && <div className={CLASS.error}>{hydratedItem.error}</div>}
+              {Body && <Body item={hydratedItem} live={live} sessionRef={sessionRef} cwd={cwd} />}
+              <ImageGallery images={hydratedItem.outputImages} size={descriptor.outputImageSize} />
+            </>
+          )}
         </div>
       )}
     </div>

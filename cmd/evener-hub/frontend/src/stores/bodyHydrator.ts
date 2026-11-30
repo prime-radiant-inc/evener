@@ -1,0 +1,847 @@
+// BodyHydrator owns the in-memory item bodies an outline transcript leaves
+// behind. Outline rows carry identity plus collapsed-row metadata; a body is
+// only fetched when a reader asks for one - a disclosure opening, a Find hit,
+// a live write, or a row inside the viewport window that has no disclosure to
+// open. It never writes into the thread model: callers layer resident bodies
+// over outline items at render/projection time.
+//
+// The wire transcript stays authoritative and every cache operation is
+// opportunistic. A cache read may save a network fetch; a cache write may
+// avoid the next one; neither can fail hydration.
+import type {
+  AppwireClientLike,
+  CachedItemBody,
+  CacheWriteOutcome,
+  ItemModel,
+  ThreadHistoryItemsFetchResponse,
+  ThreadItemOutlineMeta,
+  ThreadItemPosition,
+  TurnModel,
+} from "@evener/appwire-client";
+import { wireItemToModel } from "@evener/appwire-client";
+import type { EntryWriteAdmission } from "./entryWriteAdmission";
+import { positionKey, type TranscriptCachePort } from "./transcriptCachePort";
+
+/** RAM cap: hydrated bodies resident per session. */
+export const BODY_HYDRATOR_MAX_ITEMS = 200;
+/** RAM cap: encoded bytes resident per session. */
+export const BODY_HYDRATOR_MAX_BYTES = 16 * 1024 * 1024;
+/** A request waits this long so nearby requests share one RPC. */
+export const BODY_HYDRATOR_BATCH_MS = 16;
+/** The hub accepts at most this many positions in one bounded read. */
+export const BODY_HYDRATOR_MAX_BATCH = 64;
+export const BODY_HYDRATOR_MAX_CONCURRENT = 2;
+
+const STORAGE_STALL_MS = 2_000;
+const PREVIEW_LIMIT = 512;
+const MESSAGE_INLINE_LIMIT = 16 << 10;
+const SYSTEM_INLINE_LIMIT = 2 << 10;
+const COMMAND_ARGS_LIMIT = 2 << 10;
+const ASK_USER_ARGS_LIMIT = 16 << 10;
+const COMMAND_OUTPUT_LIMIT = 512;
+const COMMAND_RAW_LIMIT = 2 << 10;
+const REASONING_INLINE_LIMIT = 512;
+const FIRST_LINE_LIMIT = 256;
+const THOUGHT_PREVIEW_LIMIT = 120;
+
+export type BodyHydrationPriority = "visible" | "disclosure" | "overscan";
+export type BodyPinCategory = "disclosure" | "find" | "liveWrite";
+
+export interface BodyHydrationRequest {
+  position: ThreadItemPosition;
+  transcriptKey?: string;
+  version?: number;
+}
+
+interface PendingBodyRequest {
+  position: ThreadItemPosition;
+  transcriptKey?: string;
+  priority: BodyHydrationPriority;
+  sequence: number;
+  /** Deferred positions wait for the next coalescing window, not this flush. */
+  notBefore: number;
+  waiters: Array<(body: ItemModel | undefined) => void>;
+}
+
+interface ResidentBody {
+  item: ItemModel;
+  bytes: number;
+}
+
+export interface BodyHydratorOptions {
+  client: Pick<AppwireClientLike, "threadHistoryItemsFetch">;
+  incarnation: string;
+  threadId?: string;
+  ref?: string;
+  port?: TranscriptCachePort;
+  hubScope?: string;
+  cacheKey?: string;
+  requestedRefs?: readonly string[];
+  admission?: EntryWriteAdmission;
+  admissionOwner?: object;
+  maxItems?: number;
+  maxBytes?: number;
+  batchMs?: number;
+  maxBatch?: number;
+  maxConcurrent?: number;
+  storageStallMs?: number;
+  now?: () => number;
+}
+
+const PRIORITY_RANK: Record<BodyHydrationPriority, number> = {
+  visible: 0,
+  disclosure: 0,
+  overscan: 1,
+};
+
+const encoder = new TextEncoder();
+const STALLED = Symbol("stalled");
+
+function byteLength(text: string): number {
+  return encoder.encode(text).byteLength;
+}
+
+/** Truncates at a UTF-8 boundary, matching the producer's own preview rule. */
+function truncateUTF8(text: string, limit: number): string {
+  if (byteLength(text) <= limit) return text;
+  let used = 0;
+  let out = "";
+  for (const rune of text) {
+    const size = byteLength(rune);
+    if (used + size > limit) break;
+    used += size;
+    out += rune;
+  }
+  return out;
+}
+
+function markdownPlain(line: string): string {
+  return line
+    .trim()
+    .replace(/^[#> ]+/, "")
+    .replace(/\*\*|__|`|\*|_/g, "")
+    .trim();
+}
+
+function firstSubstantiveLine(text: string): string {
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const plain = markdownPlain(line);
+    if (plain === "") continue;
+    return truncateUTF8(plain, FIRST_LINE_LIMIT);
+  }
+  return "";
+}
+
+function lastMeaningfulThoughtLine(text: string): string {
+  const lines = text.split("\n");
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const plain = markdownPlain(lines[index] ?? "");
+    if (plain === "") continue;
+    return Array.from(plain).slice(0, THOUGHT_PREVIEW_LIMIT).join("");
+  }
+  return "";
+}
+
+function jsonByteLength(value: unknown): number {
+  if (value === undefined) return 0;
+  try {
+    return byteLength(JSON.stringify(value));
+  } catch {
+    return 0;
+  }
+}
+
+function parseJSON(value: string | undefined): Record<string, unknown> | undefined {
+  if (value === undefined || value === "") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function stringField(object: Record<string, unknown>, key: string): string | undefined {
+  const value = object[key];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function outlineMetaEmpty(meta: ThreadItemOutlineMeta): boolean {
+  return (
+    meta.firstSubstantiveLine === undefined &&
+    meta.thoughtCharCount === undefined &&
+    meta.thoughtPreview === undefined &&
+    meta.delegate === undefined &&
+    (meta.askUser?.questions?.length ?? 0) === 0 &&
+    (meta.watchRecords?.length ?? 0) === 0
+  );
+}
+
+function outlineWatchRecords(raw: unknown): ThreadItemOutlineMeta["watchRecords"] {
+  const object = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : undefined;
+  if (object === undefined) return undefined;
+  const entries = Array.isArray(object.watches)
+    ? object.watches
+    : Array.isArray(object.recent_watches)
+      ? object.recent_watches
+      : [object];
+  const records: NonNullable<ThreadItemOutlineMeta["watchRecords"]> = [];
+  for (const entry of entries) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const id = stringField(row, "watch_id");
+    if (id === undefined) continue;
+    records.push({
+      id,
+      state: stringField(row, "state"),
+      source: stringField(row, "source"),
+      condition: stringField(row, "condition"),
+      deliveries: typeof row.deliveries === "number" ? row.deliveries : undefined,
+      note: stringField(row, "note"),
+      endReason: stringField(row, "end_reason"),
+    });
+  }
+  return records.length > 0 ? records : undefined;
+}
+
+function outlineAskUser(argumentsJSON: string | undefined): ThreadItemOutlineMeta["askUser"] {
+  const args = parseJSON(argumentsJSON);
+  const entries = args === undefined ? undefined : args.questions;
+  if (!Array.isArray(entries)) return undefined;
+  const questions: NonNullable<NonNullable<ThreadItemOutlineMeta["askUser"]>["questions"]> = [];
+  for (const entry of entries) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const optionLabels = Array.isArray(row.options)
+      ? row.options.flatMap((option) => {
+          if (typeof option !== "object" || option === null) return [];
+          const label = stringField(option as Record<string, unknown>, "label");
+          return label === undefined ? [] : [label];
+        })
+      : undefined;
+    questions.push({
+      header: stringField(row, "header"),
+      question: stringField(row, "question"),
+      optionLabels,
+    });
+  }
+  return questions.length > 0 ? { questions } : undefined;
+}
+
+function outlineDelegate(output: string | undefined): ThreadItemOutlineMeta["delegate"] {
+  const parsed = parseJSON(output);
+  const delegateId = parsed === undefined ? undefined : stringField(parsed, "delegate_id");
+  if (parsed === undefined || delegateId === undefined) return undefined;
+  return {
+    delegateId,
+    transcriptRef: stringField(parsed, "transcript_ref"),
+    status: stringField(parsed, "status"),
+    reason: stringField(parsed, "reason"),
+    error: stringField(parsed, "error"),
+    exhaustionBudget: stringField(parsed, "exhaustion_budget"),
+    exhaustionLimit: typeof parsed.exhaustion_limit === "number" ? parsed.exhaustion_limit : undefined,
+    action: stringField(parsed, "action"),
+    runningInBackground: parsed.running_in_background === true,
+  };
+}
+
+/**
+ * Applies the wire's outline-stripping thresholds to one full live item.
+ * The result is a shallow copy; nested values are replaced rather than
+ * mutated, so a caller can keep rendering the full item.
+ */
+export function normalizeItemToOutline(item: ItemModel): ItemModel {
+  const outline: ItemModel = { ...item };
+  const meta: ThreadItemOutlineMeta = { ...(item.outlineMeta ?? {}) };
+  const textBytes = byteLength(item.text);
+
+  switch (item.type) {
+    case "agentMessage":
+    case "userMessage": {
+      if (item.type === "agentMessage") meta.firstSubstantiveLine = firstSubstantiveLine(item.text);
+      if (textBytes > MESSAGE_INLINE_LIMIT) {
+        outline.text = truncateUTF8(item.text, PREVIEW_LIMIT);
+        outline.bodyOmitted = true;
+        outline.bodyBytes = textBytes;
+      }
+      break;
+    }
+    case "steering": {
+      if (textBytes > MESSAGE_INLINE_LIMIT) {
+        outline.text = truncateUTF8(item.text.trim(), PREVIEW_LIMIT);
+        outline.bodyOmitted = true;
+        outline.bodyBytes = textBytes;
+      }
+      break;
+    }
+    case "systemMessage": {
+      const rawBytes = jsonByteLength(item.raw);
+      let stripped = false;
+      if (textBytes > SYSTEM_INLINE_LIMIT) {
+        outline.text = SCAFFOLD_EVENT_KINDS.has(item.eventKind ?? "") ? "" : truncateUTF8(item.text, PREVIEW_LIMIT);
+        stripped = true;
+      }
+      if (rawBytes > SYSTEM_INLINE_LIMIT) {
+        outline.raw = undefined;
+        stripped = true;
+      }
+      if (stripped) {
+        outline.bodyOmitted = true;
+        outline.bodyBytes = Math.max(textBytes, rawBytes);
+      }
+      break;
+    }
+    case "commandExecution": {
+      const argsBytes = byteLength(item.argumentsJSON ?? "");
+      const outputBytes = byteLength(item.output ?? "");
+      const rawBytes = jsonByteLength(item.raw);
+      const argsLimit = item.toolName === "ask_user" ? ASK_USER_ARGS_LIMIT : COMMAND_ARGS_LIMIT;
+      let stripped = false;
+      if (argsBytes > argsLimit) {
+        outline.argumentsJSON = "";
+        stripped = true;
+      }
+      if (outputBytes > COMMAND_OUTPUT_LIMIT) {
+        outline.output = "";
+        stripped = true;
+      }
+      if (rawBytes > COMMAND_RAW_LIMIT) {
+        outline.raw = undefined;
+        stripped = true;
+      }
+      outline.bodyOmitted = stripped;
+      if (stripped) outline.bodyBytes = Math.max(argsBytes, outputBytes, rawBytes);
+      outline.argumentsJSON = outline.argumentsJSON ?? "";
+      meta.delegate = outlineDelegate(item.output) ?? meta.delegate;
+      meta.askUser = outlineAskUser(item.argumentsJSON) ?? meta.askUser;
+      meta.watchRecords = outlineWatchRecords(item.raw) ?? meta.watchRecords;
+      break;
+    }
+    case "reasoning": {
+      if (textBytes > REASONING_INLINE_LIMIT) {
+        meta.thoughtCharCount = Array.from(item.text).length;
+        meta.thoughtPreview = lastMeaningfulThoughtLine(item.text);
+        outline.text = "";
+        outline.bodyOmitted = true;
+        outline.bodyBytes = textBytes;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  if (!outlineMetaEmpty(meta)) outline.outlineMeta = meta;
+  return outline;
+}
+
+const SCAFFOLD_EVENT_KINDS = new Set([
+  "system_prompt",
+  "compaction",
+  "context_compaction",
+  "notes_context",
+  "memory_context",
+]);
+
+/** Layers a resident body over an outline item without mutating either. */
+export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | undefined): ItemModel {
+  const body = hydrator?.bodyFor(item);
+  if (body === undefined) return item;
+  return {
+    ...body,
+    id: item.id,
+    turnId: item.turnId,
+    transcriptKey: item.transcriptKey ?? body.transcriptKey,
+    position: item.position ?? body.position,
+    version: item.version ?? body.version,
+    outlineMeta: item.outlineMeta ?? body.outlineMeta,
+    bodyOmitted: false,
+  };
+}
+
+/** Layers resident bodies over a whole turn list, preserving untouched turns. */
+export function layerHydratedTurns(turns: readonly TurnModel[], hydrator: BodyHydrator | undefined): TurnModel[] {
+  if (hydrator === undefined) return turns as TurnModel[];
+  let changed = false;
+  const next = turns.map((turn) => {
+    let itemsChanged = false;
+    const items = turn.items.map((item) => {
+      const layered = layerHydratedItem(item, hydrator);
+      if (layered !== item) itemsChanged = true;
+      return layered;
+    });
+    if (!itemsChanged) return turn;
+    changed = true;
+    return { ...turn, items };
+  });
+  return changed ? next : (turns as TurnModel[]);
+}
+
+/**
+ * Per-session body store and fetch scheduler. One instance serves one
+ * incarnation of one session; a new incarnation starts a new instance.
+ */
+export class BodyHydrator {
+  readonly #client: Pick<AppwireClientLike, "threadHistoryItemsFetch">;
+  readonly #incarnation: string;
+  readonly #threadId: string | undefined;
+  readonly #ref: string | undefined;
+  readonly #port: TranscriptCachePort | undefined;
+  readonly #hubScope: string | undefined;
+  readonly #cacheKey: string | undefined;
+  readonly #requestedRefs: readonly string[];
+  readonly #admission: EntryWriteAdmission | undefined;
+  readonly #admissionOwner: object;
+  readonly #maxItems: number;
+  readonly #maxBytes: number;
+  readonly #batchMs: number;
+  readonly #maxBatch: number;
+  readonly #maxConcurrent: number;
+  readonly #storageStallMs: number;
+  readonly #now: () => number;
+  readonly #bodies = new Map<string, ResidentBody>();
+  readonly #pending = new Map<string, PendingBodyRequest>();
+  readonly #pins = new Map<BodyPinCategory, Set<string>>();
+  readonly #listeners = new Set<() => void>();
+  #bytes = 0;
+  #inFlight = 0;
+  #sequence = 0;
+  #revision = 0;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #closed = false;
+
+  constructor(options: BodyHydratorOptions) {
+    this.#client = options.client;
+    this.#incarnation = options.incarnation;
+    this.#threadId = options.threadId;
+    this.#ref = options.ref;
+    this.#port = options.port;
+    this.#hubScope = options.hubScope;
+    this.#cacheKey = options.cacheKey;
+    this.#requestedRefs = options.requestedRefs ?? [];
+    this.#admission = options.admission;
+    this.#admissionOwner = options.admissionOwner ?? {};
+    this.#maxItems = options.maxItems ?? BODY_HYDRATOR_MAX_ITEMS;
+    this.#maxBytes = options.maxBytes ?? BODY_HYDRATOR_MAX_BYTES;
+    this.#batchMs = options.batchMs ?? BODY_HYDRATOR_BATCH_MS;
+    this.#maxBatch = options.maxBatch ?? BODY_HYDRATOR_MAX_BATCH;
+    this.#maxConcurrent = options.maxConcurrent ?? BODY_HYDRATOR_MAX_CONCURRENT;
+    this.#storageStallMs = options.storageStallMs ?? STORAGE_STALL_MS;
+    this.#now = options.now ?? Date.now;
+  }
+
+  get revision(): number {
+    return this.#revision;
+  }
+
+  get remainingPositions(): readonly ThreadItemPosition[] {
+    return [...this.#pending.values()].sort((a, b) => a.sequence - b.sequence).map((pending) => pending.position);
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  /** A resident body for this item, or undefined when it must be fetched. */
+  bodyFor(item: Pick<ItemModel, "transcriptKey" | "version">): ItemModel | undefined {
+    const transcriptKey = item.transcriptKey;
+    if (transcriptKey === undefined) return undefined;
+    const resident = this.#bodies.get(transcriptKey);
+    if (resident === undefined) return undefined;
+    if ((resident.item.version ?? 0) < (item.version ?? 0)) return undefined;
+    // Map insertion order is the LRU order.
+    this.#bodies.delete(transcriptKey);
+    this.#bodies.set(transcriptKey, resident);
+    return resident.item;
+  }
+
+  isPending(item: Pick<ItemModel, "transcriptKey" | "position">): boolean {
+    if (item.position !== undefined && this.#pending.has(positionKey(item.position))) return true;
+    if (item.transcriptKey === undefined) return false;
+    for (const pending of this.#pending.values()) {
+      if (pending.transcriptKey === item.transcriptKey) return true;
+    }
+    return false;
+  }
+
+  pin(category: BodyPinCategory, transcriptKey: string): void {
+    let keys = this.#pins.get(category);
+    if (keys === undefined) {
+      keys = new Set();
+      this.#pins.set(category, keys);
+    }
+    keys.add(transcriptKey);
+  }
+
+  unpin(category: BodyPinCategory, transcriptKey: string): void {
+    const keys = this.#pins.get(category);
+    if (keys === undefined) return;
+    keys.delete(transcriptKey);
+    if (keys.size === 0) this.#pins.delete(category);
+  }
+
+  isPinned(category: BodyPinCategory, transcriptKey: string): boolean {
+    return this.#pins.get(category)?.has(transcriptKey) === true;
+  }
+
+  request(
+    requests: readonly BodyHydrationRequest[],
+    priority: BodyHydrationPriority = "visible",
+    immediate = false,
+  ): void {
+    if (this.#closed || requests.length === 0) return;
+    if (priority !== "disclosure") this.#dropQueuedOverscan();
+    let added = false;
+    for (const request of requests) {
+      const key = positionKey(request.position);
+      const existing = this.#pending.get(key);
+      if (existing !== undefined) {
+        if (PRIORITY_RANK[priority] < PRIORITY_RANK[existing.priority]) existing.priority = priority;
+        continue;
+      }
+      if (this.#residentCovers(request.transcriptKey, request.version)) continue;
+      this.#pending.set(key, {
+        position: request.position,
+        transcriptKey: request.transcriptKey,
+        priority,
+        sequence: this.#sequence++,
+        notBefore: 0,
+        waiters: [],
+      });
+      added = true;
+    }
+    if (!added) return;
+    if (immediate) this.#flush();
+    else this.#schedule();
+  }
+
+  requestItems(
+    items: readonly Pick<ItemModel, "position" | "transcriptKey" | "version">[],
+    priority: BodyHydrationPriority = "visible",
+    immediate = false,
+  ): void {
+    const requests = items.flatMap((item): BodyHydrationRequest[] =>
+      item.position === undefined
+        ? []
+        : [{ position: item.position, transcriptKey: item.transcriptKey, version: item.version }],
+    );
+    this.request(requests, priority, immediate);
+  }
+
+  /** Resolves with the full body, or undefined when the position is gone. */
+  ensureBody(item: Pick<ItemModel, "position" | "transcriptKey" | "version">): Promise<ItemModel | undefined> {
+    const resident = this.bodyFor(item);
+    if (resident !== undefined) return Promise.resolve(resident);
+    if (item.position === undefined) return Promise.resolve(undefined);
+    const key = positionKey(item.position);
+    const existing = this.#pending.get(key);
+    if (existing !== undefined) {
+      return new Promise((resolve) => {
+        existing.waiters.push(resolve);
+      });
+    }
+    return new Promise((resolve) => {
+      this.request(
+        [{ position: item.position as ThreadItemPosition, transcriptKey: item.transcriptKey, version: item.version }],
+        "visible",
+      );
+      const pending = this.#pending.get(key);
+      if (pending === undefined) {
+        resolve(this.bodyFor(item));
+        return;
+      }
+      pending.waiters.push(resolve);
+    });
+  }
+
+  /** Adopts already-full items (live writes, complete tool results). */
+  remember(items: readonly ItemModel[], options: { pin?: "liveWrite" } = {}): void {
+    let changed = false;
+    for (const item of items) {
+      if (item.transcriptKey === undefined) continue;
+      if (this.#admit(item)) changed = true;
+      if (options.pin === "liveWrite") this.pin("liveWrite", item.transcriptKey);
+    }
+    if (changed) this.#notify();
+  }
+
+  close(): void {
+    this.#closed = true;
+    if (this.#timer !== undefined) {
+      clearTimeout(this.#timer);
+      this.#timer = undefined;
+    }
+    for (const pending of this.#pending.values()) {
+      for (const resolve of pending.waiters) resolve(undefined);
+    }
+    this.#pending.clear();
+    this.#bodies.clear();
+    this.#bytes = 0;
+    this.#listeners.clear();
+  }
+
+  #residentCovers(transcriptKey: string | undefined, version: number | undefined): boolean {
+    if (transcriptKey === undefined) return false;
+    const resident = this.#bodies.get(transcriptKey);
+    return resident !== undefined && (resident.item.version ?? 0) >= (version ?? 0);
+  }
+
+  #dropQueuedOverscan(): void {
+    for (const [key, pending] of [...this.#pending]) {
+      if (pending.priority !== "overscan") continue;
+      this.#pending.delete(key);
+      for (const resolve of pending.waiters) resolve(undefined);
+    }
+  }
+
+  #schedule(): void {
+    if (this.#timer !== undefined || this.#closed) return;
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      this.#flush();
+    }, this.#batchMs);
+  }
+
+  #flush(): void {
+    if (this.#closed) return;
+    while (this.#inFlight < this.#maxConcurrent) {
+      const batch = this.#takeBatch();
+      if (batch.length === 0) return;
+      this.#inFlight += 1;
+      void this.#runBatch(batch).finally(() => {
+        this.#inFlight -= 1;
+        this.#flush();
+      });
+    }
+  }
+
+  #takeBatch(): PendingBodyRequest[] {
+    const now = this.#now();
+    const ready = [...this.#pending.entries()]
+      .filter(([, pending]) => pending.notBefore <= now)
+      .sort(
+        ([, left], [, right]) =>
+          PRIORITY_RANK[left.priority] - PRIORITY_RANK[right.priority] || left.sequence - right.sequence,
+      )
+      .slice(0, this.#maxBatch);
+    for (const [key] of ready) this.#pending.delete(key);
+    return ready.map(([, pending]) => pending);
+  }
+
+  async #runBatch(batch: PendingBodyRequest[]): Promise<void> {
+    let misses = batch;
+    const residentChanged = new Set<ItemModel>();
+    if (this.#port !== undefined && this.#hubScope !== undefined && this.#cacheKey !== undefined) {
+      const keys = batch.flatMap((pending) => (pending.transcriptKey === undefined ? [] : [pending.transcriptKey]));
+      if (keys.length > 0) {
+        try {
+          const found = await this.#port.getBodies(this.#hubScope, this.#cacheKey, keys);
+          const resolved = new Set<string>();
+          for (const pending of batch) {
+            if (pending.transcriptKey === undefined) continue;
+            const cached = found.get(pending.transcriptKey);
+            if (cached === undefined) continue;
+            if (this.#admit(cached.item)) residentChanged.add(cached.item);
+            resolved.add(positionKey(pending.position));
+            this.#resolve(pending, cached.item);
+          }
+          if (resolved.size > 0) misses = batch.filter((pending) => !resolved.has(positionKey(pending.position)));
+        } catch {
+          // A cache fault leaves every position to the authoritative read.
+        }
+      }
+    }
+    if (misses.length > 0) await this.#fetchBatch(misses, residentChanged);
+    if (residentChanged.size > 0) this.#notify();
+  }
+
+  async #fetchBatch(batch: PendingBodyRequest[], residentChanged: Set<ItemModel>): Promise<void> {
+    let response: ThreadHistoryItemsFetchResponse;
+    try {
+      response = await this.#client.threadHistoryItemsFetch({
+        ...(this.#threadId === undefined ? {} : { threadId: this.#threadId }),
+        ...(this.#ref === undefined ? {} : { ref: this.#ref }),
+        incarnation: this.#incarnation,
+        positions: batch.map((pending) => pending.position),
+      });
+    } catch {
+      for (const pending of batch) this.#resolve(pending, undefined);
+      return;
+    }
+    const byPosition = new Map<string, ItemModel>();
+    const byKey = new Map<string, ItemModel>();
+    const fetched: ItemModel[] = [];
+    for (const wire of response.items ?? []) {
+      const item = wireItemToModel(wire);
+      if (item.transcriptKey !== undefined) byKey.set(item.transcriptKey, item);
+      if (item.position !== undefined) byPosition.set(positionKey(item.position), item);
+      if (this.#admit(item)) residentChanged.add(item);
+      fetched.push(item);
+    }
+    const missing = new Set((response.missingPositions ?? []).map(positionKey));
+    const resolved = new Set<string>();
+    for (const pending of batch) {
+      const key = positionKey(pending.position);
+      const body =
+        byPosition.get(key) ?? (pending.transcriptKey === undefined ? undefined : byKey.get(pending.transcriptKey));
+      if (body !== undefined) {
+        resolved.add(key);
+        this.#resolve(pending, body);
+        continue;
+      }
+      if (missing.has(key)) {
+        resolved.add(key);
+        this.#resolve(pending, undefined);
+      }
+    }
+    for (const pending of batch) {
+      if (resolved.has(positionKey(pending.position))) continue;
+      this.#requeue(pending);
+    }
+    if (fetched.length > 0) this.#persist(fetched);
+  }
+
+  #requeue(pending: PendingBodyRequest): void {
+    if (this.#closed) {
+      this.#resolve(pending, undefined);
+      return;
+    }
+    // A continuation waits for the next coalescing window so a burst of
+    // deferrals cannot spin the hydrator in a tight fetch loop.
+    pending.notBefore = this.#now() + this.#batchMs;
+    this.#pending.set(positionKey(pending.position), pending);
+    this.#schedule();
+  }
+
+  #resolve(pending: PendingBodyRequest, body: ItemModel | undefined): void {
+    for (const resolve of pending.waiters) resolve(body);
+    pending.waiters = [];
+  }
+
+  #admit(item: ItemModel): boolean {
+    const transcriptKey = item.transcriptKey;
+    if (transcriptKey === undefined) return false;
+    const existing = this.#bodies.get(transcriptKey);
+    if (existing !== undefined && (existing.item.version ?? 0) > (item.version ?? 0)) return false;
+    const bytes = byteLength(JSON.stringify(item));
+    if (existing !== undefined) {
+      this.#bytes -= existing.bytes;
+      this.#bodies.delete(transcriptKey);
+    }
+    this.#bodies.set(transcriptKey, { item, bytes });
+    this.#bytes += bytes;
+    this.#enforceCaps();
+    return true;
+  }
+
+  #enforceCaps(): void {
+    while (this.#bodies.size > this.#maxItems || this.#bytes > this.#maxBytes) {
+      let victim: string | undefined;
+      for (const key of this.#bodies.keys()) {
+        if (!this.#pinnedKey(key)) {
+          victim = key;
+          break;
+        }
+      }
+      if (victim === undefined) return;
+      const resident = this.#bodies.get(victim);
+      if (resident !== undefined) this.#bytes -= resident.bytes;
+      this.#bodies.delete(victim);
+    }
+  }
+
+  #pinnedKey(transcriptKey: string): boolean {
+    for (const keys of this.#pins.values()) {
+      if (keys.has(transcriptKey)) return true;
+    }
+    return false;
+  }
+
+  #persist(items: readonly ItemModel[]): void {
+    if (this.#port === undefined || this.#hubScope === undefined || this.#cacheKey === undefined) return;
+    const persistable = items.filter((item) => item.transcriptKey !== undefined && item.ephemeralFlush !== true);
+    if (persistable.length === 0) return;
+    for (const item of persistable) {
+      if (item.transcriptKey !== undefined) this.pin("liveWrite", item.transcriptKey);
+    }
+    void this.#writeBodies(persistable);
+  }
+
+  async #writeBodies(items: readonly ItemModel[]): Promise<void> {
+    const port = this.#port;
+    const hubScope = this.#hubScope;
+    const cacheKey = this.#cacheKey;
+    if (port === undefined || hubScope === undefined || cacheKey === undefined) return;
+    const entries = items.map((item) => ({
+      key: item as object,
+      bytes: byteLength(JSON.stringify(item)),
+    }));
+    if (this.#admission !== undefined) {
+      const retained = this.#admission.retain(entries, this.#admissionOwner, "writing");
+      if (!retained) {
+        this.#releaseWritePins(items);
+        return;
+      }
+    }
+    try {
+      const fence = await port.readFence(hubScope, this.#requestedRefs);
+      const bodies: CachedItemBody[] = items.flatMap((item) =>
+        item.transcriptKey === undefined
+          ? []
+          : [
+              {
+                transcriptKey: item.transcriptKey,
+                version: item.version ?? 0,
+                item,
+                encodedBytes: byteLength(JSON.stringify(item)),
+                accessedAt: this.#now(),
+              },
+            ],
+      );
+      const outcome = await this.#withStall(port.putBodies(hubScope, cacheKey, bodies, fence, this.#requestedRefs));
+      if (outcome === STALLED) return;
+    } catch {
+      // Storage is opportunistic; the resident body already hydrated the reader.
+    } finally {
+      if (this.#admission !== undefined) this.#admission.release(entries, this.#admissionOwner);
+      this.#releaseWritePins(items);
+    }
+  }
+
+  async #withStall(promise: Promise<CacheWriteOutcome>): Promise<CacheWriteOutcome | typeof STALLED> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<typeof STALLED>((resolve) => {
+          timer = setTimeout(() => resolve(STALLED), this.#storageStallMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  #releaseWritePins(items: readonly ItemModel[]): void {
+    for (const item of items) {
+      if (item.transcriptKey !== undefined) this.unpin("liveWrite", item.transcriptKey);
+    }
+  }
+
+  #notify(): void {
+    this.#revision += 1;
+    for (const listener of [...this.#listeners]) {
+      try {
+        listener();
+      } catch {
+        // A subscriber fault must not fail the hydration that committed.
+      }
+    }
+  }
+}

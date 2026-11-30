@@ -120,14 +120,17 @@ export function delegateOutputHasCard(parsed: Record<string, unknown> | undefine
 // - intent-less tool calls: a whitespace-only description is ABSENCE, not a
 //   step - the same statedIntentOf rule the main transcript's tool row
 //   applies, so a line is a quote on one surface iff it is on the other.
-function deriveQuotes(items: ItemModel[]): Quote[] {
+export function deriveQuotes(items: ItemModel[]): Quote[] {
   const out: Quote[] = [];
   for (const it of items) {
     if (it.eventKind === "round_timings") continue;
     if (it.type === "agentMessage") {
       // Messages quote as plain text: a final report's markdown structure
       // ("## Summary", "**Fixed**") is noise on a one-line glance.
-      const text = plainQuoteLine(it.text);
+      // An outlined message carries its one-line digest beside the stripped
+      // body, so the quote survives until the full body is fetched.
+      const source = it.text !== "" ? it.text : (it.outlineMeta?.firstSubstantiveLine ?? "");
+      const text = plainQuoteLine(source);
       if (text !== "") out.push({ id: it.id, text, msg: true, startedAt: it.startedAt, completedAt: it.completedAt });
       continue;
     }
@@ -378,20 +381,23 @@ export function rowFromDelegateItem(
   row: Omit<SubagentRow, "rowKey">;
 } | null {
   const parsed = parseJSONObject(item.output);
-  const status = parsed ? str(parsed, "status") : undefined;
-  const delegateId = parsed ? str(parsed, "delegate_id") : undefined;
+  const outlined = item.outlineMeta?.delegate;
+  const status = (parsed ? str(parsed, "status") : undefined) ?? outlined?.status;
+  const delegateId = (parsed ? str(parsed, "delegate_id") : undefined) ?? outlined?.delegateId;
   // A settled activation-only result is historical data, not a stable
   // delegate control identity. Keep an in-flight call-keyed placeholder, but
   // never turn job_id into a delegate row.
-  if (!delegateOutputHasCard(parsed)) return null;
-  const transcriptRef = parsed ? str(parsed, "transcript_ref") : undefined;
+  if (!delegateOutputHasCard(parsed) && outlined?.delegateId === undefined) return null;
+  const transcriptRef = (parsed ? str(parsed, "transcript_ref") : undefined) ?? outlined?.transcriptRef;
   // The tool output's reason is a code; the card and its receipt say it in
   // words (#3327).
   const ending = parsed
     ? delegateEndingText({ outcome: status, reason: str(parsed, "reason"), error: str(parsed, "error") })
-    : undefined;
-  const exhaustionBudget = parsed ? str(parsed, "exhaustion_budget") : undefined;
-  const exhaustionLimit = parsed && typeof parsed.exhaustion_limit === "number" ? parsed.exhaustion_limit : undefined;
+    : delegateEndingText({ outcome: outlined?.status, reason: outlined?.reason, error: outlined?.error });
+  const exhaustionBudget = (parsed ? str(parsed, "exhaustion_budget") : undefined) ?? outlined?.exhaustionBudget;
+  const exhaustionLimit =
+    (parsed && typeof parsed.exhaustion_limit === "number" ? parsed.exhaustion_limit : undefined) ??
+    outlined?.exhaustionLimit;
   const fallbackRowKey = resolveRowKey(undefined, item.callId ?? item.id);
   const rowKey = resolveRowKey(delegateId, item.callId ?? item.id);
   return {
@@ -457,7 +463,9 @@ registerToolRenderer({
     const parsed = parseJSONObject(item.output);
     // Same stable-identity gate as rowFromDelegateItem: an activation-only
     // job_id result has no child transcript worth opening from here.
-    if (!parsed || !str(parsed, "delegate_id")) return undefined;
+    if (!parsed || !str(parsed, "delegate_id")) {
+      return item.outlineMeta?.delegate?.delegateId === undefined ? undefined : item.outlineMeta.delegate.transcriptRef;
+    }
     return str(parsed, "transcript_ref");
   },
   body: DelegateBody,

@@ -16,10 +16,12 @@ import type { ItemModel } from "@evener/appwire-client";
 import { sessionActionError } from "@evener/appwire-client";
 import { memo, type ReactNode, useState } from "react";
 import { workspaceStore } from "../../../../shell/workspace";
+import type { BodyHydrator } from "../../../../stores/bodyHydrator";
 import { threadsStore } from "../../../../stores/threads";
 import { IconButton, SpeakerAvatar, type SpeakerAvatarSpeaker, Tooltip, useToasts } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { writeDraft } from "../../composer/draft";
+import { useBodyHydration } from "../bodyHydration";
 import { FileAttachmentList } from "../flow/FileAttachmentList";
 import { ImageGallery } from "../flow/ImageGallery";
 import { type ItemRenderProps, ignoringTurn, registerItemRenderer } from "../types";
@@ -62,15 +64,22 @@ export interface ForkFromHereButtonProps {
   // ItemKey), which the hub resolves back to this entry - see
   // UserMessageItem's own comment for why a turn id cannot substitute.
   transcriptKey: string;
+  /** The outlined prompt this message stands for, when its body was stripped. */
+  item?: ItemModel;
+  hydrator?: BodyHydrator;
 }
 
-function ForkFromHereButton({ sessionRef, transcriptKey }: ForkFromHereButtonProps) {
+function ForkFromHereButton({ sessionRef, transcriptKey, item, hydrator }: ForkFromHereButtonProps) {
   const toasts = useToasts();
   const [busy, setBusy] = useState(false);
 
   async function handleFork() {
     setBusy(true);
     try {
+      // Forking reads the transcript key, not the prompt text, so an omitted
+      // body never corrupts the fork. Ask for the body anyway so the prompt
+      // is resident for the new pane and any later read.
+      if (item?.bodyOmitted === true) hydrator?.requestItems([item], "disclosure", true);
       const resp = await threadsStore
         .getState()
         .forkFromTurn(sessionRef, { sourceItemKey: transcriptKey, deferInput: true });
@@ -180,11 +189,17 @@ export function UserMessageView({
 // refusal this component already makes for a read-only pane with no
 // sessionRef. Guessing an entry is the one outcome
 // that must never happen.
-export const UserMessageItem = memo(function UserMessageItem({ item, sessionRef }: ItemRenderProps) {
+export const UserMessageItem = memo(function UserMessageItem({
+  item,
+  sessionRef,
+  hydrator: explicitHydrator,
+}: ItemRenderProps & { hydrator?: BodyHydrator }) {
+  const contextHydrator = useBodyHydration();
+  const hydrator = explicitHydrator ?? contextHydrator;
   const transcriptKey = item.transcriptKey;
   const actions =
     sessionRef && transcriptKey ? (
-      <ForkFromHereButton sessionRef={sessionRef} transcriptKey={transcriptKey} />
+      <ForkFromHereButton sessionRef={sessionRef} transcriptKey={transcriptKey} item={item} hydrator={hydrator} />
     ) : undefined;
   return <UserMessageView item={item} actions={actions} sessionRef={sessionRef} />;
 }, ignoringTurn);

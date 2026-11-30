@@ -1,0 +1,410 @@
+// @vitest-environment node
+import type {
+  CachedItemBody,
+  CacheFence,
+  CacheWriteOutcome,
+  ItemModel,
+  ThreadHistoryItemsFetchParams,
+  ThreadHistoryItemsFetchResponse,
+  ThreadItem,
+  ThreadItemPosition,
+} from "@evener/appwire-client";
+import { wireItemToModel } from "@evener/appwire-client";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  BODY_HYDRATOR_MAX_BATCH,
+  BODY_HYDRATOR_MAX_CONCURRENT,
+  BODY_HYDRATOR_MAX_ITEMS,
+  BodyHydrator,
+  layerHydratedItem,
+  layerHydratedTurns,
+  normalizeItemToOutline,
+} from "./bodyHydrator";
+import type { EntryWriteAdmission } from "./entryWriteAdmission";
+import type { TranscriptCachePort } from "./transcriptCachePort";
+
+const at = (entry: number, item = 0): ThreadItemPosition => ({ entry, item });
+
+function wireItem(entry: number, text = `BODY_${entry}`, extra: Partial<ThreadItem> = {}): ThreadItem {
+  return {
+    id: `i${entry}`,
+    turnId: "turn_1",
+    type: "agentMessage",
+    transcriptKey: `tk${entry}`,
+    position: at(entry),
+    version: entry + 1,
+    text,
+    ...extra,
+  };
+}
+
+function bodyOf(item: ThreadItem): ItemModel {
+  return wireItemToModel(item);
+}
+
+function cachedBody(item: ThreadItem): CachedItemBody {
+  const body = bodyOf(item);
+  return {
+    transcriptKey: item.transcriptKey ?? item.id,
+    version: body.version ?? 0,
+    item: body,
+    encodedBytes: JSON.stringify(body).length,
+    accessedAt: 0,
+  };
+}
+
+function fakePort(overrides: Partial<TranscriptCachePort> = {}): TranscriptCachePort {
+  const emptyFence: CacheFence = { clearEpoch: 0, refGenerations: {} };
+  return {
+    kind: "memory",
+    readFence: async () => emptyFence,
+    getSessionByRef: async () => ({ fence: emptyFence }),
+    getSession: async () => ({ fence: emptyFence }),
+    putOutline: async () => "applied" as CacheWriteOutcome,
+    getBodies: async () => new Map(),
+    putBodies: async () => "applied" as CacheWriteOutcome,
+    deleteSessionsByRefs: async () => {},
+    clear: async () => ({ committed: true, epoch: 1 }),
+    count: async () => 0,
+    subscribeWrites: () => () => {},
+    close: () => {},
+    ...overrides,
+  };
+}
+
+function fakeClient(
+  handler: (
+    params: ThreadHistoryItemsFetchParams,
+  ) => ThreadHistoryItemsFetchResponse | Promise<ThreadHistoryItemsFetchResponse>,
+) {
+  const calls: ThreadHistoryItemsFetchParams[] = [];
+  const client = {
+    threadHistoryItemsFetch: vi.fn(async (params: ThreadHistoryItemsFetchParams) => {
+      calls.push(params);
+      return handler(params);
+    }),
+  };
+  return { client, calls };
+}
+
+function makeHydrator(
+  options: {
+    handler?: (
+      params: ThreadHistoryItemsFetchParams,
+    ) => ThreadHistoryItemsFetchResponse | Promise<ThreadHistoryItemsFetchResponse>;
+    port?: TranscriptCachePort;
+    admission?: Pick<EntryWriteAdmission, "retain" | "release">;
+    maxItems?: number;
+    maxBytes?: number;
+    storageStallMs?: number;
+  } = {},
+) {
+  const { client, calls } = fakeClient(
+    options.handler ?? ((params) => ({ items: params.positions.map((position) => wireItem(position.entry)) })),
+  );
+  const hydrator = new BodyHydrator({
+    client,
+    incarnation: "inc_1",
+    threadId: "thread_1",
+    ref: "ref_1",
+    port: options.port,
+    hubScope: "hub",
+    cacheKey: "cache_key",
+    requestedRefs: ["ref_1"],
+    admission: options.admission as EntryWriteAdmission | undefined,
+    admissionOwner: {},
+    maxItems: options.maxItems,
+    maxBytes: options.maxBytes,
+    storageStallMs: options.storageStallMs,
+  });
+  return { hydrator, client, calls };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("BodyHydrator", () => {
+  test("coalesces requests for 16 ms into one batch of at most 64 positions, visible before overscan", async () => {
+    const { hydrator, calls } = makeHydrator();
+    const overscan = Array.from({ length: 3 }, (_, i) => at(100 + i));
+    const visible = Array.from({ length: BODY_HYDRATOR_MAX_BATCH }, (_, i) => at(i));
+    for (const position of visible) hydrator.request([{ position }], "visible");
+    hydrator.request(
+      overscan.map((position) => ({ position })),
+      "overscan",
+    );
+
+    expect(calls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(15);
+    expect(calls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call.positions.length).toBeLessThanOrEqual(BODY_HYDRATOR_MAX_BATCH);
+    // Visible work leads; no overscan position may ride ahead of it.
+    const firstOverscan = calls.findIndex((call) => call.positions.some((position) => position.entry >= 100));
+    for (const call of calls.slice(0, firstOverscan === -1 ? calls.length : firstOverscan)) {
+      expect(call.positions.every((position) => position.entry < 100)).toBe(true);
+    }
+    expect(calls.flatMap((call) => call.positions)).toEqual(
+      expect.arrayContaining([...visible.slice(0, 64), ...overscan]),
+    );
+    expect(hydrator.remainingPositions).toEqual([]);
+  });
+
+  test("keeps at most two items/fetch RPCs in flight per session", async () => {
+    const pending: Array<(response: ThreadHistoryItemsFetchResponse) => void> = [];
+    const { hydrator, calls } = makeHydrator({
+      handler: () =>
+        new Promise<ThreadHistoryItemsFetchResponse>((resolve) => {
+          pending.push(resolve);
+        }),
+    });
+    const positions = Array.from({ length: BODY_HYDRATOR_MAX_BATCH * 3 }, (_, i) => at(i));
+    hydrator.request(
+      positions.map((position) => ({ position })),
+      "visible",
+    );
+    await vi.advanceTimersByTimeAsync(16);
+
+    expect(calls).toHaveLength(BODY_HYDRATOR_MAX_CONCURRENT);
+    const first = pending[0];
+    const second = pending[1];
+    if (!first || !second) throw new Error("missing in-flight fetches");
+    first({ items: [] });
+    second({ items: [] });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(calls).toHaveLength(3);
+  });
+
+  test("drops queued overscan when the viewport scrolls to a new window", async () => {
+    const { hydrator, calls } = makeHydrator();
+    hydrator.request([{ position: at(1) }, { position: at(2) }], "overscan");
+    hydrator.request([{ position: at(50) }, { position: at(51) }], "overscan");
+    hydrator.request([{ position: at(90) }], "visible");
+    await vi.advanceTimersByTimeAsync(16);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.positions.map((position) => position.entry)).toEqual([90]);
+  });
+
+  test("reads bodies from the transcript cache before the network", async () => {
+    const cached = wireItem(7, "FROM_CACHE");
+    const getBodies = vi.fn(async () => new Map([[cached.transcriptKey ?? "tk7", cachedBody(cached)]]));
+    const { hydrator, calls } = makeHydrator({ port: fakePort({ getBodies }) });
+    const item = bodyOf(wireItem(7, ""));
+
+    hydrator.requestItems([item], "visible");
+    await vi.advanceTimersByTimeAsync(16);
+
+    expect(getBodies).toHaveBeenCalledWith("hub", "cache_key", ["tk7"]);
+    expect(calls).toHaveLength(0);
+    expect(hydrator.bodyFor(item)?.text).toBe("FROM_CACHE");
+  });
+
+  test("fetches on a cache miss, persists the result, and hydrates even when the write is refused", async () => {
+    const putBodies = vi.fn(async (): Promise<CacheWriteOutcome> => "session-missing");
+    const { hydrator } = makeHydrator({ port: fakePort({ putBodies }) });
+    const item = bodyOf(wireItem(3, ""));
+
+    hydrator.requestItems([item], "visible");
+    await vi.advanceTimersByTimeAsync(16);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hydrator.bodyFor(item)?.text).toBe("BODY_3");
+    expect(putBodies).toHaveBeenCalledTimes(1);
+    const written = putBodies.mock.calls[0] as unknown as [string, string, CachedItemBody[]];
+    expect(written[2][0]?.transcriptKey).toBe("tk3");
+  });
+
+  test("keeps remainingPositions pending for the next bounded fetch and resolves only on a body or missingPositions", async () => {
+    const first = wireItem(1, "ONE");
+    const second = wireItem(2, "TWO");
+    const { hydrator } = makeHydrator({
+      handler: (params) =>
+        params.positions.length > 1
+          ? { items: [first], remainingPositions: [at(2)], missingPositions: [] }
+          : { items: [second] },
+    });
+    const itemOne = bodyOf(wireItem(1, ""));
+    const itemTwo = bodyOf(wireItem(2, ""));
+    const one = hydrator.ensureBody(itemOne);
+    const two = hydrator.ensureBody(itemTwo);
+    await vi.advanceTimersByTimeAsync(16);
+
+    await expect(one).resolves.toMatchObject({ text: "ONE" });
+    expect(hydrator.remainingPositions).toEqual([at(2)]);
+    let twoSettled = false;
+    void two.then(() => {
+      twoSettled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(twoSettled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(16);
+    await expect(two).resolves.toMatchObject({ text: "TWO" });
+    expect(hydrator.remainingPositions).toEqual([]);
+  });
+
+  test("resolves a requested position missing from the server without retrying", async () => {
+    const { hydrator, calls } = makeHydrator({
+      handler: () => ({ items: [], missingPositions: [at(4)] }),
+    });
+    const item = bodyOf(wireItem(4, ""));
+    const body = hydrator.ensureBody(item);
+    await vi.advanceTimersByTimeAsync(16);
+
+    await expect(body).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(64);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("evicts the least recently used unpinned body at the item cap", () => {
+    const { hydrator } = makeHydrator({ maxItems: 2 });
+    const bodies = [1, 2, 3].map((entry) => bodyOf(wireItem(entry)));
+    const first = bodies[0];
+    const second = bodies[1];
+    const third = bodies[2];
+    if (!first || !second || !third) throw new Error("missing bodies");
+    hydrator.remember([first]);
+    hydrator.pin("disclosure", "tk1");
+    hydrator.remember([second]);
+    hydrator.remember([third]);
+
+    expect(hydrator.bodyFor(first)).toBeDefined();
+    expect(hydrator.bodyFor(second)).toBeUndefined();
+    expect(hydrator.bodyFor(third)?.text).toBe("BODY_3");
+    hydrator.unpin("disclosure", "tk1");
+    hydrator.remember([bodyOf(wireItem(4))]);
+    expect(hydrator.bodyFor(first)).toBeUndefined();
+  });
+
+  test("honors the byte cap and never mutates layer inputs", () => {
+    const { hydrator } = makeHydrator({ maxBytes: 600 });
+    const big = (entry: number) => bodyOf(wireItem(entry, "x".repeat(300)));
+    const first = big(1);
+    const second = big(2);
+    hydrator.remember([first]);
+    hydrator.pin("find", "tk1");
+    hydrator.remember([second]);
+
+    expect(hydrator.bodyFor(first)).toBeDefined();
+    expect(hydrator.bodyFor(second)).toBeUndefined();
+    expect(BODY_HYDRATOR_MAX_ITEMS).toBe(200);
+
+    const hydrator2 = makeHydrator();
+    const outline = bodyOf(wireItem(9, ""));
+    hydrator2.hydrator.remember([bodyOf(wireItem(9, "FULL"))]);
+    const layered = layerHydratedItem(outline, hydrator2.hydrator);
+    expect(layered.text).toBe("FULL");
+    expect(outline.text).toBe("");
+    const turns = [{ id: "turn_1", status: "completed", items: [outline] }];
+    const plainTurns = [{ id: "turn_2", status: "completed", items: [] }];
+    expect(layerHydratedTurns(plainTurns, undefined)).toBe(plainTurns);
+    const layeredTurns = layerHydratedTurns(turns, hydrator2.hydrator);
+    expect(layeredTurns[0]?.items[0]).not.toBe(outline);
+  });
+
+  test("releases a liveWrite pin when admission refuses the body write", async () => {
+    const retain = vi.fn(() => false);
+    const release = vi.fn();
+    const putBodies = vi.fn(async (): Promise<CacheWriteOutcome> => "applied");
+    const { hydrator } = makeHydrator({
+      port: fakePort({ putBodies }),
+      admission: { retain, release },
+    });
+    const pinSpy = vi.spyOn(hydrator, "pin");
+    hydrator.requestItems([bodyOf(wireItem(5, ""))], "visible");
+    await vi.advanceTimersByTimeAsync(16);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(pinSpy).toHaveBeenCalledWith("liveWrite", "tk5");
+    expect(retain).toHaveBeenCalledTimes(1);
+    expect(putBodies).not.toHaveBeenCalled();
+    expect(hydrator.isPinned("liveWrite", "tk5")).toBe(false);
+  });
+
+  test("releases a liveWrite pin when the storage write stalls", async () => {
+    const putBodies = vi.fn(() => new Promise<CacheWriteOutcome>(() => {}));
+    const { hydrator } = makeHydrator({ port: fakePort({ putBodies }), storageStallMs: 25 });
+    hydrator.requestItems([bodyOf(wireItem(6, ""))], "visible");
+    await vi.advanceTimersByTimeAsync(16);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hydrator.isPinned("liveWrite", "tk6")).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(25);
+    expect(hydrator.isPinned("liveWrite", "tk6")).toBe(false);
+  });
+});
+
+describe("normalizeItemToOutline", () => {
+  test("strips an oversized agent message to a 512-byte preview plus the first substantive line", () => {
+    const text = `${"# Heading\n\n"}${"word ".repeat(4000)}`;
+    const item = bodyOf(wireItem(1, text));
+    const outline = normalizeItemToOutline(item);
+
+    expect(outline.bodyOmitted).toBe(true);
+    expect(outline.bodyBytes).toBe(new TextEncoder().encode(text).byteLength);
+    expect(new TextEncoder().encode(outline.text).byteLength).toBeLessThanOrEqual(512);
+    expect(outline.outlineMeta?.firstSubstantiveLine?.startsWith("word")).toBe(true);
+    expect(item.text).toBe(text);
+  });
+
+  test("keeps a complete inline command bodyOmitted false", () => {
+    const item = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "read_file",
+        argumentsJson: JSON.stringify({ path: "a.go" }),
+        output: "small output",
+      }),
+    );
+    const outline = normalizeItemToOutline(item);
+    expect(outline.bodyOmitted).toBe(false);
+    expect(outline.argumentsJSON).toBe(item.argumentsJSON);
+    expect(outline.output).toBe(item.output);
+  });
+
+  test("strips oversized command arguments and output at the wire thresholds", () => {
+    const args = JSON.stringify({ content: "x".repeat(3000) });
+    const item = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "write_file",
+        argumentsJson: args,
+        output: "y".repeat(600),
+      }),
+    );
+    const outline = normalizeItemToOutline(item);
+    expect(outline.argumentsJSON).toBe("");
+    expect(outline.output).toBe("");
+    expect(outline.bodyOmitted).toBe(true);
+    expect(item.argumentsJSON).toBe(args);
+  });
+
+  test("keeps ask_user arguments up to its wider limit and extracts question metadata", () => {
+    const args = JSON.stringify({ questions: [{ header: "Pick", question: "Which?" }] });
+    const item = bodyOf(wireItem(1, "", { type: "commandExecution", toolName: "ask_user", argumentsJson: args }));
+    const outline = normalizeItemToOutline(item);
+    expect(outline.argumentsJSON).toBe(args);
+    expect(outline.bodyOmitted).toBe(false);
+    expect(outline.outlineMeta?.askUser?.questions?.[0]?.header).toBe("Pick");
+  });
+
+  test("empties oversized reasoning and keeps its thought metadata", () => {
+    const text = "line\n".repeat(300);
+    const item = bodyOf(wireItem(1, text, { type: "reasoning" }));
+    const outline = normalizeItemToOutline(item);
+    expect(outline.text).toBe("");
+    expect(outline.bodyOmitted).toBe(true);
+    expect(outline.outlineMeta?.thoughtCharCount).toBe(Array.from(text).length);
+    expect(outline.outlineMeta?.thoughtPreview).toBe("line");
+  });
+});
