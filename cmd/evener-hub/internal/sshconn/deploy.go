@@ -328,6 +328,14 @@ var ErrControllerDirty = errors.New("sshconn: controller build is a dirty tree")
 // build: the protocol, not the build label, decides whether it may attach.
 var ErrDeployUnstamped = errors.New("sshconn: deployed build is not stamped by this controller")
 
+// WillPush reports whether deploy will push a binary directly onto the
+// resolved target rather than falling back to the cross-platform installer
+// script (which can replace a configured alias symlink with a link into its
+// own install prefix).
+func (m *Manager) WillPush(facts Preflight) bool {
+	return m.canBuild() && !m.ownExecutableCannotServe(facts)
+}
+
 // deploy installs a matching build on the host. The cross-compile + push path is
 // primary when a build source is configured; otherwise the installer fallback
 // runs on the host. It returns the resolved run target the manager must record as
@@ -398,7 +406,7 @@ func (m *Manager) deploy(ctx context.Context, host hostreg.Host, facts Preflight
 		}
 		return nil
 	}
-	if m.canBuild() && !m.ownExecutableCannotServe(facts) {
+	if m.WillPush(facts) {
 		return m.deployPush(ctx, host, facts, guardedWrite, retainedTarget)
 	}
 	if retainedTarget != nil {

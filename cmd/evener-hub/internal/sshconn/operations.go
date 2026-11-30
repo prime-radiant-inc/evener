@@ -288,6 +288,17 @@ func (m *Manager) CheckInstalledProtocol(ctx context.Context, host hostreg.Host,
 	return fresh.Version, nil
 }
 
+// ValidateEndpointConfig runs the selected remote executable's read-only
+// `hub endpoint --json` check under the deploy phase limit so a malformed
+// remote hub.toml refuses before an in-place restart takes a healthy hub
+// offline.
+func (m *Manager) ValidateEndpointConfig(ctx context.Context, host hostreg.Host, facts Preflight) error {
+	checkCtx, cancel := context.WithTimeout(ctx, m.opts.deployLimit())
+	defer cancel()
+	_, err := m.resolveHostEndpoint(checkCtx, host, facts)
+	return err
+}
+
 // ResolveRemotePath canonicalizes target on host through the same remote link
 // resolver ownership checks use, so symlinked aliases to the same executable
 // compare equal while distinct installations stay distinct.

@@ -199,6 +199,15 @@ type hostManagerConfig struct {
 	// running process, returning its staged build version. Nil skips the
 	// pre-check for embedders/tests without SSH.
 	checkInstalledProtocol func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) (string, error)
+	// validateEndpointConfig runs the selected remote executable's read-only
+	// `hub endpoint --json` config check before dispatching an in-place
+	// restart, so malformed remote hub.toml refuses without taking a healthy
+	// hub offline. Nil skips the pre-check for embedders/tests without SSH.
+	validateEndpointConfig func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) error
+	// willPush reports whether deploy will push a binary directly onto the
+	// resolved target rather than falling back to the cross-platform installer
+	// script. Nil assumes direct push for managerless embedders/tests.
+	willPush func(facts sshconn.Preflight) bool
 	// resolveRemotePath canonicalizes a path on the remote host so aliased
 	// executables (symlinks) match while distinct installations stay distinct.
 	resolveRemotePath func(ctx context.Context, host hostreg.Host, p string) (string, error)
@@ -399,6 +408,8 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.restartHost = manager.RestartForOperation
 		m.cfg.deployHostWithSpec = manager.DeployForOperationWithSpec
 		m.cfg.checkInstalledProtocol = manager.CheckInstalledProtocol
+		m.cfg.validateEndpointConfig = manager.ValidateEndpointConfig
+		m.cfg.willPush = manager.WillPush
 		m.cfg.resolveRemotePath = manager.ResolveRemotePath
 		m.cfg.markInPlaceDispatched = manager.MarkInPlaceRestartDispatched
 		m.cfg.clearPendingRestart = manager.ClearPendingRestartForOperation

@@ -2698,6 +2698,7 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 		launchPath         string
 		resolvedLaunchPath string
 		canonicalTarget    string
+		installerFallback  bool
 		wantSkipOwnerProbe bool
 	}{
 		{
@@ -2722,6 +2723,15 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 			resolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener",
 			canonicalTarget:    "/Users/jesse/.local/share/evener/bin/evener",
 			wantSkipOwnerProbe: true,
+		},
+		{
+			name:               "cross-platform installer fallback on symlink alias preserves owner probe and SSH restart",
+			configuredPath:     "/usr/local/bin/evener",
+			launchPath:         "/Users/jesse/.local/bin/evener",
+			resolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener",
+			canonicalTarget:    "/Users/jesse/.local/share/evener/bin/evener",
+			installerFallback:  true,
+			wantSkipOwnerProbe: false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2748,6 +2758,9 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 			})
 			m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
 			m.cfg.restartHub = hubRestartWireRequest
+			if tc.installerFallback {
+				m.cfg.willPush = func(sshconn.Preflight) bool { return false }
+			}
 			m.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
 				if tc.canonicalTarget != "" && p == tc.configuredPath {
 					return tc.canonicalTarget, nil
@@ -2943,6 +2956,51 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		waitOperationState(t, store, response.ID, hostops.StateFailed)
 		if retainedVersion != "v2.0.0" || !retainedHasValidator {
 			t.Fatalf("retainStartupRecovery got version=%q hasValidator=%v, want \"v2.0.0\" and true", retainedVersion, retainedHasValidator)
+		}
+	})
+
+	t.Run("malformed remote hub.toml refuses before dispatching in-place restart and keeps hub attached", func(t *testing.T) {
+		entry := deployTestHost()
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		script := &hubRPCScript{
+			lost: make(chan struct{}),
+			respond: func(string, json.RawMessage) (any, error) {
+				return appwire.HubRestartResponse{Restarting: true}, nil
+			},
+		}
+		client := newScriptedHubClient(t, script)
+		counters := &deployCounters{}
+		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+			counters:       counters,
+		})
+		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+		m.cfg.restartHub = hubRestartWireRequest
+		var validatedHost hostreg.Host
+		m.cfg.validateEndpointConfig = func(_ context.Context, host hostreg.Host, _ sshconn.Preflight) error {
+			validatedHost = host
+			return fmt.Errorf("%w: host %q endpoint inspection: toml: line 1: malformed config", sshconn.ErrSSHStart, host.Name)
+		}
+		live, _ := registry.Get(entry.Name)
+		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
+			Name: entry.Name, OperationID: "op-bad-toml", Generation: live.Generation, IncarnationID: live.IncarnationID,
+		})
+		if err != nil {
+			t.Fatalf("Restart: %v", err)
+		}
+		record := waitOperationState(t, store, response.ID, hostops.StateFailed)
+		if validatedHost.EvenerPath != entry.EvenerPath {
+			t.Fatalf("validatedHost.EvenerPath = %q, want %q", validatedHost.EvenerPath, entry.EvenerPath)
+		}
+		if script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
+			t.Fatalf("hub/restart called=%t sshRestarts=%d, want false and 0 on malformed remote hub.toml", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+		}
+		if record.Result == nil || record.Result.OK {
+			t.Fatalf("record.Result = %+v, want failed result reporting config parse error", record.Result)
 		}
 	})
 }

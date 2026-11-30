@@ -612,3 +612,41 @@ func TestCheckInstalledProtocolRefusesNewerProtocol(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateEndpointConfigAndWillPush(t *testing.T) {
+	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+	facts := Preflight{OS: "linux", Arch: "amd64", LaunchCheckKnown: true, HubEndpointSchema: 1}
+	t.Run("ValidateEndpointConfig rejects malformed hub.toml and accepts valid report", func(t *testing.T) {
+		badFR := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+			return []byte("[hub] config: toml: line 1: invalid syntax\n"), &RunError{Err: exitStatus(t, 1)}
+		}}
+		mBad := newTestManager(t, testRegistry(t, host), badFR, Options{})
+		if err := mBad.ValidateEndpointConfig(t.Context(), host, facts); !errors.Is(err, ErrSSHStart) {
+			t.Fatalf("ValidateEndpointConfig malformed = %v, want ErrSSHStart", err)
+		}
+
+		goodFR := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+			return []byte(`{"schema_version":1,"state":"running","config_path":"/home/dev/.config/evener/hub.toml","hub_state_root":"/home/dev/.local/state/evener","configured_listen_addr":"127.0.0.1:9180","listen_source":"default","running":{"schema_version":1,"boot_id":"boot-1","pid":4242,"started_at":"2026-10-15T00:00:00Z","config_path":"/home/dev/.config/evener/hub.toml","hub_state_root":"/home/dev/.local/state/evener","requested_listen_addr":"127.0.0.1:9180","listen_source":"default","bound_addr":"127.0.0.1:9180","local_url":"http://127.0.0.1:9180","loopback_url":"http://127.0.0.1:9180","version":"dev"}}`), nil
+		}}
+		mGood := newTestManager(t, testRegistry(t, host), goodFR, Options{})
+		if err := mGood.ValidateEndpointConfig(t.Context(), host, facts); err != nil {
+			t.Fatalf("ValidateEndpointConfig valid = %v, want nil", err)
+		}
+	})
+
+	t.Run("WillPush distinguishes binary pushes from cross-platform installer fallback", func(t *testing.T) {
+		reg := testRegistry(t, host)
+		ownMgr := newTestManager(t, reg, &fakeRunner{}, Options{BuildBinary: writeStageBinary, OwnExecutable: true})
+		if ownMgr.WillPush(Preflight{OS: "plan9", Arch: "riscv64"}) {
+			t.Fatal("OwnExecutable WillPush returned true for a foreign platform")
+		}
+		buildSrcMgr := newTestManager(t, reg, &fakeRunner{}, Options{BuildSource: "/srv/evener-src"})
+		if !buildSrcMgr.WillPush(Preflight{OS: "darwin", Arch: "arm64"}) {
+			t.Fatal("BuildSource WillPush returned false for a cross-platform target")
+		}
+		noBuildMgr := newTestManager(t, reg, &fakeRunner{}, Options{})
+		if noBuildMgr.WillPush(Preflight{OS: "linux", Arch: "amd64"}) {
+			t.Fatal("no-build WillPush returned true")
+		}
+	})
+}

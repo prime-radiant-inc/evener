@@ -885,7 +885,8 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 		return hostDetachedRefusal(entry.Name)
 	}
 	targetPath := r.resolvedSpecTargetPath(plan)
-	skipOwnerProbe := m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
+	canUseInPlacePush := m.cfg.willPush == nil || m.cfg.willPush(facts)
+	skipOwnerProbe := canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
 	m.recordProgress(id, "pushing the controller's build")
 	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, facts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), sshconn.DeployTargetSpec{
 		TargetPath:           targetPath,
@@ -905,7 +906,7 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 		return err
 	}
 	if skipOwnerProbe {
-		if dispatched, err := m.hubAssistedRestart(r.ctx, id, r.work, plan, entry, beforeMutation); err != nil {
+		if dispatched, err := m.hubAssistedRestart(r.ctx, id, r.work, plan, entry, afterDeploy, targetPath, beforeMutation); err != nil {
 			return err
 		} else if dispatched {
 			return nil
@@ -1025,7 +1026,7 @@ func (m *hubHostManager) reconcileTimedOutRestart(ctx context.Context, entry hos
 // refusals and a channel that fails to drop leave the SSH fallback intact; a
 // concurrent remote update fails without stomping it, and a timed-out RPC
 // reconciles the serving process before deciding whether SSH fallback is safe.
-func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work opWork, plan *opPlan, entry hostreg.Host, beforeMutation func() error) (bool, error) {
+func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work opWork, plan *opPlan, entry hostreg.Host, facts sshconn.Preflight, checkPath string, beforeMutation func() error) (bool, error) {
 	if m.cfg.restartHub == nil {
 		return false, nil
 	}
@@ -1042,6 +1043,15 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work
 	}
 	if err := beforeMutation(); err != nil {
 		return false, err
+	}
+	if m.cfg.validateEndpointConfig != nil {
+		checkHost := entry
+		if checkPath != "" {
+			checkHost.EvenerPath = checkPath
+		}
+		if err := m.cfg.validateEndpointConfig(ctx, checkHost, facts); err != nil {
+			return false, fmt.Errorf("%w: %w", sshconn.ErrRestart, err)
+		}
 	}
 	m.recordProgress(id, "asking the host to restart in place")
 	rpcTimeout := m.restartRPCTimeout()
@@ -1160,8 +1170,8 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 			restartTarget = inPlaceTarget
 		}
 		if inPlaceTarget != "" && probe.RestartSupported && m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe.LaunchPath, probe.ResolvedLaunchPath) {
-			if m.cfg.checkInstalledProtocol != nil {
-				if facts, ok := m.attachedFactsFor(entry.Name); ok {
+			if facts, ok := m.attachedFactsFor(entry.Name); ok {
+				if m.cfg.checkInstalledProtocol != nil {
 					checkHost := entry
 					checkHost.EvenerPath = inPlaceTarget
 					stagedVersion, err := m.cfg.checkInstalledProtocol(r.ctx, checkHost, facts)
@@ -1172,11 +1182,11 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 						plan.targetVersion = stagedVersion
 					}
 				}
-			}
-			if dispatched, err := m.hubAssistedRestart(r.ctx, id, r.work, plan, entry, beforeMutation); err != nil {
-				return err
-			} else if dispatched {
-				return nil
+				if dispatched, err := m.hubAssistedRestart(r.ctx, id, r.work, plan, entry, facts, inPlaceTarget, beforeMutation); err != nil {
+					return err
+				} else if dispatched {
+					return nil
+				}
 			}
 		}
 		if _, stillAttached := m.attachedClient(entry); !stillAttached {
