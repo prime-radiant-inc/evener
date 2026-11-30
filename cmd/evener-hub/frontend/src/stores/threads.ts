@@ -96,8 +96,8 @@ import { createStore } from "zustand/vanilla";
 import { base64ToBytes } from "../panes/session/composer/attachments/encodeImage";
 import { releaseSubagentRows } from "../panes/session/transcript/tools/subagentModuleStore";
 import {
-  computeBase64Sha256,
-  computeBlobSha256,
+  computeBase64Digest,
+  computeBlobDigest,
   hydrateMutationPayload,
   type WebInputAttachment,
 } from "./attachmentHydration";
@@ -4761,8 +4761,8 @@ async function durableAttachments(attachments?: readonly InputAttachment[]): Pro
       const contentSha =
         attachment.contentSha ??
         (withBlob.blob === undefined && attachment.data !== undefined
-          ? computeBase64Sha256(attachment.data)
-          : await computeBlobSha256(blob));
+          ? computeBase64Digest(attachment.data)
+          : await computeBlobDigest(blob));
       return {
         presentationId: attachment.attachmentRefId ?? createSecureUUID(),
         marker: attachment.marker,

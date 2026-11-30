@@ -254,7 +254,7 @@ describe("encodeImage decoding", () => {
 
     expect(result).toEqual({
       blob: out,
-      contentSha: expect.stringMatching(/^[0-9a-f]{64}$/),
+      contentSha: expect.stringMatching(/^[0-9a-f]{128}$/),
       mediaType: "image/png",
       width: 800,
       height: 600,
@@ -303,7 +303,7 @@ describe("encodeImage decoding", () => {
     expect(firstContext(probe).drawImageCalls).toEqual([[firstImage(images), 0, 0, 300, 200]]);
     expect(result).toEqual({
       blob: out,
-      contentSha: expect.stringMatching(/^[0-9a-f]{64}$/),
+      contentSha: expect.stringMatching(/^[0-9a-f]{128}$/),
       mediaType: "image/jpeg",
       width: 300,
       height: 200,
@@ -383,7 +383,7 @@ describe("encodeImage format selection", () => {
     ]);
     expect(result).toEqual({
       blob: jpeg,
-      contentSha: expect.stringMatching(/^[0-9a-f]{64}$/),
+      contentSha: expect.stringMatching(/^[0-9a-f]{128}$/),
       mediaType: "image/jpeg",
       width: 800,
       height: 600,
@@ -429,7 +429,7 @@ describe("encodeImage format selection", () => {
     expect(firstContext(probe).fillRectCalls).toHaveLength(1);
     expect(result).toEqual({
       blob: jpeg,
-      contentSha: expect.stringMatching(/^[0-9a-f]{64}$/),
+      contentSha: expect.stringMatching(/^[0-9a-f]{128}$/),
       mediaType: "image/jpeg",
       width: 800,
       height: 600,
@@ -449,7 +449,7 @@ describe("encodeImage format selection", () => {
 
       expect(result).toEqual({
         blob: jpeg,
-        contentSha: expect.stringMatching(/^[0-9a-f]{64}$/),
+        contentSha: expect.stringMatching(/^[0-9a-f]{128}$/),
         mediaType: "image/jpeg",
         width: 2048,
         height: 1536,

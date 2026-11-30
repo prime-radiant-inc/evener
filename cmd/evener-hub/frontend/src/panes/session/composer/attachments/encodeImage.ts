@@ -12,7 +12,7 @@ import {
   MAX_SOURCE_PIXELS,
   sizeRejection,
 } from "@evener/appwire-client";
-import { arrayBufferToBase64, base64ToBytes, computeBlobSha256 } from "../../../../stores/attachmentHydration";
+import { arrayBufferToBase64, base64ToBytes, computeBlobDigest } from "../../../../stores/attachmentHydration";
 
 export { arrayBufferToBase64, base64ToBytes };
 
@@ -139,7 +139,7 @@ export async function encodeImage(blob: Blob): Promise<EncodedImage> {
       // The browser can inflate a fitting PNG past the send limit; fall through
       // to the JPEG branch on this same canvas instead of refusing it.
       if (sizeRejection(png.size) === undefined) {
-        const contentSha = await computeBlobSha256(png);
+        const contentSha = await computeBlobDigest(png);
         return { blob: png, contentSha, mediaType: "image/png", width: target.width, height: target.height };
       }
     }
@@ -152,7 +152,7 @@ export async function encodeImage(blob: Blob): Promise<EncodedImage> {
     if (sizeRejection(jpeg.size) === "tooLarge") {
       throw new ImageEncodeError("tooLarge", "encoded image exceeds 8 MB limit");
     }
-    const contentSha = await computeBlobSha256(jpeg);
+    const contentSha = await computeBlobDigest(jpeg);
     return { blob: jpeg, contentSha, mediaType: "image/jpeg", width: target.width, height: target.height };
   } finally {
     decoded.close();

@@ -5,7 +5,7 @@ import { HydrationError } from "@evener/appwire-client/state/mutation";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   AttachmentPreviewUrlCache,
-  computeBlobSha256,
+  computeBlobDigest,
   hydrateInputAttachmentsForWire,
   hydrateMutationPayload,
   type WebInputAttachment,
@@ -52,21 +52,16 @@ function imageItem(metadata: Record<string, string> = {}): InputItem {
   return { type: "image", mediaType: "image/png", name: "pic.png", metadata };
 }
 
-describe("computeBlobSha256", () => {
-  test("hashes blob bytes to lowercase hex SHA-256", async () => {
-    expect(await computeBlobSha256(blobOf("hello"))).toBe(
-      "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+describe("computeBlobDigest", () => {
+  test("hashes blob bytes to lowercase hex SHA-512 identically with or without SubtleCrypto", async () => {
+    const helloDigest =
+      "9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca72323c3d99ba5c11d7c7acc6e14b8c5da0c4663475c2e5c3adef46f73bcdec043";
+    expect(await computeBlobDigest(blobOf("hello"))).toBe(helloDigest);
+    expect(await computeBlobDigest(blobOf(""))).toBe(
+      "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
     );
-    expect(await computeBlobSha256(blobOf(""))).toBe(
-      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    );
-  });
-
-  test("falls back to the built-in digest when the platform has no SubtleCrypto", async () => {
     vi.stubGlobal("crypto", { ...globalThis.crypto, subtle: undefined });
-    expect(await computeBlobSha256(blobOf("hello"))).toBe(
-      "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-    );
+    expect(await computeBlobDigest(blobOf("hello"))).toBe(helloDigest);
   });
 });
 

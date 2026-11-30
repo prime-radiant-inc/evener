@@ -5,7 +5,7 @@ import {
   matchesQueuedMessageSnapshot,
   type WebQueuedMessageStorage,
 } from "@evener/appwire-client/state/mutation";
-import { computeBase64Sha256 } from "./attachmentHydration";
+import { computeBase64Digest } from "./attachmentHydration";
 import { IDBConnection, requestResult, transactionCompletion, tryAbortTransaction } from "./idbConnection";
 import { ownClientId } from "./mutationClientIdentity";
 import type {
@@ -84,7 +84,7 @@ function canonicalInputItem(item: unknown, omitMarker = false): unknown {
       ? metadata.contentSha
       : data === undefined
         ? undefined
-        : computeBase64Sha256(data);
+        : computeBase64Digest(data);
   return {
     type: entry.type,
     ...(typeof entry.name === "string" ? { name: entry.name } : {}),

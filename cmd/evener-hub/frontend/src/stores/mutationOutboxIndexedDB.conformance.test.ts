@@ -237,7 +237,8 @@ test("preserve recognizes the same composition under a restaged attachment ref",
   expect(same?.clientMutationId).toBe(base.clientMutationId);
 });
 
-const inlinePngSha = "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81";
+const inlinePngSha =
+  "27864cc5219a951a7a6e52b8c8dddf6981d098da1658d96258c870b2c88dfbcb51841aea172a28bafa6a79731165584677066045c959ed0f9929688d04defc29";
 
 // The legacy row's own attachment: the bytes live in a Blob, the payload
 // carries the same three bytes inline. Its own function keeps the spread in

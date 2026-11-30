@@ -1623,7 +1623,7 @@ test("staging an encoded PNG hashes its Blob directly without base64 round-trips
   expect(atobSpy).not.toHaveBeenCalled();
   expect(result.current.items).toHaveLength(1);
   expect(result.current.items[0]?.blob).toBeInstanceOf(Blob);
-  expect(result.current.items[0]?.contentSha).toMatch(/^[0-9a-f]{64}$/);
+  expect(result.current.items[0]?.contentSha).toMatch(/^[0-9a-f]{128}$/);
 
   // Removing a tile while its encode+hash is still awaiting discards it cleanly.
   let releaseEncode: ((value: ImageEncoding.EncodedImage) => void) | undefined;
