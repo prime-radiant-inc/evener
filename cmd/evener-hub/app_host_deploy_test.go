@@ -3815,4 +3815,68 @@ func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
 			t.Fatalf("upgraded custom PREFIX legacy Plan = (%+v, %v), want host-unattached refusal", refused, err)
 		}
 	})
+
+	t.Run("fresh host with missing executable is refused by legacy plan and deploy revalidation while custom PREFIX remains discoverable", func(t *testing.T) {
+		// (a) Genuinely fresh host (ExecutableMissing, no discovered legacy binary): Plan refuses to Connect provisioning.
+		freshEntry := deployTestHost()
+		freshEntry.EvenerPath = ""
+		freshCfg := deployTestConfigPath(t, freshEntry)
+		mFresh, _, _ := deployTestHub(t, freshCfg, []hostreg.Host{freshEntry}, deploySeams{
+			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
+		})
+		mFresh.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) string { return "" }
+		mFresh.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", ExecutableMissing: true}, nil
+		}
+		freshPlan, err := mFresh.Plan(context.Background(), appwire.HostPlanParams{Name: freshEntry.Name, AllowLegacyUpgrade: true})
+		if err != nil || freshPlan.HostPlanNoToken == nil || freshPlan.StaleFacts.Reason != appwire.HostPlanReasonUnattached {
+			t.Fatalf("fresh host legacy Plan = (%+v, %v), want host-unattached refusal", freshPlan, err)
+		}
+
+		// (b) Executable disappears between legacy Plan and Confirm Deploy: Deploy revalidation refuses.
+		vanishEntry := deployTestHost()
+		vanishCfg := deployTestConfigPath(t, vanishEntry)
+		mVanish, _, _ := deployTestHub(t, vanishCfg, []hostreg.Host{vanishEntry}, deploySeams{
+			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
+		})
+		vanished := false
+		mVanish.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			if vanished {
+				return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", ExecutableMissing: true}, nil
+			}
+			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: host.EvenerPath, HubEndpointSchema: 0, LaunchCheckKnown: true, Version: "oldsha"}, sshconn.ErrEndpointMigration
+		}
+		vanishPlan, err := mVanish.Plan(context.Background(), appwire.HostPlanParams{Name: vanishEntry.Name, AllowLegacyUpgrade: true})
+		if err != nil || vanishPlan.HostPlanPlanned == nil {
+			t.Fatalf("vanish legacy Plan = (%+v, %v), want planned", vanishPlan, err)
+		}
+		vanished = true
+		if _, err := mVanish.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: vanishEntry.Name, Token: vanishPlan.Token, OperationID: "op-vanished-legacy",
+		}); err == nil {
+			t.Fatal("Deploy accepted legacy token after executable disappeared on detached host")
+		}
+
+		// (c) Default preflight returns ExecutableMissing, but running custom PREFIX legacy binary is discovered.
+		const customTarget = "/opt/custom/bin/evener"
+		customEntry := deployTestHost()
+		customEntry.EvenerPath = ""
+		customCfg := deployTestConfigPath(t, customEntry)
+		mCustom, _, _ := deployTestHub(t, customCfg, []hostreg.Host{customEntry}, deploySeams{
+			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
+		})
+		mCustom.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) string {
+			return customTarget
+		}
+		mCustom.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			if host.EvenerPath == customTarget {
+				return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: customTarget, HubEndpointSchema: 0, LaunchCheckKnown: true, Version: "oldsha"}, sshconn.ErrEndpointMigration
+			}
+			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", ExecutableMissing: true}, nil
+		}
+		customPlan, err := mCustom.Plan(context.Background(), appwire.HostPlanParams{Name: customEntry.Name, AllowLegacyUpgrade: true})
+		if err != nil || customPlan.HostPlanPlanned == nil || customPlan.Plan.TargetPath != customTarget {
+			t.Fatalf("custom PREFIX with missing default legacy Plan = (%+v, %v), want planned targeting %q", customPlan, err, customTarget)
+		}
+	})
 }

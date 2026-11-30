@@ -671,6 +671,10 @@ func (m *hubHostManager) planDetachedLegacy(ctx context.Context, name string, en
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
 			fmt.Sprintf("refreshing host %q's legacy preflight facts failed: %v", name, err), false, "")
 	}
+	if !errors.Is(err, sshconn.ErrEndpointMigration) && facts.ExecutableMissing {
+		return planNoToken(appwire.HostPlanReasonUnattached,
+			fmt.Sprintf("host %q has no installed evener binary; connect it to provision it first", name), false, "")
+	}
 	if !errors.Is(err, sshconn.ErrEndpointMigration) && facts.HubEndpointSchema >= hubendpoint.SchemaVersion {
 		return planNoToken(appwire.HostPlanReasonUnattached,
 			fmt.Sprintf("host %q already supports managed endpoints (schema %d); connect it and run ordinary Deploy", name, facts.HubEndpointSchema), false, "")

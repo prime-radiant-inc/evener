@@ -454,6 +454,10 @@ func (m *hubHostManager) probeLegacyDeployUnderGate(ctx context.Context, entry h
 		return epoch, "", sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, fmt.Sprintf(
 			"host %q's channel-free preflight failed: %v", entry.Name, err))
 	}
+	if !stillAttached && !errors.Is(err, sshconn.ErrEndpointMigration) && facts.ExecutableMissing {
+		return epoch, "", sshconn.Preflight{}, appwire.HostDetached(fmt.Sprintf(
+			"host %q has no installed evener binary; connect it to provision it first", entry.Name))
+	}
 	if !stillAttached && !errors.Is(err, sshconn.ErrEndpointMigration) && facts.HubEndpointSchema >= hubendpoint.SchemaVersion {
 		return epoch, "", sshconn.Preflight{}, appwire.HostDetached(fmt.Sprintf(
 			"host %q now supports managed endpoints (schema %d); connect it and re-plan", entry.Name, facts.HubEndpointSchema))
