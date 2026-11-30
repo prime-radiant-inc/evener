@@ -129,7 +129,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  paletteStore.setState({ open: false, query: "", literalUnmatchedSlash: false, openSeq: 0 });
+  paletteStore.setState({ open: false, query: "", searchFirst: false, openSeq: 0 });
   resetTranscriptPagingForTests();
   resetConnectionStoreForTests();
   useCommandCatalog.setState(useCommandCatalog.getInitialState());
@@ -686,4 +686,64 @@ test("mobile Search magnifier keeps unmatched single-component paths like /bin i
   act(() => openSearchPalette());
   await user.type(screen.getByRole("combobox"), "/set");
   expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
+});
+
+test("mobile Search magnifier prioritizes matching search results over exact commands on Enter while preserving explicit command access and Cmd-K defaults", async () => {
+  const user = userEvent.setup();
+  const client = connectReadyFakeClient();
+  scriptPagedSession(client, [wireTurn("recent", "Adjust the settings file before deploying")], []);
+  await hydrateFocusedSession();
+  const request = renderHook(() => useFindRequest(REF, PANE_ID));
+  window.history.replaceState({}, "", `/s/${encodeURIComponent(REF)}`);
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Plain-text query matching both an exact command ("settings") and a transcript hit
+  //    prioritizes the search match when opened from the Search magnifier.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("false");
+
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(window.location.pathname).toBe(`/s/${encodeURIComponent(REF)}`);
+  expect(request.result.current).toMatchObject({ query: "settings", target: PANE_ID, itemId: "recent-item" });
+
+  // 2. Explicit click on the command row still opens Settings.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  await user.click(paletteRowsOfKind("command")[0] as HTMLElement);
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  // 3. Explicit ArrowUp to the command + Enter still activates Open settings.
+  window.history.replaceState({}, "", `/s/${encodeURIComponent(REF)}`);
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  await user.keyboard("{ArrowUp}");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  // 4. Explicit slash command from the magnifier keeps command priority.
+  window.history.replaceState({}, "", `/s/${encodeURIComponent(REF)}`);
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/settings");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  // 5. Ordinary Cmd-K preserves exact-command priority on plain-text "settings".
+  window.history.replaceState({}, "", `/s/${encodeURIComponent(REF)}`);
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
 });

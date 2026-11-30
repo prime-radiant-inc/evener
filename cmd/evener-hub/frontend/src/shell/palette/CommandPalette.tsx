@@ -369,7 +369,7 @@ export function CommandPalette() {
   const { controller, snapshot } = useNeedsYou();
   const open = usePaletteStore((s) => s.open);
   const query = usePaletteStore((s) => s.query);
-  const literalUnmatchedSlash = usePaletteStore((s) => s.literalUnmatchedSlash);
+  const searchFirst = usePaletteStore((s) => s.searchFirst);
   const openSeq = usePaletteStore((s) => s.openSeq);
   const pendingSelection = useRef<(() => void) | null>(null);
   useEffect(
@@ -406,7 +406,7 @@ export function CommandPalette() {
         <PaletteHost
           key={openSeq}
           initialQuery={query}
-          literalUnmatchedSlash={literalUnmatchedSlash}
+          searchFirst={searchFirst}
           needsYouChoices={snapshot.choices}
           onNeedsYouSelect={selectNeedsYou}
           onNeedsYouNext={nextNeedsYou}
@@ -418,7 +418,7 @@ export function CommandPalette() {
 
 interface PaletteHostProps {
   initialQuery: string;
-  literalUnmatchedSlash: boolean;
+  searchFirst: boolean;
   needsYouChoices: readonly NeedsYouChoice[];
   onNeedsYouSelect: (ref: string) => void;
   onNeedsYouNext: () => void;
@@ -460,7 +460,7 @@ function PaletteBody({
   ctx,
   sessionHistory,
   initialQuery,
-  literalUnmatchedSlash,
+  searchFirst,
   needsYouChoices,
   onNeedsYouSelect,
   onNeedsYouNext,
@@ -519,13 +519,13 @@ function PaletteBody({
   // query (such as "/bin") stays in literal search rather than forwarding to
   // threadsStore.send; bare "/" and any matching command keep command-filter.
   const mode = useMemo(() => {
-    if (!literalUnmatchedSlash || rawMode !== "command-filter") return rawMode;
+    if (!searchFirst || rawMode !== "command-filter") return rawMode;
     const stripped = query.replace(/^\/+/, "").trim();
     if (stripped === "") return rawMode;
     const { recent, commands } = filterCommands(ctx, query);
     if (recent.length > 0 || commands.length > 0 || sessionScopedHandoffMatch(query, visibleCatalog)) return rawMode;
     return "search";
-  }, [literalUnmatchedSlash, rawMode, query, ctx, visibleCatalog]);
+  }, [searchFirst, rawMode, query, ctx, visibleCatalog]);
 
   useEffect(() => {
     if (mode !== "search" || query.trim()) return;
@@ -762,8 +762,20 @@ function PaletteBody({
                 (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
             );
       const firstResult = q === "" ? -1 : view.items.findIndex((item) => item.kind !== "command");
+      const firstActionableResult =
+        q === ""
+          ? -1
+          : view.items.findIndex((item) => item.kind !== "command" && !(item.kind === "searchOlder" && item.disabled));
       const fallback =
-        exactCommand >= 0 ? exactCommand : firstResult >= 0 ? firstResult : q === "" && view.items.length > 0 ? 0 : -1;
+        mode === "search" && searchFirst && firstActionableResult >= 0
+          ? firstActionableResult
+          : exactCommand >= 0
+            ? exactCommand
+            : firstResult >= 0
+              ? firstResult
+              : q === "" && view.items.length > 0
+                ? 0
+                : -1;
       if (queryChanged) {
         userMovedRef.current = false;
         return fallback;
@@ -772,7 +784,7 @@ function PaletteBody({
       const preserved = findMatchingItemIndex(previousView.items, previous, view.items);
       return preserved >= 0 ? preserved : fallback;
     });
-  }, [view, query]);
+  }, [view, query, mode, searchFirst]);
 
   function move(dir: number) {
     if (view.items.length === 0) return;
@@ -1000,7 +1012,7 @@ function PaletteBody({
       // text went NOWHERE, so its reason surfaces as a toast (the admission's
       // own refusal text among them) and the palette stays open with the typed
       // input instead of silently closing over a lost message.
-      if (!literalUnmatchedSlash && firstToken !== "" && ctx.sessionRef) {
+      if (!searchFirst && firstToken !== "" && ctx.sessionRef) {
         void threadsStore
           .getState()
           .send(ctx.sessionRef, query)

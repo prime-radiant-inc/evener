@@ -12,16 +12,17 @@ import { useCommandCatalog } from "../../stores/commandCatalog";
 import { buildPaletteContext } from "./paletteContext";
 
 export interface OpenPaletteOptions {
-  /** Opened from a touch Search magnifier: unmatched slash-prefixed queries
-   * (such as "/bin" or "/tmp/build.log") fall back to literal search instead
-   * of forwarding to the focused session as a raw message. */
-  literalUnmatchedSlash?: boolean;
+  /** Opened from a touch Search magnifier: prefer matching search results over
+   * exact commands on plain-text Enter/Search, and keep unmatched
+   * slash-prefixed queries (such as "/bin" or "/tmp/build.log") in literal
+   * search instead of forwarding to the focused session as a raw message. */
+  searchFirst?: boolean;
 }
 
 export interface PaletteState {
   open: boolean;
   query: string;
-  literalUnmatchedSlash: boolean;
+  searchFirst: boolean;
   // Bumped on every openPalette call. The overlay keys its body on this so
   // EVERY open (even one issued while already open) remounts the body fresh,
   // which is how the atomic "reset state on open" contract (§2.1,
@@ -33,7 +34,7 @@ export interface PaletteState {
 export const paletteStore = createStore<PaletteState>(() => ({
   open: false,
   query: "",
-  literalUnmatchedSlash: false,
+  searchFirst: false,
   openSeq: 0,
 }));
 
@@ -41,18 +42,18 @@ export function openPalette(initialQuery = "", opts?: OpenPaletteOptions): void 
   paletteStore.setState((s) => ({
     open: true,
     query: initialQuery,
-    literalUnmatchedSlash: opts?.literalUnmatchedSlash === true,
+    searchFirst: opts?.searchFirst === true,
     openSeq: s.openSeq + 1,
   }));
   if (buildPaletteContext().sessionRef !== null) void useCommandCatalog.getState().refresh();
 }
 
 export function openSearchPalette(): void {
-  openPalette("", { literalUnmatchedSlash: true });
+  openPalette("", { searchFirst: true });
 }
 
 export function closePalette(): void {
-  paletteStore.setState({ open: false, query: "", literalUnmatchedSlash: false });
+  paletteStore.setState({ open: false, query: "", searchFirst: false });
 }
 
 export function usePaletteStore<T>(selector: (state: PaletteState) => T): T {

@@ -1322,6 +1322,33 @@ test("a single-pane route offers no tree drawer trigger", async () => {
   expect(screen.queryByRole("button", { name: "Sessions" })).toBeNull();
 });
 
+test("a single-pane session route keeps the direct Find-in-session trigger instead of opening the global command palette", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = installMobileViewport();
+  const client = activityClient();
+  const ref = "local:shared-thread";
+  client.on("thread/read", ({ ref: requested }) => activityDetailsThread(requested, { name: "Shared thread" }));
+  connectionStore.getState().connect(client);
+  try {
+    workspaceStore.getState().openPane("session", { ref });
+
+    render(
+      <ClientProvider client={client}>
+        <StackHost singlePane />
+      </ClientProvider>,
+    );
+    const topBar = await screen.findByTestId("topbar");
+
+    expect(within(topBar).queryByRole("button", { name: "Search" })).toBeNull();
+    const findButton = within(topBar).getByRole("button", { name: "Find in session" });
+    await user.click(findButton);
+    expect(paletteStore.getState().open).toBe(false);
+    expect(await screen.findByTestId("find-bar")).toBeTruthy();
+  } finally {
+    restoreViewport();
+  }
+});
+
 // The drawer restores focus to its opener when it closes, including when a
 // pane choice inside the drawer closes it mid-navigation. A trigger that
 // remounts across the pane swap strands that restoration on a detached node.

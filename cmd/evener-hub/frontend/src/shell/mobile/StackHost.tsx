@@ -1175,7 +1175,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const trailing = (
     <div className={styles.trailing}>
       {focusedSessionRef !== undefined && (
-        <SessionInspectionActions sessionRef={focusedSessionRef} paneId={focusedPane?.id} />
+        <SessionInspectionActions sessionRef={focusedSessionRef} paneId={focusedPane?.id} singlePane={singlePane} />
       )}
       {focusedSessionRef === undefined && !drawerLeads && paletteTrigger}
       {focusedSessionRef === undefined && drawer}

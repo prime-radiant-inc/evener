@@ -70,18 +70,30 @@ function MobileOverviewButton({ sessionRef, paneId }: { sessionRef: string; pane
   );
 }
 
-export function SessionInspectionActions({ sessionRef, paneId }: { sessionRef: string; paneId?: string }) {
+export function SessionInspectionActions({
+  sessionRef,
+  paneId,
+  singlePane = false,
+}: {
+  sessionRef: string;
+  paneId?: string;
+  singlePane?: boolean;
+}) {
   const isMobile = useIsMobile();
   if (isMobile) {
     return (
       <>
-        <IconButton
-          label="Search"
-          icon={<SearchIcon />}
-          variant="quiet"
-          data-pane-id={paneId}
-          onClick={() => openSearchPalette()}
-        />
+        {singlePane ? (
+          <FindInSessionButton sessionRef={sessionRef} paneId={paneId} variant="quiet" />
+        ) : (
+          <IconButton
+            label="Search"
+            icon={<SearchIcon />}
+            variant="quiet"
+            data-pane-id={paneId}
+            onClick={() => openSearchPalette()}
+          />
+        )}
         <MobileOverviewButton sessionRef={sessionRef} paneId={paneId} />
       </>
     );
