@@ -688,12 +688,7 @@ func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Hos
 			if resErr != nil {
 				return "", "", resErr
 			}
-			launch = procExe
-			if fromPATH, pathErr := m.resolveExecutableName(ctx, host, rawExe); pathErr == nil && path.IsAbs(fromPATH) {
-				if pathCanon, canonErr := m.resolveRemotePath(ctx, host, fromPATH); canonErr == nil && pathCanon == resolved {
-					launch = fromPATH
-				}
-			}
+			launch = m.discoverLaunchSymlinkForCanonical(ctx, host, rawExe, resolved)
 			return launch, resolved, nil
 		}
 		resolvedName, nameErr := m.resolveExecutableName(ctx, host, rawExe)

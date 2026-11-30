@@ -40,7 +40,7 @@ import {
   useHostOpsStore,
 } from "../../../stores/hostOps";
 import { hostsStore, useHostsStore } from "../../../stores/hosts";
-import { hubUpdateStore } from "../../../stores/hubUpdate";
+import { type HubUpdateStoreState, hubUpdateStore } from "../../../stores/hubUpdate";
 import {
   Button,
   Chip,
@@ -732,6 +732,20 @@ interface HealActionButtonProps {
   onRefused: (refusal: HostOpRefusal) => void;
 }
 
+const CONTROLLER_OP_IN_PROGRESS = "A controller hub update or restart is already in progress.";
+const CONTROLLER_RESTART_TIMED_OUT = "The hub did not come back within the restart wait; reload to check its status.";
+
+function hubUpdateBusy(state: HubUpdateStoreState): boolean {
+  return state.installing || state.restarting || state.applying;
+}
+
+function hubUpdateFailureRefusal(state: HubUpdateStoreState, includeInstall: boolean): HostOpRefusal | null {
+  const failure = (includeInstall ? state.installError : null) ?? state.restartError ?? state.checkError;
+  if (failure !== null) return { kind: "unknown", message: failure };
+  if (state.restartTimedOut) return { kind: "unknown", message: CONTROLLER_RESTART_TIMED_OUT };
+  return null;
+}
+
 /**
  * HealActionButton renders one diagnostic's concrete repair: adopt the running
  * path, restart or check+update this controller hub, open/plan the legacy SSH
@@ -761,24 +775,15 @@ function HealActionButton({
   }
 
   async function restartController(): Promise<void> {
-    const current = hubUpdateStore.getState();
-    if (current.installing || current.restarting || current.applying) {
-      onRefused({ kind: "unknown", message: "A controller hub update or restart is already in progress." });
+    if (hubUpdateBusy(hubUpdateStore.getState())) {
+      onRefused({ kind: "unknown", message: CONTROLLER_OP_IN_PROGRESS });
       return;
     }
     setBusy(true);
     try {
       await hubUpdateStore.getState().restart();
-      const after = hubUpdateStore.getState();
-      const failure = after.restartError ?? after.checkError;
-      if (failure !== null) {
-        onRefused({ kind: "unknown", message: failure });
-      } else if (after.restartTimedOut) {
-        onRefused({
-          kind: "unknown",
-          message: "The hub did not come back within the restart wait; reload to check its status.",
-        });
-      }
+      const refusal = hubUpdateFailureRefusal(hubUpdateStore.getState(), false);
+      if (refusal !== null) onRefused(refusal);
     } catch (error) {
       onRefused(hostOpRefusal(error));
     } finally {
@@ -787,9 +792,8 @@ function HealActionButton({
   }
 
   async function updateController(): Promise<void> {
-    const current = hubUpdateStore.getState();
-    if (current.installing || current.restarting || current.applying) {
-      onRefused({ kind: "unknown", message: "A controller hub update or restart is already in progress." });
+    if (hubUpdateBusy(hubUpdateStore.getState())) {
+      onRefused({ kind: "unknown", message: CONTROLLER_OP_IN_PROGRESS });
       return;
     }
     setBusy(true);
@@ -816,32 +820,16 @@ function HealActionButton({
       if (!installable) {
         if (check.restartPending) {
           await hubUpdateStore.getState().restart();
-          const restarted = hubUpdateStore.getState();
-          const restartFailure = restarted.restartError ?? restarted.checkError;
-          if (restartFailure !== null) {
-            onRefused({ kind: "unknown", message: restartFailure });
-          } else if (restarted.restartTimedOut) {
-            onRefused({
-              kind: "unknown",
-              message: "The hub did not come back within the restart wait; reload to check its status.",
-            });
-          }
+          const refusal = hubUpdateFailureRefusal(hubUpdateStore.getState(), false);
+          if (refusal !== null) onRefused(refusal);
           return;
         }
         onRefused({ kind: "unknown", message: "This hub is already up to date on its configured channel." });
         return;
       }
       await hubUpdateStore.getState().installAndRestart();
-      const after = hubUpdateStore.getState();
-      const failure = after.installError ?? after.restartError ?? after.checkError;
-      if (failure !== null) {
-        onRefused({ kind: "unknown", message: failure });
-      } else if (after.restartTimedOut) {
-        onRefused({
-          kind: "unknown",
-          message: "The hub did not come back within the restart wait; reload to check its status.",
-        });
-      }
+      const refusal = hubUpdateFailureRefusal(hubUpdateStore.getState(), true);
+      if (refusal !== null) onRefused(refusal);
     } catch (error) {
       onRefused(hostOpRefusal(error));
     } finally {
@@ -926,6 +914,18 @@ function HostSheet({
   // A refused heal belongs beside the diagnostic that offered it, not in a
   // toast: the person stays on the surface that can fix it.
   const [healError, setHealError] = useState<HostOpRefusal | null>(null);
+  const renderHeal = (heal: HostHealAction | null): ReactNode =>
+    heal === null ? undefined : (
+      <HealActionButton
+        row={row}
+        heal={heal}
+        replan={false}
+        onEdit={onEdit}
+        onLegacyUpgrade={onLegacyUpgrade}
+        onAttemptStart={() => setHealError(null)}
+        onRefused={setHealError}
+      />
+    );
   let operationNotice = null;
   if (operationView !== null) {
     if (operationView.tone === "danger" && operationView.diagnostic !== null) {
@@ -933,19 +933,7 @@ function HostSheet({
         <HostDiagnosticNotice
           diagnostic={operationView.diagnostic}
           disclosureId={`host-operation-diagnostic:${row.name}`}
-          action={
-            operationHeal === null ? undefined : (
-              <HealActionButton
-                row={row}
-                heal={operationHeal}
-                replan={false}
-                onEdit={onEdit}
-                onLegacyUpgrade={onLegacyUpgrade}
-                onAttemptStart={() => setHealError(null)}
-                onRefused={setHealError}
-              />
-            )
-          }
+          action={renderHeal(operationHeal)}
         />
       );
     } else if (operationView.line !== null) {
@@ -971,19 +959,7 @@ function HostSheet({
         <HostDiagnosticNotice
           diagnostic={attachDiagnostic}
           disclosureId={`host-attach-diagnostic:${row.name}`}
-          action={
-            attachHeal === null ? undefined : (
-              <HealActionButton
-                row={row}
-                heal={attachHeal}
-                replan={false}
-                onEdit={onEdit}
-                onLegacyUpgrade={onLegacyUpgrade}
-                onAttemptStart={() => setHealError(null)}
-                onRefused={setHealError}
-              />
-            )
-          }
+          action={renderHeal(attachHeal)}
         />
         {operationView !== null && (
           // The operation's progress/terminal state (registry spec 08 §13): the

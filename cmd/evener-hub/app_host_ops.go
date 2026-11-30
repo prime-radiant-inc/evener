@@ -351,8 +351,8 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
 			fmt.Sprintf("refreshing host %q's preflight facts failed: %v", name, err), attached, "")
 	}
-	if m.willPushTarget(facts.OS, facts.Arch) && m.pushesOwnExecutableNow() && m.controllerRestartPendingNow() {
-		return planControllerRestartRequired(attached)
+	if refusal, blocked, driftErr := m.planControllerDriftRefusal(facts.OS, facts.Arch, attached); blocked {
+		return refusal, driftErr
 	}
 	target, err := sshconn.DeployRunTargetFor(entry, facts.Home)
 	if err != nil {
@@ -528,6 +528,26 @@ func (m *hubHostManager) hasExplicitSourceNow() bool {
 
 func (m *hubHostManager) controllerRestartPendingNow() bool {
 	return m.cfg.controllerRestartPending != nil && m.cfg.controllerRestartPending()
+}
+
+func (m *hubHostManager) planControllerDriftRefusal(goos, goarch string, attached bool) (appwire.HostPlanResult, bool, error) {
+	if !m.willPushTarget(goos, goarch) || !m.pushesOwnExecutableNow() || !m.controllerRestartPendingNow() {
+		return appwire.HostPlanResult{}, false, nil
+	}
+	res, err := planControllerRestartRequired(attached)
+	return res, true, err
+}
+
+func (m *hubHostManager) planExplicitSourceRefusal(name, goos, goarch string, attached bool) (*appwire.HostPlanResult, error) {
+	if !m.hasExplicitSourceNow() {
+		return nil, nil
+	}
+	refusal, err := planNoToken(appwire.HostPlanReasonCrossPlatformNoSource,
+		noCrossPlatformSourceMessage(name, goos, goarch), attached, "")
+	if err != nil {
+		return nil, err
+	}
+	return &refusal, nil
 }
 
 func planControllerRestartRequired(attached bool) (appwire.HostPlanResult, error) {
@@ -745,13 +765,8 @@ func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMint
 	if canPush {
 		return pushPlanStrategy(in.probe), nil, nil
 	}
-	if m.hasExplicitSourceNow() {
-		refusal, err := planNoToken(appwire.HostPlanReasonCrossPlatformNoSource,
-			noCrossPlatformSourceMessage(in.entry.Name, in.facts.OS, in.facts.Arch), true, "")
-		if err != nil {
-			return nil, nil, err
-		}
-		return nil, &refusal, nil
+	if refusal, err := m.planExplicitSourceRefusal(in.entry.Name, in.facts.OS, in.facts.Arch, true); err != nil || refusal != nil {
+		return nil, refusal, err
 	}
 	channel := buildinfo.BuildChannel()
 	revision, refusal := m.resolvePublishedChannelRevision(ctx, in.entry.Name, channel, in.facts.OS, in.facts.Arch, true)
@@ -993,14 +1008,15 @@ func (m *hubHostManager) mintLegacyUpgrade(ctx context.Context, name string, in 
 		targetRevision: buildinfo.Version(),
 		restartFollows: true,
 	}
-	canPush := m.willPushTarget(in.facts.OS, in.facts.Arch)
-	if canPush && m.pushesOwnExecutableNow() && m.controllerRestartPendingNow() {
-		return planControllerRestartRequired(in.attached)
+	if refusal, blocked, driftErr := m.planControllerDriftRefusal(in.facts.OS, in.facts.Arch, in.attached); blocked {
+		return refusal, driftErr
 	}
-	if !canPush {
-		if m.hasExplicitSourceNow() {
-			return planNoToken(appwire.HostPlanReasonCrossPlatformNoSource,
-				noCrossPlatformSourceMessage(name, in.facts.OS, in.facts.Arch), in.attached, "")
+	if !m.willPushTarget(in.facts.OS, in.facts.Arch) {
+		if refusal, err := m.planExplicitSourceRefusal(name, in.facts.OS, in.facts.Arch, in.attached); err != nil || refusal != nil {
+			if err != nil {
+				return appwire.HostPlanResult{}, err
+			}
+			return *refusal, nil
 		}
 		channel := buildinfo.BuildChannel()
 		revision, refusal := m.resolvePublishedChannelRevision(ctx, name, channel, in.facts.OS, in.facts.Arch, in.attached)

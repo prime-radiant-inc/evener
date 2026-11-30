@@ -145,12 +145,11 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 		failedOperation === null || failedOperation.result === undefined
 			? null
 			: normalizeHostDiagnostic(failedOperation.result.message, failedOperation.result.diagnostic);
-	// The adopt heal is offered wherever a diagnostic names the hub's running
-	// binary as the path to keep: the detached host's last attach error first,
-	// then the newest operation's failure.
+	// The adopt heal is offered once, on whichever diagnostic names the hub's
+	// running binary first: the detached host's last attach error, else the
+	// newest operation's failure.
 	const attachAdoptPath = adoptPathFrom(attachDiagnostic);
-	const operationAdoptPath = attachAdoptPath === null ? adoptPathFrom(operationDiagnostic) : null;
-	const adoptPath = attachAdoptPath ?? operationAdoptPath;
+	const adoptPath = attachAdoptPath ?? adoptPathFrom(operationDiagnostic);
 	const adopt = async (targetPath: string) => {
 		setHealing(true);
 		setHealError(null);
@@ -271,7 +270,7 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 							textTestID="host-operation-detail"
 						/>
 					) : null}
-					{operationAdoptPath !== null ? healRow : null}
+					{attachAdoptPath === null && adoptPath !== null ? healRow : null}
 				</Group>
 			) : null}
 			<Group>

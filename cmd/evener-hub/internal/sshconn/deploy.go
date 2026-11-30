@@ -345,6 +345,18 @@ var ErrControllerDirty = errors.New("sshconn: controller build is a dirty tree")
 // build: the protocol, not the build label, decides whether it may attach.
 var ErrDeployUnstamped = errors.New("sshconn: deployed build is not stamped by this controller")
 
+// fixedArtifactTarget returns the pinned GOOS/GOARCH of an explicit
+// -deploy-binary artifact when one is configured.
+func (m *Manager) fixedArtifactTarget() (goos, goarch string, ok bool) {
+	if strings.TrimSpace(m.opts.BuildSource) != "" || m.opts.BuildBinary == nil || m.opts.OwnExecutable {
+		return "", "", false
+	}
+	if m.opts.DeployTargetOS == "" || m.opts.DeployTargetArch == "" {
+		return "", "", false
+	}
+	return m.opts.DeployTargetOS, m.opts.DeployTargetArch, true
+}
+
 // WillPush reports whether deploy will push a binary directly onto the
 // resolved target rather than falling back to the cross-platform installer
 // script (which can replace a configured alias symlink with a link into its
@@ -353,9 +365,8 @@ func (m *Manager) WillPush(facts Preflight) bool {
 	if !m.canBuild() || m.ownExecutableCannotServe(facts) {
 		return false
 	}
-	if strings.TrimSpace(m.opts.BuildSource) == "" && m.opts.BuildBinary != nil && !m.opts.OwnExecutable &&
-		m.opts.DeployTargetOS != "" && m.opts.DeployTargetArch != "" {
-		return TargetMatches(m.opts.DeployTargetOS, m.opts.DeployTargetArch, facts.OS, facts.Arch)
+	if targetOS, targetArch, ok := m.fixedArtifactTarget(); ok {
+		return TargetMatches(targetOS, targetArch, facts.OS, facts.Arch)
 	}
 	return true
 }

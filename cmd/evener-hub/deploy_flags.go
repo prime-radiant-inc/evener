@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
@@ -551,15 +552,25 @@ func launchBinaryDrift(data []byte, info *stdbuildinfo.BuildInfo, subject string
 	return nil
 }
 
+var (
+	launchDriftCacheMu      sync.Mutex
+	launchDriftCachePath    string
+	launchDriftCacheInfo    os.FileInfo
+	launchDriftCacheGitSHA  string
+	launchDriftCacheVersion string
+	launchDriftCacheValue   bool
+)
+
 // controllerLaunchDrift reports whether this controller's executable changed on
-// disk since it started, using the cached digest when pinned and falling back
-// to buildinfo commit and version probes otherwise.
+// disk since it started, using the cached digest when pinned and memoizing the
+// unpinned buildinfo/version probe by file identity, size, and mtime.
 func controllerLaunchDrift() bool {
-	if strings.TrimSpace(hubLaunchEntrypoint) == "" {
+	entry := strings.TrimSpace(hubLaunchEntrypoint)
+	if entry == "" {
 		return false
 	}
 	if hubLaunchBinarySHA256 != "" {
-		digest, err := launchBinaryDigest(hubLaunchEntrypoint)
+		digest, err := launchBinaryDigest(entry)
 		if err != nil {
 			return false
 		}
@@ -568,7 +579,27 @@ func controllerLaunchDrift() bool {
 		// execing it for --version cannot observe drift.
 		return digest != hubLaunchBinarySHA256
 	}
-	data, err := os.ReadFile(hubLaunchEntrypoint)
+	statInfo, err := os.Stat(entry)
+	if err != nil {
+		return false
+	}
+	curGitSHA := buildinfo.GitSHA
+	curVersion := buildinfo.Version()
+	launchDriftCacheMu.Lock()
+	if launchDriftCacheInfo != nil &&
+		launchDriftCachePath == entry &&
+		launchDriftCacheGitSHA == curGitSHA &&
+		launchDriftCacheVersion == curVersion &&
+		os.SameFile(launchDriftCacheInfo, statInfo) &&
+		launchDriftCacheInfo.Size() == statInfo.Size() &&
+		launchDriftCacheInfo.ModTime().Equal(statInfo.ModTime()) {
+		drifted := launchDriftCacheValue
+		launchDriftCacheMu.Unlock()
+		return drifted
+	}
+	launchDriftCacheMu.Unlock()
+
+	data, err := os.ReadFile(entry)
 	if err != nil {
 		return false
 	}
@@ -576,11 +607,19 @@ func controllerLaunchDrift() bool {
 	if err != nil {
 		return false
 	}
-	if launchBinaryDrift(data, info, hubLaunchEntrypoint) != nil {
-		return true
+	drifted := launchBinaryDrift(data, info, entry) != nil
+	if !drifted {
+		onDisk, _, probeErr := probeLaunchBuild()
+		drifted = probeErr == nil && onDisk != "" && onDisk != curVersion
 	}
-	onDisk, _, err := probeLaunchBuild()
-	return err == nil && onDisk != "" && onDisk != buildinfo.Version()
+	launchDriftCacheMu.Lock()
+	launchDriftCachePath = entry
+	launchDriftCacheInfo = statInfo
+	launchDriftCacheGitSHA = curGitSHA
+	launchDriftCacheVersion = curVersion
+	launchDriftCacheValue = drifted
+	launchDriftCacheMu.Unlock()
+	return drifted
 }
 
 // buildSetting reads one buildinfo setting (GOOS/GOARCH) from a Go artifact.
