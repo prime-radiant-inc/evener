@@ -37,16 +37,17 @@ export function keyboardInset(
 }
 
 /**
- * Layout viewport height in CSS pixels. When a fixed mobile shell is passed
- * (e.g. a standalone 100dvh shell under iOS black-translucent mode, where
- * `documentElement.clientHeight` can stay at `100svh` while the shell spans
- * `100dvh`), its border-box height is the exact box `--keyboard-inset` pads.
- * Otherwise falls back to `documentElement.clientHeight` (which shrinks under
- * `interactive-widget=resizes-content` even when `window.innerHeight` stays
- * stale), and finally `window.innerHeight` when `clientHeight` is 0 (jsdom).
+ * Layout viewport height in CSS pixels. When a fixed shell element is passed
+ * (e.g. a standalone 100dvh mobile shell under iOS black-translucent mode,
+ * where `documentElement.clientHeight` can stay at `100svh` while the shell
+ * spans `100dvh`), its border-box height is the exact box `--keyboard-inset`
+ * pads. Otherwise falls back to `documentElement.clientHeight` (which shrinks
+ * under `interactive-widget=resizes-content` even when `window.innerHeight`
+ * stays stale), and finally `window.innerHeight` when `clientHeight` is 0
+ * (unstyled jsdom).
  */
 function layoutViewportHeight(root: HTMLElement, shell?: HTMLElement | null): number {
-  if (shell?.hasAttribute("data-mobile")) {
+  if (shell) {
     const shellHeight = shell.getBoundingClientRect().height;
     if (shellHeight > 0) return shellHeight;
   }

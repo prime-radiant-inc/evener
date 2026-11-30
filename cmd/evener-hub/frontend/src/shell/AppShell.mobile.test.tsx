@@ -169,15 +169,21 @@ test("standalone mobile shell sizes to 100dvh (with 100vh fallback) so black-tra
 // visualViewport, so every AppShell render in this file never exercises it.
 // This test stubs one and renders the real AppShell to close that gap.
 
-test("AppShell mounts useKeyboardInset, so a visualViewport resize sets --keyboard-inset on the root", async () => {
-  // A real EventTarget so the hook's add/removeEventListener round-trips; the
-  // hook reads height/offsetTop/scale off the same object.
-  class FakeVisualViewport extends EventTarget {
-    height = 768;
-    offsetTop = 0;
-    scale = 1;
+// A real EventTarget so the hook's add/removeEventListener round-trips; the
+// hook reads height/offsetTop/scale off the same object.
+class FakeVisualViewport extends EventTarget {
+  height: number;
+  offsetTop = 0;
+  scale = 1;
+
+  constructor(height = 768) {
+    super();
+    this.height = height;
   }
-  const fake = new FakeVisualViewport();
+}
+
+test("AppShell mounts useKeyboardInset, so a visualViewport resize sets --keyboard-inset on the root", async () => {
+  const fake = new FakeVisualViewport(768);
   vi.stubGlobal("visualViewport", fake);
   Object.defineProperty(window, "innerHeight", { value: 768, configurable: true, writable: true });
   const { unmount } = render(<AppShell client={new FakeClient("ready")} />);
@@ -192,12 +198,7 @@ test("AppShell mounts useKeyboardInset, so a visualViewport resize sets --keyboa
 });
 
 test("AppShell passes its mobile shell ref to useKeyboardInset so 100dvh standalone height beats a shorter clientHeight", () => {
-  class FakeVisualViewport extends EventTarget {
-    height = 951;
-    offsetTop = 0;
-    scale = 1;
-  }
-  const fake = new FakeVisualViewport();
+  const fake = new FakeVisualViewport(951);
   vi.stubGlobal("visualViewport", fake);
   vi.stubGlobal("innerWidth", 669);
   installMobileViewport();

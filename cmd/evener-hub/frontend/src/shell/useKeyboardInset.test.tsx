@@ -126,12 +126,13 @@ describe("useKeyboardInset", () => {
     setClientHeight(869);
     vv.height = 951;
     const shell = document.createElement("div");
-    shell.setAttribute("data-mobile", "");
     let shellHeight = 951;
     vi.spyOn(shell, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 669, shellHeight));
     const shellRef = { current: shell };
 
-    const { unmount } = renderHook(() => useKeyboardInset(shellRef));
+    const { rerender, unmount } = renderHook(({ ref }: { ref: typeof shellRef | undefined }) => useKeyboardInset(ref), {
+      initialProps: { ref: shellRef as typeof shellRef | undefined },
+    });
     expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("0px");
 
     // Keyboard opens without shrinking 100dvh: occluded height is 951 - 600 = 351px.
@@ -145,12 +146,9 @@ describe("useKeyboardInset", () => {
     window.dispatchEvent(new Event("resize"));
     expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("0px");
 
-    // Without data-mobile (desktop shell), fall back to clientHeight rather than
-    // measuring the non-fixed desktop wrapper.
-    shell.removeAttribute("data-mobile");
+    // When the caller omits the ref (desktop shell), fall back to clientHeight.
     shellHeight = 951;
-    vv.height = 600;
-    vv.fire("resize");
+    rerender({ ref: undefined });
     expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("269px");
 
     unmount();
