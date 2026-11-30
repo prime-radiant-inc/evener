@@ -12,11 +12,15 @@ import {
   MAX_SOURCE_PIXELS,
   sizeRejection,
 } from "@evener/appwire-client";
+import { arrayBufferToBase64, base64ToBytes, computeBlobSha256 } from "../../../../stores/attachmentHydration";
+
+export { arrayBufferToBase64, base64ToBytes };
 
 export type EncodedImageMediaType = "image/png" | "image/jpeg";
 
 export interface EncodedImage {
   blob: Blob;
+  contentSha: string;
   mediaType: EncodedImageMediaType;
   width: number;
   height: number;
@@ -32,27 +36,6 @@ export class ImageEncodeError extends Error {
     this.name = "ImageEncodeError";
     this.code = code;
   }
-}
-
-// A standard browser-safe (no Node Buffer) ArrayBuffer -> base64 conversion:
-// chunked through String.fromCharCode so a large image does not blow the call
-// stack by spreading every byte in one call.
-const CHUNK_SIZE = 0x8000;
-
-export function arrayBufferToBase64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK_SIZE));
-  }
-  return btoa(binary);
-}
-
-export function base64ToBytes(data: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
 }
 
 interface DecodedImage {
@@ -156,7 +139,8 @@ export async function encodeImage(blob: Blob): Promise<EncodedImage> {
       // The browser can inflate a fitting PNG past the send limit; fall through
       // to the JPEG branch on this same canvas instead of refusing it.
       if (sizeRejection(png.size) === undefined) {
-        return { blob: png, mediaType: "image/png", width: target.width, height: target.height };
+        const contentSha = await computeBlobSha256(png);
+        return { blob: png, contentSha, mediaType: "image/png", width: target.width, height: target.height };
       }
     }
 
@@ -168,7 +152,8 @@ export async function encodeImage(blob: Blob): Promise<EncodedImage> {
     if (sizeRejection(jpeg.size) === "tooLarge") {
       throw new ImageEncodeError("tooLarge", "encoded image exceeds 8 MB limit");
     }
-    return { blob: jpeg, mediaType: "image/jpeg", width: target.width, height: target.height };
+    const contentSha = await computeBlobSha256(jpeg);
+    return { blob: jpeg, contentSha, mediaType: "image/jpeg", width: target.width, height: target.height };
   } finally {
     decoded.close();
     // iOS Safari keeps a canvas backing store until the element is collected,

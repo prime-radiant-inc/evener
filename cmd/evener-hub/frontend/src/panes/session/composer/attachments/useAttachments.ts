@@ -36,7 +36,7 @@ import {
 import { type SetStateAction, useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import { computeBlobSha256, type WebInputAttachment } from "../../../../stores/attachmentHydration";
+import { snapshotBlob, type WebInputAttachment } from "../../../../stores/attachmentHydration";
 import { encodeImage, ImageEncodeError } from "./encodeImage";
 
 const MAX_SOURCE_MEGAPIXELS = Math.floor(MAX_SOURCE_PIXELS / 1_000_000);
@@ -64,6 +64,16 @@ function budgetOf(items: readonly PendingAttachment[]): StagingBudget {
     if (item.kind === "file") fileBytes += size;
   }
   return { fileBytes, totalBytes };
+}
+
+function fileBudgetError(fileName: string, size: number, otherBudget: StagingBudget): string | undefined {
+  const name = fileName || "unknown";
+  if (size > MAX_FILE_BYTES) return `${name} (maximum ${MAX_FILE_MB} MB)`;
+  if (otherBudget.fileBytes + size > MAX_TOTAL_FILE_BYTES) return `${name} (maximum ${MAX_TOTAL_FILE_MB} MB of files)`;
+  if (otherBudget.totalBytes + size > MAX_TOTAL_ATTACHMENT_BYTES) {
+    return `${name} (maximum ${MAX_TOTAL_ATTACHMENT_MB} MB total)`;
+  }
+  return undefined;
 }
 
 /** The kind a pick is staged as and, when it cannot be staged, the reason in
@@ -681,17 +691,27 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
           token,
           start: async () => {
             if (kind === "file") {
-              // A file's read is its own failure class: a hash error must not
-              // be reported as an image decode, and an image fallback for an
-              // item that was already a file makes no sense.
+              // A file's read is its own failure class: snapshot the bytes once
+              // into an in-memory Blob while hashing so moving the disk-backed
+              // File later cannot break send-time hydration.
               try {
-                const contentSha = await computeBlobSha256(file);
+                const mediaType = mediaTypeForFile(file);
+                const { blob, contentSha } = await snapshotBlob(file, mediaType);
                 if (discarded(token)) return;
+                const size = Math.max(file.size, blob.size);
+                const liveOtherBudget = budgetOf(
+                  store.getState().items.filter((item) => operationToken(item) !== token),
+                );
+                const budgetFailure = fileBudgetError(file.name, size, liveOtherBudget);
+                if (budgetFailure !== undefined) {
+                  discardStaged(token, selectionBatch, budgetFailure, onRejected);
+                  return;
+                }
                 settle(token, {
                   kind: "file",
-                  blob: file,
-                  mediaType: mediaTypeForFile(file),
-                  size: file.size,
+                  blob,
+                  mediaType,
+                  size,
                   contentSha,
                 });
               } catch {
@@ -701,9 +721,7 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
               return;
             }
             try {
-              const { blob, mediaType, width, height } = await encodeImage(file);
-              if (discarded(token)) return;
-              const contentSha = await computeBlobSha256(blob);
+              const { blob, contentSha, mediaType, width, height } = await encodeImage(file);
               if (discarded(token)) return;
               const otherBudget = budgetOf(store.getState().items.filter((item) => operationToken(item) !== token));
               if (otherBudget.totalBytes + blob.size > MAX_TOTAL_ATTACHMENT_BYTES) {
@@ -739,32 +757,21 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
                 otherBudget.totalBytes + file.size <= MAX_TOTAL_ATTACHMENT_BYTES;
               if (fallback && currentItem) {
                 try {
-                  const contentSha = await computeBlobSha256(file);
+                  const mediaType = mediaTypeForFile(file);
+                  const { blob, contentSha } = await snapshotBlob(file, mediaType);
                   if (discarded(token)) return;
                   const settledItem = store.getState().items.find((item) => operationToken(item) === token);
                   if (!settledItem) return;
-                  // Recheck live budgets after hashing: a concurrent file or
-                  // settled image admitted while the fallback hash ran can
-                  // exhaust the file or combined byte budget before settlement.
+                  // Recheck live budgets after snapshotting: a concurrent file,
+                  // settled image, or file growth on disk can exhaust a cap
+                  // before settlement.
+                  const size = Math.max(file.size, blob.size);
                   const liveOtherBudget = budgetOf(
                     store.getState().items.filter((item) => operationToken(item) !== token),
                   );
-                  if (liveOtherBudget.fileBytes + file.size > MAX_TOTAL_FILE_BYTES) {
-                    discardStaged(
-                      token,
-                      selectionBatch,
-                      `${file.name || "unknown"} (maximum ${MAX_TOTAL_FILE_MB} MB of files)`,
-                      onRejected,
-                    );
-                    return;
-                  }
-                  if (liveOtherBudget.totalBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
-                    discardStaged(
-                      token,
-                      selectionBatch,
-                      `${file.name || "unknown"} (maximum ${MAX_TOTAL_ATTACHMENT_MB} MB total)`,
-                      onRejected,
-                    );
+                  const budgetFailure = fileBudgetError(file.name, size, liveOtherBudget);
+                  if (budgetFailure !== undefined) {
+                    discardStaged(token, selectionBatch, budgetFailure, onRejected);
                     return;
                   }
                   // The tile becomes a file BEFORE its marker is rewritten, so
@@ -772,9 +779,9 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
                   // a file's, not an image's.
                   settle(token, {
                     kind: "file",
-                    blob: file,
-                    mediaType: mediaTypeForFile(file),
-                    size: file.size,
+                    blob,
+                    mediaType,
+                    size,
                     contentSha,
                   });
                   rewriteImageMarkerAsFile(settledItem.marker);

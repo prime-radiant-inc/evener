@@ -1625,29 +1625,77 @@ test("staging an encoded PNG hashes its Blob directly without base64 round-trips
   expect(result.current.items[0]?.blob).toBeInstanceOf(Blob);
   expect(result.current.items[0]?.contentSha).toMatch(/^[0-9a-f]{64}$/);
 
-  // Removing a tile while its post-encode Blob hash is still awaiting discards it cleanly.
-  let releaseHash: ((buf: ArrayBuffer) => void) | undefined;
-  let hashStarted = false;
+  // Removing a tile while its encode+hash is still awaiting discards it cleanly.
+  let releaseEncode: ((value: ImageEncoding.EncodedImage) => void) | undefined;
   const heldBlob = new Blob([new Uint8Array([9, 8, 7])], { type: "image/png" });
-  heldBlob.arrayBuffer = () => {
-    hashStarted = true;
-    return new Promise<ArrayBuffer>((resolve) => {
-      releaseHash = resolve;
-    });
-  };
-  encodeSpy.mockResolvedValueOnce({ blob: heldBlob, mediaType: "image/png", width: 100, height: 80 });
+  encodeSpy.mockReturnValueOnce(
+    new Promise<ImageEncoding.EncodedImage>((resolve) => {
+      releaseEncode = resolve;
+    }),
+  );
   act(() => {
     result.current.ingestFiles([makeFile("removed-during-hash.png")], onRejected);
   });
-  await flush();
-  expect(hashStarted).toBe(true);
+  expect(releaseEncode).toBeDefined();
 
   act(() => {
     result.current.removeItem(2, "image");
   });
-  releaseHash?.(new Uint8Array([9, 8, 7]).buffer);
+  releaseEncode?.({
+    blob: heldBlob,
+    contentSha: "a".repeat(64),
+    mediaType: "image/png",
+    width: 100,
+    height: 80,
+  });
   await flush();
 
   expect(result.current.items.map((item) => item.name)).toEqual(["direct.png"]);
   expect(onRejected).not.toHaveBeenCalled();
+});
+
+test("ordinary files and raster-to-file fallback snapshot bytes into a detached Blob during staging", async () => {
+  const editor = makeFakeEditor("", 0);
+  const onRejected = vi.fn();
+  const { result } = renderHook(() => useAttachments(editor));
+
+  // Simulate disk-backed Files whose backing file moves after the first read.
+  const pdf = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], "report.pdf", { type: "application/pdf" });
+  const originalPdfRead = pdf.arrayBuffer.bind(pdf);
+  let pdfReads = 0;
+  pdf.arrayBuffer = async () => {
+    pdfReads += 1;
+    if (pdfReads > 1) throw new DOMException("file moved", "NotReadableError");
+    return originalPdfRead();
+  };
+
+  const brokenPng = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "broken.png", { type: "image/png" });
+  const originalPngRead = brokenPng.arrayBuffer.bind(brokenPng);
+  let pngReads = 0;
+  brokenPng.arrayBuffer = async () => {
+    pngReads += 1;
+    if (pngReads > 1) throw new DOMException("file moved", "NotReadableError");
+    return originalPngRead();
+  };
+
+  encodeSpy.mockRejectedValueOnce(new ImageEncoding.ImageEncodeError("decodeFailed", "image decode failed"));
+  act(() => {
+    result.current.ingestFiles([pdf, brokenPng], onRejected);
+  });
+  await flush();
+
+  expect(onRejected).not.toHaveBeenCalled();
+  expect(result.current.items).toHaveLength(2);
+  expect(pdfReads).toBe(1);
+  expect(pngReads).toBe(1);
+
+  // Reading the settled tiles' Blobs (as wire hydration does on Start/Send)
+  // must succeed from the in-memory snapshot without touching the moved File.
+  const settledPdf = result.current.items[0]?.blob;
+  const settledPng = result.current.items[1]?.blob;
+  if (!settledPdf || !settledPng) throw new Error("expected both settled Blobs");
+  expect(settledPdf).not.toBe(pdf);
+  expect(settledPng).not.toBe(brokenPng);
+  expect(Array.from(new Uint8Array(await settledPdf.arrayBuffer()))).toEqual([0x25, 0x50, 0x44, 0x46]);
+  expect(Array.from(new Uint8Array(await settledPng.arrayBuffer()))).toEqual([0x89, 0x50, 0x4e, 0x47]);
 });

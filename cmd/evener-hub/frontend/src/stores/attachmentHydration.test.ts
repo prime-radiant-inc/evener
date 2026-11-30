@@ -338,4 +338,31 @@ describe("hydrateMutationPayload caps over payload items", () => {
 
     await expect(hydrateMutationPayload(record([item]))).rejects.toBeInstanceOf(HydrationError);
   });
+
+  test("wraps a local Blob read failure before dispatch as a permanent HydrationError", async () => {
+    const broken = new Blob([new Uint8Array([1, 2, 3])], { type: "application/pdf" });
+    broken.arrayBuffer = () => Promise.reject(new DOMException("file moved", "NotReadableError"));
+    const staged = attachment({ presentationId: "moved-ref", marker: 1, kind: "file", size: 3, blob: broken });
+
+    await expect(
+      hydrateInputAttachmentsForWire([
+        { marker: 1, kind: "file", name: "moved.pdf", mediaType: "application/pdf", size: 3, blob: broken },
+      ]),
+    ).rejects.toMatchObject({ name: "HydrationError", kind: "permanent" });
+    await expect(
+      hydrateMutationPayload(
+        record(
+          [
+            {
+              type: "file",
+              mediaType: "application/pdf",
+              name: "moved.pdf",
+              metadata: { marker: "1", attachmentRefId: "moved-ref", size: "3" },
+            },
+          ],
+          [staged],
+        ),
+      ),
+    ).rejects.toMatchObject({ name: "HydrationError", kind: "permanent" });
+  });
 });

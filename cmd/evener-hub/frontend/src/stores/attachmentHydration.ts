@@ -7,8 +7,28 @@ import {
   stripClientAttachmentMetadata,
 } from "@evener/appwire-client";
 import { HydrationError } from "@evener/appwire-client/state/mutation";
-import { arrayBufferToBase64, base64ToBytes } from "../panes/session/composer/attachments/encodeImage";
 import type { MutationAttachment, MutationRecord } from "./mutationOutbox";
+
+// A standard browser-safe (no Node Buffer) ArrayBuffer -> base64 conversion:
+// chunked through String.fromCharCode so a large image does not blow the call
+// stack by spreading every byte in one call.
+const CHUNK_SIZE = 0x8000;
+
+export function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK_SIZE));
+  }
+  return btoa(binary);
+}
+
+export function base64ToBytes(data: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
 
 // The web is the one host holding staged bytes as a Blob, and the one host
 // whose durable outbox therefore stores them. A composer's attachment reaches
@@ -27,6 +47,10 @@ export function webAttachmentByteSize(attachment: { size?: number; blob?: Blob; 
   );
 }
 
+function digestToHex(digest: ArrayBuffer): string {
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 // The durable record's attachment stages one Blob under a presentation id. The
 // payload beside it names that id in metadata; hydration is the one place the
 // two meet again, because the bytes never travel with the payload.
@@ -34,13 +58,29 @@ export async function computeBlobSha256(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   const subtle = globalThis.crypto?.subtle;
   if (subtle !== undefined) {
-    const digest = await subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return digestToHex(await subtle.digest("SHA-256", bytes));
   }
   // SubtleCrypto exists only in a secure context; a page served over plain
   // HTTP still has to name the bytes it staged, and a non-cryptographic digest
   // would not pair a restored tile with its bytes anywhere else.
   return sha256Hex(bytes);
+}
+
+/** Read `source` once into a detached in-memory Blob snapshot and compute its
+ * SHA-256 from those exact bytes, so moving or deleting a disk-backed File
+ * after staging cannot break hydration at send time. */
+export async function snapshotBlob(
+  source: Blob,
+  mediaType = source.type || "application/octet-stream",
+): Promise<{ blob: Blob; contentSha: string }> {
+  const buffer = await source.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const subtle = globalThis.crypto?.subtle;
+  const contentSha = subtle !== undefined ? digestToHex(await subtle.digest("SHA-256", bytes)) : sha256Hex(bytes);
+  return {
+    blob: new Blob([buffer], { type: mediaType }),
+    contentSha,
+  };
 }
 
 // The synchronous half of the same hash, for a caller that already holds the
@@ -156,7 +196,11 @@ export async function hydrateInputAttachmentsForWire(
       if (attachment.blob === undefined) {
         throw new HydrationError("permanent", "Attachment bytes are not available");
       }
-      data = arrayBufferToBase64(await attachment.blob.arrayBuffer());
+      try {
+        data = arrayBufferToBase64(await attachment.blob.arrayBuffer());
+      } catch {
+        throw new HydrationError("permanent", "Attachment bytes could not be read");
+      }
     }
     hydrated.push({
       marker: attachment.marker,

@@ -252,7 +252,13 @@ describe("encodeImage decoding", () => {
 
     const result = await encodeImage(blob);
 
-    expect(result).toEqual({ blob: out, mediaType: "image/png", width: 800, height: 600 });
+    expect(result).toEqual({
+      blob: out,
+      contentSha: expect.stringMatching(/^[0-9a-f]{64}$/),
+      mediaType: "image/png",
+      width: 800,
+      height: 600,
+    });
     expect(result.blob).toBe(out);
     expect(btoaSpy).not.toHaveBeenCalled();
     expect(arrayBufferToBase64(await result.blob.arrayBuffer())).toBe("AQIDBA==");
@@ -295,7 +301,13 @@ describe("encodeImage decoding", () => {
     expect(createObjectURLMock).toHaveBeenCalledWith(blob);
     expect(revokeObjectURLMock).toHaveBeenCalledWith("blob:test-url");
     expect(firstContext(probe).drawImageCalls).toEqual([[firstImage(images), 0, 0, 300, 200]]);
-    expect(result).toEqual({ blob: out, mediaType: "image/jpeg", width: 300, height: 200 });
+    expect(result).toEqual({
+      blob: out,
+      contentSha: expect.stringMatching(/^[0-9a-f]{64}$/),
+      mediaType: "image/jpeg",
+      width: 300,
+      height: 200,
+    });
     expect(result.blob).toBe(out);
   });
 
@@ -369,7 +381,13 @@ describe("encodeImage format selection", () => {
       [bitmap, 0, 0, 800, 600],
       [bitmap, 0, 0, 800, 600],
     ]);
-    expect(result).toEqual({ blob: jpeg, mediaType: "image/jpeg", width: 800, height: 600 });
+    expect(result).toEqual({
+      blob: jpeg,
+      contentSha: expect.stringMatching(/^[0-9a-f]{64}$/),
+      mediaType: "image/jpeg",
+      width: 800,
+      height: 600,
+    });
     expect(result.blob).toBe(jpeg);
   });
 
@@ -409,7 +427,13 @@ describe("encodeImage format selection", () => {
 
     expect(probe.toBlobCalls).toEqual([{ type: "image/jpeg", quality: 0.85, width: 800, height: 600 }]);
     expect(firstContext(probe).fillRectCalls).toHaveLength(1);
-    expect(result).toEqual({ blob: jpeg, mediaType: "image/jpeg", width: 800, height: 600 });
+    expect(result).toEqual({
+      blob: jpeg,
+      contentSha: expect.stringMatching(/^[0-9a-f]{64}$/),
+      mediaType: "image/jpeg",
+      width: 800,
+      height: 600,
+    });
     expect(result.blob).toBe(jpeg);
   });
 
@@ -423,7 +447,13 @@ describe("encodeImage format selection", () => {
 
       const result = await encodeImage(blobOf(type, [1]));
 
-      expect(result).toEqual({ blob: jpeg, mediaType: "image/jpeg", width: 2048, height: 1536 });
+      expect(result).toEqual({
+        blob: jpeg,
+        contentSha: expect.stringMatching(/^[0-9a-f]{64}$/),
+        mediaType: "image/jpeg",
+        width: 2048,
+        height: 1536,
+      });
       expect(result.blob).toBe(jpeg);
       const context = firstContext(probe);
       expect(context.fillRectCalls).toEqual([{ x: 0, y: 0, width: 2048, height: 1536, fillStyle: "#ffffff" }]);
