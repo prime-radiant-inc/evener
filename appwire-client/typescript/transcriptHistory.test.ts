@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { decodeHistoryServingResponse } from "./historyServing";
 import type { ItemModel, ThreadModel, TurnModel } from "./model";
 import { applyNotification } from "./reducer";
 import { itemAt, turnAt } from "./testing/modelAccessors";
@@ -17,6 +18,7 @@ import {
   applyHistoryReadFailure,
   applyReadModel,
   applyReadResponse,
+  collectAuthoritativeMutationIds,
   frontierFromCursor,
   hydrateThread,
   issueLatestWindowRead,
@@ -27,7 +29,7 @@ import {
   olderFrontierOf,
   pruneBackgroundHistoryBodies,
 } from "./transcriptHistory";
-import { markItemTextOmitted } from "./transcriptItems";
+import { markItemIdentityOnly, markItemTextOmitted } from "./transcriptItems";
 import type { OverlayItem, Thread, ThreadHistoryTurnsListResponse, ThreadReadResponse, Turn } from "./types.gen";
 
 // A v6 read response for the standard test thread. `olderCursor` absent is a
@@ -2750,4 +2752,263 @@ test("a bounded item replacement preserves the files the held row recorded", () 
   const incoming: ItemModel = { id: "item_user", turnId: "turn_1", type: "user", text: "see [file 1]" };
 
   expect(mergeTranscriptItemVersioned(held, 1, incoming, 2).files).toEqual(files);
+function itemIds(model: ThreadModel): string[] {
+  return (model.history?.turns ?? model.turns).flatMap((turn) => turn.items.map((item) => item.id));
+}
+
+function itemById(model: ThreadModel, id: string): ItemModel {
+  for (const turn of model.history?.turns ?? model.turns) {
+    const item = turn.items.find((candidate) => candidate.id === id);
+    if (item) return item;
+  }
+  throw new Error(`expected item ${id}`);
+}
+
+// Held history as an outline-serving daemon hands it over: a kept row, a
+// live flush row every read re-delivers, and an older-history cursor.
+function outlineDeltaModel(): ThreadModel {
+  const thread = testThread({
+    turns: [
+      {
+        id: "turn_1",
+        status: "completed",
+        version: 1,
+        itemsView: "fragment",
+        items: [
+          {
+            id: "kept",
+            turnId: "turn_1",
+            type: "agentMessage",
+            text: "kept",
+            status: "completed",
+            position: { entry: 1, item: 0 },
+            version: 1,
+          },
+          {
+            id: "flushed",
+            turnId: "turn_1",
+            type: "commandExecution",
+            toolName: "communicate",
+            status: "inProgress",
+            ephemeralFlush: true,
+            position: { entry: 2, item: 0 },
+            version: 1,
+          },
+        ],
+      },
+    ],
+  });
+  return hydrateThread(
+    {
+      thread,
+      bootGeneration: "",
+      epoch: 2,
+      snapshot: { incarnation: "inc-1", length: 2 },
+      olderCursor: "before-5",
+    },
+    thread.evener.ref,
+    1000,
+  );
+}
+
+test("an admitted delta keeps held rows and merges only its changes", () => {
+  const held = outlineDeltaModel();
+  const response = {
+    ...historyRead(),
+    epoch: 2,
+    snapshot: { incarnation: "inc-1", length: 3 },
+    thread: testThread(),
+    deltaOnly: true,
+    changes: {
+      turns: [],
+      items: [
+        {
+          id: "kept",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: "kept-updated",
+          position: { entry: 1, item: 0 },
+          version: 2,
+        },
+      ],
+    },
+  } as ThreadReadResponse;
+  const next = applyReadResponse(held, response, 2000);
+  expect(itemIds(next)).toEqual(["kept"]);
+  expect(itemById(next, "kept").text).toBe("kept-updated");
+  expect(next.olderCursor).toBe("before-5");
+  expect(olderFrontierOf(next)).toBe("before-5");
+  expect(next.history?.length).toBe(3);
+});
+
+test("a restarted daemon's newer boot applies even when its epoch restarts", () => {
+  const boot7 = hydrateThread(
+    {
+      thread: testThread({ turns: [positionedFragmentTurn("turn_1", [["old", 1]])] }),
+      bootGeneration: "7",
+      epoch: 2,
+      snapshot: { incarnation: "inc-7", length: 2 },
+    },
+    "ref_t",
+    1000,
+  );
+  const restarted = applyReadResponse(
+    boot7,
+    {
+      ...historyRead(),
+      bootGeneration: "8",
+      epoch: 0,
+      snapshot: { incarnation: "inc-8", length: 1 },
+      thread: testThread({ turns: [positionedFragmentTurn("turn_1", [["new", 1]])] }),
+    },
+    2000,
+  );
+  expect(restarted.history?.bootGeneration).toBe("8");
+  expect(restarted.history?.epoch).toBe(0);
+  expect(itemIds(restarted)).toEqual(["new"]);
+
+  const late = {
+    ...historyRead(),
+    bootGeneration: "7",
+    epoch: 1,
+    snapshot: { incarnation: "inc-7", length: 2 },
+    thread: testThread({ turns: [positionedFragmentTurn("turn_1", [["old", 1]])] }),
+  } as ThreadReadResponse;
+  expect(applyReadResponse(restarted, { ...late, deltaOnly: true }, 3000)).toBe(restarted);
+  expect(applyReadResponse(restarted, { ...late, replacedHeldHistory: true }, 3000)).toBe(restarted);
+});
+
+test("a delta for another incarnation or a shorter snapshot is discarded", () => {
+  const held = outlineDeltaModel();
+  const response = {
+    ...historyRead(),
+    epoch: 2,
+    snapshot: { incarnation: "inc-1", length: 3 },
+    thread: testThread(),
+    deltaOnly: true,
+    changes: {
+      turns: [],
+      items: [
+        {
+          id: "kept",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: "kept-updated",
+          position: { entry: 1, item: 0 },
+          version: 2,
+        },
+      ],
+    },
+  } as ThreadReadResponse;
+  expect(applyReadResponse(held, { ...response, snapshot: { incarnation: "inc-2", length: 3 } }, 2000)).toBe(held);
+  expect(applyReadResponse(held, { ...response, snapshot: { incarnation: "inc-1", length: 1 } }, 2000)).toBe(held);
+});
+
+test("replacedHeldHistory replaces even when the read identity is unchanged", () => {
+  const held = outlineDeltaModel();
+  const next = applyReadResponse(
+    held,
+    {
+      ...historyRead(),
+      epoch: 2,
+      replacedHeldHistory: true,
+      thread: testThread({ turns: [positionedFragmentTurn("turn_1", [["replacement", 1]])] }),
+    },
+    2000,
+  );
+  expect(itemIds(next)).toEqual(["replacement"]);
+});
+
+test("a saved fallback stays additive even when the read also replaced its window", () => {
+  const held = outlineDeltaModel();
+  const next = applyReadResponse(
+    held,
+    {
+      ...historyRead(),
+      servedFrom: "saved-index",
+      fallbackReason: "live-read-failed",
+      asOf: "2026-11-08T00:00:00Z",
+      replacedHeldHistory: true,
+      snapshot: { incarnation: "inc-2", length: 3 },
+      thread: testThread({ turns: [positionedFragmentTurn("turn_2", [["fallback", 2]])] }),
+    } as ThreadReadResponse,
+    2000,
+  );
+  expect(itemIds(next)).toEqual(expect.arrayContaining(["kept", "fallback"]));
+});
+
+test("an outline view never upgrades an equal-version identity-only row", () => {
+  const heldItem = markItemIdentityOnly(
+    markItemTextOmitted({ id: "row", turnId: "turn_1", type: "agentMessage", text: "" }),
+  );
+  const incoming: ItemModel = { id: "row", turnId: "turn_1", type: "agentMessage", text: "body", version: 1 };
+  expect(mergeTranscriptItemVersioned(heldItem, 1, incoming, 1, false)).toBe(heldItem);
+  expect(mergeTranscriptItemVersioned(heldItem, 1, incoming, 1)).toMatchObject({ text: "body" });
+});
+
+test("a higher-version stripped row never grafts the held full body", () => {
+  const full: ItemModel = {
+    id: "read",
+    turnId: "turn_1",
+    type: "commandExecution",
+    toolName: "read_file",
+    text: "full text",
+    argumentsJSON: '{"file_path":"agent/tree.go"}',
+    output: "full output",
+    version: 3,
+  };
+  const stripped: ItemModel = {
+    id: "read",
+    turnId: "turn_1",
+    type: "commandExecution",
+    toolName: "read_file",
+    text: "preview",
+    bodyOmitted: true,
+    outlineMeta: { summaryTarget: "agent/tree.go" },
+    version: 4,
+  };
+  const merged = mergeTranscriptItemVersioned(full, 3, stripped, 4);
+  expect(merged.text).toBe("preview");
+  expect(merged.argumentsJSON).toBeUndefined();
+  expect(merged.output).toBeUndefined();
+});
+
+test("authoritative mutation ids include the changes payload", () => {
+  const response = {
+    thread: testThread(),
+    bootGeneration: "",
+    epoch: 1,
+    snapshot: { incarnation: "inc-1", length: 1 },
+    changes: {
+      turns: [
+        {
+          id: "turn_1",
+          status: "completed",
+          itemsView: "fragment",
+          items: [
+            {
+              id: "turn-item",
+              turnId: "turn_1",
+              type: "agentMessage",
+              text: "turn item",
+              clientMutationId: "m-turn-item",
+            },
+          ],
+        },
+      ],
+      items: [{ id: "item", turnId: "turn_1", type: "agentMessage", text: "item", clientMutationId: "m-item" }],
+    },
+  } as ThreadReadResponse;
+  expect([...collectAuthoritativeMutationIds(response)].sort()).toEqual(["m-item", "m-turn-item"]);
+});
+
+test("history serving decoding accepts the delta and replacement flags", () => {
+  const response = {
+    ...historyRead(),
+    servedFrom: "live-daemon",
+    asOf: "2026-11-08T00:00:00Z",
+    deltaOnly: true,
+    replacedHeldHistory: true,
+  };
+  expect(decodeHistoryServingResponse(response, false)).toBe(response);
 });

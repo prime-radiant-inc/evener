@@ -4,6 +4,7 @@ import { expect, test } from "vitest";
 import { housekeepingAction } from "./housekeepingSteps";
 import { type ToolWireCall, toolWireCwd, toolWireStep } from "./testing/toolWireFixtures";
 import {
+  filePathArg,
   mcpToolParts,
   type ToolStep,
   taskListChanges,
@@ -747,4 +748,24 @@ test("editFileSummary aggregates multi-edit and legacy edits and omits detail wh
   expect(editStep({ file_path: "a.go", edits: [null] })).toBe("Edited a.go");
   expect(editStep({ file_path: "a.go", edits: "not-json" })).toBe("Edited a.go");
   expect(editStep({ file_path: "a.go", edits: [{ old_str: "a", new_str: "b" }] })).toBe("Edited a.go");
+});
+
+test("an outlined single-file step falls back to its summary target", () => {
+  for (const toolName of ["read_file", "write_file", "edit_file"]) {
+    expect(filePathArg({ toolName, argumentsJSON: "", outlineMeta: { summaryTarget: "agent/tree.go" } })).toBe(
+      "agent/tree.go",
+    );
+  }
+  // A tool that names no single file keeps reading only its arguments.
+  expect(
+    filePathArg({ toolName: "grep", argumentsJSON: "", outlineMeta: { summaryTarget: "agent/tree.go" } }),
+  ).toBeUndefined();
+  // Explicit arguments still win over the indexed target.
+  expect(
+    filePathArg({
+      toolName: "write_file",
+      argumentsJSON: JSON.stringify({ file_path: "docs/a.md" }),
+      outlineMeta: { summaryTarget: "agent/tree.go" },
+    }),
+  ).toBe("docs/a.md");
 });
