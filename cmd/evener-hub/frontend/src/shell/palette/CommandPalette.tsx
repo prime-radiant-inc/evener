@@ -24,6 +24,7 @@ import { requestQuoteInsert } from "../../panes/session/composer/quoteInsert";
 import { findableItemIds } from "../../panes/session/find/findHits";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { useConnectionStore } from "../../stores/connection";
+import { olderTranscriptPageKey } from "../../stores/entryTranscriptRoutes";
 import {
   selectNextSectionOffset,
   selectSectionCanDemand,
@@ -352,6 +353,10 @@ function PaletteBody({
   const activeThread = useStore(threadsStore, (state) =>
     ctx.sessionRef !== null ? state.threads.get(ctx.sessionRef) : undefined,
   );
+  const hasOlderHistory = useStore(
+    threadsStore,
+    () => ctx.sessionRef !== null && olderTranscriptPageKey(ctx.sessionRef) != null,
+  );
   const activePluginNames = useMemo<ReadonlySet<string> | null | undefined>(
     () => (ctx.sessionRef === null ? undefined : sessionPluginNames(activeThread?.diagnostics)),
     [activeThread, ctx.sessionRef],
@@ -514,6 +519,7 @@ function PaletteBody({
         query,
         searchFirst,
         activeThread,
+        hasOlderHistory,
         ctx,
         searchResp,
         selectedCommand,
@@ -527,6 +533,7 @@ function PaletteBody({
       query,
       searchFirst,
       activeThread,
+      hasOlderHistory,
       ctx,
       searchResp,
       selectedCommand,
@@ -1045,6 +1052,7 @@ function buildView(args: {
   query: string;
   searchFirst: boolean;
   activeThread: ThreadModel | undefined;
+  hasOlderHistory: boolean;
   ctx: ReturnType<typeof buildPaletteContext>;
   searchResp: SearchResponse | null;
   selectedCommand: Command | null;
@@ -1058,6 +1066,7 @@ function buildView(args: {
     query,
     searchFirst,
     activeThread,
+    hasOlderHistory,
     ctx,
     searchResp,
     selectedCommand,
@@ -1149,7 +1158,7 @@ function buildView(args: {
       // clipped job-notification excerpts behind a raw disclosure).
       const hasLoadedMatch =
         activeThread !== undefined && findableItemIds(activeThread, displayConfig, trimmed).size > 0;
-      if (hasLoadedMatch || activeThread?.olderCursor) {
+      if (hasLoadedMatch || hasOlderHistory) {
         entries.push({ type: "header", section: "in-session", label: "In session" });
         push({ kind: "findInSession", query: trimmed, hasLoadedMatch });
       }
