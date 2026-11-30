@@ -158,9 +158,14 @@ func TestInverseNativeFixtureControls(t *testing.T) {
 		t.Fatalf("exhausted second page=%+v", second)
 	}
 	params.ItemLimit = 41
-	_, err = source.ListTurns(t.Context(), params)
-	if err == nil {
+	if _, err := fixture.page(params); err == nil {
 		t.Fatal("fixture accepted oversized native request")
+	}
+	if _, err := source.ListTurns(t.Context(), params); err != nil {
+		t.Fatalf("legacy source failed a clamped page: %v", err)
+	}
+	if got := fixture.requests[len(fixture.requests)-1].ItemLimit; got != appwire.TranscriptItemPageLimit {
+		t.Fatalf("legacy source item limit = %d, want %d", got, appwire.TranscriptItemPageLimit)
 	}
 	params.ItemLimit = 2
 	fixture.identity.Incarnation = "v2"

@@ -30,6 +30,7 @@ import { type FindHit, findHits, indexOfMatch, isOverlay } from "./findHits";
 import { landingScrollTop, markTranscript } from "./findMarks";
 import { consumeFindRequest, useFindRequest } from "./findRequest";
 import { revealForFind } from "./findReveal";
+import { useOlderSearchDemand } from "./useOlderSearchDemand";
 
 /** How the search stands, for the bar to say:
  *  - idle: no words yet.
@@ -337,44 +338,35 @@ export function useFindInSession({
     else setState({ ...find, ...NO_MATCH, seek: null });
   }, [find, current, lost, historyEnded, itemLoaded]);
 
-  // While seeking, take the newest match older than the current one as soon
-  // as a page brings one, and otherwise keep Find's demand standing. Asking
-  // again is idempotent while a page is in flight or a retry is paced. A page
-  // settling resolves every consumer's demand, including one made while it
-  // was still merging, so the settle itself (olderLoading) asks anew.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: olderPageKey and olderLoading re-arm the demand after each page that settles without a match
-  useEffect(() => {
-    if (find === null || find.seek === null) return;
-    if (find.seek === "restore") {
-      if (current !== null) {
-        setState({ ...find, seek: null });
-        return;
-      }
-      if (historyEnded) {
-        setState({ ...find, ...NO_MATCH, seek: null });
-        return;
-      }
-    } else {
-      if (lost) return;
-      const older = currentIndex < 0 ? hits.at(-1) : hits[currentIndex - 1];
-      if (older) {
-        setState({ ...find, ...matchOf(older), seek: null });
-        return;
-      }
-      if (historyEnded) {
-        setState({ ...find, seek: null });
-        return;
-      }
-    }
-    if (olderPermanent) return;
-    findOlder();
-  }, [find, hits, current, lost, currentIndex, historyEnded, olderPageKey, olderLoading, olderPermanent, findOlder]);
-
   const seeking = find !== null && find.seek !== null;
+  const olderMatch = find?.seek === "older" ? (currentIndex < 0 ? hits.at(-1) : hits[currentIndex - 1]) : undefined;
+  const seekSettled =
+    !seeking ||
+    (find.seek === "restore" ? current !== null || historyEnded : lost || olderMatch !== undefined || historyEnded);
+
+  // Settle a seek as soon as the target match appears or history is confirmed
+  // exhausted; useOlderSearchDemand keeps Find's paging demand standing until then.
   useEffect(() => {
-    if (!seeking) return;
-    return cancelFindOlder;
-  }, [seeking, cancelFindOlder]);
+    if (!seeking || !seekSettled) return;
+    if (find.seek === "restore") {
+      if (current !== null) setState({ ...find, seek: null });
+      else if (historyEnded) setState({ ...find, ...NO_MATCH, seek: null });
+      return;
+    }
+    if (lost) return;
+    if (olderMatch !== undefined) setState({ ...find, ...matchOf(olderMatch), seek: null });
+    else if (historyEnded) setState({ ...find, seek: null });
+  }, [seeking, seekSettled, find, current, lost, olderMatch, historyEnded]);
+
+  useOlderSearchDemand({
+    active: seeking,
+    settled: seekSettled,
+    olderPageKey,
+    olderLoading,
+    olderPermanent,
+    findOlder,
+    cancelFindOlder,
+  });
 
   // A new current match is a jump the reader asked for. Landing takes a few
   // frames: the row may not be rendered yet, a page may have just prepended

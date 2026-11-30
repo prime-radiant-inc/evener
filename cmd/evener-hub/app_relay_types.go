@@ -238,6 +238,27 @@ func stampResyncTarget(notification appwire.Notification, threadID, ref string) 
 	return notification
 }
 
+// fillResyncThreadID fills the route's thread id into a resync that named only
+// its ref. It preserves the daemon's epoch and boot generation, which a target
+// stamp would drop, and leaves a resync that already names a thread or has no
+// ref untouched.
+func fillResyncThreadID(notification appwire.Notification, threadID string) appwire.Notification {
+	if threadID == "" {
+		return notification
+	}
+	var params appwire.ThreadResyncParams
+	if err := json.Unmarshal(notification.Params, &params); err != nil || params.ThreadID != "" || params.Ref == "" {
+		return notification
+	}
+	params.ThreadID = threadID
+	encoded, err := json.Marshal(params)
+	if err != nil {
+		return notification
+	}
+	notification.Params = encoded
+	return notification
+}
+
 // patchForkCapability writes the hub's forkFromTurn answer onto a capability
 // update, clearing a stale daemon value when the fence refuses the action.
 func patchForkCapability(status appwire.ThreadStatus, capabilities map[string]json.RawMessage, allowFork bool) {

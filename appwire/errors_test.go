@@ -3,6 +3,7 @@ package appwire
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -373,5 +374,37 @@ func TestDecodedErrorDataReadsAndStampsEveryShape(t *testing.T) {
 		if _, ok := (WireError{Data: other}).WithMutation("m2", "", ""); ok {
 			t.Fatalf("WithMutation stamped %#v, want it left alone", other)
 		}
+	}
+}
+
+func TestOutlineUnsupportedCarriesItsDistinctDiscriminant(t *testing.T) {
+	err := OutlineUnsupported()
+	if err.Code != CodeInvalidParams {
+		t.Fatalf("OutlineUnsupported code = %d, want CodeInvalidParams (%d)", err.Code, CodeInvalidParams)
+	}
+	if err.Code == CodeMethodNotFound {
+		t.Fatal("OutlineUnsupported must never read as an unknown method")
+	}
+	data, ok := DecodedErrorData(err.Data)
+	if !ok || data.EvenerErrorInfo != ErrorOutlineUnsupported {
+		t.Fatalf("OutlineUnsupported data = %+v, %v; want %q", data, ok, ErrorOutlineUnsupported)
+	}
+	if !IsOutlineUnsupported(err) {
+		t.Fatal("IsOutlineUnsupported rejected the constructor's own error")
+	}
+	if !IsOutlineUnsupported(fmt.Errorf("wrapped: %w", err)) {
+		t.Fatal("IsOutlineUnsupported did not unwrap")
+	}
+	decoded := WireError{Code: CodeInvalidParams, Message: "refused", Data: map[string]any{
+		"evenerErrorInfo": string(ErrorOutlineUnsupported),
+	}}
+	if !IsOutlineUnsupported(decoded) {
+		t.Fatal("IsOutlineUnsupported rejected a wire-decoded discriminant")
+	}
+	if IsOutlineUnsupported(InvalidParams("bad")) {
+		t.Fatal("IsOutlineUnsupported accepted a different invalid-params error")
+	}
+	if IsOutlineUnsupported(WireError{Code: CodeMethodNotFound, Message: "unknown method"}) {
+		t.Fatal("IsOutlineUnsupported accepted an unknown-method error")
 	}
 }

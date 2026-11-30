@@ -472,6 +472,40 @@ func TestListItemTurnsPreservesPackedResponseAndLogsMetadataError(t *testing.T) 
 	t.Fatalf("logger did not receive sentinel error as the err field: %+v", logs.all())
 }
 
+// An outline read mints a stateless cursor whose identity is the outline view.
+// The turns/list continuation must hand that view back to the source, or the
+// source decodes the cursor as a legacy fragment cursor and rejects it.
+func TestListItemTurnsPreservesOutlineCursorView(t *testing.T) {
+	source := &itemPackingRPCSource{
+		listCandidates: func(_ context.Context, params appwire.ThreadTurnsListParams) (appsource.ItemCandidateResult, error) {
+			if params.ItemsView != appwire.ItemsViewOutline {
+				return appsource.ItemCandidateResult{}, appwire.TranscriptItemCursorStale()
+			}
+			return appsource.ItemCandidateResult{
+				Candidates: appitempaging.TranscriptItemWindow{Candidates: testItemCandidates(1)},
+				Identity:   appitempaging.CursorIdentity{ThreadRef: "codex:outline-view", Incarnation: "outline-incarnation", ProjectionVersion: 1},
+				Exhausted:  true,
+			}, nil
+		},
+	}
+	response, handled, err := listItemTurns(context.Background(), source, appwire.ThreadTurnsListParams{
+		Ref:       "codex:outline-view",
+		Cursor:    "outline-cursor",
+		ItemsView: appwire.ItemsViewOutline,
+		ItemLimit: 10,
+	}, nil)
+	if err != nil {
+		t.Fatalf("listItemTurns outline continuation: %v", err)
+	}
+	if !handled {
+		t.Fatal("listItemTurns handled = false, want true")
+	}
+	items := flattenTestItems(response.Data)
+	if len(items) != 1 || items[0].ID != "item-00" {
+		t.Fatalf("packed items = %+v, want the outline page item", items)
+	}
+}
+
 // metadataErrorRemoteImageRPCSource is a source whose images live on another hub
 // (EnrichThreadFileBackedImages reports they are not files on this hub) and whose
 // optional metadata read fails.

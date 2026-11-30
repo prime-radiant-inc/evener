@@ -128,10 +128,17 @@ func HasTranscriptKeysPrefix(old, current []string) bool {
 // older atomic items before an exclusive boundary. The result remains
 // chronological, while hasOlder reports whether another older position exists.
 func SelectCandidates(candidates []TranscriptItemCandidate, before *appwire.ThreadItemPosition, limit int) ([]TranscriptItemCandidate, bool, error) {
+	return SelectCandidatesForView(candidates, before, limit, "")
+}
+
+// SelectCandidatesForView selects the nearest older atomic items before an
+// exclusive boundary using the requested view's default and maximum. It is the
+// same selection as SelectCandidates for a legacy empty view.
+func SelectCandidatesForView(candidates []TranscriptItemCandidate, before *appwire.ThreadItemPosition, limit int, itemsView string) ([]TranscriptItemCandidate, bool, error) {
 	if err := validateCandidates(candidates); err != nil {
 		return nil, false, err
 	}
-	normalized, err := appwire.NormalizeTranscriptItemLimit(limit)
+	normalized, err := appwire.NormalizeTranscriptItemLimitForView(limit, itemsView)
 	if err != nil {
 		return nil, false, err
 	}

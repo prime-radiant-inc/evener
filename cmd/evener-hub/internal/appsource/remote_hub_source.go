@@ -218,15 +218,9 @@ func (s *RemoteHubSource) FileInputSupportedIfAttached() bool {
 // caller's own context ending is not host unavailability, so mapping it through
 // would fire the auto-resume gate for a request the caller abandoned.
 func (s *RemoteHubSource) call(ctx context.Context, method string, params any, out any) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	client, err := s.resolveClient(ctx)
+	client, err := s.clientForCall(ctx)
 	if err != nil {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		return s.mapConnectError(err)
+		return err
 	}
 	return s.callOn(ctx, client, method, params, out)
 }
@@ -276,6 +270,23 @@ func (s *RemoteHubSource) callOn(ctx context.Context, client *appwire.Client, me
 		return s.mapCallError(err)
 	}
 	return s.translateOut(client, out)
+}
+
+// clientForCall resolves the client for one wire operation. A versioned thread
+// read or list resolves here before probing features so the probe and the
+// request run on the same connection.
+func (s *RemoteHubSource) clientForCall(ctx context.Context) (*appwire.Client, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	client, err := s.resolveClient(ctx)
+	if err != nil {
+		if callerErr := ctx.Err(); callerErr != nil {
+			return nil, callerErr
+		}
+		return nil, s.mapConnectError(err)
+	}
+	return client, nil
 }
 
 type managerInputCallerKey struct{}
@@ -548,6 +559,14 @@ func (s *RemoteHubSource) ReadThread(ctx context.Context, params appwire.ThreadR
 	if err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
+	client, err := s.clientForCall(ctx)
+	if err != nil {
+		return appwire.ThreadReadResponse{}, err
+	}
+	if outlineUnsupportedForPeer(client.Features(), params.ItemsView) {
+		return appwire.ThreadReadResponse{}, appwire.OutlineUnsupported()
+	}
+	params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
 	remote := params
 	remote.Ref = ref.String()
 	// Preserve the caller's ThreadID, empty included: the remote hub resolves a
@@ -576,7 +595,7 @@ func (s *RemoteHubSource) ReadThread(ctx context.Context, params appwire.ThreadR
 	// no subscription is lost.
 	remote = stripRemoteSubscription(remote)
 	var out appwire.ThreadReadResponse
-	if err := s.call(ctx, appwire.MethodThreadRead, remote, &out); err != nil {
+	if err := s.callOn(ctx, client, appwire.MethodThreadRead, remote, &out); err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
 	if err := translateRemoteWindowCursors(out.Thread.Turns, out.Window, ref.String(), remoteItemPagingKey(s.id, ref.ThreadID)); err != nil {
@@ -653,6 +672,14 @@ func (s *RemoteHubSource) ListTurns(ctx context.Context, params appwire.ThreadTu
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}
+	client, err := s.clientForCall(ctx)
+	if err != nil {
+		return appwire.ThreadTurnsListResponse{}, err
+	}
+	if outlineUnsupportedForPeer(client.Features(), params.ItemsView) {
+		return appwire.ThreadTurnsListResponse{}, appwire.OutlineUnsupported()
+	}
+	params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
 	remote := params
 	remote.Ref = ref.String()
 	// Preserve the caller's ThreadID for the same reason ReadThread does: a bare
@@ -667,7 +694,7 @@ func (s *RemoteHubSource) ListTurns(ctx context.Context, params appwire.ThreadTu
 		}
 	}
 	var out appwire.ThreadTurnsListResponse
-	if err := s.call(ctx, appwire.MethodThreadTurnsList, remote, &out); err != nil {
+	if err := s.callOn(ctx, client, appwire.MethodThreadTurnsList, remote, &out); err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}
 	if err := translateRemoteWindowCursors(out.Data, out.Window, ref.String(), controllerRef); err != nil {
@@ -917,6 +944,17 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 		return ItemCandidateResult{}, err
 	}
 	key := remoteItemPagingKey(s.id, ref.ThreadID)
+	client, err := s.clientForCall(ctx)
+	if err != nil {
+		return ItemCandidateResult{}, err
+	}
+	if outlineUnsupportedForPeer(client.Features(), params.ItemsView) {
+		return ItemCandidateResult{}, appwire.OutlineUnsupported()
+	}
+	params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
+	if params.ItemsView == appwire.ItemsViewOutline {
+		return s.remoteHubOutlineListItemCandidates(ctx, client, ref, key, params)
+	}
 	// Hold the per-thread paging lock from the retained-state peek through the
 	// remote page and its put, exactly as LocalDaemonSource does: the retained
 	// remote cursor and its controller identity are one read-modify-write unit.
@@ -928,7 +966,7 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
+	remote.ThreadID = params.ThreadID
 	remote.ItemLimit = itemLimit
 	// ApplyBefore spends a before that rode a cursor, so a before still set here
 	// is cursorless: forward it and let the remote hub mint its own cursor at
@@ -938,7 +976,7 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 
 	if params.Cursor == "" {
 		remote.Cursor = ""
-		candidates, native, history, err := s.remoteItemPage(ctx, remote)
+		candidates, native, history, err := s.remoteItemPage(ctx, client, remote)
 		if err != nil {
 			return ItemCandidateResult{}, remoteCursorlessBeforeRefusal(params, err)
 		}
@@ -979,7 +1017,7 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 		return ItemCandidateResult{}, err
 	}
 	remote.Cursor = native
-	candidates, next, history, err := s.remoteItemPage(ctx, remote)
+	candidates, next, history, err := s.remoteItemPage(ctx, client, remote)
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}
@@ -1009,16 +1047,52 @@ func (s *RemoteHubSource) ReadItemCandidates(ctx context.Context, params appwire
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}
+	client, err := s.clientForCall(ctx)
+	if err != nil {
+		return ItemCandidateResult{}, err
+	}
+	if outlineUnsupportedForPeer(client.Features(), params.ItemsView) {
+		return ItemCandidateResult{}, appwire.OutlineUnsupported()
+	}
+	params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
+	remote.ThreadID = params.ThreadID
 	remote.IncludeTurns = true
 	remote = stripRemoteSubscription(remote)
 	var out appwire.ThreadReadResponse
-	if err := s.call(ctx, appwire.MethodThreadRead, remote, &out); err != nil {
+	if err := s.callOn(ctx, client, appwire.MethodThreadRead, remote, &out); err != nil {
 		return ItemCandidateResult{}, err
 	}
 	return s.ItemCandidatesFromRead(ctx, params, out)
+}
+
+// FetchHistoryItems hydrates full items on the remote hub's versioned history
+// method. The method has no legacy fallback: an older peer is refused and the
+// caller leaves the outline row collapsed.
+func (s *RemoteHubSource) FetchHistoryItems(ctx context.Context, params appwire.ThreadHistoryItemsFetchParams) (appwire.ThreadHistoryItemsFetchResponse, error) {
+	if err := appwire.ValidateThreadHistoryItemsFetchParams(params); err != nil {
+		return appwire.ThreadHistoryItemsFetchResponse{}, err
+	}
+	ref, err := s.toRemoteRef(params.Ref, params.ThreadID)
+	if err != nil {
+		return appwire.ThreadHistoryItemsFetchResponse{}, err
+	}
+	client, err := s.clientForCall(ctx)
+	if err != nil {
+		return appwire.ThreadHistoryItemsFetchResponse{}, err
+	}
+	if !client.Features().HistoryOutlineV1 {
+		return appwire.ThreadHistoryItemsFetchResponse{}, appwire.OutlineUnsupported()
+	}
+	remote := params
+	remote.Ref = ref.String()
+	remote.ThreadID = params.ThreadID
+	var out appwire.ThreadHistoryItemsFetchResponse
+	if err := s.callOn(ctx, client, appwire.MethodThreadHistoryItemsFetch, remote, &out); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
 // FetchTranscriptItem re-reads a remote item through the ordinary translated
@@ -1172,11 +1246,6 @@ func (s *RemoteHubSource) ItemCandidatesFromRead(ctx context.Context, params app
 		return ItemCandidateResult{}, err
 	}
 	key := remoteItemPagingKey(s.id, ref.ThreadID)
-	// The read is already materialized, but minting its controller identity and
-	// replacing the retained cursor is the same read-modify-write unit as a
-	// paged continuation, so it takes the same per-thread lock.
-	unlock := s.itemPagingLocks.lock(key)
-	defer unlock()
 	candidates, err := appitempaging.CandidatesFromTurns(response.Thread.Turns)
 	if err != nil {
 		return ItemCandidateResult{}, err
@@ -1191,6 +1260,17 @@ func (s *RemoteHubSource) ItemCandidatesFromRead(ctx context.Context, params app
 	if err := appitempaging.ValidateCandidates(candidates); err != nil {
 		return ItemCandidateResult{}, err
 	}
+	if params.ItemsView == appwire.ItemsViewOutline {
+		return shapeOutlineReadCandidates(params, response, candidates, appitempaging.CursorIdentity{
+			ThreadRef:         key,
+			ProjectionVersion: remoteHubItemCursorProjectionVersion,
+		})
+	}
+	// The read is already materialized, but minting its controller identity and
+	// replacing the retained cursor is the same read-modify-write unit as a
+	// paged continuation, so it takes the same per-thread lock.
+	unlock := s.itemPagingLocks.lock(key)
+	defer unlock()
 	// The remote hub's read cursor is retained behind the controller identity, so
 	// it must canonically name the window it arrived with before it can be rebased
 	// onto a controller boundary later.
@@ -1261,9 +1341,9 @@ func (s *RemoteHubSource) compatRemoteItemIdentity(key string) appitempaging.Cur
 // remoteItemPage issues one remote item-mode turn page and returns its
 // positioned candidates, the remote cursor for the next older page, and the
 // history identity the remote read it under.
-func (s *RemoteHubSource) remoteItemPage(ctx context.Context, remote appwire.ThreadTurnsListParams) ([]appitempaging.TranscriptItemCandidate, string, HistoryIdentity, error) {
+func (s *RemoteHubSource) remoteItemPage(ctx context.Context, client *appwire.Client, remote appwire.ThreadTurnsListParams) ([]appitempaging.TranscriptItemCandidate, string, HistoryIdentity, error) {
 	var out appwire.ThreadTurnsListResponse
-	if err := s.call(ctx, appwire.MethodThreadTurnsList, remote, &out); err != nil {
+	if err := s.callOn(ctx, client, appwire.MethodThreadTurnsList, remote, &out); err != nil {
 		return nil, "", HistoryIdentity{}, err
 	}
 	candidates, err := appitempaging.CandidatesFromTurns(out.Data)
@@ -1274,6 +1354,35 @@ func (s *RemoteHubSource) remoteItemPage(ctx context.Context, remote appwire.Thr
 		return nil, "", HistoryIdentity{}, err
 	}
 	return candidates, out.NextCursor, PageHistoryIdentity(out), nil
+}
+
+// remoteHubOutlineListItemCandidates continues a stateless outline page with
+// one remote turns page, fenced by the cursor's incarnation.
+func (s *RemoteHubSource) remoteHubOutlineListItemCandidates(
+	ctx context.Context,
+	client *appwire.Client,
+	ref appwire.Ref,
+	key string,
+	params appwire.ThreadTurnsListParams,
+) (ItemCandidateResult, error) {
+	base := params
+	base.Ref = ref.String()
+	base.ThreadID = params.ThreadID
+	base.Cursor = ""
+	base.ItemsView = appwire.ItemsViewOutline
+	return shapeOutlineListCandidates(params, appitempaging.CursorIdentity{
+		ThreadRef:         key,
+		ProjectionVersion: remoteHubItemCursorProjectionVersion,
+	}, func(before *appwire.ThreadItemPosition, itemLimit int) (appwire.ThreadTurnsListResponse, error) {
+		remote := base
+		remote.Before = before
+		remote.ItemLimit = itemLimit
+		var out appwire.ThreadTurnsListResponse
+		if err := s.callOn(ctx, client, appwire.MethodThreadTurnsList, remote, &out); err != nil {
+			return appwire.ThreadTurnsListResponse{}, err
+		}
+		return out, nil
+	}, appitempaging.CandidatesFromTurns)
 }
 
 // validateRemotePageCursor validates the cursor a remote page carries before the
@@ -1340,13 +1449,7 @@ func validateRemoteContinuationPage(
 	if err := validateRemotePageCursor(next, candidates); err != nil {
 		return nil, err
 	}
-	older := make([]appitempaging.TranscriptItemCandidate, 0, len(candidates))
-	for _, candidate := range candidates {
-		if appitempaging.ComparePosition(candidate.Position, before) >= 0 {
-			continue
-		}
-		older = append(older, candidate)
-	}
+	older := appitempaging.CandidatesBefore(candidates, before, len(candidates))
 	if len(older) == 0 {
 		return nil, appwire.TranscriptItemCursorStale()
 	}
