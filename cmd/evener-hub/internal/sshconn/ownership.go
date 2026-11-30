@@ -232,7 +232,7 @@ func (m *Manager) resolveLinuxOwnerWithMode(ctx context.Context, host hostreg.Ho
 	}
 	var verifiedBareLaunchArgv []string
 	if !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
-		verifiedExe, procErr := m.verifyLinuxBareExecutable(ctx, host, pid)
+		verifiedExe, procErr := m.verifyLinuxBareExecutable(ctx, host, pid, argv[0])
 		switch {
 		case procErr == nil:
 			verifiedBareLaunchArgv = slices.Clone(argv)
@@ -348,12 +348,21 @@ func (m *Manager) verifiedLaunchExecutablePath(host hostreg.Host, fallback strin
 // strips Linux's post-rename " (deleted)" suffix, proves the backing executable
 // matches the confirmed install target, and returns the verified absolute path
 // for config inspection and relaunch.
-func (m *Manager) verifyLinuxBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
+func (m *Manager) verifyLinuxBareExecutable(ctx context.Context, host hostreg.Host, pid, argv0 string) (string, error) {
 	exe, err := m.procExePath(ctx, host, pid)
 	if err != nil {
 		return "", err
 	}
 	if err := m.hubExecutableMatches(ctx, host, exe); err != nil {
+		if mismatch, ok := errors.AsType[*ExecutableMismatchError](err); ok {
+			actual := mismatch.ResolvedRunningPath
+			if !path.IsAbs(actual) {
+				actual = exe
+			}
+			if launcher := m.discoverLaunchSymlinkForCanonical(ctx, host, argv0, actual); path.IsAbs(launcher) {
+				mismatch.RunningPath = launcher
+			}
+		}
 		return "", err
 	}
 	return m.verifiedLaunchExecutablePath(host, exe), nil

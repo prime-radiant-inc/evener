@@ -240,7 +240,7 @@ func (m *Manager) resolveDarwinOwnerWithMode(ctx context.Context, host hostreg.H
 	} else if pid == "0" && allowLegacyPredecessor && report.State == "stopped" {
 		return selectedOwner{}, errNoDarwinOwner
 	}
-	owner, err := m.verifyDarwinOwnerPID(ctx, host, facts, report, sup, def, pid, allowLegacyPredecessor)
+	owner, err := m.verifyDarwinOwnerPID(ctx, host, facts, report, sup, def, pid, allowLegacyPredecessor, true)
 	if err != nil {
 		return selectedOwner{}, err
 	}
@@ -261,7 +261,7 @@ func (m *Manager) resolveAdHocLegacyDarwinOwner(ctx context.Context, host hostre
 	}
 	var matched *selectedOwner
 	for _, pid := range candidates {
-		owner, err := m.verifyDarwinOwnerPID(ctx, host, facts, report, supervisor{}, launchdDefinition{}, pid, true)
+		owner, err := m.verifyDarwinOwnerPID(ctx, host, facts, report, supervisor{}, launchdDefinition{}, pid, true, false)
 		if err != nil {
 			if ctx.Err() != nil {
 				return selectedOwner{}, ctx.Err()
@@ -284,7 +284,7 @@ func (m *Manager) resolveAdHocLegacyDarwinOwner(ctx context.Context, host hostre
 	return matched.clone(), nil
 }
 
-func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, sup supervisor, def launchdDefinition, pid string, allowLegacyPredecessor bool) (selectedOwner, error) {
+func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, sup supervisor, def launchdDefinition, pid string, allowLegacyPredecessor, diagnoseMismatch bool) (selectedOwner, error) {
 	if _, err := numericPID(pid); err != nil || pid == "0" {
 		return selectedOwner{}, errOwnerEvidence
 	}
@@ -309,7 +309,7 @@ func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, f
 	}
 	var verifiedBareLaunchArgv []string
 	if !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
-		verifiedExe, procErr := m.verifyDarwinBareExecutable(ctx, host, pid, argv[0])
+		verifiedExe, procErr := m.verifyDarwinBareExecutable(ctx, host, pid, argv[0], diagnoseMismatch)
 		switch {
 		case procErr == nil:
 			verifiedBareLaunchArgv = slices.Clone(argv)
@@ -502,7 +502,7 @@ func (m *Manager) darwinMappedExecutablePaths(ctx context.Context, host hostreg.
 // mapped executable vnode path even after atomic replacement. Prove a mapped
 // executable matches the confirmed install target and return the verified
 // absolute path for config inspection and relaunch.
-func (m *Manager) verifyDarwinBareExecutable(ctx context.Context, host hostreg.Host, pid, argv0 string) (string, error) {
+func (m *Manager) verifyDarwinBareExecutable(ctx context.Context, host hostreg.Host, pid, argv0 string, diagnoseMismatch bool) (string, error) {
 	mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
 	if err != nil {
 		return "", err
@@ -514,17 +514,23 @@ func (m *Manager) verifyDarwinBareExecutable(ctx context.Context, host hostreg.H
 	matched := false
 	expectedBase := path.Base(expected)
 	argvBase := path.Base(argv0)
-	var uniqueCand string
-	ambiguous := false
+	var uniqueCand, uniqueResolved string
+	var uniqueResolveAttempted, ambiguous bool
 	for _, cand := range mapped {
 		if cand == expected {
 			matched = true
 			break
 		}
+		var candResolved string
+		var candResolveAttempted bool
 		if path.Base(cand) == expectedBase {
-			if actual, resolveErr := m.resolveRemotePath(ctx, host, cand); resolveErr == nil && actual == expected {
-				matched = true
-				break
+			candResolveAttempted = true
+			if actual, resolveErr := m.resolveRemotePath(ctx, host, cand); resolveErr == nil {
+				if actual == expected {
+					matched = true
+					break
+				}
+				candResolved = actual
 			}
 		}
 		if path.Base(cand) == argvBase && cand != "/usr/lib/dyld" {
@@ -532,14 +538,21 @@ func (m *Manager) verifyDarwinBareExecutable(ctx context.Context, host hostreg.H
 				ambiguous = true
 			} else {
 				uniqueCand = cand
+				uniqueResolved = candResolved
+				uniqueResolveAttempted = candResolveAttempted
 			}
 		}
 	}
 	if !matched {
-		if uniqueCand != "" && !ambiguous {
-			actual := uniqueCand
-			if resolved, resolveErr := m.resolveRemotePath(ctx, host, uniqueCand); resolveErr == nil && path.IsAbs(resolved) {
-				actual = resolved
+		if diagnoseMismatch && uniqueCand != "" && !ambiguous {
+			actual := uniqueResolved
+			if actual == "" && !uniqueResolveAttempted {
+				if resolved, resolveErr := m.resolveRemotePath(ctx, host, uniqueCand); resolveErr == nil && path.IsAbs(resolved) {
+					actual = resolved
+				}
+			}
+			if !path.IsAbs(actual) {
+				actual = uniqueCand
 			}
 			runningPath := m.discoverLaunchSymlinkForCanonical(ctx, host, argv0, actual)
 			if !path.IsAbs(runningPath) {

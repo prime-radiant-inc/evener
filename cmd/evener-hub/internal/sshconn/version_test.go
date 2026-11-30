@@ -2611,8 +2611,45 @@ func TestManagedLinuxOwnerResolvesBareArgvViaProcExe(t *testing.T) {
 		if !errors.As(err, &mismatch) {
 			t.Fatalf("resolveLinuxOwner(mismatched /proc/<pid>/exe) = %v, want *ExecutableMismatchError", err)
 		}
-		if mismatch.ResolvedRunningPath != "/opt/other/evener" {
-			t.Fatalf("mismatch.ResolvedRunningPath = %q, want /opt/other/evener", mismatch.ResolvedRunningPath)
+		if mismatch.RunningPath != "/opt/other/evener" || mismatch.ResolvedRunningPath != "/opt/other/evener" {
+			t.Fatalf("mismatch = (%q, %q), want (/opt/other/evener, /opt/other/evener)", mismatch.RunningPath, mismatch.ResolvedRunningPath)
+		}
+	})
+
+	t.Run("mismatched /proc/<pid>/exe backed by installer layout recovers adoptable launcher symlink", func(t *testing.T) {
+		otherHost := host
+		otherHost.EvenerPath = "/opt/other/evener"
+		m := newTestManager(t, testRegistry(t, otherHost), buildRunner(realTarget), Options{})
+		_, err := m.resolveLinuxOwner(context.Background(), otherHost, report, pid, true)
+		var mismatch *ExecutableMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("resolveLinuxOwner(mismatched installer backing) = %v, want *ExecutableMismatchError", err)
+		}
+		if mismatch.RunningPath != confirmedTarget || mismatch.ResolvedRunningPath != realTarget {
+			t.Fatalf("mismatch = (%q, %q), want (%q, %q)", mismatch.RunningPath, mismatch.ResolvedRunningPath, confirmedTarget, realTarget)
+		}
+	})
+
+	t.Run("mismatched /proc/<pid>/exe without a launcher symlink preserves backing path", func(t *testing.T) {
+		otherHost := host
+		otherHost.EvenerPath = "/opt/other/evener"
+		fr := buildRunner(realTarget)
+		baseRun := fr.runFn
+		fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			remote := argv[len(argv)-1]
+			if strings.Contains(remote, "evener_resolve") && strings.Contains(remote, confirmedTarget) {
+				return nil, errors.New("exit status 1")
+			}
+			return baseRun(ctx, argv, stdin)
+		}
+		m := newTestManager(t, testRegistry(t, otherHost), fr, Options{})
+		_, err := m.resolveLinuxOwner(context.Background(), otherHost, report, pid, true)
+		var mismatch *ExecutableMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("resolveLinuxOwner(mismatched backing without symlink) = %v, want *ExecutableMismatchError", err)
+		}
+		if mismatch.RunningPath != realTarget || mismatch.ResolvedRunningPath != realTarget {
+			t.Fatalf("mismatch = (%q, %q), want (%q, %q)", mismatch.RunningPath, mismatch.ResolvedRunningPath, realTarget, realTarget)
 		}
 	})
 }
@@ -2715,6 +2752,20 @@ func TestManagedDarwinOwnerResolvesBareArgvViaMappedTxt(t *testing.T) {
 		}
 		if mismatch.RunningPath != "/opt/other/evener" || mismatch.ResolvedRunningPath != "/opt/other/evener" {
 			t.Fatalf("mismatch = (%q, %q), want (/opt/other/evener, /opt/other/evener)", mismatch.RunningPath, mismatch.ResolvedRunningPath)
+		}
+	})
+
+	t.Run("mismatched Darwin mapped txt backed by installer layout recovers adoptable launcher symlink", func(t *testing.T) {
+		otherHost := host
+		otherHost.EvenerPath = "/opt/other/evener"
+		m := newTestManager(t, testRegistry(t, otherHost), buildRunner(realTarget), Options{})
+		_, err := m.resolveDarwinOwner(context.Background(), otherHost, Preflight{OS: "darwin", UID: "501"}, report)
+		var mismatch *ExecutableMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("resolveDarwinOwner(mismatched installer backing) = %v, want *ExecutableMismatchError", err)
+		}
+		if mismatch.RunningPath != confirmedTarget || mismatch.ResolvedRunningPath != realTarget {
+			t.Fatalf("mismatch = (%q, %q), want (%q, %q)", mismatch.RunningPath, mismatch.ResolvedRunningPath, confirmedTarget, realTarget)
 		}
 	})
 }
