@@ -3879,4 +3879,119 @@ func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
 			t.Fatalf("custom PREFIX with missing default legacy Plan = (%+v, %v), want planned targeting %q", customPlan, err, customTarget)
 		}
 	})
+
+	t.Run("refuses detached host with newer hub_endpoint_schema on same AppWire protocol before admitting or writing", func(t *testing.T) {
+		entry := deployTestHost()
+		cfg := deployTestConfigPath(t, entry)
+		m, _, _ := deployTestHub(t, cfg, []hostreg.Host{entry}, deploySeams{
+			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
+		})
+		newerSchema := false
+		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			if newerSchema {
+				return sshconn.Preflight{
+					Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops",
+					EvenerPath: host.EvenerPath, Protocol: appwire.ProtocolVersion,
+					HubEndpointSchema: 99, LaunchCheckKnown: true, Version: "future-build",
+				}, sshconn.ErrEndpointMigration
+			}
+			return sshconn.Preflight{
+				Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops",
+				EvenerPath: host.EvenerPath, Protocol: appwire.ProtocolVersion,
+				HubEndpointSchema: 0, LaunchCheckKnown: true, Version: "oldsha",
+			}, sshconn.ErrEndpointMigration
+		}
+
+		// Plan must refuse when target reports a newer endpoint schema alongside ErrEndpointMigration.
+		newerSchema = true
+		refused, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || refused.HostPlanNoToken == nil || refused.StaleFacts.Reason != appwire.HostPlanReasonRefreshFailed {
+			t.Fatalf("newer-schema legacy Plan = (%+v, %v), want refresh-failed no-token refusal", refused, err)
+		}
+
+		// Deploy revalidation must also refuse if the target upgrades to a newer schema between Plan and Deploy.
+		newerSchema = false
+		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || planned.HostPlanPlanned == nil {
+			t.Fatalf("pre-endpoint legacy Plan = (%+v, %v), want planned", planned, err)
+		}
+		newerSchema = true
+		if _, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planned.Token, OperationID: "op-newer-schema-window",
+		}); err == nil {
+			t.Fatal("Deploy accepted legacy token after target upgraded to a newer hub_endpoint_schema")
+		}
+	})
+
+	t.Run("end-to-end detached legacy upgrade through real sshconn.Manager replaces predecessor and verifies reattached successor", func(t *testing.T) {
+		sha, dirty, channel := buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel
+		t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = sha, dirty, channel })
+		buildinfo.GitSHA, buildinfo.GitDirty, buildinfo.Channel = "legacye2e1", "", ""
+
+		host := deployTestHost()
+		host.EvenerPath = "" // let real DiscoverLegacyRunningTarget resolve /opt/evener/bin/evener from systemd
+		registry, err := hostreg.New([]hostreg.Host{host})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := hostops.Open(hostops.StorePath(t.TempDir()), hostops.RetentionPolicy{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner := &restartRecoveryRunner{
+			diskVersion:           "oldlegacy0",
+			runningVersion:        "oldlegacy0",
+			startedAt:             restartStartA,
+			acknowledgeFirstWrite: true,
+			legacyPredecessor:     true,
+		}
+		manager := sshconn.New(registry, sshconn.Options{
+			Runner: runner,
+			Stderr: io.Discard,
+			BuildBinary: func(_ context.Context, _, _, outPath string) error {
+				return os.WriteFile(outPath, []byte(buildinfo.Version()), 0o755)
+			},
+		})
+		t.Cleanup(func() { _ = manager.Close() })
+		m := newHubHostManager(nil, manager, hubcore.WebConfig{
+			RemoteHostOpsStore: store,
+			HubBootID:          "legacy-e2e-boot",
+		}, deployTestConfigPath(t, host), registry, testLogger(t))
+		t.Cleanup(func() { m.ShutdownHostOperations(operationsShutdownTimeout) })
+
+		// Step 1: Plan through real sshconn.Manager preflight + running-process discovery.
+		planned, err := m.Plan(t.Context(), appwire.HostPlanParams{Name: host.Name, AllowLegacyUpgrade: true})
+		if err != nil || planned.HostPlanPlanned == nil {
+			t.Fatalf("real legacy Plan = (%+v, %v), want planned", planned, err)
+		}
+		if planned.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade || planned.Plan.TargetPath != "/opt/evener/bin/evener" {
+			t.Fatalf("real legacy Plan fields = %+v, want legacy-ssh-upgrade targeting /opt/evener/bin/evener", planned.Plan)
+		}
+
+		// Step 2: Confirm Deploy through real DeployForOperationWithSpec + RestartLegacyWithResultForOperation + AttachUnderGate + probeBridge.
+		deployResp, err := m.Deploy(t.Context(), appwire.HostDeployParams{
+			Name: host.Name, Token: planned.Token, OperationID: "op-real-legacy-e2e",
+		})
+		if err != nil {
+			t.Fatalf("real legacy Deploy admission: %v", err)
+		}
+		m.cfg.opsWG.Wait()
+		assertRestartRecoveryRecord(t, store, deployResp.ID, hostops.StateComplete)
+
+		runner.mu.Lock()
+		writes, restarts, afterProbes := runner.writes, runner.restarts, runner.afterProbes
+		gotVersion, gotStart := runner.runningVersion, runner.startedAt
+		epochs := len(runner.probeEpochs)
+		runner.mu.Unlock()
+
+		if writes != 1 || restarts != 1 || afterProbes < 1 || epochs < 1 {
+			t.Fatalf("real legacy effects: writes=%d restarts=%d afterProbes=%d epochs=%d, want 1/1/>=1/>=1", writes, restarts, afterProbes, epochs)
+		}
+		if gotVersion != buildinfo.Version() || gotStart == restartStartA || gotStart == "" {
+			t.Fatalf("reattached successor identity: version=%q startedAt=%q, want version=%q and fresh start time", gotVersion, gotStart, buildinfo.Version())
+		}
+		if !manager.Attached(host.Name) {
+			t.Fatal("host is not attached after real legacy SSH upgrade")
+		}
+	})
 }

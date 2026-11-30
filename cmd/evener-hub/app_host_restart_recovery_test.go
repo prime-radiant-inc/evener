@@ -1436,6 +1436,7 @@ type restartRecoveryRunner struct {
 	missingError                  error
 	noSupervisor                  bool
 	bareProcess                   bool
+	legacyPredecessor             bool
 	kills                         int
 	afterStop                     func()
 	launchCommands                []string
@@ -1487,6 +1488,9 @@ func (r *restartRecoveryRunner) Run(ctx context.Context, argv []string, stdin io
 		}
 		if r.launchResponse != nil {
 			return r.launchResponse, nil
+		}
+		if r.legacyPredecessor && r.writes == 0 {
+			return fmt.Appendf(nil, `{"protocol":%q,"version":%q,"launch_flags":["api-log"]}`, appwire.ProtocolVersion, r.diskVersion), nil
 		}
 		return fmt.Appendf(nil, `{"hub_endpoint_schema":1,"protocol":%q,"version":%q,"launch_flags":["api-log"]}`, appwire.ProtocolVersion, r.diskVersion), nil
 	case strings.Contains(command, "if test -x"), strings.Contains(command, "if test -e"):
@@ -1713,7 +1717,7 @@ func (r *restartRecoveryRunner) selectedEvidenceLocked(command string) ([]byte, 
 			report.Running.BackendGitSHA = r.healthPin
 		}
 		report.Running.StartedAt, _ = time.Parse(time.RFC3339, startedAt)
-		if r.runningVersion == "" {
+		if r.runningVersion == "" || (r.legacyPredecessor && r.restarts == 0) {
 			report.State, report.Running = "stopped", nil
 			if r.selectedFault == "occupied-port" {
 				report.State, report.Reason = "starting", "selected lock contended"

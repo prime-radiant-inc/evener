@@ -727,6 +727,18 @@ func checkDetachedLegacyProbe(name string, probe legacyTargetProbe, checkDetache
 			message:    fmt.Sprintf("refreshing host %q's legacy preflight facts failed: %v", name, probe.preflightErr),
 		}, true
 	}
+	if probe.facts.HubEndpointSchema > hubendpoint.SchemaVersion {
+		return detachedLegacyRefusal{
+			planReason: appwire.HostPlanReasonRefreshFailed,
+			message:    fmt.Sprintf("host %q's installed executable reports hub endpoint schema %d, newer than this controller's schema %d; update this controller instead of downgrading the host", name, probe.facts.HubEndpointSchema, hubendpoint.SchemaVersion),
+		}, true
+	}
+	if probe.facts.LaunchCheckKnown && appwire.NewerProtocolVersion(probe.facts.Protocol) {
+		return detachedLegacyRefusal{
+			planReason: appwire.HostPlanReasonRefreshFailed,
+			message:    fmt.Sprintf("host %q's installed executable speaks %q, newer than this controller's %q; update this controller instead of downgrading the host", name, probe.facts.Protocol, appwire.ProtocolVersion),
+		}, true
+	}
 	if checkDetachedEligibility && !errors.Is(probe.preflightErr, sshconn.ErrEndpointMigration) {
 		if probe.facts.ExecutableMissing {
 			return detachedLegacyRefusal{

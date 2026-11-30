@@ -468,6 +468,10 @@ func (m *Manager) refuseNewerInstalledProtocol(ctx context.Context, host hostreg
 		return fmt.Errorf("%w: host %q's installed executable speaks %q, newer than this controller's %q; update the controller instead of downgrading the host",
 			ErrHostProtocolNewer, host.Name, described.Protocol, appwire.ProtocolVersion)
 	}
+	if err == nil && described.HubEndpointSchema > hubendpoint.SchemaVersion {
+		return fmt.Errorf("%w: host %q's installed executable reports hub endpoint schema %d, newer than this controller's schema %d; update the controller instead of downgrading the host",
+			ErrHostProtocolNewer, host.Name, described.HubEndpointSchema, hubendpoint.SchemaVersion)
+	}
 	return nil
 }
 

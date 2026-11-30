@@ -1349,6 +1349,43 @@ func TestDeployForOperationWithSpecClassifiesPostInstallEndpointSchema(t *testin
 			t.Fatalf("DeployForOperationWithSpec on post-install SSH drop = %v, want wrapped sshDrop and neither schema refusal", err)
 		}
 	})
+
+	t.Run("pre-write guard refuses newer hub_endpoint_schema on same AppWire protocol without writing", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: targetPath}
+		writes := 0
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			if stdin != nil {
+				_, _ = io.Copy(io.Discard, stdin)
+			}
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "evener_resolve"):
+				return []byte(targetPath + "\n"), nil
+			case strings.Contains(remote, "test -d"), strings.Contains(remote, "if test -e"):
+				return nil, nil
+			case strings.Contains(remote, "launch-check"):
+				return []byte(fmt.Sprintf(`{"hub_endpoint_schema":99,"protocol":%q,"version":"future-build","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
+			case strings.Contains(remote, "cat >"):
+				writes++
+				return nil, nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{
+			controllerVersionOverride: "newsha",
+			BuildBinary:               writeStageBinary,
+		})
+		_, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
+			TargetPath:             targetPath,
+			ExpectedVersion:        "newsha",
+			SkipOwnerProbe:         true,
+			AllowLegacyPredecessor: true,
+		})
+		if !errors.Is(err, ErrHostProtocolNewer) || writes != 0 {
+			t.Fatalf("pre-write newer schema guard = (err=%v, writes=%d), want ErrHostProtocolNewer and 0 writes", err, writes)
+		}
+	})
 }
 
 func TestOneShotLegacyUpgradeLeavesNoWedgedPendingState(t *testing.T) {
