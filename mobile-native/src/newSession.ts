@@ -487,7 +487,15 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			const input = buildComposerInput(
 				prompt,
 				get().images.map((image) => imageInput(image, image.data)),
-			);
+			).map((item) => {
+				// Native New Session persists draft fields rather than a frozen wire
+				// payload; keep photo-only image items markerless so an upgraded retry
+				// of a saved unconfirmed launch hashes identically under its saved
+				// clientMutationId while any future file item keeps its marker metadata.
+				if (item.type !== "image" || item.metadata === undefined) return item;
+				const { metadata: _metadata, ...rest } = item;
+				return rest;
+			});
 			const scalars = resolveScalars(
 				{
 					model: model?.model,
