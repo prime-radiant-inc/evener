@@ -1581,6 +1581,15 @@ describe("current transcript checkpoints", () => {
       error: "error",
       truncated: true,
       truncatedBytes: 7,
+      bodyOmitted: true,
+      bodyBytes: 9,
+      ephemeralFlush: true,
+      outlineMeta: {
+        summaryTarget: "summary-target",
+        summaryDetail: "summary-detail",
+        taskMutation: true,
+        delegate: { delegateId: "dlg_child", status: "running" },
+      },
       inFlight: false,
       fetchCursor: "fetch-cursor",
       outputImages: [

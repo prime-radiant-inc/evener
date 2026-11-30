@@ -1018,6 +1018,11 @@ const (
 	TurnItemsViewFragment TurnItemsView = "fragment"
 )
 
+// ItemsViewOutline selects a request view of pre-extracted display metadata.
+// The response still carries TurnItemsViewFragment, so the item-mode response
+// rules stay the same for every view.
+const ItemsViewOutline = "outline"
+
 // ThreadItemPosition is an absolute position in the decoded transcript and
 // the final visible projected item slice for that entry. Sub orders notices
 // anchored at the same (Entry, Item) position; it is omitted at zero.

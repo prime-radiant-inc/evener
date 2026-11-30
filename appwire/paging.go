@@ -7,6 +7,18 @@ import (
 
 const TranscriptItemPageLimit = 40
 
+// TranscriptItemPageMax is the largest full or fragment page a view-aware
+// request accepts. A hub clamps peers without HistoryOutlineV1 to
+// TranscriptItemPageLimit.
+const TranscriptItemPageMax = 200
+
+const (
+	// OutlineTranscriptItemPageLimit is the default outline page size.
+	OutlineTranscriptItemPageLimit = 1000
+	// OutlineTranscriptItemPageMax bounds one outline page.
+	OutlineTranscriptItemPageMax = 2000
+)
+
 // MaxPendingAskPageLimit bounds a pending-ask page. Its whole Manager response,
 // including the clamped row, is measured against the 256 KiB read cap.
 const MaxPendingAskPageLimit = 3139
@@ -25,6 +37,36 @@ func NormalizeTranscriptItemLimit(limit int) (int, error) {
 	return limit, nil
 }
 
+// NormalizeTranscriptItemLimitForView applies the item-mode default and
+// maximum for the requested view. An outline view defaults to 1000 and accepts
+// up to 2000; full and fragment views default to 40 and accept up to 200; an
+// empty view keeps the legacy 40 default and maximum. A non-positive request
+// means the view's default, except that an outline view rejects a negative
+// limit; every view rejects a limit above its maximum. The returned limit is
+// valid only when the error is nil; on error it is zero and must not be used.
+func NormalizeTranscriptItemLimitForView(limit int, itemsView string) (int, error) {
+	if itemsView == "" {
+		return NormalizeTranscriptItemLimit(limit)
+	}
+	def, pageMax := TranscriptItemPageLimit, TranscriptItemPageLimit
+	switch itemsView {
+	case ItemsViewOutline:
+		def, pageMax = OutlineTranscriptItemPageLimit, OutlineTranscriptItemPageMax
+	case string(TurnItemsViewFull), string(TurnItemsViewFragment):
+		pageMax = TranscriptItemPageMax
+	}
+	if limit < 0 && itemsView == ItemsViewOutline {
+		return 0, InvalidParams("itemLimit must not be negative")
+	}
+	if limit <= 0 {
+		return def, nil
+	}
+	if limit > pageMax {
+		return 0, InvalidParams("itemLimit must be between 1 and " + strconv.Itoa(pageMax))
+	}
+	return limit, nil
+}
+
 // IsPendingAskPage distinguishes a page from an ordinary metadata read. Zero
 // revisions, offsets and limits remain present through their pointer fields.
 func (p ThreadReadParams) IsPendingAskPage() bool {
@@ -39,6 +81,13 @@ func ValidateThreadReadParams(params ThreadReadParams) error {
 			return InvalidParams("fetchCursor requires one target and no read options")
 		}
 		return nil
+	}
+	if params.ItemsView == ItemsViewOutline {
+		// An outline page is a newest-first metadata window over the whole
+		// thread; every selector below asks a different question.
+		if params.Selection() != 0 || params.TurnWindow != nil || params.AnswerContinuation != nil || params.IsPendingAskPage() {
+			return InvalidParams("itemsView outline cannot be combined with a content selection, turn window, answer continuation, or pending ask page")
+		}
 	}
 	if err := ValidateThreadWindowParams(params.ThreadWindowParams, params.ItemLimit); err != nil {
 		return err
@@ -61,7 +110,7 @@ func ValidateThreadReadParams(params ThreadReadParams) error {
 			return InvalidParams("pending ask pages cannot subscribe or request history")
 		}
 	}
-	_, err := NormalizeTranscriptItemLimit(params.ItemLimit)
+	_, err := NormalizeTranscriptItemLimitForView(params.ItemLimit, params.ItemsView)
 	return err
 }
 
@@ -115,6 +164,11 @@ func ValidateThreadWindowParams(params ThreadWindowParams, itemLimit int) error 
 // ValidateThreadTurnsListParams validates the item-only transcript list cursor
 // and limit.
 func ValidateThreadTurnsListParams(params ThreadTurnsListParams) error {
+	if params.ItemsView == ItemsViewOutline {
+		if params.Selection() != 0 || params.TurnWindow != nil {
+			return InvalidParams("itemsView outline cannot be combined with a content selection or turn window")
+		}
+	}
 	if err := ValidateThreadWindowParams(params.ThreadWindowParams, params.ItemLimit); err != nil {
 		return err
 	}
@@ -130,7 +184,7 @@ func ValidateThreadTurnsListParams(params ThreadTurnsListParams) error {
 	if (params.Cursor != "" && strings.TrimSpace(params.Cursor) == "") || isLegacyNumericCursor(params.Cursor) {
 		return InvalidParams("cursor must be an opaque item cursor")
 	}
-	_, err := NormalizeTranscriptItemLimit(params.ItemLimit)
+	_, err := NormalizeTranscriptItemLimitForView(params.ItemLimit, params.ItemsView)
 	return err
 }
 

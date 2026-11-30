@@ -661,4 +661,7 @@ type FeatureSet struct {
 	// MutationStatusV1 marks a server that serves evener/mutation/status for
 	// ID-only reconnect settlement.
 	MutationStatusV1 bool `json:"mutationStatusV1,omitempty"`
+	// HistoryOutlineV1 marks a server that serves itemsView "outline" reads,
+	// outline item pages, and evener/thread/history/items/fetch.
+	HistoryOutlineV1 bool `json:"historyOutlineV1,omitempty"`
 }

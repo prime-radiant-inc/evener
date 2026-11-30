@@ -3,8 +3,9 @@ package appwire
 import "context"
 
 const (
-	MethodThreadHistoryRead      = "evener/thread/history/read"
-	MethodThreadHistoryTurnsList = "evener/thread/history/turns/list"
+	MethodThreadHistoryRead       = "evener/thread/history/read"
+	MethodThreadHistoryTurnsList  = "evener/thread/history/turns/list"
+	MethodThreadHistoryItemsFetch = "evener/thread/history/items/fetch"
 )
 
 // HistoryServingFacts describes the view served, not a freshness verdict. A
@@ -27,6 +28,32 @@ type ThreadHistoryTurnsListResponse struct {
 	ThreadTurnsListResponse
 	HistoryServingFacts
 	LatestExecutionTurnID string `json:"latestExecutionTurnId,omitempty"`
+}
+
+// ThreadHistoryItemsFetchParams requests full projected items at explicit
+// transcript positions. Incarnation fences the request to one recorded
+// history line; a mismatch is a stale cursor, never a partial answer.
+type ThreadHistoryItemsFetchParams struct {
+	ThreadID string `json:"threadId,omitempty"`
+	Ref      string `json:"ref,omitempty"`
+	// Incarnation is the history line every requested position belongs to.
+	Incarnation string               `json:"incarnation"`
+	Positions   []ThreadItemPosition `json:"positions"`
+}
+
+// ThreadHistoryItemsFetchResponse carries the requested full items plus the
+// positions a soft byte budget left out and the positions that no longer
+// exist. Items are enriched the same way a read enriches them.
+type ThreadHistoryItemsFetchResponse struct {
+	HistoryServingFacts
+	Items              []ThreadItem         `json:"items"`
+	RemainingPositions []ThreadItemPosition `json:"remainingPositions,omitempty"`
+	MissingPositions   []ThreadItemPosition `json:"missingPositions,omitempty"`
+	Snapshot           *SnapshotIdentity    `json:"snapshot,omitempty"`
+	// BootGeneration and Epoch identify the serving daemon's history line the
+	// same way a read response does. See CompareBootGeneration.
+	BootGeneration string `json:"bootGeneration,omitempty"`
+	Epoch          uint64 `json:"epoch,omitempty"`
 }
 
 // HistoryReadResponse publishes private serving metadata only on the versioned
