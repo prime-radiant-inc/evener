@@ -64,6 +64,18 @@ func DecodeCursor(encoded string, want CursorIdentity) (appwire.ThreadItemPositi
 	return cursor.Before, nil
 }
 
+// DecodeCursorForRef validates a self-contained item cursor against the ref it
+// was minted for and returns its exclusive boundary and incarnation. The
+// caller compares the incarnation to the serving snapshot before using the
+// boundary.
+func DecodeCursorForRef(encoded, threadRef string) (appwire.ThreadItemPosition, string, error) {
+	cursor, err := decodeCursor(encoded)
+	if err != nil || cursor.ThreadRef != threadRef {
+		return appwire.ThreadItemPosition{}, "", appwire.TranscriptItemCursorStale()
+	}
+	return cursor.Before, cursor.Incarnation, nil
+}
+
 // RebaseCursor preserves a valid cursor's identity while replacing its
 // exclusive boundary. It is used when a source has already validated a
 // continuation position and must not expose its internal representation.

@@ -348,3 +348,41 @@ func TestCandidatesBeforeKeepsNewestOlderCandidates(t *testing.T) {
 		t.Fatal("result aliases the input window")
 	}
 }
+
+func TestSelectCandidatesForViewUsesTheViewLimit(t *testing.T) {
+	candidates := makeCandidates(45, "turn_view")
+	outline, hasOlder, err := SelectCandidatesForView(candidates, nil, 0, appwire.ItemsViewOutline)
+	if err != nil {
+		t.Fatalf("outline selection: %v", err)
+	}
+	if len(outline) != 45 || hasOlder {
+		t.Fatalf("outline selection = %d candidates, hasOlder=%v; want all 45 with no older page", len(outline), hasOlder)
+	}
+
+	full, hasOlder, err := SelectCandidatesForView(candidates, nil, 0, string(appwire.TurnItemsViewFull))
+	if err != nil {
+		t.Fatalf("full selection: %v", err)
+	}
+	if len(full) != 40 || !hasOlder {
+		t.Fatalf("full selection = %d candidates, hasOlder=%v; want the legacy 40 with an older page", len(full), hasOlder)
+	}
+
+	boundary := candidates[10].Position
+	backfill, hasOlder, err := SelectCandidatesForView(candidates, &boundary, 0, appwire.ItemsViewOutline)
+	if err != nil {
+		t.Fatalf("outline backfill: %v", err)
+	}
+	if len(backfill) != 10 || hasOlder {
+		t.Fatalf("outline backfill = %d candidates, hasOlder=%v; want 10,false", len(backfill), hasOlder)
+	}
+	if backfill[0].Position != candidates[0].Position || backfill[9].Position != candidates[9].Position {
+		t.Fatal("outline backfill did not select the nearest older items")
+	}
+
+	if _, _, err := SelectCandidatesForView(candidates, nil, appwire.OutlineTranscriptItemPageMax+1, appwire.ItemsViewOutline); err == nil {
+		t.Fatal("outline selection accepted a limit above the outline maximum")
+	}
+	if _, _, err := SelectCandidatesForView(candidates, nil, appwire.TranscriptItemPageMax+1, string(appwire.TurnItemsViewFull)); err == nil {
+		t.Fatal("full selection accepted a limit above the full maximum")
+	}
+}

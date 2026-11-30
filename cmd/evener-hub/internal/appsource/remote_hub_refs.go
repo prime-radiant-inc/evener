@@ -507,6 +507,9 @@ func (s *RemoteHubSource) translateItemRefs(item *appwire.ThreadItem) {
 	s.translateItemActor(item)
 	s.translateItemAuthorship(item)
 	s.translateItemDelegateRefs(item)
+	if item.OutlineMeta != nil && item.OutlineMeta.Delegate != nil && item.OutlineMeta.Delegate.TranscriptRef != "" {
+		item.OutlineMeta.Delegate.TranscriptRef = s.fromRemoteRefOrOpaque(item.OutlineMeta.Delegate.TranscriptRef)
+	}
 }
 
 // translateRawTurnItems translates the item refs in a raw Turn. The enclosing
@@ -730,10 +733,12 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 		if response.Changes != nil {
 			for i := range response.Changes.Items {
 				s.translateItemRefs(&response.Changes.Items[i])
+				rewriteItemImageURLs(s.id, &response.Changes.Items[i])
 			}
 			for i := range response.Changes.Turns {
 				for j := range response.Changes.Turns[i].Items {
 					s.translateItemRefs(&response.Changes.Turns[i].Items[j])
+					rewriteItemImageURLs(s.id, &response.Changes.Turns[i].Items[j])
 				}
 			}
 		}
@@ -779,6 +784,11 @@ func (s *RemoteHubSource) translateOutWithCapabilities(out any, forwarded func()
 	case *appwire.TurnStartResponse:
 		s.translateTurnItems(&response.Turn)
 	case *appwire.EvenerSubagentPreviewResponse:
+		for index := range response.Items {
+			s.translateItemRefs(&response.Items[index])
+			rewriteItemImageURLs(s.id, &response.Items[index])
+		}
+	case *appwire.ThreadHistoryItemsFetchResponse:
 		for index := range response.Items {
 			s.translateItemRefs(&response.Items[index])
 			rewriteItemImageURLs(s.id, &response.Items[index])

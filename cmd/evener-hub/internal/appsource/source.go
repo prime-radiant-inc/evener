@@ -145,6 +145,43 @@ type ItemCandidateSource interface {
 	ListItemCandidates(context.Context, appwire.ThreadTurnsListParams) (ItemCandidateResult, error)
 }
 
+// HistoryItemsFetcher hydrates full projected items at explicit transcript
+// positions from one history incarnation.
+type HistoryItemsFetcher interface {
+	FetchHistoryItems(context.Context, appwire.ThreadHistoryItemsFetchParams) (appwire.ThreadHistoryItemsFetchResponse, error)
+}
+
+// outlineUnsupportedForPeer reports whether a peer that does not advertise
+// HistoryOutlineV1 was asked for an outline view.
+func outlineUnsupportedForPeer(features appwire.FeatureSet, itemsView string) bool {
+	return itemsView == appwire.ItemsViewOutline && !features.HistoryOutlineV1
+}
+
+// clampLegacyItemLimit keeps a non-outline page on a peer without
+// HistoryOutlineV1 within the legacy full-view page size.
+func clampLegacyItemLimit(features appwire.FeatureSet, limit int) int {
+	if !features.HistoryOutlineV1 && limit > appwire.TranscriptItemPageLimit {
+		return appwire.TranscriptItemPageLimit
+	}
+	return limit
+}
+
+// outlineCandidatesBefore clips a source page to the exclusive boundary.
+// A stateless page holds only items older than the cursor, never the cursor's
+// own item, so the selection cannot re-validate that item's presence.
+func outlineCandidatesBefore(candidates []appitempaging.TranscriptItemCandidate, before *appwire.ThreadItemPosition) []appitempaging.TranscriptItemCandidate {
+	if before == nil {
+		return candidates
+	}
+	older := make([]appitempaging.TranscriptItemCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if appitempaging.ComparePosition(candidate.Position, *before) < 0 {
+			older = append(older, candidate)
+		}
+	}
+	return older
+}
+
 // ItemReadCandidateSource converts the already-materialized result of an
 // item-mode thread/read into the private candidate contract. Implementations
 // must not issue another transcript read: this seam exists so the hub can keep
@@ -232,6 +269,9 @@ func (s *LocalDaemonSource) ItemCandidatesFromRead(
 	}
 	if err := appitempaging.ValidateCandidates(candidates); err != nil {
 		return ItemCandidateResult{}, err
+	}
+	if params.ItemsView == appwire.ItemsViewOutline {
+		return localDaemonOutlineItemCandidatesFromRead(params, response, resolved, candidates)
 	}
 	if params.TurnWindow != nil {
 		cursorIncarnation := localDaemonItemDaemonIdentity(resolved.entry)
@@ -354,6 +394,48 @@ func (s *LocalDaemonSource) ItemCandidatesFromRead(
 
 const localDaemonItemCursorProjectionVersion uint16 = 1
 
+// localDaemonOutlineItemCandidatesFromRead serves one stateless outline page.
+// An outline read carries no subscription and needs no hidden-prefix walk: the
+// daemon's snapshot names the incarnation and its native cursor answers whether
+// more history exists, so no retained snapshot or paging lock is involved.
+func localDaemonOutlineItemCandidatesFromRead(
+	params appwire.ThreadReadParams,
+	response appwire.ThreadReadResponse,
+	resolved localDaemonItemThread,
+	candidates []appitempaging.TranscriptItemCandidate,
+) (ItemCandidateResult, error) {
+	if response.Snapshot == nil || response.Snapshot.Incarnation == "" {
+		return ItemCandidateResult{}, appwire.TranscriptItemCursorStale()
+	}
+	itemLimit, err := appwire.NormalizeTranscriptItemLimitForView(params.ItemLimit, appwire.ItemsViewOutline)
+	if err != nil {
+		return ItemCandidateResult{}, err
+	}
+	selected, hasOlder, err := appitempaging.SelectCandidatesForView(candidates, nil, itemLimit, appwire.ItemsViewOutline)
+	if err != nil {
+		return ItemCandidateResult{}, err
+	}
+	identity := appitempaging.CursorIdentity{
+		ThreadRef:         resolved.pagingRef,
+		Incarnation:       response.Snapshot.Incarnation,
+		ProjectionVersion: localDaemonItemCursorProjectionVersion,
+	}
+	hasOlder = hasOlder || response.OlderCursor != ""
+	window := appitempaging.TranscriptItemWindow{Candidates: selected}
+	if hasOlder && len(selected) > 0 {
+		window.OlderCursor, err = appitempaging.EncodeCursor(identity, selected[0].Position)
+		if err != nil {
+			return ItemCandidateResult{}, err
+		}
+	}
+	return ItemCandidateResult{
+		Candidates: window,
+		Identity:   identity,
+		Exhausted:  !hasOlder,
+		History:    ReadHistoryIdentity(response),
+	}, nil
+}
+
 var localDaemonItemIncarnationSequence atomic.Uint64
 
 type localDaemonItemSnapshot struct {
@@ -408,6 +490,81 @@ func (s *LocalDaemonSource) ReadItemCandidates(ctx context.Context, params appwi
 	return ItemCandidateResult{Candidates: window, Identity: identity, Exhausted: !hasOlder, History: snapshot.history}, nil
 }
 
+// localDaemonOutlineListItemCandidates continues an outline page from the
+// cursor's incarnation and boundary against one daemon page. The daemon's own
+// cursor is never retained: it only tells this page whether older history
+// remains.
+func (s *LocalDaemonSource) localDaemonOutlineListItemCandidates(
+	ctx context.Context,
+	resolved localDaemonItemThread,
+	params appwire.ThreadTurnsListParams,
+) (ItemCandidateResult, error) {
+	itemLimit, err := appwire.NormalizeTranscriptItemLimitForView(params.ItemLimit, appwire.ItemsViewOutline)
+	if err != nil {
+		return ItemCandidateResult{}, err
+	}
+	var before *appwire.ThreadItemPosition
+	expectedIncarnation := ""
+	if params.Cursor != "" {
+		decoded, incarnation, err := appitempaging.DecodeCursorForRef(params.Cursor, resolved.pagingRef)
+		if err != nil {
+			return ItemCandidateResult{}, err
+		}
+		before, expectedIncarnation = &decoded, incarnation
+	} else {
+		before = params.Before
+	}
+	response, err := s.ListTurns(ctx, appwire.ThreadTurnsListParams{
+		Ref:       resolved.routeRef,
+		ThreadID:  resolved.threadID,
+		Before:    before,
+		ItemsView: appwire.ItemsViewOutline,
+		ItemLimit: itemLimit,
+	})
+	if err != nil {
+		return ItemCandidateResult{}, err
+	}
+	if err := appwire.ValidateThreadTurnsListItemResponse(response); err != nil {
+		return ItemCandidateResult{}, err
+	}
+	if response.Snapshot == nil || response.Snapshot.Incarnation == "" {
+		return ItemCandidateResult{}, appwire.TranscriptItemCursorStale()
+	}
+	if expectedIncarnation != "" && response.Snapshot.Incarnation != expectedIncarnation {
+		return ItemCandidateResult{}, appwire.TranscriptItemCursorStale()
+	}
+	candidates, err := localDaemonItemCandidates(response.Data)
+	if err != nil {
+		return ItemCandidateResult{}, err
+	}
+	if err := appitempaging.ValidateCandidates(candidates); err != nil {
+		return ItemCandidateResult{}, err
+	}
+	selected, hasOlder, err := appitempaging.SelectCandidatesForView(outlineCandidatesBefore(candidates, before), nil, itemLimit, appwire.ItemsViewOutline)
+	if err != nil {
+		return ItemCandidateResult{}, err
+	}
+	identity := appitempaging.CursorIdentity{
+		ThreadRef:         resolved.pagingRef,
+		Incarnation:       response.Snapshot.Incarnation,
+		ProjectionVersion: localDaemonItemCursorProjectionVersion,
+	}
+	hasOlder = hasOlder || response.NextCursor != ""
+	window := appitempaging.TranscriptItemWindow{Candidates: selected}
+	if hasOlder && len(selected) > 0 {
+		window.OlderCursor, err = appitempaging.EncodeCursor(identity, selected[0].Position)
+		if err != nil {
+			return ItemCandidateResult{}, err
+		}
+	}
+	return ItemCandidateResult{
+		Candidates: window,
+		Identity:   identity,
+		Exhausted:  !hasOlder,
+		History:    PageHistoryIdentity(response),
+	}, nil
+}
+
 // ListItemCandidates resolves a hub-owned cursor against the bounded native
 // daemon snapshot retained by ItemCandidatesFromRead. The browser cursor is
 // decoded against the hub identity, then its boundary is rebased onto the
@@ -425,6 +582,9 @@ func (s *LocalDaemonSource) ListItemCandidates(ctx context.Context, params appwi
 	resolved, err := s.resolveLocalDaemonItemThread(params.Ref, params.ThreadID)
 	if err != nil {
 		return ItemCandidateResult{}, err
+	}
+	if params.ItemsView == appwire.ItemsViewOutline {
+		return s.localDaemonOutlineListItemCandidates(ctx, resolved, params)
 	}
 	unlock := s.itemPagingLocks.lock(resolved.pagingRef)
 	defer unlock()

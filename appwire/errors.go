@@ -674,6 +674,31 @@ func TranscriptItemCursorStale() WireError {
 	}
 }
 
+// OutlineUnsupported refuses an outline view a peer did not negotiate through
+// FeatureSet.HistoryOutlineV1. The method exists, so it never shares
+// CodeMethodNotFound with an unknown method.
+func OutlineUnsupported() WireError {
+	return WireError{
+		Code:    CodeInvalidParams,
+		Message: "this peer does not support outline transcript history; upgrade it or read the full view",
+		Data: ErrorData{
+			EvenerErrorInfo: ErrorOutlineUnsupported,
+		},
+	}
+}
+
+// IsOutlineUnsupported reports whether err names the outline-negotiation
+// refusal, whether it is a local constructor, a wrapped error, or decoded wire
+// data.
+func IsOutlineUnsupported(err error) bool {
+	wire, ok := errors.AsType[WireError](err)
+	if !ok {
+		return false
+	}
+	data, ok := DecodedErrorData(wire.Data)
+	return ok && data.EvenerErrorInfo == ErrorOutlineUnsupported
+}
+
 type TranscriptItemChangedErrorData struct {
 	ErrorData
 	NewVersion uint64 `json:"newVersion"`

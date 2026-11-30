@@ -703,6 +703,10 @@ func (s *LocalDaemonSource) readThreadWindowPages(ctx context.Context, entry ren
 	}
 	var merged appwire.ThreadReadResponse
 	err := s.withClient(ctx, entry, func(ctx context.Context, client *appwire.Client) error {
+		if outlineUnsupportedForPeer(client.Features(), params.ItemsView) {
+			return appwire.OutlineUnsupported()
+		}
+		params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
 		var readErr error
 		merged, readErr = readThreadWindowTransfer(ctx, client, params)
 		if readErr != nil {
@@ -1169,6 +1173,10 @@ func localDaemonWindowIncludesItem(itemTypes []string, item appwire.ThreadItem) 
 func (s *LocalDaemonSource) ReadThreadAtEntry(ctx context.Context, entry rendezvous.Entry, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 	var out appwire.ThreadReadResponse
 	err := s.withClient(ctx, entry, func(ctx context.Context, client *appwire.Client) error {
+		if outlineUnsupportedForPeer(client.Features(), params.ItemsView) {
+			return appwire.OutlineUnsupported()
+		}
+		params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
 		var callErr error
 		out, callErr = client.ThreadRead(ctx, params)
 		if callErr == nil {
@@ -1218,8 +1226,36 @@ func (s *LocalDaemonSource) ListTurns(ctx context.Context, params appwire.Thread
 	}
 	var out appwire.ThreadTurnsListResponse
 	err = s.withClient(ctx, entry, func(ctx context.Context, client *appwire.Client) error {
+		if outlineUnsupportedForPeer(client.Features(), params.ItemsView) {
+			return appwire.OutlineUnsupported()
+		}
+		params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
 		var callErr error
 		out, callErr = client.ThreadTurnsList(ctx, params)
+		return callErr
+	})
+	return out, err
+}
+
+// FetchHistoryItems hydrates full items at transcript positions on the
+// daemon's versioned history method. There is no legacy fallback: a daemon
+// without HistoryOutlineV1 is refused so the caller leaves the row collapsed
+// rather than guessing at the item.
+func (s *LocalDaemonSource) FetchHistoryItems(ctx context.Context, params appwire.ThreadHistoryItemsFetchParams) (appwire.ThreadHistoryItemsFetchResponse, error) {
+	if err := appwire.ValidateThreadHistoryItemsFetchParams(params); err != nil {
+		return appwire.ThreadHistoryItemsFetchResponse{}, err
+	}
+	entry, err := s.entryForReadRef(params.Ref, params.ThreadID)
+	if err != nil {
+		return appwire.ThreadHistoryItemsFetchResponse{}, err
+	}
+	var out appwire.ThreadHistoryItemsFetchResponse
+	err = s.withClient(ctx, entry, func(ctx context.Context, client *appwire.Client) error {
+		if !client.Features().HistoryOutlineV1 {
+			return appwire.OutlineUnsupported()
+		}
+		var callErr error
+		out, callErr = client.ThreadHistoryItemsFetch(ctx, params)
 		return callErr
 	})
 	return out, err

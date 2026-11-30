@@ -145,11 +145,7 @@ func TestRelaySessionRoutePublicationRejectedWhenCaptureIsInvalidated(t *testing
 	if published {
 		t.Fatal("routes were published for a superseded capture")
 	}
-	select {
-	case <-session.commandGate:
-	default:
-		t.Fatal("refused route publication did not release the command gate")
-	}
+	waitForRelayCommandsIdle(t, session)
 	session.mu.Lock()
 	owners := session.commandOwners
 	session.mu.Unlock()

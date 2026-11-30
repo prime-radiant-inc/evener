@@ -167,6 +167,28 @@ func relaySessionFor(t *testing.T, source *LocalDaemonSource) *relaySession {
 	return nil
 }
 
+// waitForRelayCommandsIdle waits for a failed read's queued subscription
+// withdrawal to return the command gate. A post-capture failure removes the
+// demand the read added and queues an idempotent withdrawal, so the gate is
+// briefly held after Read returns.
+func waitForRelayCommandsIdle(t *testing.T, session *relaySession) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		session.mu.Lock()
+		owners := session.commandOwners
+		available := len(session.commandGate)
+		session.mu.Unlock()
+		if owners == 0 && available > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("relay command gate did not settle: commandOwners=%d available=%d", owners, available)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // observeRelayFrame delivers a notification through the actor's ordered frame
 // handler and returns only once it has been accepted, so the caller can order
 // what follows against it.
@@ -607,6 +629,7 @@ func TestRelaySessionRoutePublicationErrorReleasesCapture(t *testing.T) {
 	if err := <-result; !errors.Is(err, publicationErr) {
 		t.Fatalf("route publication error = %v, want %v", err, publicationErr)
 	}
+	waitForRelayCommandsIdle(t, lease.session)
 	lease.session.mu.Lock()
 	owners := lease.session.commandOwners
 	captureLive := lease.session.capture != nil
