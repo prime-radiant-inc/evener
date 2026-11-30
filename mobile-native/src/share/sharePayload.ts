@@ -64,21 +64,28 @@ export function isShareFileName(name: string): boolean {
 	return name.startsWith("share-") && name.endsWith(".json");
 }
 
-/** Whether a string carries a path separator, a parent segment or a NUL. */
-function containsPathEscape(value: string): boolean {
-	return value.includes("/") || value.includes("\\") || value.includes("..") || value.includes("\0");
+/** Whether a single path segment carries a separator, a NUL, or is `.`/`..`. */
+function isUnsafePathSegment(value: string): boolean {
+	return (
+		!value || value === "." || value === ".." || value.includes("/") || value.includes("\\") || value.includes("\0")
+	);
+}
+
+/** Whether a share id could escape or nest its own file directory. Ids are
+ * extension-minted names, so they keep the no-dot-dot rule that the segment
+ * check alone would relax for legal file names. */
+function isUnsafeShareId(value: string): boolean {
+	return isUnsafePathSegment(value) || value.includes("..");
 }
 
 /** Whether `relPath` names exactly one file inside this share's own
  * `share-files/<id>/` directory. Anything that could reach another share, a
  * parent directory or a nested subdirectory is refused. */
 export function isShareFileRelPath(id: string, relPath: string): boolean {
-	if (!id.trim() || containsPathEscape(id)) return false;
+	if (!id.trim() || isUnsafeShareId(id)) return false;
 	const prefix = `${shareFilesDirRelPath(id)}/`;
 	if (!relPath.startsWith(prefix)) return false;
-	const name = relPath.slice(prefix.length);
-	if (!name || name === ".") return false;
-	return !containsPathEscape(name);
+	return !isUnsafePathSegment(relPath.slice(prefix.length));
 }
 
 /** Whether `value` is a file record the extension would have written. */
@@ -111,7 +118,7 @@ export function parseSharePayload(fileName: string, raw: string): SharedPayload 
 	}
 	if (!value || typeof value !== "object") return null;
 	const { id, text, createdAt, files: rawFiles } = value as Record<string, unknown>;
-	if (typeof id !== "string" || !id.trim() || containsPathEscape(id)) return null;
+	if (typeof id !== "string" || !id.trim() || isUnsafeShareId(id)) return null;
 	if (typeof text !== "string") return null;
 	if (typeof createdAt !== "string" || !createdAt) return null;
 	if (fileName !== shareFileName(id)) return null;

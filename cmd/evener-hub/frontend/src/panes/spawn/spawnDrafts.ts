@@ -28,6 +28,9 @@ interface DraftFields {
    * launch must carry them and acknowledge the share only after `thread/start`
    * succeeds. */
   shareHasFiles: boolean;
+  /** The attachment markers the share's files were staged with. A launch
+   * acknowledges the share only when one of them still rides it. */
+  shareAttachmentMarkers: readonly number[];
   skillNames: string[];
   commandNames: string[];
   mentions?: ComposerMention[];
@@ -88,6 +91,10 @@ interface DraftFields {
   pendingStart: { clientMutationId: string; fingerprint: string } | null;
 }
 
+/** A draft's share fields once no share is pending. */
+const NO_SHARE: Pick<DraftFields, "shareId" | "shareHasFiles" | "shareText" | "shareStart" | "shareAttachmentMarkers"> =
+  { shareId: null, shareHasFiles: false, shareText: null, shareStart: null, shareAttachmentMarkers: [] };
+
 function createDraft(cwd: string) {
   const defaults = resolveInitialDefaults({ serverPrefillDir: cwd });
   const savedModel = defaults.model ?? "";
@@ -95,10 +102,7 @@ function createDraft(cwd: string) {
     cwd,
     fields: createStore<DraftFields>(() => ({
       prompt: "",
-      shareId: null,
-      shareText: null,
-      shareStart: null,
-      shareHasFiles: false,
+      ...NO_SHARE,
       skillNames: [],
       commandNames: [],
       promptRevision: 0,
@@ -180,6 +184,7 @@ export function updateSpawnPrompt(
   let shareText = fields.shareText;
   let shareId = fields.shareId;
   let shareHasFiles = fields.shareHasFiles;
+  let shareAttachmentMarkers = fields.shareAttachmentMarkers;
   if (shareStart !== null && fields.shareText !== null) {
     const prefix = replacedRange?.start ?? sharedPrefixLength(fields.prompt, prompt);
     const oldEnd = replacedRange?.end ?? fields.prompt.length - sharedSuffixLength(fields.prompt, prompt, prefix);
@@ -194,13 +199,20 @@ export function updateSpawnPrompt(
         oldEnd >= shareEnd ? newEnd : shareEnd + prompt.length - fields.prompt.length,
       );
       if (removedWholeShare || shareText === "") {
-        if (shareId) {
-          spawnDraftsStore.setState({ detachedShare: { id: shareId, cwd: draft.cwd, url: window.location.href } });
+        if (shareHasFiles) {
+          // The caption is gone, but its staged files still ride this launch.
+          shareText = null;
+          shareStart = null;
+        } else {
+          if (shareId) {
+            spawnDraftsStore.setState({ detachedShare: { id: shareId, cwd: draft.cwd, url: window.location.href } });
+          }
+          shareId = null;
+          shareHasFiles = false;
+          shareText = null;
+          shareStart = null;
+          shareAttachmentMarkers = [];
         }
-        shareId = null;
-        shareHasFiles = false;
-        shareText = null;
-        shareStart = null;
       }
     }
   }
@@ -214,6 +226,7 @@ export function updateSpawnPrompt(
     shareText,
     shareStart,
     shareHasFiles,
+    shareAttachmentMarkers,
   });
 }
 
@@ -236,7 +249,7 @@ export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): void {
   const removeStart =
     shareStart >= 2 && source.prompt.slice(shareStart - 2, shareStart) === "\n\n" ? shareStart - 2 : shareStart;
   updateSpawnPrompt(from, source.prompt.slice(0, removeStart) + source.prompt.slice(shareStart + shareText.length));
-  from.fields.setState({ shareId: null, shareHasFiles: false, shareText: null, shareStart: null });
+  from.fields.setState(NO_SHARE);
   if (destination.shareId === source.shareId) return;
 
   const withShare = mergeDraftText(destination.prompt, shareText);
@@ -276,7 +289,7 @@ function carryFileShare(from: SpawnDraft, to: SpawnDraft, source: DraftFields, d
   for (const literal of literals) prompt = prompt.replace(literal, "");
   // Clear these before the prompt update so its own share-text tracking reads a
   // share that is moving, not one the person deleted.
-  from.fields.setState({ shareId: null, shareHasFiles: false, shareText: null, shareStart: null });
+  from.fields.setState(NO_SHARE);
   updateSpawnPrompt(from, prompt);
   if (destination.shareId === source.shareId) return;
 
@@ -288,6 +301,7 @@ function carryFileShare(from: SpawnDraft, to: SpawnDraft, source: DraftFields, d
     shareHasFiles: true,
     shareText,
     shareStart: shareText === null ? null : withShare.length - addition.length,
+    shareAttachmentMarkers: source.shareAttachmentMarkers,
     selectionRestoreRevision: destination.selectionRestoreRevision + 1,
   });
   moveAttachments(from, to, items);
@@ -352,7 +366,7 @@ export function applySpawnURL(onNavigation = false): void {
         spawnDraftsStore.setState({
           detachedShare: { id: current.shareId, cwd: draft.cwd, url: window.location.href },
         });
-        draft.fields.setState({ shareId: null, shareHasFiles: false, shareText: null, shareStart: null });
+        draft.fields.setState(NO_SHARE);
       }
       setDraftField(draft, "prompt", prefill.prompt);
       draft.fields.setState({ skillNames: [], commandNames: [], mentions: undefined });

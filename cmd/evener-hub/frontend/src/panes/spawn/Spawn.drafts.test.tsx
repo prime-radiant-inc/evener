@@ -1612,3 +1612,106 @@ test("a text-and-file share stages both and acknowledges the share only when the
     expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "text-file-share" }]),
   );
 });
+
+test("a share whose file was removed is not acknowledged when the launch carries an unrelated file", async () => {
+  installCanvasStubs();
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-file-removed");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+
+  deliverSharedFile("/new", "removed-file-share", "extension-content", {
+    name: "notes.txt",
+    mediaType: "text/plain",
+    data: btoa("shared bytes"),
+  });
+  await screen.findByTestId("attachment-file");
+  const draft = completionDraft("/tmp/share-file-removed");
+  expect(draft.fields.getState()).toMatchObject({
+    shareId: "removed-file-share",
+    shareHasFiles: true,
+    shareAttachmentMarkers: [1],
+  });
+
+  await user.click(screen.getByRole("button", { name: "Remove notes.txt" }));
+  await waitFor(() => expect(screen.queryByTestId("attachment-file")).toBeNull());
+  expect(promptField().textContent).not.toContain("[file 1]");
+  await act(async () => pastePngInto(promptField(), "unrelated.png"));
+  await screen.findByRole("button", { name: "View unrelated.png" });
+  expect(draft.fields.getState().shareId).toBe("removed-file-share");
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+  await act(async () => started.resolve(startResponse("local:removed-file")));
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aremoved-file"));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+});
+
+test("deleting a file share's caption keeps the share and its markers across a project switch", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-caption-a");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+  await visitSpawnURL("/new?dir=/tmp/share-caption-b");
+  const projectB = completionDraft("/tmp/share-caption-b");
+  await visitSpawnURL("/new?dir=/tmp/share-caption-a");
+
+  deliverSharedFile("/new", "caption-share", "extension-content", {
+    name: "notes.txt",
+    mediaType: "text/plain",
+    data: btoa("shared bytes"),
+  });
+  await screen.findByTestId("attachment-file");
+  const projectA = completionDraft("/tmp/share-caption-a");
+  const shareStart = promptField().textContent?.indexOf("extension-content") ?? -1;
+  expect(shareStart).toBeGreaterThan(0);
+  expect(projectA.fields.getState().shareStart).toBe(shareStart);
+  insertEditorTextAt(promptField(), shareStart, "replacement-prose", shareStart + "extension-content".length);
+  expect(promptField().textContent).toContain("[file 1]");
+  expect(promptField().textContent).toContain("replacement-prose");
+  expect(promptField().textContent).not.toContain("extension-content");
+  expect(projectA.fields.getState()).toMatchObject({
+    shareId: "caption-share",
+    shareHasFiles: true,
+    shareText: null,
+    shareStart: null,
+    shareAttachmentMarkers: [1],
+  });
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+
+  await setWorkingDir(user, "/tmp/share-caption-b");
+  expect(projectA.fields.getState()).toMatchObject({ shareId: null, shareAttachmentMarkers: [] });
+  expect(projectB.fields.getState()).toMatchObject({
+    shareId: "caption-share",
+    shareHasFiles: true,
+    shareText: null,
+    shareAttachmentMarkers: [1],
+  });
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+  await act(async () => started.resolve(startResponse("local:caption-share")));
+  await waitFor(() =>
+    expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "caption-share" }]),
+  );
+});

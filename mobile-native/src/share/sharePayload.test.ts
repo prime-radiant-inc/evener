@@ -160,6 +160,34 @@ it("confines a file path to its own share directory", () => {
 	expect(isShareFileRelPath("a..", "share-files/a../x.jpg")).toBe(false);
 });
 
+it("accepts single-segment file names that contain consecutive dots", () => {
+	expect(isShareFileRelPath("a1", "share-files/a1/0-notes..txt")).toBe(true);
+	expect(isShareFileRelPath("a1", "share-files/a1/0-report...pdf")).toBe(true);
+	const notes = sharedFile("a1", "0-notes..txt", { mediaType: "text/plain" });
+	const report = sharedFile("a1", "0-report...pdf", { mediaType: "application/pdf", size: 10 });
+	expect(parseSharePayload(shareFileName("a1"), filePayload("a1", [notes, report], "see attached"))).toEqual({
+		id: "a1",
+		text: "see attached",
+		createdAt,
+		files: [notes, report],
+	});
+});
+
+it("still refuses a dot segment, a nested path, a separator, or a NUL in a file name", () => {
+	for (const relPath of [
+		"share-files/a1/..",
+		"share-files/a1/.",
+		"share-files/../x.txt",
+		"share-files/a1/sub/x.txt",
+		"share-files/a1/x\\y.txt",
+		"share-files/a1/x\0.txt",
+	]) {
+		expect(isShareFileRelPath("a1", relPath)).toBe(false);
+		const file = sharedFile("a1", "0-photo.jpg", { relPath });
+		expect(parseSharePayload(shareFileName("a1"), filePayload("a1", [file], "see attached"))).toBeNull();
+	}
+});
+
 it("still recognises the share's JSON file name", () => {
 	expect(isShareFileName(shareFileName("a1"))).toBe(true);
 	expect(isShareFileName("notes.txt")).toBe(false);

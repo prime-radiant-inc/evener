@@ -766,6 +766,7 @@ function SpawnForm({
       draft.fields.setState({
         shareId: id,
         shareHasFiles: false,
+        shareAttachmentMarkers: [],
         shareText: text,
         shareStart: prompt.length - text.length,
         selectionRestoreRevision: current.selectionRestoreRevision + 1,
@@ -773,14 +774,21 @@ function SpawnForm({
       return;
     }
     const hasText = text.trim() !== "";
-    const prompt = hasText ? mergeDraftText(current.prompt, text) : current.prompt;
-    if (hasText) updatePrompt(prompt);
+    const beforeMarkers = new Set(draft.attachments.getState().items.map((item) => item.marker));
     attachments.ingestFiles(files, (message) => toasts.push("error", message, "attachment-rejected"));
+    const shareAttachmentMarkers = draft.attachments
+      .getState()
+      .items.map((item) => item.marker)
+      .filter((marker) => !beforeMarkers.has(marker));
+    const afterFilesPrompt = draft.fields.getState().prompt;
+    const prompt = hasText ? mergeDraftText(afterFilesPrompt, text) : afterFilesPrompt;
+    if (hasText) updatePrompt(prompt);
     draft.fields.setState({
       shareId: id,
       shareHasFiles: true,
       shareText: hasText ? text : null,
       shareStart: hasText ? prompt.length - text.length : null,
+      shareAttachmentMarkers,
       selectionRestoreRevision: current.selectionRestoreRevision + 1,
     });
   });
@@ -2355,7 +2363,8 @@ function SpawnForm({
       : null;
 
   function captureLaunchPrompt() {
-    const { promptRevision, shareId, shareText, shareStart, shareHasFiles } = draft.fields.getState();
+    const { promptRevision, shareId, shareText, shareStart, shareHasFiles, shareAttachmentMarkers } =
+      draft.fields.getState();
     // Snapshot settled attachments and their tile keys together with the prompt
     // before directory preflight or creation awaits, so anything staged during
     // the wait stays in the draft rather than riding the earlier launch.
@@ -2365,7 +2374,9 @@ function SpawnForm({
       shareText !== null &&
       shareStart !== null &&
       prompt.slice(shareStart, shareStart + shareText.length) === shareText;
-    const containsShare = shareHasFiles ? submittedAttachments.length > 0 || shareTextSurvives : shareTextSurvives;
+    const submittedMarkerNumbers = new Set(submittedAttachments.map((item) => item.marker));
+    const shareFileSurvives = shareAttachmentMarkers.some((marker) => submittedMarkerNumbers.has(marker));
+    const containsShare = shareHasFiles ? shareFileSurvives : shareTextSurvives;
     return {
       revision: promptRevision,
       shareId: containsShare ? shareId : null,
@@ -2518,7 +2529,7 @@ function SpawnForm({
     draft.fields.setState({
       pendingStart: null,
       ...(submittedShareId && completed.shareId === submittedShareId
-        ? { shareId: null, shareHasFiles: false, shareText: null, shareStart: null }
+        ? { shareId: null, shareHasFiles: false, shareText: null, shareStart: null, shareAttachmentMarkers: [] }
         : {}),
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {
