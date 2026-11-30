@@ -34,6 +34,15 @@ The mask applies to `thread/list`, `thread/read`, `thread/start`,
 `thread/status/changed` notification, so a status frame cannot re-enable an
 action the read path masked.
 
+## Changing models
+
+The web composer's model chooser and `/model` command list the models on the
+hub that owns the session. Provider instance names are specific to that hub.
+The controller forwards `model/list` to the owning hub and addresses
+`thread/model/set` to the same session. Catalog updates invalidate only that
+hub's cached list. If its catalog cannot be loaded, Retry asks the same hub;
+the chooser never substitutes the controller's models.
+
 ## Sending to a shut-down remote session
 
 A remote session with no running daemon reports `notLoaded`. When its host

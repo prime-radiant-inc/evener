@@ -52,6 +52,7 @@ import {
   errorText,
   frontierFromCursor,
   historyFallback,
+  hostRequest,
   hydrateThread,
   type InputAttachment,
   invalidateHistory,
@@ -59,6 +60,7 @@ import {
   issueLatestWindowRead,
   isTranscriptHistoryFailedError,
   isTranscriptIndexRebuildingError,
+  LOCAL_HOST,
   mergeOlderItemPage,
   mutationErrorData,
   notificationRoutingKey,
@@ -538,14 +540,9 @@ export interface ThreadsStoreState {
   // the parent's own tracked model; the caller (T5) opens the child as its
   // own pane via ensureThread on the returned ref.
   forkFromTurn(ref: string, opts: ForkFromTurnOptions): Promise<ThreadForkResponse>;
-  // Lists available models (model/list) with launch diagnostics, feeding
-  // the chrome stream's model-switch picker. Session-lifetime cached
-  // (models don't change mid-session, and no live push exists for them
-  // either - unlike ThreadModel.capabilities, which thread/status/changed
-  // now refreshes); pass refresh:true to bypass the cache and
-  // force a fresh request. A failed request never poisons the cache with a
-  // rejected promise - the next call (with or without refresh) retries.
-  listModels(refresh?: boolean): Promise<ModelListResponse>;
+  // The session owner's catalog, shared by its pickers until that host's
+  // credentials or models change. Refresh asks the owner for a live listing.
+  listModels(host: string, refresh?: boolean): Promise<ModelListResponse>;
   // Lists the session's task rows. Null is unavailable; [] is an authoritative
   // empty list. The caller adapts the wire fields with parseTaskListData.
   listTasks(ref: string): Promise<TaskListResponse["data"]>;
@@ -4202,45 +4199,16 @@ export function setMutationStorageForTests(storage: MutationOutboxIndexedDB): vo
   mutationStorageForTests = storage;
 }
 
-// listModels' own session-lifetime cache (models are not per-ref, so this
-// is a single slot, not a Map): modelsCache holds the last successful
-// response; inflightModelsList de-dupes concurrent non-refresh callers the
-// same way inflightHydrates does for ensureThread, and always holds the
-// NEWEST request - a refresh supersedes whatever older non-refresh request
-// was waiting there, so a concurrent caller joins the newest request rather
-// than receiving the list the refresh was issued to replace.
-// inflightModelsListIsRefresh records whether the slot's request is a
-// refresh, so a non-refresh caller with a warm cache can tell "the slot is a
-// read I may skip in favor of the cache" from "the slot is a refresh whose
-// answer is newer than the cache I hold" - the latter must join the refresh
-// rather than hand back the listing the refresh was issued to replace (two
-// concurrent model pickers otherwise receive different listings). A
-// rejection is never written to modelsCache (so a prior good cache survives a
-// later failed refresh, and a first-ever failure leaves nothing stale to keep
-// serving), and the call that owns inflightModelsList clears it in a
-// `finally` so a failed call never poisons the next one with a repeated
-// rejection — only while the slot still holds its own request, because
-// evener/auth/updated drops the slot and a newer call may have claimed it
-// since.
-let modelsCache: ModelListResponse | null = null;
-// modelsEpoch advances on every evener/auth/updated: a credential change can
-// make models discoverable (a stored Vertex credential JSON enables the
-// publisher-model listing) or take them away, so a listing cached before it
-// is stale, and a listing still in flight answers the old credentials and
-// must not become the cache either.
-let modelsEpoch = 0;
-// modelsListGeneration advances on every new model/list request, and a
-// response becomes the cache only while it is still the NEWEST request:
-// refresh:true deliberately does not cancel an older in-flight listing, and
-// when no evener/auth/updated intervenes (a keyless connection, a
-// config-only save) the epoch guard alone cannot stop the older answer from
-// landing last and overwriting the fresher one. Every caller still receives
-// its own response; only the cache write is gated.
-let modelsListGeneration = 0;
-let inflightModelsList: Promise<ModelListResponse> | null = null;
-// True exactly while inflightModelsList holds a refresh:true request. Cleared
-// with the slot so the flag is never read for a request it does not describe.
-let inflightModelsListIsRefresh = false;
+// Each host owns its provider instances. Removing its slot also detaches
+// outstanding requests: they can still answer their callers, but cannot
+// populate the next slot after credentials change or the store resets.
+const modelListsByHost = new Map<string, { cached?: ModelListResponse; pending?: Promise<ModelListResponse> }>();
+
+export function modelCatalogUpdatedHost(n: AnyNotification): string | undefined {
+  if (n.method === "evener/auth/updated") return LOCAL_HOST;
+  if (n.method === "evener/host/notification" && n.params.method === "evener/auth/updated") return n.params.host;
+  return undefined;
+}
 
 // watchThread's own refcount/inflight bookkeeping - independent of
 // refCounts/inflightHydrates above, so a watch and a real pane on the
@@ -7008,12 +6976,8 @@ function handleNotification(n: AnyNotification): void {
     if (client) void handleReady(client, getReadyEpoch(), n.params.ref);
     return;
   }
-  if (n.method === "evener/auth/updated") {
-    modelsEpoch += 1;
-    modelsCache = null;
-    inflightModelsList = null;
-    inflightModelsListIsRefresh = false;
-  }
+  const updatedHost = modelCatalogUpdatedHost(n);
+  if (updatedHost !== undefined) modelListsByHost.delete(updatedHost);
   const mutationIdentities = notificationMutationIdentities(n);
   const now = Date.now();
   const wiredClient = getWiredClient();
@@ -9460,47 +9424,23 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     return requestMappingConflict("thread/fork", { ...opts, ref });
   },
 
-  async listModels(refresh) {
-    // Cache/inflight hits below need no wire call at all, so they must not
-    // block on a reconnect that a warm cache makes irrelevant - check them
-    // BEFORE waiting for a ready client, unlike the other read-only actions
-    // here (which always need the wire, so the order doesn't matter).
-    if (!refresh && modelsCache && !inflightModelsListIsRefresh) return modelsCache;
-    if (!refresh && inflightModelsList) return inflightModelsList;
-    // The ready-wait (issue #195's RCA - read-only, so it waits out a
-    // reconnect instead of failing with AppwireClient's synchronous "cannot
-    // call ... while reconnecting" rejection; see requireReadyClient's own
-    // comment) lives INSIDE this inner async call, not awaited directly
-    // here, so the inflightModelsList assignment right below still runs
-    // synchronously relative to a concurrent caller of this same method -
-    // two callers racing listModels() must agree on one in-flight request
-    // before either of them suspends, same as before this method waited on
-    // anything.
-    // No mapConflict here: model/list is a read-only listing with no
-    // turn-CAS concept (verified against every server-side handler - see
-    // this file's own describe block for the exact citations).
-    const epoch = modelsEpoch;
-    const generation = ++modelsListGeneration;
-    const request = (async () => {
-      const client = await requireReadyClient();
-      return client.request("model/list", refresh ? { refresh: true } : {});
-    })();
-    // Supersede the shared in-flight slot with the newest request either way.
-    // A refresh must not leave an older non-refresh request there: a
-    // concurrent non-refresh caller would await that pre-refresh request and
-    // receive the list the refresh was issued to replace. Every caller still
-    // receives a response; de-dupe joins the newest one.
-    inflightModelsList = request;
-    inflightModelsListIsRefresh = refresh === true;
+  async listModels(host, refresh) {
+    const slot = modelListsByHost.get(host) ?? {};
+    // Join a refresh ahead of the cached listing it replaces. Neither kind
+    // of hit needs to wait for a reconnect.
+    if (!refresh && slot.pending) return slot.pending;
+    if (!refresh && slot.cached) return slot.cached;
+    const request = requireReadyClient().then((client) =>
+      hostRequest(client, host, "model/list", refresh ? { refresh: true } : {}),
+    );
+    slot.pending = request;
+    modelListsByHost.set(host, slot);
     try {
       const resp = await request;
-      if (epoch === modelsEpoch && generation === modelsListGeneration) modelsCache = resp;
+      if (slot.pending === request) slot.cached = resp;
       return resp;
     } finally {
-      if (inflightModelsList === request) {
-        inflightModelsList = null;
-        inflightModelsListIsRefresh = false;
-      }
+      if (slot.pending === request) delete slot.pending;
     }
   },
 
@@ -9509,7 +9449,6 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // failing with AppwireClient's synchronous "cannot call ... while
     // reconnecting" rejection - see requireReadyClient's own comment.
     const client = await requireReadyClient();
-    // No mapConflict here either, same reasoning as listModels above.
     const resp = await client.request("evener/tasks/list", { ref });
     return resp.data;
   },
@@ -10084,14 +10023,7 @@ export function resetThreadsStoreForTests(): void {
   releaseThreadSubscriptions();
   threadsIndex.clear();
   watchedThreadsIndex.clear();
-  modelsCache = null;
-  // A request already in flight when the store resets must not repopulate the
-  // fresh cache: advancing the epoch and generation makes its late answer lose
-  // both guards, exactly as an auth change or a newer request would.
-  modelsEpoch += 1;
-  modelsListGeneration += 1;
-  inflightModelsList = null;
-  inflightModelsListIsRefresh = false;
+  modelListsByHost.clear();
   unwireNotification?.();
   unwireReady?.();
   unwireNotification = null;

@@ -659,6 +659,16 @@ test("/model source uses the model/list display names", async () => {
   if (c.args?.kind !== "enum") throw new Error("expected enum args");
 
   expect(await c.args.source(runContext())).toEqual([{ id: "openai/gpt-5.5", label: "GPT-5.5", hint: "openai" }]);
+
+  fake.on("evener/host/request", ({ host, method }) => {
+    if (host !== "studio" || method !== "model/list") throw new Error("Unexpected host request");
+    return { data: [{ provider: "studio-only", model: "gpt-5.5", displayName: "Studio GPT" }] };
+  });
+  focusSession("studio:ref_a");
+  seedModel("studio:ref_a", { status: { type: "idle" } });
+  expect(await c.args.source(runContext())).toEqual([
+    { id: "studio-only/gpt-5.5", label: "Studio GPT", hint: "studio-only" },
+  ]);
 });
 
 test("splitModelId splits on the first slash so a model id with slashes survives", () => {

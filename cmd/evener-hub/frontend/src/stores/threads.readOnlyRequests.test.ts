@@ -356,7 +356,7 @@ describe("useThreadsStore.listModels", () => {
     const fake = connectFakeClient();
     fake.on("model/list", () => modelListResponse());
 
-    const result = await threadsStore.getState().listModels();
+    const result = await threadsStore.getState().listModels("local");
 
     const call = fake.calls.find((c) => c.method === "model/list");
     expect(call?.params).toEqual({});
@@ -367,8 +367,8 @@ describe("useThreadsStore.listModels", () => {
     const fake = connectFakeClient();
     fake.on("model/list", () => modelListResponse());
 
-    await threadsStore.getState().listModels();
-    await threadsStore.getState().listModels();
+    await threadsStore.getState().listModels("local");
+    await threadsStore.getState().listModels("local");
 
     expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(1);
   });
@@ -377,11 +377,41 @@ describe("useThreadsStore.listModels", () => {
     const fake = connectFakeClient();
     fake.on("model/list", () => modelListResponse());
 
-    const [a, b] = await Promise.all([threadsStore.getState().listModels(), threadsStore.getState().listModels()]);
+    const [a, b] = await Promise.all([
+      threadsStore.getState().listModels("local"),
+      threadsStore.getState().listModels("local"),
+    ]);
 
     expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(1);
     expect(a).toEqual(modelListResponse());
     expect(b).toEqual(modelListResponse());
+  });
+
+  test("concurrent host catalogs cache independently and only the changed host is read again", async () => {
+    const fake = connectFakeClient();
+    fake.on("model/list", () => modelListResponse());
+    let studioModel = "first";
+    fake.on("evener/host/request", ({ host, method }) => {
+      if (method !== "model/list") throw new Error("Unexpected host request");
+      return { data: [{ provider: host, model: host === "studio" ? studioModel : "other" }] };
+    });
+    const { listModels } = threadsStore.getState();
+    const [studio, laptop] = await Promise.all([listModels("studio"), listModels("laptop")]);
+    expect(studio.data).toEqual([{ provider: "studio", model: "first" }]);
+    expect(laptop.data).toEqual([{ provider: "laptop", model: "other" }]);
+
+    studioModel = "second";
+    fake.emitNotification({
+      method: "evener/host/notification",
+      params: { host: "studio", method: "evener/auth/updated" },
+    });
+    expect((await listModels("studio")).data).toEqual([{ provider: "studio", model: "second" }]);
+    expect(await listModels("laptop")).toBe(laptop);
+    expect(fake.calls.filter((c) => c.method === "evener/host/request").map((c) => c.params)).toEqual([
+      { host: "studio", method: "model/list", params: {} },
+      { host: "laptop", method: "model/list", params: {} },
+      { host: "studio", method: "model/list", params: {} },
+    ]);
   });
 
   test("evener/auth/updated clears the cache so the next call re-requests", async () => {
@@ -392,12 +422,12 @@ describe("useThreadsStore.listModels", () => {
       return { data: [{ provider: "google-vertex", model: `model-${call}` }] };
     });
 
-    const before = await threadsStore.getState().listModels();
+    const before = await threadsStore.getState().listModels("local");
     // A stored credential can make new models discoverable (a Vertex
     // credential JSON enables the publisher-model listing), so the listing
     // cached before it is stale.
     fake.emitNotification({ method: "evener/auth/updated", params: { provider: "google-vertex" } });
-    const after = await threadsStore.getState().listModels();
+    const after = await threadsStore.getState().listModels("local");
 
     expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(2);
     expect(before.data[0]?.model).toBe("model-1");
@@ -425,13 +455,13 @@ describe("useThreadsStore.listModels", () => {
     const fake = connectFakeClient();
     const pending = deferredModelList(fake);
 
-    const first = threadsStore.getState().listModels();
+    const first = threadsStore.getState().listModels("local");
     await flushUntil(() => pending.length === 1);
     fake.emitNotification({ method: "evener/auth/updated", params: { provider: "google-vertex" } });
     pending[0]?.(stale);
     expect((await first).data[0]?.model).toBe("stale");
 
-    const after = threadsStore.getState().listModels();
+    const after = threadsStore.getState().listModels("local");
     await flushUntil(() => pending.length === 2);
     pending[1]?.(fresh);
     expect((await after).data[0]?.model).toBe("fresh");
@@ -442,10 +472,10 @@ describe("useThreadsStore.listModels", () => {
     const fake = connectFakeClient();
     const pending = deferredModelList(fake);
 
-    const first = threadsStore.getState().listModels();
+    const first = threadsStore.getState().listModels("local");
     await flushUntil(() => pending.length === 1);
     fake.emitNotification({ method: "evener/auth/updated", params: { provider: "google-vertex" } });
-    const second = threadsStore.getState().listModels();
+    const second = threadsStore.getState().listModels("local");
     await flushUntil(() => pending.length === 2);
     expect(pending).toHaveLength(2);
 
@@ -459,10 +489,10 @@ describe("useThreadsStore.listModels", () => {
     const fake = connectFakeClient();
     const pending = deferredModelList(fake);
 
-    const first = threadsStore.getState().listModels();
+    const first = threadsStore.getState().listModels("local");
     await flushUntil(() => pending.length === 1);
     fake.emitNotification({ method: "evener/auth/updated", params: { provider: "google-vertex" } });
-    const second = threadsStore.getState().listModels();
+    const second = threadsStore.getState().listModels("local");
     await flushUntil(() => pending.length === 2);
     pending[0]?.(stale);
     await first;
@@ -470,7 +500,7 @@ describe("useThreadsStore.listModels", () => {
     // The third caller must share the second request, not start a third: a
     // task yield (not a turn count) lets any request it would have issued
     // reach the fake before the negative assertion.
-    const third = threadsStore.getState().listModels();
+    const third = threadsStore.getState().listModels("local");
     await settleCallerContinuations();
     expect(pending).toHaveLength(2);
 
@@ -488,8 +518,8 @@ describe("useThreadsStore.listModels", () => {
       return { data: [{ provider: "anthropic", model: `model-${call}` }] };
     });
 
-    const first = await threadsStore.getState().listModels();
-    const second = await threadsStore.getState().listModels(true);
+    const first = await threadsStore.getState().listModels("local");
+    const second = await threadsStore.getState().listModels("local", true);
 
     expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(2);
     expect(first.data[0]?.model).toBe("model-1");
@@ -500,12 +530,12 @@ describe("useThreadsStore.listModels", () => {
     const fake = connectFakeClient();
     const pending = deferredModelList(fake);
 
-    const preConnection = threadsStore.getState().listModels();
+    const preConnection = threadsStore.getState().listModels("local");
     await flushUntil(() => pending.length === 1);
     // A keyless/no-credential-change connection emits no evener/auth/updated
     // between the pre-connection listing and the post-connection refresh, so
     // the epoch guard alone cannot protect the cache here.
-    const refreshed = threadsStore.getState().listModels(true);
+    const refreshed = threadsStore.getState().listModels("local", true);
     await flushUntil(() => pending.length === 2);
 
     pending[1]?.(fresh);
@@ -514,7 +544,7 @@ describe("useThreadsStore.listModels", () => {
     // The older request still answers its own caller; it must not become the cache.
     expect((await preConnection).data[0]?.model).toBe("stale");
 
-    expect((await threadsStore.getState().listModels()).data[0]?.model).toBe("fresh");
+    expect((await threadsStore.getState().listModels("local")).data[0]?.model).toBe("fresh");
     expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(2);
   });
 
@@ -522,15 +552,15 @@ describe("useThreadsStore.listModels", () => {
     const fake = connectFakeClient();
     const pending = deferredModelList(fake);
 
-    const preRefresh = threadsStore.getState().listModels();
+    const preRefresh = threadsStore.getState().listModels("local");
     await flushUntil(() => pending.length === 1);
     // A refresh with no intervening evener/auth/updated (a keyless connection,
     // a config-only save) leaves the dedupe slot in place, so the slot must be
     // superseded here or the next caller joins the pre-refresh request.
-    const refreshed = threadsStore.getState().listModels(true);
+    const refreshed = threadsStore.getState().listModels("local", true);
     await flushUntil(() => pending.length === 2);
 
-    const concurrent = threadsStore.getState().listModels();
+    const concurrent = threadsStore.getState().listModels("local");
     await settleCallerContinuations();
     expect(pending).toHaveLength(2);
 
@@ -547,7 +577,7 @@ describe("useThreadsStore.listModels", () => {
     const fake = connectFakeClient();
     const pending = deferredModelList(fake);
 
-    const inFlight = threadsStore.getState().listModels();
+    const inFlight = threadsStore.getState().listModels("local");
     await flushUntil(() => pending.length === 1);
     // The reset clears the cache and the in-flight slot; a request already in
     // flight must lose the cache write to the reset the way it loses it to a
@@ -558,7 +588,7 @@ describe("useThreadsStore.listModels", () => {
 
     const listSpy = vi.fn(() => ({ data: [{ provider: "google-vertex", model: "after" }] }));
     fake.on("model/list", listSpy);
-    const after = await threadsStore.getState().listModels();
+    const after = await threadsStore.getState().listModels("local");
     expect(listSpy).toHaveBeenCalledTimes(1);
     expect(after.data[0]?.model).toBe("after");
   });
@@ -567,7 +597,7 @@ describe("useThreadsStore.listModels", () => {
     const fake = connectFakeClient();
     const pending = deferredModelList(fake);
     // Warm the cache with the pre-refresh listing.
-    const first = threadsStore.getState().listModels();
+    const first = threadsStore.getState().listModels("local");
     await flushUntil(() => pending.length === 1);
     pending[0]?.(stale);
     expect((await first).data[0]?.model).toBe("stale");
@@ -576,9 +606,9 @@ describe("useThreadsStore.listModels", () => {
     // must not be handed the warm cache: the refresh was issued precisely to
     // replace that listing, and two concurrent model pickers would otherwise
     // receive different (one stale, one fresh) results.
-    const refreshed = threadsStore.getState().listModels(true);
+    const refreshed = threadsStore.getState().listModels("local", true);
     await flushUntil(() => pending.length === 2);
-    const concurrent = threadsStore.getState().listModels();
+    const concurrent = threadsStore.getState().listModels("local");
     await settleCallerContinuations();
     expect(pending).toHaveLength(2); // joined the refresh, issued no third request
 
@@ -591,9 +621,9 @@ describe("useThreadsStore.listModels", () => {
     const fake = connectFakeClient();
     const pending = deferredModelList(fake);
 
-    const preConnection = threadsStore.getState().listModels();
+    const preConnection = threadsStore.getState().listModels("local");
     await flushUntil(() => pending.length === 1);
-    const refreshed = threadsStore.getState().listModels(true);
+    const refreshed = threadsStore.getState().listModels("local", true);
     await flushUntil(() => pending.length === 2);
 
     pending[0]?.(stale);
@@ -601,7 +631,7 @@ describe("useThreadsStore.listModels", () => {
     pending[1]?.(fresh);
     expect((await refreshed).data[0]?.model).toBe("fresh");
 
-    expect((await threadsStore.getState().listModels()).data[0]?.model).toBe("fresh");
+    expect((await threadsStore.getState().listModels("local")).data[0]?.model).toBe("fresh");
     expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(2);
   });
 
@@ -613,10 +643,10 @@ describe("useThreadsStore.listModels", () => {
       return modelListResponse();
     });
 
-    await expect(threadsStore.getState().listModels()).rejects.toThrow("boom");
+    await expect(threadsStore.getState().listModels("local")).rejects.toThrow("boom");
 
     shouldFail = false;
-    const result = await threadsStore.getState().listModels();
+    const result = await threadsStore.getState().listModels("local");
 
     expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(2);
     expect(result).toEqual(modelListResponse());
@@ -628,26 +658,26 @@ describe("useThreadsStore.listModels", () => {
       throw new WireError("shouldn't happen", -32013, { evenerErrorInfo: "conflict" });
     });
 
-    const rejection = threadsStore.getState().listModels();
+    const rejection = threadsStore.getState().listModels("local");
     await expect(rejection).rejects.toBeInstanceOf(WireError);
     await expect(rejection).rejects.not.toBeInstanceOf(ConflictError);
   });
 
   test("throws when no client has been connected yet", async () => {
-    await expect(threadsStore.getState().listModels()).rejects.toThrow(/no client connected/i);
+    await expect(threadsStore.getState().listModels("local")).rejects.toThrow(/no client connected/i);
   });
 
   test("resetThreadsStoreForTests clears the models cache, same as every other module-private cache", async () => {
     const fake = connectFakeClient();
     fake.on("model/list", () => modelListResponse());
-    await threadsStore.getState().listModels();
+    await threadsStore.getState().listModels("local");
     expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(1);
 
     resetThreadsStoreForTests();
 
     const fake2 = connectFakeClient();
     fake2.on("model/list", () => modelListResponse());
-    await threadsStore.getState().listModels();
+    await threadsStore.getState().listModels("local");
     expect(fake2.calls.filter((c) => c.method === "model/list")).toHaveLength(1); // fresh fetch, not a stale cache hit
   });
 
@@ -661,7 +691,7 @@ describe("useThreadsStore.listModels", () => {
     fake.on("model/list", () => modelListResponse());
 
     fake.emitStateChange("reconnecting");
-    const pending = threadsStore.getState().listModels();
+    const pending = threadsStore.getState().listModels("local");
     let settled = false;
     pending.then(
       () => {
@@ -685,11 +715,11 @@ describe("useThreadsStore.listModels", () => {
   test("a cached response resolves immediately even while reconnecting, without waiting", async () => {
     const fake = connectFakeClient();
     fake.on("model/list", () => modelListResponse());
-    await threadsStore.getState().listModels(); // warms the cache
+    await threadsStore.getState().listModels("local"); // warms the cache
     expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(1);
 
     fake.emitStateChange("reconnecting");
-    await expect(threadsStore.getState().listModels()).resolves.toEqual(modelListResponse());
+    await expect(threadsStore.getState().listModels("local")).resolves.toEqual(modelListResponse());
     expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(1); // no second wire call
   });
 });

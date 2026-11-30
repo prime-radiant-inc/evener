@@ -4,10 +4,8 @@
 // it to a thread: which model is current, whether the wire allows a switch, and
 // what a pick DOES.
 //
-// The launchable SET and its metadata come from threadsStore.listModels()
-// (session-lifetime cached in the store, so a repeat call after the first is
-// effectively free) since that's what's actually valid to switch THIS session
-// to. The hub's typed model/list response is already the shared catalog.
+// The session's own hub supplies the catalog: provider instance names are
+// local to that hub, just like the model change addressed to sessionRef.
 //
 // reasoningEffortLevels/supportsReasoning need no special handling here:
 // StatusRow already re-renders from the live ThreadModel on every store
@@ -17,10 +15,10 @@
 // model's profile for free.
 
 import type { ThreadModel } from "@evener/appwire-client";
-import { sessionActionError } from "@evener/appwire-client";
+import { hostIdOf, sessionActionError } from "@evener/appwire-client";
 import { useCallback, useEffect, useState } from "react";
 import { onConnectionNotification } from "../../../stores/connection";
-import { threadsStore } from "../../../stores/threads";
+import { modelCatalogUpdatedHost, threadsStore } from "../../../stores/threads";
 import { type ModelCatalog, type ModelCatalogEntry, useToasts } from "../../../widgets";
 import { modelListToCatalog } from "../../../widgets/modelCatalog/catalogClient";
 import { ModelSwitchTrigger } from "./ModelSwitchTrigger";
@@ -58,9 +56,13 @@ export function ModelSwitch({ sessionRef, model, shrink = false }: ModelSwitchPr
   // value must not collapse an equal pair the way the visible label does.
   const currentModelIdentity = modelIdentity(model);
 
-  const loadCatalog = useCallback(async (refresh?: boolean): Promise<ModelCatalog> => {
-    return modelListToCatalog(await threadsStore.getState().listModels(refresh));
-  }, []);
+  const host = hostIdOf(sessionRef);
+  const loadCatalog = useCallback(
+    async (refresh?: boolean): Promise<ModelCatalog> => {
+      return modelListToCatalog(await threadsStore.getState().listModels(host, refresh));
+    },
+    [host],
+  );
 
   // The hub announces a refreshed model list on evener/auth/updated (it serves
   // a stale list at once and refreshes it behind the request), so an open
@@ -70,9 +72,9 @@ export function ModelSwitch({ sessionRef, model, shrink = false }: ModelSwitchPr
   useEffect(
     () =>
       onConnectionNotification((n) => {
-        if (n.method === "evener/auth/updated") setModelsRevision((revision) => revision + 1);
+        if (modelCatalogUpdatedHost(n) === host) setModelsRevision((revision) => revision + 1);
       }),
-    [],
+    [host],
   );
 
   async function handlePick(entry: ModelCatalogEntry): Promise<void> {
@@ -85,6 +87,7 @@ export function ModelSwitch({ sessionRef, model, shrink = false }: ModelSwitchPr
 
   return (
     <ModelSwitchTrigger
+      key={host}
       label={currentModelLabel}
       value={currentModelIdentity}
       disabled={disabled}
