@@ -444,6 +444,7 @@ func NewServer(cfg ServerConfig) *Server {
 				Tasks:                      true,
 				ModelList:                  true,
 				DirectoryComplete:          false,
+				HistoryOutlineV1:           true,
 			},
 		}),
 		// AppReplaySize bounds notification RETENTION, which is transport

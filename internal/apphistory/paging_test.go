@@ -700,3 +700,117 @@ func TestSelectedHistoryOmitsCallListsOnCorrectionRows(t *testing.T) {
 		t.Fatalf("canonical correction row lost its call list: %d of %d", got, len(calls))
 	}
 }
+
+// messageFixture is n agent messages, one per transcript entry, so a selected
+// page can exceed the legacy 40-item cap.
+func messageFixture(n int) *historyFixture {
+	f := &historyFixture{}
+	for i := 1; i <= n; i++ {
+		position := appwire.ThreadItemPosition{Entry: uint64(i)}
+		f.candidates = append(f.candidates, appitempaging.TranscriptItemCandidate{
+			TurnID:   "turn",
+			Turn:     appwire.Turn{ID: "turn"},
+			Position: position,
+			Item:     appwire.ThreadItem{Type: "agentMessage", ID: strconv.Itoa(i), TranscriptKey: strconv.Itoa(i), Position: &position, TurnID: "turn", Text: strconv.Itoa(i)},
+		})
+	}
+	return f
+}
+
+// A full or fragment view accepts up to TranscriptItemPageMax, and the fill
+// loop must normalize the request with that view's bound instead of the
+// legacy 40-item cap.
+func TestFullViewFillAcceptsItsLargerPageLimit(t *testing.T) {
+	t.Parallel()
+	f := messageFixture(220)
+	r, err := Read(t.Context(), appwire.ThreadReadParams{
+		ThreadContentParams: conversationParams(),
+		Ref:                 "local:thread",
+		IncludeTurns:        true,
+		ItemsView:           string(appwire.TurnItemsViewFull),
+		ItemLimit:           appwire.TranscriptItemPageMax,
+	}, f.read, f.list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(ids(r.Thread.Turns)); got != appwire.TranscriptItemPageMax {
+		t.Fatalf("full view served %d items, want %d", got, appwire.TranscriptItemPageMax)
+	}
+}
+
+// An outline read passes its view, held snapshot, delta flags and changes
+// through untouched: outline incarnations are the source's, never bound to a
+// content selection with a content1: prefix.
+func TestOutlineReadPassesDeltaFlagsThrough(t *testing.T) {
+	t.Parallel()
+	held := &appwire.SnapshotIdentity{Incarnation: "inc", Length: 4}
+	changes := &appwire.HistoryChanges{Items: []appwire.ThreadItem{{Type: "userMessage", ID: "item_1", TranscriptKey: "item_1"}}}
+	var got appwire.ThreadReadParams
+	read := func(_ context.Context, p appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		got = p
+		return appwire.ThreadReadResponse{
+			Thread:            appwire.Thread{ID: "thread"},
+			Snapshot:          &appwire.SnapshotIdentity{Incarnation: "inc", Length: 5},
+			DeltaOnly:         true,
+			Changes:           changes,
+			RequestGeneration: 9,
+		}, nil
+	}
+	list := func(context.Context, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+		t.Fatal("outline read must not fill from list")
+		return appwire.ThreadTurnsListResponse{}, nil
+	}
+	r, err := Read(t.Context(), appwire.ThreadReadParams{
+		Ref:               "local:thread",
+		IncludeTurns:      true,
+		ItemsView:         appwire.ItemsViewOutline,
+		ItemLimit:         appwire.OutlineTranscriptItemPageMax,
+		HeldSnapshot:      held,
+		RequestGeneration: 9,
+	}, read, list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.HeldSnapshot == nil || got.HeldSnapshot.Incarnation != "inc" {
+		t.Fatalf("outline held snapshot sent to source = %+v, want the source incarnation", got.HeldSnapshot)
+	}
+	if got.ItemLimit != appwire.OutlineTranscriptItemPageMax {
+		t.Fatalf("outline item limit sent to source = %d, want %d", got.ItemLimit, appwire.OutlineTranscriptItemPageMax)
+	}
+	if !r.DeltaOnly || r.ReplacedHeldHistory || r.Changes != changes || r.Thread.Turns != nil {
+		t.Fatalf("outline delta was not passed through: %+v", r)
+	}
+	if r.RequestGeneration != 9 {
+		t.Fatalf("request generation = %d, want 9", r.RequestGeneration)
+	}
+}
+
+// An outline turns/list passes its view and limit through and returns the
+// source page without the selection fill.
+func TestOutlineListPassesViewAndLimitThrough(t *testing.T) {
+	t.Parallel()
+	before := appwire.ThreadItemPosition{Entry: 4}
+	var got appwire.ThreadTurnsListParams
+	list := func(_ context.Context, p appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
+		got = p
+		return appwire.ThreadTurnsListResponse{Data: []appwire.Turn{{ID: "turn", ItemsView: appwire.TurnItemsViewFragment}}}, nil
+	}
+	page, err := List(t.Context(), appwire.ThreadTurnsListParams{
+		Ref:       "local:thread",
+		ItemsView: appwire.ItemsViewOutline,
+		ItemLimit: appwire.OutlineTranscriptItemPageMax,
+		Before:    &before,
+	}, list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ItemsView != appwire.ItemsViewOutline || got.ItemLimit != appwire.OutlineTranscriptItemPageMax {
+		t.Fatalf("outline list source params = view %q limit %d, want outline %d", got.ItemsView, got.ItemLimit, appwire.OutlineTranscriptItemPageMax)
+	}
+	if got.Before == nil || *got.Before != before {
+		t.Fatalf("outline list before = %+v, want %+v", got.Before, before)
+	}
+	if len(page.Data) != 1 {
+		t.Fatalf("outline list served %d turns, want 1", len(page.Data))
+	}
+}

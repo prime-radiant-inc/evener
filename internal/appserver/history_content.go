@@ -47,6 +47,13 @@ func HandleThreadHistory(router *Router, read apphistory.ReadFunc, list apphisto
 	})
 }
 
+// HandleThreadHistoryItemsFetch registers the stateless body hydration method.
+// It never subscribes: a client asks for full items at positions a held
+// outline window named, fenced by that window's incarnation.
+func HandleThreadHistoryItemsFetch(router *Router, fetch func(context.Context, appwire.ThreadHistoryItemsFetchParams) (appwire.ThreadHistoryItemsFetchResponse, error)) {
+	HandleTyped(router, appwire.MethodThreadHistoryItemsFetch, fetch)
+}
+
 func historyContent(ctx context.Context) *apphistory.Filter {
 	request, _ := ctx.Value(historyContentContextKey{}).(historyContentRequest)
 	return request.filter
