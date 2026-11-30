@@ -9,7 +9,7 @@ import type {
   ThreadItem,
   ThreadItemPosition,
 } from "@evener/appwire-client";
-import { wireItemToModel } from "@evener/appwire-client";
+import { parseMemoryContext, wireItemToModel } from "@evener/appwire-client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   BODY_HYDRATOR_MAX_BATCH,
@@ -389,13 +389,13 @@ describe("normalizeItemToOutline", () => {
     expect(item.argumentsJSON).toBe(args);
   });
 
-  test("keeps ask_user arguments up to its wider limit and extracts question metadata", () => {
+  test("keeps ask_user arguments up to its wider limit without inventing outline metadata", () => {
     const args = JSON.stringify({ questions: [{ header: "Pick", question: "Which?" }] });
     const item = bodyOf(wireItem(1, "", { type: "commandExecution", toolName: "ask_user", argumentsJson: args }));
     const outline = normalizeItemToOutline(item);
     expect(outline.argumentsJSON).toBe(args);
     expect(outline.bodyOmitted).toBe(false);
-    expect(outline.outlineMeta?.askUser?.questions?.[0]?.header).toBe("Pick");
+    expect(outline.outlineMeta).toBeUndefined();
   });
 
   test("empties oversized reasoning and keeps its thought metadata", () => {
@@ -406,5 +406,94 @@ describe("normalizeItemToOutline", () => {
     expect(outline.bodyOmitted).toBe(true);
     expect(outline.outlineMeta?.thoughtCharCount).toBe(Array.from(text).length);
     expect(outline.outlineMeta?.thoughtPreview).toBe("line");
+  });
+
+  test("keeps an oversized memory-context raw decodable with an empty content", () => {
+    const raw = {
+      memoryContext: {
+        scope: "personal",
+        state: "current",
+        truncated: true,
+        content: "index ".repeat(600),
+      },
+    };
+    const item = bodyOf(wireItem(1, "section text", { type: "systemMessage", eventKind: "memory-context", raw }));
+    const outline = normalizeItemToOutline(item);
+
+    expect(outline.bodyOmitted).toBe(true);
+    expect(outline.raw).toBeDefined();
+    expect(parseMemoryContext(outline.raw)).toEqual({
+      scope: "personal",
+      state: "current",
+      truncated: true,
+      content: "",
+    });
+    expect(new TextEncoder().encode(JSON.stringify(outline.raw)).byteLength).toBeLessThanOrEqual(2 << 10);
+  });
+
+  test("preserves hub-attached watch records instead of rebuilding them from raw", () => {
+    const watchRecords = [
+      {
+        id: "watch_1",
+        state: "watching",
+        source: "self",
+        condition: "output_match: done",
+        deliveries: 2,
+      },
+    ];
+    const item = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "job_watch",
+        argumentsJson: JSON.stringify({ action: "list" }),
+        output: "{}",
+        raw: { watches: [{ watch_id: "watch_1" }] },
+        outlineMeta: { watchRecords },
+      }),
+    );
+    const outline = normalizeItemToOutline(item);
+
+    expect(outline.outlineMeta?.watchRecords).toEqual(watchRecords);
+  });
+
+  test("clears oversized notification steering text when the hub attached headers", () => {
+    const text = `<job-notification job_id="job_1" status="completed" intent="Ship it">payload</job-notification>${"x".repeat(17000)}`;
+    const item = bodyOf(
+      wireItem(1, text, {
+        type: "steering",
+        outlineMeta: {
+          routineNotification: true,
+          notificationHeaders: [{ type: "job", title: "Ship it", tone: "success" }],
+        },
+      }),
+    );
+    const outline = normalizeItemToOutline(item);
+
+    expect(outline.text).toBe("");
+    expect(outline.bodyOmitted).toBe(true);
+    expect(outline.bodyBytes).toBe(new TextEncoder().encode(text).byteLength);
+    expect(outline.outlineMeta?.routineNotification).toBe(true);
+    expect(outline.outlineMeta?.notificationHeaders).toEqual([{ type: "job", title: "Ship it", tone: "success" }]);
+  });
+
+  test("strips notification tag bodies from oversized non-header steering text", () => {
+    const text = `<delegate-notification delegate_id="dlg_1">noise</delegate-notification>${"y".repeat(17000)}`;
+    const item = bodyOf(wireItem(1, text, { type: "steering" }));
+    const outline = normalizeItemToOutline(item);
+
+    expect(outline.bodyOmitted).toBe(true);
+    expect(new TextEncoder().encode(outline.text).byteLength).toBeLessThanOrEqual(512);
+    expect(outline.text).not.toContain("delegate-notification");
+    expect(outline.text.startsWith("y")).toBe(true);
+  });
+
+  test("promotes a legacy exit footer before stripping oversized command output", () => {
+    const output = `${"line\n".repeat(200)}[exit 3]`;
+    const item = bodyOf(wireItem(1, "", { type: "commandExecution", toolName: "shell", argumentsJson: "{}", output }));
+    const outline = normalizeItemToOutline(item);
+
+    expect(outline.exitCode).toBe(3);
+    expect(outline.output).toBe("");
+    expect(outline.bodyOmitted).toBe(true);
   });
 });

@@ -149,3 +149,34 @@ test("opening an omitted disclosure hydrates immediately and shows the house ske
   expect(await screen.findByText("HYDRATED OUTPUT")).toBeTruthy();
   expect(screen.queryByTestId("tool-body-hydrating")).toBeNull();
 });
+
+test("pins an expanded disclosure for its whole open lifetime, not only while its body is omitted", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_hydration" });
+  const tool = outlinedItem({
+    id: "tool_1",
+    transcriptKey: "tk_tool",
+    position: { entry: 1, item: 0 },
+    type: "commandExecution",
+    toolName: "shell",
+    output: "small output",
+    bodyOmitted: false,
+  });
+
+  render(
+    <TranscriptBody
+      model={threadOf([tool])}
+      config={preset("tools")}
+      surface="preview"
+      disclosureScope="scope"
+      hydrator={hydrator}
+    />,
+  );
+
+  expect(hydrator.isPinned("disclosure", "tk_tool")).toBe(false);
+  await user.click(screen.getByTestId("tool-row-trigger"));
+  await waitFor(() => expect(hydrator.isPinned("disclosure", "tk_tool")).toBe(true));
+  await user.click(screen.getByTestId("tool-row-trigger"));
+  await waitFor(() => expect(hydrator.isPinned("disclosure", "tk_tool")).toBe(false));
+});

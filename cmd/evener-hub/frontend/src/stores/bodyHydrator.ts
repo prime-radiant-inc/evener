@@ -43,6 +43,12 @@ const COMMAND_RAW_LIMIT = 2 << 10;
 const REASONING_INLINE_LIMIT = 512;
 const FIRST_LINE_LIMIT = 256;
 const THOUGHT_PREVIEW_LIMIT = 120;
+// The classifier fields a stripped systemMessage raw must keep so clients can
+// still tell what kind of event it was.
+const ESSENTIAL_RAW_FIELDS = ["warning", "compaction", "pluginLoaded", "approvalDecision", "roundTimings"] as const;
+const NOTIFICATION_BODY =
+  /<(?:job|delegate|watch|watch-send)-notification\s+[^>]*>.*?<\/(?:job|delegate|watch|watch-send)-notification>/gs;
+const LEGACY_EXIT_FOOTER = /\[exit (-?\d+)(?:[^\]\n]*)\]\s*$/;
 
 export type BodyHydrationPriority = "visible" | "disclosure" | "overscan";
 export type BodyPinCategory = "disclosure" | "find" | "liveWrite";
@@ -170,66 +176,42 @@ function stringField(object: Record<string, unknown>, key: string): string | und
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-function outlineMetaEmpty(meta: ThreadItemOutlineMeta): boolean {
-  return (
-    meta.firstSubstantiveLine === undefined &&
-    meta.thoughtCharCount === undefined &&
-    meta.thoughtPreview === undefined &&
-    meta.delegate === undefined &&
-    (meta.askUser?.questions?.length ?? 0) === 0 &&
-    (meta.watchRecords?.length ?? 0) === 0
-  );
-}
-
-function outlineWatchRecords(raw: unknown): ThreadItemOutlineMeta["watchRecords"] {
-  const object = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : undefined;
+// essentialRaw keeps the classifier subfields clients still need after an
+// oversized systemMessage raw is cleared, mirroring the Go producer.
+function essentialRaw(raw: unknown): Record<string, unknown> | undefined {
+  const object =
+    typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined;
   if (object === undefined) return undefined;
-  const entries = Array.isArray(object.watches)
-    ? object.watches
-    : Array.isArray(object.recent_watches)
-      ? object.recent_watches
-      : [object];
-  const records: NonNullable<ThreadItemOutlineMeta["watchRecords"]> = [];
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    const row = entry as Record<string, unknown>;
-    const id = stringField(row, "watch_id");
-    if (id === undefined) continue;
-    records.push({
-      id,
-      state: stringField(row, "state"),
-      source: stringField(row, "source"),
-      condition: stringField(row, "condition"),
-      deliveries: typeof row.deliveries === "number" ? row.deliveries : undefined,
-      note: stringField(row, "note"),
-      endReason: stringField(row, "end_reason"),
-    });
+  const memoryContext = object.memoryContext;
+  if (memoryContext !== undefined && memoryContext !== null) {
+    if (typeof memoryContext !== "object" || Array.isArray(memoryContext)) return undefined;
+    const source = memoryContext as Record<string, unknown>;
+    const essential = {
+      memoryContext: {
+        scope: typeof source.scope === "string" ? source.scope : "",
+        state: typeof source.state === "string" ? source.state : "",
+        truncated: source.truncated === true,
+        content: "",
+      },
+    };
+    if (jsonByteLength(essential) <= SYSTEM_INLINE_LIMIT) return essential;
   }
-  return records.length > 0 ? records : undefined;
+  for (const key of ESSENTIAL_RAW_FIELDS) {
+    const value = object[key];
+    if (value === undefined || value === null) continue;
+    const essential = { [key]: value };
+    if (jsonByteLength(essential) <= SYSTEM_INLINE_LIMIT) return essential;
+  }
+  return undefined;
 }
 
-function outlineAskUser(argumentsJSON: string | undefined): ThreadItemOutlineMeta["askUser"] {
-  const args = parseJSON(argumentsJSON);
-  const entries = args === undefined ? undefined : args.questions;
-  if (!Array.isArray(entries)) return undefined;
-  const questions: NonNullable<NonNullable<ThreadItemOutlineMeta["askUser"]>["questions"]> = [];
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    const row = entry as Record<string, unknown>;
-    const optionLabels = Array.isArray(row.options)
-      ? row.options.flatMap((option) => {
-          if (typeof option !== "object" || option === null) return [];
-          const label = stringField(option as Record<string, unknown>, "label");
-          return label === undefined ? [] : [label];
-        })
-      : undefined;
-    questions.push({
-      header: stringField(row, "header"),
-      question: stringField(row, "question"),
-      optionLabels,
-    });
-  }
-  return questions.length > 0 ? { questions } : undefined;
+function legacyExitCode(output: string | undefined): number | undefined {
+  const text = (output ?? "").trim();
+  const line = text.slice(text.lastIndexOf("\n") + 1);
+  const match = LEGACY_EXIT_FOOTER.exec(line);
+  if (match === null) return undefined;
+  const code = Number.parseInt(match[1] ?? "", 10);
+  return Number.isNaN(code) ? undefined : code;
 }
 
 function outlineDelegate(output: string | undefined): ThreadItemOutlineMeta["delegate"] {
@@ -257,13 +239,17 @@ function outlineDelegate(output: string | undefined): ThreadItemOutlineMeta["del
 export function normalizeItemToOutline(item: ItemModel): ItemModel {
   const outline: ItemModel = { ...item };
   const meta: ThreadItemOutlineMeta = { ...(item.outlineMeta ?? {}) };
+  let metaChanged = false;
   const textBytes = byteLength(item.text);
 
   switch (item.type) {
     case "agentMessage":
     case "userMessage": {
-      if (item.type === "agentMessage") meta.firstSubstantiveLine = firstSubstantiveLine(item.text);
       if (textBytes > MESSAGE_INLINE_LIMIT) {
+        if (item.type === "agentMessage") {
+          meta.firstSubstantiveLine = firstSubstantiveLine(item.text);
+          metaChanged = true;
+        }
         outline.text = truncateUTF8(item.text, PREVIEW_LIMIT);
         outline.bodyOmitted = true;
         outline.bodyBytes = textBytes;
@@ -272,7 +258,12 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
     }
     case "steering": {
       if (textBytes > MESSAGE_INLINE_LIMIT) {
-        outline.text = truncateUTF8(item.text.trim(), PREVIEW_LIMIT);
+        // Go clears header-carrying steering bodies outright; otherwise it
+        // strips the notification blocks before keeping a preview.
+        outline.text =
+          (meta.notificationHeaders?.length ?? 0) > 0
+            ? ""
+            : truncateUTF8(item.text.replace(NOTIFICATION_BODY, "").trim(), PREVIEW_LIMIT);
         outline.bodyOmitted = true;
         outline.bodyBytes = textBytes;
       }
@@ -286,7 +277,7 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
         stripped = true;
       }
       if (rawBytes > SYSTEM_INLINE_LIMIT) {
-        outline.raw = undefined;
+        outline.raw = essentialRaw(item.raw);
         stripped = true;
       }
       if (stripped) {
@@ -300,6 +291,10 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
       const outputBytes = byteLength(item.output ?? "");
       const rawBytes = jsonByteLength(item.raw);
       const argsLimit = item.toolName === "ask_user" ? ASK_USER_ARGS_LIMIT : COMMAND_ARGS_LIMIT;
+      if (item.exitCode === undefined) {
+        const promoted = legacyExitCode(item.output);
+        if (promoted !== undefined) outline.exitCode = promoted;
+      }
       let stripped = false;
       if (argsBytes > argsLimit) {
         outline.argumentsJSON = "";
@@ -316,15 +311,20 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
       outline.bodyOmitted = stripped;
       if (stripped) outline.bodyBytes = Math.max(argsBytes, outputBytes, rawBytes);
       outline.argumentsJSON = outline.argumentsJSON ?? "";
-      meta.delegate = outlineDelegate(item.output) ?? meta.delegate;
-      meta.askUser = outlineAskUser(item.argumentsJSON) ?? meta.askUser;
-      meta.watchRecords = outlineWatchRecords(item.raw) ?? meta.watchRecords;
+      // The hub owns outlineMeta. Only a live row that has not been through
+      // the Go stripper needs the delegate fallback from its own output.
+      const delegate = meta.delegate ?? outlineDelegate(item.output);
+      if (delegate !== undefined && meta.delegate === undefined) {
+        meta.delegate = delegate;
+        metaChanged = true;
+      }
       break;
     }
     case "reasoning": {
       if (textBytes > REASONING_INLINE_LIMIT) {
         meta.thoughtCharCount = Array.from(item.text).length;
         meta.thoughtPreview = lastMeaningfulThoughtLine(item.text);
+        metaChanged = true;
         outline.text = "";
         outline.bodyOmitted = true;
         outline.bodyBytes = textBytes;
@@ -334,7 +334,7 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
     default:
       break;
   }
-  if (!outlineMetaEmpty(meta)) outline.outlineMeta = meta;
+  if (metaChanged) outline.outlineMeta = meta;
   return outline;
 }
 
@@ -342,8 +342,8 @@ const SCAFFOLD_EVENT_KINDS = new Set([
   "system_prompt",
   "compaction",
   "context_compaction",
-  "notes_context",
-  "memory_context",
+  "notes-context",
+  "memory-context",
 ]);
 
 /** Layers a resident body over an outline item without mutating either. */
@@ -459,15 +459,6 @@ export class BodyHydrator {
     this.#bodies.delete(transcriptKey);
     this.#bodies.set(transcriptKey, resident);
     return resident.item;
-  }
-
-  isPending(item: Pick<ItemModel, "transcriptKey" | "position">): boolean {
-    if (item.position !== undefined && this.#pending.has(positionKey(item.position))) return true;
-    if (item.transcriptKey === undefined) return false;
-    for (const pending of this.#pending.values()) {
-      if (pending.transcriptKey === item.transcriptKey) return true;
-    }
-    return false;
   }
 
   pin(category: BodyPinCategory, transcriptKey: string): void {

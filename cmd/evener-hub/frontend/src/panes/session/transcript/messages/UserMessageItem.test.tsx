@@ -23,6 +23,7 @@ import { Toast } from "../../../../widgets";
 import { hoverForTooltip } from "../../../../widgets/tooltip/tooltipTestUtils";
 import { readDraft } from "../../composer/draft";
 import { SessionNowContext } from "../../liveness";
+import { BodyHydrationProvider } from "../bodyHydration";
 import { ignoringTurn, itemRendererFor } from "../types";
 import { SteeringItem } from "./SteeringItem";
 import speakerStyles from "./speakerheader.module.css";
@@ -588,19 +589,20 @@ describe("per-message fork affordance", () => {
     });
     const hydrator = new BodyHydrator({ client: fake, incarnation: "inc_1", threadId: "thread_1" });
     render(
-      <UserMessageItem
-        item={item({
-          text: "",
-          transcriptKey: "apptranscript-item-v2:turn_1:4:0",
-          position: { entry: 5, item: 0 },
-          version: 2,
-          bodyOmitted: true,
-        })}
-        turn={turn}
-        live={false}
-        sessionRef="ref_a"
-        hydrator={hydrator}
-      />,
+      <BodyHydrationProvider hydrator={hydrator}>
+        <UserMessageItem
+          item={item({
+            text: "",
+            transcriptKey: "apptranscript-item-v2:turn_1:4:0",
+            position: { entry: 5, item: 0 },
+            version: 2,
+            bodyOmitted: true,
+          })}
+          turn={turn}
+          live={false}
+          sessionRef="ref_a"
+        />
+      </BodyHydrationProvider>,
     );
     await user.click(screen.getByRole("button", { name: /fork from here/i }));
 

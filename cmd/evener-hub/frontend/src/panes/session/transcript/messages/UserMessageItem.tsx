@@ -16,7 +16,6 @@ import type { ItemModel } from "@evener/appwire-client";
 import { sessionActionError } from "@evener/appwire-client";
 import { memo, type ReactNode, useState } from "react";
 import { workspaceStore } from "../../../../shell/workspace";
-import type { BodyHydrator } from "../../../../stores/bodyHydrator";
 import { threadsStore } from "../../../../stores/threads";
 import { IconButton, SpeakerAvatar, type SpeakerAvatarSpeaker, Tooltip, useToasts } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
@@ -66,10 +65,10 @@ export interface ForkFromHereButtonProps {
   transcriptKey: string;
   /** The outlined prompt this message stands for, when its body was stripped. */
   item?: ItemModel;
-  hydrator?: BodyHydrator;
 }
 
-function ForkFromHereButton({ sessionRef, transcriptKey, item, hydrator }: ForkFromHereButtonProps) {
+function ForkFromHereButton({ sessionRef, transcriptKey, item }: ForkFromHereButtonProps) {
+  const hydrator = useBodyHydration();
   const toasts = useToasts();
   const [busy, setBusy] = useState(false);
 
@@ -189,17 +188,11 @@ export function UserMessageView({
 // refusal this component already makes for a read-only pane with no
 // sessionRef. Guessing an entry is the one outcome
 // that must never happen.
-export const UserMessageItem = memo(function UserMessageItem({
-  item,
-  sessionRef,
-  hydrator: explicitHydrator,
-}: ItemRenderProps & { hydrator?: BodyHydrator }) {
-  const contextHydrator = useBodyHydration();
-  const hydrator = explicitHydrator ?? contextHydrator;
+export const UserMessageItem = memo(function UserMessageItem({ item, sessionRef }: ItemRenderProps) {
   const transcriptKey = item.transcriptKey;
   const actions =
     sessionRef && transcriptKey ? (
-      <ForkFromHereButton sessionRef={sessionRef} transcriptKey={transcriptKey} item={item} hydrator={hydrator} />
+      <ForkFromHereButton sessionRef={sessionRef} transcriptKey={transcriptKey} item={item} />
     ) : undefined;
   return <UserMessageView item={item} actions={actions} sessionRef={sessionRef} />;
 }, ignoringTurn);

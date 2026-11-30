@@ -337,9 +337,9 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
   const hydrating = expanded && omittedBody && hydrator?.bodyFor(item) === undefined;
   const disclosureTranscriptKey = item.transcriptKey;
   useEffect(() => {
-    if (hydrator === undefined || !expanded || !omittedBody || disclosureTranscriptKey === undefined) return;
+    if (hydrator === undefined || !expanded || disclosureTranscriptKey === undefined) return;
     hydrator.pin("disclosure", disclosureTranscriptKey);
-    hydrator.requestItems([item], "disclosure", true);
+    if (omittedBody) hydrator.requestItems([item], "disclosure", true);
     return () => hydrator.unpin("disclosure", disclosureTranscriptKey);
   }, [hydrator, expanded, omittedBody, disclosureTranscriptKey, item]);
 

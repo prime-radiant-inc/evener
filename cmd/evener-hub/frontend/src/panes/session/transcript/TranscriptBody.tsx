@@ -76,8 +76,8 @@ const SCAFFOLD_SYSTEM_KINDS: ReadonlySet<string> = new Set([
   "system_prompt",
   "compaction",
   "context_compaction",
-  "notes_context",
-  "memory_context",
+  "notes-context",
+  "memory-context",
 ]);
 
 function disclosurelessHydrationItem(item: ItemModel): boolean {
