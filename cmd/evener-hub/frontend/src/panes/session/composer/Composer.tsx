@@ -671,9 +671,11 @@ function ComposerWithSubmission({
     const stagedKeys = () =>
       new Set(source.attachments.getState().items.map((item) => attachmentMarkerKey(item.kind, item.marker)));
     const before = stagedKeys();
-    attachments.ingestFiles(files, (message) => toasts.push("error", message, "attachment-rejected"));
+    attachments.ingestFiles(files, (message) => toasts.push("error", message, "attachment-rejected"), {
+      insertAt: "end",
+    });
     const keys = new Set([...stagedKeys()].filter((key) => !before.has(key)));
-    source.acceptFileShare(id, sharePath, keys);
+    source.acceptFileShare(id, sharePath, keys, files.length);
   });
 
   const replaceComposerWithGoalDraft = (objective: string): void => {

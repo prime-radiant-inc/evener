@@ -9,6 +9,7 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
+import * as AttachmentHydration from "../../stores/attachmentHydration";
 import { connectionStore } from "../../stores/connection";
 import { credentialsStore } from "../../stores/credentials";
 import { Toast } from "../../widgets";
@@ -1512,21 +1513,32 @@ function deliverSharedFile(
   text: string,
   file: { name: string; mediaType: string; data: string },
 ): void {
+  deliverSharedFiles(path, id, text, [file]);
+}
+
+function deliverSharedFiles(
+  path: string,
+  id: string,
+  text: string,
+  files: readonly { name: string; mediaType: string; data: string }[],
+): void {
   const deliver = (message: Record<string, unknown>) =>
     act(() => {
       window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(message) }));
     });
-  deliver({ type: "shareBegin", path, id, text, fileCount: 1 });
-  deliver({
-    type: "shareFileChunk",
-    path,
-    id,
-    index: 0,
-    chunkIndex: 0,
-    chunkCount: 1,
-    name: file.name,
-    mediaType: file.mediaType,
-    data: file.data,
+  deliver({ type: "shareBegin", path, id, text, fileCount: files.length });
+  files.forEach((file, index) => {
+    deliver({
+      type: "shareFileChunk",
+      path,
+      id,
+      index,
+      chunkIndex: 0,
+      chunkCount: 1,
+      name: file.name,
+      mediaType: file.mediaType,
+      data: file.data,
+    });
   });
   deliver({ type: "shareCommit", path, id });
 }
@@ -1871,4 +1883,115 @@ test("a project switch keeps a pending shared image on its draft and says so", a
   const projectB = completionDraft("/tmp/carry-pending-b");
   expect(projectB.fields.getState().shareId).toBeNull();
   expect(projectB.attachments.getState().items).toEqual([]);
+});
+
+test("a file share appends its marker instead of inserting over the selected prompt text", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-selection");
+  renderSpawn(readyClient());
+  await settled();
+
+  await fillPrompt(user, "keep this selected text");
+  // Spawn's editor collapses a selection to its lower offset, so the pre-fix
+  // ingest inserts the marker mid-text instead of deleting the selection.
+  selectEditorText(promptField(), 10, 18);
+  deliverSharedFile("/new", "selection-share", "", {
+    name: "notes.txt",
+    mediaType: "text/plain",
+    data: btoa("shared bytes"),
+  });
+  await screen.findByTestId("attachment-file");
+  expect(promptField().textContent).toBe("keep this selected text[file 1]");
+});
+
+test("a file share with a post-admission file failure is not acknowledged on launch", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  const realSnapshotBlob = AttachmentHydration.snapshotBlob;
+  vi.spyOn(AttachmentHydration, "snapshotBlob").mockImplementation(async (source, mediaType) =>
+    (source as File).name === "bad.txt" ? Promise.reject(new Error("unreadable")) : realSnapshotBlob(source, mediaType),
+  );
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-partial");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+
+  deliverSharedFiles("/new", "partial-share", "", [
+    { name: "good.txt", mediaType: "text/plain", data: btoa("good bytes") },
+    { name: "bad.txt", mediaType: "text/plain", data: btoa("bad bytes") },
+  ]);
+  const draft = completionDraft("/tmp/share-partial");
+  await waitFor(() => expect(draft.attachments.getState().items).toHaveLength(1));
+  await waitFor(() => expect(draft.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+  await act(async () => started.resolve(startResponse("local:partial-share")));
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Apartial-share"));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+});
+
+test("prompt prefill detaches a file share's tile while keeping an unrelated attachment", async () => {
+  installCanvasStubs();
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/prefill-detach");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+
+  act(() => pastePngInto(promptField(), "unrelated.png"));
+  await screen.findByRole("button", { name: "View unrelated.png" });
+  deliverSharedFile("/new", "detach-share", "extension-content", {
+    name: "shared-notes.txt",
+    mediaType: "text/plain",
+    data: btoa("shared bytes"),
+  });
+  await screen.findByText("shared-notes.txt");
+  const draft = completionDraft("/tmp/prefill-detach");
+  await waitFor(() => expect(draft.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+  expect(draft.fields.getState().shareAttachmentMarkers).toEqual([2]);
+
+  await visitSpawnURL("/new?dir=/tmp/prefill-detach&prompt=replacement-task");
+
+  expect(draft.fields.getState().prompt).toBe("replacement-task");
+  expect(draft.attachments.getState().items.map(({ marker, name }) => ({ marker, name }))).toEqual([
+    { marker: 1, name: "unrelated.png" },
+  ]);
+  expect(screen.queryByText("shared-notes.txt")).toBeNull();
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  const params = fake.calls.find((call) => call.method === "thread/start")?.params as
+    | { input: Array<{ type: string }> }
+    | undefined;
+  expect(params?.input.filter((item) => item.type === "image")).toHaveLength(1);
+  expect(params?.input.filter((item) => item.type === "file")).toHaveLength(0);
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+  await act(async () => started.resolve(startResponse("local:detach-share")));
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Adetach-share"));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
 });

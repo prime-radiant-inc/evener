@@ -19,7 +19,7 @@ import {
 import { type Dispatch, type SetStateAction, useCallback } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import { createAttachmentStore } from "../session/composer/attachments/useAttachments";
+import { createAttachmentStore, removeAttachmentsByMarker } from "../session/composer/attachments/useAttachments";
 import { patchSelectionText, type SkillEditorValue } from "../session/composer/skillDocument";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import { readUrlPrefill } from "./urlPrefill";
@@ -35,8 +35,11 @@ interface DraftFields {
    * succeeds. */
   shareHasFiles: boolean;
   /** The attachment markers the share's files were staged with. A launch
-   * acknowledges the share only when one of them still rides it. */
+   * acknowledges the share only when every one of them still rides it. */
   shareAttachmentMarkers: readonly number[];
+  /** Whether every file of the pending share was staged; a partial share is
+   * never acknowledged. */
+  shareFilesComplete: boolean;
   skillNames: string[];
   commandNames: string[];
   mentions?: ComposerMention[];
@@ -98,8 +101,17 @@ interface DraftFields {
 }
 
 /** A draft's share fields once no share is pending. */
-const NO_SHARE: Pick<DraftFields, "shareId" | "shareHasFiles" | "shareText" | "shareStart" | "shareAttachmentMarkers"> =
-  { shareId: null, shareHasFiles: false, shareText: null, shareStart: null, shareAttachmentMarkers: [] };
+export const NO_SHARE: Pick<
+  DraftFields,
+  "shareId" | "shareHasFiles" | "shareText" | "shareStart" | "shareAttachmentMarkers" | "shareFilesComplete"
+> = {
+  shareId: null,
+  shareHasFiles: false,
+  shareText: null,
+  shareStart: null,
+  shareAttachmentMarkers: [],
+  shareFilesComplete: false,
+};
 
 function createDraft(cwd: string) {
   const defaults = resolveInitialDefaults({ serverPrefillDir: cwd });
@@ -191,6 +203,7 @@ export function updateSpawnPrompt(
   let shareId = fields.shareId;
   let shareHasFiles = fields.shareHasFiles;
   let shareAttachmentMarkers = fields.shareAttachmentMarkers;
+  let shareFilesComplete = fields.shareFilesComplete;
   if (shareStart !== null && fields.shareText !== null) {
     const prefix = replacedRange?.start ?? sharedPrefixLength(fields.prompt, prompt);
     const oldEnd = replacedRange?.end ?? fields.prompt.length - sharedSuffixLength(fields.prompt, prompt, prefix);
@@ -218,6 +231,7 @@ export function updateSpawnPrompt(
           shareText = null;
           shareStart = null;
           shareAttachmentMarkers = [];
+          shareFilesComplete = false;
         }
       }
     }
@@ -233,6 +247,7 @@ export function updateSpawnPrompt(
     shareStart,
     shareHasFiles,
     shareAttachmentMarkers,
+    shareFilesComplete,
   });
 }
 
@@ -274,6 +289,7 @@ export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): ShareCarryO
     shareHasFiles: false,
     shareText,
     shareStart: withShare.length - shareText.length,
+    shareFilesComplete: false,
   });
   return "moved";
 }
@@ -339,6 +355,7 @@ function carryFileShare(
     shareText,
     shareStart: shareText === null ? null : withShare.length - addition.length,
     shareAttachmentMarkers: movedItems.map((item) => item.marker),
+    shareFilesComplete: source.shareFilesComplete,
     selectionRestoreRevision: destination.selectionRestoreRevision + 1,
   });
   to.attachments.setState({ items: [...toItems, ...movedItems] });
@@ -393,6 +410,9 @@ export function applySpawnURL(onNavigation = false): void {
         spawnDraftsStore.setState({
           detachedShare: { id: current.shareId, cwd: draft.cwd, url: window.location.href },
         });
+        // The share's own tiles go with it; unrelated attachments stay.
+        if (current.shareAttachmentMarkers.length > 0)
+          removeAttachmentsByMarker(draft.attachments, new Set(current.shareAttachmentMarkers));
         draft.fields.setState(NO_SHARE);
       }
       setDraftField(draft, "prompt", prefill.prompt);
