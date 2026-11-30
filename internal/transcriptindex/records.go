@@ -85,6 +85,10 @@ const (
 	// itemUnreadable marks the item standing for an entry that does not
 	// decode: the reader projects it without decoding the opener.
 	itemUnreadable uint32 = 1 << iota
+	// itemIdentity marks an item whose opener entry is new-format. Such an
+	// item's display identity stays its opener's across later contributors,
+	// which carry only their own per-part ids.
+	itemIdentity
 )
 
 // contextEntry is one entry a communicate result item's registry replay must

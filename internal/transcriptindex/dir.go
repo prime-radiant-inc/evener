@@ -209,16 +209,11 @@ func sidecarUnusedSince(dir string, deadline time.Time) bool {
 // is idle by definition. Any other error reads as busy, which keeps the
 // sidecar rather than deleting one whose state cannot be established.
 func sidecarIdle(dir string) bool {
-	f, err := os.OpenFile(filepath.Join(dir, lockFileName), os.O_RDWR, 0o600)
-	if err != nil {
-		return os.IsNotExist(err)
-	}
-	defer func() { _ = f.Close() }()
-	if err := lockFileTry(f, true); err != nil {
+	unlock, ok := lockSupersededSidecar(dir)
+	if !ok {
 		return false
 	}
-	// Closing releases the lock even when the explicit unlock faults.
-	_ = unlockFile(f)
+	unlock()
 	return true
 }
 

@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/searchresult"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/envvars"
 )
 
 // Outline stripping thresholds. They are the wire contract: appwire-client
@@ -37,6 +41,7 @@ var (
 	notificationAttr = regexp.MustCompile(`([A-Za-z0-9_:-]+)="([^"]*)"`)
 	notificationBody = regexp.MustCompile(`(?s)<(?:job|delegate|watch|watch-send)-notification\s+[^>]*>.*?</(?:job|delegate|watch|watch-send)-notification>`)
 	patchFileHeader  = regexp.MustCompile(`^\*\*\* (?:Add|Update|Delete) File: (.+)$`)
+	numberedRow      = regexp.MustCompile(`^(\d+)\t`)
 	jobStopFooter    = regexp.MustCompile(`^\[([^\]\n]*)\]`)
 )
 
@@ -122,23 +127,23 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 			meta.SummaryDetail = searchResultCount(item.Output, "hits")
 		}
 	case "glob":
-		if pattern := firstNonEmpty(stringArg(args, "pattern"), stringArg(args, "glob")); pattern != "" {
+		if pattern := envvars.FirstNonEmpty(stringArg(args, "pattern"), stringArg(args, "glob")); pattern != "" {
 			meta.SummaryTarget = pattern
 			meta.SummaryDetail = searchResultCount(item.Output, "matches")
 		}
 	case "list_dir":
-		if path := firstNonEmpty(stringArg(args, "path"), stringArg(args, "pattern")); path != "" {
+		if path := envvars.FirstNonEmpty(stringArg(args, "path"), stringArg(args, "pattern")); path != "" {
 			meta.SummaryTarget = path
 		}
 	case "shell":
-		meta.SummaryTarget = clipBytes(firstLine(firstNonEmpty(stringArg(args, "command"), stringArg(args, "cmd"))), outlineSummaryTargetClip)
+		meta.SummaryTarget = clipBytes(firstLine(envvars.FirstNonEmpty(stringArg(args, "command"), stringArg(args, "cmd"))), outlineSummaryTargetClip)
 	case "web_fetch":
 		meta.SummaryTarget = stringArg(args, "url")
 		if item.Output != "" {
 			meta.SummaryDetail = formatByteCount(len(item.Output))
 		}
 	case "web_search":
-		if query := firstNonEmpty(stringArg(args, "query"), stringArg(args, "q")); query != "" {
+		if query := envvars.FirstNonEmpty(stringArg(args, "query"), stringArg(args, "q")); query != "" {
 			meta.SummaryTarget = `"` + clipBytes(query, outlineSummaryTargetClip) + `"`
 			meta.SummaryDetail = searchResultCount(item.Output, "results")
 		}
@@ -151,11 +156,11 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 	case "task_list":
 		mutation := taskListMutates(args)
 		meta.TaskMutation = boolPointer(mutation)
-		meta.TaskSummary = taskSummary(args)
+		meta.TaskSummary = taskSummary(item, args)
 	case "delegate", "delegate_send":
 		meta.Delegate = outlineDelegate(item, args)
 	case "job_status", "job_stop":
-		target := firstNonEmpty(stringArg(args, "target"), stringArg(args, "job_id"))
+		target := envvars.FirstNonEmpty(stringArg(args, "target"), stringArg(args, "job_id"))
 		status := jobStatus(item.ToolName, item.Output)
 		meta.SummaryTarget = target
 		meta.JobSummary = joinDetail(target, status)
@@ -437,13 +442,13 @@ func notificationHeaders(text string) ([]appwire.OutlineNotificationHeader, bool
 	for _, match := range matches {
 		kind := match[1]
 		attrs := parseQuotedAttrs(match[2])
-		status := strings.ToLower(strings.TrimSpace(firstNonEmpty(attrs["status"], attrs["event"])))
+		status := strings.ToLower(strings.TrimSpace(envvars.FirstNonEmpty(attrs["status"], attrs["event"])))
 		if status == "watch" || kind == "watch" || kind == "watch-send" {
 			kind = "watch"
 		}
 		headers = append(headers, appwire.OutlineNotificationHeader{
 			Type: kind,
-			Title: firstNonEmpty(
+			Title: envvars.FirstNonEmpty(
 				attrs["intent"],
 				attrs["description"],
 				attrs["name"],
@@ -516,7 +521,7 @@ func numberArg(args map[string]any, key string) (float64, bool) {
 }
 
 func filePathArg(args map[string]any) string {
-	return firstNonEmpty(stringArg(args, "file_path"), stringArg(args, "path"))
+	return envvars.FirstNonEmpty(stringArg(args, "file_path"), stringArg(args, "path"))
 }
 
 func patchTargets(args map[string]any) string {
@@ -526,7 +531,7 @@ func patchTargets(args map[string]any) string {
 	}
 	seen := make(map[string]bool)
 	var targets []string
-	for _, line := range strings.Split(patch, "\n") {
+	for line := range strings.SplitSeq(patch, "\n") {
 		match := patchFileHeader.FindStringSubmatch(line)
 		if match == nil || seen[match[1]] {
 			continue
@@ -543,7 +548,7 @@ func diffStats(args map[string]any) string {
 	walk = func(value any) {
 		switch typed := value.(type) {
 		case string:
-			for _, line := range strings.Split(typed, "\n") {
+			for line := range strings.SplitSeq(typed, "\n") {
 				switch {
 				case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"):
 				case strings.HasPrefix(line, "+"):
@@ -570,23 +575,54 @@ func diffStats(args map[string]any) string {
 }
 
 func readLineRange(args map[string]any, output string) string {
-	output = strings.TrimSuffix(output, "\n")
-	if output == "" {
+	if strings.TrimSpace(output) == "" {
 		return ""
 	}
-	count := strings.Count(output, "\n") + 1
+	first, last := 0, 0
+	for line := range strings.SplitSeq(output, "\n") {
+		match := numberedRow.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		number, err := strconv.Atoi(match[1])
+		if err != nil {
+			continue
+		}
+		if first == 0 || number < first {
+			first = number
+		}
+		if number > last {
+			last = number
+		}
+	}
+	if first != 0 {
+		if first == last {
+			return fmt.Sprintf("line %d", first)
+		}
+		return fmt.Sprintf("lines %d-%d", first, last)
+	}
+	// Unnumbered output: fall back to the requested offset and row count.
+	rows := 0
+	for line := range strings.SplitSeq(strings.TrimSuffix(output, "\n"), "\n") {
+		if strings.TrimSpace(line) != "" {
+			rows++
+		}
+	}
+	if rows == 0 {
+		return ""
+	}
 	start := 1
 	if offset, ok := numberArg(args, "offset"); ok && offset > 0 {
 		start = int(offset)
 	}
-	if count == 1 {
+	if rows == 1 {
 		return fmt.Sprintf("line %d", start)
 	}
-	return fmt.Sprintf("lines %d-%d", start, start+count-1)
+	return fmt.Sprintf("lines %d-%d", start, start+rows-1)
 }
 
 func searchResultCount(output, noun string) string {
-	count := len(nonEmptyLines(output))
+	count := searchresult.EntryCount(output)
 	if count == 0 {
 		return ""
 	}
@@ -604,19 +640,9 @@ func searchResultCount(output, noun string) string {
 
 func pluralCount(count int, singular, plural string) string {
 	if count == 1 {
-		return fmt.Sprintf("1 %s", singular)
+		return "1 " + singular
 	}
 	return fmt.Sprintf("%d %s", count, plural)
-}
-
-func nonEmptyLines(text string) []string {
-	var lines []string
-	for _, line := range strings.Split(text, "\n") {
-		if strings.TrimSpace(line) != "" {
-			lines = append(lines, line)
-		}
-	}
-	return lines
 }
 
 func formatByteCount(n int) string {
@@ -677,8 +703,8 @@ func taskListMutates(args map[string]any) bool {
 	return false
 }
 
-func taskSummary(args map[string]any) string {
-	for _, key := range []string{"add", "tasks", "updates"} {
+func taskSummary(item appwire.ThreadItem, args map[string]any) string {
+	for _, key := range []string{"add", "tasks"} {
 		list, ok := args[key].([]any)
 		if !ok {
 			continue
@@ -688,7 +714,7 @@ func taskSummary(args map[string]any) string {
 			if !ok {
 				continue
 			}
-			if summary := firstNonEmpty(
+			if summary := envvars.FirstNonEmpty(
 				stringArg(task, "description"),
 				stringArg(task, "activeForm"),
 				stringArg(task, "subject"),
@@ -698,18 +724,88 @@ func taskSummary(args map[string]any) string {
 			}
 		}
 	}
-	return ""
+	updates, ok := args["update"].([]any)
+	if !ok {
+		updates, ok = args["updates"].([]any)
+	}
+	if !ok {
+		return ""
+	}
+	states := recordedTaskStates(item.Raw)
+	statesByID := make(map[float64]recordedTaskState, len(states))
+	for _, state := range states {
+		statesByID[state.ID] = state
+	}
+	var parts []string
+	named := make(map[float64]bool)
+	for _, raw := range updates {
+		task, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := task["id"].(float64)
+		named[id] = true
+		summary := taskFieldSummary(task)
+		status := stringArg(task, "status")
+		if state, ok := statesByID[id]; ok {
+			if summary == "" {
+				summary = state.Description
+			}
+			if status == "" {
+				status = state.Status
+			}
+		}
+		if detail := joinDetail(summary, status); detail != "" {
+			parts = append(parts, detail)
+		}
+	}
+	// The daemon starts the next open task when an update settles the current
+	// one; name that task too, since the agent did not address it by id.
+	for _, state := range states {
+		if state.Status != "in_progress" || named[state.ID] {
+			continue
+		}
+		parts = append(parts, joinDetail(state.Description, state.Status))
+		break
+	}
+	return clipBytes(strings.Join(parts, "; "), outlineTaskSummaryClip)
+}
+
+func taskFieldSummary(task map[string]any) string {
+	return envvars.FirstNonEmpty(
+		stringArg(task, "description"),
+		stringArg(task, "activeForm"),
+		stringArg(task, "subject"),
+		stringArg(task, "content"),
+	)
+}
+
+type recordedTaskState struct {
+	ID          float64 `json:"id"`
+	Description string  `json:"description"`
+	Status      string  `json:"status"`
+}
+
+func recordedTaskStates(raw json.RawMessage) []recordedTaskState {
+	if len(raw) == 0 {
+		return nil
+	}
+	var states []recordedTaskState
+	if json.Unmarshal(raw, &states) != nil {
+		return nil
+	}
+	return states
 }
 
 // outlineDelegate extracts a collapsed delegate row's stable fields. The call
 // arguments describe a pending send; a settled result state, when present,
 // carries the child identity and outcome.
 func outlineDelegate(item appwire.ThreadItem, args map[string]any) *appwire.OutlineDelegateMeta {
-	prompt := firstNonEmpty(stringArg(args, "prompt"), stringArg(args, "message"))
+	prompt := envvars.FirstNonEmpty(stringArg(args, "prompt"), stringArg(args, "message"))
 	meta := &appwire.OutlineDelegateMeta{
-		DelegateID:    firstNonEmpty(stringArg(args, "delegate_id"), stringArg(args, "target"), stringArg(args, "to")),
+		DelegateID:    envvars.FirstNonEmpty(stringArg(args, "delegate_id"), stringArg(args, "target"), stringArg(args, "to")),
 		PromptPreview: clipBytes(prompt, outlineSummaryTargetClip),
-		Action:        firstNonEmpty(stringArg(args, "action"), item.ToolName),
+		Action:        envvars.FirstNonEmpty(stringArg(args, "action"), item.ToolName),
 	}
 	if background, ok := args["run_in_background"].(bool); ok {
 		meta.RunningInBackground = background
@@ -727,14 +823,14 @@ func outlineDelegate(item appwire.ThreadItem, args map[string]any) *appwire.Outl
 			RunningInBackground *bool  `json:"running_in_background"`
 		}
 		if json.Unmarshal(item.Raw, &state) == nil {
-			meta.DelegateID = firstNonEmpty(state.DelegateID, meta.DelegateID)
+			meta.DelegateID = envvars.FirstNonEmpty(state.DelegateID, meta.DelegateID)
 			meta.TranscriptRef = state.TranscriptRef
 			meta.Status = state.Status
 			meta.Reason = state.Reason
 			meta.Error = state.Error
 			meta.ExhaustionBudget = state.ExhaustionBudget
 			meta.ExhaustionLimit = state.ExhaustionLimit
-			meta.Action = firstNonEmpty(state.Action, meta.Action)
+			meta.Action = envvars.FirstNonEmpty(state.Action, meta.Action)
 			if state.RunningInBackground != nil {
 				meta.RunningInBackground = *state.RunningInBackground
 			}
@@ -794,7 +890,7 @@ func outlineWatchRecords(raw json.RawMessage, args map[string]any) ([]appwire.Ou
 			ID:        stringArg(entry, "watch_id"),
 			State:     watchState(entry),
 			Source:    stringArg(entry, "source"),
-			Condition: firstNonEmpty(stringArg(entry, "condition"), watchCondition(args)),
+			Condition: envvars.FirstNonEmpty(stringArg(entry, "condition"), watchCondition(args)),
 			Note:      stringArg(entry, "note"),
 			EndReason: stringArg(entry, "end_reason"),
 		}
@@ -852,7 +948,7 @@ func watchCondition(args map[string]any) string {
 // firstSubstantiveLine mirrors the web's plainQuoteLine: the first non-empty
 // line that is not a heading, with emphasis and code markers removed.
 func firstSubstantiveLine(text string) string {
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -870,8 +966,8 @@ func firstSubstantiveLine(text string) string {
 // reasoning formatter: the last non-empty paragraph line, in plain markdown.
 func lastMeaningfulThoughtLine(text string) string {
 	lines := strings.Split(text, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := markdownPlain(strings.TrimSpace(lines[i]))
+	for _, raw := range slices.Backward(lines) {
+		line := markdownPlain(strings.TrimSpace(raw))
 		if line == "" {
 			continue
 		}
@@ -955,15 +1051,6 @@ func clipRunes(text string, limit int) string {
 
 func clipBytes(text string, limit int) string {
 	return truncateUTF8(strings.TrimSpace(text), limit)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func boolPointer(value bool) *bool { return &value }

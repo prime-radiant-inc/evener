@@ -393,6 +393,66 @@ func TestExtractOutlineMetaTaskMutationAndWatch(t *testing.T) {
 	}
 }
 
+func TestExtractOutlineMetaReadSummaryUsesNumberedRows(t *testing.T) {
+	item := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "read_file",
+		ArgumentsJSON: `{"file_path":"agent/tree.go","limit":2,"offset":2}`,
+		Output:        "2\t\n3\tfunc settle() {}\n\n[lines 2-3/3 (EOF)]",
+	}
+	meta := ExtractOutlineMeta(item)
+	if meta == nil {
+		t.Fatal("OutlineMeta = nil, want a read summary")
+	}
+	if meta.SummaryDetail != "lines 2-3" {
+		t.Fatalf("SummaryDetail = %q, want the numbered rows and not the footer", meta.SummaryDetail)
+	}
+}
+
+func TestExtractOutlineMetaSearchSummaryExcludesNotes(t *testing.T) {
+	grep := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "grep",
+		ArgumentsJSON: `{"pattern":"package agent"}`,
+		Output:        "1:package agent\n\n[results truncated at 1; raise head_limit for more]",
+	}
+	if meta := ExtractOutlineMeta(grep); meta == nil || meta.SummaryDetail != "1 hit" {
+		t.Fatalf("grep SummaryDetail = %+v, want one hit and not the truncation note", meta)
+	}
+	glob := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "glob",
+		ArgumentsJSON: `{"pattern":"*.go"}`,
+		Output:        "\n\n0 matches after excluding gitignored paths",
+	}
+	if meta := ExtractOutlineMeta(glob); meta == nil || meta.SummaryDetail != "" {
+		t.Fatalf("glob SummaryDetail = %+v, want no matches and not the exclusion note", meta)
+	}
+}
+
+func TestExtractOutlineMetaTaskUpdateNamesRecordedState(t *testing.T) {
+	raw := json.RawMessage(`[{"id":1,"description":"Reproduce the settle race","status":"done"},{"id":2,"description":"Order the drain before settle","status":"in_progress"},{"id":3,"description":"Run the race detector again","status":"open"}]`)
+	item := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "task_list",
+		ArgumentsJSON: `{"update":[{"id":1,"notes":"Reproduced in 3 of 20 runs.","status":"done"}]}`,
+		Raw:           raw,
+	}
+	meta := ExtractOutlineMeta(item)
+	if meta == nil || meta.TaskSummary == "" {
+		t.Fatalf("TaskSummary = %+v, want the updated task", meta)
+	}
+	if !strings.Contains(meta.TaskSummary, "Reproduce the settle race") {
+		t.Fatalf("TaskSummary = %q, want the updated task's description", meta.TaskSummary)
+	}
+	if !strings.Contains(meta.TaskSummary, "done") {
+		t.Fatalf("TaskSummary = %q, want the updated task's status", meta.TaskSummary)
+	}
+	if !strings.Contains(meta.TaskSummary, "Order the drain before settle") {
+		t.Fatalf("TaskSummary = %q, want the auto-started task", meta.TaskSummary)
+	}
+}
+
 func TestExtractOutlineMetaDelegateResultState(t *testing.T) {
 	args := `{"to":"dlg_7","message":"audit the parser"}`
 	raw := json.RawMessage(`{"delegate_id":"dlg_7","transcript_ref":"<host>:child","status":"completed","action":"send","running_in_background":false,"exhaustion_budget":"turns","exhaustion_limit":12,"reason":"done"}`)

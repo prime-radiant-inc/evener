@@ -84,6 +84,9 @@ type builder struct {
 	entryItemIndex uint32
 	entryItemCount uint32
 	entryItems     bool
+	// entryIdentity reports that the entry being applied is new-format, so
+	// the records it opens carry itemIdentity.
+	entryIdentity bool
 	// replayOrdinals is set only while a crash replay extends turns whose
 	// summaries the interrupted extension already advanced: each committed
 	// turn's item count as the replay has advanced it; see itemBase.
@@ -192,6 +195,7 @@ func (b *builder) apply(ordinal uint64, offset int64, length uint32, entry *sche
 		// its ordinal and contributes no turn, usage, or failure.
 		return nil
 	}
+	b.entryIdentity = entry.Format == schema.TurnFormatIdentity
 	before := b.failures.Count()
 	b.entryInexact = b.failures.ObserveEntry(*entry)
 	b.entryFailures = uint32(b.failures.Count() - before)
@@ -792,7 +796,11 @@ func (b *builder) appendItems(slot uint64, entry *schema.Turn, c contributor, se
 // the fold of the entry's later items of that call (see reader.item).
 func (b *builder) appendItemWithContext(item, outlineItem appwire.ThreadItem, part int, turnSlot uint64, c contributor, context strRef) (uint64, error) {
 	version := c.Ordinal + 1
-	record := itemRecord{Entry: version, Part: uint32(part), Turn: uint32(turnSlot), Version: version, Opener: c, ItemIndex: b.entryItemIndex, Context: context}
+	var flags uint32
+	if b.entryIdentity {
+		flags = itemIdentity
+	}
+	record := itemRecord{Entry: version, Part: uint32(part), Turn: uint32(turnSlot), Version: version, Opener: c, ItemIndex: b.entryItemIndex, Context: context, Flags: flags}
 	b.entryItemIndex++
 	if b.entryReplayOrdinal {
 		b.replayOrdinals[b.entryReplayTurn]++
@@ -854,7 +862,7 @@ func (b *builder) storeStrippedOutline(stripped appwire.ThreadItem, record *item
 // description, and pre-extracted metadata that the result item does not;
 // merging into it is the same fold the reader performs, minus a fresh decode
 // of both source entries.
-func (b *builder) refreshCommandOutline(record *itemRecord, completer appwire.ThreadItem, slot uint64) error {
+func (b *builder) refreshCommandOutline(record *itemRecord, completer appwire.ThreadItem, completedAtEntry uint64, slot uint64) error {
 	if !b.x.outlinesEnabled {
 		return nil
 	}
@@ -871,6 +879,7 @@ func (b *builder) refreshCommandOutline(record *itemRecord, completer appwire.Th
 		return b.refreshOutline(record)
 	}
 	merged := apptranscript.MergeThreadItems(opener, completer)
+	finishCommandFold(&merged, opener.ID, opener.RoundID, record.Flags&itemIdentity != 0, completedAtEntry)
 	// Eligibility follows the full merged command. Testing the stripped item
 	// instead would drop the outline for every completed command whose body
 	// is exactly what stripping removes. A stripped opener cannot prove the
@@ -1274,7 +1283,7 @@ func (b *builder) addContributor(slot uint64, c contributor, version uint64, com
 	// result already has its projected item here; merging it into the stored
 	// opener outline avoids re-decoding both entries from the transcript.
 	if haveCompleter && completer.Type == "commandExecution" {
-		if err := b.refreshCommandOutline(&record, completer, slot); err != nil {
+		if err := b.refreshCommandOutline(&record, completer, c.Ordinal+1, slot); err != nil {
 			return err
 		}
 	} else if err := b.refreshOutline(&record); err != nil {

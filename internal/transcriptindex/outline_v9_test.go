@@ -669,6 +669,36 @@ func TestOutlineStoresCompletedCommandWithLargeOutput(t *testing.T) {
 	}
 }
 
+func TestOutlineStoredCommandKeepsOpenerIdentity(t *testing.T) {
+	lines := []fixtureLine{
+		entryLine(opens("turn_1", schema.TurnSpanExecution, at(user("read"), 1))),
+		entryLine(inTurn("turn_1", inRound(at(assistant(call("c1", "read_file", `{"file_path":"/repo/a.go"}`)), 2), "round_1"))),
+		entryLine(inTurn("turn_1", at(results(result("c1", "read_file", bigOutput())), 3))),
+	}
+	path := writeOutlineFixture(t, outlineHeader(), lines)
+	x := openIndex(t, path, DirFor(path))
+	window, err := x.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outlined := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool {
+		return item.ToolName == "read_file"
+	})
+	full, err := x.CandidateAt(*outlined.Item.Position)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Item.CompletedAtEntry == 0 {
+		t.Fatal("full command item carries no completion entry")
+	}
+	if outlined.Item.ID != full.Item.ID || outlined.Item.RoundID != full.Item.RoundID ||
+		outlined.Item.CompletedAtEntry != full.Item.CompletedAtEntry {
+		t.Fatalf("stored outline ID/RoundID/CompletedAtEntry = %q/%q/%d, full = %q/%q/%d",
+			outlined.Item.ID, outlined.Item.RoundID, outlined.Item.CompletedAtEntry,
+			full.Item.ID, full.Item.RoundID, full.Item.CompletedAtEntry)
+	}
+}
+
 func TestOutlineLeavesSmallCommandsOnDemand(t *testing.T) {
 	lines := []fixtureLine{
 		entryLine(at(user("run"), 1)),

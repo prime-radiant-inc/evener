@@ -1082,11 +1082,7 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 			}
 			item.CallID, item.Observation = winner.CallID, winner.Observation
 		}
-		item.CompletedAtEntry = completedAtEntry
-		// A new-format item that spans entries keeps its opener's identity.
-		if identity {
-			item.ID, item.RoundID = openerID, openerRoundID
-		}
+		finishCommandFold(&item, openerID, openerRoundID, identity, completedAtEntry)
 	}
 	if item.ConversationProvenance != nil {
 		item.ConversationProvenance = appwire.ClonePointer(item.ConversationProvenance)
@@ -1196,6 +1192,16 @@ func foldCall(item appwire.ThreadItem, later []appwire.ThreadItem, callID string
 		}
 	}
 	return item
+}
+
+// finishCommandFold stamps what the reader derives from a command's
+// contributor entries. A new-format item that spans entries keeps its
+// opener's identity, which the per-part result item does not carry.
+func finishCommandFold(item *appwire.ThreadItem, openerID, openerRoundID string, identity bool, completedAtEntry uint64) {
+	item.CompletedAtEntry = completedAtEntry
+	if identity {
+		item.ID, item.RoundID = openerID, openerRoundID
+	}
 }
 
 // Outline reads the newest outline window. The window is pre-budgeted against
