@@ -15,6 +15,7 @@ import {
 import { resetComposerFocusStoreForTests, useComposerFocusRequest } from "../../panes/session/composer/composerFocus";
 import { resetQuoteInsertStoreForTests, useQuoteInsertRequest } from "../../panes/session/composer/quoteInsert";
 import { resetFindRequestsForTests, useFindRequest } from "../../panes/session/find/findRequest";
+import { resetTranscriptPagingForTests } from "../../panes/session/transcript/useTranscript";
 import "../../panes/sessionPanels";
 import type {
   ItemModel,
@@ -148,6 +149,7 @@ function focusSession(ref: string, overrides: Partial<ThreadModel> = {}): void {
 
 beforeEach(() => {
   paletteStore.setState({ open: false, query: "", searchFirst: false, openSeq: 0 });
+  resetTranscriptPagingForTests();
   resetConnectionStoreForTests();
   useCommandCatalog.setState(useCommandCatalog.getInitialState());
   resetToastStoreForTests();
@@ -166,6 +168,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetTranscriptPagingForTests();
   resetTranscriptDisplayStoreForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -2455,91 +2458,147 @@ test("ignores IME composition Enter and Escape (isComposing and keyCode 229) wit
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-test("openSearchPalette offers a Find-in-session handoff when a paged session has older history and no loaded transcript match", async () => {
+test("openSearchPalette offers Search older messages when a paged session has older history and no loaded transcript match", async () => {
   const user = userEvent.setup();
   const fake = new FakeClient("ready");
   fake.on("evener/search", () => ({ live: [], past: [] }));
-  connectionStore.getState().connect(fake);
-  focusSession("ref_a", {
+  fake.on("thread/read", ({ requestGeneration }) => ({
+    thread: {
+      ...wireThread("ref_a", {
+        status: { type: "idle" },
+        evener: { ref: "ref_a", instanceId: "thread-a", capabilities: CAPS, queue: { revision: 0 } },
+      }),
+      turns: [
+        {
+          id: "t1",
+          status: "completed" as const,
+          itemsView: "full" as const,
+          items: [
+            {
+              id: "i-recent",
+              turnId: "t1",
+              type: "agentMessage" as const,
+              text: "recent turn without the older needle",
+            },
+          ],
+        },
+      ],
+    },
+    bootGeneration: "1",
+    epoch: 1,
+    snapshot: { incarnation: "inc-a", length: 1 },
+    requestGeneration,
     olderCursor: "page-0",
-    turns: [turn([item("i-recent", "recent turn without the older needle")])],
-  });
-  const request = renderHook(() => useFindRequest("ref_a", "p1"));
-
-  render(
-    <NeedsYouProvider>
-      <CommandPalette />
-    </NeedsYouProvider>,
-  );
-
-  // 1. Mobile Search in a paged session selects Find in session once hub search settles with no matching session or exact command.
-  act(() => openSearchPalette());
-  await user.type(screen.getByRole("combobox"), "archived-needle");
-  expect(paletteRowsOfKind("insession")).toHaveLength(0);
-  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
-  await waitFor(() => expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("true"));
-
-  await user.keyboard("{Enter}");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(request.result.current).toMatchObject({ query: "archived-needle", target: "p1" });
-  expect(request.result.current?.itemId).toBeUndefined();
-
-  // 2. When another Live session matches, default selection picks the matching session on Enter
-  //    while keeping the older-history shortcut visible to tap.
-  fake.on("evener/search", () => ({
-    live: [{ id: "ref_b", ref: "ref_b", title: "Release checklist", project: "proj", state: "active", age: "now" }],
-    past: [],
   }));
-  window.history.replaceState({}, "", "/s/ref_a");
-  act(() => openSearchPalette());
-  await user.type(screen.getByRole("combobox"), "Release checklist");
-  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
-  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
-  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("true");
-  expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("false");
-  await user.keyboard("{Enter}");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(window.location.pathname).toBe("/s/ref_b");
-
-  // Re-open in ref_a and tap the older-history row explicitly even while the Live session matches.
-  focusSession("ref_a", {
-    olderCursor: "page-0",
-    turns: [turn([item("i-recent", "recent turn without the older needle")])],
+  fake.on("thread/turns/list", () => ({
+    data: [
+      {
+        id: "t-older",
+        status: "completed" as const,
+        itemsView: "full" as const,
+        items: [
+          { id: "i-older", turnId: "t-older", type: "agentMessage" as const, text: "archived-needle in older turn" },
+        ],
+      },
+    ],
+    nextCursor: undefined,
+  }));
+  connectionStore.getState().connect(fake);
+  workspaceStore.setState({
+    panes: [{ id: "p1", type: "session", params: { ref: "ref_a" }, slot: "main" }],
+    focusedPaneId: "p1",
   });
-  act(() => openSearchPalette());
-  await user.type(screen.getByRole("combobox"), "Release checklist");
-  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
-  await user.click(paletteRowsOfKind("findInSession")[0] as HTMLElement);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(request.result.current).toMatchObject({ query: "Release checklist", target: "p1" });
-  expect(request.result.current?.itemId).toBeUndefined();
+  await threadsStore.getState().ensureThread("ref_a");
+  try {
+    const request = renderHook(() => useFindRequest("ref_a", "p1"));
 
-  // 3. When an exact command matches and hub search settles with no loaded turn or session match, default selection picks
-  //    the exact command while keeping the older-history row available to tap.
-  fake.on("evener/search", () => ({ live: [], past: [] }));
-  window.history.replaceState({}, "", "/s/ref_a");
-  act(() => openSearchPalette());
-  await user.type(screen.getByRole("combobox"), "settings");
-  expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
-  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
-  await waitFor(() => expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true"));
-  expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("false");
-  await user.keyboard("{Enter}");
-  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+    render(
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>,
+    );
 
-  // 4. When a loaded turn matches, keep direct item landing without showing the fallback row.
-  window.history.replaceState({}, "", "/s/ref_a");
-  act(() => openSearchPalette());
-  await user.type(screen.getByRole("combobox"), "recent");
-  expect(paletteRowsOfKind("insession")).toHaveLength(1);
-  expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
-  await user.keyboard("{Enter}");
-  expect(request.result.current).toMatchObject({ query: "recent", target: "p1", itemId: "i-recent" });
+    // 1. Mobile Search in a paged session selects Search older messages once hub search settles with no matching session or exact command,
+    //    pages older history inline on Enter, and then hands off to Find on the newly loaded hit.
+    act(() => openSearchPalette());
+    await user.type(screen.getByRole("combobox"), "archived-needle");
+    expect(paletteRowsOfKind("insession")).toHaveLength(0);
+    expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+    await waitFor(() => expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-selected")).toBe("true"));
 
-  // 5. Ordinary desktop Cmd-K does not inject the touch fallback row.
-  act(() => openPalette());
-  await user.type(screen.getByRole("combobox"), "archived-needle");
-  expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(paletteRowsOfKind("searchOlder")).toHaveLength(0);
+    expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(request.result.current).toMatchObject({ query: "archived-needle", target: "p1", itemId: "i-older" });
+
+    // 2. When another Live session matches, default selection picks the matching session on Enter
+    //    while keeping Search older messages and the Find in session header action available to tap.
+    fake.on("evener/search", () => ({
+      live: [{ id: "ref_b", ref: "ref_b", title: "Release checklist", project: "proj", state: "active", age: "now" }],
+      past: [],
+    }));
+    focusSession("ref_a", {
+      olderCursor: "page-0",
+      turns: [turn([item("i-recent", "recent turn without the older needle")])],
+    });
+    window.history.replaceState({}, "", "/s/ref_a");
+    act(() => openSearchPalette());
+    await user.type(screen.getByRole("combobox"), "Release checklist");
+    await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+    expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+    expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-selected")).toBe("false");
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(window.location.pathname).toBe("/s/ref_b");
+
+    // Re-open in ref_a and tap the Find in session section action even while the Live session matches.
+    focusSession("ref_a", {
+      olderCursor: "page-0",
+      turns: [turn([item("i-recent", "recent turn without the older needle")])],
+    });
+    act(() => openSearchPalette());
+    await user.type(screen.getByRole("combobox"), "Release checklist");
+    await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+    await user.click(screen.getByTestId("palette-open-find"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(request.result.current).toMatchObject({ query: "Release checklist", target: "p1" });
+    expect(request.result.current?.itemId).toBeUndefined();
+
+    // 3. When an exact command matches and hub search settles with no loaded turn or session match, default selection picks
+    //    the exact command while keeping Search older messages available to tap.
+    fake.on("evener/search", () => ({ live: [], past: [] }));
+    window.history.replaceState({}, "", "/s/ref_a");
+    act(() => openSearchPalette());
+    await user.type(screen.getByRole("combobox"), "settings");
+    expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
+    expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+    await waitFor(() => expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true"));
+    expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-selected")).toBe("false");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+    // 4. When a loaded turn matches, default selection lands on the loaded hit while Search older messages remains available.
+    window.history.replaceState({}, "", "/s/ref_a");
+    act(() => openSearchPalette());
+    await user.type(screen.getByRole("combobox"), "recent");
+    expect(paletteRowsOfKind("insession")).toHaveLength(1);
+    expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+    expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+    await user.keyboard("{Enter}");
+    expect(request.result.current).toMatchObject({ query: "recent", target: "p1", itemId: "i-recent" });
+
+    // 5. Ordinary desktop Cmd-K also offers Search older messages when the session has unloaded older history.
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), "archived-needle");
+    expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+  } finally {
+    threadsStore.getState().releaseThread("ref_a");
+  }
 });
 
 test('openSearchPalette treats bare "?" as a literal search query while keeping /help and desktop Cmd-K "?" help', async () => {
@@ -2944,7 +3003,7 @@ test("openSearchPalette defers implicit command selection while hub search is pe
   for (const resolve of pending) resolve({ live: [], past: [] });
 });
 
-test("openSearchPalette offers Find in session when a reopened bounded cache holds older local history with no server olderCursor", async () => {
+test("openSearchPalette pages older local history inline when a reopened bounded cache has no server olderCursor", async () => {
   const user = userEvent.setup();
   const factory = new IDBFactory();
   vi.stubGlobal("indexedDB", factory);
@@ -3027,11 +3086,15 @@ test("openSearchPalette offers Find in session when a reopened bounded cache hol
     act(() => openSearchPalette());
     await user.type(screen.getByRole("combobox"), "cached-older-needle");
     expect(paletteRowsOfKind("insession")).toHaveLength(0);
-    expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
-    await waitFor(() => expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("true"));
+    expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+    await waitFor(() => expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+    expect(paletteRowsOfKind("searchOlder")).toHaveLength(0);
+    expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
     await user.keyboard("{Enter}");
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(request.result.current).toMatchObject({ query: "cached-older-needle", target: "p1" });
+    expect(request.result.current).toMatchObject({ query: "cached-older-needle", target: "p1", itemId: "m-1" });
   } finally {
     cleanup();
     threadsStore.getState().releaseThread(ref);

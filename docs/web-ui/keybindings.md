@@ -287,11 +287,12 @@ in. Every mounted conversation registers a handler
 (`src/panes/session/find/useFindInSession.ts`) and all but the focused one
 decline, by the same focused-pane-and-ref rule the floating Next control
 uses. A chord every handler declines is not `preventDefault`ed, so in any pane
-that is not a conversation the browser's own find still opens. Desktop session
-headers and single-pane `/thread/{ref}` share links keep a direct `Find in
-session` trigger; ordinary touch layouts route their magnifying-glass trigger to
-the command palette, whose `In session` results hand off to the find bar for
-stepping. The handler also declines when the keydown comes from inside the find
+that is not a conversation the browser's own find still opens. Desktop session headers and single-pane `/thread/{ref}` share links keep a
+direct `Find in session` trigger; ordinary touch layouts route their
+magnifying-glass trigger to the command palette, whose `In session` section
+pages older unloaded history inline through the shared transcript paging owner
+(`Search older messages`) and hands off selected matches or its `Find in
+session` header action to the find bar for stepping. The handler also declines when the keydown comes from inside the find
 bar: a second press there reaches the browser's find. The chord fires from
 editable targets because the reader is usually in the composer.
 
