@@ -218,15 +218,9 @@ func (s *RemoteHubSource) FileInputSupportedIfAttached() bool {
 // caller's own context ending is not host unavailability, so mapping it through
 // would fire the auto-resume gate for a request the caller abandoned.
 func (s *RemoteHubSource) call(ctx context.Context, method string, params any, out any) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	client, err := s.resolveClient(ctx)
+	client, err := s.clientForCall(ctx)
 	if err != nil {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		return s.mapConnectError(err)
+		return err
 	}
 	return s.callOn(ctx, client, method, params, out)
 }
@@ -278,9 +272,10 @@ func (s *RemoteHubSource) callOn(ctx context.Context, client *appwire.Client, me
 	return s.translateOut(client, out)
 }
 
-// clientForThreadCall resolves the client for a versioned thread read or list
-// so the feature probe and the request run on the same connection.
-func (s *RemoteHubSource) clientForThreadCall(ctx context.Context) (*appwire.Client, error) {
+// clientForCall resolves the client for one wire operation. A versioned thread
+// read or list resolves here before probing features so the probe and the
+// request run on the same connection.
+func (s *RemoteHubSource) clientForCall(ctx context.Context) (*appwire.Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -564,7 +559,7 @@ func (s *RemoteHubSource) ReadThread(ctx context.Context, params appwire.ThreadR
 	if err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
-	client, err := s.clientForThreadCall(ctx)
+	client, err := s.clientForCall(ctx)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
@@ -677,7 +672,7 @@ func (s *RemoteHubSource) ListTurns(ctx context.Context, params appwire.ThreadTu
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}
-	client, err := s.clientForThreadCall(ctx)
+	client, err := s.clientForCall(ctx)
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}
@@ -949,7 +944,7 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 		return ItemCandidateResult{}, err
 	}
 	key := remoteItemPagingKey(s.id, ref.ThreadID)
-	client, err := s.clientForThreadCall(ctx)
+	client, err := s.clientForCall(ctx)
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}
@@ -1052,7 +1047,7 @@ func (s *RemoteHubSource) ReadItemCandidates(ctx context.Context, params appwire
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}
-	client, err := s.clientForThreadCall(ctx)
+	client, err := s.clientForCall(ctx)
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}
@@ -1083,7 +1078,7 @@ func (s *RemoteHubSource) FetchHistoryItems(ctx context.Context, params appwire.
 	if err != nil {
 		return appwire.ThreadHistoryItemsFetchResponse{}, err
 	}
-	client, err := s.clientForThreadCall(ctx)
+	client, err := s.clientForCall(ctx)
 	if err != nil {
 		return appwire.ThreadHistoryItemsFetchResponse{}, err
 	}

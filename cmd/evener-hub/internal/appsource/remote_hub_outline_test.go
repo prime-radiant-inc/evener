@@ -204,8 +204,12 @@ func TestRemoteHubLegacyHistoryReadDowngrades(t *testing.T) {
 	}
 }
 
-func TestRemoteHubOutlineTranslation(t *testing.T) {
-	item := appwire.ThreadItem{
+// outlineTranslationItem builds an untranslated wire item carrying remote-local
+// refs. Each response needs its own copy: translating a response rewrites the
+// delegate pointer and image slices in place, so a shared item would arrive at
+// the wire already translated and pass a translation assertion it never earned.
+func outlineTranslationItem() appwire.ThreadItem {
+	return appwire.ThreadItem{
 		ID:            "outline-item",
 		Type:          "agentMessage",
 		TranscriptKey: "outline-key",
@@ -216,18 +220,21 @@ func TestRemoteHubOutlineTranslation(t *testing.T) {
 		Images:       []appwire.InputItem{{Type: "image", URL: "/doc/image?session=child&path=a.png"}},
 		OutputImages: []appwire.OutputImage{{Source: "tool", URL: "/s/child/images/" + strings.Repeat("a", 64)}},
 	}
+}
+
+func TestRemoteHubOutlineTranslation(t *testing.T) {
 	source, _ := newScriptedRemoteWithFeatures(t, "host", appwire.FeatureSet{HistoryOutlineV1: true}, func(method string, _ json.RawMessage) scriptedReply {
 		if method != appwire.MethodThreadHistoryItemsFetch {
 			t.Errorf("unexpected %s", method)
 			return scriptedReply{}
 		}
 		return scriptedReply{result: appwire.ThreadHistoryItemsFetchResponse{
-			Items:    []appwire.ThreadItem{item},
+			Items:    []appwire.ThreadItem{outlineTranslationItem()},
 			Snapshot: &appwire.SnapshotIdentity{Incarnation: "inc-1"},
 		}}
 	})
 
-	translated := source.TranslateItem(item)
+	translated := source.TranslateItem(outlineTranslationItem())
 	if translated.OutlineMeta == nil || translated.OutlineMeta.Delegate == nil || translated.OutlineMeta.Delegate.TranscriptRef != "host:child" {
 		t.Fatalf("translated outline delegate = %+v, want host:child", translated.OutlineMeta)
 	}
@@ -257,9 +264,12 @@ func TestRemoteHubOutlineTranslation(t *testing.T) {
 			return scriptedReply{}
 		}
 		return scriptedReply{result: appwire.ThreadReadResponse{
-			Thread:    appwire.Thread{ID: "thread", Evener: appwire.EvenerThread{Ref: "local:thread"}},
-			Snapshot:  &appwire.SnapshotIdentity{Incarnation: "inc-1"},
-			Changes:   &appwire.HistoryChanges{Items: []appwire.ThreadItem{item}, Turns: []appwire.Turn{{ID: "t", Items: []appwire.ThreadItem{item}}}},
+			Thread:   appwire.Thread{ID: "thread", Evener: appwire.EvenerThread{Ref: "local:thread"}},
+			Snapshot: &appwire.SnapshotIdentity{Incarnation: "inc-1"},
+			Changes: &appwire.HistoryChanges{
+				Items: []appwire.ThreadItem{outlineTranslationItem()},
+				Turns: []appwire.Turn{{ID: "t", Items: []appwire.ThreadItem{outlineTranslationItem()}}},
+			},
 			DeltaOnly: true,
 		}}
 	})

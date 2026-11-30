@@ -629,13 +629,17 @@ func TestRelaySessionRoutePublicationErrorReleasesCapture(t *testing.T) {
 	if err := <-result; !errors.Is(err, publicationErr) {
 		t.Fatalf("route publication error = %v, want %v", err, publicationErr)
 	}
+	select {
+	case <-daemon.unsubscribes:
+	case <-time.After(5 * time.Second):
+		t.Fatal("failed read did not queue the subscription withdrawal")
+	}
 	waitForRelayCommandsIdle(t, lease.session)
 	lease.session.mu.Lock()
-	owners := lease.session.commandOwners
 	captureLive := lease.session.capture != nil
 	lease.session.mu.Unlock()
-	if owners != 0 || captureLive {
-		t.Fatalf("route callback error leaked session command/capture state: commandOwners=%d captureLive=%v", owners, captureLive)
+	if captureLive {
+		t.Fatal("route callback error leaked the session capture")
 	}
 	second := readRelayAsync(t.Context(), lease, params)
 	secondCall := <-daemon.reads
