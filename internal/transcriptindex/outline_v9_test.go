@@ -943,7 +943,7 @@ func TestOutlineSinceBudgetsWirePayloadOnce(t *testing.T) {
 	held := x.meta.Length
 
 	calls := make([]llm.ContentPart, 0, 12)
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		calls = append(calls, call("c"+strconv.Itoa(i), "read_file", `{"file_path":"/repo/file`+strconv.Itoa(i)+`.go"}`))
 	}
 	appendBytes(t, path, encodeEntry(t, 2, at(user("second"), 2)))

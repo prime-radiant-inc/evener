@@ -629,13 +629,13 @@ func TestExtractOutlineMetaTaskSummaryNamesLastMutation(t *testing.T) {
 }
 
 func TestExtractOutlineMetaWatchClearHasNoBody(t *testing.T) {
-	clear := appwire.ThreadItem{
+	cleared := appwire.ThreadItem{
 		Type:          "commandExecution",
 		ToolName:      "job_watch",
 		ArgumentsJSON: `{"operation":"clear","watch_id":"watch_1"}`,
 		Raw:           json.RawMessage(`{"watch_id":"watch_1","source":"self","watching":false,"replaced_existing":false,"fired":false}`),
 	}
-	meta := ExtractOutlineMeta(clear)
+	meta := ExtractOutlineMeta(cleared)
 	if meta == nil || meta.WatchHasBody == nil {
 		t.Fatalf("clear meta = %+v, want watch metadata", meta)
 	}
