@@ -28,7 +28,7 @@ import {
 } from "@evener/appwire-client";
 import { backgroundTranscriptOptions } from "./backgroundTranscriptOptions";
 import { BODY_HYDRATOR_MAX_BATCH, BodyHydrator, normalizeItemToOutline } from "./bodyHydrator";
-import { EntryWriteAdmission } from "./entryWriteAdmission";
+import { type EntryRetainedBody, EntryWriteAdmission, type EntryWriteAdmissionSnapshot } from "./entryWriteAdmission";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import {
   TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS,
@@ -159,6 +159,15 @@ function earliestPosition(items: readonly ItemModel[]): ThreadItemPosition | und
   return oldest;
 }
 
+function latestPosition(items: readonly ItemModel[]): ThreadItemPosition | undefined {
+  let newest: ThreadItemPosition | undefined;
+  for (const item of items) {
+    if (item.position === undefined) continue;
+    if (newest === undefined || comparePositions(item.position, newest) > 0) newest = item.position;
+  }
+  return newest;
+}
+
 function cachedModel(session: CachedSessionOutline, now: number): ThreadModel {
   const { meta } = session;
   const header = meta.cachedHeader;
@@ -209,6 +218,10 @@ interface PendingLive {
   turns: Map<string, CachedTurnScalars>;
   authority: CacheSourceAuthority;
   timer: ReturnType<typeof setTimeout> | undefined;
+  /** Live bodies charged to the shared admission for the next cache write. */
+  retained: Array<{ readonly body: EntryRetainedBody; readonly item: ItemModel }>;
+  /** A refused retention publishes the outline at once and skips body writes. */
+  bodyWriteRefused: boolean;
 }
 
 export interface OutlineSession {
@@ -235,6 +248,8 @@ export interface OutlineSession {
 
 const sessions = new Map<string, OutlineSession>();
 const inFlightWrites = new Set<Promise<unknown>>();
+/** The newest chunk the reader crossed the midpoint for, per ref. */
+const olderPrefetchFor = new Map<string, string>();
 
 function trackWrite<T>(work: Promise<T>): Promise<T> {
   inFlightWrites.add(work);
@@ -259,6 +274,11 @@ let admission: EntryWriteAdmission | undefined;
 function sharedAdmission(): EntryWriteAdmission {
   admission ??= new EntryWriteAdmission(backgroundTranscriptOptions().pendingBytes);
   return admission;
+}
+
+/** Test-only: the retained-bytes snapshot the v4 guard will inspect. */
+export function getOutlineAdmissionSnapshotForTests(): EntryWriteAdmissionSnapshot | undefined {
+  return admission?.snapshotForTesting();
 }
 
 /** Install the store's clear-suppression predicate. */
@@ -515,6 +535,8 @@ function ensureSession(input: {
       turns: new Map(),
       authority: input.authority,
       timer: undefined,
+      retained: [],
+      bodyWriteRefused: false,
     },
     paused: false,
   };
@@ -538,13 +560,66 @@ function releaseLivePins(session: OutlineSession, items: Iterable<ItemModel>): v
   }
 }
 
-function clearPendingLive(pending: PendingLive): void {
+function releasePendingBodies(session: OutlineSession): void {
+  const retained = session.pending.retained;
+  session.pending.retained = [];
+  if (retained.length === 0) return;
+  session.admission.release(
+    retained.map((entry) => entry.body),
+    session.admissionOwner,
+  );
+}
+
+function clearPendingLive(session: OutlineSession): void {
+  const pending = session.pending;
   if (pending.timer !== undefined) {
     clearTimeout(pending.timer);
     pending.timer = undefined;
   }
+  releasePendingBodies(session);
   pending.items.clear();
   pending.turns.clear();
+  pending.bodyWriteRefused = false;
+}
+
+function bodyBytes(item: ItemModel): number {
+  return encoder.encode(JSON.stringify(item)).byteLength;
+}
+
+/**
+ * Charges the queued live bodies to the shared admission before the debounce
+ * schedules a write. A refused reservation cannot be retried later as part of
+ * the same batch: the outline still publishes at once, the body write is
+ * skipped, and the pins drop immediately so the hydrator can evict freely.
+ */
+function retainLiveBodies(session: OutlineSession, items: readonly ItemModel[]): void {
+  const pending = session.pending;
+  if (pending.bodyWriteRefused) return;
+  const fresh: Array<{ body: EntryRetainedBody; item: ItemModel }> = [];
+  for (const item of items) {
+    if (item.transcriptKey === undefined) continue;
+    const prior = pending.retained.findIndex((entry) => entry.item.transcriptKey === item.transcriptKey);
+    if (prior >= 0) {
+      const [replaced] = pending.retained.splice(prior, 1);
+      if (replaced !== undefined) session.admission.release([replaced.body], session.admissionOwner);
+    }
+    if (pending.retained.length + fresh.length >= BODY_HYDRATOR_MAX_BATCH) continue;
+    fresh.push({ body: { key: item as object, bytes: bodyBytes(item) }, item });
+  }
+  if (fresh.length === 0) return;
+  if (
+    !session.admission.retain(
+      fresh.map((entry) => entry.body),
+      session.admissionOwner,
+      "background",
+    )
+  ) {
+    pending.bodyWriteRefused = true;
+    releaseLivePins(session, pending.items.values());
+    void flushLiveWrite(session);
+    return;
+  }
+  pending.retained.push(...fresh);
 }
 
 function scheduleLiveWrite(session: OutlineSession): void {
@@ -566,13 +641,27 @@ export function flushLiveWrite(session: OutlineSession): Promise<CacheWriteOutco
 
 async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOutcome> {
   const pending = session.pending;
+  const retained = pending.retained;
+  pending.retained = [];
+  const releaseRetained = (): void => {
+    if (retained.length === 0) return;
+    session.admission.release(
+      retained.map((entry) => entry.body),
+      session.admissionOwner,
+    );
+  };
+  const bodyWriteRefused = pending.bodyWriteRefused;
   const drop = (): CacheWriteOutcome => {
     releaseLivePins(session, pending.items.values());
-    clearPendingLive(pending);
+    clearPendingLive(session);
+    releaseRetained();
     return "skipped";
   };
   if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) return drop();
-  if (pending.items.size === 0 && pending.turns.size === 0) return "applied";
+  if (pending.items.size === 0 && pending.turns.size === 0) {
+    releaseRetained();
+    return "applied";
+  }
   const items = [...pending.items.values()];
   const turns = [...pending.turns.values()];
   const write: OutlineCacheWrite = {
@@ -589,54 +678,54 @@ async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOut
     }),
     turns,
   };
-  clearPendingLive(pending);
+  clearPendingLive(session);
   let outcome: CacheWriteOutcome;
   try {
-    outcome = await currentTranscriptCachePort().putOutline(write);
-  } catch {
-    outcome = "skipped";
-  }
-  releaseLivePins(session, items);
-  if (outcome === "applied") {
-    session.cacheSnapshotLength = pending.authority.snapshotLength;
-    session.held = { incarnation: pending.authority.incarnation, length: pending.authority.snapshotLength };
-    if (items.length > 0) await putLiveBodies(session, items);
+    try {
+      outcome = await currentTranscriptCachePort().putOutline(write);
+    } catch {
+      outcome = "skipped";
+    }
+    releaseLivePins(session, items);
+    if (outcome === "applied") {
+      session.cacheSnapshotLength = pending.authority.snapshotLength;
+      session.held = { incarnation: pending.authority.incarnation, length: pending.authority.snapshotLength };
+      if (items.length > 0 && !bodyWriteRefused) await putLiveBodies(session, retained);
+      return outcome;
+    }
+    if (outcome === "predecessor-gap") {
+      session.paused = true;
+      repairRequester?.(session.client, session.ref);
+    }
     return outcome;
+  } finally {
+    releaseRetained();
   }
-  if (outcome === "predecessor-gap") {
-    session.paused = true;
-    repairRequester?.(session.client, session.ref);
-  }
-  return outcome;
 }
 
-async function putLiveBodies(session: OutlineSession, items: readonly ItemModel[]): Promise<void> {
+async function putLiveBodies(
+  session: OutlineSession,
+  retained: ReadonlyArray<{ readonly body: EntryRetainedBody; readonly item: ItemModel }>,
+): Promise<void> {
   const bodies: CachedItemBody[] = [];
-  for (const item of items) {
+  for (const { body, item } of retained) {
     if (item.transcriptKey === undefined) continue;
     bodies.push({
       transcriptKey: item.transcriptKey,
       version: item.version ?? 0,
       item,
-      encodedBytes: encoder.encode(JSON.stringify(item)).byteLength,
+      encodedBytes: body.bytes,
       accessedAt: Date.now(),
     });
   }
-  const bounded = bodies.slice(0, BODY_HYDRATOR_MAX_BATCH);
-  if (bounded.length === 0) return;
-  const retained = bounded.map((body) => ({ key: body.item as object, bytes: body.encodedBytes }));
-  if (!session.admission.retain(retained, session.admissionOwner, "background")) return;
-  try {
-    await currentTranscriptCachePort().putBodies(
-      session.hubScope,
-      session.cacheKey,
-      bounded,
-      session.fence,
-      session.requestedRefs,
-    );
-  } finally {
-    session.admission.release(retained, session.admissionOwner);
-  }
+  if (bodies.length === 0) return;
+  await currentTranscriptCachePort().putBodies(
+    session.hubScope,
+    session.cacheKey,
+    bodies,
+    session.fence,
+    session.requestedRefs,
+  );
 }
 
 /** The cache rows a delta response names. */
@@ -775,6 +864,7 @@ export function captureOutlineHistory(
   const isNew = (item: ItemModel): boolean =>
     item.transcriptKey !== undefined && (previousVersions.get(item.transcriptKey) ?? -1) < (item.version ?? 0);
   const normalized = new Map<string, ItemModel>();
+  const queued: ItemModel[] = [];
   let changed = false;
   const turns = model.history.turns.map((turn) => {
     let turnChanged = false;
@@ -783,6 +873,7 @@ export function captureOutlineHistory(
         session.hydrator.remember([item], { pin: "liveWrite" });
         if (queueLiveWrites && item.position !== undefined && isNew(item)) {
           session.pending.items.set(item.transcriptKey, item);
+          queued.push(item);
         }
       }
       const outline = normalizeItemToOutline(item);
@@ -820,7 +911,10 @@ export function captureOutlineHistory(
       snapshotLength: history.length,
     };
   }
-  if (queueLiveWrites && (session.pending.items.size > 0 || session.pending.turns.size > 0)) scheduleLiveWrite(session);
+  if (queueLiveWrites && (session.pending.items.size > 0 || session.pending.turns.size > 0)) {
+    retainLiveBodies(session, queued);
+    scheduleLiveWrite(session);
+  }
   return changed ? { ...model, history, turns: display } : model;
 }
 
@@ -886,6 +980,32 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
   return outcome;
 }
 
+/**
+ * Asks for the next older outline chunk once the reader's first visible row
+ * reaches the midpoint of the oldest loaded chunk. The request is deduplicated
+ * by the chunk it pages from, so scrolling around the midpoint issues one read
+ * per loaded chunk; a successful read advances the session's oldest position
+ * and lets the next crossing ask for the chunk above it.
+ */
+export function prefetchOlderOutlineAtMidpoint(
+  ref: string,
+  model: ThreadModel,
+  firstVisible: ThreadItemPosition | undefined,
+): void {
+  const session = sessions.get(ref);
+  if (session === undefined || firstVisible === undefined || session.outlineComplete) return;
+  const oldest = session.oldest;
+  const newest = latestPosition((model.history?.turns ?? []).flatMap((turn) => turn.items));
+  if (oldest === undefined || newest === undefined) return;
+  if (!shouldPrefetchOlderOutline({ outlineComplete: session.outlineComplete, oldest, newest, firstVisible })) return;
+  const cursor = model.olderCursor;
+  if (cursor === undefined) return;
+  const requestKey = `${oldest.entry}:${oldest.item}\0${cursor}`;
+  if (olderPrefetchFor.get(ref) === requestKey) return;
+  olderPrefetchFor.set(ref, requestKey);
+  void trackWrite(prefetchOlderOutlineChunk(ref, cursor));
+}
+
 /** True when a delta response answers history this client no longer holds. */
 export function outlineDeltaDiscarded(held: HistoryState | undefined, response: ThreadReadResponse): boolean {
   if (held === undefined) return false;
@@ -913,7 +1033,7 @@ export function hydrateOmittedAskUser(ref: string, model: ThreadModel): void {
 export async function clearOutlineCache(): Promise<{ committed: boolean; epoch: number }> {
   for (const session of sessions.values()) {
     session.paused = true;
-    clearPendingLive(session.pending);
+    clearPendingLive(session);
   }
   return currentTranscriptCachePort().clear(transcriptCacheHubScope());
 }
@@ -940,7 +1060,7 @@ export async function deleteOutlineCacheRefs(refs: readonly string[]): Promise<v
     const session = sessions.get(ref);
     if (session !== undefined) {
       session.paused = true;
-      clearPendingLive(session.pending);
+      clearPendingLive(session);
     }
   }
   await currentTranscriptCachePort().deleteSessionsByRefs(transcriptCacheHubScope(), refs);
@@ -955,10 +1075,11 @@ export function resumeOutlineLiveWrites(ref: string): void {
 /** Test-only: clears sessions, admission, port, and installed hooks. */
 export function resetOutlineTranscriptSyncForTests(): void {
   for (const session of sessions.values()) {
-    clearPendingLive(session.pending);
+    clearPendingLive(session);
     session.hydrator.close();
   }
   sessions.clear();
+  olderPrefetchFor.clear();
   admission = undefined;
   repairRequester = undefined;
   suppressionReader = () => false;

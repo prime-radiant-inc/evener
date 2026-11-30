@@ -20,12 +20,14 @@ import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { testThread } from "../threadTestUtils";
+import { installBackgroundTranscriptOptionsForTests } from "./backgroundTranscriptOptions";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import {
   captureOutlineHistory,
   clearOutlineCache,
   commitOutlineRead,
   flushLiveWrite,
+  getOutlineAdmissionSnapshotForTests,
   hydrateOmittedAskUser,
   openCachedOutline,
   outlineCacheKey,
@@ -484,6 +486,48 @@ describe("outline live history", () => {
     expect(port.bodies.length).toBeGreaterThan(0);
   });
 
+  it("publishes the outline at once and skips body writes when admission refuses the batch", async () => {
+    const restoreOptions = installBackgroundTranscriptOptionsForTests({ pendingBytes: 1 });
+    try {
+      const fake = connectOutlineClient((client) => {
+        client.on("thread/read", () =>
+          responseFixture({
+            turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
+          }),
+        );
+      });
+      await threadsStore.getState().ensureThread(REF);
+      const session = outlineSessionForTests(REF);
+      expect(session).toBeDefined();
+      const liveItem = itemFixture({
+        id: "item_refused",
+        turnId: "turn_1",
+        text: "refused body ".repeat(100),
+        position: { entry: 2, item: 0 },
+        transcriptKey: "key_refused",
+        version: 1,
+      });
+      fake.emitNotification({
+        method: "history/updated",
+        params: {
+          threadId: THREAD_ID,
+          ref: REF,
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: INCARNATION, length: 41 },
+          items: [liveItem],
+        },
+      });
+      expect(session?.hydrator.isPinned("liveWrite", "key_refused")).toBe(false);
+      await settleOutlineWritesForTests();
+      expect(port.writes).toContain("delta");
+      expect(port.bodies).toHaveLength(0);
+      expect(getOutlineAdmissionSnapshotForTests()?.retainedBytes).toBe(0);
+    } finally {
+      restoreOptions();
+    }
+  });
+
   it("pauses live delta commits on a predecessor gap until a repair resumes them", async () => {
     const gapPort = new GapOncePort();
     setTranscriptCachePortForTests(gapPort);
@@ -719,5 +763,22 @@ describe("outline normalization", () => {
     const item = normalized.history?.turns[0]?.items[0];
     expect(item?.bodyOmitted).toBe(true);
     expect(session?.hydrator.bodyFor({ transcriptKey: "key_norm", version: 1 })?.text).toBe(bigText);
+  });
+});
+
+describe("outline watches", () => {
+  it("watchThread with includeTurns requests outline mode on an outline peer", async () => {
+    let readParams: { itemsView?: string; includeTurns?: boolean; itemLimit?: number } | undefined;
+    connectOutlineClient((client) => {
+      client.on("thread/read", (params) => {
+        readParams = params;
+        return responseFixture({
+          response: { olderCursor: "older-1" },
+          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
+        });
+      });
+    });
+    await threadsStore.getState().watchThread(REF, { includeTurns: true });
+    expect(readParams).toMatchObject({ itemsView: "outline", includeTurns: true, itemLimit: 1000 });
   });
 });

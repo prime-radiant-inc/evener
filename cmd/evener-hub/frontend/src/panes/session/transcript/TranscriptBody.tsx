@@ -1,10 +1,17 @@
-import type { ItemModel, ThreadModel, TranscriptDisplayConfigV1, TranscriptProjection } from "@evener/appwire-client";
+import type {
+  ItemModel,
+  ThreadItemPosition,
+  ThreadModel,
+  TranscriptDisplayConfigV1,
+  TranscriptProjection,
+} from "@evener/appwire-client";
 import { configFingerprint, projectThread, scopedDisclosureId } from "@evener/appwire-client";
 import type { ReactNode, RefObject } from "react";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
 import { workspaceStore } from "../../../shell/workspace";
 import { type BodyHydrator, layerHydratedTurns } from "../../../stores/bodyHydrator";
+import { prefetchOlderOutlineAtMidpoint } from "../../../stores/outlineTranscriptSync";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import {
   createTranscriptRenderContext,
@@ -84,6 +91,29 @@ function disclosurelessHydrationItem(item: ItemModel): boolean {
   if (item.bodyOmitted !== true) return false;
   if (item.type === "userMessage" || item.type === "agentMessage" || item.type === "steering") return true;
   return item.type === "systemMessage" && !SCAFFOLD_SYSTEM_KINDS.has(item.eventKind ?? "");
+}
+
+function rowItemPosition(row: TranscriptBodyRow | undefined): ThreadItemPosition | undefined {
+  if (row === undefined) return undefined;
+  switch (row.kind) {
+    case "item":
+      return row.item.position;
+    case "toolRun":
+      return row.run.entries[0]?.item.position;
+    case "systemGroup":
+      return row.items[0]?.position;
+    default:
+      return undefined;
+  }
+}
+
+/** The position of the first row at or below `from` that carries an item. */
+function firstVisiblePosition(rows: readonly TranscriptBodyRow[], from: number): ThreadItemPosition | undefined {
+  for (let index = Math.max(0, from); index < rows.length; index += 1) {
+    const position = rowItemPosition(rows[index]);
+    if (position !== undefined) return position;
+  }
+  return undefined;
 }
 
 // The end inset row: the phone's floating composer overlays the transcript's
@@ -451,9 +481,19 @@ export function TranscriptBody({
   // disclosure hydrates slightly beyond it. Everything else stays outline
   // only, so a collapsed transcript costs zero body reads.
   const requestViewportHydration = () => {
-    if (hydrator === undefined) return;
     const range = listRef?.current?.getVisibleRange();
     if (range === null || range === undefined) return;
+    // Crossing the midpoint of the oldest loaded outline chunk pages in the
+    // chunk above it; the store deduplicates per chunk, so the readable
+    // pre-render scan below and every later layout share one request.
+    // A list that has not scrolled yet is still settling its first paint; the
+    // live surface anchors to the end after mount, so only a reader who has
+    // moved the port can be said to be reading at the midpoint.
+    const port = listRef?.current?.getScrollElement();
+    if (listRef?.current?.isLayoutCurrent() === true && port !== null && port !== undefined && port.scrollTop > 0) {
+      prefetchOlderOutlineAtMidpoint(sessionRef ?? model.ref, model, firstVisiblePosition(rows, range.startIndex));
+    }
+    if (hydrator === undefined) return;
     const disclosureless: ItemModel[] = [];
     const expanded: ItemModel[] = [];
     const scan = (from: number, to: number, collect: (item: ItemModel) => void) => {

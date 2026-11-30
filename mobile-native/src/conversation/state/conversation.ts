@@ -1847,7 +1847,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					const heldSnapshot = heldHistory?.incarnation
 						? { incarnation: heldHistory.incarnation, length: heldHistory.length }
 						: undefined;
-					const { conversation, changes, hasEarlierItems, hasLaterItems, replacedHeldHistory } =
+					const { conversation, changes, deltaOnly, hasEarlierItems, hasLaterItems, replacedHeldHistory } =
 						await service.readProjection(ref, heldSnapshot);
 					// I1: Suppress stale work — if the binding epoch changed, the store
 					// switched to a different service/ref. Do not commit.
@@ -1937,7 +1937,7 @@ export function createConversationStore(options: ConversationStoreOptions = {}) 
 					const replaceHeldHistory = replacedHeldHistory === true && !fallback;
 					let appliedModel: MobileConversation;
 					if (mergesHeldHistory && currentConvForMerge !== null && !replaceHeldHistory) {
-						appliedModel = applyReadModel(currentConvForMerge, conversation, changes);
+						appliedModel = applyReadModel(currentConvForMerge, conversation, changes, undefined, { deltaOnly });
 					} else {
 						appliedModel = conversation;
 						// A frame that arrived while the recovery read was

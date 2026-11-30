@@ -3273,3 +3273,110 @@ test("history serving decoding accepts the delta and replacement flags", () => {
   };
   expect(decodeHistoryServingResponse(response, false)).toBe(response);
 });
+
+// A held model with one older page and a known continuation cursor: the
+// content a delta must preserve and a replacement must drop.
+function heldWithOlderPage(): ThreadModel {
+  return hydrateThread(
+    {
+      thread: testThread({ turns: [positionedFragmentTurn("older-turn", [["older-page", 5]])] }),
+      bootGeneration: "",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 10 },
+      olderCursor: "older-cursor",
+    },
+    "ref_t",
+    1000,
+  );
+}
+
+function deltaRead(overrides: Partial<ThreadReadResponse> = {}): ThreadReadResponse {
+  return {
+    thread: testThread(),
+    bootGeneration: "",
+    epoch: 1,
+    snapshot: { incarnation: "inc-1", length: 12 },
+    deltaOnly: true,
+    ...overrides,
+  } as ThreadReadResponse;
+}
+
+test("applyReadModel discards a delta whose snapshot no longer matches the held incarnation", () => {
+  const held = heldWithOlderPage();
+  const fresh = hydrateThread(
+    deltaRead({
+      snapshot: { incarnation: "inc-2", length: 12 },
+      changes: {
+        items: [{ id: "older-page", turnId: "older-turn", type: "agentMessage", text: "changed" }],
+      },
+    }),
+    "ref_t",
+    2000,
+  );
+  const after = applyReadModel(held, fresh, undefined, undefined, { deltaOnly: true });
+  expect(after).toBe(held);
+  expect(after.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual(["older-page"]);
+  expect(after.history?.incarnation).toBe("inc-1");
+  expect(after.history?.length).toBe(10);
+});
+
+test("applyReadModel replaces held history when the read reports replacedHeldHistory", () => {
+  const held = heldWithOlderPage();
+  const fresh = hydrateThread(
+    {
+      thread: testThread({ turns: [positionedFragmentTurn("replacement-turn", [["replacement-page", 1]])] }),
+      bootGeneration: "",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 2 },
+      replacedHeldHistory: true,
+    },
+    "ref_t",
+    2000,
+  );
+  const after = applyReadModel(held, fresh, undefined, undefined, { replacedHeldHistory: true });
+  expect(after.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual(["replacement-page"]);
+  expect(after.history?.length).toBe(2);
+  const stale = hydrateThread(
+    {
+      thread: testThread({ turns: [positionedFragmentTurn("replacement-turn", [["replacement-page", 1]])] }),
+      bootGeneration: "",
+      epoch: 0,
+      snapshot: { incarnation: "inc-1", length: 2 },
+      replacedHeldHistory: true,
+    },
+    "ref_t",
+    3000,
+  );
+  expect(applyReadModel(held, stale, undefined, undefined, { replacedHeldHistory: true })).toBe(held);
+});
+
+test("applyReadModel preserves held turns and older cursor through an empty delta", () => {
+  const held = heldWithOlderPage();
+  const fresh = hydrateThread(deltaRead(), "ref_t", 2000);
+  const after = applyReadModel(held, fresh, undefined, undefined, { deltaOnly: true });
+  expect(after.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual(["older-page"]);
+  expect(after.olderCursor).toBe("older-cursor");
+  expect(after.history?.length).toBe(12);
+  expect(after.history?.incarnation).toBe("inc-1");
+});
+
+test("applyReadModel merges delta changes into held rows without dropping earlier turns", () => {
+  const held = heldWithOlderPage();
+  const changes: ThreadReadResponse["changes"] = {
+    items: [
+      {
+        id: "older-page",
+        turnId: "older-turn",
+        type: "agentMessage",
+        text: "changed",
+        version: 2,
+        position: { entry: 5, item: 0 },
+      },
+    ],
+  };
+  const fresh = hydrateThread(deltaRead({ changes }), "ref_t", 2000);
+  const after = applyReadModel(held, fresh, changes, undefined, { deltaOnly: true });
+  expect(after.turns).toHaveLength(1);
+  expect(after.turns[0]?.items.map((item) => [item.id, item.text])).toEqual([["older-page", "changed"]]);
+  expect(after.olderCursor).toBe("older-cursor");
+});

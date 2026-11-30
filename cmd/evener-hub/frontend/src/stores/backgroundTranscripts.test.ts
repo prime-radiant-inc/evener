@@ -1,5 +1,14 @@
 import "fake-indexeddb/auto";
-import type { NavigationReadParams, NavigationReadResponse, NavigationSessionSummary } from "@evener/appwire-client";
+import type {
+  CachedSessionMeta,
+  CacheFence,
+  NavigationReadParams,
+  NavigationReadResponse,
+  NavigationSessionSummary,
+  OutlineCacheWrite,
+  ThreadItem,
+} from "@evener/appwire-client";
+import { wireItemToModel } from "@evener/appwire-client";
 import {
   type BackgroundLivePages,
   NAVIGATION_SECTION_LIMIT,
@@ -16,10 +25,18 @@ import { type BackgroundTranscriptsOwner, eligibleLiveRefs, startBackgroundTrans
 import { connectionStore } from "./connection";
 import { productionEntryTranscriptForTests, setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "./navigation/store";
+import {
+  outlineCacheKey,
+  resetOutlineTranscriptSyncForTests,
+  setTranscriptCachePortForTests,
+  settleOutlineWritesForTests,
+  transcriptCacheHubScope,
+} from "./outlineTranscriptSync";
 import { SessionEntryCache } from "./sessionEntryCache";
 import { holdNextWriteTransaction } from "./testing/stalledIndexedDB";
 import * as threads from "./threads";
 import { resetThreadsStoreForTests, threadsStore } from "./threads";
+import { MemoryTranscriptCachePort, type TranscriptCachePort } from "./transcriptCachePort";
 
 const GENERATION = "generation_test";
 const REPLACEMENT_GENERATION = "generation_replacement";
@@ -55,6 +72,16 @@ let world: World;
 let sequence: number;
 let fake: FakeClient;
 let cache: SessionEntryCache;
+let outlinePort: RecordingOutlinePort;
+const HUB = transcriptCacheHubScope();
+
+class RecordingOutlinePort extends MemoryTranscriptCachePort {
+  readonly writes: string[] = [];
+  override async putOutline(write: OutlineCacheWrite) {
+    this.writes.push(write.mode);
+    return super.putOutline(write);
+  }
+}
 
 // A held overview page: the next read of `holdOffset` blocks on `holdGate`
 // until releaseHeldPage(), so a test can interleave an invalidation or a
@@ -149,8 +176,32 @@ async function navigationRead(params: NavigationReadParams): Promise<NavigationR
   );
 }
 
-function connectFake(capabilityVersion = 1): FakeClient {
+function outlineInitialize() {
+  return {
+    serverInfo: { name: "outline-fake", version: "0.0.0" },
+    protocolVersion: 1,
+    sourceId: "outline-test",
+    features: {
+      threadList: false,
+      threadTurnsList: true,
+      turnStart: false,
+      turnSteer: false,
+      threadClear: false,
+      threadShutdown: false,
+      forkFromTurn: false,
+      tasks: false,
+      transcriptList: false,
+      modelList: false,
+      directoryComplete: false,
+      auth: false,
+      historyOutlineV1: true,
+    },
+  };
+}
+
+function connectFake(capabilityVersion = 1, outline = false): FakeClient {
   const client = new FakeClient("ready");
+  if (outline) client.scriptHandshake(outlineInitialize() as never);
   client.on("evener/navigation/read", navigationRead);
   client.on("thread/read", (params) => ({
     ...currentRead(params.ref ?? "local:root"),
@@ -165,6 +216,68 @@ function connectFake(capabilityVersion = 1): FakeClient {
     readVersions: [3],
   });
   return client;
+}
+
+function cachedMeta(cacheKey: string, ref: string): CachedSessionMeta {
+  return {
+    cacheKey,
+    hubScope: HUB,
+    hostId: HUB,
+    sessionId: ref,
+    requestedRefs: [ref],
+    resolvedIdentity: { hubScope: HUB, hostId: HUB, sessionId: ref, incarnation: "inc-1" },
+    incarnation: "inc-1",
+    bootGeneration: "1",
+    epoch: 1,
+    snapshotLength: 40,
+    outlineComplete: true,
+    cachedHeader: {
+      ref,
+      threadId: `thr_${ref}`,
+      name: "Cached",
+      modelProvider: "fake",
+      model: "fake-model",
+      savedAt: 1,
+    },
+    savedAt: 1,
+    accessedAt: 1,
+    outlineBytes: 0,
+    bodyBytes: 0,
+  };
+}
+
+// A fence-verified cached outline whose snapshot matches currentRead's.
+async function seedCachedOutline(port: TranscriptCachePort, ref: string): Promise<CacheFence> {
+  const fence = await port.readFence(HUB, [ref]);
+  const cacheKey = outlineCacheKey(HUB, ref, "inc-1");
+  const item = wireItemToModel({
+    id: "item_cached",
+    turnId: "turn_0",
+    type: "agentMessage",
+    text: "cached hello",
+    position: { entry: 1, item: 0 },
+    transcriptKey: "key_cached",
+    version: 1,
+  } as ThreadItem);
+  const write: OutlineCacheWrite = {
+    hubScope: HUB,
+    cacheKey,
+    mode: "replace",
+    fence,
+    sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: "inc-1", snapshotLength: 40 },
+    meta: cachedMeta(cacheKey, ref),
+    items: [
+      {
+        transcriptKey: "key_cached",
+        position: { entry: 1, item: 0 },
+        version: 1,
+        item: { ...item, transcriptKey: "key_cached", position: { entry: 1, item: 0 }, version: 1 },
+      },
+    ],
+    turns: [{ turnId: "turn_0", version: 1, metadata: {} as never }],
+  };
+  expect(await port.putOutline(write)).toBe("applied");
+  return fence;
 }
 
 function invalidate(revision: number): void {
@@ -394,6 +507,9 @@ beforeEach(() => {
   connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
   resetThreadsStoreForTests();
   resetNavigationStoreForTests();
+  resetOutlineTranscriptSyncForTests();
+  outlinePort = new RecordingOutlinePort();
+  setTranscriptCachePortForTests(outlinePort);
   cache = new SessionEntryCache({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
@@ -414,6 +530,7 @@ beforeEach(() => {
 afterEach(() => {
   resetNavigationStoreForTests();
   resetThreadsStoreForTests();
+  resetOutlineTranscriptSyncForTests();
   cache.close();
 });
 
@@ -1480,6 +1597,53 @@ describe("startBackgroundTranscripts", () => {
       releaseHeldPage();
       if (owner) await disposeOwner(owner);
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("background outline warm-up", () => {
+  test("reads and persists the fence-verified outline for a Live peer", async () => {
+    const REF = "local:outline-warm";
+    world.pages = onePage([liveRow(REF)]);
+    await seedCachedOutline(outlinePort, REF);
+    outlinePort.writes.length = 0;
+    fake = connectFake(1, true);
+    const owner = startBackgroundTranscripts(navigationStore);
+    try {
+      await owner.settled();
+      await settleOutlineWritesForTests();
+      const read = fake.calls.find(
+        (call) => call.method === "thread/read" && (call.params as { ref?: string }).ref === REF,
+      );
+      expect(read?.params).toMatchObject({
+        itemsView: "outline",
+        includeTurns: true,
+        itemLimit: 1000,
+        heldSnapshot: { incarnation: "inc-1", length: 40 },
+      });
+      expect(outlinePort.writes.length).toBeGreaterThan(0);
+      expect((await outlinePort.getSessionByRef(HUB, REF)).session).toBeDefined();
+      expect(threadsStore.getState().threads.get(REF)).toBeDefined();
+    } finally {
+      await owner.dispose();
+    }
+  });
+
+  test("clear suppression blocks background warm-up writes", async () => {
+    const REF = "local:outline-suppressed";
+    world.pages = onePage([liveRow(REF)]);
+    await seedCachedOutline(outlinePort, REF);
+    outlinePort.writes.length = 0;
+    threadsStore.setState({ cacheLifetimes: new Map([[REF, { suppressed: true }]]) });
+    fake = connectFake(1, true);
+    const owner = startBackgroundTranscripts(navigationStore);
+    try {
+      await owner.settled();
+      await settleOutlineWritesForTests();
+      expect(outlinePort.writes).toHaveLength(0);
+      expect((await outlinePort.getSessionByRef(HUB, REF)).session).toBeDefined();
+    } finally {
+      await owner.dispose();
     }
   });
 });
