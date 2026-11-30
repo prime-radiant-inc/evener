@@ -28,6 +28,7 @@ export interface AppwireClientLike {
   request: AppwireClient["request"];
   forceStop: AppwireClient["forceStop"];
   resumeThread: AppwireClient["resumeThread"];
+  threadHistoryItemsFetch: AppwireClient["threadHistoryItemsFetch"];
   onNotification: AppwireClient["onNotification"];
   onReady: AppwireClient["onReady"];
   onStateChange: AppwireClient["onStateChange"];

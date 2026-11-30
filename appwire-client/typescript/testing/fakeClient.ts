@@ -419,6 +419,12 @@ export class FakeClient implements AppwireClientLike {
     await this.request("evener/thread/forceStop", { ref });
   }
 
+  threadHistoryItemsFetch(
+    params: Parameters<AppwireClient["threadHistoryItemsFetch"]>[0],
+  ): ReturnType<AppwireClient["threadHistoryItemsFetch"]> {
+    return this.request("evener/thread/history/items/fetch", params);
+  }
+
   // --- test-side injection: simulates the server/transport side ---
 
   // emitNotification simulates one incoming wire notification. The method
