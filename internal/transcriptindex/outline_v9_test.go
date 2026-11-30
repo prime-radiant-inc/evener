@@ -542,3 +542,211 @@ func TestOutlineStoredJSONIsValid(t *testing.T) {
 		t.Fatal("stored outline has no item type")
 	}
 }
+
+// storedOutlineItems decodes every outline the build stored.
+func storedOutlineItems(t *testing.T, x *Index) []appwire.ThreadItem {
+	t.Helper()
+	var items []appwire.ThreadItem
+	for slot := uint64(0); slot < x.items.n; slot++ {
+		buf, err := x.items.read(slot, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := decodeItem(buf)
+		if record.Outline.Len == 0 {
+			continue
+		}
+		data, err := x.outlines.get(record.Outline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var item appwire.ThreadItem
+		if err := json.Unmarshal(data, &item); err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func TestOutlineStoredRowsPassCandidateValidation(t *testing.T) {
+	path := writeOutlineFixture(t, outlineHeader(), outlineLines())
+	x := openIndex(t, path, DirFor(path))
+	window, err := x.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := appitempaging.ValidateCandidates(window.Candidates); err != nil {
+		t.Fatalf("outline window fails candidate validation: %v", err)
+	}
+	stored := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool {
+		return item.Type == "agentMessage" && item.BodyOmitted
+	})
+	full, err := x.CandidateAt(*stored.Item.Position)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Item.TranscriptKey != full.Item.TranscriptKey {
+		t.Fatalf("stored transcript key = %q, full counterpart = %q", stored.Item.TranscriptKey, full.Item.TranscriptKey)
+	}
+}
+
+func TestOutlineByteBudgetKeepsNewestRows(t *testing.T) {
+	lines := []fixtureLine{
+		entryLine(user("one")),
+		entryLine(assistant(text("two"))),
+		entryLine(user("three")),
+		entryLine(assistant(text("four"))),
+	}
+	path := writeOutlineFixture(t, outlineHeader(), lines)
+	x := openIndex(t, path, DirFor(path))
+	full, err := x.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Candidates) != 4 {
+		t.Fatalf("full outline candidates = %d, want 4", len(full.Candidates))
+	}
+	budget := outlineJSONSize(full.Candidates[2].Item) + outlineJSONSize(full.Candidates[3].Item)
+	window, err := x.Outline(10, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(window.Candidates) != 2 {
+		t.Fatalf("budgeted outline candidates = %d, want the newest 2", len(window.Candidates))
+	}
+	for i := range window.Candidates {
+		if window.Candidates[i].Position != full.Candidates[2+i].Position {
+			t.Fatalf("budgeted candidate %d position = %+v, want %+v", i, window.Candidates[i].Position, full.Candidates[2+i].Position)
+		}
+	}
+	if !window.HasOlder {
+		t.Fatal("budgeted outline HasOlder = false, want true")
+	}
+	older, err := x.OutlineBefore(window.Candidates[0].Position, 10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(older.Candidates) != 2 || older.HasOlder {
+		t.Fatalf("older page candidates = %d, HasOlder = %v, want 2/false", len(older.Candidates), older.HasOlder)
+	}
+}
+
+func TestOutlineStoresCompletedCommandWithLargeOutput(t *testing.T) {
+	lines := []fixtureLine{
+		entryLine(at(user("read"), 1)),
+		entryLine(at(assistant(call("c1", "read_file", `{"file_path":"/repo/a.go"}`)), 2)),
+		entryLine(at(results(result("c1", "read_file", bigOutput())), 3)),
+	}
+	path := writeOutlineFixture(t, outlineHeader(), lines)
+	x := openIndex(t, path, DirFor(path))
+	found := false
+	for _, item := range storedOutlineItems(t, x) {
+		if item.ToolName != "read_file" {
+			continue
+		}
+		found = true
+		if item.Output != "" || !item.BodyOmitted || item.BodyBytes != len(bigOutput()) {
+			t.Fatalf("stored read_file outline Output = %d, BodyOmitted = %v, BodyBytes = %d", len(item.Output), item.BodyOmitted, item.BodyBytes)
+		}
+	}
+	if !found {
+		t.Fatal("completed read_file with a large output has no stored outline")
+	}
+	window, err := x.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outlined := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool { return item.ToolName == "read_file" })
+	full, err := x.CandidateAt(*outlined.Item.Position)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := apptranscript.StripToOutline(full.Item)
+	if outlined.Item.Output != want.Output || outlined.Item.BodyOmitted != want.BodyOmitted ||
+		outlined.Item.BodyBytes != want.BodyBytes {
+		t.Fatalf("stored outline does not equal StripToOutline(full):\n got %+v\nwant %+v", outlined.Item, want)
+	}
+}
+
+func TestOutlineLeavesSmallCommandsOnDemand(t *testing.T) {
+	lines := []fixtureLine{
+		entryLine(at(user("run"), 1)),
+		entryLine(at(assistant(call("c1", "shell", `{"cmd":"ls"}`)), 2)),
+		entryLine(at(results(result("c1", "shell", "ok")), 3)),
+	}
+	path := writeOutlineFixture(t, outlineHeader(), lines)
+	x := openIndex(t, path, DirFor(path))
+	for slot := uint64(0); slot < x.items.n; slot++ {
+		buf, err := x.items.read(slot, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record := decodeItem(buf); record.Outline.Len > 0 {
+			t.Fatalf("small command record %d carries a stored outline", slot)
+		}
+	}
+	window, err := x.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool { return item.ToolName == "shell" })
+	if tool.Item.Output != "ok" || tool.Item.BodyOmitted {
+		t.Fatalf("inline command Output = %q, BodyOmitted = %v", tool.Item.Output, tool.Item.BodyOmitted)
+	}
+}
+
+func TestOutlineSinceChecksLimitBeforeProjecting(t *testing.T) {
+	header := outlineHeader()
+	initial := []fixtureLine{entryLine(at(user("first"), 1))}
+	path := writeOutlineFixture(t, header, initial)
+	x := openIndex(t, path, DirFor(path))
+	held := x.meta.Length
+
+	full := fixture{name: "growth", header: header, lines: []fixtureLine{
+		entryLine(at(user("first"), 1)),
+		entryLine(at(user("second"), 2)),
+		entryLine(at(assistant(text("third")), 3)),
+	}}
+	headerBytes, encoded := full.encode(t)
+	appendBytes(t, path, bytes.Join(encoded[1:], nil))
+	catchUp(t, x)
+	if err := os.Truncate(path, int64(len(headerBytes)+len(encoded[0]))); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, fits, err := x.OutlineSince(held, 1, 1<<20)
+	if err != nil {
+		t.Fatalf("OutlineSince projected bodies for a delta over the item limit: %v", err)
+	}
+	if fits || len(changes.Items) != 0 || len(changes.Turns) != 0 {
+		t.Fatalf("over-limit delta: fits = %v, changes = %+v", fits, changes)
+	}
+}
+
+func TestOutlineSinceUsesStoredSizesBeforeProjecting(t *testing.T) {
+	header := outlineHeader()
+	initial := []fixtureLine{entryLine(at(user("first"), 1))}
+	path := writeOutlineFixture(t, header, initial)
+	x := openIndex(t, path, DirFor(path))
+	held := x.meta.Length
+
+	full := fixture{name: "growth", header: header, lines: []fixtureLine{
+		entryLine(at(user("first"), 1)),
+		entryLine(at(assistant(text(strings.Repeat("n", 17<<10))), 2)),
+	}}
+	headerBytes, encoded := full.encode(t)
+	appendBytes(t, path, encoded[1])
+	catchUp(t, x)
+	if err := os.Truncate(path, int64(len(headerBytes)+len(encoded[0]))); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, fits, err := x.OutlineSince(held, 100, 1)
+	if err != nil {
+		t.Fatalf("OutlineSince read a body before consulting its stored outline size: %v", err)
+	}
+	if fits || len(changes.Items) != 0 {
+		t.Fatalf("over-budget delta: fits = %v, changes = %+v", fits, changes)
+	}
+}

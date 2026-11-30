@@ -32,7 +32,6 @@ const (
 
 var (
 	legacyExitFooter = regexp.MustCompile(`\[exit (-?\d+)(?:[^\]\n]*)\]\s*$`)
-	binaryPayload    = regexp.MustCompile(`^\[(image|document): `)
 	outputImagePath  = regexp.MustCompile(`(?i)[A-Za-z0-9_./~+@%=-]+\.(?:png|jpe?g|gif|webp)\b`)
 	notificationOpen = regexp.MustCompile(`<(job|delegate|watch|watch-send)-notification\s+([^>]*)>`)
 	notificationAttr = regexp.MustCompile(`([A-Za-z0-9_:-]+)="([^"]*)"`)
@@ -154,7 +153,7 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 		meta.TaskMutation = boolPointer(mutation)
 		meta.TaskSummary = taskSummary(args)
 	case "delegate", "delegate_send":
-		meta.Delegate = outlineDelegate(item.ToolName, args)
+		meta.Delegate = outlineDelegate(item, args)
 	case "job_status", "job_stop":
 		target := firstNonEmpty(stringArg(args, "target"), stringArg(args, "job_id"))
 		status := jobStatus(item.ToolName, item.Output)
@@ -230,10 +229,12 @@ func OutlineStorageNeeded(item appwire.ThreadItem) bool {
 	return false
 }
 
-// PromoteLegacyExitCode promotes a legacy "[exit N]" footer in a
-// commandExecution item's output onto ExitCode without changing the body.
+// PromoteLegacyExitCode promotes a legacy "[exit N]" footer in a shell
+// command's output onto ExitCode without changing the body. Only a shell
+// process has an exit status; a file tool whose output ends in that text is
+// reading it, not reporting it.
 func PromoteLegacyExitCode(item appwire.ThreadItem) appwire.ThreadItem {
-	if item.ExitCode != nil || item.Type != "commandExecution" {
+	if item.ExitCode != nil || item.Type != "commandExecution" || item.ToolName != "shell" {
 		return item
 	}
 	text := strings.TrimSpace(item.Output)
@@ -388,39 +389,27 @@ func scaffoldEventKind(kind appwire.ThreadItemEventKind) bool {
 // essentialRaw keeps the classifier subfields clients still need after an
 // oversized systemMessage raw is cleared.
 func essentialRaw(raw json.RawMessage) json.RawMessage {
-	var decoded struct {
-		MemoryContext    *MemoryContextDisplay `json:"memoryContext"`
-		Warning          json.RawMessage       `json:"warning"`
-		Compaction       json.RawMessage       `json:"compaction"`
-		PluginLoaded     json.RawMessage       `json:"pluginLoaded"`
-		ApprovalDecision json.RawMessage       `json:"approvalDecision"`
-		RoundTimings     json.RawMessage       `json:"roundTimings"`
-	}
+	var decoded map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		return nil
 	}
-	if decoded.MemoryContext != nil {
-		mc := *decoded.MemoryContext
+	if memoryContext, ok := decoded["memoryContext"]; ok && string(memoryContext) != "null" {
+		var mc MemoryContextDisplay
+		if err := json.Unmarshal(memoryContext, &mc); err != nil {
+			return nil
+		}
 		mc.Content = ""
 		encoded, err := json.Marshal(map[string]MemoryContextDisplay{"memoryContext": mc})
 		if err == nil && len(encoded) <= outlineEssentialRawByteLimit {
 			return encoded
 		}
 	}
-	for _, field := range []struct {
-		key string
-		raw json.RawMessage
-	}{
-		{"warning", decoded.Warning},
-		{"compaction", decoded.Compaction},
-		{"pluginLoaded", decoded.PluginLoaded},
-		{"approvalDecision", decoded.ApprovalDecision},
-		{"roundTimings", decoded.RoundTimings},
-	} {
-		if len(field.raw) == 0 || string(field.raw) == "null" {
+	for _, key := range []string{"warning", "compaction", "pluginLoaded", "approvalDecision", "roundTimings"} {
+		value, ok := decoded[key]
+		if !ok || len(value) == 0 || string(value) == "null" {
 			continue
 		}
-		encoded, err := json.Marshal(map[string]json.RawMessage{field.key: field.raw})
+		encoded, err := json.Marshal(map[string]json.RawMessage{key: value})
 		if err != nil || len(encoded) > outlineEssentialRawByteLimit {
 			continue
 		}
@@ -712,15 +701,44 @@ func taskSummary(args map[string]any) string {
 	return ""
 }
 
-func outlineDelegate(toolName string, args map[string]any) *appwire.OutlineDelegateMeta {
+// outlineDelegate extracts a collapsed delegate row's stable fields. The call
+// arguments describe a pending send; a settled result state, when present,
+// carries the child identity and outcome.
+func outlineDelegate(item appwire.ThreadItem, args map[string]any) *appwire.OutlineDelegateMeta {
 	prompt := firstNonEmpty(stringArg(args, "prompt"), stringArg(args, "message"))
 	meta := &appwire.OutlineDelegateMeta{
-		DelegateID:    firstNonEmpty(stringArg(args, "delegate_id"), stringArg(args, "target"), stringArg(args, "id")),
+		DelegateID:    firstNonEmpty(stringArg(args, "delegate_id"), stringArg(args, "target"), stringArg(args, "to")),
 		PromptPreview: clipBytes(prompt, outlineSummaryTargetClip),
-		Action:        firstNonEmpty(stringArg(args, "action"), toolName),
+		Action:        firstNonEmpty(stringArg(args, "action"), item.ToolName),
 	}
 	if background, ok := args["run_in_background"].(bool); ok {
 		meta.RunningInBackground = background
+	}
+	if len(item.Raw) > 0 {
+		var state struct {
+			DelegateID          string `json:"delegate_id"`
+			TranscriptRef       string `json:"transcript_ref"`
+			Status              string `json:"status"`
+			Reason              string `json:"reason"`
+			Error               string `json:"error"`
+			ExhaustionBudget    string `json:"exhaustion_budget"`
+			ExhaustionLimit     int    `json:"exhaustion_limit"`
+			Action              string `json:"action"`
+			RunningInBackground *bool  `json:"running_in_background"`
+		}
+		if json.Unmarshal(item.Raw, &state) == nil {
+			meta.DelegateID = firstNonEmpty(state.DelegateID, meta.DelegateID)
+			meta.TranscriptRef = state.TranscriptRef
+			meta.Status = state.Status
+			meta.Reason = state.Reason
+			meta.Error = state.Error
+			meta.ExhaustionBudget = state.ExhaustionBudget
+			meta.ExhaustionLimit = state.ExhaustionLimit
+			meta.Action = firstNonEmpty(state.Action, meta.Action)
+			if state.RunningInBackground != nil {
+				meta.RunningInBackground = *state.RunningInBackground
+			}
+		}
 	}
 	if *meta == (appwire.OutlineDelegateMeta{}) {
 		return nil
@@ -773,7 +791,7 @@ func outlineWatchRecords(raw json.RawMessage, args map[string]any) ([]appwire.Ou
 			continue
 		}
 		record := appwire.OutlineWatchRecord{
-			ID:        stringArg(entry, "id"),
+			ID:        stringArg(entry, "watch_id"),
 			State:     watchState(entry),
 			Source:    stringArg(entry, "source"),
 			Condition: firstNonEmpty(stringArg(entry, "condition"), watchCondition(args)),

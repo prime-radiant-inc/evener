@@ -871,6 +871,16 @@ func (b *builder) refreshCommandOutline(record *itemRecord, completer appwire.Th
 		return b.refreshOutline(record)
 	}
 	merged := apptranscript.MergeThreadItems(opener, completer)
+	// Eligibility follows the full merged command. Testing the stripped item
+	// instead would drop the outline for every completed command whose body
+	// is exactly what stripping removes. A stripped opener cannot prove the
+	// size of the body it already cleared, so its own omission keeps the
+	// outline alive.
+	if !apptranscript.OutlineStorageNeeded(merged) && !opener.BodyOmitted {
+		record.Outline = strRef{}
+		record.BodyBytes = 0
+		return nil
+	}
 	stripped := apptranscript.StripToOutline(merged)
 	// A body the opener already omitted is gone from merged.ArgumentsJSON,
 	// so keep its pre-extracted metadata and omitted size.
@@ -880,11 +890,6 @@ func (b *builder) refreshCommandOutline(record *itemRecord, completer appwire.Th
 	}
 	if opener.BodyBytes > stripped.BodyBytes {
 		stripped.BodyBytes = opener.BodyBytes
-	}
-	if !apptranscript.OutlineStorageNeeded(stripped) {
-		record.Outline = strRef{}
-		record.BodyBytes = 0
-		return nil
 	}
 	return b.storeStrippedOutline(stripped, record)
 }

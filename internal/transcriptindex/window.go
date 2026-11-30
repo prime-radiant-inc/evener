@@ -484,9 +484,6 @@ type Changes struct {
 	Turns       []appwire.Turn
 	Incarnation string
 	Length      int64
-	// itemSlots parallels Items with the item-table slot each candidate came
-	// from, so an outline delta can pre-budget against the stored outline.
-	itemSlots []uint64
 }
 
 // ChangedSince returns the items and turns whose record an entry at or past
@@ -507,17 +504,45 @@ func (x *Index) ChangedSince(length int64) (Changes, error) {
 }
 
 func (x *Index) changedSince(length int64) (Changes, error) {
+	itemSlots, turnSlots, err := x.changedSlots(length)
+	if err != nil {
+		return Changes{}, err
+	}
+	changes := Changes{Incarnation: x.meta.Incarnation, Length: x.meta.Length}
+	r := newReader(x)
+	for _, slot := range itemSlots {
+		candidates, err := x.span(r, slot, slot+1)
+		if err != nil {
+			return Changes{}, err
+		}
+		x.attachOutlineMeta(candidates)
+		changes.Items = append(changes.Items, candidates...)
+	}
+	for _, slot := range turnSlots {
+		stamped, err := r.turn(uint32(slot))
+		if err != nil {
+			return Changes{}, x.fail(err)
+		}
+		changes.Turns = append(changes.Turns, stamped.turn)
+	}
+	return changes, nil
+}
+
+// changedSlots returns the item and turn record slots an entry at or past
+// length created or touched, in slot order and each once, without reading any
+// transcript body.
+func (x *Index) changedSlots(length int64) (itemSlots, turnSlots []uint64, err error) {
 	if length < x.meta.UpdatesFrom {
-		return Changes{}, ErrUpdateLogTruncated
+		return nil, nil, ErrUpdateLogTruncated
 	}
 	first, err := x.firstUpdateAt(length)
 	if err != nil {
-		return Changes{}, err
+		return nil, nil, err
 	}
 	items, turns := map[uint64]bool{}, map[uint64]bool{}
 	buf, err := x.updates.read(first, int(x.updates.n-first))
 	if err != nil {
-		return Changes{}, x.fail(err)
+		return nil, nil, x.fail(err)
 	}
 	for at := 0; at < len(buf); at += updateRecordSize {
 		switch update := decodeUpdate(buf[at:]); update.Kind {
@@ -529,39 +554,19 @@ func (x *Index) changedSince(length int64) (Changes, error) {
 	}
 	firstItem, err := x.firstItemCreatedAt(length)
 	if err != nil {
-		return Changes{}, err
+		return nil, nil, err
 	}
 	for slot := firstItem; slot < x.items.n; slot++ {
 		items[slot] = true
 	}
 	firstTurn, err := x.firstTurnCreatedAt(length)
 	if err != nil {
-		return Changes{}, err
+		return nil, nil, err
 	}
 	for slot := firstTurn; slot < x.turns.n; slot++ {
 		turns[slot] = true
 	}
-	changes := Changes{Incarnation: x.meta.Incarnation, Length: x.meta.Length}
-	r := newReader(x)
-	for _, slot := range slices.Sorted(maps.Keys(items)) {
-		candidates, err := x.span(r, slot, slot+1)
-		if err != nil {
-			return Changes{}, err
-		}
-		x.attachOutlineMeta(candidates)
-		changes.Items = append(changes.Items, candidates...)
-		for range candidates {
-			changes.itemSlots = append(changes.itemSlots, slot)
-		}
-	}
-	for _, slot := range slices.Sorted(maps.Keys(turns)) {
-		stamped, err := r.turn(uint32(slot))
-		if err != nil {
-			return Changes{}, x.fail(err)
-		}
-		changes.Turns = append(changes.Turns, stamped.turn)
-	}
-	return changes, nil
+	return slices.Sorted(maps.Keys(items)), slices.Sorted(maps.Keys(turns)), nil
 }
 
 // firstUpdateAt binary-searches the update log for the first update an entry
@@ -1253,7 +1258,7 @@ func (x *Index) OutlineSince(length int64, limit int, byteBudget int) (Changes, 
 			fits = false
 			return nil
 		}
-		delta, err := x.changedSince(length)
+		itemSlots, turnSlots, err := x.changedSlots(length)
 		if errors.Is(err, ErrUpdateLogTruncated) {
 			fits = false
 			return nil
@@ -1261,31 +1266,35 @@ func (x *Index) OutlineSince(length int64, limit int, byteBudget int) (Changes, 
 		if err != nil {
 			return err
 		}
-		if len(delta.Items) > limit {
+		if len(itemSlots) > limit {
 			fits = false
 			return nil
 		}
+		r := newReader(x)
+		prelude := x.preludeCount()
 		bytesUsed := 0
-		outlined := make([]appitempaging.TranscriptItemCandidate, 0, len(delta.Items))
-		for i, candidate := range delta.Items {
-			item := apptranscript.StripToOutline(candidate.Item)
-			size := outlineJSONSize(item)
-			if i < len(delta.itemSlots) {
-				if buf, err := x.items.read(delta.itemSlots[i], 1); err == nil {
-					if record := decodeItem(buf); record.Outline.Len > 0 {
-						size = int(record.Outline.Len)
-					}
-				}
+		outlined := make([]appitempaging.TranscriptItemCandidate, 0, len(itemSlots))
+		for _, slot := range itemSlots {
+			candidate, size, err := x.outlineCandidateAt(r, prelude+slot, nil)
+			if err != nil {
+				return err
 			}
 			if bytesUsed+size > budget {
 				fits = false
 				return nil
 			}
-			candidate.Item = item
 			outlined = append(outlined, candidate)
 			bytesUsed += size
 		}
+		delta := Changes{Incarnation: x.meta.Incarnation, Length: x.meta.Length}
 		delta.Items = outlined
+		for _, slot := range turnSlots {
+			stamped, err := r.turn(uint32(slot))
+			if err != nil {
+				return x.fail(err)
+			}
+			delta.Turns = append(delta.Turns, stamped.turn)
+		}
 		changes = delta
 		return nil
 	})
@@ -1353,17 +1362,19 @@ func (x *Index) CandidatesAt(positions []appwire.ThreadItemPosition) ([]appitemp
 	return found, missing, err
 }
 
-// outlineWindow reads outline candidates ranked [end-limit, end), stopping
-// once byteBudget would be exceeded. At least one candidate is always served.
+// outlineWindow reads outline candidates ranked [end-limit, end), keeping the
+// newest suffix that fits byteBudget so a budgeted page never hides the rows
+// nearest the requested boundary. At least one candidate is always served.
 func (x *Index) outlineWindow(r *reader, end uint64, limit, byteBudget int, flush []appitempaging.TranscriptItemCandidate) (Window, error) {
 	window := Window{Incarnation: x.meta.Incarnation, Length: x.meta.Length}
 	if end == 0 {
 		return window, nil
 	}
 	start := end - min(end, uint64(limit))
+	first := end
 	bytesUsed := 0
-	for rank := start; rank < end; rank++ {
-		candidate, size, err := x.outlineCandidateAt(r, rank, flush)
+	for rank := end; rank > start; rank-- {
+		candidate, size, err := x.outlineCandidateAt(r, rank-1, flush)
 		if err != nil {
 			return Window{}, err
 		}
@@ -1372,8 +1383,10 @@ func (x *Index) outlineWindow(r *reader, end uint64, limit, byteBudget int, flus
 		}
 		window.Candidates = append(window.Candidates, candidate)
 		bytesUsed += size
+		first = rank - 1
 	}
-	window.HasOlder = start > 0
+	slices.Reverse(window.Candidates)
+	window.HasOlder = first > 0
 	return window, nil
 }
 
@@ -1434,10 +1447,11 @@ func (x *Index) outlineItem(r *reader, record itemRecord, turnID string) (appwir
 		if err == nil {
 			var item appwire.ThreadItem
 			if json.Unmarshal(data, &item) == nil {
+				position := appwire.ThreadItemPosition{Entry: record.Entry, Item: record.Part}
+				item.TurnID = turnID
+				item.Position = &position
+				item.TranscriptKey = ItemKey(turnID, position)
 				item.Version = record.Version
-				if item.Position == nil {
-					item.Position = &appwire.ThreadItemPosition{Entry: record.Entry, Item: record.Part}
-				}
 				return item, nil
 			}
 		}

@@ -95,7 +95,11 @@ func diffParity(live, file []appwire.Turn) map[parityDivergence]struct{} {
 	for _, pair := range pairs {
 		l, f := liveItems[pair[0]], fileItems[pair[1]]
 		liveMatched[pair[0]], fileMatched[pair[1]] = true, true
-		for _, field := range differingWireFields(l.item, f.item, nil) {
+		// A live history/updated frame carries Go-extracted outline display
+		// metadata (spec slice 2, 6.1.A) while a full read of the same
+		// recorded item does not; the field serves the client's outline view
+		// and is not part of the full transcript projection compared here.
+		for _, field := range differingWireFields(l.item, f.item, []string{"outlineMeta"}) {
 			add("item-field", paritySubject(l.item), field)
 		}
 		if !slices.Contains(liveTurnTo[l.turn], f.turn) {

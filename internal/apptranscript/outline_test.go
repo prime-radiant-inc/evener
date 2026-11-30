@@ -147,10 +147,14 @@ func TestStripToOutlineSystemMessageRawClassifiers(t *testing.T) {
 			State     string `json:"state"`
 			Truncated bool   `json:"truncated"`
 			Content   string `json:"content"`
-		} `json:"memoryContext"`
+		}
 	}
-	if err := json.Unmarshal(got.Raw, &decoded); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(got.Raw, &fields); err != nil {
 		t.Fatalf("Raw does not decode: %v: %s", err, got.Raw)
+	}
+	if err := json.Unmarshal(fields["memoryContext"], &decoded.MemoryContext); err != nil {
+		t.Fatalf("memoryContext does not decode: %v", err)
 	}
 	mc := decoded.MemoryContext
 	if mc.Scope != "personal" || mc.State != "current" || !mc.Truncated || mc.Content != "" {
@@ -358,7 +362,7 @@ func TestExtractOutlineMetaTaskMutationAndWatch(t *testing.T) {
 		t.Fatalf("TaskSummary = %q", meta.TaskSummary)
 	}
 
-	watchRaw := json.RawMessage(`{"watches":[{"id":"w1","watching":true,"source":"shell","condition":"output_match: done","deliveries":2}],"recent_watches":[{"id":"w0","source":"shell","end_reason":"fired"}]}`)
+	watchRaw := json.RawMessage(`{"watches":[{"watch_id":"w1","watching":true,"source":"shell","condition":"output_match: done","deliveries":2}],"recent_watches":[{"watch_id":"w0","source":"shell","end_reason":"fired"}]}`)
 	watch := appwire.ThreadItem{Type: "commandExecution", ToolName: "job_watch", Raw: watchRaw}
 	meta = ExtractOutlineMeta(watch)
 	if meta == nil || len(meta.WatchRecords) != 2 {
@@ -372,5 +376,78 @@ func TestExtractOutlineMetaTaskMutationAndWatch(t *testing.T) {
 	}
 	if meta.WatchSummary == "" || meta.WatchHasBody == nil {
 		t.Fatalf("WatchSummary/WatchHasBody = %q/%v", meta.WatchSummary, meta.WatchHasBody)
+	}
+
+	created := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "job_watch",
+		ArgumentsJSON: `{"source":"job_1","output_match":"done"}`,
+		Raw:           json.RawMessage(`{"watch_id":"w2","source":"job_1","watching":true,"output_match":"done"}`),
+	}
+	createdMeta := ExtractOutlineMeta(created)
+	if createdMeta == nil || len(createdMeta.WatchRecords) != 1 {
+		t.Fatalf("create WatchRecords = %+v", createdMeta)
+	}
+	if rec := createdMeta.WatchRecords[0]; rec.ID != "w2" || rec.State != "watching" {
+		t.Fatalf("create watch record = %+v", rec)
+	}
+}
+
+func TestExtractOutlineMetaDelegateResultState(t *testing.T) {
+	args := `{"to":"dlg_7","message":"audit the parser"}`
+	raw := json.RawMessage(`{"delegate_id":"dlg_7","transcript_ref":"<host>:child","status":"completed","action":"send","running_in_background":false,"exhaustion_budget":"turns","exhaustion_limit":12,"reason":"done"}`)
+	item := appwire.ThreadItem{Type: "commandExecution", ToolName: "delegate_send", ArgumentsJSON: args, Raw: raw}
+	meta := ExtractOutlineMeta(item)
+	if meta == nil || meta.Delegate == nil {
+		t.Fatalf("Delegate = %+v", meta)
+	}
+	delegate := meta.Delegate
+	if delegate.DelegateID != "dlg_7" || delegate.TranscriptRef != "<host>:child" ||
+		delegate.Status != "completed" || delegate.Action != "send" ||
+		delegate.ExhaustionBudget != "turns" || delegate.ExhaustionLimit != 12 {
+		t.Fatalf("delegate = %+v", delegate)
+	}
+	if delegate.PromptPreview == "" {
+		t.Fatal("PromptPreview is empty for a completed send")
+	}
+
+	pending := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "delegate_send",
+		ArgumentsJSON: `{"to":"dlg_8","message":"wait for me","run_in_background":true}`,
+	}
+	pendingMeta := ExtractOutlineMeta(pending)
+	if pendingMeta == nil || pendingMeta.Delegate == nil {
+		t.Fatalf("pending Delegate = %+v", pendingMeta)
+	}
+	if pendingMeta.Delegate.DelegateID != "dlg_8" || !pendingMeta.Delegate.RunningInBackground {
+		t.Fatalf("pending delegate = %+v", pendingMeta.Delegate)
+	}
+
+	create := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "delegate",
+		ArgumentsJSON: `{"prompt":"map the package","run_in_background":true}`,
+		Raw:           json.RawMessage(`{"delegate_id":"dlg_9","transcript_ref":"child_ref","status":"running"}`),
+	}
+	createMeta := ExtractOutlineMeta(create)
+	if createMeta == nil || createMeta.Delegate == nil {
+		t.Fatalf("create Delegate = %+v", createMeta)
+	}
+	if createMeta.Delegate.DelegateID != "dlg_9" || createMeta.Delegate.TranscriptRef != "child_ref" ||
+		createMeta.Delegate.Status != "running" || !createMeta.Delegate.RunningInBackground {
+		t.Fatalf("create delegate = %+v", createMeta.Delegate)
+	}
+}
+
+func TestStripToOutlineDoesNotPromoteReadFileExitFooter(t *testing.T) {
+	read := appwire.ThreadItem{Type: "commandExecution", ToolName: "read_file", Output: "log line\n[exit 3]"}
+	if got := StripToOutline(read); got.ExitCode != nil {
+		t.Fatalf("read_file ExitCode = %d, want nil", *got.ExitCode)
+	}
+	shell := appwire.ThreadItem{Type: "commandExecution", ToolName: "shell", Output: "log line\n[exit 3]"}
+	got := StripToOutline(shell)
+	if got.ExitCode == nil || *got.ExitCode != 3 {
+		t.Fatalf("shell ExitCode = %v, want 3", got.ExitCode)
 	}
 }
