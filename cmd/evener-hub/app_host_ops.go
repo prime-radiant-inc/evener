@@ -568,14 +568,6 @@ func pushPlanStrategy(probe hubcore.HostRuntimeProbe) *planStrategy {
 	}
 }
 
-func attachedPlanRefusal(reason, msg string) (*planStrategy, *appwire.HostPlanResult, error) {
-	refusal, err := planNoToken(reason, msg, true, "")
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, &refusal, nil
-}
-
 // chooseAttachedStrategy picks the deploy path for an attached, probed host.
 // A controller build that serves the host's platform is always the push path;
 // otherwise a published channel installs through the remote installer and
@@ -585,18 +577,9 @@ func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMint
 		return pushPlanStrategy(in.probe), nil, nil
 	}
 	channel := buildinfo.BuildChannel()
-	if !publishedChannel(channel) {
-		return attachedPlanRefusal(appwire.HostPlanReasonCrossPlatformNoSource,
-			noCrossPlatformSourceMessage(in.entry.Name, in.facts.OS, in.facts.Arch))
-	}
-	revision, err := m.installerRevision(ctx, channel)
-	if err != nil {
-		return attachedPlanRefusal(appwire.HostPlanReasonRefreshFailed,
-			fmt.Sprintf("resolving host %q's %s channel tip failed: %v", in.entry.Name, channel, err))
-	}
-	if revision == "" {
-		return attachedPlanRefusal(appwire.HostPlanReasonCrossPlatformNoSource,
-			fmt.Sprintf("host %q's %s channel cannot name the build to install", in.entry.Name, channel))
+	revision, refusal := m.resolvePublishedChannelRevision(ctx, in.entry.Name, channel, in.facts.OS, in.facts.Arch, true)
+	if refusal != nil {
+		return nil, refusal, nil
 	}
 	restartFollows := true
 	if !channelAllowsTipMove(channel) {
@@ -611,6 +594,33 @@ func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMint
 		targetRevision: revision,
 		restartFollows: restartFollows,
 	}, nil, nil
+}
+
+// resolvePublishedChannelRevision validates a cross-platform published channel
+// and resolves its target revision, returning a no-token refusal when no
+// publishable source or tip is available.
+func (m *hubHostManager) resolvePublishedChannelRevision(ctx context.Context, name, channel, osName, arch string, attached bool) (string, *appwire.HostPlanResult) {
+	noToken := func(reason, message string) (string, *appwire.HostPlanResult) {
+		res, _ := planNoToken(reason, message, attached, "")
+		return "", &res
+	}
+	if !publishedChannel(channel) {
+		return noToken(appwire.HostPlanReasonCrossPlatformNoSource, noCrossPlatformSourceMessage(name, osName, arch))
+	}
+	if channelAllowsTipMove(channel) && m.cfg.checkChannelTip == nil {
+		return noToken(appwire.HostPlanReasonCrossPlatformNoSource,
+			fmt.Sprintf("host %q's %s channel tip cannot be resolved because no channel-tip check is wired", name, channel))
+	}
+	revision, err := m.installerRevision(ctx, channel)
+	if err != nil {
+		return noToken(appwire.HostPlanReasonRefreshFailed,
+			fmt.Sprintf("resolving host %q's %s channel tip failed: %v", name, channel, err))
+	}
+	if revision == "" {
+		return noToken(appwire.HostPlanReasonCrossPlatformNoSource,
+			fmt.Sprintf("host %q's %s channel cannot name the build to install", name, channel))
+	}
+	return revision, nil
 }
 
 // installerRevision names the revision an installer deploy must install: the
@@ -691,14 +701,15 @@ func (m *hubHostManager) legacyTargetFor(ctx context.Context, entry hostreg.Host
 	if strings.TrimSpace(entry.EvenerPath) != "" {
 		return sshconn.DeployRunTargetFor(entry, facts.Home)
 	}
+	var discovered string
 	if m.cfg.discoverLegacyTarget != nil {
-		if candidate := strings.TrimSpace(m.cfg.discoverLegacyTarget(ctx, entry)); candidate != "" && path.IsAbs(candidate) {
-			if target, err := sshconn.DeployRunTargetFor(hostreg.Host{Name: entry.Name, EvenerPath: candidate}, facts.Home); err == nil {
-				return target, nil
-			}
-		}
+		discovered = m.cfg.discoverLegacyTarget(ctx, entry, facts)
 	}
-	if candidate := strings.TrimSpace(facts.EvenerPath); candidate != "" && path.IsAbs(candidate) {
+	for _, raw := range []string{discovered, facts.EvenerPath} {
+		candidate := strings.TrimSpace(raw)
+		if candidate == "" || !path.IsAbs(candidate) {
+			continue
+		}
 		if target, err := sshconn.DeployRunTargetFor(hostreg.Host{Name: entry.Name, EvenerPath: candidate}, facts.Home); err == nil {
 			return target, nil
 		}
@@ -731,27 +742,11 @@ func (m *hubHostManager) mintLegacyUpgrade(ctx context.Context, name string, in 
 	}
 	if !m.willPushTarget(in.facts.OS, in.facts.Arch) {
 		channel := buildinfo.BuildChannel()
-		if !publishedChannel(channel) {
-			return planNoToken(appwire.HostPlanReasonCrossPlatformNoSource,
-				noCrossPlatformSourceMessage(name, in.facts.OS, in.facts.Arch),
-				in.attached, "")
+		revision, refusal := m.resolvePublishedChannelRevision(ctx, name, channel, in.facts.OS, in.facts.Arch, in.attached)
+		if refusal != nil {
+			return *refusal, nil
 		}
 		strategy.channel = channel
-		if channelAllowsTipMove(strategy.channel) && m.cfg.checkChannelTip == nil {
-			return planNoToken(appwire.HostPlanReasonCrossPlatformNoSource,
-				fmt.Sprintf("host %q's %s channel tip cannot be resolved because no channel-tip check is wired", name, strategy.channel),
-				in.attached, "")
-		}
-		revision, err := m.installerRevision(ctx, strategy.channel)
-		if err != nil {
-			return planNoToken(appwire.HostPlanReasonRefreshFailed,
-				fmt.Sprintf("resolving host %q's %s channel tip failed: %v", name, strategy.channel, err), in.attached, "")
-		}
-		if revision == "" {
-			return planNoToken(appwire.HostPlanReasonCrossPlatformNoSource,
-				fmt.Sprintf("host %q's %s channel cannot name the build to install", name, strategy.channel),
-				in.attached, "")
-		}
 		strategy.targetRevision = revision
 	}
 	if in.target == "" {

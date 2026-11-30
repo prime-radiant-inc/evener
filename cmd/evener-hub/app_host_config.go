@@ -202,7 +202,7 @@ type hostManagerConfig struct {
 	restartLegacyHostWithResult func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (sshconn.RestartResult, error)
 	// discoverLegacyTarget resolves a pre-endpoint host's running or PATH
 	// executable when its registration names no evener_path; "" means not discovered.
-	discoverLegacyTarget func(ctx context.Context, host hostreg.Host) string
+	discoverLegacyTarget func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) string
 	// legacyPreflight is the channel-free SSH preflight the legacy upgrade
 	// path runs under the held gate. Nil makes the legacy arm unavailable.
 	legacyPreflight func(ctx context.Context, host hostreg.Host) (sshconn.Preflight, error)
@@ -428,10 +428,10 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.deployHostWithSpec = manager.DeployForOperationWithSpec
 		m.cfg.restartHostWithResult = manager.RestartWithResultForOperation
 		m.cfg.restartLegacyHostWithResult = manager.RestartLegacyWithResultForOperation
-		m.cfg.discoverLegacyTarget = func(ctx context.Context, host hostreg.Host) string {
+		m.cfg.discoverLegacyTarget = func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) string {
 			discoverCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
 			defer cancel()
-			if running := manager.DiscoverLegacyRunningTarget(discoverCtx, host, sshconn.Preflight{}); running != "" {
+			if running := manager.DiscoverLegacyRunningTarget(discoverCtx, host, facts); running != "" {
 				return running
 			}
 			if discoverCtx.Err() != nil {

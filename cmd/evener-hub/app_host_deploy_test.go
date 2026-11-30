@@ -3525,7 +3525,7 @@ func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
 		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
 			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops"}, sshconn.ErrEndpointMigration
 		}
-		m.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host) string { return discoveredPath }
+		m.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) string { return discoveredPath }
 		var gotSpec sshconn.DeployTargetSpec
 		var legacyRestarts atomic.Int64
 		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
@@ -3587,7 +3587,7 @@ func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
 		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
 			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops"}, nil
 		}
-		m.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host) string { return discoveredPath }
+		m.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) string { return discoveredPath }
 		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, _ sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
 			afterFacts := facts
 			afterFacts.Version = buildinfo.Version()

@@ -93,7 +93,7 @@ func parseLaunchdDefinition(out []byte) (launchdDefinition, error) {
 }
 
 func (m *Manager) launchdOwners(ctx context.Context, host hostreg.Host, facts Preflight, selectedPID ...string) (map[supervisor]launchdDefinition, error) {
-	defs, _, err := m.launchdOwnersWithPIDs(ctx, host, facts, selectedPID...)
+	defs, _, err := m.launchdOwnersWithPIDs(ctx, host, facts, false, selectedPID...)
 	return defs, err
 }
 
@@ -111,7 +111,7 @@ func parseLaunchdPIDs(out []byte) map[string]struct{} {
 	return pids
 }
 
-func (m *Manager) launchdOwnersWithPIDs(ctx context.Context, host hostreg.Host, facts Preflight, selectedPID ...string) (map[supervisor]launchdDefinition, map[string]struct{}, error) {
+func (m *Manager) launchdOwnersWithPIDs(ctx context.Context, host hostreg.Host, facts Preflight, collectPIDs bool, selectedPID ...string) (map[supervisor]launchdDefinition, map[string]struct{}, error) {
 	if !isNumericUID(facts.UID) {
 		return nil, nil, fmt.Errorf("%w: launchd UID unavailable", errOwnerEvidence)
 	}
@@ -119,7 +119,10 @@ func (m *Manager) launchdOwnersWithPIDs(ctx context.Context, host hostreg.Host, 
 	if err != nil {
 		return nil, nil, err
 	}
-	launchdPIDs := parseLaunchdPIDs(out)
+	var launchdPIDs map[string]struct{}
+	if collectPIDs {
+		launchdPIDs = parseLaunchdPIDs(out)
+	}
 	live, dormant := parseLaunchdHubs(out)
 	listing := string(out)
 	defs := map[supervisor]launchdDefinition{}
@@ -171,7 +174,7 @@ func (m *Manager) resolveDarwinOwnerWithMode(ctx context.Context, host hostreg.H
 	if report.Running != nil {
 		selectedPID = []string{strconv.Itoa(report.Running.PID)}
 	}
-	defs, launchdPIDs, err := m.launchdOwnersWithPIDs(ctx, host, facts, selectedPID...)
+	defs, launchdPIDs, err := m.launchdOwnersWithPIDs(ctx, host, facts, allowLegacyPredecessor, selectedPID...)
 	if err != nil {
 		return selectedOwner{}, err
 	}

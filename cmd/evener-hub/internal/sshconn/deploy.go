@@ -1525,12 +1525,17 @@ func (m *Manager) DiscoverLegacyRunningTarget(ctx context.Context, host hostreg.
 	}
 	candidates := m.supervisedHubPIDs(ctx, host, facts)
 	candidates = append(candidates, m.processHubPIDs(ctx, host)...)
+	seenPID := make(map[string]struct{}, len(candidates))
 	foundCanonical := ""
 	foundInstall := ""
 	for _, pid := range candidates {
 		if _, err := numericPID(pid); err != nil {
 			continue
 		}
+		if _, seen := seenPID[pid]; seen {
+			continue
+		}
+		seenPID[pid] = struct{}{}
 		if err := m.checkHubOwner(ctx, host, pid); err != nil {
 			continue
 		}
