@@ -253,7 +253,15 @@ export function useTranscriptViewRegistration(
         if (!confirmScrollOffset()) return;
         pending.anchorRestored = true;
       } else {
-        const current = measured.find((position) => position.id === restored.id);
+        // A closed intent or quiet-yield group mounts only its summary, which
+        // stands in for every member. A prepend that replaces the leader makes
+        // the capture's old leader id exist only in that summary's member
+        // aliases. Its own id is one of the members, so a capture taken on the
+        // summary keeps its exact offset, while a capture taken on a now-hidden
+        // member lands at the summary's visible edge.
+        const current =
+          measured.find((position) => position.id === restored.id) ??
+          measured.find((position) => position.members?.includes(restored.id) === true);
         if (current) {
           if (!current.height || current.height <= 0) return;
           // A member can disappear inside a group that folded or closed around
@@ -265,8 +273,12 @@ export function useTranscriptViewRegistration(
           // keep the captured offset whenever the member itself is mounted.
           const resolvedAnchor =
             anchor === undefined ? undefined : positionForAnchor(anchor, candidates, currentOptions.settlement);
+          const mountedSummary = current.id !== restored.id;
+          const capturedOnSummary = anchor?.members?.includes(anchor.id) === true;
           const fellBackToGroup =
-            mountedMember === undefined && resolvedAnchor?.members !== undefined && restored.id === resolvedAnchor.id;
+            mountedMember === undefined &&
+            !capturedOnSummary &&
+            (mountedSummary || (resolvedAnchor?.members !== undefined && restored.id === resolvedAnchor.id));
           const sameSource =
             mountedMember !== undefined ||
             (!fellBackToGroup &&

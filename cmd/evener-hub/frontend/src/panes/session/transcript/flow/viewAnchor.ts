@@ -34,6 +34,9 @@ export interface ViewAnchor {
   sourceIndex: number;
   offset: number;
   isMessage: boolean;
+  /** Entry ids a closed group summary stands in for (TurnBlock's
+   * data-view-anchor-members). Its own id is one of them. */
+  members?: readonly string[];
 }
 
 export interface RestoredViewAnchor {
@@ -55,6 +58,7 @@ export function captureTopAnchor(position: ViewAnchorPosition): ViewAnchor {
     sourceIndex: position.sourceIndex,
     offset: position.offset,
     isMessage: position.isMessage,
+    ...(position.members ? { members: position.members } : {}),
   };
 }
 

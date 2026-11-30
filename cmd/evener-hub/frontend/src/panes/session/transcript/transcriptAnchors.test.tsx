@@ -1178,6 +1178,174 @@ test("an expanded intent group keeps the reading action when an older page prepe
   }
 });
 
+test("a collapsed quiet-yield group keeps the reader's summary when an older page prepends into its leader", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 0],
+    entryBoxes: {
+      '[data-view-anchor-id="item_turn_q1"]': { top: 100, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const quietTurn = (id: string): TurnModel => ({
+    id,
+    status: "completed",
+    items: [
+      {
+        id: `item_${id}`,
+        turnId: id,
+        type: "systemMessage",
+        text: "quiet-sentinel",
+        eventKind: "quiet_yield",
+        status: "completed",
+      },
+    ],
+  });
+  const base = makeTranscriptPreviewModel();
+  const body = (turns: TurnModel[]) => (
+    <TranscriptBody
+      model={{ ...base, turns }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+      surface="readOnly"
+      disclosureScope="quiet-summary-prepend"
+      viewId="quiet-summary-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body([quietTurn("turn_q1"), quietTurn("turn_q2")]));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    const readingSummary = () => port.querySelector<HTMLElement>('[data-view-anchor-id="item_turn_q1"]');
+    await act(async () => {
+      port.scrollTop = 120;
+      fireEvent.scroll(port);
+    });
+    expect(readingSummary()?.getBoundingClientRect().top).toBe(-20);
+    expect(captureTranscriptView("quiet-summary-prepend")).toMatchObject({
+      anchorId: "item_turn_q1",
+      anchorOffset: -20,
+    });
+    expect((screen.getByTestId("quiet-yield-group") as HTMLDetailsElement).open).toBe(false);
+
+    // The older page adds an earlier quiet yield to the same collapsed group.
+    // The summary now wears the new leader's id while the capture still names
+    // the old leader, which only exists as a member alias of the summary.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="item_turn_q0"]': { top: 100, height: 40 },
+    };
+    mounted.rerender(body([quietTurn("turn_q0"), quietTurn("turn_q1"), quietTurn("turn_q2")]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+
+    const grown = screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
+    expect(grown.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe(
+      "quiet-yield-group:item_turn_q0",
+    );
+    expect(grown.open).toBe(false);
+    expect(port.scrollTop).toBe(120);
+    expect(port.querySelector<HTMLElement>('[data-view-anchor-id="item_turn_q0"]')?.getBoundingClientRect().top).toBe(
+      -20,
+    );
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("a collapsed intent group keeps the reader's summary when an older page prepends into its leader", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 0],
+    entryBoxes: {
+      // readAnchorPositions measures a closed intent group by its summary.
+      '[data-testid="intent-group"] > summary': { top: 100, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const intentCall = (id: string, description: string): ItemModel => ({
+    id,
+    turnId: "turn_intent",
+    type: "commandExecution",
+    text: "",
+    toolName: "read_file",
+    description,
+    status: "completed",
+  });
+  const turn = (items: ItemModel[]): TurnModel => ({ id: "turn_intent", status: "completed", items });
+  const base = makeTranscriptPreviewModel();
+  const body = (items: ItemModel[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [turn(items)] }}
+      config={makeTranscriptDisplayConfig({
+        kind: "custom",
+        toolIntent: true,
+        toolCalls: false,
+        reasoning: false,
+        expandByDefault: false,
+        thinkingOpenByDefault: false,
+      })}
+      surface="readOnly"
+      disclosureScope="intent-summary-prepend"
+      viewId="intent-summary-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body([intentCall("tool_b", "Two")]));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    const readingSummary = () => screen.getByTestId("intent-group").querySelector<HTMLElement>(":scope > summary");
+    await act(async () => {
+      port.scrollTop = 120;
+      fireEvent.scroll(port);
+    });
+    expect(readingSummary()?.getBoundingClientRect().top).toBe(-20);
+    expect(captureTranscriptView("intent-summary-prepend")).toMatchObject({
+      anchorId: "intent:tool_b",
+      anchorOffset: -20,
+    });
+    expect((screen.getByTestId("intent-group") as HTMLDetailsElement).open).toBe(false);
+
+    // The older page adds an action ahead of the group's leader, so the closed
+    // summary moves to the new leader's id and keeps the old one as a member.
+    mounted.rerender(body([intentCall("tool_a", "One"), intentCall("tool_b", "Two")]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+
+    const grown = screen.getByTestId("intent-group") as HTMLDetailsElement;
+    expect(grown.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe(
+      "intent-group:intent:tool_a",
+    );
+    expect(grown.open).toBe(false);
+    expect(port.scrollTop).toBe(120);
+    expect(readingSummary()?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
 // A width reflow must restore the call the reader is looking at, not the
 // expanded run's summary above it. The run's static anchor is the only one the
 // inventory knows, so the mounted member anchor has to win.
