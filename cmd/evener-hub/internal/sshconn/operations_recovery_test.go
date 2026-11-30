@@ -374,16 +374,19 @@ func TestInPlaceRestartLifecycle(t *testing.T) {
 
 	seed := func() {
 		m.storePendingRestart(host.Name, pendingRestartState{
-			deployment: true, restart: true, expectedVersion: "tipsha1234",
+			deployment: true, restart: true, writeAcknowledged: true, expectedVersion: "tipsha1234",
 			installTarget: host.EvenerPath,
+			replaced:      hubIdentity{version: "oldsha", startedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
 		})
 	}
 	attempt := &ensureAttempt{
-		m:      m,
-		ctx:    t.Context(),
-		host:   host,
-		facts:  Preflight{OS: "linux", Arch: "amd64", Protocol: appwire.ProtocolVersion},
-		report: hubendpoint.Report{State: "running"},
+		m:            m,
+		ctx:          t.Context(),
+		host:         host,
+		facts:        Preflight{OS: "linux", Arch: "amd64", Protocol: appwire.ProtocolVersion, Version: "tipsha1234"},
+		report:       hubendpoint.Report{State: "running"},
+		runningKnown: true,
+		running:      hubIdentity{version: "tipsha1234", startedAt: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)},
 	}
 	seed()
 	if ch, err := attempt.attachLive(); err != nil || ch != nil {
@@ -394,6 +397,15 @@ func TestInPlaceRestartLifecycle(t *testing.T) {
 	}
 	if pending := m.pendingRestart(host.Name); !pending.inPlaceDispatched || !pending.active() || !pending.deployment {
 		t.Fatalf("after MarkInPlaceRestartDispatched: %+v, want the intent preserved and marked dispatched", pending)
+	}
+	// settlePending must NOT clear an in-place deployment intent during reattach
+	// even when the endpoint report already shows the new build and start time:
+	// the operation clears or converts the intent only after AppWire verification.
+	if err := attempt.settlePending(); err != nil {
+		t.Fatalf("settlePending while in-place restart is dispatched: %v", err)
+	}
+	if pending := m.pendingRestart(host.Name); !pending.inPlaceDispatched || !pending.active() || !pending.deployment {
+		t.Fatalf("settlePending cleared or altered in-place deployment intent before AppWire verification: %+v", pending)
 	}
 	stoppedAttempt := &ensureAttempt{
 		m:      m,

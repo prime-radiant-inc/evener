@@ -595,6 +595,11 @@ func (a *ensureAttempt) collectFacts() error {
 // the host now proves.
 func (a *ensureAttempt) settlePending() error {
 	m, host, facts := a.m, a.host, a.facts
+	if m.pendingRestart(host.Name).inPlaceDispatched {
+		// The operation that dispatched an in-place restart owns settling or
+		// retaining its deployment intent after AppWire verification.
+		return nil
+	}
 	var err error
 	if pending := m.pendingRestart(host.Name); pending.deployment {
 		if a.preflight.launchErr != nil && !facts.ExecutableMissing {

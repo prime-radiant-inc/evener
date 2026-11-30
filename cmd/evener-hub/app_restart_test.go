@@ -142,6 +142,108 @@ func TestHubRestartRefusesRepointedMalformedConfigSymlink(t *testing.T) {
 	}
 }
 
+func TestHubRestartForwardsAddrOverrideToEndpointValidation(t *testing.T) {
+	setBuild(t, "abc1234", "release")
+	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
+
+	previousSupported := hubRestartSupported
+	hubRestartSupported = func() bool { return true }
+	t.Cleanup(func() { hubRestartSupported = previousSupported })
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "hub.toml")
+	if err := os.WriteFile(cfgPath, []byte("hub_state_root = \""+filepath.Join(dir, "state")+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("abs repo root: %v", err)
+	}
+	bin := filepath.Join(liveStackBinaries(t, repoRoot), "evener")
+	previousPath := hubLaunchEntrypoint
+	hubLaunchEntrypoint = bin
+	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	previousLaunchErr := errHubLaunchEntrypoint
+	errHubLaunchEntrypoint = nil
+	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
+
+	// Empty EVENER_HUB_LISTEN_ADDR is invalid when no --addr flag overrides it,
+	// but startup accepts a valid --addr override under flag > env > config
+	// precedence. Staged endpoint validation must honor that same --addr.
+	t.Setenv("EVENER_HUB_LISTEN_ADDR", "")
+
+	cases := []struct {
+		name           string
+		ctx            context.Context
+		procArgs       []string
+		boundAddr      string
+		bindEphemeral  bool
+		wantEndpoint   []string
+		wantRestartArg string
+	}{
+		{
+			name:           "direct browser explicit --addr overrides empty env",
+			ctx:            context.Background(),
+			procArgs:       []string{bin, "hub", "--config", cfgPath, "--addr", "127.0.0.1:19180"},
+			wantEndpoint:   []string{"hub", "endpoint", "--json", "--config=" + cfgPath, "--addr=127.0.0.1:19180"},
+			wantRestartArg: "127.0.0.1:19180",
+		},
+		{
+			name:           "direct browser ephemeral :0 forwards bound port",
+			ctx:            context.Background(),
+			procArgs:       []string{bin, "hub", "--config=" + cfgPath, "-addr=127.0.0.1:0"},
+			boundAddr:      "127.0.0.1:43210",
+			bindEphemeral:  true,
+			wantEndpoint:   []string{"hub", "endpoint", "--json", "--config=" + cfgPath, "--addr=127.0.0.1:43210"},
+			wantRestartArg: "127.0.0.1:43210",
+		},
+		{
+			name:           "bridge origin ephemeral :0 keeps port zero",
+			ctx:            withHostRoutingOrigin(context.Background(), hostRoutingOriginBridge),
+			procArgs:       []string{bin, "hub", "--config", cfgPath, "--addr", "127.0.0.1:0"},
+			boundAddr:      "127.0.0.1:43210",
+			bindEphemeral:  true,
+			wantEndpoint:   []string{"hub", "endpoint", "--json", "--config=" + cfgPath, "--addr=127.0.0.1:0"},
+			wantRestartArg: "127.0.0.1:0",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hubUpdateMu = sync.Mutex{}
+			prevArgs := hubProcessArgs
+			hubProcessArgs = func() []string { return tc.procArgs }
+			t.Cleanup(func() { hubProcessArgs = prevArgs })
+			prevBound, prevEph := hubBoundAddr, hubBindWasEphemeral
+			hubBoundAddr, hubBindWasEphemeral = tc.boundAddr, tc.bindEphemeral
+			t.Cleanup(func() { hubBoundAddr, hubBindWasEphemeral = prevBound, prevEph })
+
+			var scheduledArgs []string
+			prevSchedule := scheduleHubRestartOnly
+			scheduleHubRestartOnly = func(_ context.Context, _ restartPin, _ string, args []string) {
+				scheduledArgs = append([]string(nil), args...)
+			}
+			t.Cleanup(func() { scheduleHubRestartOnly = prevSchedule })
+
+			resp, err := hubRestart(tc.ctx, appwire.HubRestartParams{})
+			if err != nil {
+				t.Fatalf("hubRestart(%s): %v", tc.name, err)
+			}
+			if !resp.Restarting {
+				t.Fatalf("resp.Restarting = false, want true")
+			}
+			if !strings.Contains(strings.Join(scheduledArgs, " "), tc.wantRestartArg) {
+				t.Fatalf("scheduledArgs = %q, want %q", scheduledArgs, tc.wantRestartArg)
+			}
+			restartArgs := hubRestartArgsForOrigin(tc.ctx, hubProcessArgs())
+			gotEndpoint := hubEndpointCommandArgs(restartArgs)
+			if strings.Join(gotEndpoint, "\x00") != strings.Join(tc.wantEndpoint, "\x00") {
+				t.Fatalf("hubEndpointCommandArgs(%q) = %q, want %q", restartArgs, gotEndpoint, tc.wantEndpoint)
+			}
+		})
+	}
+}
+
 func TestHubRestartRefusesHangingTarget(t *testing.T) {
 	previousSupported := hubRestartSupported
 	hubRestartSupported = func() bool { return true }

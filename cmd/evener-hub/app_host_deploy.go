@@ -912,7 +912,7 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 		return err
 	}
 	if skipOwnerProbe {
-		if dispatched, err := m.hubAssistedRestart(r.ctx, id, r.work, plan, entry, afterDeploy, targetPath, beforeMutation); err != nil {
+		if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, afterDeploy, targetPath, beforeMutation); err != nil {
 			return err
 		} else if dispatched {
 			return nil
@@ -997,42 +997,20 @@ func operationHolder(id string) hostops.Holder {
 	return hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}
 }
 
-// reconcileTimedOutRestart checks whether a timed-out evener/hub/restart RPC
-// dropped the attached bridge (proceed=true, so verify reattaches on a fresh
-// bridge), proved via the original bridge that the predecessor is still
-// serving so SSH fallback is safe (proceed=false, err=nil), or left the host
-// unreconciled (err!=nil). The original bridge client is bound to one WebSocket
-// for its lifetime, so exec always closes it rather than answering as a
-// successor on the same client.
-func (m *hubHostManager) reconcileTimedOutRestart(ctx context.Context, entry hostreg.Host, work opWork, plan *opPlan, client *appwire.Client, lost <-chan struct{}, rpcTimeout time.Duration, rpcErr error) (proceed bool, err error) {
-	if channelClosed(lost) {
-		return true, nil
-	}
-	if m.cfg.planProbe != nil && plan.beforeProbe.ProcessStartTime != nil {
-		probeCtx, cancelProbe := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-		probe, probeErr := m.probeForOperation(probeCtx, entry, client, hostops.ProbeEpoch{BootID: work.epoch.BootID, OpSeq: work.epoch.OpSeq})
-		cancelProbe()
-		if probeErr == nil && probe.ProcessStartTime != nil && probe.ProcessStartTime.Equal(*plan.beforeProbe.ProcessStartTime) {
-			if channelClosed(lost) {
-				return true, nil
-			}
-			return false, nil
-		}
-	}
-	if channelClosed(lost) {
-		return true, nil
-	}
-	return false, fmt.Errorf("%w: host %q's in-place restart request timed out after %s: %w", sshconn.ErrRestart, entry.Name, rpcTimeout, rpcErr)
+func isRequestNotSent(err error) bool {
+	_, ok := errors.AsType[appwire.RequestNotSentError](err)
+	return ok
 }
 
 // hubAssistedRestart asks an attached remote hub to exec its replacement
 // binary in place, waits for the channel to drop, and marks any active pending
 // deployment intent dispatched before reattach. Callers have already verified
-// that the install target matches the serving hub's launch path. Unsupported
-// refusals and a channel that fails to drop leave the SSH fallback intact; a
-// concurrent remote update fails without stomping it, and a timed-out RPC
-// reconciles the serving process before deciding whether SSH fallback is safe.
-func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work opWork, plan *opPlan, entry hostreg.Host, facts sshconn.Preflight, checkPath string, beforeMutation func() error) (bool, error) {
+// that the install target matches the serving hub's launch path. Explicit
+// unsupported responses and requests AppWire proves were never sent leave the
+// SSH fallback intact; accepted or ambiguous requests wait for channel loss and
+// report an uncertain outcome without blind SSH fallback when the bridge stays
+// open.
+func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, plan *opPlan, entry hostreg.Host, facts sshconn.Preflight, checkPath string, beforeMutation func() error) (bool, error) {
 	if m.cfg.restartHub == nil {
 		return false, nil
 	}
@@ -1066,30 +1044,40 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work
 	timedOut := errors.Is(rpcCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancelRPC()
 	switch {
-	case timedOut:
-		var proceed bool
-		proceed, err = m.reconcileTimedOutRestart(ctx, entry, work, plan, client, lost, rpcTimeout, err)
-		if err != nil || !proceed {
-			return false, err
+	case err != nil && isRequestNotSent(err):
+		if ctx.Err() != nil {
+			return false, ctx.Err()
 		}
-	case err != nil && appwire.IsTransportFailure(err):
-		// The request may have reached the host before the transport ended;
-		// the drop wait decides, and its timeout falls back.
-	case err != nil:
-		data, _ := typedWireErrorData(err)
-		switch data.EvenerErrorInfo {
-		case appwire.ErrorUpdateInProgress:
-			return false, fmt.Errorf("%w: host %q is already updating, so its in-place restart was not attempted: %w", sshconn.ErrRestart, entry.Name, err)
-		case appwire.ErrorRestartConfigInvalid:
-			return false, fmt.Errorf("%w: host %q's config failed validation before in-place restart: %w", sshconn.ErrRestart, entry.Name, err)
-		default:
-			return false, nil
+		return false, nil
+	case err != nil && !timedOut && !appwire.IsTransportFailure(err):
+		if wireErr, ok := errors.AsType[appwire.WireError](err); ok {
+			data, _ := typedWireErrorData(err)
+			switch {
+			case data.EvenerErrorInfo == appwire.ErrorInPlaceRestartUnsupported, wireErr.Code == appwire.CodeMethodNotFound:
+				return false, nil
+			case data.EvenerErrorInfo == appwire.ErrorUpdateInProgress:
+				return false, fmt.Errorf("%w: host %q is already updating, so its in-place restart was not attempted: %w", sshconn.ErrRestart, entry.Name, err)
+			case data.EvenerErrorInfo == appwire.ErrorRestartConfigInvalid:
+				return false, fmt.Errorf("%w: host %q's config failed validation before in-place restart: %w", sshconn.ErrRestart, entry.Name, err)
+			default:
+				return false, fmt.Errorf("%w: host %q refused in-place restart: %w", sshconn.ErrRestart, entry.Name, err)
+			}
 		}
-	case !response.Restarting:
+	case err == nil && !response.Restarting:
 		return false, nil
 	}
-	if !timedOut && !m.awaitChannelLoss(ctx, lost) {
-		return false, nil
+	if timedOut && !appwire.IsTransportFailure(err) {
+		if !channelClosed(lost) {
+			return false, fmt.Errorf("%w: host %q's in-place restart request timed out after %s while the bridge stayed open: %w", sshconn.ErrRestart, entry.Name, rpcTimeout, err)
+		}
+	} else if !m.awaitChannelLoss(ctx, lost) {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if err != nil {
+			return false, fmt.Errorf("%w: host %q's in-place restart outcome is uncertain while the bridge stayed open: %w", sshconn.ErrRestart, entry.Name, err)
+		}
+		return false, fmt.Errorf("%w: host %q accepted the in-place restart, but its bridge stayed open for %s", sshconn.ErrRestart, entry.Name, rpcTimeout)
 	}
 	if err := m.markInPlaceDispatched(entry, id); err != nil {
 		return false, fmt.Errorf("%w: recording the dispatched in-place restart for host %q failed: %w", sshconn.ErrRestart, entry.Name, err)
@@ -1190,7 +1178,7 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 						plan.targetVersion = stagedVersion
 					}
 				}
-				if dispatched, err := m.hubAssistedRestart(r.ctx, id, r.work, plan, entry, facts, inPlaceTarget, beforeMutation); err != nil {
+				if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, facts, inPlaceTarget, beforeMutation); err != nil {
 					return err
 				} else if dispatched {
 					return nil

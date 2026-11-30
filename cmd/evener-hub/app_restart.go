@@ -205,40 +205,68 @@ func hubEndpointCommandArgs(restartArgs []string) []string {
 	} else {
 		endpointArgs = []string{"endpoint", "--json"}
 	}
-	var configSelector string
-	configSet := false
+	var configSelector, addrOverride string
+	var configSet, addrSet bool
 	for i := 0; i < len(flagArgs); i++ {
 		arg := flagArgs[i]
 		if arg == "--" {
 			break
 		}
-		if arg == "-config" || arg == "--config" {
-			if i+1 < len(flagArgs) {
-				configSelector = flagArgs[i+1]
-				configSet = true
-				i++
-			}
+		if val, consumed, ok := parseHubFlagValue(flagArgs, i, "config"); ok {
+			configSelector, configSet = val, true
+			i += consumed
 			continue
 		}
-		if v, ok := strings.CutPrefix(arg, "-config="); ok {
-			configSelector = v
-			configSet = true
+		if val, consumed, ok := parseHubFlagValue(flagArgs, i, "addr"); ok {
+			addrOverride, addrSet = val, true
+			i += consumed
 			continue
 		}
-		if v, ok := strings.CutPrefix(arg, "--config="); ok {
-			configSelector = v
-			configSet = true
+		if isOtherHubStringFlag(arg) && i+1 < len(flagArgs) {
+			i++
 		}
 	}
 	if configSet {
-		endpointArgs = append(endpointArgs, "--config", configSelector)
+		endpointArgs = append(endpointArgs, "--config="+configSelector)
+	}
+	if addrSet {
+		endpointArgs = append(endpointArgs, "--addr="+addrOverride)
 	}
 	return endpointArgs
 }
 
+func parseHubFlagValue(args []string, idx int, name string) (string, int, bool) {
+	arg := args[idx]
+	if arg == "-"+name || arg == "--"+name {
+		if idx+1 < len(args) {
+			return args[idx+1], 1, true
+		}
+		return "", 0, false
+	}
+	if v, ok := strings.CutPrefix(arg, "-"+name+"="); ok {
+		return v, 0, true
+	}
+	if v, ok := strings.CutPrefix(arg, "--"+name+"="); ok {
+		return v, 0, true
+	}
+	return "", 0, false
+}
+
+func isOtherHubStringFlag(arg string) bool {
+	switch arg {
+	case "-evener", "--evener",
+		"-appwire-trace", "--appwire-trace",
+		"-deploy-binary", "--deploy-binary",
+		"-build-source", "--build-source":
+		return true
+	default:
+		return false
+	}
+}
+
 // validateHubRestartConfig invokes the staged binary's read-only `endpoint
 // --json` subcommand in this process's own working directory and environment
-// with the exact --config selector that syscall.Exec will inherit, so a
+// with the exact --config and --addr flags that syscall.Exec will inherit, so a
 // malformed or repointed config refuses while the running hub stays attached.
 func validateHubRestartConfig(ctx context.Context, binary string, restartArgs []string) error {
 	probeCtx, cancel := context.WithTimeout(ctx, hubProbeTimeout)

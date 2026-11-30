@@ -3094,18 +3094,19 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
-		reconcileMode   string
+		mode            string
 		wantState       hostops.State
 		wantSSHRestarts int64
 	}{
-		{name: "predecessor proven still serving falls back safely to SSH", reconcileMode: "same-start", wantState: hostops.StateComplete, wantSSHRestarts: 1},
-		{name: "unreconciled stalled remote fails cleanly without blind SSH restart", reconcileMode: "timeout", wantState: hostops.StateFailed, wantSSHRestarts: 0},
-		{name: "channel drop during timeout reattaches and verifies against staged launch version", reconcileMode: "channel-lost", wantState: hostops.StateComplete, wantSSHRestarts: 0},
+		{name: "timed-out RPC with open bridge fails uncertain without SSH stomp", mode: "timeout-open-bridge", wantState: hostops.StateFailed, wantSSHRestarts: 0},
+		{name: "accepted restart whose bridge stays open fails uncertain without SSH stomp", mode: "accepted-open-bridge", wantState: hostops.StateFailed, wantSSHRestarts: 0},
+		{name: "provably unsent request falls back cleanly to SSH", mode: "not-sent", wantState: hostops.StateComplete, wantSSHRestarts: 1},
+		{name: "channel drop during timeout reattaches and verifies against staged launch version", mode: "channel-lost", wantState: hostops.StateComplete, wantSSHRestarts: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := deployTestHost()
 			launchPath := entry.EvenerPath
-			if tc.reconcileMode == "channel-lost" {
+			if tc.mode == "channel-lost" {
 				// Simulate an ad-hoc hub launched from an explicit path while
 				// evener_path is unset and PATH preflight reports an older build.
 				entry.EvenerPath = ""
@@ -3119,20 +3120,13 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 			var probes atomic.Int32
 			m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 				restartVersion: "v1.0.0",
-				probe: func(ctx context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
 					n := probes.Add(1)
-					if n == 1 {
-						return hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: launchPath, RestartSupported: true}, nil
-					}
-					if n == 2 && tc.reconcileMode != "channel-lost" {
-						if tc.reconcileMode == "timeout" {
-							<-ctx.Done()
-							return hubcore.HostRuntimeProbe{}, ctx.Err()
-						}
+					if n == 1 || (n == 2 && tc.mode == "timeout-open-bridge") {
 						return hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: launchPath, RestartSupported: true}, nil
 					}
 					version := "v1.0.0"
-					if tc.reconcileMode == "channel-lost" {
+					if tc.mode == "channel-lost" {
 						version = "v2.0.0"
 					}
 					return hubcore.HostRuntimeProbe{Version: version, RunningHealthy: true, ProcessStartTime: &after, LaunchPath: launchPath, RestartSupported: true}, nil
@@ -3140,7 +3134,7 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 				clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
 				counters:       counters,
 			})
-			if tc.reconcileMode == "channel-lost" {
+			if tc.mode == "channel-lost" {
 				m.cfg.planFacts = func(_ context.Context, _ hostreg.Host) (hubcore.HostPlanFacts, error) {
 					return hubcore.HostPlanFacts{OS: "linux", Arch: "amd64", Protocol: appwire.ProtocolVersion, Version: "v0.1.0", CapturedAt: time.Now().UTC()}, nil
 				}
@@ -3152,15 +3146,23 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 			m.cfg.probeTimeout = 40 * time.Millisecond
 			m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return lost, true }
 			m.cfg.restartHub = func(ctx context.Context, _ *appwire.Client) (appwire.HubRestartResponse, error) {
-				<-ctx.Done()
-				if tc.reconcileMode == "channel-lost" {
-					close(lost)
+				switch tc.mode {
+				case "accepted-open-bridge":
+					return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v1.0.0", TargetVersion: "v1.0.0"}, nil
+				case "not-sent":
+					<-ctx.Done()
+					return appwire.HubRestartResponse{}, appwire.RequestNotSentError{Err: ctx.Err()}
+				default:
+					<-ctx.Done()
+					if tc.mode == "channel-lost" {
+						close(lost)
+					}
+					return appwire.HubRestartResponse{}, ctx.Err()
 				}
-				return appwire.HubRestartResponse{}, ctx.Err()
 			}
 			live, _ := registry.Get(entry.Name)
 			response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-				Name: entry.Name, OperationID: "op-timeout-" + tc.reconcileMode, Generation: live.Generation, IncarnationID: live.IncarnationID,
+				Name: entry.Name, OperationID: "op-timeout-" + tc.mode, Generation: live.Generation, IncarnationID: live.IncarnationID,
 			})
 			if err != nil {
 				t.Fatalf("Restart: %v", err)
@@ -3169,6 +3171,9 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 			m.cfg.opsWG.Wait()
 			if counters.restarts.Load() != tc.wantSSHRestarts {
 				t.Fatalf("SSH restarts = %d, want %d", counters.restarts.Load(), tc.wantSSHRestarts)
+			}
+			if tc.mode == "timeout-open-bridge" && probes.Load() != 1 {
+				t.Fatalf("probes = %d, want 1 (no extra reconciliation probe)", probes.Load())
 			}
 			if gateHeldBy(m, entry.Name) {
 				t.Fatal("host gate remained held after timed-out restart settled")
