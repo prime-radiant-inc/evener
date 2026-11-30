@@ -6181,6 +6181,60 @@ describe("the error anchor's viewport intersection", () => {
     expect(result.current.pillError).toBe(true);
     expect(result.current.pillArrowDirection).toBe("up");
   });
+
+  test("jumping to an unmounted failed row resolves the anchor once committed layout mounts its cap inside the viewport", () => {
+    const handle = makeListHandle();
+    mountViewport(handle.el);
+    const other = document.createElement("div");
+    other.setAttribute("data-index", "0");
+    handle.el.appendChild(other);
+    const { result } = anchored(handle);
+
+    // Click the error pill and let the scroll event arrive before row 1 mounts.
+    act(() => {
+      result.current.jumpToBottom();
+      handle.setVisibleRange({ startIndex: 0, endIndex: 0 });
+      handle.el.dispatchEvent(new Event("scroll"));
+    });
+    expect(result.current.pillError).toBe(true);
+
+    // Row 1 mounts offscreen first: a committed layout must keep the anchor active.
+    mountErrorRow(handle.el, 600, 640);
+    const committedLayout = { isCurrent: () => true } as unknown as CommittedVirtualListLayout;
+    act(() => {
+      handle.setVisibleRange({ startIndex: 1, endIndex: 1 });
+      result.current.restoreViewAnchorAfterMeasurement(committedLayout);
+    });
+    expect(result.current.pillError).toBe(true);
+    expect(result.current.pillArrowDirection).toBe("down");
+
+    // Once the destination row is inside the viewport, a non-current layout waits
+    // and the committed layout clears the error anchor with no second scroll event.
+    const row = handle.el.querySelector<HTMLElement>('[data-index="1"]');
+    const cap = row?.querySelector<HTMLElement>("[data-turn-error]");
+    if (!row || !cap) throw new Error("expected mounted error row and cap");
+    const visibleRect = new DOMRect(0, 100, 100, 40);
+    Object.defineProperty(row, "getBoundingClientRect", { configurable: true, value: () => visibleRect });
+    Object.defineProperty(cap, "getBoundingClientRect", { configurable: true, value: () => visibleRect });
+
+    const pendingLayout = { isCurrent: () => false } as unknown as CommittedVirtualListLayout;
+    act(() => {
+      result.current.restoreViewAnchorAfterMeasurement(pendingLayout);
+    });
+    expect(result.current.pillError).toBe(true);
+
+    act(() => {
+      result.current.restoreViewAnchorAfterMeasurement(committedLayout);
+    });
+    expect(result.current.pillError).toBe(false);
+
+    // A subsequent click now heads to the live end instead of repeating the jump to row 1.
+    handle.scrollToIndex.mockClear();
+    act(() => {
+      result.current.jumpToBottom();
+    });
+    expect(handle.scrollToIndex).toHaveBeenCalledWith(expect.any(Number), { align: "end" });
+  });
 });
 
 // A prepend can leave the leading turn's id untouched (items arrive above the

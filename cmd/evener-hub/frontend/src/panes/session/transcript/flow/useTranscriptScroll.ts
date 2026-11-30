@@ -703,6 +703,31 @@ export function useTranscriptScroll({
     setPillArrowDirection("down");
   }, []);
 
+  // Re-evaluate the active error anchor against the viewport: clear only the
+  // anchor (leaving unrelated unseen counts intact) once its cap intersects
+  // the viewport, and keep the arrow direction pointed toward it otherwise.
+  const reconcileErrorAnchor = useCallback(
+    (el: HTMLElement) => {
+      const anchor = errorAnchorIndexRef.current;
+      if (anchor !== null) {
+        const placement = errorAnchorPlacement(el, anchor, listRef.current?.getVisibleRange() ?? null);
+        if (placement?.intersects) {
+          clearErrorAnchor();
+        } else if (placement?.above) {
+          setPillArrowDirection("up");
+        } else {
+          // Inside the viewport, below it, or not yet measurable: the normal
+          // case, where the way to latest is down.
+          setPillArrowDirection("down");
+        }
+      } else {
+        // No error anchor - always point down (new content is below).
+        setPillArrowDirection("down");
+      }
+    },
+    [clearErrorAnchor, listRef],
+  );
+
   const holdPosition = useCallback(() => {
     setPendingViewAnchor(null);
     pendingBottomJumpRef.current = null;
@@ -957,9 +982,15 @@ export function useTranscriptScroll({
   const restoreViewAnchorAfterMeasurement = useCallback(
     (layout?: CommittedVirtualListLayout) => {
       restorePendingViewAnchor(layout);
-      if (layout) resumeOpening(layout);
+      if (layout) {
+        resumeOpening(layout);
+        if (layout.isCurrent() && errorAnchorIndexRef.current !== null) {
+          const port = listRef.current?.getScrollElement();
+          if (port) reconcileErrorAnchor(port);
+        }
+      }
     },
-    [restorePendingViewAnchor, resumeOpening],
+    [restorePendingViewAnchor, resumeOpening, listRef, reconcileErrorAnchor],
   );
 
   // Mount / (re)attach. Guarded by initializedRef so the one-time restore-
@@ -1323,22 +1354,7 @@ export function useTranscriptScroll({
       // content below it is unrelated and must stay counted). The virtualizer's
       // range puts a row in the OVERSCAN too, which is why the end cap's own
       // rect decides whenever the row is mounted.
-      const anchor = errorAnchorIndexRef.current;
-      if (anchor !== null) {
-        const placement = errorAnchorPlacement(el, anchor, listRef.current?.getVisibleRange() ?? null);
-        if (placement?.intersects) {
-          clearErrorAnchor();
-        } else if (placement?.above) {
-          setPillArrowDirection("up");
-        } else {
-          // Inside the viewport, below it, or not yet measurable: the normal
-          // case, where the way to latest is down.
-          setPillArrowDirection("down");
-        }
-      } else {
-        // No error anchor - always point down (new content is below).
-        setPillArrowDirection("down");
-      }
+      reconcileErrorAnchor(el);
       // useTranscript.ts's own loadOlder has no internal catch - a rejected
       // thread/turns/list request propagates through its returned promise
       // uncaught unless the caller handles it; best-effort here, matching
@@ -1550,7 +1566,7 @@ export function useTranscriptScroll({
     listRef,
     measure,
     clearNewContent,
-    clearErrorAnchor,
+    reconcileErrorAnchor,
     hasContent,
     markNativeKey,
     markWheel,
