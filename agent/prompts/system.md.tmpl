@@ -127,7 +127,7 @@ Untracked files: {{ .GitUntrackedFiles }}
 {{ end }}{{ end }}</git>
 {{- end }}
 
-{{ if .CommitTrailer }}## Commit provenance
+{{ if and .IsGitRepo .CommitTrailer }}## Commit provenance
 When you create a git commit, end the commit message with this exact line:
 {{ .CommitTrailer }}
 Do not add it to pull request descriptions. Do not amend a commit only to add it.

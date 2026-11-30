@@ -19,6 +19,7 @@ package agent
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -314,6 +315,7 @@ func TestSetModel_KnownWindowMarkerStaysUnassumed(t *testing.T) {
 		withAdapter(&fakeAdapter{name: "win"}),
 		withConfig(SessionConfig{
 			ResolveProfile:          declaredWindowResolver,
+			AgentsDocPath:           filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			UserInstructionOverride: strings.Repeat("x", 4000),
 			testOnly:                testConfig{skipGitSnapshot: true},
 		}),
@@ -322,7 +324,7 @@ func TestSetModel_KnownWindowMarkerStaysUnassumed(t *testing.T) {
 	// The turn before the switch must survive it: the marker is appended, not a
 	// replacement for history. Pad the prior turn so estimated tokens exceed
 	// win/gpt-5.5's 4096-token compaction threshold and exercise the warning branch.
-	priorText := "before the switch\n" + strings.Repeat("prior turn context ", 350)
+	priorText := "before the switch\n" + strings.Repeat("prior turn context ", 600)
 	prior := schema.NewTurn(schema.TurnUserInput, llm.User(priorText))
 	sess.history = []schema.Turn{prior}
 
