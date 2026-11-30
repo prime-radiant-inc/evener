@@ -610,7 +610,6 @@ func (m *hubHostManager) mintPlannedToken(name string, in planMintInputs) (appwi
 		RunningVersion:     in.probe.Version,
 		RunningHealthy:     in.probe.RunningHealthy,
 		ProcessStartTime:   in.probe.ProcessStartTime,
-		RunningLaunchPath:  runningLaunchPath(in.probe),
 	}, in.sequenceBefore)
 	var concurrent *hostops.ConcurrentTerminalOpError
 	switch {

@@ -2627,6 +2627,54 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 	if gotSpec.TargetPath != observedLaunch || !gotSpec.SkipOwnerProbe {
 		t.Fatalf("deploy spec = %+v, want TargetPath=%q SkipOwnerProbe=true", gotSpec, observedLaunch)
 	}
+
+	t.Run("non-installable launch basename preserves SSH PATH discovery", func(t *testing.T) {
+		entry := deployTestHost()
+		entry.EvenerPath = ""
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		after := before.Add(time.Minute)
+		const nonInstallableLaunch = "/opt/evener/current/evener-hub"
+		var gotSpec sshconn.DeployTargetSpec
+		var probes atomic.Int32
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				if probes.Add(1) <= 2 {
+					return hubcore.HostRuntimeProbe{
+						Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before,
+						LaunchPath: nonInstallableLaunch, RestartSupported: true,
+					}, nil
+				}
+				return hubcore.HostRuntimeProbe{
+					Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after,
+					LaunchPath: nonInstallableLaunch, RestartSupported: true,
+				}, nil
+			},
+			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
+		})
+		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+			gotSpec = spec
+			facts.Version = buildinfo.Version()
+			return "/usr/local/bin/evener", facts, nil
+		}
+		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || planned.HostPlanPlanned == nil {
+			t.Fatalf("Plan = %+v/%v, want planned", planned, err)
+		}
+		if planned.Plan.TargetPath == nonInstallableLaunch {
+			t.Fatalf("Plan accepted non-installable basename %q as TargetPath", nonInstallableLaunch)
+		}
+		response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planned.Token, OperationID: "op-noninstallable-launch-path",
+		})
+		if err != nil {
+			t.Fatalf("Deploy: %v", err)
+		}
+		waitOperationState(t, store, response.ID, hostops.StateComplete)
+		if gotSpec.TargetPath != "" {
+			t.Fatalf("deploy spec.TargetPath = %q, want empty so SSH PATH lookup resolves the serving evener symlink", gotSpec.TargetPath)
+		}
+	})
 }
 
 func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testing.T) {
@@ -2894,12 +2942,12 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 	}{
 		{name: "predecessor proven still serving falls back safely to SSH", reconcileMode: "same-start", wantState: hostops.StateComplete, wantSSHRestarts: 1},
 		{name: "unreconciled stalled remote fails cleanly without blind SSH restart", reconcileMode: "timeout", wantState: hostops.StateFailed, wantSSHRestarts: 0},
-		{name: "replaced process completes against staged launch version instead of PATH preflight", reconcileMode: "new-start", wantState: hostops.StateComplete, wantSSHRestarts: 0},
+		{name: "channel drop during timeout reattaches and verifies against staged launch version", reconcileMode: "channel-lost", wantState: hostops.StateComplete, wantSSHRestarts: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := deployTestHost()
 			launchPath := entry.EvenerPath
-			if tc.reconcileMode == "new-start" {
+			if tc.reconcileMode == "channel-lost" {
 				// Simulate an ad-hoc hub launched from an explicit path while
 				// evener_path is unset and PATH preflight reports an older build.
 				entry.EvenerPath = ""
@@ -2918,19 +2966,15 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 					if n == 1 {
 						return hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: launchPath, RestartSupported: true}, nil
 					}
-					if n == 2 {
-						switch tc.reconcileMode {
-						case "timeout":
+					if n == 2 && tc.reconcileMode != "channel-lost" {
+						if tc.reconcileMode == "timeout" {
 							<-ctx.Done()
 							return hubcore.HostRuntimeProbe{}, ctx.Err()
-						case "new-start":
-							return hubcore.HostRuntimeProbe{Version: "v2.0.0", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: launchPath, RestartSupported: true}, nil
-						default:
-							return hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: launchPath, RestartSupported: true}, nil
 						}
+						return hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: launchPath, RestartSupported: true}, nil
 					}
 					version := "v1.0.0"
-					if tc.reconcileMode == "new-start" {
+					if tc.reconcileMode == "channel-lost" {
 						version = "v2.0.0"
 					}
 					return hubcore.HostRuntimeProbe{Version: version, RunningHealthy: true, ProcessStartTime: &after, LaunchPath: launchPath, RestartSupported: true}, nil
@@ -2938,7 +2982,7 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 				clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
 				counters:       counters,
 			})
-			if tc.reconcileMode == "new-start" {
+			if tc.reconcileMode == "channel-lost" {
 				m.cfg.planFacts = func(_ context.Context, _ hostreg.Host) (hubcore.HostPlanFacts, error) {
 					return hubcore.HostPlanFacts{OS: "linux", Arch: "amd64", Protocol: appwire.ProtocolVersion, Version: "v0.1.0", CapturedAt: time.Now().UTC()}, nil
 				}
@@ -2951,6 +2995,9 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 			m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return lost, true }
 			m.cfg.restartHub = func(ctx context.Context, _ *appwire.Client) (appwire.HubRestartResponse, error) {
 				<-ctx.Done()
+				if tc.reconcileMode == "channel-lost" {
+					close(lost)
+				}
 				return appwire.HubRestartResponse{}, ctx.Err()
 			}
 			live, _ := registry.Get(entry.Name)

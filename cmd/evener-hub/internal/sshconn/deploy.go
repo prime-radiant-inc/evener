@@ -1237,7 +1237,7 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 		return nil
 	}
 	var retainedTarget *string
-	if !skipOwner && retainedDeployment {
+	if retainedDeployment || (skipOwner && opts.supersede == nil && opts.spec.TargetPath == "" && retained.deployment && retained.skipOwnerProbe && retained.installTarget != "") {
 		retainedTarget = &retained.installTarget
 	}
 	target, err := m.deploy(ctx, host, facts, beforeWrite, retainedTarget)

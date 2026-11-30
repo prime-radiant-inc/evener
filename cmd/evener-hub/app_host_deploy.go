@@ -856,11 +856,14 @@ func (r *opRun) fail(err error) {
 	r.m.failOperation(r.ctx, r.id, r.work.entry.Name, err)
 }
 
-func (r *opRun) resolvedSpecTargetPath() string {
-	if r.work.entry.EvenerPath == "" && r.work.token.RunningLaunchPath == "" {
-		return ""
+func (r *opRun) resolvedSpecTargetPath(plan *opPlan) string {
+	if strings.TrimSpace(r.work.entry.EvenerPath) != "" {
+		return r.work.token.TargetPath
 	}
-	return r.work.token.TargetPath
+	if lp := strings.TrimSpace(plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
+		return r.work.token.TargetPath
+	}
+	return ""
 }
 
 // deploy pushes the controller's build, then runs the planned restart when the
@@ -881,7 +884,7 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if !ok {
 		return hostDetachedRefusal(entry.Name)
 	}
-	targetPath := r.resolvedSpecTargetPath()
+	targetPath := r.resolvedSpecTargetPath(plan)
 	skipOwnerProbe := m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
 	m.recordProgress(id, "pushing the controller's build")
 	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, facts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), sshconn.DeployTargetSpec{
@@ -987,32 +990,32 @@ func operationHolder(id string) hostops.Holder {
 	return hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}
 }
 
-// reconcileTimedOutRestart determines whether a timed-out evener/hub/restart
-// RPC already replaced the serving hub (proceed=true), left the original
-// process serving so SSH fallback is safe (proceed=false, err=nil), or left
-// the host unreconciled (err!=nil).
-func (m *hubHostManager) reconcileTimedOutRestart(ctx context.Context, entry hostreg.Host, work opWork, plan *opPlan, client *appwire.Client, lost <-chan struct{}, rpcTimeout time.Duration, rpcErr error) (reconciledVersion string, proceed bool, err error) {
+// reconcileTimedOutRestart checks whether a timed-out evener/hub/restart RPC
+// dropped the attached bridge (proceed=true, so verify reattaches on a fresh
+// bridge), proved via the original bridge that the predecessor is still
+// serving so SSH fallback is safe (proceed=false, err=nil), or left the host
+// unreconciled (err!=nil). The original bridge client is bound to one WebSocket
+// for its lifetime, so exec always closes it rather than answering as a
+// successor on the same client.
+func (m *hubHostManager) reconcileTimedOutRestart(ctx context.Context, entry hostreg.Host, work opWork, plan *opPlan, client *appwire.Client, lost <-chan struct{}, rpcTimeout time.Duration, rpcErr error) (proceed bool, err error) {
 	if channelClosed(lost) {
-		return "", true, nil
+		return true, nil
 	}
 	if m.cfg.planProbe != nil && plan.beforeProbe.ProcessStartTime != nil {
 		probeCtx, cancelProbe := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
 		probe, probeErr := m.probeForOperation(probeCtx, entry, client, hostops.ProbeEpoch{BootID: work.epoch.BootID, OpSeq: work.epoch.OpSeq})
 		cancelProbe()
-		if probeErr == nil && probe.ProcessStartTime != nil {
-			if !probe.ProcessStartTime.Equal(*plan.beforeProbe.ProcessStartTime) {
-				return probe.Version, true, nil
-			}
+		if probeErr == nil && probe.ProcessStartTime != nil && probe.ProcessStartTime.Equal(*plan.beforeProbe.ProcessStartTime) {
 			if channelClosed(lost) {
-				return "", true, nil
+				return true, nil
 			}
-			return "", false, nil
+			return false, nil
 		}
 	}
 	if channelClosed(lost) {
-		return "", true, nil
+		return true, nil
 	}
-	return "", false, fmt.Errorf("%w: host %q's in-place restart request timed out after %s: %w", sshconn.ErrRestart, entry.Name, rpcTimeout, rpcErr)
+	return false, fmt.Errorf("%w: host %q's in-place restart request timed out after %s: %w", sshconn.ErrRestart, entry.Name, rpcTimeout, rpcErr)
 }
 
 // hubAssistedRestart asks an attached remote hub to exec its replacement
@@ -1046,11 +1049,10 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work
 	response, err := m.cfg.restartHub(rpcCtx, client)
 	timedOut := errors.Is(rpcCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancelRPC()
-	var reconciledVersion string
 	switch {
 	case timedOut:
 		var proceed bool
-		reconciledVersion, proceed, err = m.reconcileTimedOutRestart(ctx, entry, work, plan, client, lost, rpcTimeout, err)
+		proceed, err = m.reconcileTimedOutRestart(ctx, entry, work, plan, client, lost, rpcTimeout, err)
 		if err != nil || !proceed {
 			return false, err
 		}
@@ -1076,9 +1078,6 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work
 	}
 	if plan.targetVersion == "" && response.TargetVersion != "" {
 		plan.targetVersion = response.TargetVersion
-	}
-	if plan.targetVersion == "" && reconciledVersion != "" {
-		plan.targetVersion = reconciledVersion
 	}
 	plan.inPlaceDispatched = true
 	plan.restartFollows = true

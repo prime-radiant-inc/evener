@@ -535,6 +535,49 @@ func TestDeployWithSpec(t *testing.T) {
 		}
 		requireNoRemoteOps(t, fr, "skip-owner-probe explicit deploy", opHubEndpoint, opProcessFiles, opProcessArgv, opLaunchdList, opUserName, opSystemdUnits)
 	})
+
+	t.Run("skip-owner-probe repair refuses redirected symlink target", func(t *testing.T) {
+		const (
+			symlinkPath      = "/srv/evener/bin/evener"
+			recordedTarget   = "/srv/evener/v1/evener"
+			redirectedTarget = "/srv/evener/v2/evener"
+		)
+		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: symlinkPath}
+		registry := testRegistry(t, host)
+		host, _ = registry.Get(host.Name)
+		writes := 0
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch classifyRemote(argv) {
+			case opInstallDirProbe:
+				return nil, nil
+			case opResolveExec:
+				if strings.Contains(remote, recordedTarget) {
+					return []byte(recordedTarget + "\n"), nil
+				}
+				return []byte(redirectedTarget + "\n"), nil
+			case opBinaryInstall:
+				writes++
+				if stdin != nil {
+					_, _ = io.Copy(io.Discard, stdin)
+				}
+				return nil, nil
+			case opLaunchCheck:
+				return launchContract("oldsha"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %v", argv)
+			}
+		}}
+		m := newTestManager(t, registry, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		m.storePendingRestart(host.Name, pendingRestartState{
+			deployment: true, restart: true, skipOwnerProbe: true,
+			expectedVersion: "newsha", installTarget: recordedTarget,
+		})
+		_, err := m.RestartForOperation(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, nil)
+		if !errors.Is(err, errOwnerSelectionMismatch) || writes != 0 {
+			t.Fatalf("RestartForOperation on redirected symlink = %v (writes=%d), want errOwnerSelectionMismatch and 0 writes", err, writes)
+		}
+	})
 }
 
 func TestCheckInstalledProtocolRefusesNewerProtocol(t *testing.T) {
