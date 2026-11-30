@@ -1046,10 +1046,16 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 		const runningLaunch = "/Users/jesse/.local/bin/evener"
 		const runningReal = "/Users/jesse/.local/share/evener/bin/evener"
 
-		// Case A: configured path differs -> catches mismatch via planRunningExecutable.
+		// Case A: configured path was deleted while preflight probed runningLaunch ->
+		// planRunningExecutable receives probed EvenerPath and catches mismatch with adopt-running-path.
 		hostPinned := planTestHost()
 		hostPinned.EvenerPath = "/Users/jesse/git/evener/evener"
 		mPinned, _ := newPlanManager(t, hostPinned, planSeams{
+			facts: func(_ context.Context, h hostreg.Host) (hubcore.HostPlanFacts, error) {
+				f := planTestFacts(h)
+				f.EvenerPath = runningLaunch
+				return f, nil
+			},
 			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
 				p := planTestProbe()
 				p.LaunchPath = ""
@@ -1057,13 +1063,21 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 				return p, nil
 			},
 		})
-		mPinned.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, goos string) (string, string, error) {
+		mPinned.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, goos, probedEvenerPath string) (string, string, error) {
 			if goos != "linux" {
 				t.Fatalf("planRunningExecutable goos = %q, want linux", goos)
 			}
+			if probedEvenerPath != runningLaunch {
+				t.Fatalf("planRunningExecutable probedEvenerPath = %q, want %q", probedEvenerPath, runningLaunch)
+			}
 			return runningLaunch, runningReal, nil
 		}
-		mPinned.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) { return p, nil }
+		mPinned.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == hostPinned.EvenerPath {
+				return "", fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrRemotePathMissing)
+			}
+			return runningReal, nil
+		}
 		res, err := mPinned.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
 		if err != nil || res.HostPlanNoToken == nil ||
 			res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch ||
@@ -1084,7 +1098,7 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 				return p, nil
 			},
 		})
-		mUnset.cfg.planRunningExecutable = func(context.Context, hostreg.Host, string) (string, string, error) {
+		mUnset.cfg.planRunningExecutable = func(context.Context, hostreg.Host, string, string) (string, string, error) {
 			return runningLaunch, runningReal, nil
 		}
 		planned, err := mUnset.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})

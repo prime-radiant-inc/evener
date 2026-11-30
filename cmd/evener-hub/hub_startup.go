@@ -571,16 +571,15 @@ func (r *hubRuntime) connectHosts() (func(), error) {
 	}
 	r.attachedHostsPersister = newAttachedHostsPersister(r.attachedHostsStore, r.logf)
 	r.sshManager = newSSHManager(r.hostRegistry, sshconn.Options{
-		SessionToolsHubID: r.sessionToolsHubID,
-		Logger:            r.logf,
-		BuildBinary:       deploy.buildBinary,
-		BuildSource:       deploy.buildSource,
-		OwnExecutable:     deploy.ownExecutable,
-		DeployTargetOS:    deploy.targetOS,
-		DeployTargetArch:  deploy.targetArch,
-		DeployDisabled:    deploy.disabled,
-		DeployHelp:        deploy.help,
-		OnEvent:           r.onSSHEvent,
+		SessionToolsHubID:    r.sessionToolsHubID,
+		Logger:               r.logf,
+		BuildBinary:          deploy.buildBinary,
+		BuildSource:          deploy.buildSource,
+		OwnExecutable:        deploy.ownExecutable,
+		DeployArtifactTarget: deploy.artifactTarget,
+		DeployDisabled:       deploy.disabled,
+		DeployHelp:           deploy.help,
+		OnEvent:              r.onSSHEvent,
 	})
 	// Close the manager first: every lifecycle event an in-flight attach still
 	// emits is enqueued before Close returns, and the persister's own Close

@@ -3440,6 +3440,54 @@ test("update-controller heal surfaces response checkError inline and still resta
   resetHubUpdateStoreForTests();
 });
 
+test("update-controller heal explains launch-path mismatch when updateAvailable is true but installAvailable is false", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rpcOrder: string[] = [];
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "newer-host",
+        address: "newer.ts.net",
+        attached: false,
+        lastAttachDiagnostic: {
+          code: "protocol-newer",
+          summary: "Host speaks a newer protocol than this controller.",
+          heal: { kind: "update-controller" },
+        },
+      }),
+    ],
+  }));
+  fake.on("evener/update/check", () => {
+    rpcOrder.push("check");
+    return {
+      channel: "release",
+      buildChannel: "release",
+      currentVersion: "dev",
+      currentCommit: "aaa1111",
+      startedAt: "2026-11-30T15:00:00Z",
+      latestVersion: "0.4.0",
+      latestCommit: "bbb2222",
+      updateAvailable: true,
+      installAvailable: false,
+      applicable: true,
+      restartSupported: true,
+      restartPending: false,
+      installTarget: "/Users/jesse/.local/bin/evener",
+      installTargetMatchesLaunch: false,
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("newer-host");
+  await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
+
+  await waitFor(() => expect(rpcOrder).toEqual(["check"]));
+  await waitFor(() => expect(within(sheet).getByText(/\/Users\/jesse\/\.local\/bin\/evener/)).toBeTruthy());
+  expect(within(sheet).queryByText(/already up to date/i)).toBeNull();
+});
+
 test("restart-controller heal invokes evener/hub/restart and surfaces restart refusal on DeployDialog", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();

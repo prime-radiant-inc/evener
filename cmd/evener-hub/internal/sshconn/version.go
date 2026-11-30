@@ -648,7 +648,15 @@ func (m *Manager) hubExecutableMatches(ctx context.Context, host hostreg.Host, e
 // resolver follows symlinks. launchPath is always absolute, preserving symlink
 // launch paths when safe and falling back to resolvedPath otherwise.
 func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Host, facts Preflight) (launchPath, resolvedPath string, err error) {
-	report, err := m.readHostEndpoint(ctx, host, facts)
+	// Use the working executable preflight probed for the read-only endpoint
+	// lookup when available, so removing an obsolete configured evener_path
+	// does not break endpoint inspection while Plan still compares the
+	// original registration's evener_path.
+	endpointHost := host
+	if probed := strings.TrimSpace(facts.EvenerPath); probed != "" {
+		endpointHost.EvenerPath = probed
+	}
+	report, err := m.readHostEndpoint(ctx, endpointHost, facts)
 	if err != nil {
 		return "", "", err
 	}

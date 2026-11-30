@@ -130,10 +130,9 @@ type deployWiring struct {
 	// construction, where a named artifact's "<sha>-dirty" label cannot prove
 	// anything against a dirty controller.
 	ownExecutable bool
-	// targetOS/targetArch name a fixed artifact's build target so the plan can
-	// prove whether it serves a host. Empty when no fixed artifact is wired.
-	targetOS   string
-	targetArch string
+	// artifactTarget reads a fixed artifact's current GOOS/GOARCH on demand so
+	// Plan tracks on-disk replacements without requiring a controller restart.
+	artifactTarget func() (goos, goarch string)
 	// disabled records -no-deploy: the hub wires no source, and sshconn must
 	// refuse every deploy path rather than only the push, so the installer
 	// fallback cannot quietly install a published artifact on a host either.
@@ -170,7 +169,10 @@ func (o hubOptions) deployWiring() deployWiring {
 		dw.buildSource = o.buildSource
 	}
 	if dw.buildBinary != nil && !dw.ownExecutable {
-		dw.targetOS, dw.targetArch = deployArtifactTarget(o.deployBinary)
+		binaryPath := o.deployBinary
+		dw.artifactTarget = func() (string, string) {
+			return deployArtifactTarget(binaryPath)
+		}
 	}
 	return dw
 }

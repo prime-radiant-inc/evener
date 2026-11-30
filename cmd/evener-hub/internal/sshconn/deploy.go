@@ -345,16 +345,17 @@ var ErrControllerDirty = errors.New("sshconn: controller build is a dirty tree")
 // build: the protocol, not the build label, decides whether it may attach.
 var ErrDeployUnstamped = errors.New("sshconn: deployed build is not stamped by this controller")
 
-// fixedArtifactTarget returns the pinned GOOS/GOARCH of an explicit
+// fixedArtifactTarget reads the current GOOS/GOARCH of an explicit
 // -deploy-binary artifact when one is configured.
 func (m *Manager) fixedArtifactTarget() (goos, goarch string, ok bool) {
-	if strings.TrimSpace(m.opts.BuildSource) != "" || m.opts.BuildBinary == nil || m.opts.OwnExecutable {
+	if strings.TrimSpace(m.opts.BuildSource) != "" || m.opts.BuildBinary == nil || m.opts.OwnExecutable || m.opts.DeployArtifactTarget == nil {
 		return "", "", false
 	}
-	if m.opts.DeployTargetOS == "" || m.opts.DeployTargetArch == "" {
+	targetOS, targetArch := m.opts.DeployArtifactTarget()
+	if targetOS == "" || targetArch == "" {
 		return "", "", false
 	}
-	return m.opts.DeployTargetOS, m.opts.DeployTargetArch, true
+	return targetOS, targetArch, true
 }
 
 // WillPush reports whether deploy will push a binary directly onto the

@@ -244,6 +244,7 @@ func hostPlanFactsFromPreflight(host hostreg.Host, preflight sshconn.Preflight, 
 		Version:     preflight.Version,
 		Protocol:    preflight.Protocol,
 		LaunchFlags: slices.Clone(preflight.LaunchFlags),
+		EvenerPath:  preflight.EvenerPath,
 		CapturedAt:  capturedAt,
 	}
 }
@@ -454,7 +455,7 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 	// PID without changing anything on the host.
 	if strings.TrimSpace(probe.LaunchPath) == "" && m.cfg.planRunningExecutable != nil {
 		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-		launch, resolved, resolveErr := m.cfg.planRunningExecutable(resolveCtx, in.entry, in.facts.OS)
+		launch, resolved, resolveErr := m.cfg.planRunningExecutable(resolveCtx, in.entry, in.facts.OS, in.facts.EvenerPath)
 		cancel()
 		if resolveErr == nil {
 			probe.LaunchPath = launch

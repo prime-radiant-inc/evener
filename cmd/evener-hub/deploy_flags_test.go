@@ -491,6 +491,29 @@ func TestDeployWiringPrefersDeployBinary(t *testing.T) {
 	if err := dw.buildBinary(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
 		t.Fatalf("constructed BuildBinary: %v", err)
 	}
+	// artifactTarget reads the current file on disk rather than freezing
+	// startup GOOS/GOARCH, so replacing --deploy-binary updates Plan live.
+	swappable := filepath.Join(t.TempDir(), "evener")
+	if err := os.WriteFile(swappable, []byte("not-a-go-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	swapDW := hubOptions{deployBinary: swappable}.deployWiring()
+	if swapDW.artifactTarget == nil {
+		t.Fatal("deployWiring left artifactTarget nil for explicit -deploy-binary")
+	}
+	if gotOS, gotArch := swapDW.artifactTarget(); gotOS != "" || gotArch != "" {
+		t.Fatalf("artifactTarget(before swap) = (%q, %q), want empty", gotOS, gotArch)
+	}
+	realBytes, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(swappable, realBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if gotOS, gotArch := swapDW.artifactTarget(); gotOS != runtime.GOOS || gotArch != runtime.GOARCH {
+		t.Fatalf("artifactTarget(after swap) = (%q, %q), want (%q, %q)", gotOS, gotArch, runtime.GOOS, runtime.GOARCH)
+	}
 }
 
 // TestDeployWiringUsesBuildSourceWhenNoBinary pins the fallback leg: with only

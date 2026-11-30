@@ -2736,6 +2736,48 @@ func TestResolveRunningExecutable(t *testing.T) {
 		}
 	})
 
+	t.Run("endpoint lookup uses preflight-discovered EvenerPath when configured evener_path is deleted", func(t *testing.T) {
+		deletedHost := hostreg.Host{
+			Name:       "m5max",
+			SSH:        "m5max.example",
+			EvenerPath: "/Users/jesse/git/evener/evener",
+		}
+		const discovered = "/Users/jesse/.local/bin/evener"
+		const canonical = "/Users/jesse/.local/share/evener/bin/evener"
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			command := strings.Join(argv, " ")
+			remote := argv[len(argv)-1]
+			switch {
+			case strings.Contains(command, "endpoint --json"):
+				if strings.Contains(command, deletedHost.EvenerPath) {
+					return nil, errors.New("no such file or directory: deleted configured evener_path")
+				}
+				if !strings.Contains(command, discovered) {
+					return nil, fmt.Errorf("expected preflight-discovered executable %q in command %q", discovered, command)
+				}
+				return endpointJSON(t, 4242), nil
+			case strings.Contains(remote, "/proc/4242/cmdline"):
+				return []byte(discovered + "\x00hub\x00"), nil
+			case strings.Contains(remote, "evener_resolve"):
+				return []byte(canonical + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", command)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, deletedHost), fr, Options{})
+		launch, resolved, err := m.ResolveRunningExecutable(context.Background(), deletedHost, Preflight{
+			Host:       deletedHost.Name,
+			OS:         "darwin",
+			EvenerPath: discovered,
+		})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable(deleted configured path, discovered preflight path): %v", err)
+		}
+		if launch != discovered || resolved != canonical {
+			t.Fatalf("got (%q, %q), want (%q, %q)", launch, resolved, discovered, canonical)
+		}
+	})
+
 	t.Run("CanPushTarget honors fixed DeployTargetOS and DeployTargetArch while deploy still refuses wrong-platform explicit binary instead of falling back to installer", func(t *testing.T) {
 		buildCalled := false
 		installerCalled := false
@@ -2756,13 +2798,15 @@ func TestResolveRunningExecutable(t *testing.T) {
 				return nil, fmt.Errorf("unexpected remote command: %s", cmd)
 			}
 		}}
+		artifactOS, artifactArch := "linux", "amd64"
 		m := newTestManager(t, testRegistry(t, host), fr, Options{
 			BuildBinary: func(_ context.Context, goos, goarch, _ string) error {
 				buildCalled = true
-				return fmt.Errorf("%w: artifact targets linux/amd64, host needs %s/%s", ErrDeployArtifactUnusable, goos, goarch)
+				return fmt.Errorf("%w: artifact targets %s/%s, host needs %s/%s", ErrDeployArtifactUnusable, artifactOS, artifactArch, goos, goarch)
 			},
-			DeployTargetOS:   "linux",
-			DeployTargetArch: "amd64",
+			DeployArtifactTarget: func() (string, string) {
+				return artifactOS, artifactArch
+			},
 		})
 		if !m.CanPushTarget(Preflight{OS: "linux", Arch: "amd64"}) {
 			t.Fatal("CanPushTarget(matching fixed target) = false, want true")
@@ -2788,6 +2832,15 @@ func TestResolveRunningExecutable(t *testing.T) {
 		}
 		if installerCalled {
 			t.Fatal("shared deploy path fell back to remote installer despite explicit -deploy-binary")
+		}
+		// Replacing the on-disk --deploy-binary artifact with a darwin/arm64 build
+		// updates CanPushTarget immediately without restarting the controller.
+		artifactOS, artifactArch = "darwin", "arm64"
+		if !m.CanPushTarget(Preflight{OS: "darwin", Arch: "arm64"}) {
+			t.Fatal("CanPushTarget(after on-disk artifact replacement to darwin/arm64) = false, want true")
+		}
+		if m.CanPushTarget(Preflight{OS: "linux", Arch: "amd64"}) {
+			t.Fatal("CanPushTarget(old linux/amd64 after artifact replacement) = true, want false")
 		}
 	})
 }

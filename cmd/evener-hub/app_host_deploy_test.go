@@ -4104,7 +4104,7 @@ func TestHostDeployDay1OmittedLaunchPathRevalidatesAndTargetsRunningBinary(t *te
 		},
 		clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
 	})
-	m.cfg.planRunningExecutable = func(context.Context, hostreg.Host, string) (string, string, error) {
+	m.cfg.planRunningExecutable = func(context.Context, hostreg.Host, string, string) (string, string, error) {
 		return runningLaunch, runningReal, nil
 	}
 	m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, beforeMutation func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {

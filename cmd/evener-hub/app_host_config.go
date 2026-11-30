@@ -255,9 +255,11 @@ type hostManagerConfig struct {
 	// changed on disk since startup. Nil disables the plan-time drift check.
 	controllerRestartPending func() bool
 	// planRunningExecutable resolves a running hub's launch and canonical paths
-	// for older remotes whose running probe omits LaunchPath. Nil skips the
-	// Day-1 compatibility fallback.
-	planRunningExecutable func(ctx context.Context, host hostreg.Host, goos string) (launchPath, resolvedPath string, err error)
+	// for older remotes whose running probe omits LaunchPath. probedEvenerPath
+	// names the working executable preflight probed so the read-only endpoint
+	// lookup still succeeds when the configured evener_path was removed. Nil
+	// skips the Day-1 compatibility fallback.
+	planRunningExecutable func(ctx context.Context, host hostreg.Host, goos, probedEvenerPath string) (launchPath, resolvedPath string, err error)
 	// restartDropTimeout bounds both the evener/hub/restart RPC and waiting for
 	// the attached channel to drop afterwards; zero uses hubRestartDropTimeout.
 	restartDropTimeout time.Duration
@@ -490,8 +492,8 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.deployDisabled = manager.DeployDisabled
 		m.cfg.pushesOwnExecutable = manager.PushesOwnExecutable
 		m.cfg.hasExplicitSource = manager.HasExplicitDeploySource
-		m.cfg.planRunningExecutable = func(ctx context.Context, host hostreg.Host, goos string) (string, string, error) {
-			return manager.ResolveRunningExecutable(ctx, host, sshconn.Preflight{Host: host.Name, OS: goos})
+		m.cfg.planRunningExecutable = func(ctx context.Context, host hostreg.Host, goos, probedEvenerPath string) (string, string, error) {
+			return manager.ResolveRunningExecutable(ctx, host, sshconn.Preflight{Host: host.Name, OS: goos, EvenerPath: probedEvenerPath})
 		}
 	}
 	m.cfg.checkChannelTip = func(ctx context.Context, channel string) (string, error) {

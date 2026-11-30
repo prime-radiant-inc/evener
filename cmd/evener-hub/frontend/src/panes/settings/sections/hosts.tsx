@@ -832,6 +832,23 @@ function HealActionButton({
           if (refusal !== null) onRefused(refusal);
           return;
         }
+        if (check.updateAvailable) {
+          if (!check.installTargetMatchesLaunch) {
+            const managedTarget = (check.installTarget ?? "").trim();
+            const targetDetail = managedTarget === "" ? "" : ` (${managedTarget})`;
+            onRefused({
+              kind: "unknown",
+              message: `An update is available, but this hub is running outside its managed installation${targetDetail}; start it from the managed installation or update it manually.`,
+            });
+            return;
+          }
+          onRefused({
+            kind: "unknown",
+            message:
+              "An update is available, but automatic installation is not available for this hub build; update it manually.",
+          });
+          return;
+        }
         onRefused({ kind: "unknown", message: "This hub is already up to date on its configured channel." });
         return;
       }

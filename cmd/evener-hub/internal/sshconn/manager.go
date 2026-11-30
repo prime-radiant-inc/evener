@@ -144,12 +144,11 @@ type Options struct {
 	// (ErrDeployUnstamped).
 	OwnExecutable bool
 
-	// DeployTargetOS/DeployTargetArch name the GOOS/GOARCH of a fixed artifact
-	// supplied through BuildBinary (an operator's -deploy-binary). The own
-	// executable ignores them because its target is this process's; a build
-	// source ignores them because it compiles for the requested target.
-	DeployTargetOS   string
-	DeployTargetArch string
+	// DeployArtifactTarget reads the current GOOS/GOARCH of a fixed artifact
+	// supplied through BuildBinary (an operator's -deploy-binary) at plan time,
+	// so replacing the artifact on disk takes effect without restarting the
+	// controller. Ignored for OwnExecutable and BuildSource.
+	DeployArtifactTarget func() (goos, goarch string)
 
 	// DeployDisabled, when set, turns deploying off for this whole Manager: no
 	// push and no installer fallback, so a release or snapshot controller cannot
