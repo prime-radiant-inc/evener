@@ -394,14 +394,20 @@ func TestHubRelayReconnectRoutesOneResyncThroughCanonicalListener(t *testing.T) 
 	acknowledged := make(chan struct{})
 	deliveries <- appsource.RelayDelivery{
 		Notification: *appwire.NotificationMessage(appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{
-			ThreadID: "reconnect-root",
-			Ref:      rootRef,
+			Ref: rootRef,
 		}).Notification,
 		Acknowledge: func() { close(acknowledged) },
 	}
 	got := <-root.Notifications()
 	if got.Method != appwire.NotifyEvenerThreadResync {
 		t.Fatalf("root recovery method = %q, want %q", got.Method, appwire.NotifyEvenerThreadResync)
+	}
+	var params appwire.ThreadResyncParams
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatalf("root recovery params: %v", err)
+	}
+	if params.ThreadID != "reconnect-root" || params.Ref != rootRef {
+		t.Fatalf("root recovery target = %+v, want reconnect-root/%s", params, rootRef)
 	}
 	<-acknowledged
 	select {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/rendezvous"
@@ -146,16 +147,11 @@ func TestRelaySessionRoutePublicationRejectedWhenCaptureIsInvalidated(t *testing
 		t.Fatal("routes were published for a superseded capture")
 	}
 	select {
-	case <-session.commandGate:
-	default:
-		t.Fatal("refused route publication did not release the command gate")
+	case <-daemon.unsubscribes:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refused publication did not queue the subscription withdrawal")
 	}
-	session.mu.Lock()
-	owners := session.commandOwners
-	session.mu.Unlock()
-	if owners != 0 {
-		t.Fatalf("command owners after refused publication = %d, want 0", owners)
-	}
+	waitForRelayCommandsIdle(t, session)
 	lease.Close()
 }
 

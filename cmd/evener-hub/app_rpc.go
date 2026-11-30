@@ -436,10 +436,16 @@ func listItemTurns(
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, true, err
 	}
-	params.ItemsView = string(appwire.TurnItemsViewFragment)
+	// A native source decodes the cursor it minted from the requested view. An
+	// outline cursor names the outline view, so keep it; every other page is a
+	// fragment page, and a legacy source only ever serves fragments.
+	_, nativeSource := source.(appsource.ItemCandidateSource)
+	if !nativeSource || params.ItemsView != appwire.ItemsViewOutline {
+		params.ItemsView = string(appwire.TurnItemsViewFragment)
+	}
 	var live appwire.ThreadTurnsListResponse
 	var candidates transcriptItemCandidateResult
-	if _, native := source.(appsource.ItemCandidateSource); native {
+	if nativeSource {
 		candidates, err = sourceItemCandidateResultForList(ctx, source, params, live)
 		if err != nil {
 			return appwire.ThreadTurnsListResponse{}, true, err
