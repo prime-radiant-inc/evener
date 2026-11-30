@@ -100,6 +100,13 @@ func Read(ctx context.Context, params appwire.ThreadReadParams, read ReadFunc, l
 	if err := appwire.ValidateThreadReadParams(params); err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
+	// An outline window is already the stripped, pre-budgeted view the client
+	// asked for. Selection filtering, incarnation binding and the fill loop
+	// below would rewrite a delta answer or wrap the source incarnation, so
+	// the daemon's outline projection passes through untouched.
+	if params.ItemsView == appwire.ItemsViewOutline {
+		return read(ctx, params)
+	}
 	// A windowed request filters by exact item types only, so its normalized
 	// selection is empty and the legacy global fill below never runs for it.
 	content, itemTypes, err := appwire.NormalizeWindowContent(params.TurnWindow, params.ThreadContentParams, params.ItemTypes)
@@ -223,6 +230,11 @@ func List(ctx context.Context, params appwire.ThreadTurnsListParams, list ListFu
 	if err := appwire.ValidateThreadTurnsListParams(params); err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}
+	// Outline rows are pre-stripped metadata with their own page bound; the
+	// selection fill and content1 cursor wrapping below do not apply.
+	if params.ItemsView == appwire.ItemsViewOutline {
+		return list(ctx, params)
+	}
 	content, itemTypes, err := appwire.NormalizeWindowContent(params.TurnWindow, params.ThreadContentParams, params.ItemTypes)
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
@@ -272,7 +284,7 @@ func List(ctx context.Context, params appwire.ThreadTurnsListParams, list ListFu
 
 func fill(ctx context.Context, params appwire.ThreadTurnsListParams, page appwire.ThreadTurnsListResponse, list ListFunc) (appwire.ThreadTurnsListResponse, error) {
 	selection := params.Selection()
-	limit, err := appwire.NormalizeTranscriptItemLimit(params.ItemLimit)
+	limit, err := appwire.NormalizeTranscriptItemLimitForView(params.ItemLimit, params.ItemsView)
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}

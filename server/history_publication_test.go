@@ -240,7 +240,7 @@ func TestHistoryPublicationOverflowKeepsCompletedBoundary(t *testing.T) {
 	if err := h.rebuildThroughBoundary(); err != nil {
 		t.Fatal(err)
 	}
-	_, _, during, _, _, err := h.latest(h.capture(), h.ref, 10)
+	_, _, during, _, _, err := h.latest(h.capture(), h.ref, 10, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,8 +12,14 @@ import (
 type Snapshot struct{ index *Index }
 
 func (s *Snapshot) Latest(limit int) (Window, error) { return s.index.Latest(limit) }
+func (s *Snapshot) LatestForView(limit int, itemsView string) (Window, error) {
+	return s.index.LatestForView(limit, itemsView)
+}
 func (s *Snapshot) Before(before appwire.ThreadItemPosition, limit int) (Window, error) {
 	return s.index.Before(before, limit)
+}
+func (s *Snapshot) BeforeForView(before appwire.ThreadItemPosition, limit int, itemsView string) (Window, error) {
+	return s.index.BeforeForView(before, limit, itemsView)
 }
 func (s *Snapshot) CandidateAt(position appwire.ThreadItemPosition) (appitempaging.TranscriptItemCandidate, error) {
 	return s.index.CandidateAt(position)
@@ -34,7 +40,15 @@ func (s *Snapshot) PendingCommunicate() bool { return s.index.PendingCommunicate
 func (s *Snapshot) ResolveTurnWindow(selector appwire.ThreadTurnWindow) (ResolvedTurnWindow, error) {
 	return s.index.ResolveTurnWindow(selector)
 }
-func (s *Snapshot) Incarnation() (string, error)               { return s.index.Incarnation() }
+func (s *Snapshot) Incarnation() (string, error) { return s.index.Incarnation() }
+
+// Identity reports the incarnation and recorded length this snapshot reads,
+// without projecting an item.
+func (s *Snapshot) Identity() appwire.SnapshotIdentity {
+	s.index.mu.Lock()
+	defer s.index.mu.Unlock()
+	return appwire.SnapshotIdentity{Incarnation: s.index.meta.Incarnation, Length: s.index.meta.Length}
+}
 func (s *Snapshot) ChangedSince(length int64) (Changes, error) { return s.index.ChangedSince(length) }
 func (s *Snapshot) LatestSince(limit int, held appwire.SnapshotIdentity) (Window, *Changes, error) {
 	return s.index.LatestSince(limit, held)

@@ -368,3 +368,31 @@ func outlineJSONFields(t *testing.T, value any) map[string]json.RawMessage {
 	}
 	return fields
 }
+
+func TestValidateThreadHistoryItemsFetchParams(t *testing.T) {
+	position := []ThreadItemPosition{{Entry: 1, Item: 2}}
+	tooMany := make([]ThreadItemPosition, 65)
+	for i := range tooMany {
+		tooMany[i] = ThreadItemPosition{Entry: uint64(i + 1)}
+	}
+	cases := []struct {
+		name    string
+		params  ThreadHistoryItemsFetchParams
+		wantErr bool
+	}{
+		{"ref target", ThreadHistoryItemsFetchParams{Ref: "local:thread", Incarnation: "inc", Positions: position}, false},
+		{"thread target", ThreadHistoryItemsFetchParams{ThreadID: "thread", Incarnation: "inc", Positions: position}, false},
+		{"missing incarnation", ThreadHistoryItemsFetchParams{Ref: "local:thread", Positions: position}, true},
+		{"blank incarnation", ThreadHistoryItemsFetchParams{Ref: "local:thread", Incarnation: "  ", Positions: position}, true},
+		{"no positions", ThreadHistoryItemsFetchParams{Ref: "local:thread", Incarnation: "inc"}, true},
+		{"too many positions", ThreadHistoryItemsFetchParams{Ref: "local:thread", Incarnation: "inc", Positions: tooMany}, true},
+		{"no target", ThreadHistoryItemsFetchParams{Incarnation: "inc", Positions: position}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateThreadHistoryItemsFetchParams(tc.params); (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateThreadHistoryItemsFetchParams(%+v) = %v, want error=%v", tc.params, err, tc.wantErr)
+			}
+		})
+	}
+}

@@ -27,6 +27,15 @@ func (c *Client) ThreadHistoryTurnsList(ctx context.Context, params ThreadTurnsL
 	return out, err
 }
 
+// ThreadHistoryItemsFetch hydrates full items at transcript positions a held
+// outline window named. It has no legacy fallback: an older peer refuses the
+// method, and the caller leaves the item collapsed rather than guessing.
+func (c *Client) ThreadHistoryItemsFetch(ctx context.Context, params ThreadHistoryItemsFetchParams) (ThreadHistoryItemsFetchResponse, error) {
+	var out ThreadHistoryItemsFetchResponse
+	err := c.request(ctx, MethodThreadHistoryItemsFetch, params, &out)
+	return out, err
+}
+
 // requestHistory caches one transition to legacy mode, not one in-flight probe.
 // Each concurrent request falls back for itself on typed method-not-found.
 // False with no error asks the caller to use its unchanged legacy branch.

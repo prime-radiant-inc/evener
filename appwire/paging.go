@@ -188,6 +188,27 @@ func ValidateThreadTurnsListParams(params ThreadTurnsListParams) error {
 	return err
 }
 
+// MaxThreadHistoryItemsFetchPositions bounds one history items fetch. The
+// request is a body hydration step behind a window the client already holds,
+// not a paging mechanism, so its position list stays small.
+const MaxThreadHistoryItemsFetchPositions = 64
+
+// ValidateThreadHistoryItemsFetchParams validates one history items fetch: a
+// non-empty incarnation fences every position to one history line, and the
+// request names exactly the thread it addresses without read options.
+func ValidateThreadHistoryItemsFetchParams(params ThreadHistoryItemsFetchParams) error {
+	if strings.TrimSpace(params.Incarnation) == "" {
+		return InvalidParams("history items fetch requires an incarnation")
+	}
+	if len(params.Positions) == 0 || len(params.Positions) > MaxThreadHistoryItemsFetchPositions {
+		return InvalidParams("history items fetch requires between 1 and " + strconv.Itoa(MaxThreadHistoryItemsFetchPositions) + " positions")
+	}
+	if strings.TrimSpace(params.Ref) == "" && strings.TrimSpace(params.ThreadID) == "" {
+		return InvalidParams("history items fetch requires a ref or thread id")
+	}
+	return nil
+}
+
 func isLegacyNumericCursor(cursor string) bool {
 	cursor = strings.TrimSpace(cursor)
 	if cursor == "" {

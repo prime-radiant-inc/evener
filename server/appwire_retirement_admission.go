@@ -17,6 +17,7 @@ var daemonRetirementAccessKinds = map[string]string{
 	appwire.MethodThreadTurnsList:           "read",
 	appwire.MethodThreadHistoryRead:         "read",
 	appwire.MethodThreadHistoryTurnsList:    "read",
+	appwire.MethodThreadHistoryItemsFetch:   "read",
 	appwire.MethodEvenerTasksList:           "read",
 	appwire.MethodEvenerJobsList:            "read",
 	appwire.MethodEvenerThreadActivityRead:  "read",

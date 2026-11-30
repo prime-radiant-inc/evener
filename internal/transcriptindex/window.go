@@ -36,9 +36,17 @@ type Window struct {
 	LatestExecutionTurnID string
 }
 
-// Latest returns the newest limit items (see appwire.NormalizeTranscriptItemLimit).
+// Latest returns the newest limit items for the legacy item view (see
+// appwire.NormalizeTranscriptItemLimit).
 func (x *Index) Latest(limit int) (Window, error) {
-	limit, err := appwire.NormalizeTranscriptItemLimit(limit)
+	return x.LatestForView(limit, "")
+}
+
+// LatestForView returns the newest limit items for the request's items view,
+// so a full or fragment page keeps the raised limit its request validation
+// accepted instead of re-clamping to the legacy page size.
+func (x *Index) LatestForView(limit int, itemsView string) (Window, error) {
+	limit, err := appwire.NormalizeTranscriptItemLimitForView(limit, itemsView)
 	if err != nil {
 		return Window{}, err
 	}
@@ -262,10 +270,17 @@ func (x *Index) Incarnation() (string, error) {
 	return incarnation, err
 }
 
-// Before returns up to limit items immediately before the exclusive position.
-// A position that names no item is appwire.TranscriptItemCursorStale().
+// Before returns up to limit items immediately before the exclusive position
+// for the legacy item view. A position that names no item is
+// appwire.TranscriptItemCursorStale().
 func (x *Index) Before(before appwire.ThreadItemPosition, limit int) (Window, error) {
-	limit, err := appwire.NormalizeTranscriptItemLimit(limit)
+	return x.BeforeForView(before, limit, "")
+}
+
+// BeforeForView returns up to limit items immediately before the exclusive
+// position for the request's items view.
+func (x *Index) BeforeForView(before appwire.ThreadItemPosition, limit int, itemsView string) (Window, error) {
+	limit, err := appwire.NormalizeTranscriptItemLimitForView(limit, itemsView)
 	if err != nil {
 		return Window{}, err
 	}
@@ -1216,7 +1231,8 @@ func stampConversationProvenance(item *appwire.ThreadItem) {
 
 // Outline reads the newest outline window. The window is pre-budgeted against
 // byteBudget (default 1 MiB) using the stored outline sizes, and it includes
-// the stripped prelude and any pending-communicate flush.
+// the stripped prelude and any pending-communicate flush. Like Latest, the
+// returned window carries the snapshot's latest execution frontier.
 func (x *Index) Outline(limit int, byteBudget int) (Window, error) {
 	limit, err := appwire.NormalizeTranscriptItemLimitForView(limit, appwire.ItemsViewOutline)
 	if err != nil {
@@ -1230,11 +1246,18 @@ func (x *Index) Outline(limit int, byteBudget int) (Window, error) {
 		if err != nil {
 			return Window{}, err
 		}
-		return x.outlineWindow(r, x.preludeCount()+x.items.n+uint64(len(flush)), limit, budget, flush)
+		window, err := x.outlineWindow(r, x.preludeCount()+x.items.n+uint64(len(flush)), limit, budget, flush)
+		if err != nil {
+			return Window{}, err
+		}
+		window.LatestExecutionTurnID, err = x.latestExecutionTurnID()
+		return window, err
 	})
 }
 
-// OutlineBefore reads the outline window ending just before the position.
+// OutlineBefore reads the outline window ending just before the position. Like
+// Before, the returned window carries the snapshot's latest execution
+// frontier.
 func (x *Index) OutlineBefore(before appwire.ThreadItemPosition, limit int, byteBudget int) (Window, error) {
 	limit, err := appwire.NormalizeTranscriptItemLimitForView(limit, appwire.ItemsViewOutline)
 	if err != nil {
@@ -1252,7 +1275,12 @@ func (x *Index) OutlineBefore(before appwire.ThreadItemPosition, limit int, byte
 		if err != nil {
 			return Window{}, err
 		}
-		return x.outlineWindow(r, end, limit, budget, flush)
+		window, err := x.outlineWindow(r, end, limit, budget, flush)
+		if err != nil {
+			return Window{}, err
+		}
+		window.LatestExecutionTurnID, err = x.latestExecutionTurnID()
+		return window, err
 	})
 }
 

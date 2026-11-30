@@ -27,6 +27,7 @@ func (s *Server) registerAppWireHandlers() {
 	s.registerSessionActivityHandlers()
 	appserver.HandleTyped(router, appwire.MethodThreadList, s.handleAppThreadList)
 	appserver.HandleThreadHistory(router, s.handleAppThreadRead, s.handleAppThreadTurnsList)
+	appserver.HandleTyped(router, appwire.MethodThreadHistoryItemsFetch, s.handleAppThreadHistoryItemsFetch)
 	appserver.HandleTyped(router, appwire.MethodThreadUnsubscribe, s.handleAppThreadUnsubscribe)
 	appserver.HandleTyped(router, appwire.MethodTurnStart, s.handleAppTurnStart)
 	appserver.HandleTyped(router, appwire.MethodTurnSteer, s.handleAppTurnSteer)
@@ -278,27 +279,33 @@ func (s *Server) finishAppThreadRead(params appwire.ThreadReadParams, cut appThr
 	}
 	response := cut.response
 	if params.IncludeTurns && cut.history != nil {
-		var turns []appwire.Turn
-		var olderCursor string
-		var snapshot appwire.SnapshotIdentity
-		var latestExecutionTurnID string
-		var overlay []appwire.OverlayItem
-		var err error
-		if params.TurnWindow != nil {
-			var transfer *appwire.ThreadWindowResult
-			turns, snapshot, latestExecutionTurnID, transfer, overlay, err = cut.history.turnWindow(cut.capture, cut.history.ref, *params.TurnWindow, params.WindowTransfer)
-			response.Window = transfer
+		if params.ItemsView == appwire.ItemsViewOutline {
+			if err := s.finishOutlineRead(params, cut, &response); err != nil {
+				return appwire.ThreadReadResponse{}, appwire.WithHistoryReadIdentity(appserver.WireError(err), response.BootGeneration, response.Epoch)
+			}
 		} else {
-			turns, olderCursor, snapshot, latestExecutionTurnID, overlay, err = cut.history.latest(cut.capture, cut.history.ref, params.ItemLimit)
+			var turns []appwire.Turn
+			var olderCursor string
+			var snapshot appwire.SnapshotIdentity
+			var latestExecutionTurnID string
+			var overlay []appwire.OverlayItem
+			var err error
+			if params.TurnWindow != nil {
+				var transfer *appwire.ThreadWindowResult
+				turns, snapshot, latestExecutionTurnID, transfer, overlay, err = cut.history.turnWindow(cut.capture, cut.history.ref, *params.TurnWindow, params.WindowTransfer)
+				response.Window = transfer
+			} else {
+				turns, olderCursor, snapshot, latestExecutionTurnID, overlay, err = cut.history.latest(cut.capture, cut.history.ref, params.ItemLimit, params.ItemsView)
+			}
+			if err != nil {
+				return appwire.ThreadReadResponse{}, appwire.WithHistoryReadIdentity(appserver.WireError(err), response.BootGeneration, response.Epoch)
+			}
+			response.Thread.Turns = turns
+			response.OlderCursor = olderCursor
+			response.Snapshot = &snapshot
+			response.LatestExecutionTurnID = latestExecutionTurnID
+			response.Overlay = overlay
 		}
-		if err != nil {
-			return appwire.ThreadReadResponse{}, appwire.WithHistoryReadIdentity(appserver.WireError(err), response.BootGeneration, response.Epoch)
-		}
-		response.Thread.Turns = turns
-		response.OlderCursor = olderCursor
-		response.Snapshot = &snapshot
-		response.LatestExecutionTurnID = latestExecutionTurnID
-		response.Overlay = overlay
 	}
 	// History may have advanced after the subscription cut. Its immutable
 	// producer snapshot must cover the entries just projected, not the older
@@ -313,6 +320,65 @@ func (s *Server) finishAppThreadRead(params appwire.ThreadReadParams, cut appThr
 			return appwire.ThreadReadResponse{}, appwire.WithHistoryReadIdentity(appserver.WireError(err), response.BootGeneration, response.Epoch)
 		}
 		return appwire.ThreadReadResponse{}, appwire.WithReadBootGeneration(appserver.WireError(err), response.BootGeneration)
+	}
+	return response, nil
+}
+
+// finishOutlineRead projects one outline read. A held snapshot on the current
+// incarnation answers a delta when it fits; a stale incarnation, an
+// over-budget delta, a truncated update log, or a pending communicate call
+// replaces the held window with a fresh outline page in the same round trip.
+func (s *Server) finishOutlineRead(params appwire.ThreadReadParams, cut appThreadReadCut, response *appwire.ThreadReadResponse) error {
+	if params.HeldSnapshot != nil {
+		changes, snapshot, frontier, fits, err := cut.history.outlineSince(*params.HeldSnapshot, params.ItemLimit)
+		if err != nil {
+			return err
+		}
+		if fits {
+			response.DeltaOnly = true
+			response.ReplacedHeldHistory = false
+			response.Changes = &changes
+			response.Snapshot = &snapshot
+			response.LatestExecutionTurnID = frontier
+			response.Overlay = cut.history.capturedOverlay(cut.capture)
+			response.Thread.Turns = nil
+			response.OlderCursor = ""
+			return nil
+		}
+	}
+	turns, olderCursor, snapshot, frontier, overlay, err := cut.history.latest(cut.capture, cut.history.ref, params.ItemLimit, params.ItemsView)
+	if err != nil {
+		return err
+	}
+	response.Thread.Turns = turns
+	response.OlderCursor = olderCursor
+	response.Snapshot = &snapshot
+	response.LatestExecutionTurnID = frontier
+	response.Overlay = overlay
+	response.DeltaOnly = false
+	response.ReplacedHeldHistory = params.HeldSnapshot != nil
+	response.Changes = nil
+	return nil
+}
+
+// handleAppThreadHistoryItemsFetch hydrates full item bodies at positions the
+// client's outline window named. It is stateless and never subscribes.
+func (s *Server) handleAppThreadHistoryItemsFetch(ctx context.Context, params appwire.ThreadHistoryItemsFetchParams) (appwire.ThreadHistoryItemsFetchResponse, error) {
+	if err := appwire.ValidateThreadHistoryItemsFetchParams(params); err != nil {
+		return appwire.ThreadHistoryItemsFetchResponse{}, s.readError(err, s.appThreadIDForRead(appwire.ThreadReadParams{ThreadID: params.ThreadID, Ref: params.Ref}))
+	}
+	cut := s.appThreadReadCutForRequest(ctx, appwire.ThreadReadParams{ThreadID: params.ThreadID, Ref: params.Ref})
+	if !cut.found || cut.history == nil {
+		return appwire.ThreadHistoryItemsFetchResponse{}, appwire.SessionUnavailable("thread history is unavailable")
+	}
+	response, err := cut.history.fetchItemsAt(params)
+	if err != nil {
+		return appwire.ThreadHistoryItemsFetchResponse{}, appwire.WithHistoryReadIdentity(appserver.WireError(err), cut.response.BootGeneration, cut.response.Epoch)
+	}
+	response.BootGeneration = cut.response.BootGeneration
+	response.Epoch = cut.response.Epoch
+	if cut.response.ServingFacts != nil {
+		response.HistoryServingFacts = *cut.response.ServingFacts
 	}
 	return response, nil
 }
@@ -480,7 +546,11 @@ func (s *Server) handleAppThreadTurnsList(ctx context.Context, params appwire.Th
 		return appwire.ThreadTurnsListResponse{BootGeneration: cut.response.BootGeneration, ServingFacts: cut.response.ServingFacts, LatestExecutionTurnID: cut.response.Thread.Evener.LatestExecutionTurnID}, nil
 	}
 	epoch := cut.capture.epoch
-	turns, olderCursor, snapshot, frontier, err := history.beforeWithFrontier(history.ref, params)
+	var turns []appwire.Turn
+	var olderCursor string
+	var snapshot appwire.SnapshotIdentity
+	var frontier string
+	turns, olderCursor, snapshot, frontier, err = history.beforeWithFrontier(history.ref, params)
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, appwire.WithHistoryReadIdentity(appserver.WireError(err), history.bootGeneration, epoch)
 	}

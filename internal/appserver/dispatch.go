@@ -75,6 +75,12 @@ func concurrentDispatchMethod(method string) bool {
 	switch method {
 	case appwire.MethodThreadRead, appwire.MethodThreadTurnsList,
 		appwire.MethodThreadHistoryRead, appwire.MethodThreadHistoryTurnsList,
+		// evener/thread/history/items/fetch reads full item bodies at
+		// positions a client already holds. A body can sit on a slow disk,
+		// and the request rides the same connection its turn starts and
+		// approvals use, so it must not hold ordered requests. It writes
+		// nothing and each answer replaces the last for its positions.
+		appwire.MethodThreadHistoryItemsFetch,
 		appwire.MethodEvenerSubagentPreview,
 		// evener/update/check is a read-only network comparison with no
 		// shared-state writes; running it inline blocks unrelated RPCs

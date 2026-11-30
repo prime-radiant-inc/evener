@@ -131,7 +131,7 @@ func TestHistoryPublicationWaitsForRestoreAttach(t *testing.T) {
 	}
 	assertSavedInput := func(h *threadHistory) {
 		t.Helper()
-		turns, _, _, _, _, err := h.latest(h.capture(), h.ref, appwire.TranscriptItemPageLimit)
+		turns, _, _, _, _, err := h.latest(h.capture(), h.ref, appwire.TranscriptItemPageLimit, "")
 		if err != nil {
 			t.Errorf("read saved transcript: %v", err)
 			return
