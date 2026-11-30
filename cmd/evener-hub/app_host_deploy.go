@@ -201,7 +201,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 	}
 	pair := hostops.OperationPair{Generation: entry.Generation, IncarnationID: entry.IncarnationID}
 
-	query, replay, err := m.admitOperation(entry, req, pair)
+	query, replay, tokenStrategy, err := m.admitOperation(entry, req, pair)
 	if err != nil {
 		return hostops.Record{}, err
 	}
@@ -209,12 +209,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 		return *replay, nil
 	}
 
-	legacy := false
-	if req.kind == hostops.KindDeploy {
-		if strategy, err := ops.TokenStrategy(entry.Name, req.tokenValue); err == nil {
-			legacy = strategy == appwire.HostDeployStrategyLegacySSHUpgrade
-		}
-	}
+	legacy := req.kind == hostops.KindDeploy && tokenStrategy == appwire.HostDeployStrategyLegacySSHUpgrade
 
 	// (3) The gate, then the probe window and the under-gate re-resolution.
 	release, err := m.acquireHostGate(entry.Name, hostops.Holder{Kind: hostops.HolderOperation})
@@ -331,7 +326,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 // admitOperation is the start path's pre-gate half: §6 steps 1 and 2. It
 // returns the dedup query the atomic write re-runs, and the existing record when
 // the request is a replay.
-func (m *hubHostManager) admitOperation(entry hostreg.Host, req operationRequest, pair hostops.OperationPair) (hostops.OperationDedupQuery, *hostops.Record, error) {
+func (m *hubHostManager) admitOperation(entry hostreg.Host, req operationRequest, pair hostops.OperationPair) (hostops.OperationDedupQuery, *hostops.Record, string, error) {
 	ops := m.opsStore()
 
 	// (1) Dedup first: a hit returns the record with no token validation and no
@@ -340,26 +335,29 @@ func (m *hubHostManager) admitOperation(entry hostreg.Host, req operationRequest
 	query := m.operationDedupQuery(entry, req, pair)
 	record, hit, err := ops.LookupOperation(query)
 	if err != nil {
-		return query, nil, operationRefusal(entry.Name, err)
+		return query, nil, "", operationRefusal(entry.Name, err)
 	}
 	if hit {
-		return query, &record, nil
+		return query, &record, "", nil
 	}
 
 	// (2) The provisional token check (deploy) is a fail-fast readability check
 	// only: nothing is decided here, and a concurrent plan can supersede the
 	// value before the gate is acquired. Then the remnant fence: a fenced name
 	// never reaches the gate.
+	var tokenStrategy string
 	if req.kind == hostops.KindDeploy {
-		if _, err := ops.ValidateToken(entry.Name, req.tokenValue); err != nil {
-			return query, nil, tokenRefusalWire(entry.Name, err)
+		token, err := ops.ValidateToken(entry.Name, req.tokenValue)
+		if err != nil {
+			return query, nil, "", tokenRefusalWire(entry.Name, err)
 		}
+		tokenStrategy = token.Strategy
 	}
 	if remnantID := m.remnantOpen(entry.Name); remnantID != "" {
-		return query, nil, appwire.RemnantOpen(remnantID, fmt.Sprintf(
+		return query, nil, "", appwire.RemnantOpen(remnantID, fmt.Sprintf(
 			"host %q has an open teardown remnant; resume it through teardown-retry before deploying or restarting", entry.Name))
 	}
-	return query, nil, nil
+	return query, nil, tokenStrategy, nil
 }
 
 // operationDedupQuery is the identity a retry of req is looked up by.

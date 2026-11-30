@@ -115,17 +115,18 @@ func (m *Manager) resolveOwnedEndpointWithMode(ctx context.Context, host hostreg
 	if err != nil {
 		return selectedOwner{}, err
 	}
+	if (report.State == "stopped" || report.State == "starting") && allowLegacyPredecessor {
+		// During an explicitly confirmed legacy upgrade, a running pre-endpoint
+		// hub holds only flock(2) (invisible to F_GETLK on Linux/Darwin) with no
+		// hub-endpoint.json, so the newly installed binary's endpoint --json
+		// reports "stopped" or "starting". Establish live lock/service/ad-hoc
+		// ownership first (without requiring the old mapped image to speak the
+		// new endpoint schema), falling back to stopped resolution only when no
+		// live owner is present. Ordinary restarts keep their strict routing.
+		return m.resolveStartingOwner(ctx, host, facts, report)
+	}
 	if report.State == "stopped" {
 		return m.resolveStoppedOwner(ctx, host, facts, report)
-	}
-	if report.State == "starting" && allowLegacyPredecessor {
-		// During an explicitly confirmed legacy upgrade, the newly installed
-		// binary sees the pre-endpoint hub's held lock with no hub-endpoint.json
-		// and reports "starting". Establish live lock/service ownership first
-		// (without requiring the old mapped image to speak the new endpoint
-		// schema), falling back to stopped resolution only when no live owner
-		// is present. Ordinary restarts keep live-owner resolution.
-		return m.resolveStartingOwner(ctx, host, facts, report)
 	}
 	return m.resolveLiveOwner(ctx, host, facts, report, allowLegacyPredecessor)
 }

@@ -1006,14 +1006,8 @@ func TestTokenStrategyFieldsRoundTripLegacyDecodeAndValidation(t *testing.T) {
 	legacyReq := mintDefaults("legacy-box", clock.now())
 	legacyReq.Strategy = appwire.HostDeployStrategyLegacySSHUpgrade
 	legacyTok := mustMint(t, legacyStore, legacyReq)
-	gotStrategy, err := legacyStore.TokenStrategy(legacyReq.Host, legacyTok.Value)
-	if err != nil || gotStrategy != appwire.HostDeployStrategyLegacySSHUpgrade {
-		t.Fatalf("TokenStrategy = (%q, %v), want (%q, nil)", gotStrategy, err, appwire.HostDeployStrategyLegacySSHUpgrade)
-	}
-	if _, err := legacyStore.TokenStrategy(legacyReq.Host, strings.Repeat("Z", minTokenValueChars)); !errors.Is(err, ErrTokenSuperseded) {
-		t.Fatalf("TokenStrategy superseded = %v, want ErrTokenSuperseded", err)
-	}
-	if _, err := legacyStore.TokenStrategy(legacyReq.Host, "short"); !errors.Is(err, ErrTokenMismatched) {
-		t.Fatalf("TokenStrategy malformed = %v, want ErrTokenMismatched", err)
+	validatedLegacy, err := legacyStore.ValidateToken(legacyReq.Host, legacyTok.Value)
+	if err != nil || validatedLegacy.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade {
+		t.Fatalf("ValidateToken legacy strategy = (%q, %v), want (%q, nil)", validatedLegacy.Strategy, err, appwire.HostDeployStrategyLegacySSHUpgrade)
 	}
 }

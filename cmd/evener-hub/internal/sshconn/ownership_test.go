@@ -335,4 +335,26 @@ func TestRemoteOwnerStartingStateResolvesLiveOwnerBeforeStoppedFallback(t *testi
 			t.Fatalf("non-legacy starting resolveOwnedEndpoint = (%+v, %v), want live pid 4242 with legacyPredecessor=false", got, err)
 		}
 	})
+
+	t.Run("legacy restart resolves live flock-only Linux predecessor even when endpoint reports stopped", func(t *testing.T) {
+		host, commands := ownerCommands(t)
+		report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+		report.HubStateRoot = "/srv/state"
+		// Pre-endpoint v0.3.15 holds only flock(2), which F_GETLK cannot see on
+		// Linux, so the newly installed binary's endpoint --json reports stopped.
+		report.State, report.Reason, report.Running = "stopped", "", nil
+		commands[0].output = mustOwnerJSON(t, report)
+		both := append(append([]ownerCommand{}, commands...), commands...)
+		fr, _ := ownerRunner(t, both)
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		facts := Preflight{OS: "linux", LaunchCheckKnown: true, HubEndpointSchema: 1}
+		got, err := m.resolveOwnedEndpointLegacy(t.Context(), host, facts)
+		if err != nil || got.pid != "4242" || !got.legacyPredecessor {
+			t.Fatalf("legacy stopped-report flock predecessor = (%+v, %v), want live pid 4242 with legacyPredecessor=true", got, err)
+		}
+		reval, err := m.revalidateOwnedEndpointUsing(t.Context(), host, facts, got, m.resolveHostEndpoint)
+		if err != nil || reval.pid != "4242" {
+			t.Fatalf("revalidate stopped-report flock predecessor = (%+v, %v), want pid 4242", reval, err)
+		}
+	})
 }

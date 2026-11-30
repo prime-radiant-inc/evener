@@ -1127,3 +1127,68 @@ func TestDiscoverLegacyRunningTargetAndInstalledPathTarget(t *testing.T) {
 		}
 	})
 }
+
+func TestDeployForOperationWithSpecClassifiesPostInstallEndpointSchema(t *testing.T) {
+	const targetPath = "/opt/evener/bin/evener"
+	for _, tc := range []struct {
+		name           string
+		afterContract  string
+		wantSentinel   error
+		forbidSentinel error
+	}{
+		{
+			name:           "pre-endpoint artifact omitting hub_endpoint_schema fails as ErrDeployArtifactUnusable not ErrEndpointMigration",
+			afterContract:  fmt.Sprintf(`{"protocol":%q,"version":"newsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion),
+			wantSentinel:   ErrDeployArtifactUnusable,
+			forbidSentinel: ErrEndpointMigration,
+		},
+		{
+			name:           "installed artifact with newer hub_endpoint_schema fails as ErrHostProtocolNewer",
+			afterContract:  fmt.Sprintf(`{"hub_endpoint_schema":99,"protocol":%q,"version":"newsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion),
+			wantSentinel:   ErrHostProtocolNewer,
+			forbidSentinel: ErrEndpointMigration,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: targetPath}
+			reg := testRegistry(t, host)
+			host, _ = reg.Get(host.Name)
+			installed := false
+			fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+				if stdin != nil {
+					_, _ = io.Copy(io.Discard, stdin)
+				}
+				switch classifyRemote(argv) {
+				case opInstallDirProbe:
+					return nil, nil
+				case opResolveExec:
+					return []byte(targetPath + "\n"), nil
+				case opBinaryInstall:
+					installed = true
+					return nil, nil
+				case opPresenceProbe:
+					return nil, nil
+				case opLaunchCheck:
+					if !installed {
+						return launchContract("oldsha"), nil
+					}
+					return []byte(tc.afterContract), nil
+				default:
+					return nil, fmt.Errorf("unexpected remote command: %v", argv)
+				}
+			}}
+			m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+			_, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64"}, true, nil, nil, DeployTargetSpec{
+				TargetPath:      targetPath,
+				ExpectedVersion: "newsha",
+				SkipOwnerProbe:  true,
+			})
+			if !installed {
+				t.Fatal("binary install never ran")
+			}
+			if !errors.Is(err, tc.wantSentinel) || errors.Is(err, tc.forbidSentinel) {
+				t.Fatalf("DeployForOperationWithSpec = %v, want %v and not %v", err, tc.wantSentinel, tc.forbidSentinel)
+			}
+		})
+	}
+}
