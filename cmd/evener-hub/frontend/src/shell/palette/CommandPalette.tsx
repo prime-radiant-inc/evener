@@ -710,13 +710,17 @@ function PaletteBody({
 
   useEffect(() => {
     if (olderSearch === null) return;
-    if (!seekingOlder || historyEnded) {
+    if (!seekingOlder) {
       setOlderSearch(null);
       return;
     }
     if (olderSearchMatched) {
       if (olderRawMatchId !== null) setRawOlderMatch({ query: trimmedQuery, itemId: olderRawMatchId });
       userMovedRef.current = false;
+      setOlderSearch(null);
+      return;
+    }
+    if (historyEnded) {
       setOlderSearch(null);
     }
   }, [olderSearch, seekingOlder, olderSearchMatched, olderRawMatchId, trimmedQuery, historyEnded]);

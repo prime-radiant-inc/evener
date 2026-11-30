@@ -568,11 +568,16 @@ test("Search older messages stops when an older page adds a matching item inside
 });
 
 test.each([
-  { hasLoadedPreview: false, label: "without a loaded preview match" },
-  { hasLoadedPreview: true, label: "even when a loaded reply already matches" },
+  { hasLoadedPreview: false, hasMorePages: true, label: "without a loaded preview match" },
+  { hasLoadedPreview: true, hasMorePages: true, label: "even when a loaded reply already matches" },
+  {
+    hasLoadedPreview: true,
+    hasMorePages: false,
+    label: "on the final older page when a loaded reply already matches",
+  },
 ] as const)(
   "Search older messages stops on an older clipped job notification $label and hands off its itemId",
-  async ({ hasLoadedPreview }) => {
+  async ({ hasLoadedPreview, hasMorePages }) => {
     const user = userEvent.setup();
     const client = connectReadyFakeClient();
     let pageCalls = 0;
@@ -591,7 +596,7 @@ test.each([
         },
       ],
     };
-    scriptPagedSession(client, [recentTurn], ["page-0", "page-1"]);
+    scriptPagedSession(client, [recentTurn], hasMorePages ? ["page-0", "page-1"] : ["page-0"]);
     client.on("thread/turns/list", (params) => {
       pageCalls += 1;
       const cursor = String(params.cursor ?? "");
@@ -620,7 +625,7 @@ test.each([
               ],
             },
           ],
-          nextCursor: "page-1",
+          nextCursor: hasMorePages ? "page-1" : undefined,
         };
       }
       return { data: [wireTurn("older-turn", "unrelated older turn")], nextCursor: undefined };
@@ -642,7 +647,11 @@ test.each([
 
     await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
     await waitFor(() => expect(paletteRowsOfKind("findInSession")).toHaveLength(1));
-    await waitFor(() => expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-busy")).not.toBe("true"));
+    if (hasMorePages) {
+      await waitFor(() => expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-busy")).not.toBe("true"));
+    } else {
+      expect(paletteRowsOfKind("searchOlder")).toHaveLength(0);
+    }
     expect(pageCalls).toBe(1);
     expect(paletteRowsOfKind("insession")).toHaveLength(hasLoadedPreview ? 1 : 0);
 
