@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test, vi } from "vitest";
+import { readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { Banner } from "./index";
 
 describe("Banner", () => {
@@ -37,5 +38,10 @@ describe("Banner", () => {
   test("exposes a polite live region so screen readers announce status changes", () => {
     render(<Banner tone="attention" message="Reconnecting…" />);
     expect(screen.getByRole("status")).toBeTruthy();
+  });
+
+  test("reserves the top safe-area inset so pinned actions clear translucent status bars", () => {
+    const bannerRule = topRuleBlock(readModuleCss(import.meta.url, "banner.module.css"), ".banner");
+    expect(bannerRule).toContain("env(safe-area-inset-top, 0px)");
   });
 });

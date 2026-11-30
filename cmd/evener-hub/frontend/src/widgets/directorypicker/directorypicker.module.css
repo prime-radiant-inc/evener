@@ -199,6 +199,20 @@
   }
 }
 
+/* Under iOS black-translucent standalone mode, anchor the full-screen mobile
+ * picker inside the 100dvh .scrim (dialog.module.css) with a top safe-area
+ * inset so the title and absolutely positioned Close control clear translucent
+ * status bars while the scrim fills behind them and keyboard clearance stays
+ * intact. */
+@media (max-width: 899px) and (display-mode: standalone) {
+  .panel {
+    position: absolute;
+    inset: env(safe-area-inset-top, 0px) var(--home-safe-right, 0px) var(--keyboard-inset, 0px)
+      var(--home-safe-left, 0px);
+    width: auto;
+  }
+}
+
 .create .input {
   width: 100%;
 }

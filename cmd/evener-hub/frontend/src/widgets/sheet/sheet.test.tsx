@@ -1508,3 +1508,13 @@ test("headerLeading renders inside the header ahead of leading dismissControl an
   );
   expect(screen.queryByTestId("sheet-mark")).toBeNull();
 });
+
+test("standalone bottom sheets anchor to the 100dvh scrim while preserving fixed bottom: 0 in browser tabs", () => {
+  const css = readModuleCss(import.meta.url, "sheet.module.css");
+  const bottomRule = topRuleBlock(css, ".bottom");
+  expect(bottomRule).toContain("position: fixed;");
+  expect(bottomRule).toContain("bottom: 0;");
+
+  const standalone = mediaBlock(css, "display-mode: standalone");
+  expect(standalone).toMatch(/\.bottom\s*\{[^}]*position:\s*absolute;/);
+});

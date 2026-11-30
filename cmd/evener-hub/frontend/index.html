@@ -25,6 +25,14 @@
          background_color/theme_color; src/styles/pwa-manifest-colors.test.ts
          locks all three together. -->
     <meta name="theme-color" content="#111214" />
+    <!-- Standalone iOS Home Screen status bar: black-translucent lets iPhone
+         Duo landscape use the full viewport height (safe-area-inset-top: 0px,
+         right: 84px) without an 82pt unused top band, while portrait paints
+         the shell seamlessly behind the top-right status cluster via
+         env(safe-area-inset-top). manifest.webmanifest stays display:
+         standalone so Android and desktop PWAs are unchanged. -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>evener</title>
     <!-- crossorigin="use-credentials" so the manifest fetch carries the auth
          cookie (floor §4.5 REQUIRED). -->

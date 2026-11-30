@@ -121,5 +121,28 @@
     --home-safe-right: env(safe-area-inset-right, 0px);
     padding-left: var(--home-safe-left);
     padding-right: var(--home-safe-right);
+    min-height: 100vh;
+  }
+
+  /* Under iOS black-translucent standalone mode (notably Duo inner portrait,
+   * 669x951), documentElement.clientHeight / fixed bottom: 0 can stop at the
+   * small-viewport height (869px) while 100dvh spans the full 951px screen.
+   * Giving :root min-height: 100dvh lets fixed overlays (Dialog scrims,
+   * EdgeGutterRail) span the full viewport, and sizing the standalone mobile
+   * shell to 100dvh (with 100vh fallback) keeps the composer flush at the
+   * physical bottom without leaving a dead band. */
+  .shell[data-mobile] {
+    bottom: auto;
+    height: 100vh;
+  }
+
+  @supports (height: 100dvh) {
+    :global(:root) {
+      min-height: 100dvh;
+    }
+
+    .shell[data-mobile] {
+      height: 100dvh;
+    }
   }
 }
