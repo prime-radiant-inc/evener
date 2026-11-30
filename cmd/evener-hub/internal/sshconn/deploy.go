@@ -807,12 +807,36 @@ const resolvePathSuffix = `  d=$(evener_path_value dirname "$p") || return 1
 }
 evener_resolve `
 
-const resolvePathScript = resolvePathPrefix + "  [ -f \"$p\" ] || return 1\n" + resolvePathSuffix
+const resolvePathFunction = resolvePathPrefix + "  [ -f \"$p\" ] || return 1\n" +
+	"  d=$(evener_path_value dirname \"$p\") || return 1\n" +
+	"  d=$(evener_path_value evener_directory \"$d\") || return 1\n" +
+	"  printf '%s\\n' \"$d/${p##*/}\"\n}\n"
+
+const resolvePathScript = resolvePathFunction + "evener_resolve "
 
 // resolveDeployCommand builds the remote command that prints the real path p
 // names.
 func resolveDeployCommand(p string) string {
 	return resolvePathScript + shellquote.RemoteWord(p)
+}
+
+// resolveSymlinkAliasCommand prints the real backing path only when p itself is
+// a symlink pointing to a regular file in a different physical directory than
+// p's own parent directory. A regular file reached through a symlinked parent
+// directory (such as /var/... -> /private/var/... on Darwin) exits nonzero so
+// install.sh keeps its standard layout instead of colliding EVENER_SHARE_BINDIR
+// with BINDIR.
+func resolveSymlinkAliasCommand(p string) string {
+	return resolvePathFunction + `evener_resolve_alias() {
+  [ -L "$1" ] || return 1
+  parent=$(evener_path_value dirname "$1") || return 1
+  parent=$(evener_path_value evener_directory "$parent") || return 1
+  target=$(evener_path_value evener_resolve "$1") || return 1
+  target_dir=$(evener_path_value dirname "$target") || return 1
+  [ "$target_dir" != "$parent" ] || return 1
+  printf '%s\n' "$target"
+}
+evener_resolve_alias ` + shellquote.RemoteWord(p)
 }
 
 // Only retained recovery may resolve an absent final file. The caller must
@@ -1053,13 +1077,16 @@ func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host
 		return deployOutcome{}, err
 	}
 	if spec.Channel != "" && runTarget != "" {
-		// When an explicit evener_path is a symlink alias pointing into another
-		// prefix's evener executable (for example /usr/local/bin/evener ->
-		// ~/.local/share/evener/bin/evener), preserve that backing directory as
-		// EVENER_SHARE_BINDIR so install.sh replaces the shared backing file in
-		// place instead of repointing the alias away from the serving hub.
-		if resolved, resolveErr := m.resolveRemotePath(ctx, host, runTarget); resolveErr == nil &&
-			path.IsAbs(resolved) && resolved != runTarget && path.Base(resolved) == "evener" && path.Dir(resolved) != bindir {
+		// When an explicit evener_path is itself a symlink alias pointing to an
+		// evener executable in another physical directory (for example
+		// /usr/local/bin/evener -> ~/.local/share/evener/bin/evener), preserve
+		// that backing directory as EVENER_SHARE_BINDIR so install.sh replaces
+		// the shared backing file in place instead of repointing the alias away
+		// from the serving hub. Regular executables reached through a symlinked
+		// parent directory (such as /var -> /private/var on Darwin) are excluded
+		// by resolveSymlinkAlias so EVENER_SHARE_BINDIR never collides with BINDIR.
+		if resolved, resolveErr := m.resolveSymlinkAlias(ctx, host, runTarget); resolveErr == nil &&
+			path.IsAbs(resolved) && path.Base(resolved) == "evener" && path.Dir(resolved) != bindir {
 			shareBindir = path.Dir(resolved)
 		}
 	}

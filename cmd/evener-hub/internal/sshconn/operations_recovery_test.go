@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -901,7 +904,7 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 					return launchContract("aaaaaaa"), nil
 				}
 				return launchContract("bbbbbbb"), nil
-			case classifyRemote(argv) == opResolveExec:
+			case strings.Contains(remote, "evener_resolve_alias"), classifyRemote(argv) == opResolveExec:
 				for p, target := range links {
 					if strings.Contains(remote, p) {
 						return []byte(target + "\n"), nil
@@ -928,6 +931,109 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 		}
 		if err := m.hubExecutableMatches(t.Context(), host, servingLaunch); err != nil {
 			t.Fatalf("hubExecutableMatches after cross-prefix alias installer deploy failed: %v (alias now resolves to %q)", err, links[configuredAlias])
+		}
+	})
+
+	t.Run("regular executable under symlinked parent directory keeps standard EVENER_SHARE_BINDIR", func(t *testing.T) {
+		const (
+			configuredRegular = "/var/opt/evener/bin/evener"
+			physicalRegular   = "/private/var/opt/evener/bin/evener"
+		)
+		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: configuredRegular}
+		reg := testRegistry(t, host)
+		host, _ = reg.Get(host.Name)
+		installed := false
+		var gotShareBindir string
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			if stdin != nil {
+				_, _ = io.Copy(io.Discard, stdin)
+			}
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "EVENER_INSTALL_VERSION="):
+				installed = true
+				for field := range strings.FieldsSeq(remote) {
+					if v, ok := strings.CutPrefix(field, "EVENER_SHARE_BINDIR="); ok {
+						gotShareBindir = strings.Trim(v, "'\"")
+					}
+				}
+				return nil, nil
+			case strings.Contains(remote, "launch-check"):
+				if !installed {
+					return launchContract("aaaaaaa"), nil
+				}
+				return launchContract("bbbbbbb"), nil
+			case strings.Contains(remote, "evener_resolve_alias"):
+				// Regular file, not a symlink: evener_resolve_alias exits 1.
+				return nil, &RunError{Err: exitStatus(t, 1)}
+			case classifyRemote(argv) == opResolveExec:
+				// Physical parent /var -> /private/var spells a different string for the same directory.
+				return []byte(physicalRegular + "\n"), nil
+			default:
+				return nil, nil
+			}
+		}}
+		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "aaaaaaa"})
+		_, after, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", Home: "/Users/jesse"}, true, nil, nil, DeployTargetSpec{
+			TargetPath:      configuredRegular,
+			ExpectedVersion: "bbbbbbb",
+			AllowChannelTip: true,
+			Channel:         "snapshot",
+			SkipOwnerProbe:  true,
+		})
+		if err != nil || !installed || after.Version != "bbbbbbb" {
+			t.Fatalf("DeployForOperationWithSpec symlinked parent = (%+v, %v, installed=%t), want bbbbbbb installed", after, err, installed)
+		}
+		if gotShareBindir != "/var/opt/evener/share/evener/bin" {
+			t.Fatalf("EVENER_SHARE_BINDIR = %q, want /var/opt/evener/share/evener/bin (must not collide with BINDIR physical dir)", gotShareBindir)
+		}
+	})
+
+	t.Run("resolveSymlinkAliasCommand distinguishes real cross-prefix symlink from symlinked parent directory", func(t *testing.T) {
+		root := t.TempDir()
+		realParent := filepath.Join(root, "private", "var", "opt", "evener", "bin")
+		if err := os.MkdirAll(realParent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		realExe := filepath.Join(realParent, "evener")
+		if err := os.WriteFile(realExe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		linkParentRoot := filepath.Join(root, "var")
+		if err := os.Symlink(filepath.Join(root, "private", "var"), linkParentRoot); err != nil {
+			t.Fatal(err)
+		}
+		viaParentLink := filepath.Join(linkParentRoot, "opt", "evener", "bin", "evener")
+		if out, err := exec.Command("sh", "-c", resolveSymlinkAliasCommand(viaParentLink)).CombinedOutput(); err == nil {
+			t.Fatalf("resolveSymlinkAliasCommand accepted regular file under symlinked parent dir: out=%q", string(out))
+		}
+
+		sameDirAlias := filepath.Join(linkParentRoot, "opt", "evener", "bin", "evener-alias")
+		if err := os.Symlink(realExe, sameDirAlias); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("sh", "-c", resolveSymlinkAliasCommand(sameDirAlias)).CombinedOutput(); err == nil {
+			t.Fatalf("resolveSymlinkAliasCommand accepted symlink inside the same physical directory: out=%q", string(out))
+		}
+
+		aliasDir := filepath.Join(root, "usr", "local", "bin")
+		if err := os.MkdirAll(aliasDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		crossPrefixAlias := filepath.Join(aliasDir, "evener")
+		if err := os.Symlink(realExe, crossPrefixAlias); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("sh", "-c", resolveSymlinkAliasCommand(crossPrefixAlias)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("resolveSymlinkAliasCommand rejected cross-prefix symlink alias: %v (out=%q)", err, string(out))
+		}
+		wantReal, err := filepath.EvalSymlinks(realExe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(string(out)); got != wantReal {
+			t.Fatalf("resolveSymlinkAliasCommand(crossPrefixAlias) = %q, want %q", got, wantReal)
 		}
 	})
 }
