@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/appitempaging"
 )
 
 func outlineRemoteRead(turns []appwire.Turn, incarnation, older string) appwire.ThreadReadResponse {
@@ -141,6 +142,63 @@ func TestRemoteHubOutlineStatelessContinuation(t *testing.T) {
 	}
 	if len(before.Candidates.Candidates) != 500 || !before.Exhausted {
 		t.Fatalf("cursorless remote outline page = %d candidates, exhausted=%v; want 500,true", len(before.Candidates.Candidates), before.Exhausted)
+	}
+}
+
+func TestRemoteHubSavedFallbackOutlineReadContinuesInFullView(t *testing.T) {
+	native, err := appitempaging.EncodeCursor(appitempaging.CursorIdentity{
+		ThreadRef:         "native",
+		Incarnation:       "inc-1",
+		ProjectionVersion: 1,
+	}, appwire.ThreadItemPosition{Entry: 41})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pageCall appwire.ThreadTurnsListParams
+	source, _ := newScriptedRemoteWithFeatures(t, "host", appwire.FeatureSet{HistoryOutlineV1: true}, func(method string, params json.RawMessage) scriptedReply {
+		if method != appwire.MethodThreadTurnsList {
+			t.Errorf("unexpected %s", method)
+			return scriptedReply{}
+		}
+		decoded, err := decodeRemoteParams[appwire.ThreadTurnsListParams](params)
+		if err != nil {
+			t.Errorf("decode turns list params: %v", err)
+			return scriptedReply{}
+		}
+		pageCall = decoded
+		return scriptedReply{result: appwire.ThreadTurnsListResponse{
+			Data:     outlinePositions(1, 40),
+			Snapshot: &appwire.SnapshotIdentity{Incarnation: "inc-1"},
+		}}
+	})
+	read := appwire.ThreadReadParams{Ref: "host:thread", ItemsView: appwire.ItemsViewOutline, IncludeTurns: true}
+	response := outlineRemoteRead(outlinePositions(41, 80), "inc-1", native)
+	response.ServingFacts = &appwire.HistoryServingFacts{ServedFrom: "saved-index", FallbackReason: "live-read-empty"}
+	result, err := source.ItemCandidatesFromRead(t.Context(), read, response)
+	if err != nil {
+		t.Fatalf("ItemCandidatesFromRead: %v", err)
+	}
+	if len(result.Candidates.Candidates) != 40 || result.Exhausted {
+		t.Fatalf("saved fallback read page = %d candidates, exhausted=%v; want 40,false", len(result.Candidates.Candidates), result.Exhausted)
+	}
+	if result.Candidates.OlderCursor == "" {
+		t.Fatal("saved fallback read minted no continuation")
+	}
+	if count := retainedPagingStateCount(t, &source.itemPaging); count != 1 {
+		t.Fatalf("saved fallback read retained %d paging states, want 1", count)
+	}
+
+	next, err := source.ListItemCandidates(t.Context(), appwire.ThreadTurnsListParams{
+		Ref: "host:thread", ItemsView: string(appwire.TurnItemsViewFull), Cursor: result.Candidates.OlderCursor,
+	})
+	if err != nil {
+		t.Fatalf("saved fallback full-view continuation: %v", err)
+	}
+	if pageCall.ItemsView != string(appwire.TurnItemsViewFull) || pageCall.Cursor != native {
+		t.Fatalf("forwarded continuation = %+v, want full view at the remote cursor", pageCall)
+	}
+	if len(next.Candidates.Candidates) != 40 || !next.Exhausted {
+		t.Fatalf("saved fallback older page = %d candidates, exhausted=%v; want 40,true", len(next.Candidates.Candidates), next.Exhausted)
 	}
 }
 

@@ -1260,7 +1260,7 @@ func (s *RemoteHubSource) ItemCandidatesFromRead(ctx context.Context, params app
 	if err := appitempaging.ValidateCandidates(candidates); err != nil {
 		return ItemCandidateResult{}, err
 	}
-	if params.ItemsView == appwire.ItemsViewOutline {
+	if params.ItemsView == appwire.ItemsViewOutline && !savedIndexFallbackRead(response) {
 		return shapeOutlineReadCandidates(params, response, candidates, appitempaging.CursorIdentity{
 			ThreadRef:         key,
 			ProjectionVersion: remoteHubItemCursorProjectionVersion,
@@ -1279,6 +1279,16 @@ func (s *RemoteHubSource) ItemCandidatesFromRead(ctx context.Context, params app
 	}
 	identity, head, hasHead := s.remoteItemPageIdentity(key, candidates)
 	return s.recordRemoteItemPage(key, identity, candidates, response.OlderCursor, ReadHistoryIdentity(response), head, hasHead, nil)
+}
+
+// savedIndexFallbackRead reports a read the owning hub answered from its saved
+// index after the live read failed or came back empty. The fallback request
+// copy asks for full view, so its page is full-body history whose continuation
+// is retained rather than a stateless outline projection.
+func savedIndexFallbackRead(response appwire.ThreadReadResponse) bool {
+	return response.ServingFacts != nil &&
+		response.ServingFacts.ServedFrom == "saved-index" &&
+		response.ServingFacts.FallbackReason != ""
 }
 
 // ItemCandidatesFromLegacyPage converts the supplied compatibility reread
