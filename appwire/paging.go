@@ -40,10 +40,10 @@ func NormalizeTranscriptItemLimit(limit int) (int, error) {
 // NormalizeTranscriptItemLimitForView applies the item-mode default and
 // maximum for the requested view. An outline view defaults to 1000 and accepts
 // up to 2000; full and fragment views default to 40 and accept up to 200; an
-// empty view keeps the legacy 40 default and maximum, where a non-positive
-// request means the default. A negative limit is rejected on every non-empty
-// view, as is a limit above the view's maximum. The returned limit is valid
-// only when the error is nil; on error it is zero and must not be used.
+// empty view keeps the legacy 40 default and maximum. A non-positive request
+// means the view's default, except that an outline view rejects a negative
+// limit; every view rejects a limit above its maximum. The returned limit is
+// valid only when the error is nil; on error it is zero and must not be used.
 func NormalizeTranscriptItemLimitForView(limit int, itemsView string) (int, error) {
 	if itemsView == "" {
 		return NormalizeTranscriptItemLimit(limit)
@@ -55,10 +55,10 @@ func NormalizeTranscriptItemLimitForView(limit int, itemsView string) (int, erro
 	case string(TurnItemsViewFull), string(TurnItemsViewFragment):
 		max = TranscriptItemPageMax
 	}
-	if limit < 0 {
+	if limit < 0 && itemsView == ItemsViewOutline {
 		return 0, InvalidParams("itemLimit must not be negative")
 	}
-	if limit == 0 {
+	if limit <= 0 {
 		return def, nil
 	}
 	if limit > max {
