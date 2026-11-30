@@ -3880,10 +3880,11 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
           }
           if (!scroller || !mark || !filter) return { missing: true };
           const beforeTop = mark.getBoundingClientRect().top;
-          scroller.scrollTop = 300;
+          scroller.scrollTop = scroller.scrollHeight;
           await new Promise(resolve => requestAnimationFrame(resolve));
           const scrolledTop = mark.getBoundingClientRect().top;
           const actualScrollTop = scroller.scrollTop;
+          const fullClientHeight = scroller.clientHeight;
           scroller.scrollTop = 0;
           const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
           setter.call(filter, 'no-such-session-xyz');
@@ -3894,12 +3895,12 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
           setter.call(filter, '');
           filter.dispatchEvent(new Event('input', { bubbles: true }));
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-          return { beforeTop, scrolledTop, actualScrollTop, shortScrollHeight, shortClientHeight };
+          return { beforeTop, scrolledTop, actualScrollTop, fullClientHeight, shortScrollHeight, shortClientHeight };
         })()`,
       );
       if (
         scrollBehavior.missing ||
-        scrollBehavior.actualScrollTop < 100 ||
+        scrollBehavior.actualScrollTop <= scrollBehavior.fullClientHeight ||
         Math.abs(scrollBehavior.scrolledTop - scrollBehavior.beforeTop) > 1 ||
         scrollBehavior.shortScrollHeight > scrollBehavior.shortClientHeight + 1
       ) {
