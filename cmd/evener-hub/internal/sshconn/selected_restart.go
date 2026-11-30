@@ -204,8 +204,27 @@ func (m *Manager) recoverSelectedRestartWithStart(ctx context.Context, host host
 	if report.ConfigPath != prior.report.ConfigPath || report.HubStateRoot != prior.report.HubStateRoot {
 		return started, fmt.Errorf("%w: pending config/root changed", errOwnerEvidence)
 	}
+	var legacyNow *selectedOwner
 	stopped := report.State == "stopped"
-	if !stopped && report.Running == nil {
+	if stopped && prior.legacyPredecessor {
+		// A pre-endpoint predecessor holds a lock the new binary's hub endpoint
+		// query cannot observe, so report.State == "stopped" does not prove
+		// absence. Recheck ownership in legacy mode before taking the
+		// stopped-service path.
+		now, err := m.resolveOwnedEndpointWithMode(ctx, host, facts, m.resolveHostEndpoint, true)
+		if err != nil {
+			return started, err
+		}
+		if now.report.ConfigPath != prior.report.ConfigPath || now.report.HubStateRoot != prior.report.HubStateRoot {
+			return started, fmt.Errorf("%w: pending config/root changed", errOwnerEvidence)
+		}
+		report = now.report
+		if now.pid != "0" {
+			stopped = false
+			legacyNow = &now
+		}
+	}
+	if !stopped && report.Running == nil && legacyNow == nil {
 		stopped = prior.pid == "0"
 		if !stopped {
 			out, err := m.ownerRead(ctx, host, processAliveRemote(prior.pid))
@@ -226,9 +245,14 @@ func (m *Manager) recoverSelectedRestartWithStart(ctx context.Context, host host
 		}
 	}
 	if !stopped {
-		now, err := m.resolveOwnedEndpoint(ctx, host, facts)
-		if err != nil {
-			return started, err
+		var now selectedOwner
+		if legacyNow != nil {
+			now = *legacyNow
+		} else {
+			now, err = m.resolveOwnedEndpointWithMode(ctx, host, facts, m.resolveHostEndpoint, prior.legacyPredecessor)
+			if err != nil {
+				return started, err
+			}
 		}
 		if sameProcess(now, prior) && !sameLaunch(now, prior) {
 			return started, fmt.Errorf("%w: pending owner intent changed", errOwnerEvidence)

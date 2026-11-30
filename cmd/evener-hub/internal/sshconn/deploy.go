@@ -1606,11 +1606,7 @@ func (m *Manager) DiscoverLegacyRunningTarget(ctx context.Context, host hostreg.
 		if err != nil {
 			continue
 		}
-		named, err := m.resolveExecutableName(ctx, host, argv[0])
-		if err != nil {
-			continue
-		}
-		canonical, err := m.resolveRemotePath(ctx, host, named)
+		named, canonical, err := m.discoverCandidateExecutable(ctx, host, facts, pid, argv[0])
 		if err != nil {
 			continue
 		}
@@ -1631,6 +1627,80 @@ func (m *Manager) DiscoverLegacyRunningTarget(ctx context.Context, host hostreg.
 		}
 	}
 	return foundInstall
+}
+
+func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (named, canonical string, err error) {
+	if !path.IsAbs(argv0) {
+		if exe, procErr := m.discoverProcessExecutable(ctx, host, facts, pid, argv0); procErr == nil {
+			canonical, err = m.resolveRemotePath(ctx, host, exe)
+			if err != nil {
+				return "", "", err
+			}
+			return m.discoverLaunchSymlinkForCanonical(ctx, host, argv0, canonical), canonical, nil
+		}
+	}
+	named, err = m.resolveExecutableName(ctx, host, argv0)
+	if err != nil {
+		return "", "", err
+	}
+	canonical, err = m.resolveRemotePath(ctx, host, named)
+	if err != nil {
+		return "", "", err
+	}
+	return named, canonical, nil
+}
+
+func (m *Manager) discoverProcessExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (string, error) {
+	if facts.OS == "darwin" {
+		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "lsof -a -p "+pid+" -d txt -F pftn"), nil)
+		if err != nil {
+			return "", err
+		}
+		mapped, ok := darwinMappedExecutables(out, pid)
+		if !ok {
+			return "", errors.New("darwin mapped executable unavailable")
+		}
+		wantBase := path.Base(argv0)
+		for _, cand := range mapped {
+			if path.Base(cand) == wantBase {
+				return cand, nil
+			}
+		}
+		if mapped[0] != "/usr/lib/dyld" {
+			return mapped[0], nil
+		}
+		return "", errors.New("no matching darwin mapped executable")
+	}
+	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "readlink /proc/"+pid+"/exe"), nil)
+	if err != nil {
+		return "", err
+	}
+	rawExe, err := ownerPathOutput(out)
+	if err != nil {
+		return "", err
+	}
+	exe := strings.TrimSuffix(rawExe, " (deleted)")
+	if !path.IsAbs(exe) {
+		return "", errors.New("process executable is not absolute")
+	}
+	return exe, nil
+}
+
+func (m *Manager) discoverLaunchSymlinkForCanonical(ctx context.Context, host hostreg.Host, argv0, canonical string) string {
+	if !strings.Contains(argv0, "/") {
+		if pathNamed, err := m.resolveExecutableName(ctx, host, argv0); err == nil && path.IsAbs(pathNamed) && checkRunTarget(host.Name, pathNamed) == nil {
+			if resolved, resolveErr := m.resolveRemotePath(ctx, host, pathNamed); resolveErr == nil && resolved == canonical {
+				return pathNamed
+			}
+		}
+	}
+	if prefix, ok := strings.CutSuffix(canonical, "/share/evener/bin/evener"); ok {
+		candidate := prefix + "/bin/evener"
+		if resolved, resolveErr := m.resolveRemotePath(ctx, host, candidate); resolveErr == nil && resolved == canonical && checkRunTarget(host.Name, candidate) == nil {
+			return candidate
+		}
+	}
+	return canonical
 }
 
 // DiscoverInstalledPathTarget resolves the executable that `evener` on the

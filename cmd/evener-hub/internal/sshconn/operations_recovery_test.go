@@ -1103,6 +1103,93 @@ func TestDiscoverLegacyRunningTargetAndInstalledPathTarget(t *testing.T) {
 		}
 	})
 
+	t.Run("bare argv[0] under custom PREFIX uses process executable evidence and preserves installable launch symlink", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			goos       string
+			procExe    string
+			pathResult string
+			hasSymlink bool
+			want       string
+		}{
+			{
+				name:       "linux custom PREFIX with absent SSH PATH preserves bin/evener symlink",
+				goos:       "linux",
+				procExe:    "/opt/custom/share/evener/bin/evener",
+				hasSymlink: true,
+				want:       "/opt/custom/bin/evener",
+			},
+			{
+				name:       "linux custom PREFIX ignores unrelated stale evener on SSH PATH",
+				goos:       "linux",
+				procExe:    "/opt/custom/share/evener/bin/evener",
+				pathResult: "/usr/bin/evener",
+				hasSymlink: true,
+				want:       "/opt/custom/bin/evener",
+			},
+			{
+				name:       "linux custom direct binary without share layout returns backing path",
+				goos:       "linux",
+				procExe:    "/opt/custom/bin/evener",
+				hasSymlink: false,
+				want:       "/opt/custom/bin/evener",
+			},
+			{
+				name:       "darwin custom PREFIX uses lsof txt mapping and preserves bin/evener symlink",
+				goos:       "darwin",
+				procExe:    "/opt/custom/share/evener/bin/evener",
+				hasSymlink: true,
+				want:       "/opt/custom/bin/evener",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example"}
+				fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+					remote := sshRemoteCommand(argv)
+					switch {
+					case strings.Contains(remote, "list-units"), remote == "launchctl list":
+						return nil, errors.New("no supervisor")
+					case remote == "ps -A -o pid=,user=,command=":
+						return []byte("4242 dev evener hub --addr=[::]:0\n"), nil
+					case remote == "ps -o user= -p 4242":
+						return []byte("dev\n"), nil
+					case remote == hubArgvRemote("4242"):
+						if tc.goos == "darwin" {
+							return nil, errors.New("no proc")
+						}
+						return []byte("evener\x00hub\x00--addr=[::]:0\x00"), nil
+					case remote == "ps -p 4242 -ww -o command=":
+						return []byte("evener hub --addr=[::]:0\n"), nil
+					case remote == "readlink /proc/4242/exe":
+						return []byte(tc.procExe + "\n"), nil
+					case remote == "lsof -a -p 4242 -d txt -F pftn":
+						return []byte("p4242\nftxt\ntREG\nn" + tc.procExe + "\nftxt\ntREG\nn/usr/lib/dyld\n"), nil
+					case remote == "command -v evener":
+						if tc.pathResult != "" {
+							return []byte(tc.pathResult + "\n"), nil
+						}
+						return nil, errors.New("exit status 1")
+					case remote == resolveDeployCommand(tc.procExe):
+						return []byte(tc.procExe + "\n"), nil
+					case remote == resolveDeployCommand("/opt/custom/bin/evener"):
+						if tc.hasSymlink {
+							return []byte(tc.procExe + "\n"), nil
+						}
+						return nil, errors.New("missing")
+					case tc.pathResult != "" && remote == resolveDeployCommand(tc.pathResult):
+						return []byte(tc.pathResult + "\n"), nil
+					default:
+						return nil, fmt.Errorf("unexpected remote command: %s", remote)
+					}
+				}}
+				m := newTestManager(t, testRegistry(t, host), fr, Options{})
+				if got := m.DiscoverLegacyRunningTarget(t.Context(), host, Preflight{OS: tc.goos}); got != tc.want {
+					t.Fatalf("DiscoverLegacyRunningTarget = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+
 	t.Run("DiscoverInstalledPathTarget resolves installable evener on PATH and rejects non-evener", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
@@ -1555,6 +1642,204 @@ func TestInterruptedCrossPlatformLegacyInstallerResumesWhenReleaseInstalledOnDis
 					t.Fatalf("Ensure after dropped cross-platform legacy installer = (%v, %v, restarted=%t), want completed legacy restart and attach", ch, err, restarted)
 				}
 				t.Cleanup(func() { _ = ch.Close() })
+			}
+		})
+	}
+}
+
+func TestInterruptedLegacySelectedRestartRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		via             string // "restart-recovery" or "ensure-connect"
+		stateAfterDrop  string // "predecessor-still-live", "predecessor-absent", "successor-running"
+		wantRestartCmds int
+		wantStartCmds   int
+	}{
+		{
+			name:            "restart-recovery retries systemctl restart when legacy systemd predecessor stays live after SSH drop",
+			via:             "restart-recovery",
+			stateAfterDrop:  "predecessor-still-live",
+			wantRestartCmds: 2, // 1 dropped + 1 retried
+		},
+		{
+			name:            "ensure-connect retries systemctl restart when legacy systemd predecessor stays live after SSH drop",
+			via:             "ensure-connect",
+			stateAfterDrop:  "predecessor-still-live",
+			wantRestartCmds: 2, // 1 dropped + 1 retried
+		},
+		{
+			name:            "absent predecessor keeps start-only recovery",
+			via:             "restart-recovery",
+			stateAfterDrop:  "predecessor-absent",
+			wantRestartCmds: 1, // initial dropped restart
+			wantStartCmds:   1, // start-only recovery
+		},
+		{
+			name:            "already-running successor settles without restarting again",
+			via:             "restart-recovery",
+			stateAfterDrop:  "successor-running",
+			wantRestartCmds: 1, // initial dropped restart only
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: "/opt/evener/bin/evener", ConfigPath: "/srv/selected.toml"}
+			phase := "before-drop" // "before-drop" -> "after-drop" -> "recovered"
+			restartCalls := 0
+			startCalls := 0
+
+			stoppedReport := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-old")
+			stoppedReport.HubStateRoot = "/srv/state"
+			stoppedReport.State, stoppedReport.Reason, stoppedReport.Running = "stopped", "", nil
+			runningReport := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-new")
+			runningReport.HubStateRoot = "/srv/state"
+			runningReport.Running.HubStateRoot = "/srv/state"
+			runningReport.Running.PID = 5151
+			runningReport.Running.Version = buildinfo.Version()
+			runningReport.Running.StartedAt = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+
+			systemdUnitOld := "Id=evener-hub.service\nMainPID=4242\nUser=dev\nExecStart={ path=/opt/evener/bin/evener ; argv[]=/opt/evener/bin/evener hub --config=/srv/selected.toml --addr=[::]:0 ; ignore_errors=no ; }\nWorkingDirectory=/srv\n"
+			systemdUnitStopped := strings.ReplaceAll(systemdUnitOld, "MainPID=4242", "MainPID=0")
+			systemdUnitNew := strings.ReplaceAll(systemdUnitOld, "MainPID=4242", "MainPID=5151")
+
+			isSuccessorLive := func() bool {
+				return phase == "recovered" || (phase == "after-drop" && tc.stateAfterDrop == "successor-running")
+			}
+			isPredecessorAbsent := func() bool {
+				return phase == "after-drop" && tc.stateAfterDrop == "predecessor-absent"
+			}
+
+			fr := &fakeRunner{
+				startFn: goodStartFn(t),
+				runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+					if stdin != nil {
+						_, _ = io.Copy(io.Discard, stdin)
+					}
+					remote := sshRemoteCommand(argv)
+					switch {
+					case remote == serviceDefinitionRemote(supervisor{kind: supervisorSystemd, label: "evener-hub.service"}):
+						return []byte("1234 567\n"), nil
+					case strings.Contains(remote, "systemctl show --property=Environment --value"):
+						return nil, nil
+					case strings.Contains(remote, "systemctl show --property=User,EnvironmentFiles"):
+						return []byte("User=dev\nEnvironmentFiles=\nPassEnvironment=\nUnsetEnvironment=\nSetLoginEnvironment=yes\n"), nil
+					case strings.Contains(remote, "getent passwd"):
+						return []byte("/home/dev\n"), nil
+					case strings.Contains(remote, "hub endpoint --json"):
+						if isSuccessorLive() {
+							return []byte(mustOwnerJSON(t, runningReport)), nil
+						}
+						return []byte(mustOwnerJSON(t, stoppedReport)), nil
+					case strings.Contains(remote, "launch-check"):
+						return launchContract(buildinfo.Version()), nil
+					case strings.Contains(remote, "/environ"):
+						return []byte("HOME=/home/dev\x00"), nil
+					case classifyRemote(argv) == opUnameKernel:
+						return []byte("Linux\n"), nil
+					case classifyRemote(argv) == opUnameArch:
+						return []byte("x86_64\n"), nil
+					case classifyRemote(argv) == opEnvironment:
+						return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
+					case classifyRemote(argv) == opUserID:
+						return []byte("1000\n"), nil
+					case strings.Contains(remote, "systemctl restart"):
+						restartCalls++
+						if phase == "before-drop" {
+							phase = "after-drop"
+							return nil, errors.New("ssh dropped at systemctl restart dispatch")
+						}
+						phase = "recovered"
+						return nil, nil
+					case strings.Contains(remote, "systemctl start"):
+						startCalls++
+						phase = "recovered"
+						return nil, nil
+					case strings.Contains(remote, "/proc/locks"), strings.Contains(remote, "fdinfo"):
+						if isSuccessorLive() {
+							return []byte("5151"), nil
+						}
+						if isPredecessorAbsent() {
+							return []byte(""), nil
+						}
+						return []byte("4242"), nil
+					case strings.Contains(remote, "boot_id"):
+						if isSuccessorLive() {
+							return []byte("kernel-boot\n12600\n"), nil
+						}
+						return []byte("kernel-boot\n12500\n"), nil
+					case strings.Contains(remote, "ps -o user="):
+						return []byte("dev\n"), nil
+					case strings.Contains(remote, "/cmdline"):
+						return []byte("/opt/evener/bin/evener\x00hub\x00--config=/srv/selected.toml\x00--addr=[::]:0\x00"), nil
+					case strings.Contains(remote, "/cwd"):
+						return []byte("/srv\n"), nil
+					case strings.Contains(remote, "evener_resolve"):
+						return []byte("/opt/evener/bin/evener\n"), nil
+					case strings.Contains(remote, "systemctl list-units --type=service"):
+						if isPredecessorAbsent() {
+							return []byte("evener-hub.service loaded inactive dead Evener Hub\n"), nil
+						}
+						return []byte("evener-hub.service loaded active running Evener Hub\n"), nil
+					case strings.Contains(remote, "systemctl --user list-units"):
+						return []byte(""), nil
+					case strings.Contains(remote, "systemctl show --property=Id,MainPID"):
+						if isSuccessorLive() {
+							return []byte(systemdUnitNew), nil
+						}
+						if isPredecessorAbsent() {
+							return []byte(systemdUnitStopped), nil
+						}
+						return []byte(systemdUnitOld), nil
+					case strings.Contains(remote, "pwd -P"):
+						return []byte("/srv\n"), nil
+					case strings.Contains(remote, "cat /proc/"):
+						return []byte("0::/system.slice/evener-hub.service\n"), nil
+					case strings.Contains(remote, "/api/health"):
+						return fmt.Appendf(nil, `{"version":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:19371","started_at":"2026-10-16T12:00:00Z"}`, buildinfo.Version()), nil
+					default:
+						return nil, fmt.Errorf("unexpected remote command: %s", remote)
+					}
+				},
+			}
+			reg := testRegistry(t, host)
+			host, _ = reg.Get(host.Name)
+			m := newTestManager(t, reg, fr, Options{
+				controllerVersionOverride: buildinfo.Version(),
+				OwnExecutable:             true,
+				sleep:                     func(context.Context, time.Duration) error { return nil },
+			})
+			recordConnectionOperations(t, m)
+
+			// Step 1: Legacy restart records the live predecessor and drops SSH at dispatch.
+			_, err := m.RestartLegacyWithResultForOperation(t.Context(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, nil)
+			if err == nil {
+				t.Fatal("expected dropped systemctl restart dispatch error")
+			}
+			pending := m.pendingRestart(host.Name)
+			if pending.selected == nil || !pending.selected.legacyPredecessor || pending.deployment {
+				t.Fatalf("pending after dropped legacy restart dispatch = %+v, want selected legacy predecessor with deployment=false", pending)
+			}
+
+			// Step 2: Recover via Restart or Connect.
+			if tc.via == "restart-recovery" {
+				holder := attachUnderGateCaller()
+				release, err := m.TryAcquire(host.Name, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				res, err := m.RecoverDeploymentForRestart(t.Context(), host, holder, nil)
+				if err != nil || res == nil {
+					t.Fatalf("RecoverDeploymentForRestart = (%+v, %v), want completed recovery", res, err)
+				}
+			} else {
+				ch, err := m.Ensure(t.Context(), host.Name)
+				if err != nil || ch == nil {
+					t.Fatalf("Ensure after dropped legacy restart dispatch = (%v, %v), want completed recovery and attach", ch, err)
+				}
+				t.Cleanup(func() { _ = ch.Close() })
+			}
+			if restartCalls != tc.wantRestartCmds || startCalls != tc.wantStartCmds {
+				t.Fatalf("systemd calls: restart=%d start=%d, want restart=%d start=%d", restartCalls, startCalls, tc.wantRestartCmds, tc.wantStartCmds)
 			}
 		})
 	}
