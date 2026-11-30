@@ -52,10 +52,18 @@ function Navigation() {
 	const [offer, setOffer] = useState<SharedPayload | null>(null);
 	const [share, setShare] = useState<WorkspaceShare>();
 	const picker = useRef<string | null>(null);
+	// Shares the live workspace holds: assigned until their receipt commits
+	// them, so the intake skips them and a later share can still be offered.
+	const assignedShares = useRef(new Map<string, { hubId: string; path: string }>());
 	// One App Group directory for the app's life: the intake reads shares from
 	// it and the workspace streams the files beside them from the same place.
 	const [sharePort] = useState<SharePort>(() => appGroupSharePort());
-	const intake = useShareIntake({ ready: connectionState === "ready", onShare: setOffer, port: sharePort });
+	const intake = useShareIntake({
+		ready: connectionState === "ready",
+		onShare: setOffer,
+		port: sharePort,
+		skip: (id) => assignedShares.current.has(id),
+	});
 	const reportRoutes = useReportRoutes();
 	const colors = useColors();
 	const rootStackOptions = useRootStackOptions();
@@ -80,6 +88,9 @@ function Navigation() {
 	}, [route, hubId, loading]);
 
 	useEffect(() => {
+		for (const [id, entry] of assignedShares.current) {
+			if (!hubId || entry.hubId !== hubId) assignedShares.current.delete(id);
+		}
 		if (!share || hubId === share.hubId) return;
 		setShare(undefined);
 		intake.release();
@@ -87,6 +98,7 @@ function Navigation() {
 
 	function finishShare(id: string) {
 		if (picker.current === id) picker.current = null;
+		assignedShares.current.delete(id);
 		setShare((current) => (current?.id === id ? undefined : current));
 		setOffer((current) => (current?.id === id ? null : current));
 		intake.forget(id);
@@ -98,13 +110,19 @@ function Navigation() {
 		if (!next) return;
 		reportRoutes(stackRoutes(next));
 		// A navigation dispatch may render before its state-change notification.
-		// Release a share only when leaving the destination it actually reached.
-		if (share && route?.name === "Workspace" && (route.params as Routes["Workspace"])?.path === share.path) {
-			const front = routeToSave(next);
-			if (front?.name !== "Workspace" || (front.params as Routes["Workspace"])?.path !== share.path) {
-				setShare(undefined);
-				intake.release();
-			}
+		// Release shares only when leaving the destination they actually reached.
+		if (route?.name !== "Workspace") return;
+		const leftPath = (route.params as Routes["Workspace"])?.path;
+		if (!leftPath) return;
+		const front = routeToSave(next);
+		const frontPath = front?.name === "Workspace" ? (front.params as Routes["Workspace"])?.path : undefined;
+		if (frontPath === leftPath) return;
+		for (const [id, entry] of assignedShares.current) {
+			if (entry.path === leftPath) assignedShares.current.delete(id);
+		}
+		if (share && share.path === leftPath) {
+			setShare(undefined);
+			intake.release();
 		}
 	}
 
@@ -153,6 +171,11 @@ function Navigation() {
 								onChoose={(destinationHub, path, item) => {
 									if (!hubId || destinationHub !== hubId || picker.current !== item.id) return;
 									picker.current = null;
+									assignedShares.current.set(item.id, { hubId: destinationHub, path });
+									// Release the picker slot now so another share arriving before this
+									// draft sends can still be offered; assignedShares keeps this share
+									// out of the next scan until it settles or the user leaves its target.
+									intake.release();
 									navigation.dispatch(StackActions.popTo("Workspace", { hubId, path }));
 									setShare({ ...item, hubId, path });
 								}}

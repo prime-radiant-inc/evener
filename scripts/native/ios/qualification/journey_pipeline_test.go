@@ -17,6 +17,18 @@ import (
 
 const journeyFixtureUDID = "0A01AE4B-7278-47C0-997B-30258F2AF066"
 
+// requireShellTools skips a test whose script shells out to tools this host
+// may not have. It reads the host PATH, so it must run before any test that
+// replaces PATH with stubs still holding it.
+func requireShellTools(t *testing.T, tools ...string) {
+	t.Helper()
+	for _, tool := range tools {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("requires %s: %v", tool, err)
+		}
+	}
+}
+
 // journeyProductsFixture assembles the products tree the build job uploads:
 // the Release app with its embedded extension, the generated UI test runner
 // and test bundle, and the run configuration beside them.
@@ -518,6 +530,7 @@ func repoRoot(t *testing.T) string {
 // A recorded failure, malformed result, skip, failure or absence fails, so the
 // check never passes on absence.
 func TestVerifyXCResultScript(t *testing.T) {
+	requireShellTools(t, "bash", "jq")
 	script := filepath.Join(repoRoot(t), "scripts", "native", "ios", "qualification", "verify-xcresult.sh")
 	skipped := passingShareResults()
 	skipped[shareExtensionUnitTests[0]] = "Skipped"
@@ -644,6 +657,7 @@ func writeShareFixture(t *testing.T, dir, name string, data []byte) string {
 // A green unit run records its exit code and both xcresult reads, and the
 // run asks for exactly the unit bundle in the external DerivedData root.
 func TestRunShareExtensionUnitTestsRecordsEvidenceAndValidates(t *testing.T) {
+	requireShellTools(t, "bash", "jq")
 	dir := t.TempDir()
 	record := fakeShareUnitTools(t, dir)
 	t.Setenv("XCRESULT_SUMMARY_FILE", writeShareFixture(t, dir, "summary.json", []byte(`{"testFailures":[]}`)))
@@ -701,6 +715,7 @@ func TestRunShareExtensionUnitTestsRecordsEvidenceAndValidates(t *testing.T) {
 // A missing test, a failed test or a nonzero xcodebuild exit fails the run
 // even when the other tests passed.
 func TestRunShareExtensionUnitTestsFailsOnUnhealthyExecution(t *testing.T) {
+	requireShellTools(t, "bash", "jq")
 	cases := []struct {
 		name   string
 		mutate func(map[string]string)

@@ -690,6 +690,7 @@ var buildToolchain = []toolCheck{
 	{"cocoapods", []string{"bundle", "exec", "pod", "--version"}, "1.16.2"},
 	{"xcode", []string{"xcodebuild", "-version"}, ""},
 	{"go", []string{"go", "version"}, ""},
+	{"jq", []string{"jq", "--version"}, ""},
 }
 
 // journeyToolchain pins the tools the journeys entry itself invokes. The
@@ -699,6 +700,7 @@ var buildToolchain = []toolCheck{
 var journeyToolchain = []toolCheck{
 	{"xcode", []string{"xcodebuild", "-version"}, ""},
 	{"go", []string{"go", "version"}, ""},
+	{"jq", []string{"jq", "--version"}, ""},
 }
 
 func (r *runner) toolchain(ctx context.Context, tools []toolCheck) error {
