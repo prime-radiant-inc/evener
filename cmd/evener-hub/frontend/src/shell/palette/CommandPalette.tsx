@@ -910,18 +910,22 @@ function pickDefaultActiveIndex(
   mode: ReturnType<typeof computeMode>,
   searchFirst: boolean,
 ): number {
+  const trimmed = query.trim();
   const q = query.replace(/^\/+/, "").trim().toLowerCase();
-  if (q === "") return items.length > 0 ? 0 : -1;
+  if (trimmed === "" || (mode === "command-filter" && q === "")) return items.length > 0 ? 0 : -1;
   const firstResult = items.findIndex((item) => item.kind !== "command");
   if (mode === "search" && searchFirst) {
     const firstInSession = items.findIndex((item) => item.kind === "insession");
     if (firstInSession >= 0) return firstInSession;
     if (firstResult >= 0) return firstResult;
   }
-  const exactCommand = items.findIndex(
-    (item) =>
-      item.kind === "command" && (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
-  );
+  const exactCommand =
+    q === ""
+      ? -1
+      : items.findIndex(
+          (item) =>
+            item.kind === "command" && (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
+        );
   if (exactCommand >= 0) return exactCommand;
   return firstResult;
 }
@@ -997,7 +1001,10 @@ function buildView(args: {
     // Subagent hits group under their top-level session (shared client
     // rule): a matched live anchor nests its family inline, an absent anchor
     // arrives greyed, and a topLevel-less (older-hub) response stays flat.
-    pushCommandMatches(query);
+    // A slash-prefixed query that reached search mode (such as "//" or "/open"
+    // from mobile Search) was already classified as a literal search, so skip
+    // command matching for it.
+    if (!trimmed.startsWith("/")) pushCommandMatches(query);
     const grouped = groupSearchResults(searchResp?.live ?? [], searchResp?.past ?? []);
     const model = focusedModel(ctx.sessionRef);
     const inSession = model ? findInSessionMatches(model, trimmed, transcriptDisplayStore.getState().effective()) : [];

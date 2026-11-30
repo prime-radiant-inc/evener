@@ -2253,6 +2253,7 @@ test("openSearchPalette keeps unmatched slash paths (/home, /bin, /tmp/build.log
         item("i-home", "Check /home for user configs"),
         item("i-bin", "Inspect /bin helpers"),
         item("i-log", "Read /tmp/build.log output"),
+        item("i-comment", "// inline comment marker"),
       ]),
     ],
   });
@@ -2264,20 +2265,55 @@ test("openSearchPalette keeps unmatched slash paths (/home, /bin, /tmp/build.log
     </NeedsYouProvider>,
   );
 
-  // 1. /home matches dashboard's "home" keyword, but mobile Search only enters
-  //    command mode for registered slash command name prefixes.
+  // 1. /home matches dashboard's "home" keyword, and "//" strips to empty under
+  //    multi-slash stripping, but mobile Search only enters command mode for
+  //    registered slash command name prefixes and skips command rows in literal
+  //    slash search.
   for (const [literal, itemId] of [
     ["/home", "i-home"],
     ["/bin", "i-bin"],
     ["/tmp/build.log", "i-log"],
+    ["//", "i-comment"],
   ] as const) {
     act(() => openSearchPalette());
     await user.type(screen.getByRole("combobox"), literal);
+    expect(paletteRowsOfKind("command")).toHaveLength(0);
     expect(paletteRowsOfKind("insession")).toHaveLength(1);
     await user.keyboard("{Enter}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(fake.calls.some((call) => call.method === "turn/start")).toBe(false);
     expect(request.result.current).toMatchObject({ query: literal, target: "p1", itemId });
+  }
+
+  // 1b. Submitting "//" with a competing Live session match still selects the
+  //     in-session hit instead of stripping both slashes to empty and picking row 0.
+  fake.on("evener/search", () => ({
+    live: [{ id: "ref_a", ref: "ref_a", title: "Review // comments", project: "proj", state: "active", age: "now" }],
+    past: [],
+  }));
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "//");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  expect(paletteRowsOfKind("command")).toHaveLength(0);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{Enter}");
+  expect(request.result.current).toMatchObject({ query: "//", target: "p1", itemId: "i-comment" });
+
+  // 1c. Submitting literal slash queries with no matches ("//" or "/open", whose
+  //     word matches "Open settings" by title) skips command matching and leaves
+  //     the palette open instead of firing a command.
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  window.history.replaceState({}, "", "/s/ref_a");
+  focusSession("ref_a", { turns: [turn([item("i-plain", "no slash matches here")])] });
+  for (const literal of ["//", "/open"] as const) {
+    act(() => openSearchPalette());
+    await user.type(screen.getByRole("combobox"), literal);
+    expect(paletteRowsOfKind("command")).toHaveLength(0);
+    expect(paletteRowsOfKind("insession")).toHaveLength(0);
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(window.location.pathname).toBe("/s/ref_a");
   }
 
   // 2. Bare "/" and registered slash command prefixes remain in command-filter mode.
