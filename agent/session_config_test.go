@@ -330,9 +330,36 @@ func TestSession_SystemPromptFile_OverridesBasePrompt(t *testing.T) {
 	if len(reqs) == 0 {
 		t.Fatal("no LLM requests captured")
 	}
+	assertPromptContains := func(label, sys string, tokens ...string) {
+		t.Helper()
+		for _, token := range tokens {
+			if !strings.Contains(sys, token) {
+				t.Errorf("%s system prompt missing %s:\n%s", label, token, sys)
+			}
+		}
+	}
 	sys := reqs[0].Messages[0].Text()
-	if !strings.Contains(sys, "You are a custom test agent.") {
-		t.Errorf("custom system prompt not found in LLM request")
+	assertPromptContains("custom OpenAI", sys, "You are a custom test agent.", "`communicate`", "send_and_continue", "log_quietly_and_end_turn", "`apply_patch`")
+
+	ac := llm.NewClient()
+	af := newFakeAdapter("anthropic", func(req llm.Request) llm.Response {
+		return agenttest.FinalResponse("ok")
+	})
+	ac.Register(af)
+	aSess, err := NewSession(ac, newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		SystemPromptFile: promptFile,
+	})
+	if err != nil {
+		t.Fatalf("NewSession(anthropic): %v", err)
+	}
+	defer aSess.Close()
+	if _, err := aSess.ProcessInput(ctx, "hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	aSys := af.Requests()[0].Messages[0].Text()
+	assertPromptContains("custom anthropic", aSys, "You are a custom test agent.", "`communicate`", "send_and_continue", "log_quietly_and_end_turn")
+	if strings.Contains(aSys, "`apply_patch`") {
+		t.Errorf("custom anthropic system prompt must not mention apply_patch")
 	}
 }
 

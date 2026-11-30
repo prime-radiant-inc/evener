@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -17,13 +18,18 @@ func TestContextLengthGuidanceFollowsTheCompactTool(t *testing.T) {
 				s.reg.Remove(tc.revoke)
 				refreshModelFacingCaches(s)
 			}
+			registered := tc.revoke == ""
+			checkPromptInput(t, "canInstructTool compact_context", s.canInstructTool("compact_context"), registered)
+			advertised := hasToolDef(s.ToolDefinitions(), "compact_context")
+			checkPromptInput(t, "advertised compact_context", advertised, registered)
 			data, _ := s.buildPromptData(s.env)
-			checkPromptInput(t, "HasTool compact_context", data.HasTool("compact_context"), tc.revoke == "")
-			prompt, warning, _ := s.renderSystemPrompt(s.env)
-			if warning != "" {
-				t.Fatalf("render system prompt: %s", warning)
+			checkPromptInput(t, "HasTool compact_context", data.HasTool("compact_context"), advertised)
+			body := operationalPromptBody(t, renderPromptChecked(t, s))
+			if got := strings.Contains(body, "compact_context"); got != advertised {
+				t.Fatalf("operational prompt mentions compact_context = %v, want %v:\n%s", got, advertised, body)
 			}
-			systemPromptSection(t, prompt, "## How you work")
+			nudge := selfCompactNudge(s.canInstructTool("compact_context"), nil)
+			checkPromptInput(t, "selfCompactNudge names compact_context", strings.Contains(nudge, "compact_context"), registered)
 		})
 	}
 }
