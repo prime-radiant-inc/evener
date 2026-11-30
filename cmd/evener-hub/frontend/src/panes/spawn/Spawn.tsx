@@ -2345,7 +2345,17 @@ function SpawnForm({
       shareText !== null &&
       shareStart !== null &&
       prompt.slice(shareStart, shareStart + shareText.length) === shareText;
-    return { revision: promptRevision, shareId: containsShare ? shareId : null };
+    // Snapshot settled attachments and their tile keys together with the prompt
+    // before directory preflight or creation awaits, so anything staged during
+    // the wait stays in the draft rather than riding the earlier launch.
+    const submittedAttachments = attachments.toInputAttachments();
+    const submittedMarkers = new Set(submittedAttachments.map((item) => attachmentMarkerKey(item.kind, item.marker)));
+    return {
+      revision: promptRevision,
+      shareId: containsShare ? shareId : null,
+      attachments: submittedAttachments,
+      submittedMarkers,
+    };
   }
 
   async function doSpawn(
@@ -2379,7 +2389,10 @@ function SpawnForm({
     // into the start call under the chips, which keeps floor §1.11
     // precedence (explicit slash value wins over ambient form state).
     const builtinMatch =
-      pluginSelectionSupported && attachments.items.length === 0 && skillNames.length === 0 && commandNames.length === 0
+      pluginSelectionSupported &&
+      submission.attachments.length === 0 &&
+      skillNames.length === 0 &&
+      commandNames.length === 0
         ? matchBuiltinInvocation(prompt, spawnBuiltinCommands())
         : null;
     // Launch-scalar overrides carried by a matched /model or /reasoning-effort
@@ -2423,18 +2436,13 @@ function SpawnForm({
       model: slashScalars?.model ?? resolved.model,
       reasoningEffort: slashScalars?.reasoningEffort ?? resolved.reasoningEffort,
     };
-    // Snapshot before the await (mirrors Composer.tsx's submitAction) so an
-    // attachment staged WHILE this request is in flight isn't in the set
-    // clearSubmitted removes below - it survives untouched, same contract
-    // useAttachments.ts documents for the composer.
-    const submittedMarkers = new Set(attachments.items.map((item) => attachmentMarkerKey(item.kind, item.marker)));
     const spawnReq: SpawnRequest = {
       cwd,
       // A matched builtin is consumed: its invocation text is stripped so the
       // session starts dormant/configured rather than with a literal slash
       // line as its first turn. Anything else spawns verbatim.
       prompt: builtinMatch ? "" : prompt,
-      attachments: attachments.toInputAttachments(),
+      attachments: submission.attachments,
       skillNames,
       commandNames,
       mentions,
@@ -2531,7 +2539,7 @@ function SpawnForm({
     if (draft.fields.getState().promptRevision === submission.revision) {
       updatePrompt("");
     }
-    attachments.clearSubmitted(submittedMarkers);
+    attachments.clearSubmitted(submission.submittedMarkers);
     if (draft.fields.getState().pluginSelection === pluginSelection) {
       handlePluginSelectionChange({ mode: "default" });
     }

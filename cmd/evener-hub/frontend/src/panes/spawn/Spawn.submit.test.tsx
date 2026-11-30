@@ -132,6 +132,45 @@ test("a staged file holds Start until the harness list says it takes files", asy
   );
 });
 
+test("a file dropped while directory preflight is pending stays in the draft and never rides the earlier launch", async () => {
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/preflight-file");
+  const validation = deferred<{ path: string; valid: boolean }>();
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => {
+    f.on("evener/path/validate", () => validation.promise);
+    f.on("thread/start", () => started.promise);
+  });
+  renderSpawn(fake);
+  await settled();
+  await fillPrompt(user, "initial launch ");
+  stageFile("before.pdf");
+  await screen.findByRole("button", { name: "Remove before.pdf" });
+  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
+
+  // Press Start; evener/path/validate is held.
+  fireEvent.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/path/validate")).toBe(true));
+
+  // Drop a second PDF while directory validation is in flight and wait for it to settle.
+  stageFile("during-preflight.pdf");
+  await screen.findByRole("button", { name: "Remove during-preflight.pdf" });
+  await settled();
+
+  // Directory validation succeeds and thread/start dispatches.
+  await act(async () => validation.resolve({ path: "/tmp/preflight-file", valid: true }));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+  const start = fake.calls.find((call) => call.method === "thread/start");
+  const input = (start?.params as ThreadStartParams | undefined)?.input ?? [];
+  expect(input.filter((item) => item.type === "file").map((item) => item.name)).toEqual(["before.pdf"]);
+
+  // Completing the launch clears before.pdf and keeps during-preflight.pdf in the draft.
+  await act(async () => started.resolve(startResponse("local:preflight-done")));
+  expect(screen.queryByRole("button", { name: "Remove before.pdf" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Remove during-preflight.pdf" })).toBeTruthy();
+  expect(promptField().textContent).toContain("[file 2]");
+});
+
 test("failed creation retains images and advanced/plugin settings through remount", async () => {
   installCanvasStubs();
   const user = setupUser();
