@@ -964,8 +964,10 @@ func savedFallbackReadParams(params appwire.ThreadReadParams) appwire.ThreadRead
 	fallback := params
 	fallback.HeldSnapshot = nil
 	fallback.ItemsView = string(appwire.TurnItemsViewFull)
-	// Capped at 40, not forced to it: a caller's smaller page stays smaller.
-	if fallback.ItemLimit <= 0 || fallback.ItemLimit > appwire.TranscriptItemPageLimit {
+	// Capped at 40, not forced to it: a caller's default or smaller page stays
+	// as requested so the window view fence it mints still matches the
+	// continuation request, which carries the original limit.
+	if fallback.ItemLimit > appwire.TranscriptItemPageLimit {
 		fallback.ItemLimit = appwire.TranscriptItemPageLimit
 	}
 	return fallback
