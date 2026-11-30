@@ -164,9 +164,11 @@ test("renders edgeGutter inside the modal dialog FocusScope and omits header/Clo
   // fixed gutter buttons stay anchored to the viewport during enter/exit motion.
   const css = readModuleCss(import.meta.url, "MobilePanel.module.css");
   expect(css).toMatch(/\.singleScrollPanel\.gutterHost[^{]*\{[^}]*animation:\s*none;/);
+  expect(css).toMatch(/\.compactBrandBar\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/);
   expect(css).toMatch(/\.drawerSurface\s*\{[^}]*composes:\s*slideLeft\b/);
   expect(css).toMatch(/\.drawerSurface\s*\{[^}]*min-height:\s*100%;/);
   expect(css).not.toMatch(/\.drawerSurface\s*\{[^}]*overflow:\s*hidden;/);
+  expect(css).toMatch(/\.flushBody\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/);
   expect(dialog.className.split(/\s+/)).toContain(styles.gutterHost);
   const surface = screen.getByTestId("rail-fixture").closest(`.${styles.drawerSurface}`);
   expect(surface).toBeTruthy();

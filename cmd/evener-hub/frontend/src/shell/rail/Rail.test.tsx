@@ -1074,6 +1074,9 @@ describe("resource-backed Rail", () => {
     const hostRail = css.match(/\.parentScrollRail\s*\{([^}]*)\}/)?.[1];
     expect(hostRail).toBeDefined();
     expect(hostRail).toMatch(/min-height:\s*100%/);
+    const compactRail = css.match(/\.parentScrollRailCompact\s*\{([^}]*)\}/)?.[1];
+    expect(compactRail).toBeDefined();
+    expect(compactRail).toMatch(/min-height:\s*0/);
 
     const row = css.match(/\.newSessionRow\s*\{([^}]*)\}/)?.[1];
     expect(row).toBeDefined();
@@ -2370,7 +2373,7 @@ describe("resource-backed Rail", () => {
       const paneId = workspaceStore.getState().openPane("session", { ref: "local:active" });
       expect(workspaceStore.getState().focusedPaneId).toBe(paneId);
       const onClose = vi.fn();
-      render(<MobilePanel rail={<Rail />} open onClose={onClose} />);
+      render(<MobilePanel rail={<Rail scrollOwner="parent" />} open onClose={onClose} />);
 
       const drawer = screen.getByRole("dialog");
       const title = document.getElementById(drawer.getAttribute("aria-labelledby") ?? "");
@@ -2391,11 +2394,25 @@ describe("resource-backed Rail", () => {
       expect(header?.contains(drawerMark)).toBe(true);
       expect(drawerMark.compareDocumentPosition(hide) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
       expect(within(drawer).getByRole("searchbox").parentElement?.contains(drawerMark)).toBe(false);
+      expect(within(drawer).getByTestId("rail").className.split(/\s+/)).toContain(railStyles.parentScrollRail);
+      expect(within(drawer).getByTestId("rail").className.split(/\s+/)).not.toContain(
+        railStyles.parentScrollRailCompact,
+      );
 
       fireEvent.click(within(sectionRoot("Live")).getByText("Active"));
 
       expect(workspaceStore.getState().focusedPaneId).toBe(paneId);
       expect(onClose).toHaveBeenCalled();
+
+      // In compactHeader mode (system toolbar / edge gutter), Rail drops the
+      // 100% floor so the sticky brand bar introduces no phantom overflow.
+      cleanup();
+      render(<MobilePanel rail={<Rail scrollOwner="parent" />} open onClose={vi.fn()} compactHeader />);
+      const compactDrawer = screen.getByRole("dialog");
+      expect(within(compactDrawer).getByTestId("rail").className.split(/\s+/)).toContain(railStyles.parentScrollRail);
+      expect(within(compactDrawer).getByTestId("rail").className.split(/\s+/)).toContain(
+        railStyles.parentScrollRailCompact,
+      );
     } finally {
       restoreViewport();
       resetMobileViewportForTests();

@@ -126,6 +126,7 @@ const CLASS = {
   filterRow: requireClass(styles.filterRow, "Rail.module.css", "filterRow"),
   body: requireClass(styles.body, "Rail.module.css", "body"),
   parentScrollRail: requireClass(styles.parentScrollRail, "Rail.module.css", "parentScrollRail"),
+  parentScrollRailCompact: requireClass(styles.parentScrollRailCompact, "Rail.module.css", "parentScrollRailCompact"),
   parentScrollBody: requireClass(styles.parentScrollBody, "Rail.module.css", "parentScrollBody"),
   section: requireClass(styles.section, "Rail.module.css", "section"),
   organizeRow: requireClass(styles.organizeRow, "Rail.module.css", "organizeRow"),
@@ -1133,9 +1134,14 @@ function NavigationRail({
   const headerAction = useRailHeaderAction();
   const parentOwnsScroll = scrollOwner === "parent";
   const showBrand = dismissNavigationChrome === null;
+  const railClassName = parentOwnsScroll
+    ? hideCreateAction
+      ? `${CLASS.rail} ${CLASS.parentScrollRail} ${CLASS.parentScrollRailCompact}`
+      : `${CLASS.rail} ${CLASS.parentScrollRail}`
+    : CLASS.rail;
   return (
     <div
-      className={parentOwnsScroll ? `${CLASS.rail} ${CLASS.parentScrollRail}` : CLASS.rail}
+      className={railClassName}
       ref={railRef}
       data-testid="rail"
       data-sidebar-rail

@@ -3865,6 +3865,46 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
         throw new Error(`Duo ${edge} drawer leaked in-list create or dialog header: ${JSON.stringify(drawerLeaks)}`);
       }
       const drawerMark = await readSelectorRect(send, '[role="dialog"] [data-testid="drawer-mark"]');
+      // Swiping up in the compact drawer must keep the compact brand strip
+      // pinned at its top inset, and a short filtered list must not overflow
+      // by the strip's height.
+      const scrollBehavior = await evaluate(
+        send,
+        `(async () => {
+          const rail = document.querySelector('[role="dialog"] [data-testid="rail"]');
+          const mark = document.querySelector('[role="dialog"] [data-testid="drawer-mark"]');
+          const filter = document.querySelector('[role="dialog"] [data-testid="rail-filter"]');
+          let scroller = rail?.parentElement ?? null;
+          while (scroller && scroller !== document.body && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)) {
+            scroller = scroller.parentElement;
+          }
+          if (!scroller || !mark || !filter) return { missing: true };
+          const beforeTop = mark.getBoundingClientRect().top;
+          scroller.scrollTop = 300;
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const scrolledTop = mark.getBoundingClientRect().top;
+          const actualScrollTop = scroller.scrollTop;
+          scroller.scrollTop = 0;
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(filter, 'no-such-session-xyz');
+          filter.dispatchEvent(new Event('input', { bubbles: true }));
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const shortScrollHeight = scroller.scrollHeight;
+          const shortClientHeight = scroller.clientHeight;
+          setter.call(filter, '');
+          filter.dispatchEvent(new Event('input', { bubbles: true }));
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return { beforeTop, scrolledTop, actualScrollTop, shortScrollHeight, shortClientHeight };
+        })()`,
+      );
+      if (
+        scrollBehavior.missing ||
+        scrollBehavior.actualScrollTop < 100 ||
+        Math.abs(scrollBehavior.scrolledTop - scrollBehavior.beforeTop) > 1 ||
+        scrollBehavior.shortScrollHeight > scrollBehavior.shortClientHeight + 1
+      ) {
+        throw new Error(`Duo ${edge} compact drawer sticky/short-list scroll failed: ${JSON.stringify(scrollBehavior)}`);
+      }
 
       await clickControl(send, drawerSessionsSel);
       await waitForDom(

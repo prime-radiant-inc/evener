@@ -42,12 +42,14 @@
   min-height: 100%;
   width: 100%;
   box-sizing: border-box;
-  padding-top: env(safe-area-inset-top, 0px);
   border-right: 1px solid var(--edge);
   box-shadow: var(--shadow-overlay);
 }
 
 .compactBrandBar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-raised);
   flex: none;
   display: flex;
   align-items: center;
@@ -55,6 +57,10 @@
   padding: var(--space-2) var(--space-4);
   background: var(--surface-inset);
   border-bottom: 1px solid var(--edge);
+}
+
+.drawerSurface > .compactBrandBar {
+  padding-top: calc(var(--space-2) + env(safe-area-inset-top, 0px));
 }
 
 .compactBrandTitle {
@@ -81,11 +87,12 @@
  * read as a panel nested inside a panel (Rail.module.css's own mobile rule
  * already drops the rail's width and border for the same reason). */
 .flushBody {
+  display: flex;
+  flex-direction: column;
   padding: 0;
   /* Stretch the drawer body to the full sheet height (keeping min-height: 0 so
-   * long lists still scroll here) so the rail's min-height: 100% fills the
-   * drawer and glues the floating New-session action to the bottom edge on
-   * short lists. */
+   * long lists still scroll here) so the rail fills the drawer without adding
+   * phantom overflow beneath a sticky compact brand bar. */
   flex: 1 1 auto;
   min-height: 0;
 }

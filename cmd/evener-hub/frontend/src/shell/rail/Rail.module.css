@@ -172,6 +172,14 @@
   min-height: 100%;
 }
 
+/* When an external edge gutter or system toolbar owns New session, no in-list
+ * create button needs pinning to the bottom; drop the 100% floor so a sticky
+ * compact brand strip above the rail does not introduce phantom scroll range. */
+.parentScrollRailCompact {
+  flex: 1 0 auto;
+  min-height: 0;
+}
+
 .parentScrollBody {
   overflow: visible;
   /* The drawer's scroll ends at the visible viewport bottom (the Sheet follows
