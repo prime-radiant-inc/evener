@@ -2823,6 +2823,54 @@ func TestResolveRunningExecutable(t *testing.T) {
 		}
 	})
 
+	t.Run("dangling configured evener_path falls back to surviving installer executable for endpoint lookup", func(t *testing.T) {
+		const (
+			danglingAlias = "/opt/alias/bin/evener"
+			survivingLink = "/Users/jesse/.local/bin/evener"
+			survivingReal = "/Users/jesse/.local/share/evener/bin/evener"
+		)
+		danglingHost := hostreg.Host{
+			Name:       "m5max",
+			SSH:        "m5max.example",
+			EvenerPath: danglingAlias,
+		}
+		missingExit := exec.Command("sh", "-c", "exit 42").Run()
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			command := strings.Join(argv, " ")
+			remote := argv[len(argv)-1]
+			switch {
+			case strings.Contains(command, "endpoint --json") && strings.Contains(command, danglingAlias):
+				return []byte("sh: /opt/alias/bin/evener: No such file or directory\n"), errors.New("exit status 127")
+			case strings.Contains(remote, "${HOME-}/.local/bin/evener"):
+				return []byte(survivingLink + "\n"), nil
+			case strings.Contains(command, "endpoint --json") && strings.Contains(command, survivingLink):
+				return endpointJSON(t, 4242), nil
+			case strings.Contains(remote, "/proc/4242/cmdline"):
+				return nil, errors.New("darwin host has no /proc")
+			case strings.Contains(remote, "ps -p 4242") && strings.Contains(remote, "command="):
+				return []byte(survivingLink + " hub\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, danglingAlias):
+				return nil, &RunError{Err: missingExit}
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, survivingLink) || strings.Contains(remote, survivingReal)):
+				return []byte(survivingReal + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", command)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, danglingHost), fr, Options{})
+		launch, resolved, err := m.ResolveRunningExecutable(context.Background(), danglingHost, Preflight{
+			Host:       danglingHost.Name,
+			OS:         "darwin",
+			EvenerPath: danglingAlias,
+		})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable(dangling alias): %v", err)
+		}
+		if launch != survivingLink || resolved != survivingReal {
+			t.Fatalf("got (%q, %q), want (%q, %q)", launch, resolved, survivingLink, survivingReal)
+		}
+	})
+
 	t.Run("CanPushTarget honors fixed DeployTargetOS and DeployTargetArch while deploy still refuses wrong-platform explicit binary instead of falling back to installer", func(t *testing.T) {
 		buildCalled := false
 		installerCalled := false

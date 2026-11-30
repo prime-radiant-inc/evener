@@ -457,47 +457,8 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 		return planNoToken(appwire.HostPlanReasonProbeFailed,
 			fmt.Sprintf("probing host %q's running state failed: %v", name, err), in.attached, "")
 	}
-	// Day-1 compatibility fallback: older remote hubs omit LaunchPath from
-	// evener/host/running, so recover the serving executable from the endpoint
-	// PID without changing anything on the host.
-	if strings.TrimSpace(probe.LaunchPath) == "" && m.cfg.planRunningExecutable != nil {
-		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-		launch, resolved, resolveErr := m.cfg.planRunningExecutable(resolveCtx, in.entry, in.facts.OS, in.facts.EvenerPath)
-		cancel()
-		if resolveErr == nil {
-			probe.LaunchPath = launch
-			if strings.TrimSpace(probe.ResolvedLaunchPath) == "" {
-				probe.ResolvedLaunchPath = resolved
-			}
-		} else {
-			m.logf("host %q: resolving the running executable for the plan failed; the probe's launch path stands alone: %v", name, resolveErr)
-		}
-	}
-	if strings.TrimSpace(probe.ResolvedLaunchPath) == "" && strings.TrimSpace(probe.LaunchPath) != "" && m.cfg.resolveRemotePath != nil {
-		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-		resolved, canonicalErr := m.cfg.resolveRemotePath(resolveCtx, in.entry, probe.LaunchPath)
-		cancel()
-		switch {
-		case canonicalErr == nil && strings.TrimSpace(resolved) != "":
-			probe.ResolvedLaunchPath = strings.TrimSpace(resolved)
-		case errors.Is(canonicalErr, sshconn.ErrRemotePathMissing) && m.cfg.planRunningExecutable != nil:
-			// The hub's recorded launch symlink was removed while its backing
-			// executable may still survive on disk: inspect the running PID so
-			// Plan can offer to adopt the surviving installation instead of
-			// minting a token for the deleted symlink.
-			pidCtx, pidCancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-			launch, backing, pidErr := m.cfg.planRunningExecutable(pidCtx, in.entry, in.facts.OS, in.facts.EvenerPath)
-			pidCancel()
-			if pidErr == nil && strings.TrimSpace(backing) != "" {
-				if strings.TrimSpace(launch) != "" {
-					probe.LaunchPath = strings.TrimSpace(launch)
-				}
-				probe.ResolvedLaunchPath = strings.TrimSpace(backing)
-			}
-		}
-	}
-	if adopt, mismatch := m.runningPathMismatch(ctx, in.entry, runningLaunchPath(probe), probe.ResolvedLaunchPath); mismatch {
-		return targetPathMismatchResult(name, in.entry, runningLaunchPath(probe), adopt, in.attached)
+	if mismatchRes, mismatched, mismatchErr := m.checkProbePathMismatch(ctx, name, in.entry, in.facts.OS, in.facts.EvenerPath, &probe, in.attached); mismatchErr != nil || mismatched {
+		return mismatchRes, mismatchErr
 	}
 	in.probe = probe
 	canPush := m.willPushTarget(in.facts.OS, in.facts.Arch)
@@ -531,10 +492,11 @@ func targetPathMismatchResult(name string, entry hostreg.Host, running, adopt st
 }
 
 // probeAttachedPathMismatch checks whether an attached host whose preflight
-// reported ErrEndpointMigration is actually running a modern hub from another
-// path (for example when a configured evener_path alias became a dangling
-// symlink). Any probe absence, busy gate, or matching path leaves the caller's
-// endpoint-migration refusal intact.
+// reported ErrEndpointMigration is actually running a probe-capable hub from
+// another path (for example when a configured evener_path alias became a
+// dangling symlink on either a modern or v0.3.34 remote). Any probe absence,
+// busy gate, or matching path leaves the caller's endpoint-migration refusal
+// intact.
 func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name string, entry hostreg.Host) (appwire.HostPlanResult, bool, error) {
 	if strings.TrimSpace(entry.EvenerPath) == "" || m.cfg.planProbe == nil {
 		return appwire.HostPlanResult{}, false, nil
@@ -560,19 +522,72 @@ func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name str
 	if probeErr != nil {
 		return appwire.HostPlanResult{}, false, nil
 	}
+	var goos, probedEvenerPath string
+	if m.cfg.attachedFacts != nil {
+		if af, ok := m.cfg.attachedFacts(name); ok {
+			goos = af.OS
+			probedEvenerPath = af.EvenerPath
+		}
+	}
+	return m.checkProbePathMismatch(ctx, name, entry, goos, probedEvenerPath, &probe, true)
+}
+
+// checkProbePathMismatch resolves the running hub's executable paths (using
+// PID-based recovery when an older hub omits LaunchPath or a recorded launch
+// symlink is missing/dangling) and returns a target-path-mismatch refusal when
+// the running installation differs from entry.EvenerPath.
+func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string, entry hostreg.Host, goos, probedEvenerPath string, probe *hubcore.HostRuntimeProbe, attached bool) (appwire.HostPlanResult, bool, error) {
+	recoverFromPID := func() (string, string, bool) {
+		if m.cfg.planRunningExecutable == nil {
+			return "", "", false
+		}
+		pidCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+		launch, backing, pidErr := m.cfg.planRunningExecutable(pidCtx, entry, goos, probedEvenerPath)
+		cancel()
+		if pidErr != nil {
+			m.logf("host %q: resolving the running executable for the plan failed; the probe's launch path stands alone: %v", name, pidErr)
+			return "", "", false
+		}
+		launch = strings.TrimSpace(launch)
+		backing = strings.TrimSpace(backing)
+		if launch != "" {
+			probe.LaunchPath = launch
+		}
+		if backing != "" {
+			probe.ResolvedLaunchPath = backing
+		}
+		return launch, backing, launch != "" || backing != ""
+	}
+	// Day-1 compatibility fallback: older remote hubs (such as v0.3.34) omit
+	// LaunchPath from evener/host/running, so recover the serving executable
+	// from the endpoint PID without changing anything on the host.
+	if strings.TrimSpace(probe.LaunchPath) == "" {
+		recoverFromPID()
+	}
 	if strings.TrimSpace(probe.ResolvedLaunchPath) == "" && strings.TrimSpace(probe.LaunchPath) != "" && m.cfg.resolveRemotePath != nil {
 		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
 		resolved, canonicalErr := m.cfg.resolveRemotePath(resolveCtx, entry, probe.LaunchPath)
 		cancel()
-		if canonicalErr == nil && strings.TrimSpace(resolved) != "" {
+		switch {
+		case canonicalErr == nil && strings.TrimSpace(resolved) != "":
 			probe.ResolvedLaunchPath = strings.TrimSpace(resolved)
+		case errors.Is(canonicalErr, sshconn.ErrRemotePathMissing):
+			// The hub's recorded launch symlink was removed or repointed while
+			// its backing executable may still survive on disk: inspect the
+			// running PID so Plan can offer to adopt the surviving installation
+			// instead of minting a token for the deleted symlink.
+			recoverFromPID()
 		}
 	}
-	adopt, mismatch := m.runningPathMismatch(ctx, entry, runningLaunchPath(probe), probe.ResolvedLaunchPath)
+	adopt, mismatch := m.runningPathMismatch(ctx, entry, runningLaunchPath(*probe), probe.ResolvedLaunchPath, recoverFromPID)
 	if !mismatch {
 		return appwire.HostPlanResult{}, false, nil
 	}
-	res, err := targetPathMismatchResult(name, entry, runningLaunchPath(probe), adopt, true)
+	running := runningLaunchPath(*probe)
+	if adopt != "" && path.Clean(running) == path.Clean(strings.TrimSpace(entry.EvenerPath)) {
+		running = adopt
+	}
+	res, err := targetPathMismatchResult(name, entry, running, adopt, attached)
 	return res, true, err
 }
 
@@ -641,11 +656,12 @@ func (m *hubHostManager) retainedAttachDiagnostic(entry hostreg.Host) *appwire.H
 // differ. Transport or parse errors from path canonicalization prove nothing
 // about the filesystem and skip the comparison; ErrRemotePathMissing proves the
 // configured path does not exist while a real hub binary is running.
-func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.Host, launch, resolved string) (adopt string, mismatch bool) {
-	if strings.TrimSpace(entry.EvenerPath) == "" || strings.TrimSpace(resolved) == "" {
+func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.Host, launch, resolved string, recoverFromPID func() (string, string, bool)) (adopt string, mismatch bool) {
+	configured := strings.TrimSpace(entry.EvenerPath)
+	if configured == "" || strings.TrimSpace(resolved) == "" {
 		return "", false
 	}
-	canonical := strings.TrimSpace(entry.EvenerPath)
+	canonical := configured
 	missing := false
 	if m.cfg.resolveRemotePath != nil {
 		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
@@ -666,6 +682,39 @@ func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.
 	adopt = strings.TrimSpace(launch)
 	if !path.IsAbs(adopt) {
 		adopt = strings.TrimSpace(resolved)
+	}
+	adoptBroken := missing && adopt != "" && path.Clean(adopt) == path.Clean(configured)
+	if !adoptBroken && adopt != "" && m.cfg.resolveRemotePath != nil && path.Clean(adopt) != path.Clean(strings.TrimSpace(resolved)) {
+		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+		gotAdopt, adoptErr := m.cfg.resolveRemotePath(resolveCtx, entry, adopt)
+		cancel()
+		if errors.Is(adoptErr, sshconn.ErrRemotePathMissing) ||
+			(adoptErr == nil && strings.TrimSpace(gotAdopt) != "" && strings.TrimSpace(gotAdopt) != strings.TrimSpace(resolved)) {
+			adoptBroken = true
+		}
+	}
+	if adoptBroken {
+		// The hub's recorded LaunchPath is missing, dangling, or repointed
+		// away from the running binary; recover a surviving installable link
+		// via PID inspection before falling back to the canonical backing path.
+		staleAdopt := path.Clean(adopt)
+		if recoverFromPID != nil {
+			if recLaunch, recResolved, ok := recoverFromPID(); ok {
+				switch {
+				case path.IsAbs(recLaunch) && path.Clean(recLaunch) != staleAdopt && (!missing || path.Clean(recLaunch) != path.Clean(configured)):
+					adopt = recLaunch
+				case path.IsAbs(recResolved) && path.Clean(recResolved) != staleAdopt && (!missing || path.Clean(recResolved) != path.Clean(configured)):
+					adopt = recResolved
+				}
+			}
+		}
+		if path.Clean(adopt) == staleAdopt {
+			if absResolved := strings.TrimSpace(resolved); path.IsAbs(absResolved) && (!missing || path.Clean(absResolved) != path.Clean(configured)) {
+				adopt = absResolved
+			} else {
+				return "", false
+			}
+		}
 	}
 	if !path.IsAbs(adopt) {
 		adopt = ""

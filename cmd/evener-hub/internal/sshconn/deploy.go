@@ -1697,6 +1697,13 @@ func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.
 	}
 	canonical, err = m.resolveRemotePath(ctx, host, named)
 	if err != nil {
+		if errors.Is(err, ErrRemotePathMissing) {
+			if exe, procErr := m.discoverProcessExecutable(ctx, host, facts, pid, argv0); procErr == nil {
+				if backing, backingErr := m.resolveRemotePath(ctx, host, exe); backingErr == nil {
+					return m.discoverLaunchSymlinkForCanonical(ctx, host, path.Base(argv0), backing), backing, nil
+				}
+			}
+		}
 		return "", "", err
 	}
 	return named, canonical, nil

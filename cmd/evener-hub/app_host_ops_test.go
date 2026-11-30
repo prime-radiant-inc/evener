@@ -1219,5 +1219,79 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 			legacyRes.Diagnostic.Heal.Kind != appwire.HostHealKindUpgradeLegacyBinary {
 			t.Fatalf("genuinely pre-probe Plan = (%+v, %v), want endpoint-migration + upgrade-legacy-binary", legacyRes, err)
 		}
+
+		// Attached v0.3.34 hub (running probe succeeds but omits LaunchPath/ResolvedLaunchPath)
+		// reuses PID-based running-executable recovery and offers adopt-running-path.
+		mV0334, _ := newPlanManager(t, host, planSeams{
+			facts: func(context.Context, hostreg.Host) (hubcore.HostPlanFacts, error) {
+				return hubcore.HostPlanFacts{}, fmt.Errorf("%w: dangling symlink launch-check failed", sshconn.ErrEndpointMigration)
+			},
+			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				p := planTestProbe()
+				p.LaunchPath = ""
+				p.ResolvedLaunchPath = ""
+				return p, nil
+			},
+		})
+		mV0334.cfg.attachedFacts = func(string) (sshconn.Preflight, bool) {
+			return sshconn.Preflight{Host: host.Name, OS: "darwin", EvenerPath: danglingAlias}, true
+		}
+		mV0334.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == danglingAlias {
+				return "", fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrRemotePathMissing)
+			}
+			return runningReal, nil
+		}
+		mV0334.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, goos, probed string) (string, string, error) {
+			if goos != "darwin" || probed != danglingAlias {
+				t.Fatalf("planRunningExecutable got (%q, %q), want (darwin, %q)", goos, probed, danglingAlias)
+			}
+			return runningLaunch, runningReal, nil
+		}
+		v0334Res, err := mV0334.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || v0334Res.HostPlanNoToken == nil ||
+			v0334Res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch ||
+			v0334Res.Diagnostic == nil || v0334Res.Diagnostic.Heal == nil ||
+			v0334Res.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
+			v0334Res.Diagnostic.Heal.TargetPath != runningLaunch {
+			t.Fatalf("v0.3.34 dangling alias Plan = (%+v, %v), want target-path-mismatch + adopt(%q)", v0334Res, err, runningLaunch)
+		}
+
+		// Attached modern hub whose recorded LaunchPath IS the now-dangling alias recovers
+		// the surviving installer symlink via planRunningExecutable instead of self-adopting the broken alias.
+		mSelfAlias, _ := newPlanManager(t, host, planSeams{
+			facts: func(context.Context, hostreg.Host) (hubcore.HostPlanFacts, error) {
+				return hubcore.HostPlanFacts{}, fmt.Errorf("%w: dangling symlink launch-check failed", sshconn.ErrEndpointMigration)
+			},
+			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				p := planTestProbe()
+				p.LaunchPath = danglingAlias
+				p.ResolvedLaunchPath = runningReal
+				return p, nil
+			},
+		})
+		mSelfAlias.cfg.attachedFacts = func(string) (sshconn.Preflight, bool) {
+			return sshconn.Preflight{Host: host.Name, OS: "darwin", EvenerPath: danglingAlias}, true
+		}
+		mSelfAlias.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == danglingAlias {
+				return "", fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrRemotePathMissing)
+			}
+			return runningReal, nil
+		}
+		mSelfAlias.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, goos, probed string) (string, string, error) {
+			if goos != "darwin" || probed != danglingAlias {
+				t.Fatalf("planRunningExecutable got (%q, %q), want (darwin, %q)", goos, probed, danglingAlias)
+			}
+			return runningLaunch, runningReal, nil
+		}
+		selfAliasRes, err := mSelfAlias.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || selfAliasRes.HostPlanNoToken == nil ||
+			selfAliasRes.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch ||
+			selfAliasRes.Diagnostic == nil || selfAliasRes.Diagnostic.Heal == nil ||
+			selfAliasRes.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
+			selfAliasRes.Diagnostic.Heal.TargetPath != runningLaunch {
+			t.Fatalf("modern dangling LaunchPath Plan = (%+v, %v), want target-path-mismatch + adopt(%q)", selfAliasRes, err, runningLaunch)
+		}
 	})
 }

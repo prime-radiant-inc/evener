@@ -649,14 +649,10 @@ func (m *Manager) hubExecutableMatches(ctx context.Context, host hostreg.Host, e
 // launch paths when safe and falling back to resolvedPath otherwise.
 func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Host, facts Preflight) (launchPath, resolvedPath string, err error) {
 	// Use the working executable preflight probed for the read-only endpoint
-	// lookup when available, so removing an obsolete configured evener_path
-	// does not break endpoint inspection while Plan still compares the
-	// original registration's evener_path.
-	endpointHost := host
-	if probed := strings.TrimSpace(facts.EvenerPath); probed != "" {
-		endpointHost.EvenerPath = probed
-	}
-	report, err := m.readHostEndpoint(ctx, endpointHost, facts)
+	// lookup when available, falling back to a surviving installer/PATH/running
+	// executable when the configured evener_path is dangling or stale, while
+	// Plan still compares against the original registration's evener_path.
+	report, err := m.readRunningEndpointForInspection(ctx, host, facts)
 	if err != nil {
 		return "", "", err
 	}
@@ -727,6 +723,68 @@ func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Hos
 		launch = resolved
 	}
 	return launch, resolved, nil
+}
+
+// readRunningEndpointForInspection performs the read-only hub endpoint lookup
+// for ResolveRunningExecutable. If the configured or preflight-probed
+// evener_path cannot run (for example a dangling symlink alias), it retries
+// the read-only lookup through surviving installations on the host without
+// mutating host registration or resolvedTargets.
+func (m *Manager) readRunningEndpointForInspection(ctx context.Context, host hostreg.Host, facts Preflight) (hubendpoint.Report, error) {
+	endpointHost := host
+	if probed := strings.TrimSpace(facts.EvenerPath); probed != "" {
+		endpointHost.EvenerPath = probed
+	}
+	report, err := m.readHostEndpoint(ctx, endpointHost, facts)
+	if err == nil || ctx.Err() != nil || errors.Is(err, ErrSSHAuth) {
+		return report, err
+	}
+	tried := map[string]struct{}{
+		strings.TrimSpace(endpointHost.EvenerPath): {},
+	}
+	tryCandidate := func(candidate string) (hubendpoint.Report, bool) {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			return hubendpoint.Report{}, false
+		}
+		if _, seen := tried[candidate]; seen {
+			return hubendpoint.Report{}, false
+		}
+		tried[candidate] = struct{}{}
+		altHost := host
+		altHost.EvenerPath = candidate
+		altFacts := facts
+		altFacts.ExecutableMissing = false
+		altFacts.EvenerPath = candidate
+		if altReport, altErr := m.readHostEndpoint(ctx, altHost, altFacts); altErr == nil {
+			return altReport, true
+		}
+		return hubendpoint.Report{}, false
+	}
+	if installer, probeErr := m.installerDefaultForPreflight(ctx, host); probeErr == nil {
+		if altReport, ok := tryCandidate(installer); ok {
+			return altReport, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return hubendpoint.Report{}, ctx.Err()
+	}
+	unpinned := host
+	unpinned.EvenerPath = ""
+	if onPath := m.DiscoverInstalledPathTarget(ctx, unpinned); onPath != "" {
+		if altReport, ok := tryCandidate(onPath); ok {
+			return altReport, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return hubendpoint.Report{}, ctx.Err()
+	}
+	if running := m.DiscoverLegacyRunningTarget(ctx, unpinned, facts); running != "" {
+		if altReport, ok := tryCandidate(running); ok {
+			return altReport, nil
+		}
+	}
+	return hubendpoint.Report{}, err
 }
 
 // processExecutablePath reads the running executable path for pid using Linux
