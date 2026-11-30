@@ -19,6 +19,7 @@ import "../../panes/sessionPanels";
 import type {
   ItemModel,
   NavigationSessionSummary,
+  SearchResponse,
   SearchResult,
   ThreadModel,
   ThreadReadResponse,
@@ -2665,4 +2666,65 @@ test("openSearchPalette updates In session results when the focused session tran
   await user.keyboard("{Enter}");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(request.result.current).toMatchObject({ query: "late arrival phrase", target: "p1", itemId: "i-late" });
+});
+
+test("openSearchPalette drops stale remote search rows while a replacement query is pending and keeps local transcript matches", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  const pending: Array<(resp: SearchResponse) => void> = [];
+  fake.on("evener/search", ({ query }) => {
+    if (query === "Release checklist") {
+      return {
+        live: [
+          { id: "rel1", ref: "local:rel1", title: "Release checklist", project: "proj", state: "active", age: "now" },
+        ],
+        past: [],
+      };
+    }
+    return new Promise<SearchResponse>((resolve) => {
+      pending.push(resolve);
+    });
+  });
+  connectionStore.getState().connect(fake);
+  window.history.replaceState({}, "", "/");
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. From Welcome, search for an existing Live session and wait for its result to appear.
+  act(() => openSearchPalette());
+  const input = screen.getByRole("combobox");
+  await user.type(input, "Release checklist");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+
+  // 2. Replace directly with an unmatched path (select-all + replace, without passing through "")
+  //    and press Enter while the new search is debouncing/pending.
+  fireEvent.change(input, { target: { value: "/tmp/build.log" } });
+  expect(paletteRowsOfKind("live")).toHaveLength(0);
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(window.location.pathname).toBe("/");
+
+  // 3. Inside a session, local In session hits stay immediately selectable while remote search is pending.
+  focusSession("ref_a", {
+    turns: [turn([item("i-log", "Inspect /tmp/build.log before shipping")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+  act(() => openSearchPalette());
+  const sessionInput = screen.getByRole("combobox");
+  await user.type(sessionInput, "Release checklist");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  fireEvent.change(sessionInput, { target: { value: "/tmp/build.log" } });
+  expect(paletteRowsOfKind("live")).toHaveLength(0);
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "/tmp/build.log", target: "p1", itemId: "i-log" });
+
+  // Settle any pending promise cleanly before teardown.
+  for (const resolve of pending) resolve({ live: [], past: [] });
 });

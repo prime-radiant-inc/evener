@@ -334,8 +334,8 @@ function PaletteBody({
   const [error, setError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [showingHelp, setShowingHelp] = useState(false);
-  const [searchResp, setSearchResp] = useState<SearchResponse | null>(null);
-  const [searchFailed, setSearchFailed] = useState(false);
+  const [searchResult, setSearchResult] = useState<{ query: string; resp: SearchResponse } | null>(null);
+  const [searchFailedQuery, setSearchFailedQuery] = useState<string | null>(null);
   const [enumStatus, setEnumStatus] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const [enumItems, setEnumItems] = useState<CommandArgsEnumItem[]>([]);
   const searchTokenRef = useRef(0);
@@ -407,7 +407,9 @@ function PaletteBody({
   }
 
   // Debounced search (§2.3): an empty query clears locally with no backend
-  // call; otherwise a stale-drop token guards out-of-order responses.
+  // call; otherwise a stale-drop token guards out-of-order responses, and the
+  // response is keyed to the trimmed query that produced it so stale rows are
+  // never shown or selected while a replacement query is pending.
   useEffect(() => {
     if (mode !== "search") {
       searchTokenRef.current += 1;
@@ -416,14 +418,14 @@ function PaletteBody({
     const q = query.trim();
     if (!q) {
       searchTokenRef.current += 1;
-      setSearchResp(null);
-      setSearchFailed(false);
+      setSearchResult(null);
+      setSearchFailedQuery(null);
       return;
     }
     if (!searchClient || connectionState !== "ready") {
       searchTokenRef.current += 1;
-      setSearchResp(null);
-      setSearchFailed(false);
+      setSearchResult(null);
+      setSearchFailedQuery(null);
       return;
     }
     const timer = setTimeout(() => {
@@ -431,14 +433,14 @@ function PaletteBody({
       fetchSearch(q, searchClient).then(
         (resp) => {
           if (searchTokenRef.current === token) {
-            setSearchResp(resp);
-            setSearchFailed(false);
+            setSearchResult({ query: q, resp });
+            setSearchFailedQuery(null);
           }
         },
         () => {
           if (searchTokenRef.current === token) {
-            setSearchResp(null);
-            setSearchFailed(true);
+            setSearchResult(null);
+            setSearchFailedQuery(q);
           }
         },
       );
@@ -495,6 +497,9 @@ function PaletteBody({
   // The results view (rows + parallel nav list), rebuilt only when its data
   // deps change - never on a bare activeIndex change, so arrow-key navigation
   // doesn't reset the selection (see the reset effect below).
+  const trimmedQuery = query.trim();
+  const searchResp = searchResult !== null && searchResult.query === trimmedQuery ? searchResult.resp : null;
+  const searchFailed = searchFailedQuery !== null && searchFailedQuery === trimmedQuery;
   const view = useMemo<ResultsView>(
     () =>
       buildView({
