@@ -203,7 +203,7 @@
         "raw": {
           "watches": [
             {
-              "id": "watch_1",
+              "watch_id": "watch_1",
               "watching": true,
               "source": "self",
               "condition": "output_match: done",
@@ -213,7 +213,7 @@
           ],
           "recent_watches": [
             {
-              "id": "watch_2",
+              "watch_id": "watch_2",
               "watching": false,
               "end_reason": "fired",
               "condition": "after_seconds: 60",
@@ -235,10 +235,10 @@
         "toolName": "job_watch",
         "argumentsJson": "{\"action\":\"list\"}",
         "bodyOmitted": true,
-        "bodyBytes": 3255,
+        "bodyBytes": 3267,
         "outlineMeta": {
           "summaryTarget": "job_watch",
-          "watchSummary": "watch_1 · watching",
+          "watchSummary": "1 active · 1 ended",
           "watchHasBody": true,
           "watchRecords": [
             {

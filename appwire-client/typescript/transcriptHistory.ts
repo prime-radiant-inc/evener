@@ -413,6 +413,21 @@ function earliestPosition(turns: readonly TurnModel[]): ThreadItemPosition | und
   return earliest;
 }
 
+// A delta answers changes against the held snapshot, so it can name rows the
+// client never loaded: appends past the held window, and in-place updates to
+// older rows outside it. Only rows at or after the oldest held position extend
+// the loaded range; inserting an older one would leave a hole between it and
+// the page the client holds. A row with no position cannot be placed, so the
+// merge inserts it as a full read would.
+function withinLoadedRange(fragment: HistoryFragment, oldest: ThreadItemPosition | undefined): HistoryFragment {
+  if (oldest === undefined) return fragment;
+  const atOrAfter = (position: ThreadItemPosition | undefined) =>
+    position === undefined || comparePositions(position, oldest) >= 0;
+  const turns = fragment.turns.filter((turn) => atOrAfter(turnPosition(turn)));
+  const items = fragment.items.filter((item) => atOrAfter(item.position));
+  return turns.length === fragment.turns.length && items.length === fragment.items.length ? fragment : { turns, items };
+}
+
 export function fragmentRange(items: readonly ItemModel[]): [ThreadItemPosition, ThreadItemPosition] | undefined {
   let first: ThreadItemPosition | undefined;
   let last: ThreadItemPosition | undefined;
@@ -498,6 +513,7 @@ function replaceObservedWindow(
   from: ThreadItemPosition,
   to: ThreadItemPosition | undefined,
   snapshot: number,
+  fullBodyView: boolean,
 ): TurnModel[] {
   // Whatever the shape, the highest ordinal the response reported bounds what
   // its replacement can have omitted: a held item recorded after it survives.
@@ -520,12 +536,17 @@ function replaceObservedWindow(
       (item.version ?? 0) > cutOrdinal ||
       newerPageObservation(history, item.position, snapshot),
   );
-  return mergeHistory(turns, {
-    items,
-    turns: fresh.turns.filter(
-      (turn) => !originalTurns.has(turn.id) || returnedTurns.has(turn.id) || heldTurns.has(turn.id),
-    ),
-  });
+  return mergeHistory(
+    turns,
+    {
+      items,
+      turns: fresh.turns.filter(
+        (turn) => !originalTurns.has(turn.id) || returnedTurns.has(turn.id) || heldTurns.has(turn.id),
+      ),
+    },
+    false,
+    fullBodyView,
+  );
 }
 
 function observePageRange(
@@ -1104,11 +1125,15 @@ export function applyReadResponse<M extends ThreadModel>(
     turns = mergeHistory([], fresh);
   } else if (disposition === "delta-merge") {
     // A delta names only what changed: held rows stay, minus the previous
-    // read's ephemeral flush rows the next read re-delivers. The delta's
-    // window is not a page range and says nothing about older history.
+    // read's ephemeral flush rows the next read re-delivers. Its changes can
+    // append rows recorded since the held snapshot, which the client has never
+    // loaded; a change before the loaded range belongs to a page it did not
+    // load. The delta's window is not a page range and says nothing about
+    // older history.
     turns = withoutEphemeralFlushRows(held.turns);
     if (resp.changes) {
-      turns = mergeHistory(turns, wireFragment(resp.changes.turns, resp.changes.items, imageSessionRoute), true);
+      const changes = wireFragment(resp.changes.turns, resp.changes.items, imageSessionRoute);
+      turns = mergeHistory(turns, withinLoadedRange(changes, earliestPosition(turns)), false, false);
     }
     olderCursor = model.olderCursor;
     olderFrontier = olderFrontierOf(model);
@@ -1116,7 +1141,14 @@ export function applyReadResponse<M extends ThreadModel>(
     const window = fragmentRange(fresh.items);
     const observed = historyReplacesWindow(resp) && historyServingFacts(resp)?.servedFrom !== undefined;
     turns = observed
-      ? replaceObservedWindow(held, fresh, window?.[0] ?? { entry: 0, item: 0 }, undefined, resp.snapshot?.length ?? 0)
+      ? replaceObservedWindow(
+          held,
+          fresh,
+          window?.[0] ?? { entry: 0, item: 0 },
+          undefined,
+          resp.snapshot?.length ?? 0,
+          !fragmentHasOutlineRows(fresh),
+        )
       : historyReplacesWindow(resp)
         ? dropItemsInRange(held.turns, window?.[0] ?? { entry: 0, item: 0 })
         : held.turns;
@@ -1631,6 +1663,7 @@ export function applyReadModel<M extends ThreadModel>(
           window?.[0] ?? { entry: 0, item: 0 },
           undefined,
           freshHistory?.length ?? 0,
+          !fragmentHasOutlineRows(fragment),
         )
       : held.turns;
     // Older pages the client holds keep their own cursor.
@@ -1787,7 +1820,7 @@ function mergeVersionedPage<M extends ThreadModel>(
       const snapshot = resp.snapshot?.length ?? held.length;
       const observed = range !== undefined && servingFacts !== undefined;
       const turns = observed
-        ? replaceObservedWindow(held, fresh, range[0], range[1], snapshot)
+        ? replaceObservedWindow(held, fresh, range[0], range[1], snapshot, !fragmentHasOutlineRows(fresh))
         : mergeHistory(
             range ? dropItemsInRange(held.turns, range[0], range[1]) : held.turns,
             withoutNewerPageOmissions(held, fresh, snapshot),

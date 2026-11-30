@@ -38,8 +38,8 @@ func outlineParityCases() []outlineParityCase {
 	longContent := strings.Repeat("content-", 450)
 	longRaw := `{"memoryContext":{"scope":"project","state":"current","truncated":false,"content":"` +
 		strings.Repeat("remember-", 400) + `"}}`
-	longWatchRaw := `{"watches":[{"id":"watch_1","watching":true,"source":"self","condition":"output_match: done","deliveries":2,"note":"wait"}],` +
-		`"recent_watches":[{"id":"watch_2","watching":false,"end_reason":"fired","condition":"after_seconds: 60","deliveries":1}],` +
+	longWatchRaw := `{"watches":[{"watch_id":"watch_1","watching":true,"source":"self","condition":"output_match: done","deliveries":2,"note":"wait"}],` +
+		`"recent_watches":[{"watch_id":"watch_2","watching":false,"end_reason":"fired","condition":"after_seconds: 60","deliveries":1}],` +
 		`"blob":"` + strings.Repeat("x", 3000) + `"}`
 	var readOutput strings.Builder
 	for line := 1; line <= 40; line++ {

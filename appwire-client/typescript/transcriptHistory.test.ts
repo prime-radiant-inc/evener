@@ -2752,6 +2752,8 @@ test("a bounded item replacement preserves the files the held row recorded", () 
   const incoming: ItemModel = { id: "item_user", turnId: "turn_1", type: "user", text: "see [file 1]" };
 
   expect(mergeTranscriptItemVersioned(held, 1, incoming, 2).files).toEqual(files);
+});
+
 function itemIds(model: ThreadModel): string[] {
   return (model.history?.turns ?? model.turns).flatMap((turn) => turn.items.map((item) => item.id));
 }
@@ -2839,6 +2841,116 @@ test("an admitted delta keeps held rows and merges only its changes", () => {
   expect(next.olderCursor).toBe("before-5");
   expect(olderFrontierOf(next)).toBe("before-5");
   expect(next.history?.length).toBe(3);
+});
+
+test("an admitted delta inserts rows recorded past the held snapshot", () => {
+  const held = outlineDeltaModel();
+  const response = {
+    ...historyRead(),
+    epoch: 2,
+    snapshot: { incarnation: "inc-1", length: 4 },
+    thread: testThread(),
+    deltaOnly: true,
+    changes: {
+      turns: [{ id: "turn_2", status: "inProgress", itemsView: "fragment", version: 4 }],
+      items: [
+        {
+          id: "appended",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: "appended",
+          position: { entry: 3, item: 0 },
+          version: 3,
+          bodyOmitted: true,
+        },
+        {
+          id: "second-turn",
+          turnId: "turn_2",
+          type: "agentMessage",
+          text: "second",
+          position: { entry: 4, item: 0 },
+          version: 4,
+          bodyOmitted: true,
+        },
+      ],
+    },
+  } as ThreadReadResponse;
+  const next = applyReadResponse(held, response, 2000);
+  // The held row survives and the appended item and turn the delta named are
+  // inserted after the loaded range.
+  expect(itemIds(next)).toEqual(["kept", "appended", "second-turn"]);
+  expect(next.olderCursor).toBe("before-5");
+  expect(next.history?.length).toBe(4);
+});
+
+test("an admitted delta skips changes before the loaded range", () => {
+  const thread = testThread({
+    turns: [
+      {
+        id: "turn_1",
+        status: "completed",
+        version: 3,
+        itemsView: "fragment",
+        items: [
+          {
+            id: "kept",
+            turnId: "turn_1",
+            type: "agentMessage",
+            text: "kept",
+            status: "completed",
+            position: { entry: 3, item: 0 },
+            version: 3,
+          },
+        ],
+      },
+    ],
+  });
+  const held = hydrateThread(
+    {
+      thread,
+      bootGeneration: "",
+      epoch: 2,
+      snapshot: { incarnation: "inc-1", length: 3 },
+      olderCursor: "before-2",
+    },
+    thread.evener.ref,
+    1000,
+  );
+  const response = {
+    ...historyRead(),
+    epoch: 2,
+    snapshot: { incarnation: "inc-1", length: 5 },
+    thread: testThread(),
+    deltaOnly: true,
+    changes: {
+      turns: [],
+      items: [
+        {
+          id: "unloaded",
+          turnId: "turn_0",
+          type: "agentMessage",
+          text: "unloaded",
+          position: { entry: 2, item: 0 },
+          version: 4,
+          bodyOmitted: true,
+        },
+        {
+          id: "appended",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: "appended",
+          position: { entry: 4, item: 0 },
+          version: 4,
+          bodyOmitted: true,
+        },
+      ],
+    },
+  } as ThreadReadResponse;
+  const next = applyReadResponse(held, response, 2000);
+  // An update to a row the client never loaded would leave a hole below the
+  // page it holds, so only the append joins the held window.
+  expect(itemIds(next)).toEqual(["kept", "appended"]);
+  expect(next.olderCursor).toBe("before-2");
 });
 
 test("a restarted daemon's newer boot applies even when its epoch restarts", () => {
@@ -2944,6 +3056,85 @@ test("an outline view never upgrades an equal-version identity-only row", () => 
   const incoming: ItemModel = { id: "row", turnId: "turn_1", type: "agentMessage", text: "body", version: 1 };
   expect(mergeTranscriptItemVersioned(heldItem, 1, incoming, 1, false)).toBe(heldItem);
   expect(mergeTranscriptItemVersioned(heldItem, 1, incoming, 1)).toMatchObject({ text: "body" });
+});
+
+test("an observed outline read never upgrades an equal-version identity-only row", () => {
+  const rowTurn = (text: string, outline: boolean): Turn => ({
+    id: "turn_1",
+    status: "completed",
+    version: 1,
+    itemsView: "fragment",
+    items: [
+      {
+        id: "row",
+        turnId: "turn_1",
+        type: "agentMessage",
+        text,
+        version: 1,
+        position: { entry: 1, item: 0 },
+        ...(outline ? { bodyOmitted: true } : {}),
+      },
+    ],
+  });
+  const read = {
+    ...historyRead(),
+    thread: testThread({ turns: [rowTurn("body", false)] }),
+    servedFrom: "live-daemon",
+    asOf: "2026-11-08T00:00:00Z",
+  } as ThreadReadResponse;
+  const held = pruneBackgroundHistoryBodies(hydrateThread(read, "ref_t", 1000));
+  expect(itemById(held, "row").text).toBe("");
+
+  const outline = {
+    ...read,
+    thread: testThread({ turns: [rowTurn("preview", true)] }),
+  } as ThreadReadResponse;
+  // A preview is not the body: the identity-only row stays upgradable by the
+  // full-body read that follows instead of being replaced by stripped data.
+  expect(itemById(applyReadResponse(held, outline, 2000), "row").text).toBe("");
+  const full = {
+    ...read,
+    thread: testThread({ turns: [rowTurn("body", false)] }),
+  } as ThreadReadResponse;
+  expect(itemById(applyReadResponse(held, full, 3000), "row").text).toBe("body");
+});
+
+test("an observed outline page never upgrades an equal-version identity-only row", () => {
+  const rowTurn = (text: string, outline: boolean): Turn => ({
+    id: "turn_1",
+    status: "completed",
+    version: 1,
+    itemsView: "fragment",
+    items: [
+      {
+        id: "row",
+        turnId: "turn_1",
+        type: "agentMessage",
+        text,
+        version: 1,
+        position: { entry: 1, item: 0 },
+        ...(outline ? { bodyOmitted: true } : {}),
+      },
+    ],
+  });
+  const read = {
+    ...historyRead(),
+    thread: testThread({ turns: [rowTurn("body", false)] }),
+    servedFrom: "live-daemon",
+    asOf: "2026-11-08T00:00:00Z",
+  } as ThreadReadResponse;
+  const held = pruneBackgroundHistoryBodies(hydrateThread(read, "ref_t", 1000));
+  const page = {
+    data: [rowTurn("preview", true)],
+    bootGeneration: "",
+    epoch: 1,
+    snapshot: { incarnation: "inc-1", length: 1 },
+    nextCursor: "older",
+    servedFrom: "live-daemon",
+    instanceId: "daemon",
+    asOf: "2026-11-08T00:00:00Z",
+  } as ThreadHistoryTurnsListResponse;
+  expect(itemById(mergeOlderItemPage(held, page), "row").text).toBe("");
 });
 
 test("a higher-version stripped row never grafts the held full body", () => {
