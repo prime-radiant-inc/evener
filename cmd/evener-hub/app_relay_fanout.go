@@ -122,6 +122,12 @@ func (r *hubRelay) startAcknowledgedFanout(
 			// malformed daemon frame could share.
 			if delivery.DaemonGone {
 				notification = stampResyncTarget(notification, target.threadID, target.ref)
+			} else if notification.Method == appwire.NotifyEvenerThreadResync {
+				// The relay's recovery resync names only the canonical ref it
+				// re-read. Consumers match the route's thread id too, so fill
+				// it from this route; a daemon's own resync already names its
+				// target and keeps its epoch.
+				notification = fillResyncThreadID(notification, target.threadID)
 			}
 			// The edits only this hub can make to a local daemon's
 			// notification on its way to a browser: the images it can
