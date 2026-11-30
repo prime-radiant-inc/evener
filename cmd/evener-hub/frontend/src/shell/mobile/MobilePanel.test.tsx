@@ -88,10 +88,13 @@ test("renders leading Hide Sessions button before Sessions heading and Settings 
   const header = dialog.querySelector("header");
   expect(header).not.toBeNull();
 
+  const mark = within(header!).getByTestId("drawer-mark");
   const hide = within(header!).getByRole("button", { name: "Hide Sessions" });
   const heading = within(header!).getByRole("heading", { level: 2, name: "Sessions" });
   const settings = within(header!).getByRole("button", { name: "Settings" });
 
+  expect(mark.getAttribute("aria-hidden")).toBe("true");
+  expect(mark.compareDocumentPosition(hide) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   expect(hide.querySelector("svg")).not.toBeNull();
   expect(hide.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   expect(heading.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
@@ -108,10 +111,12 @@ test("places Hide Sessions at the trailing end after Settings when dismissPlacem
   const header = dialog.querySelector("header");
   expect(header).not.toBeNull();
 
+  const mark = within(header!).getByTestId("drawer-mark");
   const heading = within(header!).getByRole("heading", { level: 2, name: "Sessions" });
   const settings = within(header!).getByRole("button", { name: "Settings" });
   const hide = within(header!).getByRole("button", { name: "Hide Sessions" });
 
+  expect(mark.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   expect(heading.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   expect(settings.compareDocumentPosition(hide) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
@@ -165,6 +170,12 @@ test("renders edgeGutter inside the modal dialog FocusScope and omits header/Clo
   expect(dialog.className.split(/\s+/)).toContain(styles.gutterHost);
   const surface = screen.getByTestId("rail-fixture").closest(`.${styles.drawerSurface}`);
   expect(surface).toBeTruthy();
+  const compactMark = within(surface as HTMLElement).getByTestId("drawer-mark");
+  expect(compactMark.getAttribute("aria-hidden")).toBe("true");
+  expect(
+    compactMark.compareDocumentPosition(screen.getByRole("searchbox", { name: "Filter sessions" })) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).not.toBe(0);
   expect(toolbar.closest(`.${styles.drawerSurface}`)).toBeNull();
   // Compact header keeps initial focus on the dialog container rather than jumping into the filter input.
   expect(document.activeElement).toBe(dialog);

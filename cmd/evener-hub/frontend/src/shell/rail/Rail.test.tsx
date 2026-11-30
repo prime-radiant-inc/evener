@@ -2388,9 +2388,9 @@ describe("resource-backed Rail", () => {
       expect(within(drawer).queryByTestId("rail-brand")).toBeNull();
       const drawerMark = within(drawer).getByTestId("drawer-mark");
       expect(drawerMark.getAttribute("aria-hidden")).toBe("true");
-      expect(
-        drawerMark.compareDocumentPosition(within(drawer).getByRole("searchbox")) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      expect(header?.contains(drawerMark)).toBe(true);
+      expect(drawerMark.compareDocumentPosition(hide) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(within(drawer).getByRole("searchbox").parentElement?.contains(drawerMark)).toBe(false);
 
       fireEvent.click(within(sectionRoot("Live")).getByText("Active"));
 

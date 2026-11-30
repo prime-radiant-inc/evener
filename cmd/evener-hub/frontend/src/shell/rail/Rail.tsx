@@ -1173,7 +1173,6 @@ function NavigationRail({
           )}
           {isMobile && (
             <div className={CLASS.filterRow}>
-              {!showBrand && <EvenerMark testId="drawer-mark" />}
               <Input
                 ref={filterInputRef}
                 type="text"

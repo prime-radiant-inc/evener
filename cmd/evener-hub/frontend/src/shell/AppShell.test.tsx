@@ -87,16 +87,17 @@ test("anchors collapsed sidebar chips in top chrome without squeezing workspace 
   expect(appShellCss).toMatch(
     /\.content\s*\{[^}]*--collapsed-chip-inset:\s*calc\(var\(--space-3\)\s*\*\s*2\s*\+\s*var\(--space-6\)\);/,
   );
+  expect(appShellCss).toMatch(/\.content\s*\{[^}]*--collapsed-rail-leading-extra:\s*var\(--space-1\);/);
   expect(appShellCss).toMatch(/\.content\s*\{[^}]*--collapsed-rail-inset:\s*0px;/);
   expect(appShellCss).toMatch(/\.content\s*\{[^}]*--collapsed-overview-inset:\s*0px;/);
   expect(appShellCss).toMatch(
-    /\.content:has\(>\s*\[data-rail-chip\]\)\s*\{[^}]*--collapsed-rail-inset:\s*calc\(var\(--collapsed-chip-inset\)\s*\+\s*var\(--speaker-avatar-size\)\s*\+\s*var\(--space-2\)\);/,
+    /\.content:has\(>\s*\[data-rail-chip\]\)\s*\{[^}]*--collapsed-rail-inset:\s*calc\(\s*var\(--collapsed-chip-inset\)\s*\+\s*var\(--speaker-avatar-size\)\s*\+\s*var\(--space-2\)\s*\+\s*var\(--collapsed-rail-leading-extra\)\s*\);/,
   );
   expect(appShellCss).toMatch(
     /\.content:has\(>\s*\[data-overview-chip\]\)\s*\{[^}]*--collapsed-overview-inset:\s*var\(--collapsed-chip-inset\);/,
   );
   expect(appShellCss).toMatch(
-    /@media\s*\(any-pointer:\s*coarse\)\s*\{[\s\S]*?--collapsed-chip-inset:\s*calc\(var\(--space-2\)\s*\*\s*2\s*\+\s*var\(--tap-min\)\);/,
+    /@media\s*\(any-pointer:\s*coarse\)\s*\{[\s\S]*?--collapsed-chip-inset:\s*calc\(var\(--space-2\)\s*\*\s*2\s*\+\s*var\(--tap-min\)\);[\s\S]*?--collapsed-rail-leading-extra:\s*var\(--space-2\);/,
   );
 
   expect(paneScaffoldCss).toMatch(

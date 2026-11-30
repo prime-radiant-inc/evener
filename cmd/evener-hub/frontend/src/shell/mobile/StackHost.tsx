@@ -1236,8 +1236,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
             data-session={focusedSessionRef === undefined ? undefined : "true"}
             data-drawer-leads={drawerLeads ? "" : undefined}
           >
-            {!actionsAtEdge && leading}
             {!boardVisible && <EvenerMark className={styles.topBarMark} testId="topbar-mark" />}
+            {!actionsAtEdge && leading}
             <Title className={styles.stackTitle} data-testid="topbar-title">
               {paneTitle}
             </Title>

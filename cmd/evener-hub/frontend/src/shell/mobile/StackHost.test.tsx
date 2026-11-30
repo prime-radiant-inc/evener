@@ -4037,8 +4037,8 @@ test("topBar shows topbar-mark whenever the docked board is absent or collapsed,
     const toggle = within(collapsedBar).getByTestId("board-toggle");
     const title = within(collapsedBar).getByTestId("topbar-title");
     expect(mark.getAttribute("aria-hidden")).toBe("true");
-    expect(toggle.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(mark.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(mark.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(toggle.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   } finally {
     window.matchMedia = originalMedia;
   }

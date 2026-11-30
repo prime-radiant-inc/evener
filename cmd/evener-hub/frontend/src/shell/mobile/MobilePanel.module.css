@@ -47,10 +47,34 @@
   box-shadow: var(--shadow-overlay);
 }
 
+.compactBrandBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  background: var(--surface-inset);
+  border-bottom: 1px solid var(--edge);
+}
+
+.compactBrandTitle {
+  margin: 0;
+  composes: truncate from "../../styles/text.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
+  composes: paneTitle from "../../styles/text.module.css";
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 :global(body[data-iphone-glass]) .drawerSurface {
   background: var(--glass-panel);
   background-image: var(--glass-sheen);
   box-shadow: var(--glass-shadow);
+}
+
+:global(body[data-iphone-glass]) .compactBrandBar {
+  background: var(--glass-fill);
+  border-color: var(--glass-edge);
 }
 
 /* The rail fills the drawer flush: the sheet body's own inset made the rail

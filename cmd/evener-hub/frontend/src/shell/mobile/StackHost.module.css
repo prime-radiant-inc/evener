@@ -84,6 +84,10 @@
   visibility: hidden;
 }
 
+.topBar:has(> .topBarMark) {
+  padding-left: var(--space-4);
+}
+
 /* The drawer trigger must keep one mounted node across pane swaps (the drawer
  * restores focus to its opener when it closes, including mid-navigation), so
  * it lives in the trailing cluster even where it should lead. Row-reversing
@@ -137,7 +141,7 @@
 }
 
 .topBar[data-drawer-leads] .leading {
-  min-width: calc(var(--tap-min) + var(--space-2) + var(--speaker-avatar-size));
+  min-width: calc(var(--tap-min) + var(--speaker-avatar-size) + var(--space-2) * 2);
 }
 
 .trailing {
@@ -180,16 +184,24 @@
 }
 
 /* Under row-reverse (drawerLeads), higher flex order lays out farther left:
- * trailing (Sessions) at order 2 -> topBarMark at order 1 -> Title -> leading.
+ * topBarMark at order 3 -> trailing (Sessions) at order 2 -> Title -> leading.
  * Placed after .topBarCollapsed .topBarMark so specificity ascends cleanly. */
 .topBar[data-drawer-leads] .topBarMark {
-  order: 1;
+  order: 3;
 }
 
-/* The system edge bar owns the controls. Only the reader title occupies the row. */
+/* The system edge bar owns the controls. Only the mark and reader title occupy the row. */
 .topBar[data-system-edge-actions],
 .topBar[data-home-edge] {
-  padding: var(--space-2) var(--space-4);
+  padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space-4) var(--space-2);
+}
+
+/* In tablet split with an edge gutter, match the docked Board header height
+ * (border-box: 44px tap row + 8px top/bottom padding + safe area + 1px rule)
+ * so toggling the Board keeps topBarMark on the exact same vertical line. */
+.split[data-board] > .paneColumn > .topBar[data-system-edge-actions],
+.split[data-board] > .paneColumn > .topBar[data-home-edge] {
+  min-height: calc(var(--tap-min) + var(--space-2) * 2 + env(safe-area-inset-top) + 1px);
 }
 
 .topBarCollapsed .leading:not(:empty),

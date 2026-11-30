@@ -1,5 +1,6 @@
 import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { Sheet, type SheetDismissControl } from "../../widgets";
+import { EvenerMark } from "../EvenerMark";
 import { NavigationChromeProvider } from "../navigationChrome";
 import { RailNavigationActions } from "../rail/RailNavigationActions";
 import { RailCreateActionProvider } from "../rail/railHeaderAction";
@@ -109,6 +110,19 @@ export function MobilePanel({
   const hasEdgeGutter = edgeGutter !== undefined;
   const suppressRailCreate = hasEdgeGutter || compactHeader;
   const railContent = <RailCreateActionProvider value={suppressRailCreate}>{rail}</RailCreateActionProvider>;
+  const drawerContent = (
+    <>
+      {compactHeader && (
+        <div className={styles.compactBrandBar}>
+          <EvenerMark testId="drawer-mark" />
+          <span className={styles.compactBrandTitle} aria-hidden="true">
+            Sessions
+          </span>
+        </div>
+      )}
+      {railContent}
+    </>
+  );
   const panelClassName = [
     styles.singleScrollPanel,
     toolbarEdge === "system" && styles.system,
@@ -127,6 +141,7 @@ export function MobilePanel({
           onClose={onClose}
           title="Sessions"
           hideHeader={compactHeader}
+          headerLeading={compactHeader ? undefined : <EvenerMark testId="drawer-mark" />}
           dismissControl={
             showHeaderDismiss
               ? dismissPlacement === "trailing"
@@ -144,11 +159,11 @@ export function MobilePanel({
           {toolbarEdge === "system" && <DrawerSystemToolbar panelAnchor={panelAnchor} onClose={onClose} />}
           {hasEdgeGutter ? (
             <>
-              <DrawerSlideSurface>{railContent}</DrawerSlideSurface>
+              <DrawerSlideSurface>{drawerContent}</DrawerSlideSurface>
               <DrawerEdgeGutter>{edgeGutter}</DrawerEdgeGutter>
             </>
           ) : (
-            railContent
+            drawerContent
           )}
         </Sheet>
       </DrawerOpenContext.Provider>

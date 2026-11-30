@@ -45,12 +45,15 @@
    * layout. clip, unlike hidden, makes no scroll container focus could scroll. */
   overflow-x: clip;
   --collapsed-chip-inset: calc(var(--space-3) * 2 + var(--space-6));
+  --collapsed-rail-leading-extra: var(--space-1);
   --collapsed-rail-inset: 0px;
   --collapsed-overview-inset: 0px;
 }
 
 .content:has(> [data-rail-chip]) {
-  --collapsed-rail-inset: calc(var(--collapsed-chip-inset) + var(--speaker-avatar-size) + var(--space-2));
+  --collapsed-rail-inset: calc(
+    var(--collapsed-chip-inset) + var(--speaker-avatar-size) + var(--space-2) + var(--collapsed-rail-leading-extra)
+  );
 }
 
 .content:has(> [data-overview-chip]) {
@@ -60,6 +63,7 @@
 @media (any-pointer: coarse) {
   .content {
     --collapsed-chip-inset: calc(var(--space-2) * 2 + var(--tap-min));
+    --collapsed-rail-leading-extra: var(--space-2);
   }
 }
 
@@ -97,9 +101,12 @@
  * rule too.) */
 .shell[data-mobile] {
   position: fixed;
-  inset: 0;
-  width: 100%;
-  /* Let inset: 0 size the fixed mobile shell directly against the layout
+  top: 0;
+  bottom: 0;
+  left: var(--home-safe-left, 0px);
+  right: var(--home-safe-right, 0px);
+  width: auto;
+  /* Let top/bottom: 0 size the fixed mobile shell directly against the layout
    * viewport instead of letting the shared height: 100dvh rule override
    * bottom: 0 when dvh lags interactive-widget=resizes-content. */
   height: auto;
@@ -114,11 +121,5 @@
     --home-safe-right: env(safe-area-inset-right, 0px);
     padding-left: var(--home-safe-left);
     padding-right: var(--home-safe-right);
-  }
-
-  .shell[data-mobile] {
-    left: var(--home-safe-left);
-    right: var(--home-safe-right);
-    width: auto;
   }
 }
