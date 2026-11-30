@@ -551,11 +551,15 @@ func pastEntryItemReadResponseOwned(
 		return packThreadReadItemCandidatesWithOptions(candidates, enrich, packItemCandidatesOptions{
 			requestedLimit: itemLimit,
 			itemsView:      params.ItemsView,
+			canonicalizeCandidates: func(candidates []appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, error) {
+				return canonicalizeTranscriptItemCandidatesWith(thread, candidates, func(candidateThread appwire.Thread) appwire.Thread {
+					return stampItemPageTurns(cfg, entry, candidateThread)
+				})
+			},
 		})
 	}
 	packed, packErr := pack(page.candidateResult(), func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 		thread.Turns = response.Thread.Turns
-		thread = stampItemPageTurns(cfg, entry, thread)
 		thread = stampDerivedTotalsWith(cfg, entry, thread, page.Derived)
 		response.Thread = thread
 		response.LatestExecutionTurnID = page.LatestExecutionTurnID

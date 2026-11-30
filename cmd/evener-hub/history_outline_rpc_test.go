@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -282,7 +283,9 @@ func TestLiveOutlineItemsFetchResolvesFileBackedImages(t *testing.T) {
 	position := appwire.ThreadItemPosition{Entry: 1}
 	sources := appsource.NewRegistry()
 	source := &historyItemsLiveSource{
-		read: appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "live-session", SessionID: "live-session", CWD: cwd}},
+		servingLiveSource: servingLiveSource{
+			read: appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "live-session", SessionID: "live-session", CWD: cwd}},
+		},
 		fetched: appwire.ThreadHistoryItemsFetchResponse{
 			Items: []appwire.ThreadItem{{
 				Type: "commandExecution", ID: "item-1", TranscriptKey: "item-1", ToolName: "read_file",
@@ -532,6 +535,73 @@ func TestSavedFullViewReadKeepsRaisedLimit(t *testing.T) {
 	}
 	if response.ServedFrom != "saved-index" {
 		t.Fatalf("full-view read served from %q", response.ServedFrom)
+	}
+}
+
+// TestSavedFullViewPackingReadsImageOnce proves a saved full-view page
+// resolves its file-backed image from the canonicalized candidates once,
+// instead of rereading the file on every size probe.
+func TestSavedFullViewPackingReadsImageOnce(t *testing.T) {
+	const turns = 40
+	bulk := strings.Repeat("x", 48<<10)
+	entries := make([]schema.Turn, 0, turns*3)
+	for index := range turns {
+		turnID := fmt.Sprintf("turn-%02d", index)
+		if index == turns-1 {
+			entries = append(entries,
+				toolCallEntry(turnID, "call-image", "read_file", `{"file_path":"shot.png"}`),
+				toolResultsEntry(turnID, "call-image", "read_file", "read"),
+				completedExecution(turnID),
+			)
+			continue
+		}
+		callID := fmt.Sprintf("call-%02d", index)
+		entries = append(entries,
+			toolCallEntry(turnID, callID, "shell", `{"command":"true"}`),
+			toolResultsEntry(turnID, callID, "shell", fmt.Sprintf("output-%02d %s", index, bulk)),
+			completedExecution(turnID),
+		)
+	}
+	cfg, entry, _ := seedIndexedPastSession(t, entries...)
+	ref := "local:" + entry.Meta.ID
+	writeOutputImageFixture(t, entry.Meta.EnvInfo.WorkingDir, "shot.png", []byte("\x89PNG\r\n\x1a\nfixture"))
+
+	reads := countingOutputImageRead(t)
+	client := dialHubClientForConfig(t, cfg, appsource.NewRegistry())
+	if _, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
+		Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull), ItemLimit: 3,
+	}); err != nil {
+		t.Fatalf("small full-view read: %v", err)
+	}
+	imageReadsForOnePage := len(*reads)
+	if imageReadsForOnePage == 0 {
+		t.Fatal("small full-view read resolved no file-backed image")
+	}
+	*reads = nil
+
+	large, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
+		Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull), ItemLimit: turns,
+	})
+	if err != nil {
+		t.Fatalf("large full-view read: %v", err)
+	}
+	if got := len(outlineItemPositions(t, large.Thread.Turns)); got >= turns {
+		t.Fatalf("large full-view read kept %d of %d items, want the packer to shrink the page", got, turns)
+	}
+	var images []appwire.OutputImage
+	for _, turn := range large.Thread.Turns {
+		for _, item := range turn.Items {
+			images = append(images, item.OutputImages...)
+		}
+	}
+	if !hasOutputImage(images, func(image appwire.OutputImage) bool {
+		return image.Path == "shot.png" && image.URL != ""
+	}) {
+		t.Fatalf("large full-view read output images=%+v, want the file-backed route", images)
+	}
+	if len(*reads) != imageReadsForOnePage {
+		t.Fatalf("large full-view read read the image %d times, want %d: the packer must resolve it once before probing",
+			len(*reads), imageReadsForOnePage)
 	}
 }
 
