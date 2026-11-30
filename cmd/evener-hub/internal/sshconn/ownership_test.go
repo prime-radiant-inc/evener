@@ -319,4 +319,20 @@ func TestRemoteOwnerStartingStateResolvesLiveOwnerBeforeStoppedFallback(t *testi
 			t.Fatalf("got pid=%q on stopped fallback, want %q", got.pid, "0")
 		}
 	})
+
+	t.Run("ordinary non-legacy restart preserves live lock-owner resolution during starting state", func(t *testing.T) {
+		host, commands := ownerCommands(t)
+		report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+		report.HubStateRoot = "/srv/state"
+		report.State, report.Reason, report.Running = "starting", "lock_held_without_record", nil
+		commands[0].output = mustOwnerJSON(t, report)
+		// Non-legacy starting still probes the mapped image capability before killing.
+		commands = append(commands[:16], append([]ownerCommand{{"/proc/4242/exe launch-check --json", goodLaunchCheck}}, commands[16:]...)...)
+		fr, _ := ownerRunner(t, commands)
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		got, err := m.resolveOwnedEndpoint(t.Context(), host, Preflight{OS: "linux", LaunchCheckKnown: true, HubEndpointSchema: 1})
+		if err != nil || got.pid != "4242" || got.legacyPredecessor {
+			t.Fatalf("non-legacy starting resolveOwnedEndpoint = (%+v, %v), want live pid 4242 with legacyPredecessor=false", got, err)
+		}
+	})
 }

@@ -198,6 +198,16 @@ func TestRemoteOwnerDarwinAdHocLegacyPredecessorDiscoversAndVerifiesCandidate(t 
 	if *index != len(commands) {
 		t.Fatalf("consumed %d/%d commands", *index, len(commands))
 	}
+
+	t.Run("refuses matching candidate owned by an unresolved custom-label launchd job", func(t *testing.T) {
+		customCmds := append([]ownerCommand(nil), commands...)
+		customCmds[1] = ownerCommand{"launchctl list", "PID\tStatus\tLabel\n4242\t0\tcom.ops.custom-daemon\n"}
+		frCustom, _ := ownerRunner(t, customCmds)
+		mCustom := newTestManager(t, testRegistry(t, host), frCustom, Options{})
+		if got, err := mCustom.resolveOwnedEndpointLegacy(t.Context(), host, facts); !errors.Is(err, errOwnerEvidence) {
+			t.Fatalf("custom-label launchd candidate = (%+v, %v), want errOwnerEvidence refusal", got, err)
+		}
+	})
 }
 
 func TestRemoteOwnerServiceAssociationWithoutVisibleLock(t *testing.T) {

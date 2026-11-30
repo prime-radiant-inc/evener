@@ -380,9 +380,6 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 // mint. The caller holds the per-host gate across all of it.
 func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planMintInputs) (appwire.HostPlanResult, error) {
 	if m.cfg.planProbe == nil {
-		if in.allowLegacy {
-			return m.mintLegacyUpgrade(ctx, name, in)
-		}
 		return planNoToken(appwire.HostPlanReasonHandlerAbsent,
 			fmt.Sprintf("host %q's hub does not serve the deploy pipeline's running probe yet, so nothing could be probed; upgrade the host's build before planning", name), in.attached, "")
 	}
@@ -664,10 +661,10 @@ func (m *hubHostManager) planDetachedLegacy(ctx context.Context, name string, en
 		return planNoToken(appwire.HostPlanReasonUnattached,
 			fmt.Sprintf("host %q already supports managed endpoints (schema %d); connect it and run ordinary Deploy", name, facts.HubEndpointSchema), false, "")
 	}
-	target := m.legacyTargetFor(ctx, entry, facts)
-	if target == "" {
+	target, targetErr := m.legacyTargetFor(ctx, entry, facts)
+	if targetErr != nil || target == "" {
 		return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
-			fmt.Sprintf("host %q names no evener_path and its running executable could not be discovered", name), false, "")
+			fmt.Sprintf("host %q's legacy deploy target is unusable: %v", name, targetErr), false, "")
 	}
 	return m.mintLegacyUpgrade(ctx, name, planMintInputs{
 		entry:          entry,
@@ -686,26 +683,27 @@ func legacyPreflightUsable(facts sshconn.Preflight, err error) bool {
 	return errors.Is(err, sshconn.ErrEndpointMigration) && facts.OS != "" && facts.Arch != ""
 }
 
-// legacyTargetFor resolves the pre-endpoint host's target path: the configured
-// evener_path first, then running/PATH executable discovery, then the path the
-// channel-free preflight resolved, and finally the home installer default.
-func (m *hubHostManager) legacyTargetFor(ctx context.Context, entry hostreg.Host, facts sshconn.Preflight) string {
-	if target := strings.TrimSpace(entry.EvenerPath); target != "" {
-		return target
+// legacyTargetFor resolves and validates the pre-endpoint host's target path:
+// configured evener_path first (validated against DeployRunTargetFor), then
+// running/PATH executable discovery, then the path the channel-free preflight
+// resolved, and finally the home installer default.
+func (m *hubHostManager) legacyTargetFor(ctx context.Context, entry hostreg.Host, facts sshconn.Preflight) (string, error) {
+	if strings.TrimSpace(entry.EvenerPath) != "" {
+		return sshconn.DeployRunTargetFor(entry, facts.Home)
 	}
 	if m.cfg.discoverLegacyTarget != nil {
-		if target := strings.TrimSpace(m.cfg.discoverLegacyTarget(ctx, entry)); target != "" {
-			return target
+		if candidate := strings.TrimSpace(m.cfg.discoverLegacyTarget(ctx, entry)); candidate != "" && path.IsAbs(candidate) {
+			if target, err := sshconn.DeployRunTargetFor(hostreg.Host{Name: entry.Name, EvenerPath: candidate}, facts.Home); err == nil {
+				return target, nil
+			}
 		}
 	}
-	if target := strings.TrimSpace(facts.EvenerPath); target != "" && path.IsAbs(target) {
-		return target
+	if candidate := strings.TrimSpace(facts.EvenerPath); candidate != "" && path.IsAbs(candidate) {
+		if target, err := sshconn.DeployRunTargetFor(hostreg.Host{Name: entry.Name, EvenerPath: candidate}, facts.Home); err == nil {
+			return target, nil
+		}
 	}
-	target, err := sshconn.DeployRunTargetFor(entry, facts.Home)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(target)
+	return sshconn.DeployRunTargetFor(entry, facts.Home)
 }
 
 // mintLegacyUpgrade chooses the legacy strategy's source and mints its token:
@@ -718,7 +716,13 @@ func (m *hubHostManager) mintLegacyUpgrade(ctx context.Context, name string, in 
 		if attached, ok := m.attachedFactsFor(name); ok {
 			facts = attached
 		}
-		in.target = m.legacyTargetFor(ctx, in.entry, facts)
+		target, err := m.legacyTargetFor(ctx, in.entry, facts)
+		if err != nil || target == "" {
+			return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
+				fmt.Sprintf("host %q's legacy deploy target is unusable: %v", name, err),
+				in.attached, "")
+		}
+		in.target = target
 	}
 	strategy := &planStrategy{
 		strategy:       appwire.HostDeployStrategyLegacySSHUpgrade,

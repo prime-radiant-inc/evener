@@ -3625,4 +3625,119 @@ func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
 			t.Fatalf("managed-schema detached legacy Plan = (%+v, %v), want unattached refusal", res, err)
 		}
 	})
+
+	t.Run("detached legacy deploy refuses host upgraded to managed endpoints between plan and deploy", func(t *testing.T) {
+		entry := deployTestHost()
+		configPath := deployTestConfigPath(t, entry)
+		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
+		})
+		var call atomic.Int32
+		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			if call.Add(1) == 1 {
+				return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops"}, sshconn.ErrEndpointMigration
+			}
+			// Host was upgraded to schema 1 by another actor before Deploy ran.
+			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", HubEndpointSchema: 1}, nil
+		}
+		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || planned.HostPlanPlanned == nil {
+			t.Fatalf("legacy Plan = (%+v, %v), want planned", planned, err)
+		}
+		_, err = m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planned.Token, OperationID: "op-upgraded-in-window",
+		})
+		if err == nil {
+			t.Fatal("Deploy accepted legacy token after detached host upgraded to managed endpoint schema")
+		}
+	})
+
+	t.Run("unwired controller planProbe never mints legacy upgrade and non-evener basename is refused at plan time", func(t *testing.T) {
+		entry := deployTestHost()
+		entry.EvenerPath = "/opt/custom/evener-custom"
+		configPath := deployTestConfigPath(t, entry)
+		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
+		})
+		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops"}, sshconn.ErrEndpointMigration
+		}
+		badTargetPlan, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || badTargetPlan.HostPlanNoToken == nil || badTargetPlan.StaleFacts.Reason != appwire.HostPlanReasonTargetMissingPrereq {
+			t.Fatalf("non-evener basename legacy Plan = (%+v, %v), want target-missing-prereq refusal", badTargetPlan, err)
+		}
+
+		entry2 := deployTestHost()
+		configPath2 := deployTestConfigPath(t, entry2)
+		m2, _, _ := deployTestHub(t, configPath2, []hostreg.Host{entry2}, deploySeams{
+			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
+		})
+		m2.cfg.planProbe = nil
+		unwiredPlan, err := m2.Plan(context.Background(), appwire.HostPlanParams{Name: entry2.Name, AllowLegacyUpgrade: true})
+		if err != nil || unwiredPlan.HostPlanNoToken == nil || unwiredPlan.StaleFacts.Reason != appwire.HostPlanReasonHandlerAbsent {
+			t.Fatalf("unwired planProbe legacy Plan = (%+v, %v), want handler-absent no-token refusal", unwiredPlan, err)
+		}
+	})
+
+	t.Run("cross-platform legacy-ssh-upgrade selects published channel and allows channel tip", func(t *testing.T) {
+		entry := deployTestHost()
+		configPath := deployTestConfigPath(t, entry)
+		after := time.Date(2026, 9, 27, 12, 5, 0, 0, time.UTC)
+		var isAttached atomic.Bool
+		var gotSpec sshconn.DeployTargetSpec
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				return hubcore.HostRuntimeProbe{Version: "v2.0.0", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: entry.EvenerPath, RestartSupported: true}, nil
+			},
+			clientAttached: func(string) (*appwire.Client, bool) {
+				if !isAttached.Load() {
+					return nil, false
+				}
+				return &appwire.Client{}, true
+			},
+		})
+		m.cfg.planDeploySource = func(_, _ string) hostTargetSource {
+			return hostTargetSource{Channel: "snapshot", CanPush: false}
+		}
+		m.cfg.checkChannelTip = func(_ context.Context, channel string) (string, error) {
+			if channel != "snapshot" {
+				return "", fmt.Errorf("unexpected channel %q", channel)
+			}
+			return "v2.0.0", nil
+		}
+		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			return sshconn.Preflight{Host: host.Name, OS: "darwin", Arch: "arm64", Home: "/Users/ops"}, sshconn.ErrEndpointMigration
+		}
+		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+			gotSpec = spec
+			afterFacts := facts
+			afterFacts.Version = "v2.0.0"
+			afterFacts.HubEndpointSchema = 1
+			return entry.EvenerPath, afterFacts, nil
+		}
+		m.cfg.restartLegacyHostWithResult = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight, _ func() error) (sshconn.RestartResult, error) {
+			return sshconn.RestartResult{TargetVersion: "v2.0.0", StartedAt: after}, nil
+		}
+		m.cfg.attachUnderGate = func(_ context.Context, _ hostreg.Host, _ hostops.Holder, _ bool) (func() bool, error) {
+			isAttached.Store(true)
+			return func() bool { return true }, nil
+		}
+		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || planned.HostPlanPlanned == nil || planned.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade {
+			t.Fatalf("cross-platform legacy Plan = (%+v, %v), want planned legacy-ssh-upgrade", planned, err)
+		}
+		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planned.Token, OperationID: "op-cross-legacy",
+		})
+		if err != nil {
+			t.Fatalf("Deploy cross-platform legacy: %v", err)
+		}
+		record := waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
+		if record.Result == nil || !record.Result.OK {
+			t.Fatalf("cross-platform legacy record = %+v, want OK", record.Result)
+		}
+		if gotSpec.Channel != "snapshot" || !gotSpec.AllowChannelTip || !gotSpec.SkipOwnerProbe {
+			t.Fatalf("cross-platform legacy spec = %+v, want Channel=snapshot AllowChannelTip=true SkipOwnerProbe=true", gotSpec)
+		}
+	})
 }

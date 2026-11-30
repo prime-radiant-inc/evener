@@ -118,25 +118,21 @@ func (m *Manager) resolveOwnedEndpointWithMode(ctx context.Context, host hostreg
 	if report.State == "stopped" {
 		return m.resolveStoppedOwner(ctx, host, facts, report)
 	}
-	if report.State == "starting" {
-		if allowLegacyPredecessor {
-			// During an explicitly confirmed legacy upgrade, the newly installed
-			// binary sees the pre-endpoint hub's held lock with no hub-endpoint.json
-			// and reports "starting". Establish live lock/service ownership first
-			// (without requiring the old mapped image to speak the new endpoint
-			// schema), falling back to stopped resolution only when no live owner
-			// is present. Ordinary restarts keep the strict stopped-owner path so
-			// occupied-port startup failures remain untouched.
-			return m.resolveStartingOwner(ctx, host, facts, report, true)
-		}
-		return m.resolveStoppedOwner(ctx, host, facts, report)
+	if report.State == "starting" && allowLegacyPredecessor {
+		// During an explicitly confirmed legacy upgrade, the newly installed
+		// binary sees the pre-endpoint hub's held lock with no hub-endpoint.json
+		// and reports "starting". Establish live lock/service ownership first
+		// (without requiring the old mapped image to speak the new endpoint
+		// schema), falling back to stopped resolution only when no live owner
+		// is present. Ordinary restarts keep live-owner resolution.
+		return m.resolveStartingOwner(ctx, host, facts, report)
 	}
 	return m.resolveLiveOwner(ctx, host, facts, report, allowLegacyPredecessor)
 }
 
-func (m *Manager) resolveStartingOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, allowLegacyPredecessor bool) (selectedOwner, error) {
+func (m *Manager) resolveStartingOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report) (selectedOwner, error) {
 	if facts.OS == "darwin" {
-		owner, err := m.resolveDarwinOwnerWithMode(ctx, host, facts, report, allowLegacyPredecessor)
+		owner, err := m.resolveDarwinOwnerWithMode(ctx, host, facts, report, true)
 		if err == nil {
 			return owner, nil
 		}
@@ -151,14 +147,14 @@ func (m *Manager) resolveStartingOwner(ctx context.Context, host hostreg.Host, f
 	if facts.OS == "linux" {
 		pid, lockErr := m.selectedLockPIDPreferring(ctx, host, report.HubStateRoot, "")
 		if lockErr == nil {
-			return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, true, allowLegacyPredecessor)
+			return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, true, true)
 		}
 		if ctx.Err() != nil {
 			return selectedOwner{}, ctx.Err()
 		}
 		pid, svcErr := m.selectedServicePID(ctx, host, report)
 		if svcErr == nil {
-			return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, false, allowLegacyPredecessor)
+			return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, false, true)
 		}
 		if ctx.Err() != nil {
 			return selectedOwner{}, ctx.Err()

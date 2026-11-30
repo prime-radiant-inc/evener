@@ -258,7 +258,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 	var facts sshconn.Preflight
 	if req.kind == hostops.KindDeploy {
 		if legacy {
-			epoch, facts, err = m.probeLegacyDeployUnderGate(ctx, entry)
+			epoch, facts, err = m.probeLegacyDeployUnderGate(ctx, entry, attached, client)
 		} else {
 			epoch, probe, facts, err = m.probeDeployUnderGate(ctx, entry, client)
 		}
@@ -424,10 +424,23 @@ func (m *hubHostManager) probeDeployUnderGate(ctx context.Context, entry hostreg
 // substitute: the probe epoch is still persisted for post-upgrade verification,
 // while the running probe is replaced by the channel-free SSH preflight a
 // pre-endpoint host can still answer.
-func (m *hubHostManager) probeLegacyDeployUnderGate(ctx context.Context, entry hostreg.Host) (hostops.ProbeEpoch, sshconn.Preflight, error) {
+func (m *hubHostManager) probeLegacyDeployUnderGate(ctx context.Context, entry hostreg.Host, attached bool, client *appwire.Client) (hostops.ProbeEpoch, sshconn.Preflight, error) {
 	epoch, err := m.persistProbeEpochOrRefuse(entry)
 	if err != nil {
 		return epoch, sshconn.Preflight{}, err
+	}
+	stillAttached := attached
+	if stillAttached && client != nil && m.cfg.planProbe != nil {
+		_, probeErr := m.probeForOperation(ctx, entry, client, epoch)
+		switch {
+		case probeErr == nil:
+			return epoch, sshconn.Preflight{}, appwire.StaleEntry(appwire.StaleEntryBindingRunningVersion, fmt.Sprintf(
+				"host %q now serves the deploy pipeline's running probe; re-plan and run ordinary Deploy", entry.Name))
+		case errors.Is(probeErr, errHostDetached):
+			stillAttached = false
+		case !errors.Is(probeErr, errPlanHandlerAbsent):
+			return epoch, sshconn.Preflight{}, m.operationProbeRefusal(entry.Name, probeErr)
+		}
 	}
 	if m.cfg.legacyPreflight == nil {
 		return epoch, sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, fmt.Sprintf(
@@ -437,6 +450,10 @@ func (m *hubHostManager) probeLegacyDeployUnderGate(ctx context.Context, entry h
 	if err != nil && !legacyPreflightUsable(facts, err) {
 		return epoch, sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, fmt.Sprintf(
 			"host %q's channel-free preflight failed: %v", entry.Name, err))
+	}
+	if !stillAttached && !errors.Is(err, sshconn.ErrEndpointMigration) && facts.HubEndpointSchema >= hubendpoint.SchemaVersion {
+		return epoch, sshconn.Preflight{}, appwire.HostDetached(fmt.Sprintf(
+			"host %q now supports managed endpoints (schema %d); connect it and re-plan", entry.Name, facts.HubEndpointSchema))
 	}
 	return epoch, facts, nil
 }
@@ -582,7 +599,7 @@ func (m *hubHostManager) revalidateUnderGate(ctx context.Context, entry hostreg.
 		var target string
 		var targetErr error
 		if legacy {
-			target = m.legacyTargetFor(ctx, entry, facts)
+			target, targetErr = m.legacyTargetFor(ctx, entry, facts)
 		} else {
 			launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), probe.LaunchPath)
 			target, targetErr = resolvedDeployTarget(entry, facts.Home, launchForTarget)

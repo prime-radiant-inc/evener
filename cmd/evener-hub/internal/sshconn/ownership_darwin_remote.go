@@ -93,13 +93,33 @@ func parseLaunchdDefinition(out []byte) (launchdDefinition, error) {
 }
 
 func (m *Manager) launchdOwners(ctx context.Context, host hostreg.Host, facts Preflight, selectedPID ...string) (map[supervisor]launchdDefinition, error) {
+	defs, _, err := m.launchdOwnersWithPIDs(ctx, host, facts, selectedPID...)
+	return defs, err
+}
+
+func parseLaunchdPIDs(out []byte) map[string]struct{} {
+	pids := map[string]struct{}{}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		if _, err := numericPID(fields[0]); err == nil && fields[0] != "0" {
+			pids[fields[0]] = struct{}{}
+		}
+	}
+	return pids
+}
+
+func (m *Manager) launchdOwnersWithPIDs(ctx context.Context, host hostreg.Host, facts Preflight, selectedPID ...string) (map[supervisor]launchdDefinition, map[string]struct{}, error) {
 	if !isNumericUID(facts.UID) {
-		return nil, fmt.Errorf("%w: launchd UID unavailable", errOwnerEvidence)
+		return nil, nil, fmt.Errorf("%w: launchd UID unavailable", errOwnerEvidence)
 	}
 	out, err := m.ownerRead(ctx, host, "launchctl list")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	launchdPIDs := parseLaunchdPIDs(out)
 	live, dormant := parseLaunchdHubs(out)
 	listing := string(out)
 	defs := map[supervisor]launchdDefinition{}
@@ -115,19 +135,19 @@ func (m *Manager) launchdOwners(ctx context.Context, host hostreg.Host, facts Pr
 			if unrelated {
 				continue
 			}
-			return nil, errOwnerEvidence
+			return nil, nil, errOwnerEvidence
 		}
 		out, err := m.ownerRead(ctx, host, launchdDefinitionRemote(facts.UID, label))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		def, err := parseLaunchdDefinition(out)
 		if err != nil {
-			return nil, fmt.Errorf("%w: launchd definition unavailable", errOwnerEvidence)
+			return nil, nil, fmt.Errorf("%w: launchd definition unavailable", errOwnerEvidence)
 		}
 		defs[supervisor{kind: supervisorLaunchd, label: label}] = def
 	}
-	return defs, nil
+	return defs, launchdPIDs, nil
 }
 
 func (m *Manager) darwinGeneration(ctx context.Context, host hostreg.Host, pid string) (string, error) {
@@ -151,7 +171,7 @@ func (m *Manager) resolveDarwinOwnerWithMode(ctx context.Context, host hostreg.H
 	if report.Running != nil {
 		selectedPID = []string{strconv.Itoa(report.Running.PID)}
 	}
-	defs, err := m.launchdOwners(ctx, host, facts, selectedPID...)
+	defs, launchdPIDs, err := m.launchdOwnersWithPIDs(ctx, host, facts, selectedPID...)
 	if err != nil {
 		return selectedOwner{}, err
 	}
@@ -196,7 +216,7 @@ func (m *Manager) resolveDarwinOwnerWithMode(ctx context.Context, host hostreg.H
 			m.mu.Unlock()
 			if !ok || prior.supervisor.kind != supervisorNone || !hostreg.SameRegistrationAndPresence(host, prior.host) || report.ConfigPath != prior.report.ConfigPath || report.HubStateRoot != prior.report.HubStateRoot {
 				if allowLegacyPredecessor {
-					return m.resolveAdHocLegacyDarwinOwner(ctx, host, facts, report)
+					return m.resolveAdHocLegacyDarwinOwner(ctx, host, facts, report, launchdPIDs)
 				}
 				return selectedOwner{}, errNoDarwinOwner
 			}
@@ -217,8 +237,9 @@ func (m *Manager) resolveDarwinOwnerWithMode(ctx context.Context, host hostreg.H
 // hub (not supervised by launchd and with no prior owner witness) during an
 // explicitly confirmed legacy upgrade. Every candidate PID from process
 // discovery must pass the full user, executable, config, root-lock vnode, and
-// process-birth checks, and exactly one candidate may match.
-func (m *Manager) resolveAdHocLegacyDarwinOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report) (selectedOwner, error) {
+// process-birth checks, must not belong to an unresolved launchd job, and
+// exactly one candidate may match.
+func (m *Manager) resolveAdHocLegacyDarwinOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, launchdPIDs map[string]struct{}) (selectedOwner, error) {
 	candidates := m.processHubPIDs(ctx, host)
 	if ctx.Err() != nil {
 		return selectedOwner{}, ctx.Err()
@@ -231,6 +252,9 @@ func (m *Manager) resolveAdHocLegacyDarwinOwner(ctx context.Context, host hostre
 				return selectedOwner{}, ctx.Err()
 			}
 			continue
+		}
+		if _, supervised := launchdPIDs[owner.pid]; supervised {
+			return selectedOwner{}, fmt.Errorf("%w: selected process %s belongs to an unresolved launchd service", errOwnerEvidence, owner.pid)
 		}
 		if matched != nil && matched.pid != owner.pid {
 			return selectedOwner{}, fmt.Errorf("%w: multiple selected ad-hoc Darwin owners", errOwnerEvidence)
