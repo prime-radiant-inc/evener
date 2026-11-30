@@ -515,7 +515,7 @@ type planMintInputs struct {
 	epoch          hostops.ProbeEpoch
 	probe          hubcore.HostRuntimeProbe
 	sequenceBefore uint64
-	attached bool
+	attached       bool
 	// allowLegacy records the caller's explicit legacy-upgrade consent, so a
 	// handler-absent remote may mint the channel-free upgrade token.
 	allowLegacy bool
