@@ -130,3 +130,12 @@
     transition: transform var(--motion-duration-spatial-exit) var(--motion-easing-standard);
   }
 }
+
+/* Anchor bottom sheets to the standalone 100dvh .scrim (dialog.module.css) so
+ * pickers share the physical bottom edge with the standalone shell even when
+ * fixed bottom: 0 resolves against a shorter 100svh layout viewport. */
+@media (display-mode: standalone) {
+  .bottom {
+    position: absolute;
+  }
+}
