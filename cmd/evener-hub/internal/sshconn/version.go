@@ -691,7 +691,7 @@ func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Hos
 		// over the SSH login PATH so a divergent non-interactive PATH never
 		// picks a stale binary. If `command -v` agrees on the canonical file,
 		// keep its symlink spelling as launchPath.
-		if procExe, procErr := m.processExecutablePath(ctx, host, facts.OS, pid, rawExe); procErr == nil {
+		if procExe, procErr := m.processExecutablePath(ctx, host, facts.OS, pid, rawExe, false); procErr == nil {
 			resolved, resErr := m.resolveRemotePath(ctx, host, procExe)
 			if resErr != nil {
 				return "", "", resErr
@@ -715,7 +715,7 @@ func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Hos
 			// is gone, while the backing executable may still survive on disk.
 			// Fall back to per-PID executable inspection and prefer a surviving
 			// installable symlink when one still points at the backing file.
-			if procExe, procErr := m.processExecutablePath(ctx, host, facts.OS, pid, path.Base(rawExe)); procErr == nil {
+			if procExe, procErr := m.processExecutablePath(ctx, host, facts.OS, pid, path.Base(rawExe), false); procErr == nil {
 				if backing, backingErr := m.resolveRemotePath(ctx, host, procExe); backingErr == nil {
 					return m.discoverLaunchSymlinkForCanonical(ctx, host, path.Base(rawExe), backing), backing, nil
 				}
@@ -729,9 +729,11 @@ func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Hos
 	return launch, resolved, nil
 }
 
-// processExecutablePath reads the authoritative running executable path for
-// pid using Linux /proc/<pid>/exe or Darwin lsof txt mappings matching base.
-func (m *Manager) processExecutablePath(ctx context.Context, host hostreg.Host, goos, pid, base string) (string, error) {
+// processExecutablePath reads the running executable path for pid using Linux
+// /proc/<pid>/exe or Darwin lsof txt mappings matching base. Legacy discovery
+// sets allowFirstFallback to preserve its mapped[0] fallback when no basename
+// matches; ResolveRunningExecutable requires a unique basename match.
+func (m *Manager) processExecutablePath(ctx context.Context, host hostreg.Host, goos, pid, base string, allowFirstFallback bool) (string, error) {
 	readDarwin := func() (string, error) {
 		mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
 		if err != nil {
@@ -742,15 +744,21 @@ func (m *Manager) processExecutablePath(ctx context.Context, host hostreg.Host, 
 			if path.Base(p) != base {
 				continue
 			}
+			if allowFirstFallback {
+				return p, nil
+			}
 			if match != "" && match != p {
 				return "", errors.New("multiple mapped executables match argv[0]")
 			}
 			match = p
 		}
-		if !path.IsAbs(match) {
-			return "", errors.New("no mapped executable matches argv[0]")
+		if path.IsAbs(match) {
+			return match, nil
 		}
-		return match, nil
+		if allowFirstFallback && len(mapped) > 0 && mapped[0] != "/usr/lib/dyld" {
+			return mapped[0], nil
+		}
+		return "", errors.New("no mapped executable matches argv[0]")
 	}
 	switch goos {
 	case "linux":

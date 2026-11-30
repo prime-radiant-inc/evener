@@ -1703,23 +1703,7 @@ func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.
 }
 
 func (m *Manager) discoverProcessExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (string, error) {
-	if facts.OS == "darwin" {
-		mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
-		if err != nil {
-			return "", err
-		}
-		wantBase := path.Base(argv0)
-		for _, cand := range mapped {
-			if path.Base(cand) == wantBase {
-				return cand, nil
-			}
-		}
-		if mapped[0] != "/usr/lib/dyld" {
-			return mapped[0], nil
-		}
-		return "", errors.New("no matching darwin mapped executable")
-	}
-	return m.procExePath(ctx, host, pid)
+	return m.processExecutablePath(ctx, host, facts.OS, pid, path.Base(argv0), true)
 }
 
 func (m *Manager) discoverLaunchSymlinkForCanonical(ctx context.Context, host hostreg.Host, argv0, canonical string) string {

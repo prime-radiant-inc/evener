@@ -3010,3 +3010,101 @@ func TestManagedLinuxOwnerResolvesBareArgvViaProcExe(t *testing.T) {
 		}
 	})
 }
+
+func TestManagedDarwinOwnerResolvesBareArgvViaMappedTxt(t *testing.T) {
+	const (
+		confirmedTarget = "/Users/jesse/.local/bin/evener"
+		realTarget      = "/Users/jesse/.local/share/evener/bin/evener"
+		configPath      = "/Users/jesse/.config/evener/hub.toml"
+		pid             = "5151"
+	)
+	host := hostreg.Host{Name: "m5max", SSH: "jesse@m5max.example", EvenerPath: confirmedTarget}
+	report := remoteEndpointFixture(configPath, "127.0.0.1:9180", "boot-darwin-1")
+	report.Running.PID = 5151
+	reportJSON, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buildRunner := func(mappedPath string) *fakeRunner {
+		return &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := argv[len(argv)-1]
+			switch {
+			case remote == "launchctl list":
+				return []byte("PID\tStatus\tLabel\n"), nil
+			case strings.Contains(remote, "ps -p "+pid+" -o lstart="):
+				return []byte("Mon Nov 30 12:00:00 2026\n"), nil
+			case strings.Contains(remote, "ps -o user="):
+				return []byte("jesse\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return nil, nil
+			case strings.Contains(remote, "ps -p "+pid+" -ww -o command="):
+				return []byte("evener hub\n"), nil
+			case remote == "lsof -a -p "+pid+" -d cwd -Fn":
+				return []byte("p" + pid + "\nfcwd\nn/Users/jesse\n"), nil
+			case remote == "lsof -a -p "+pid+" -d txt -F pftn":
+				return []byte("p" + pid + "\nftxt\ntREG\nn" + mappedPath + "\nftxt\ntREG\nn/usr/lib/dyld\n"), nil
+			case strings.Contains(remote, "command -v evener"):
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/usr/local/bin/evener"):
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, confirmedTarget) || strings.Contains(remote, realTarget)):
+				return []byte(realTarget + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/opt/other/evener"):
+				return []byte("/opt/other/evener\n"), nil
+			case strings.Contains(remote, "ps eww"):
+				return []byte("HOME=/Users/jesse\n"), nil
+			case strings.Contains(remote, "endpoint --json"):
+				if !strings.Contains(remote, confirmedTarget) {
+					return nil, fmt.Errorf("config check used non-verified executable: %s", remote)
+				}
+				return reportJSON, nil
+			case !strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "pwd -P"):
+				return []byte("/Users/jesse\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+	}
+
+	t.Run("matching Darwin mapped txt verifies managed bare argv even when SSH login PATH diverges", func(t *testing.T) {
+		m := newTestManager(t, testRegistry(t, host), buildRunner(realTarget), Options{})
+		owner, err := m.resolveDarwinOwner(context.Background(), host, Preflight{OS: "darwin", UID: "501"}, report)
+		if err != nil {
+			t.Fatalf("resolveDarwinOwner(bare argv matching lsof txt) = %v, want nil", err)
+		}
+		if len(owner.argv) == 0 || owner.argv[0] != "evener" {
+			t.Fatalf("owner.argv = %v, want raw [evener ...]", owner.argv)
+		}
+		if got := owner.launchArguments(); len(got) == 0 || got[0] != confirmedTarget {
+			t.Fatalf("owner.launchArguments() = %v, want verified launch path %q", got, confirmedTarget)
+		}
+		relaunchCmd := selectedRelaunch(owner)
+		if !strings.Contains(relaunchCmd, confirmedTarget) {
+			t.Fatalf("selectedRelaunch(owner) = %q, want verified launch path %q", relaunchCmd, confirmedTarget)
+		}
+		relaunchTarget, err := m.selectedRelaunchTarget(context.Background(), host, owner)
+		if err != nil || relaunchTarget != realTarget {
+			t.Fatalf("selectedRelaunchTarget = (%q, %v), want (%q, nil)", relaunchTarget, err, realTarget)
+		}
+		if _, err := m.checkSelectedReplacement(context.Background(), host, Preflight{OS: "darwin", UID: "501"}, owner, false, nil); err != nil {
+			t.Fatalf("checkSelectedReplacement(stopped Darwin ad-hoc bare argv) = %v, want nil", err)
+		}
+		successor := owner.clone()
+		successor.pid = "6161"
+		successor.generation = "Mon Nov 30 12:05:00 2026"
+		successor.argv = []string{confirmedTarget, "hub"}
+		successor.launchArgv = nil
+		if !sameLaunchWithEnv(successor, owner, owner.env) {
+			t.Fatal("sameLaunchWithEnv(relaunched Darwin absolute successor, bare predecessor) = false, want true")
+		}
+	})
+
+	t.Run("mismatched Darwin mapped txt refuses without falling back to SSH PATH", func(t *testing.T) {
+		m := newTestManager(t, testRegistry(t, host), buildRunner("/opt/other/evener"), Options{})
+		_, err := m.resolveDarwinOwner(context.Background(), host, Preflight{OS: "darwin", UID: "501"}, report)
+		if !errors.Is(err, errOwnerSelectionMismatch) {
+			t.Fatalf("resolveDarwinOwner(mismatched lsof txt) = %v, want errOwnerSelectionMismatch", err)
+		}
+	})
+}
