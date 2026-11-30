@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -502,11 +503,22 @@ func xcresultTestsJSON(t *testing.T, results map[string]string) []byte {
 	return data
 }
 
-// The unit run only passes when all six intended tests actually executed and
-// passed; absence and skips are failures, never a green run.
-func TestValidateShareExtensionTestResults(t *testing.T) {
-	t.Parallel()
-	summaryOK := []byte(`{"testFailures":[]}`)
+// repoRoot is the qualification checkout root the scripts live under.
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Clean(filepath.Join(wd, "..", "..", "..", ".."))
+}
+
+// The shared verification script is the single check both the UI journeys and
+// the share-extension unit run use: every intended test must execute and pass.
+// A recorded failure, malformed result, skip, failure or absence fails, so the
+// check never passes on absence.
+func TestVerifyXCResultScript(t *testing.T) {
+	script := filepath.Join(repoRoot(t), "scripts", "native", "ios", "qualification", "verify-xcresult.sh")
 	skipped := passingShareResults()
 	skipped[shareExtensionUnitTests[0]] = "Skipped"
 	failed := passingShareResults()
@@ -518,25 +530,52 @@ func TestValidateShareExtensionTestResults(t *testing.T) {
 		name    string
 		summary []byte
 		tests   []byte
-		wantErr bool
 	}{
-		{"all six passed", summaryOK, xcresultTestsJSON(t, passingShareResults()), false},
-		{"recorded failure", []byte(`{"testFailures":[{"name":"x"}]}`), xcresultTestsJSON(t, passingShareResults()), true},
-		{"malformed summary", []byte(`{`), xcresultTestsJSON(t, passingShareResults()), true},
-		{"malformed tests", summaryOK, []byte(`{`), true},
-		{"skipped test", summaryOK, xcresultTestsJSON(t, skipped), true},
-		{"failed test", summaryOK, xcresultTestsJSON(t, failed), true},
-		{"missing test", summaryOK, xcresultTestsJSON(t, missing), true},
+		{"all passed", []byte(`{"testFailures":[]}`), xcresultTestsJSON(t, passingShareResults())},
+		{"recorded failure", []byte(`{"testFailures":[{"name":"x"}]}`), xcresultTestsJSON(t, passingShareResults())},
+		{"malformed summary", []byte(`{`), xcresultTestsJSON(t, passingShareResults())},
+		{"malformed tests", []byte(`{"testFailures":[]}`), []byte(`{`)},
+		{"skipped test", []byte(`{"testFailures":[]}`), xcresultTestsJSON(t, skipped)},
+		{"failed test", []byte(`{"testFailures":[]}`), xcresultTestsJSON(t, failed)},
+		{"missing test", []byte(`{"testFailures":[]}`), xcresultTestsJSON(t, missing)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			err := validateShareExtensionTestResults(tc.summary, tc.tests, shareExtensionUnitTests)
-			if tc.wantErr && err == nil {
-				t.Fatal("invalid result bundle accepted")
+			dir := t.TempDir()
+			_ = fakeShareUnitTools(t, dir)
+			t.Setenv("XCRESULT_SUMMARY_FILE", writeShareFixture(t, dir, "summary.json", tc.summary))
+			t.Setenv("XCRESULT_TESTS_FILE", writeShareFixture(t, dir, "tests.json", tc.tests))
+			summaryJSON := filepath.Join(dir, "out-summary.json")
+			summaryLog := filepath.Join(dir, "out-summary.log")
+			testsJSON := filepath.Join(dir, "out-tests.json")
+			testsLog := filepath.Join(dir, "out-tests.log")
+			args := []string{
+				script,
+				"--xcresult", filepath.Join(dir, "result.xcresult"),
+				"--summary-json", summaryJSON,
+				"--summary-log", summaryLog,
+				"--tests-json", testsJSON,
+				"--tests-log", testsLog,
+				"--label", "journeys",
+				"--",
 			}
-			if !tc.wantErr && err != nil {
-				t.Fatalf("valid result bundle rejected: %v", err)
+			args = append(args, shareExtensionUnitTests...)
+			out, err := exec.Command("bash", args...).CombinedOutput()
+			// Both reads run before any validation, so their outputs prove the
+			// script itself ran rather than a missing file failing the case.
+			for _, path := range []string{summaryJSON, summaryLog, testsJSON, testsLog} {
+				if _, statErr := os.Stat(path); statErr != nil {
+					t.Fatalf("%s was not written: %v\n%s", path, statErr, out)
+				}
+			}
+			if tc.name == "all passed" {
+				if err != nil {
+					t.Fatalf("verification rejected a green result: %v\n%s", err, out)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("verification accepted an unhealthy result:\n%s", out)
 			}
 		})
 	}
@@ -614,7 +653,7 @@ func TestRunShareExtensionUnitTestsRecordsEvidenceAndValidates(t *testing.T) {
 	if err := os.Mkdir(output, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r := &runner{native: dir, output: output, derived: derived}
+	r := &runner{root: repoRoot(t), native: dir, output: output, derived: derived}
 	r.identity.SimulatorUDID = journeyFixtureUDID
 	if err := r.runShareExtensionUnitTests(context.Background()); err != nil {
 		t.Fatalf("share extension unit tests: %v", err)
@@ -647,7 +686,12 @@ func TestRunShareExtensionUnitTestsRecordsEvidenceAndValidates(t *testing.T) {
 	if got := strings.TrimSpace(string(exitData)); got != "0" {
 		t.Fatalf("share unit exit evidence = %q, want 0", got)
 	}
-	for _, name := range []string{"share-extension-tests-summary.json", "share-extension-tests-tests.json"} {
+	for _, name := range []string{
+		"share-extension-tests-summary.json",
+		"share-extension-tests-summary.log",
+		"share-extension-tests-tests.json",
+		"share-extension-tests-tests.log",
+	} {
 		if _, err := os.Stat(filepath.Join(output, name)); err != nil {
 			t.Fatalf("%s was not retained: %v", name, err)
 		}
@@ -684,10 +728,17 @@ func TestRunShareExtensionUnitTestsFailsOnUnhealthyExecution(t *testing.T) {
 			if err := os.Mkdir(output, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			r := &runner{native: dir, output: output, derived: derived}
+			r := &runner{root: repoRoot(t), native: dir, output: output, derived: derived}
 			r.identity.SimulatorUDID = journeyFixtureUDID
-			if err := r.runShareExtensionUnitTests(context.Background()); err == nil {
+			err := r.runShareExtensionUnitTests(context.Background())
+			if err == nil {
 				t.Fatal("an unhealthy share unit run passed")
+			}
+			if tc.exit != "" {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 65 {
+					t.Errorf("xcodebuild exit %s was not propagated: %v", tc.exit, err)
+				}
 			}
 		})
 	}

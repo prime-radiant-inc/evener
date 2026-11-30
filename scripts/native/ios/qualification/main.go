@@ -403,22 +403,11 @@ func (r *runner) runShareExtensionUnitTests(ctx context.Context) error {
 	if err := os.WriteFile(filepath.Join(r.output, "share-extension-tests.exit"), []byte(strconv.Itoa(exitCode)+"\n"), 0o600); err != nil {
 		return err
 	}
-	summary, err := r.command(ctx, "share-extension-tests-summary", "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", xcresult)
-	if err != nil {
-		return errors.Join(testErr, err)
-	}
-	if err := os.WriteFile(filepath.Join(r.output, "share-extension-tests-summary.json"), summary, 0o600); err != nil {
-		return err
-	}
-	tests, err := r.command(ctx, "share-extension-tests-tests", "xcrun", "xcresulttool", "get", "test-results", "tests", "--path", xcresult)
-	if err != nil {
-		return errors.Join(testErr, err)
-	}
-	if err := os.WriteFile(filepath.Join(r.output, "share-extension-tests-tests.json"), tests, 0o600); err != nil {
-		return err
-	}
-	if err := validateShareExtensionTestResults(summary, tests, shareExtensionUnitTests); err != nil {
-		return err
+	// The shared script reads both result documents and proves every intended
+	// test executed and passed. Joining the xcodebuild error preserves it when
+	// the run failed before the bundle could be verified.
+	if _, verifyErr := r.commandOutput(ctx, "share-extension-tests-verify", false, verifyXCResultCommand(r.root, xcresult, r.output, shareExtensionUnitTests)...); verifyErr != nil {
+		return errors.Join(testErr, verifyErr)
 	}
 	if testErr != nil {
 		return fmt.Errorf("share extension unit tests exited %d: %w", exitCode, testErr)
@@ -460,6 +449,23 @@ func shareUnitTestsCommand(udid, derivedData, xcresult string) []string {
 		"-resultBundlePath", xcresult,
 		"ONLY_ACTIVE_ARCH=YES",
 	}
+}
+
+// verifyXCResultCommand builds the shared result-bundle check the UI journeys
+// also use: it reads both result documents, then proves every intended test
+// executed and passed.
+func verifyXCResultCommand(root, xcresult, output string, intended []string) []string {
+	args := []string{
+		"bash", filepath.Join(root, "scripts", "native", "ios", "qualification", "verify-xcresult.sh"),
+		"--xcresult", xcresult,
+		"--summary-json", filepath.Join(output, "share-extension-tests-summary.json"),
+		"--summary-log", filepath.Join(output, "share-extension-tests-summary.log"),
+		"--tests-json", filepath.Join(output, "share-extension-tests-tests.json"),
+		"--tests-log", filepath.Join(output, "share-extension-tests-tests.log"),
+		"--label", "share-extension-tests",
+		"--",
+	}
+	return append(args, intended...)
 }
 
 // productsLayout is the products tree both jobs depend on. The journeys restore
@@ -545,64 +551,6 @@ func xctestRuns(productsRoot string) ([]string, error) {
 	}
 	slices.Sort(runs)
 	return runs, nil
-}
-
-// validateShareExtensionTestResults proves every intended unit test executed
-// and passed. A recorded failure, a skipped test, an absent test or an
-// unreadable result bundle all fail; absence is never a green run.
-func validateShareExtensionTestResults(summaryJSON, testsJSON []byte, intended []string) error {
-	var summary struct {
-		TestFailures []json.RawMessage `json:"testFailures"` //nolint:tagliatelle // xcresulttool emits camelCase.
-	}
-	if err := json.Unmarshal(summaryJSON, &summary); err != nil {
-		return fmt.Errorf("parse xcresult summary: %w", err)
-	}
-	if len(summary.TestFailures) > 0 {
-		return fmt.Errorf("%d test failure(s) recorded in the xcresult", len(summary.TestFailures))
-	}
-	var tests any
-	if err := json.Unmarshal(testsJSON, &tests); err != nil {
-		return fmt.Errorf("parse xcresult tests: %w", err)
-	}
-	// The tests document nests suites and cases arbitrarily; collect every
-	// node that both names a test and reports a result. A test that appears
-	// more than once (a retry) must have passed every time.
-	observed := make(map[string][]string, len(intended))
-	var walk func(any)
-	walk = func(node any) {
-		switch value := node.(type) {
-		case map[string]any:
-			name, named := value["name"].(string)
-			result, hasResult := value["result"].(string)
-			if named && hasResult {
-				for _, id := range intended {
-					if strings.HasPrefix(name, id) {
-						observed[id] = append(observed[id], result)
-					}
-				}
-			}
-			for _, child := range value {
-				walk(child)
-			}
-		case []any:
-			for _, child := range value {
-				walk(child)
-			}
-		}
-	}
-	walk(tests)
-	for _, id := range intended {
-		results := observed[id]
-		if len(results) == 0 {
-			return fmt.Errorf("intended test %s did not execute", id)
-		}
-		for _, result := range results {
-			if result != "Passed" {
-				return fmt.Errorf("intended test %s finished as %s", id, result)
-			}
-		}
-	}
-	return nil
 }
 
 // requireJourneyProducts records the DerivedData sizes the build job reports,
