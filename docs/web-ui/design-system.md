@@ -353,8 +353,11 @@ renderer rather than becoming a second prose summary.
 
 **Group routine work by spacing and alignment.** Leave the page visible between calls,
 with no card or vertical line around the run. A prose or notification row breaks the
-run. Intent groups and calls inside a turn share their [row insets](../../cmd/evener-hub/frontend/src/styles/surface.module.css)
-on desktop and phone.
+run. Keep the action divider even for a single call. Its hairline header has 2px of
+vertical padding per edge, and its open body starts at the header's bottom. A collapsed
+Thought takes only the space its disclosure needs. On narrow screens and coarse pointers,
+each disclosure and separate Open control owns at least 44px in the layout, including Open
+on a wrapped summary's last line. Let larger text and expanded evidence grow the row.
 
 Keep each kind icon at the head of its row. A failed call gets a quiet `--surface-1`
 band and its failure glyph even while collapsed. Opening evidence reveals it directly
@@ -842,12 +845,11 @@ clear of, `max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset, 0px))`:
 0 off a phone, and it yields as the on-screen keyboard rises so a dock spends
 the band once rather than padding under it.
 
-**Vertical rhythm** is four named steps over that same grid, so the transcript has a vocabulary
-for how far apart two things sit: `--rhythm-line` (4px, inside one item, an intent line above
-its call), `--rhythm-item` (8px, between items in a run of tool calls), `--rhythm-group` (16px,
-between a run and the next speaker header, and above a turn footer) and `--rhythm-exchange`
-(24px, above a user message). `src/styles/rhythm.test.ts` pins each step to the site that names
-it.
+**Transcript rhythm** is four named steps over that same grid: `--rhythm-line` (2px, inside
+one item), `--rhythm-item` (4px, between related items), `--rhythm-group` (8px, at a group
+boundary) and `--rhythm-exchange` (16px, before a new exchange). These are gaps, not control
+heights. `src/styles/rhythm.test.ts` checks where the steps are used, and the
+`transcript-spacing` browser guard measures the messages and the bars in `/dev/type`.
 
 **`--session-measure` is the app's one reading measure**: 44rem (704px; actual character count depends on the face and preference), declared on `<body>` and raised to 64rem under
 `<body data-transcript-measure="wide">`. Settings → Theme → Transcript width is what writes that

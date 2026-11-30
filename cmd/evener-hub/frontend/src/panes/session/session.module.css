@@ -123,9 +123,9 @@
   }
 }
 
-/* Separate actions from the surrounding prose without clipping the Open hit target. */
+/* Each member owns its content and controls, right up to the divider. */
 .intentGroupRows {
-  margin-block: var(--rhythm-item);
+  margin-block: 0;
 }
 
 .coldStart {
