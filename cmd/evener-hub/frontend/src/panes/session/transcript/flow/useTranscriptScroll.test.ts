@@ -5962,6 +5962,42 @@ describe("gated upward lookahead", () => {
     }
   });
 
+  test("an upward request made during the opening pages once the restored transcript settles", () => {
+    const { ref, el } = makeListHandle();
+    const { measure } = makeMeasure({ scrollTop: 100, scrollHeight: 600, clientHeight: 500 });
+    const loadOlder = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(el, "offsetHeight", { configurable: true, value: 500 });
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: 500 });
+    Object.defineProperty(el, "scrollHeight", { configurable: true, value: 600 });
+    setLocalOpening("ref_a", true);
+    try {
+      const { result } = renderHook(() =>
+        useTranscriptScroll({
+          ref: "ref_a",
+          model: model([turn("t1", ["i1"])], { olderCursor: "cursor" }),
+          listRef: ref,
+          loadOlder,
+          measure,
+        }),
+      );
+
+      act(() => {
+        result.current.requestOlderAtTop();
+      });
+
+      // The restore is still painting its rows: the demand waits.
+      expect(loadOlder).not.toHaveBeenCalled();
+
+      act(() => {
+        setLocalOpening("ref_a", false);
+      });
+
+      expect(loadOlder).toHaveBeenCalledTimes(1);
+    } finally {
+      setLocalOpening("ref_a", false);
+    }
+  });
+
   test("markReaderScrolledUp authorizes the band, and a jump to latest or a new ref retires it", () => {
     const handleA = makeListHandle();
     const handleB = makeListHandle();

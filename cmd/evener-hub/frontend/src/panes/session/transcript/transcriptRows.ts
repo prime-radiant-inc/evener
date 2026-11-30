@@ -72,6 +72,10 @@ export interface TranscriptSystemGroupRow extends RowTurnBase {
   readonly items: readonly ItemModel[];
   readonly entries: readonly ItemBearingEntry[];
   readonly disclosureKey: string;
+  /** Virtual row slot: the turn and the run's ordinal among that turn's
+   * system-notice runs. Entries growing at either end of a run leave it
+   * unchanged, so an appended notice does not remount the reader's row. */
+  readonly slot: string;
 }
 
 export interface TranscriptIntentGroupRow {
@@ -390,6 +394,7 @@ function planTurn(
   const positions = toolCardPositions(laidOut);
   const content: TranscriptBodyRow[] = [];
   const entriesByItemId = new Map<string, ItemBearingEntry>();
+  let systemGroupOrdinal = 0;
   for (const entry of turn.entries) {
     if (entry.kind !== "intent") entriesByItemId.set(entry.item.id, entry);
   }
@@ -431,7 +436,8 @@ function planTurn(
       const run = renderSystemRunFor(displayed.items, laid.item.id, projection.metadata);
       if (run !== undefined && shouldGroup(run)) {
         if (!run.isFirst) continue;
-        content.push(systemGroupRow(laid, run, displayed, turnIndex, entriesByItemId));
+        content.push(systemGroupRow(laid, run, displayed, turnIndex, entriesByItemId, systemGroupOrdinal));
+        systemGroupOrdinal += 1;
         continue;
       }
     }
@@ -476,6 +482,7 @@ function systemGroupRow(
   displayed: TurnModel,
   turnIndex: number,
   entriesByItemId: ReadonlyMap<string, ItemBearingEntry>,
+  ordinal: number,
 ): TranscriptSystemGroupRow {
   const entries: ItemBearingEntry[] = [];
   for (const item of run.items) {
@@ -491,17 +498,16 @@ function systemGroupRow(
     items: run.items,
     entries,
     disclosureKey,
+    slot: `system-group-slot:${displayed.id}:${ordinal}`,
   };
 }
 
-/** The virtual row key of a system notice group. A prepend can insert older
- * notices ahead of the leader, moving the group's id, while the last notice
- * does not move: keying the row by that entry keeps the mounted row in place
- * so the reading point inside it survives the prepend, exactly as
- * toolRunRowKey does for a folded run. */
+/** The virtual row key of a system notice group. It names the group's slot in
+ * its turn, not an entry at either end: a page prepending notices ahead of the
+ * leader or a live notice appending behind the tail leaves the slot keyed to
+ * the same mounted row. The row's id stays leader-based for anchors and Find. */
 export function systemGroupRowKey(row: TranscriptSystemGroupRow): string {
-  const last = row.entries[row.entries.length - 1];
-  return last === undefined ? `system-group-tail:${row.disclosureKey}` : `system-group-tail:${stableEntryKey(last)}`;
+  return row.slot;
 }
 
 // ---- quiet-yield coalescing ------------------------------------------------

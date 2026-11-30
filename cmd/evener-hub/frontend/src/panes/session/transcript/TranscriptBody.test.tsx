@@ -2983,6 +2983,18 @@ describe("coalesced group disclosure migration on prepend", () => {
   });
   const quietModel = (ids: string[]): ThreadModel => ({ ...fixture, turns: ids.map(quietTurn) });
 
+  const systemNoticeConfig = makeTranscriptDisplayConfig(
+    {
+      kind: "custom",
+      toolIntent: false,
+      toolCalls: false,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: false,
+    },
+    { roundTimings: true, systemEvents: true, promptEvents: true },
+  );
+
   const cases: PrependCase[] = [
     {
       name: "a folded tool run",
@@ -2995,17 +3007,7 @@ describe("coalesced group disclosure migration on prepend", () => {
     },
     {
       name: "a system notice group",
-      config: makeTranscriptDisplayConfig(
-        {
-          kind: "custom",
-          toolIntent: false,
-          toolCalls: false,
-          reasoning: false,
-          expandByDefault: false,
-          thinkingOpenByDefault: false,
-        },
-        { roundTimings: true, systemEvents: true, promptEvents: true },
-      ),
+      config: systemNoticeConfig,
       before: noticeModel(["s2", "s3", "s4"]),
       after: noticeModel(["s1", "s2", "s3", "s4"]),
       testId: "system-notice-group",
@@ -3064,6 +3066,40 @@ describe("coalesced group disclosure migration on prepend", () => {
       expect(grown.open).toBe(true);
     },
   );
+
+  test("an appended notice keeps the group's mounted row so the reader's selection survives", async () => {
+    const scope = "append:system-notice-group";
+    const { rerender } = render(
+      <TranscriptBody
+        model={noticeModel(["s2", "s3", "s4"])}
+        config={systemNoticeConfig}
+        surface="live"
+        disclosureScope={scope}
+      />,
+    );
+    const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    const summary = group.querySelector(":scope > summary");
+    if (summary === null) throw new Error("group summary did not render");
+    await act(async () => {
+      fireEvent.click(summary);
+    });
+    const row = group.closest('[data-testid="transcript-row"]');
+    expect(row?.getAttribute("data-row-id")).toBe("system-group:s2");
+
+    await act(async () => {
+      rerender(
+        <TranscriptBody
+          model={noticeModel(["s2", "s3", "s4", "s5"])}
+          config={systemNoticeConfig}
+          surface="live"
+          disclosureScope={scope}
+        />,
+      );
+    });
+    const grown = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    expect(grown.closest('[data-testid="transcript-row"]')).toBe(row);
+    expect(grown.open).toBe(true);
+  });
 });
 
 describe("stream settlement", () => {

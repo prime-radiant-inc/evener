@@ -593,13 +593,15 @@ export function useTranscriptScroll({
   const openingPendingRef = useRef(openingPending);
   openingPendingRef.current = openingPending;
   // An upward input on an at-top port scrolls nothing, so the lookahead
-  // trigger below never sees it. Forward the request through the same guards
-  // that trigger applies: a recorded restore still painting its rows and a
-  // port with nothing measured yet must not page.
+  // trigger below never sees it. Record the demand before the guards: a
+  // recorded restore still painting its rows and a port with nothing measured
+  // yet must not page now, but the settlement check pages for this demand once
+  // placement is committed.
   requestOlderAtTopRef.current = () => {
     const el = listRef.current?.getScrollElement();
-    if (!el || openingPendingRef.current || contentIsUnmeasured(el)) return;
+    if (!el) return;
     readerScrolledUpRef.current = true;
+    if (openingPendingRef.current || contentIsUnmeasured(el)) return;
     loadOlderRef.current().catch(() => {});
   };
   // The previous-pending transition is scoped to the ref AND the port it was
