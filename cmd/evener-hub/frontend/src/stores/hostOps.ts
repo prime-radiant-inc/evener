@@ -31,6 +31,7 @@ import {
   type HostRow,
   type HostTeardownAttestation,
   type HostTeardownRecoverResult,
+  hostEntryWithEvenerPath,
   latestOperationFromPage,
   lifecycleStateClass,
   lifecycleStateIsTerminal,
@@ -277,6 +278,8 @@ export function planNoTokenAction(reason: string, terminal: boolean): HostOpReco
     case "probe-failed":
     case "handler-absent":
     case "endpoint-migration":
+    case "target-path-mismatch":
+    case "controller-restart-required":
       return "replan";
     case "remnant-open":
       // Explicitly affordance-free: it never re-plans and never Connects (a
@@ -427,7 +430,13 @@ export type HostPlanPhase =
       notice: string | null;
       refusal: HostOpRefusal | null;
     }
-  | { phase: "no-token"; staleFacts: HostPlanStaleFacts; terminal: boolean; remnantId: string | null }
+  | {
+      phase: "no-token";
+      staleFacts: HostPlanStaleFacts;
+      terminal: boolean;
+      remnantId: string | null;
+      diagnostic: HostDiagnostic | null;
+    }
   | {
       phase: "error";
       refusal: HostOpRefusal;
@@ -651,14 +660,23 @@ interface HostOpsStoreState {
    * teardown-recover submission and the arm/refusal it answered. */
   repairs: Record<string, HostRemnantRepair>;
   /** Opens the confirmation: calls `evener/host/plan` and publishes the arm it
-   * answers (§13). A `notice` is only ever set by an automatic re-plan. */
+   * answers (§13). A `notice` is only ever set by an automatic re-plan;
+   * `allowLegacyUpgrade` admits the pre-endpoint upgrade path for this deploy
+   * session, including its automatic re-plans. */
   plan: (name: string, opts?: { notice?: string; allowLegacyUpgrade?: boolean }) => Promise<void>;
+  /** The `evener-path-mismatch` heal: adopts the running hub's path as the
+   * host's `evener_path`, preserving every other entry field, against the live
+   * (generation, incarnation id) pair. Connects afterwards, and with `replan`
+   * re-mints the confirmation so the fresh plan is on screen. */
+  adoptRunningPath: (row: HostRow, targetPath: string, replan: boolean) => Promise<void>;
   /** Submits exactly the displayed plan's token plus the client operation ID.
    * Resolves with the state advanced (started, re-planned, or refused). */
   deploy: (name: string) => Promise<void>;
   /** The `unattached`/`host-detached` recovery: Connect, then re-plan. */
   connectAndPlan: (name: string) => Promise<void>;
   discardPlan: (name: string) => void;
+  /** Drops a host's legacy-upgrade admission when the dialog unmounts. */
+  clearLegacyUpgrade: (name: string) => void;
   beginRestart: (name: string, pair: HostMutationPair) => void;
   restart: (name: string) => Promise<void>;
   /** The `host-detached` restart recovery: Connect, then re-seed the
@@ -728,6 +746,11 @@ const operationPublishedRequestSeqs = new Map<string, number>();
 // finally, or wholesale by stopOperationPoll on unmount; a released token can
 // no longer release a newer read's entry.
 const operationReadsPending = new Map<string, Map<string, Set<object>>>();
+
+// Hosts whose current deploy session admitted the legacy upgrade path: a
+// re-plan (a stale token or the operator's retry) preserves the admission
+// until the dialog closes or discards the plan.
+const legacyUpgradeHosts = new Set<string>();
 function planSequence(name: string): number {
   return planSequences.get(name) ?? 0;
 }
@@ -1086,9 +1109,11 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
     }
     const sequence = planSequence(name) + 1;
     planSequences.set(name, sequence);
+    const allowLegacyUpgrade = opts?.allowLegacyUpgrade === true || legacyUpgradeHosts.has(name);
+    if (opts?.allowLegacyUpgrade === true) legacyUpgradeHosts.add(name);
     set((previous) => ({ plans: { ...previous.plans, [name]: { phase: "planning" } } }));
     try {
-      const params = opts?.allowLegacyUpgrade ? { name, allowLegacyUpgrade: true } : { name };
+      const params = allowLegacyUpgrade ? { name, allowLegacyUpgrade: true } : { name };
       const result = await client.request("evener/host/plan", params, { timeoutMs: HOST_GATE_TIMEOUT_MS });
       if (planSequenceSuperseded(name, sequence)) return;
       if (connectionStore.getState().client !== client) {
@@ -1118,6 +1143,7 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
               staleFacts: result.staleFacts,
               terminal: result.terminal,
               remnantId: result.remnantId ?? null,
+              diagnostic: result.diagnostic ?? null,
             },
           },
         }));
@@ -1267,13 +1293,28 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
     await get().plan(name);
   },
 
+  adoptRunningPath: async (row, targetPath, replan) => {
+    await hostsStore.getState().update({
+      name: row.name,
+      entry: hostEntryWithEvenerPath(row, targetPath),
+      expected: { generation: row.generation, incarnationId: row.incarnationId },
+    });
+    await hostsStore.getState().connect(row.name);
+    if (replan) await get().plan(row.name);
+  },
+
   discardPlan: (name) => {
     planSequences.set(name, planSequence(name) + 1);
+    legacyUpgradeHosts.delete(name);
     set((previous) => {
       const plans = { ...previous.plans };
       delete plans[name];
       return { plans };
     });
+  },
+
+  clearLegacyUpgrade: (name) => {
+    legacyUpgradeHosts.delete(name);
   },
 
   beginRestart: (name, pair) => {
@@ -1794,6 +1835,7 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
     operationPublishedRequestSeqs.clear();
     repairSequences.clear();
     operationReadsPending.clear();
+    legacyUpgradeHosts.clear();
     set({ plans: {}, restarts: {}, operations: {}, repairs: {} });
   },
 }));

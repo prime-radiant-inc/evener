@@ -5,6 +5,7 @@ import {
   HOST_POLL_MS,
   type HostDiagnostic,
   type HostEntry,
+  type HostHealAction,
   type HostPlan,
   type HostRow,
   hostChangedSinceOpened,
@@ -15,14 +16,16 @@ import {
   rootsFromText,
   rootsToText,
 } from "@evener/appwire-client";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { connectionStore, readyConnectionTransition } from "../../../stores/connection";
 import {
   clearedOutcomeLine,
   deployRefusalAction,
   type HostOpRecovery,
+  type HostOpRefusal,
   hostOperationView,
+  hostOpRefusal,
   hostOpsStore,
   operationNeedsRead,
   operationReadPending,
@@ -37,6 +40,7 @@ import {
   useHostOpsStore,
 } from "../../../stores/hostOps";
 import { hostsStore, useHostsStore } from "../../../stores/hosts";
+import { hubUpdateStore } from "../../../stores/hubUpdate";
 import {
   Button,
   Chip,
@@ -200,8 +204,9 @@ export function HostsSection(_props: HostsSectionProps) {
   const [removing, setRemoving] = useState(false);
   // The row each deploy-pipeline dialog was opened for. Non-null mounts the
   // dialog; the row is the snapshot the operator acted on, which is exactly
-  // the intended (generation, incarnation id) pair Restart carries.
-  const [deployTarget, setDeployTarget] = useState<HostRow | null>(null);
+  // the intended (generation, incarnation id) pair Restart carries. A heal
+  // opens the confirmation already admitting the legacy upgrade path.
+  const [deployTarget, setDeployTarget] = useState<{ row: HostRow; allowLegacyUpgrade: boolean } | null>(null);
   const [restartTarget, setRestartTarget] = useState<HostRow | null>(null);
   // The NAME whose remnant repair dialog is open, and the action it started
   // from (the escalated row's recover affordance opens the attestation form).
@@ -514,6 +519,9 @@ export function HostsSection(_props: HostsSectionProps) {
       )}
       {selectedRow !== undefined && (
         <HostSheet
+          // A different host is a different sheet: its own heal refusal must
+          // not carry over to the next host's diagnostics.
+          key={selectedRow.name}
           row={selectedRow}
           connecting={isConnecting(selectedRow)}
           connectRefusal={connectRefusals[selectedRow.name]}
@@ -521,7 +529,8 @@ export function HostsSection(_props: HostsSectionProps) {
           operationState={selectedOperation?.state}
           onClose={() => setSelectedName(null)}
           onConnect={() => void handleConnect(selectedRow)}
-          onDeploy={() => setDeployTarget(selectedRow)}
+          onDeploy={() => setDeployTarget({ row: selectedRow, allowLegacyUpgrade: false })}
+          onLegacyUpgrade={() => setDeployTarget({ row: selectedRow, allowLegacyUpgrade: true })}
           onRestart={() => setRestartTarget(selectedRow)}
           onEdit={() => setDialog({ mode: "edit", row: selectedRow })}
           onRemove={() => setPendingRemove(selectedRow)}
@@ -557,16 +566,27 @@ export function HostsSection(_props: HostsSectionProps) {
       </ConfirmDialog>
       {deployTarget !== null && (
         <DeployDialog
-          // Keyed per host, like the Add/Edit dialog: a dialog opened for a
-          // different host is a fresh mount that plans against its own row.
-          key={`deploy:${deployTarget.name}`}
-          row={deployTarget}
+          // Keyed per host and admission, like the Add/Edit dialog: a dialog
+          // opened for a different host, or for the legacy path after the
+          // standard one, is a fresh mount that plans against its own row.
+          key={`deploy:${deployTarget.row.name}:${deployTarget.allowLegacyUpgrade ? "legacy" : "standard"}`}
+          row={deployTarget.row}
+          initialAllowLegacyUpgrade={deployTarget.allowLegacyUpgrade}
           onClose={() => {
-            hostOpsStore.getState().discardPlan(deployTarget.name);
+            hostOpsStore.getState().discardPlan(deployTarget.row.name);
             // The dialog owns its remnant repair state: closing it drops the
             // arm/refusal it rendered, so a later remnant starts clean.
-            hostOpsStore.getState().clearRepair(deployTarget.name);
+            hostOpsStore.getState().clearRepair(deployTarget.row.name);
             setDeployTarget(null);
+          }}
+          onEdit={(row) => {
+            // The heal opens the entry editor instead of the confirmation:
+            // one dialog at a time, and the plan's token names the entry the
+            // editor is about to change.
+            hostOpsStore.getState().discardPlan(row.name);
+            hostOpsStore.getState().clearRepair(row.name);
+            setDeployTarget(null);
+            setDialog({ mode: "edit", row });
           }}
         />
       )}
@@ -609,6 +629,7 @@ interface HostSheetProps {
   onClose: () => void;
   onConnect: () => void;
   onDeploy: () => void;
+  onLegacyUpgrade: () => void;
   onRestart: () => void;
   onEdit: () => void;
   onRemove: () => void;
@@ -651,26 +672,197 @@ interface HostDiagnosticNoticeProps {
   /** Optional machine-readable refusal kind carried on InlineNotice as
    * `data-reason` when the notice renders a dialog refusal. */
   reason?: string;
+  /** Optional one-click heal control rendered beneath the summary. */
+  action?: ReactNode;
 }
 
 /**
  * HostDiagnosticNotice renders one normalized diagnostic the design system's
- * way: the clean summary in a danger notice, and the verbatim raw detail
- * folded behind a collapsed Technical details disclosure.
+ * way: the clean summary in a danger notice, optional inline heal control, and
+ * the verbatim raw detail folded behind a collapsed Technical details
+ * disclosure.
  */
-function HostDiagnosticNotice({ diagnostic, disclosureId, reason }: HostDiagnosticNoticeProps) {
+function HostDiagnosticNotice({ diagnostic, disclosureId, reason, action }: HostDiagnosticNoticeProps) {
   if (diagnostic === null) return null;
   return (
     <div className={CLASS.diagnostic}>
       <InlineNotice tone="danger" data-reason={reason}>
         {diagnostic.summary}
       </InlineNotice>
+      {action}
       {diagnostic.detail !== null && (
         <Disclosure id={disclosureId} summary="Technical details" data-testid={disclosureId}>
           <CodeBlock text={diagnostic.detail} />
         </Disclosure>
       )}
     </div>
+  );
+}
+
+/** healLabel prefers the hub's own label hint; fallbacks keep every kind
+ * actionable on a hub that omits it. */
+function healLabel(heal: HostHealAction): string {
+  const label = heal.label ?? "";
+  if (label !== "") return label;
+  switch (heal.kind) {
+    case "adopt-running-path":
+      return "Adopt running path";
+    case "restart-controller":
+      return "Restart this hub";
+    case "update-controller":
+      return "Update this hub";
+    case "upgrade-legacy-binary":
+      return "Plan legacy SSH upgrade";
+    case "edit-host":
+      return "Edit host";
+    default:
+      return "Repair host";
+  }
+}
+
+interface HealActionButtonProps {
+  row: HostRow;
+  heal: HostHealAction;
+  /** Adopting inside the confirmation re-plans so the fresh plan is shown. */
+  replan: boolean;
+  onEdit: () => void;
+  onLegacyUpgrade: () => void;
+  /** A new attempt supersedes the previous attempt's refusal. */
+  onAttemptStart: () => void;
+  onRefused: (refusal: HostOpRefusal) => void;
+}
+
+/**
+ * HealActionButton renders one diagnostic's concrete repair: adopt the running
+ * path, restart or check+update this controller hub, open/plan the legacy SSH
+ * upgrade, or edit the host entry. Unknown kinds render nothing.
+ */
+function HealActionButton({
+  row,
+  heal,
+  replan,
+  onEdit,
+  onLegacyUpgrade,
+  onAttemptStart,
+  onRefused,
+}: HealActionButtonProps) {
+  const [busy, setBusy] = useState(false);
+  const targetPath = heal.targetPath ?? "";
+
+  async function adopt(): Promise<void> {
+    setBusy(true);
+    try {
+      await hostOpsStore.getState().adoptRunningPath(row, targetPath, replan);
+    } catch (error) {
+      onRefused(hostOpRefusal(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restartController(): Promise<void> {
+    setBusy(true);
+    try {
+      await hubUpdateStore.getState().restart();
+      const after = hubUpdateStore.getState();
+      const failure = after.restartError ?? after.checkError;
+      if (failure !== null) {
+        onRefused({ kind: "unknown", message: failure });
+      } else if (after.restartTimedOut) {
+        onRefused({
+          kind: "unknown",
+          message: "The hub did not come back within the restart wait; reload to check its status.",
+        });
+      }
+    } catch (error) {
+      onRefused(hostOpRefusal(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateController(): Promise<void> {
+    setBusy(true);
+    try {
+      await hubUpdateStore.getState().runCheck();
+      const checked = hubUpdateStore.getState();
+      if (checked.checkError !== null) {
+        onRefused({ kind: "unknown", message: checked.checkError });
+        return;
+      }
+      const check = checked.check;
+      if (check === null) {
+        onRefused({ kind: "unknown", message: "Could not check this hub for updates." });
+        return;
+      }
+      if (!check.applicable) {
+        onRefused({
+          kind: "unknown",
+          message: "This hub build cannot self-update automatically; update and restart it manually.",
+        });
+        return;
+      }
+      const installable = check.installAvailable ?? check.updateAvailable;
+      if (!installable) {
+        if (check.restartPending) {
+          await hubUpdateStore.getState().restart();
+          const restarted = hubUpdateStore.getState();
+          const restartFailure = restarted.restartError ?? restarted.checkError;
+          if (restartFailure !== null) {
+            onRefused({ kind: "unknown", message: restartFailure });
+          } else if (restarted.restartTimedOut) {
+            onRefused({
+              kind: "unknown",
+              message: "The hub did not come back within the restart wait; reload to check its status.",
+            });
+          }
+          return;
+        }
+        onRefused({ kind: "unknown", message: "This hub is already up to date on its configured channel." });
+        return;
+      }
+      await hubUpdateStore.getState().installAndRestart();
+      const after = hubUpdateStore.getState();
+      const failure = after.installError ?? after.restartError ?? after.checkError;
+      if (failure !== null) {
+        onRefused({ kind: "unknown", message: failure });
+      } else if (after.restartTimedOut) {
+        onRefused({
+          kind: "unknown",
+          message: "The hub did not come back within the restart wait; reload to check its status.",
+        });
+      }
+    } catch (error) {
+      onRefused(hostOpRefusal(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const handlers: Record<string, (() => void) | undefined> = {
+    "adopt-running-path": targetPath === "" ? undefined : () => void adopt(),
+    "restart-controller": () => void restartController(),
+    "update-controller": () => void updateController(),
+    "upgrade-legacy-binary": onLegacyUpgrade,
+    "edit-host": onEdit,
+  };
+  const handler = handlers[heal.kind];
+  if (handler === undefined) return null;
+
+  return (
+    <Button
+      size="sm"
+      variant="quiet"
+      disabled={busy}
+      onClick={() => {
+        // The new attempt's outcome replaces whatever the last one said, so a
+        // refusal from an earlier click never sits beside a later success.
+        onAttemptStart();
+        handler();
+      }}
+    >
+      {busy ? "Repairing…" : healLabel(heal)}
+    </Button>
   );
 }
 
@@ -683,6 +875,7 @@ function HostSheet({
   onClose,
   onConnect,
   onDeploy,
+  onLegacyUpgrade,
   onRestart,
   onEdit,
   onRemove,
@@ -718,6 +911,11 @@ function HostSheet({
   const repairable = remnantOpen(row);
   const attachDiagnostic =
     row.attached || connecting ? null : resolveAttachDiagnostic(row, connectRefusal?.raw, connectRefusal?.baseline);
+  const attachHeal = attachDiagnostic?.heal ?? null;
+  const operationHeal = operationView?.diagnostic?.heal ?? null;
+  // A refused heal belongs beside the diagnostic that offered it, not in a
+  // toast: the person stays on the surface that can fix it.
+  const [healError, setHealError] = useState<HostOpRefusal | null>(null);
   let operationNotice = null;
   if (operationView !== null) {
     if (operationView.tone === "danger" && operationView.diagnostic !== null) {
@@ -725,6 +923,19 @@ function HostSheet({
         <HostDiagnosticNotice
           diagnostic={operationView.diagnostic}
           disclosureId={`host-operation-diagnostic:${row.name}`}
+          action={
+            operationHeal === null ? undefined : (
+              <HealActionButton
+                row={row}
+                heal={operationHeal}
+                replan={false}
+                onEdit={onEdit}
+                onLegacyUpgrade={onLegacyUpgrade}
+                onAttemptStart={() => setHealError(null)}
+                onRefused={setHealError}
+              />
+            )
+          }
         />
       );
     } else if (operationView.line !== null) {
@@ -747,7 +958,23 @@ function HostSheet({
         <PropertyList rows={hostFacts(row)} />
         {/* The last attach's own failure, so a background attach that fails
             while the sheet is open explains why Connect is back. */}
-        <HostDiagnosticNotice diagnostic={attachDiagnostic} disclosureId={`host-attach-diagnostic:${row.name}`} />
+        <HostDiagnosticNotice
+          diagnostic={attachDiagnostic}
+          disclosureId={`host-attach-diagnostic:${row.name}`}
+          action={
+            attachHeal === null ? undefined : (
+              <HealActionButton
+                row={row}
+                heal={attachHeal}
+                replan={false}
+                onEdit={onEdit}
+                onLegacyUpgrade={onLegacyUpgrade}
+                onAttemptStart={() => setHealError(null)}
+                onRefused={setHealError}
+              />
+            )
+          }
+        />
         {operationView !== null && (
           // The operation's progress/terminal state (registry spec 08 §13): the
           // chip names the state, the line is the record's own prose - a
@@ -767,6 +994,11 @@ function HostSheet({
               <InlineNotice tone="danger">{operationView.unavailable}</InlineNotice>
             )}
           </div>
+        )}
+        {healError !== null && (
+          <InlineNotice tone="danger" data-reason={healError.kind}>
+            {healError.message}
+          </InlineNotice>
         )}
         <div className={CLASS.sheetActions}>
           {!row.attached && !row.removed && (
@@ -1012,6 +1244,15 @@ interface HostOpDialogProps {
   onClose: () => void;
 }
 
+interface DeployDialogProps extends HostOpDialogProps {
+  /** The entry editor a heal opens without leaving the operator on a plan
+   * whose token names the entry being changed. */
+  onEdit: (row: HostRow) => void;
+  /** The legacy-binary heal opens the confirmation already admitting the
+   * pre-endpoint upgrade path. */
+  initialAllowLegacyUpgrade?: boolean;
+}
+
 const RECOVERY_LABEL: Record<Exclude<HostOpRecovery, "none">, string> = {
   replan: "Retry plan",
   retry: "Retry deploy",
@@ -1031,7 +1272,11 @@ const RECOVERY_LABEL: Record<Exclude<HostOpRecovery, "none">, string> = {
 function planNoTokenDiagnostic(
   name: string,
   staleFacts: { reason?: string; message?: string },
+  diagnostic?: HostDiagnostic | null,
 ): NormalizedHostDiagnostic | null {
+  if (diagnostic !== undefined && diagnostic !== null) {
+    return normalizeHostDiagnostic(staleFacts.message, diagnostic);
+  }
   if (staleFacts.reason === "handler-absent") {
     const raw = staleFacts.message?.trim() ?? "";
     const summary = `Host "${name}" runs an older evener hub that predates the deploy probe; upgrade the host's build before planning.`;
@@ -1039,6 +1284,7 @@ function planNoTokenDiagnostic(
       code: "handler-absent",
       summary,
       detail: raw !== "" && raw !== summary ? raw : null,
+      heal: null,
     };
   }
   return normalizeHostDiagnostic(staleFacts.message);
@@ -1073,20 +1319,23 @@ function deployPlanRows(plan: HostPlan): Array<{ label: string; value: string; w
   ];
 }
 
-function DeployDialog({ row, onClose }: HostOpDialogProps) {
+function DeployDialog({ row, onClose, onEdit, initialAllowLegacyUpgrade = false }: DeployDialogProps) {
   const name = row.name;
   const liveRow = useHostsStore((s) =>
     s.load.phase === "ready" ? (s.load.hosts.find((candidate) => candidate.name === name) ?? row) : row,
   );
   const state = useHostOpsStore((s) => s.plans[name]);
   const [busy, setBusy] = useState(false);
+  const [healError, setHealError] = useState<HostOpRefusal | null>(null);
   const toasts = useToasts();
 
   useEffect(() => {
     // Opening the dialog calls evener/host/plan (§13). The dialog is keyed per
-    // host, so one opening is exactly one plan mint.
-    void hostOpsStore.getState().plan(name);
-  }, [name]);
+    // host and admission, so one opening is exactly one plan mint.
+    void hostOpsStore.getState().plan(name, initialAllowLegacyUpgrade ? { allowLegacyUpgrade: true } : undefined);
+  }, [name, initialAllowLegacyUpgrade]);
+
+  useEffect(() => () => hostOpsStore.getState().clearLegacyUpgrade(name), [name]);
 
   async function submit(action: "deploy" | "legacy-upgrade" | HostOpRecovery): Promise<void> {
     setBusy(true);
@@ -1131,10 +1380,13 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
   if (state?.phase === "error") recovery = state.recovery;
   else if (planned !== null && planned.refusal !== null) recovery = deployRefusalAction(planned.refusal.kind);
   const noTokenRecovery = noToken !== null ? planNoTokenAction(noToken.staleFacts.reason, noToken.terminal) : "none";
-  const noTokenDiagnostic = noToken === null ? null : planNoTokenDiagnostic(name, noToken.staleFacts);
+  const noTokenDiagnostic =
+    noToken === null ? null : planNoTokenDiagnostic(name, noToken.staleFacts, noToken.diagnostic);
+  const noTokenHeal = noTokenDiagnostic?.heal ?? null;
   const legacyUpgradeEligible =
     noToken !== null &&
     noToken.remnantId === null &&
+    noTokenHeal?.kind !== "upgrade-legacy-binary" &&
     (noToken.staleFacts.reason === "handler-absent" ||
       noToken.staleFacts.reason === "endpoint-migration" ||
       noToken.staleFacts.reason === "unattached");
@@ -1165,7 +1417,28 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
         <Loader label={`Planning deploy for ${name}…`} />
       ) : noToken !== null ? (
         <div className={CLASS.planFields}>
-          <HostDiagnosticNotice diagnostic={noTokenDiagnostic} disclosureId={`deploy-no-token-diagnostic:${name}`} />
+          <HostDiagnosticNotice
+            diagnostic={noTokenDiagnostic}
+            disclosureId={`deploy-no-token-diagnostic:${name}`}
+            action={
+              noTokenHeal === null ? undefined : (
+                <HealActionButton
+                  row={liveRow}
+                  heal={noTokenHeal}
+                  replan
+                  onEdit={() => onEdit(liveRow)}
+                  onLegacyUpgrade={() => void submit("legacy-upgrade")}
+                  onAttemptStart={() => setHealError(null)}
+                  onRefused={setHealError}
+                />
+              )
+            }
+          />
+          {healError !== null && (
+            <InlineNotice tone="danger" data-reason={healError.kind}>
+              {healError.message}
+            </InlineNotice>
+          )}
           {noToken.remnantId !== null && (
             <>
               <InlineNotice tone="danger" live="off">

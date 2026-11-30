@@ -14,6 +14,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { hostOpsStore } from "../../../stores/hostOps";
 import { hostsStore } from "../../../stores/hosts";
+import { resetHubUpdateStoreForTests } from "../../../stores/hubUpdate";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { enterText } from "../../../textEntryTestUtils";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
@@ -72,6 +73,7 @@ function planFixture(overrides: Partial<HostPlan> = {}): HostPlan {
 beforeEach(() => {
   resetDisclosureStoreForTests();
   resetConnectionStoreForTests();
+  resetHubUpdateStoreForTests();
   hostsStore.getState().resetForTests();
   hostOpsStore.getState().resetForTests();
 });
@@ -3083,4 +3085,332 @@ test("RestartDialog folds a raw sshconn refusal behind Technical details", async
   expect(disclosure.open).toBe(false);
   fireEvent.click(disclosure.querySelector("summary")!);
   await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawRestartRefusal));
+});
+
+test("HostSheet and DeployDialog wire adopt-running-path, edit-host, and upgrade-legacy-binary heals", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const adoptedPath = "/Users/jesse/.local/bin/evener";
+  let currentPath = "/Users/jesse/git/evener/evener";
+  let currentGeneration = 2;
+  const updateEntries: Array<{ evenerPath?: string; user?: string; keyPath?: string }> = [];
+  const planCalls: Array<{ name: string; allowLegacyUpgrade?: boolean }> = [];
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5max.ts.net",
+        user: "jesse",
+        keyPath: "/home/jesse/.ssh/id_ed25519",
+        evenerPath: currentPath,
+        generation: currentGeneration,
+        incarnationId: "inc-2",
+        attached: true,
+      }),
+    ],
+  }));
+  fake.on("evener/host/update", (params) => {
+    updateEntries.push(params.entry);
+    currentPath = params.entry.evenerPath ?? "";
+    currentGeneration += 1;
+    return {
+      outcome: "committed",
+      host: row({
+        name: "m5max",
+        address: params.entry.address,
+        user: params.entry.user,
+        keyPath: params.entry.keyPath,
+        evenerPath: currentPath,
+        generation: currentGeneration,
+        incarnationId: "inc-2",
+        attached: true,
+      }),
+    };
+  });
+  fake.on("evener/host/attach", () => ({ attached: true, host: "m5max" }));
+  fake.on("evener/host/plan", (params) => {
+    planCalls.push(params);
+    if (currentPath !== adoptedPath) {
+      return {
+        outcome: "no-token",
+        terminal: false,
+        staleFacts: { reason: "target-path-mismatch", attached: true, message: "path mismatch" },
+        diagnostic: {
+          code: "evener-path-mismatch",
+          summary: "path mismatch",
+          heal: { kind: "adopt-running-path", targetPath: adoptedPath },
+        },
+      };
+    }
+    return {
+      outcome: "planned",
+      token: "tok-healed",
+      plan: planFixture({ host: "m5max", targetPath: adoptedPath, strategy: "push" }),
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+
+  const adoptBtn = await within(dialog).findByRole("button", { name: "Adopt running path" });
+  await user.click(adoptBtn);
+
+  await waitFor(() => expect(within(dialog).getByText(adoptedPath)).toBeTruthy());
+  expect(updateEntries).toHaveLength(1);
+  expect(updateEntries[0]).toMatchObject({
+    evenerPath: adoptedPath,
+    user: "jesse",
+    keyPath: "/home/jesse/.ssh/id_ed25519",
+  });
+  expect(planCalls).toHaveLength(2);
+});
+
+test("HostSheet upgrade-legacy-binary heal opens DeployDialog admitting legacy upgrade without deploying unconfirmed", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const planCalls: Array<{ name: string; allowLegacyUpgrade?: boolean }> = [];
+  const deployCalls: unknown[] = [];
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "paradise-park",
+        address: "pp.ts.net",
+        attached: false,
+        lastAttachDiagnostic: {
+          code: "old-remote-binary",
+          summary: "Remote hub predates managed endpoints.",
+          detail: "sshconn: endpoint migration required",
+          heal: { kind: "upgrade-legacy-binary" },
+        },
+      }),
+    ],
+  }));
+  fake.on("evener/host/plan", (params) => {
+    planCalls.push(params);
+    return {
+      outcome: "planned",
+      token: "tok-legacy-2",
+      plan: planFixture({
+        host: "paradise-park",
+        strategy: "legacy-ssh-upgrade",
+        channel: "release",
+        targetRevision: "v0.4.0",
+        targetPath: "/usr/local/bin/evener",
+      }),
+    };
+  });
+  fake.on("evener/host/deploy", (params) => {
+    deployCalls.push(params);
+    return { id: "op-1", clientOperationId: "cid-1", state: "pending" };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("paradise-park");
+  const legacyHeal = await within(sheet).findByRole("button", { name: /legacy/i });
+  await user.click(legacyHeal);
+
+  const dialog = await screen.findByRole("dialog", { name: "Deploy paradise-park" });
+  await waitFor(() => expect(within(dialog).getByText("release")).toBeTruthy());
+  expect(planCalls).toEqual([{ name: "paradise-park", allowLegacyUpgrade: true }]);
+  expect(deployCalls).toHaveLength(0);
+});
+
+test("DeployDialog edit-host heal closes DeployDialog and opens Edit dialog for the host", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "m5max", address: "m5max.ts.net", evenerPath: "/opt/custom/my-hub", attached: true })],
+  }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    terminal: true,
+    staleFacts: { reason: "target-missing-prereq", attached: true, message: "custom basename refused" },
+    diagnostic: {
+      code: "invalid-host-config",
+      summary: "custom basename refused",
+      heal: { kind: "edit-host" },
+    },
+  }));
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const deployDialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  await user.click(await within(deployDialog).findByRole("button", { name: "Edit host" }));
+
+  expect(await screen.findByRole("dialog", { name: "Edit m5max" })).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "Deploy m5max" })).toBeNull();
+});
+
+test("update-controller heal runs evener/update/check before installing in a fresh session", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rpcOrder: string[] = [];
+
+  resetHubUpdateStoreForTests({
+    fetchImpl: (async () => ({
+      ok: true,
+      json: async () => ({ version: "0.4.0", started_at: "2026-11-30T16:00:00Z" }),
+    })) as unknown as typeof fetch,
+    reload: vi.fn(),
+  });
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "newer-host",
+        address: "newer.ts.net",
+        attached: false,
+        lastAttachDiagnostic: {
+          code: "protocol-newer",
+          summary: "Host speaks a newer protocol than this controller.",
+          heal: { kind: "update-controller" },
+        },
+      }),
+    ],
+  }));
+  fake.on("evener/update/check", () => {
+    rpcOrder.push("check");
+    return {
+      channel: "release",
+      buildChannel: "release",
+      currentVersion: "0.3.15",
+      currentCommit: "aaa1111",
+      startedAt: "2026-11-30T15:00:00Z",
+      latestVersion: "0.4.0",
+      latestCommit: "bbb2222",
+      updateAvailable: true,
+      installAvailable: true,
+      applicable: true,
+      restartSupported: true,
+      restartPending: false,
+      installTargetMatchesLaunch: true,
+    };
+  });
+  fake.on("evener/upgrade", () => {
+    rpcOrder.push("upgrade");
+    return {
+      release: "v0.4.0",
+      channel: "release",
+      url: "https://example.test/evener.tar.gz",
+      archive: "evener.tar.gz",
+      prefix: "/usr/local",
+      binDir: "/usr/local/bin",
+      shareBinDir: "/usr/local/share/evener/bin",
+      installed: ["/usr/local/bin/evener"],
+      restartMessage: "installed",
+    };
+  });
+  fake.on("evener/hub/restart", () => {
+    rpcOrder.push("restart");
+    return {
+      restarting: true,
+      incarnation: "inc-old",
+      currentVersion: "0.3.15",
+      targetVersion: "0.4.0",
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("newer-host");
+  await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
+
+  await waitFor(() => expect(rpcOrder).toEqual(["check", "upgrade", "restart"]));
+  // Dispose the in-flight restart poll so no timer outlives the test.
+  resetHubUpdateStoreForTests();
+});
+
+test("update-controller heal surfaces already-up-to-date refusal on the host sheet", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rpcOrder: string[] = [];
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "newer-host",
+        address: "newer.ts.net",
+        attached: false,
+        lastAttachDiagnostic: {
+          code: "protocol-newer",
+          summary: "Host speaks a newer protocol than this controller.",
+          heal: { kind: "update-controller" },
+        },
+      }),
+    ],
+  }));
+  fake.on("evener/update/check", () => {
+    rpcOrder.push("check");
+    return {
+      channel: "release",
+      buildChannel: "release",
+      currentVersion: "0.3.15",
+      currentCommit: "aaa1111",
+      startedAt: "2026-11-30T15:00:00Z",
+      latestVersion: "0.3.15",
+      latestCommit: "aaa1111",
+      updateAvailable: false,
+      installAvailable: false,
+      applicable: true,
+      restartSupported: true,
+      restartPending: false,
+      installTargetMatchesLaunch: true,
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("newer-host");
+  await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
+
+  await waitFor(() => expect(rpcOrder).toEqual(["check"]));
+  await waitFor(() => expect(refusalReasons(sheet)).toContain("unknown"));
+});
+
+test("restart-controller heal invokes evener/hub/restart and surfaces restart refusal on DeployDialog", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rpcOrder: string[] = [];
+
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "m5max", address: "m5max.ts.net", attached: true })],
+  }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    terminal: false,
+    staleFacts: { reason: "controller-restart-required", attached: true, message: "controller drifted" },
+    diagnostic: {
+      code: "controller-restart-required",
+      summary: "controller drifted",
+      heal: { kind: "restart-controller" },
+    },
+  }));
+  fake.on("evener/update/check", () => {
+    rpcOrder.push("check");
+    return {
+      channel: "release",
+      buildChannel: "release",
+      currentVersion: "0.3.15",
+      currentCommit: "aaa1111",
+      startedAt: "2026-11-30T15:00:00Z",
+      updateAvailable: false,
+      installAvailable: false,
+      applicable: true,
+      restartSupported: false,
+      restartPending: true,
+      installTargetMatchesLaunch: true,
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  await user.click(await within(dialog).findByRole("button", { name: "Restart this hub" }));
+
+  await waitFor(() => expect(rpcOrder).toEqual(["check"]));
+  await waitFor(() => expect(refusalReasons(dialog)).toContain("unknown"));
 });
