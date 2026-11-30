@@ -105,6 +105,7 @@ const CLASS = {
 // (real-browser report) checked every settings section but never learned
 // this palette even has a "/" command mode or a "?" shortcut view.
 const SEARCH_PLACEHOLDER = "search · / commands · ? help";
+const SEARCH_FIRST_PLACEHOLDER = "search · / commands";
 const SEARCH_DEBOUNCE_MS = 150;
 
 // Live-row status dot: the search API's normalized state (hubcore.
@@ -847,7 +848,11 @@ function PaletteBody({
   }
 
   const activeId = activeIndex >= 0 && activeIndex < view.items.length ? `palette-row-${activeIndex}` : undefined;
-  const placeholder = selectedCommand?.args ? selectedCommand.args.placeholder : SEARCH_PLACEHOLDER;
+  const placeholder = selectedCommand?.args
+    ? selectedCommand.args.placeholder
+    : searchFirst
+      ? SEARCH_FIRST_PLACEHOLDER
+      : SEARCH_PLACEHOLDER;
 
   return (
     <div className={CLASS.palette}>
@@ -876,13 +881,13 @@ function PaletteBody({
           const next = e.target.value;
           setQuery(next);
           // Typing anything leaves the help panel and resumes filtering
-          // (§2.8) - EXCEPT a bare "?" (FIX 2), which opens it: a user
-          // hunting for the shortcut legend reasonably types the
+          // (§2.8) - EXCEPT a bare "?" in Cmd-K (FIX 2), which opens it: a
+          // user hunting for the shortcut legend reasonably types the
           // conventional "?" gesture, and mode.ts's own leading-"/" rule
-          // never routes a bare "?" into command-filter mode at all, so
-          // without this it silently searches live/past sessions for a
-          // literal "?" and finds nothing (observed with a real user).
-          setShowingHelp(next.trim() === "?");
+          // never routes a bare "?" into command-filter mode at all. Under
+          // searchFirst (mobile Search), bare "?" stays a literal search query
+          // while /help remains available from either entry point.
+          setShowingHelp(!searchFirst && next.trim() === "?");
         }}
         onKeyDown={onKeyDown}
       />

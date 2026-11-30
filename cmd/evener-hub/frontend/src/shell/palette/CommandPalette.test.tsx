@@ -2531,3 +2531,39 @@ test("openSearchPalette offers a Find-in-session handoff when a paged session ha
   await user.type(screen.getByRole("combobox"), "archived-needle");
   expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
 });
+
+test('openSearchPalette treats bare "?" as a literal search query while keeping /help and desktop Cmd-K "?" help', async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", {
+    turns: [turn([item("i-question", "Ready to deploy to staging?")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Mobile Search treats bare "?" as a literal transcript search instead of opening shortcut help.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "?");
+  expect(paletteSection("help")).toBeNull();
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "?", target: "p1", itemId: "i-question" });
+
+  // 2. /help still opens keyboard shortcuts from mobile Search.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/help");
+  await user.keyboard("{Enter}");
+  expect(paletteSection("help")).not.toBeNull();
+
+  // 3. Desktop Cmd-K preserves the bare "?" shortcut-help gesture.
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "?");
+  expect(paletteSection("help")).not.toBeNull();
+});
