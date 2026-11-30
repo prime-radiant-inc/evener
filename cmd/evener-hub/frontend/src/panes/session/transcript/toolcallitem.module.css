@@ -515,8 +515,13 @@
   margin-left: var(--space-2);
 }
 
+/* The slot beside an intent-less summary owns the full Open target and
+ * stays on the first line when the summary wraps. */
 .summaryLine > .summaryTrailing {
-  display: contents;
+  align-self: flex-start;
+  align-items: center;
+  min-height: var(--tap-min, 28px);
+  margin-left: 0;
 }
 
 /* Open's inline shell takes only one line of leading. Give it the rest
@@ -701,13 +706,10 @@
     padding-block: 0;
   }
 
-  /* The direct trailing slot centers the full target in flow and leaves
-   * the row edges to the disclosure when adjacent targets line up. */
+  /* Touch calls have no block inset. Leave both edges to the disclosure. */
   .summaryLine > .summaryTrailing {
-    display: inline-flex;
-    align-items: center;
-    min-height: calc(var(--tap-min) + 2 * var(--rhythm-line));
-    margin-left: 0;
+    align-self: center;
+    margin-block: var(--rhythm-line);
   }
 
   /* Phone tap floor (tokens.css's --tap-min, decision 4 of the mobile session

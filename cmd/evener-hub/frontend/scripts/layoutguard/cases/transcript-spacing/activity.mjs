@@ -58,10 +58,12 @@ async function fileBoundary(mode) {
   const writeTrigger = disclosure(write);
   const editOpen = edit.querySelector("[data-open-shell] button");
   const open = write.querySelector("[data-open-shell] button");
+  const divider = edit.closest('details[data-testid="intent-group"]').querySelector(":scope > summary");
+  const mouse = mode === "divider" || mode === "edit-open";
   const atLimit = mode === "scroll-limit";
   const root = document.documentElement;
   if (atLimit) window.scrollTo({ top: root.scrollHeight, behavior: "instant" });
-  else write.scrollIntoView({ block: "center", behavior: "instant" });
+  else (mouse ? divider : write).scrollIntoView({ block: "center", behavior: "instant" });
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const rect = (el) => {
     const { left, right, top, bottom } = el.getBoundingClientRect();
@@ -69,12 +71,16 @@ async function fileBoundary(mode) {
   };
   const bounds = { edit: rect(editTrigger), write: rect(writeTrigger), editOpen: rect(editOpen), open: rect(open) };
   const writeTop = write.getBoundingClientRect().top;
-  const x = (bounds.open.left + bounds.open.right) / 2;
+  const target = mouse ? bounds.editOpen : bounds.open;
+  const x = (target.left + target.right) / 2;
   let y = writeTop - 1;
-  if (mode === "open") y = (bounds.open.top + bounds.open.bottom) / 2;
+  const dividerBottom = divider.getBoundingClientRect().bottom;
+  if (mode === "divider") y = Math.floor(dividerBottom - 1);
+  else if (mode === "open" || mode === "edit-open") y = (target.top + target.bottom) / 2;
   // At the scroll limit, Chromium can round fractional touch coordinates.
   else if (atLimit) y = Math.floor(y);
   const recipient = (el) => {
+    if (divider.contains(el)) return "divider";
     if (open.contains(el)) return "write-open";
     if (editOpen.contains(el)) return "edit-open";
     if (editTrigger.contains(el)) return "edit-disclosure";
@@ -82,7 +88,7 @@ async function fileBoundary(mode) {
     return "other";
   };
   window.fileBoundaryEvents = {};
-  for (const type of ["touchstart", "touchend", "click"]) {
+  for (const type of mouse ? ["mousedown", "mouseup", "click"] : ["touchstart", "touchend", "click"]) {
     document.addEventListener(
       type,
       (e) => {
@@ -96,6 +102,7 @@ async function fileBoundary(mode) {
     x,
     y,
     bounds,
+    dividerBottom,
     writeTop,
     scrollY,
     scrollLimit: root.scrollHeight - root.clientHeight,
@@ -105,7 +112,58 @@ async function fileBoundary(mode) {
   };
 }
 
-export async function checkActivity({ send }, check) {
+async function checkFileDivider(send, read, check) {
+  await read(() => { document.querySelector('[data-tool-name="edit_file"]').closest("details").dataset.guardGroup = "files"; });
+  const fileGroup = group("files");
+  const click = async (x, y) => {
+    for (const type of ["mousePressed", "mouseReleased"])
+      await send("Input.dispatchMouseEvent", { type, button: "left", clickCount: 1, x, y });
+  };
+  const { fine, desktop } = await read(() => ({
+    fine: matchMedia("(pointer: fine)").matches,
+    desktop: innerWidth === 1200 && !navigator.maxTouchPoints && !matchMedia("(any-pointer: coarse)").matches,
+  }));
+  check(desktop, "expected non-touch desktop for file divider clicks");
+  const clicks = [];
+  for (const mode of ["divider", "edit-open"]) {
+    const [before] = await read(states, [fileGroup]);
+    const { x, y, dividerBottom, bounds: { edit, editOpen }, intentless } = await read(fileBoundary, mode);
+    await click(x, y);
+    const [after] = await read(states, [fileGroup]);
+    const { events, doc } = await read(() => ({ events: window.fileBoundaryEvents, doc: window.activity.openedFile() }));
+    const result = { mode, x, y, dividerBottom, editOpen, click: events.click, before, after, path: doc?.path ?? null };
+    const atOpen = mode === "edit-open";
+    const trusted = ["mousedown", "mouseup", "click"].every((type) => events[type]?.trusted && events[type].recipient === mode);
+    check(intentless && trusted && before === true && after === atOpen &&
+      (atOpen ? doc?.kind === "file" && doc.session === "preview:transcript" && doc.path === "agent/tree.go" : doc === null),
+      `desktop file action: ${JSON.stringify(result)}`);
+    if (atOpen) check(editOpen.right - editOpen.left === 28 && editOpen.bottom - editOpen.top === 28 &&
+      editOpen.top >= edit.top && editOpen.bottom <= edit.bottom, `desktop edit Open bounds: ${JSON.stringify({ edit, editOpen })}`);
+    clicks.push(result);
+    if (!after) {
+      const header = await read(edges, fileGroup);
+      await click(header.x, (header.ys[0] + header.ys[1]) / 2);
+    }
+  }
+  const wrapped = await read(() => {
+    const column = document.querySelector("#mixed");
+    const edit = column.querySelector('[data-tool-name="edit_file"]');
+    column.style.maxWidth = "150px";
+    const range = document.createRange();
+    range.selectNodeContents(edit.querySelector('[data-testid="tool-row-summary"]'));
+    const lines = [...range.getClientRects()];
+    const centers = ['[data-testid="tool-row-icon-slot"] svg', "[data-open-shell] button"].map((s) => {
+      const box = edit.querySelector(s).getBoundingClientRect();
+      return box.top + box.height / 2;
+    });
+    return { first: lines[0].top, bottom: lines[0].bottom, last: lines.at(-1).top, centers };
+  });
+  check(wrapped.last > wrapped.bottom && wrapped.centers.every((y) => y >= wrapped.first && y <= wrapped.bottom),
+    `wrapped edit first line: ${JSON.stringify(wrapped)}`);
+  return { fine, clicks, wrapped };
+}
+
+export async function checkActivity({ send }, check, input = "touch") {
   const read = (fn, arg) => evaluate(send, `(${fn.toString()})(${JSON.stringify(arg)})`);
   const key = async (key, code, which, modifiers = 0) => {
     for (const type of ["rawKeyDown", "keyUp"])
@@ -182,12 +240,13 @@ export async function checkActivity({ send }, check) {
     if (!touch) await clearViewportOverride(send);
     await applyViewport(send, { width, height: 678, deviceScaleFactor: touch ? 3 : 1, mobile: touch, touch });
   };
-  await viewport(382, true);
+  if (input === "touch") await viewport(382, true);
   await evaluate(
     send,
     `import('/src/dev/transcript-spacing-guard.tsx').then(m => m.mountActivity()).then(a => { window.activity = a; return true })`,
   );
   try {
+    if (input === "mouse") return await checkFileDivider(send, read, check);
     await read(
       (ids) => {
         for (const id of ids)
