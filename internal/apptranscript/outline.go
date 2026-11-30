@@ -437,7 +437,7 @@ func hasQuietYieldCommentary(raw json.RawMessage) bool {
 }
 
 func notificationHeaders(text string) ([]appwire.OutlineNotificationHeader, bool) {
-	matches := notificationOpen.FindAllStringSubmatch(text, -1)
+	matches := notificationOpen.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return nil, false
 	}
@@ -446,11 +446,16 @@ func notificationHeaders(text string) ([]appwire.OutlineNotificationHeader, bool
 	// hasFailedNotification rule; every other outcome can fold quietly.
 	routine := true
 	for _, match := range matches {
-		kind := match[1]
-		attrs := parseQuotedAttrs(match[2])
+		elementKind := text[match[2]:match[3]]
+		kind := elementKind
+		attrs := parseQuotedAttrs(text[match[4]:match[5]])
 		status := strings.ToLower(strings.TrimSpace(envvars.FirstNonEmpty(attrs["status"], attrs["event"])))
 		if status == "watch" || kind == "watch" || kind == "watch-send" {
 			kind = "watch"
+		}
+		switch delegateTerminalOutcome(elementKind, attrs, notificationPayload(text, elementKind, match[1])) {
+		case "failed", "exhausted":
+			status = "error"
 		}
 		header := appwire.OutlineNotificationHeader{
 			Type: kind,
@@ -471,6 +476,34 @@ func notificationHeaders(text string) ([]appwire.OutlineNotificationHeader, bool
 		headers = append(headers, header)
 	}
 	return headers, routine
+}
+
+// notificationPayload returns the body between an opening notification tag
+// and its matching close, or "" when the close is missing.
+func notificationPayload(text, elementKind string, start int) string {
+	end := strings.Index(text[start:], "</"+elementKind+"-notification>")
+	if end < 0 {
+		return ""
+	}
+	return text[start : start+end]
+}
+
+// delegateTerminalOutcome reads a delegate terminal report's outcome from the
+// JSON packet body. Update packets carry the delegate's own words, so they
+// never classify.
+func delegateTerminalOutcome(elementKind string, attrs map[string]string, body string) string {
+	if elementKind != "delegate" || attrs["kind"] == "update" {
+		return ""
+	}
+	var packet struct {
+		Metadata struct {
+			Outcome string `json:"outcome"`
+		} `json:"metadata"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(body)), &packet) != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(packet.Metadata.Outcome))
 }
 
 func notificationTone(kind string, attrs map[string]string, status string) string {
@@ -987,6 +1020,21 @@ func outlineDelegate(item appwire.ThreadItem, args map[string]any) *appwire.Outl
 			}
 		}
 	}
+	// A delegate launch result can carry the receipt as JSON output with no
+	// structured Raw state; the receipt names the child transcript so the
+	// collapsed row keeps the link after stripping. Raw state still wins.
+	if (meta.DelegateID == "" || meta.TranscriptRef == "" || meta.Status == "") && strings.TrimSpace(item.Output) != "" {
+		var state struct {
+			DelegateID    string `json:"delegate_id"`
+			TranscriptRef string `json:"transcript_ref"`
+			Status        string `json:"status"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(item.Output)), &state) == nil {
+			meta.DelegateID = envvars.FirstNonEmpty(meta.DelegateID, state.DelegateID)
+			meta.TranscriptRef = envvars.FirstNonEmpty(meta.TranscriptRef, state.TranscriptRef)
+			meta.Status = envvars.FirstNonEmpty(meta.Status, state.Status)
+		}
+	}
 	if *meta == (appwire.OutlineDelegateMeta{}) {
 		return nil
 	}
@@ -1078,6 +1126,9 @@ func watchState(entry map[string]any) string {
 		return "cleared"
 	}
 	if watchingPresent {
+		if stringArg(entry, "source") == "" {
+			return "missing"
+		}
 		return "pending"
 	}
 	return "missing"

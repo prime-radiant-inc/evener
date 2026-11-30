@@ -1304,12 +1304,29 @@ func (x *Index) OutlineSince(length int64, limit int, byteBudget int) (Changes, 
 		}
 		delta := Changes{Incarnation: x.meta.Incarnation, Length: x.meta.Length}
 		delta.Items = outlined
+		bytesUsed = 0
+		for i := range outlined {
+			data, err := json.Marshal(outlined[i])
+			if err != nil {
+				return x.fail(err)
+			}
+			bytesUsed += len(data)
+		}
 		for _, slot := range turnSlots {
 			stamped, err := r.turn(uint32(slot))
 			if err != nil {
 				return x.fail(err)
 			}
+			data, err := json.Marshal(stamped.turn)
+			if err != nil {
+				return x.fail(err)
+			}
+			bytesUsed += len(data)
 			delta.Turns = append(delta.Turns, stamped.turn)
+		}
+		if bytesUsed > budget {
+			fits = false
+			return nil
 		}
 		changes = delta
 		return nil

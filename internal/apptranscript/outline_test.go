@@ -646,6 +646,98 @@ func TestExtractOutlineMetaDelegateResultState(t *testing.T) {
 	}
 }
 
+func TestExtractOutlineMetaDelegateLaunchOutputReceipt(t *testing.T) {
+	receipt := `{"delegate_id":"dlg_42","child_session_id":"child_1","type":"delegate","status":"running","name":"scout","transcript_ref":"local:child_1","note":"` +
+		strings.Repeat("x", 600) + `"}`
+	launch := appwire.ThreadItem{Type: "commandExecution", ToolName: "delegate", Output: receipt}
+	meta := ExtractOutlineMeta(launch)
+	if meta == nil || meta.Delegate == nil {
+		t.Fatalf("Delegate = %+v", meta)
+	}
+	if meta.Delegate.DelegateID != "dlg_42" || meta.Delegate.TranscriptRef != "local:child_1" || meta.Delegate.Status != "running" {
+		t.Fatalf("delegate = %+v, want the launch receipt fields", meta.Delegate)
+	}
+	stripped := StripToOutline(launch)
+	if !stripped.BodyOmitted {
+		t.Fatalf("BodyOmitted = false for a %d byte launch output", len(receipt))
+	}
+	if stripped.OutlineMeta == nil || stripped.OutlineMeta.Delegate == nil ||
+		stripped.OutlineMeta.Delegate.TranscriptRef != "local:child_1" {
+		t.Fatalf("stripped delegate = %+v, want the transcript link retained", stripped.OutlineMeta)
+	}
+
+	rawWins := appwire.ThreadItem{
+		Type:     "commandExecution",
+		ToolName: "delegate_send",
+		Output:   receipt,
+		Raw:      json.RawMessage(`{"delegate_id":"dlg_raw","transcript_ref":"local:raw","status":"completed"}`),
+	}
+	rawMeta := ExtractOutlineMeta(rawWins)
+	if rawMeta == nil || rawMeta.Delegate == nil {
+		t.Fatalf("raw Delegate = %+v", rawMeta)
+	}
+	if rawMeta.Delegate.DelegateID != "dlg_raw" || rawMeta.Delegate.TranscriptRef != "local:raw" || rawMeta.Delegate.Status != "completed" {
+		t.Fatalf("delegate = %+v, want the structured Raw state to win", rawMeta.Delegate)
+	}
+}
+
+func TestExtractOutlineMetaDelegateTerminalOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		outcome     string
+		wantTone    string
+		wantRoutine bool
+	}{
+		{name: "failed", outcome: "failed", wantTone: "error", wantRoutine: false},
+		{name: "exhausted", outcome: "exhausted", wantTone: "error", wantRoutine: false},
+		{name: "completed", outcome: "completed", wantTone: "neutral", wantRoutine: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"kind":"terminal_error","message":"boom","metadata":{"outcome":"` + tc.outcome + `"}}`
+			text := `<delegate-notification delegate_id="dlg_2" kind="report" authority="subagent output">` +
+				body + `</delegate-notification>`
+			meta := ExtractOutlineMeta(appwire.ThreadItem{Type: "steering", Text: text})
+			if meta == nil || len(meta.NotificationHeaders) != 1 || meta.RoutineNotification == nil {
+				t.Fatalf("NotificationHeaders/RoutineNotification = %+v", meta)
+			}
+			if header := meta.NotificationHeaders[0]; header.Tone != tc.wantTone {
+				t.Fatalf("Tone = %q, want %q", header.Tone, tc.wantTone)
+			}
+			if *meta.RoutineNotification != tc.wantRoutine {
+				t.Fatalf("RoutineNotification = %v, want %v", *meta.RoutineNotification, tc.wantRoutine)
+			}
+		})
+	}
+}
+
+func TestExtractOutlineMetaWatchInspectMissIsMissing(t *testing.T) {
+	miss := appwire.ThreadItem{
+		Type:     "commandExecution",
+		ToolName: "job_watch",
+		Raw:      json.RawMessage(`{"watch_id":"w9","watching":false}`),
+	}
+	meta := ExtractOutlineMeta(miss)
+	if meta == nil || len(meta.WatchRecords) != 1 {
+		t.Fatalf("miss WatchRecords = %+v", meta)
+	}
+	if meta.WatchRecords[0].State != "missing" {
+		t.Fatalf("miss State = %q, want missing", meta.WatchRecords[0].State)
+	}
+
+	pending := appwire.ThreadItem{
+		Type:     "commandExecution",
+		ToolName: "job_watch",
+		Raw:      json.RawMessage(`{"watch_id":"w10","watching":false,"source":"job_1"}`),
+	}
+	meta = ExtractOutlineMeta(pending)
+	if meta == nil || len(meta.WatchRecords) != 1 {
+		t.Fatalf("pending WatchRecords = %+v", meta)
+	}
+	if meta.WatchRecords[0].State != "pending" {
+		t.Fatalf("pending State = %q, want pending", meta.WatchRecords[0].State)
+	}
+}
+
 func TestStripToOutlineDoesNotPromoteReadFileExitFooter(t *testing.T) {
 	read := appwire.ThreadItem{Type: "commandExecution", ToolName: "read_file", Output: "log line\n[exit 3]"}
 	if got := StripToOutline(read); got.ExitCode != nil {

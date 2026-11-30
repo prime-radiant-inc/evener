@@ -892,3 +892,42 @@ func TestOutlineSinceUsesStoredSizesBeforeProjecting(t *testing.T) {
 		t.Fatalf("over-budget delta: fits = %v, changes = %+v", fits, changes)
 	}
 }
+
+func TestOutlineSinceBudgetsChangedTurnSummaries(t *testing.T) {
+	header := outlineHeader()
+	initial := []fixtureLine{entryLine(at(user("first"), 1))}
+	path := writeOutlineFixture(t, header, initial)
+	x := openIndex(t, path, DirFor(path))
+	held := x.meta.Length
+
+	appendBytes(t, path, encodeEntry(t, 2, at(user("second"), 2)))
+	catchUp(t, x)
+
+	full, fits, err := x.OutlineSince(held, 100, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fits || len(full.Items) == 0 || len(full.Turns) == 0 {
+		t.Fatalf("full delta: fits = %v, items = %d, turns = %d", fits, len(full.Items), len(full.Turns))
+	}
+	itemData, err := json.Marshal(full.Items[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnData, err := json.Marshal(full.Turns[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := len(itemData) + len(turnData) - 1
+	if budget <= len(itemData) {
+		t.Fatalf("turn summary adds %d bytes, want a budget that separates items from items plus turns", len(turnData))
+	}
+
+	changes, fits, err := x.OutlineSince(held, 100, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fits || len(changes.Items) != 0 || len(changes.Turns) != 0 {
+		t.Fatalf("items plus turn summaries over budget: fits = %v, changes = %+v", fits, changes)
+	}
+}
