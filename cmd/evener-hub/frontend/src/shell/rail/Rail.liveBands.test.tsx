@@ -563,8 +563,9 @@ test("an unread session marks its row, and reading it clears the mark without le
   });
 
   // Two sessions that need a person; only one has a reply the browser has not read.
-  expect(within(rowFor("local:new")).getByTestId("rail-row-unread")).toBeTruthy();
-  expect(within(rowFor("local:read")).queryByTestId("rail-row-unread")).toBeNull();
+  const unreadTitle = (ref: string) => within(rowFor(ref)).getByTestId("rail-row-title");
+  expect(unreadTitle("local:new").getAttribute("data-unread")).toBe("true");
+  expect(unreadTitle("local:read").hasAttribute("data-unread")).toBe(false);
 
   // Opening the session records its read mark at once, before the hub's rows
   // catch up. The needs-you band does not move: reading is not answering.
@@ -572,12 +573,12 @@ test("an unread session marks its row, and reading it clears the mark without le
   if (unread === undefined || unread.turn_ended_at === undefined) throw new Error("fixture row lost its turn end");
   const seenThrough = Date.parse(unread.turn_ended_at);
   act(() => sessionReadProgress.markRead(unread, seenThrough));
-  await waitFor(() => expect(within(rowFor("local:new")).queryByTestId("rail-row-unread")).toBeNull());
+  await waitFor(() => expect(unreadTitle("local:new").hasAttribute("data-unread")).toBe(false));
   expect(rowsOf("needsYou")).toContain("local:new");
 
   // The hub's next build carries the mark.
   hub.live[0] = { ...unread, unseen: false };
   await announce();
-  expect(within(rowFor("local:new")).queryByTestId("rail-row-unread")).toBeNull();
+  expect(unreadTitle("local:new").hasAttribute("data-unread")).toBe(false);
   expect(rowsOf("needsYou")).toContain("local:new");
 });

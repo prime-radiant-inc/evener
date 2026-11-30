@@ -34,6 +34,7 @@
 // keeps the actions visible beside the occupant - in flow, not stacked -
 // with no hover to reveal them).
 
+import type { NavigationSessionSummary } from "@evener/appwire-client";
 import {
   effortReadout,
   humanizeState,
@@ -105,6 +106,7 @@ import {
   type TreeRowInfo,
 } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
+import visuallyHiddenStyles from "../../widgets/visuallyhidden/visuallyhidden.module.css";
 import { useActivitySidebarOpenFor } from "../activitybar/activitySidebarStore";
 import { navigate } from "../routing";
 import { type PinTarget, SessionMenu } from "../sessionMenu/SessionMenu";
@@ -134,6 +136,11 @@ export { isTopLevelSession } from "./sessionKind";
 
 export const RailFlatContext = createContext(false);
 
+// The one unread rule, shared by every rail section: Live stamps its bands
+// from the same classifier, and rows filed under a project or pin read this
+// so a session bolds wherever it appears. A row outside a Rail knows nothing.
+export const RailUnreadContext = createContext<(row: NavigationSessionSummary) => boolean>(() => false);
+
 const CLASS = {
   railRow: requireClass(styles.railRow, "RailRow.module.css", "railRow"),
   stackedRow: requireClass(styles.stackedRow, "RailRow.module.css", "stackedRow"),
@@ -146,7 +153,8 @@ const CLASS = {
   actions: requireClass(styles.actions, "RailRow.module.css", "actions"),
   chevronButton: requireClass(styles.chevronButton, "RailRow.module.css", "chevronButton"),
   signal: requireClass(styles.signal, "RailRow.module.css", "signal"),
-  unreadDot: requireClass(styles.unreadDot, "RailRow.module.css", "unreadDot"),
+  unreadTitle: requireClass(styles.unreadTitle, "RailRow.module.css", "unreadTitle"),
+  visuallyHidden: requireClass(visuallyHiddenStyles.visuallyHidden, "visuallyhidden.module.css", "visuallyHidden"),
   textCol: requireClass(styles.textCol, "RailRow.module.css", "textCol"),
   titleLine: requireClass(styles.titleLine, "RailRow.module.css", "titleLine"),
   meta: requireClass(styles.meta, "RailRow.module.css", "meta"),
@@ -195,14 +203,6 @@ function Signal({ state }: { state: CadenceState }) {
       <StatusDot state={state} />
     </RowGutter>
   );
-}
-
-// Replies the person has not read since they last opened this session, drawn
-// as the phone's Board draws them: a small accent dot beside the age. Separate
-// from the status dot by design - needs-you says a person is needed, this says
-// there is something new to read - so it carries its own name.
-function UnreadMarker() {
-  return <span role="img" aria-label="Unread" data-testid="rail-row-unread" className={CLASS.unreadDot} />;
 }
 
 // The rail no longer renders watch rows of its own (the activity sidebar's
@@ -825,6 +825,7 @@ function SessionTitle({
   session,
   effectiveState,
   notStarted,
+  unread,
   focusTarget,
   stacked,
   detail,
@@ -833,6 +834,7 @@ function SessionTitle({
   session: RailSession;
   effectiveState: string;
   notStarted: boolean;
+  unread: boolean;
   focusTarget: () => HTMLElement | null;
   stacked: boolean;
   detail?: ReactNode;
@@ -857,7 +859,8 @@ function SessionTitle({
           type="button"
           tabIndex={-1}
           data-testid="rail-row-title"
-          className={`${CLASS.label} ${CLASS.sessionTitleButton}`}
+          data-unread={unread ? "true" : undefined}
+          className={`${CLASS.label} ${CLASS.sessionTitleButton}${unread ? ` ${CLASS.unreadTitle}` : ""}`}
           aria-describedby={describedBy}
           onMouseDown={(event) => {
             if (event.button !== 0) return;
@@ -868,6 +871,11 @@ function SessionTitle({
           }}
         >
           {stacked ? <span className={CLASS.label}>{session.title}</span> : session.title}
+          {unread ? (
+            <span data-testid="rail-row-unread-label" className={CLASS.visuallyHidden}>
+              Unread
+            </span>
+          ) : null}
           {detail}
           {metadata}
         </button>
@@ -942,6 +950,8 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
   const notStarted = saysNotStarted(session, hasSignal);
   const isMobile = useIsMobile();
   const flat = useContext(RailFlatContext);
+  const rowUnread = useContext(RailUnreadContext);
+  const unread = !notStarted && (node.unseen === true || rowUnread(session));
   const stacked = flat || isMobile;
   const rowRef = useRef<HTMLSpanElement>(null);
   const focusTarget = useCallback(() => rowRef.current?.closest<HTMLElement>('[role="treeitem"]') ?? null, []);
@@ -959,10 +969,8 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
       Not started
     </span>
   ) : null;
-  const unread = !notStarted && node.unseen === true ? <UnreadMarker /> : null;
   const metadata = flat ? (
     <span className={`${CLASS.meta} ${CLASS.flatMeta}`}>
-      {unread}
       <span className={CLASS.metaText}>
         <RailAge updatedAt={notStarted ? undefined : session.updated_at} project={session.project?.trim()} />
       </span>
@@ -990,6 +998,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
           session={session}
           effectiveState={effectiveState}
           notStarted={notStarted}
+          unread={unread}
           focusTarget={focusTarget}
           stacked={stacked}
           detail={
@@ -1008,12 +1017,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
       // The timestamp shares its slot with hover actions.
       right={
         <span className={CLASS.rightSlot}>
-          {!flat && (
-            <span className={CLASS.meta}>
-              {unread}
-              {dormant ?? <RailAge updatedAt={session.updated_at} />}
-            </span>
-          )}
+          {!flat && <span className={CLASS.meta}>{dormant ?? <RailAge updatedAt={session.updated_at} />}</span>}
           <span className={CLASS.actions}>
             <SessionMenuRow session={session} actions={actions} />
           </span>

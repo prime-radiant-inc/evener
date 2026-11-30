@@ -10,6 +10,7 @@ import {
   quotaWaitState,
   type ResourceKey,
   type ResourceState,
+  rowClassifier,
 } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { manifest } from "@evener/appwire-client/testing/navigation";
@@ -38,6 +39,7 @@ import {
   RailFlatContext,
   RailRow,
   type RailRowActions,
+  RailUnreadContext,
   watchCadenceLabel,
   watchDurationLabel,
 } from "./RailRow";
@@ -3167,34 +3169,43 @@ describe("host group row", () => {
   });
 });
 
-// The unread marker is a read signal, not a status: a session can need you with
-// nothing new to read, or carry new replies that need nothing from you.
-describe("unread marker", () => {
-  test("an unread session leads its age with the marker in both Compact and Three lines", () => {
+// Unread is a read signal, not a status: a session can need you with nothing
+// new to read, or carry new replies that need nothing from you. The title's
+// weight carries it; the row has no glyph of its own.
+describe("unread title", () => {
+  test("an unread session renders a semibold title instead of a dot in Compact and flat", () => {
     const node = sessionRailNode(apiNode({ updated_at: new Date(Date.now() - 60_000).toISOString() }), {
       unseen: true,
     });
     const { rerender } = render(<RailRow node={node} info={info()} actions={actions()} />);
-    const compactUnread = screen.getByTestId("rail-row-unread");
-    const compactAge = screen.getByTestId("rail-row-time");
-    expect(Boolean(compactUnread.compareDocumentPosition(compactAge) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const compactTitle = screen.getByTestId("rail-row-title");
+    expect(compactTitle.getAttribute("data-unread")).toBe("true");
+    expect(within(compactTitle).getByTestId("rail-row-unread-label")).toBeTruthy();
+    expect(compactTitle.classList.contains(railStyles.unreadTitle as string)).toBe(true);
+    expect(screen.queryByTestId("rail-row-unread")).toBeNull();
 
     rerender(
       <RailFlatContext.Provider value={true}>
         <RailRow node={node} info={info()} actions={actions()} />
       </RailFlatContext.Provider>,
     );
-    const flatUnread = screen.getByTestId("rail-row-unread");
-    const flatAge = screen.getByTestId("rail-row-time");
-    expect(Boolean(flatUnread.compareDocumentPosition(flatAge) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-  });
-
-  test("a session with nothing new to read shows no marker", () => {
-    render(<RailRow node={sessionRailNode(apiNode())} info={info()} actions={actions()} />);
+    const flatTitle = screen.getByTestId("rail-row-title");
+    expect(flatTitle.getAttribute("data-unread")).toBe("true");
+    expect(within(flatTitle).getByTestId("rail-row-unread-label")).toBeTruthy();
+    expect(flatTitle.classList.contains(railStyles.unreadTitle as string)).toBe(true);
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
   });
 
-  test("a row that needs you but has been read shows the needs-you dot and no unread marker", () => {
+  test("a session with nothing new to read shows no unread title", () => {
+    render(<RailRow node={sessionRailNode(apiNode())} info={info()} actions={actions()} />);
+    const title = screen.getByTestId("rail-row-title");
+    expect(title.hasAttribute("data-unread")).toBe(false);
+    expect(within(title).queryByTestId("rail-row-unread-label")).toBeNull();
+    expect(title.classList.contains(railStyles.unreadTitle as string)).toBe(false);
+    expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+  });
+
+  test("a row that needs you but has been read shows the needs-you dot and no unread title", () => {
     render(
       <RailRow
         node={sessionRailNode(apiNode({ state: "awaiting", ask_pending: true }))}
@@ -3202,11 +3213,11 @@ describe("unread marker", () => {
         actions={actions()}
       />,
     );
-    expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+    expect(screen.getByTestId("rail-row-title").hasAttribute("data-unread")).toBe(false);
     expect(within(screen.getByTestId("rail-row-signal")).getByRole("img", { name: "Needs you" })).toBeTruthy();
   });
 
-  test("a finished row with new replies shows the unread marker and no status dot", () => {
+  test("a finished row with new replies shows the unread title and no status dot", () => {
     render(
       <RailRow
         node={sessionRailNode(apiNode({ state: "idle" }), { unseen: true })}
@@ -3214,8 +3225,56 @@ describe("unread marker", () => {
         actions={actions()}
       />,
     );
-    expect(screen.getByTestId("rail-row-unread")).toBeTruthy();
+    expect(screen.getByTestId("rail-row-title").getAttribute("data-unread")).toBe("true");
     expect(screen.queryByTestId("rail-row-signal")).toBeNull();
+  });
+
+  test("a section row the shared rule reads as unread bolds too", () => {
+    // No Live stamp on the node: only the shared classifier's verdict can mark
+    // this row, so the provider is what has to reach it.
+    const node = sessionRailNode(
+      apiNode({ state: "idle", turn_ended_at: new Date(Date.now() - 60_000).toISOString(), unseen: true }),
+    );
+    const classify = rowClassifier(
+      [],
+      () => false,
+      () => false,
+    );
+    render(
+      <RailUnreadContext.Provider value={(row) => classify(row).unseen === true}>
+        <RailRow node={node} info={info()} actions={actions()} />
+      </RailUnreadContext.Provider>,
+    );
+    expect(screen.getByTestId("rail-row-title").getAttribute("data-unread")).toBe("true");
+  });
+
+  test("the shared rule never bolds archived, dormant, or working-without-turn-end rows", () => {
+    const nodes = [
+      sessionRailNode(apiNode({ row_id: "project:p1:local:archived", ref: "local:archived", archived: true })),
+      sessionRailNode(apiNode({ row_id: "project:p1:local:dormant", ref: "local:dormant", dormant: true })),
+      sessionRailNode(apiNode({ row_id: "project:p1:local:active", ref: "local:active", state: "active" })),
+    ];
+    const classify = rowClassifier(
+      [],
+      () => false,
+      () => false,
+    );
+    const { container } = render(
+      <RailUnreadContext.Provider value={(row) => classify(row).unseen === true}>
+        {nodes.map((node) => (
+          <RailRow key={node.id} node={node} info={info()} actions={actions()} />
+        ))}
+      </RailUnreadContext.Provider>,
+    );
+    for (const node of nodes) {
+      const row = container.querySelector(`[data-session-ref="${node.session.ref}"]`);
+      expect(row).not.toBeNull();
+      expect(
+        within(row as HTMLElement)
+          .getByTestId("rail-row-title")
+          .hasAttribute("data-unread"),
+      ).toBe(false);
+    }
   });
 });
 

@@ -1,6 +1,6 @@
 import type { NavigationSessionSummary, Source } from "@evener/appwire-client";
 import { errorText, LOCAL_HOST } from "@evener/appwire-client";
-import { keyID, LIVE_BAND_ORDER } from "@evener/appwire-client/state/navigation";
+import { keyID, LIVE_BAND_ORDER, rowClassifier } from "@evener/appwire-client/state/navigation";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -73,7 +73,7 @@ import styles from "./Rail.module.css";
 import { RailCreateButton } from "./RailCreateButton";
 import { RailNavigationActions } from "./RailNavigationActions";
 import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "./RailResizeHandle";
-import { RailFlatContext, RailRow, type RailRowActions } from "./RailRow";
+import { RailFlatContext, RailRow, type RailRowActions, RailUnreadContext } from "./RailRow";
 import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY, TEST_RUNS_SECTION_KEY } from "./railExpansion";
 import { countSessionNodes, createRailFilterContext, filterRailNodes } from "./railFilter";
 import { useHideRailCreateAction, useRailHeaderAction } from "./railHeaderAction";
@@ -625,6 +625,13 @@ function NavigationRail({
     () => railLiveBands(resources.live, resources.needsYou, seen.isSeen),
     [resources.live, resources.needsYou, seen],
   );
+  // Every section reads unread through this one classifier, the same rule
+  // Live's bands are stamped with, so a session bolds under a project or pin
+  // exactly as it does in a band.
+  const railUnread = useMemo(() => {
+    const classify = rowClassifier(resources.needsYou, seen.isSeen, () => false);
+    return (row: NavigationSessionSummary) => classify(row).unseen === true;
+  }, [resources.needsYou, seen]);
   // A row that changes band is unmounted and mounted again under its new
   // fold, which would close a dialog opened from its menu and discard what
   // the reader typed there. While a row's own dialog is open the bands hold
@@ -1140,208 +1147,210 @@ function NavigationRail({
       : `${CLASS.rail} ${CLASS.parentScrollRail}`
     : CLASS.rail;
   return (
-    <div
-      className={railClassName}
-      ref={railRef}
-      data-testid="rail"
-      data-sidebar-rail
-      style={width === undefined ? undefined : ({ [RAIL_WIDTH_PROPERTY]: `${width}px` } as CSSProperties)}
-    >
-      {width !== undefined && onWidthChange && (
-        <RailResizeHandle width={width} onCommit={onWidthChange} railRef={railRef} />
-      )}
-      {(showBrand || isMobile) && (
-        <div className={CLASS.header} data-testid="rail-header">
-          {showBrand && (
-            <div data-testid="rail-brand" className={CLASS.brand}>
-              <EvenerMark className={CLASS.mark} testId="rail-mark" />
-              {!iPhoneHost() && (
-                <span data-testid="rail-wordmark" className={CLASS.wordmark}>
-                  evener
-                </span>
-              )}
-              <div className={CLASS.brandActions}>
-                <RailNavigationActions />
-                {onHide ? (
+    <RailUnreadContext.Provider value={railUnread}>
+      <div
+        className={railClassName}
+        ref={railRef}
+        data-testid="rail"
+        data-sidebar-rail
+        style={width === undefined ? undefined : ({ [RAIL_WIDTH_PROPERTY]: `${width}px` } as CSSProperties)}
+      >
+        {width !== undefined && onWidthChange && (
+          <RailResizeHandle width={width} onCommit={onWidthChange} railRef={railRef} />
+        )}
+        {(showBrand || isMobile) && (
+          <div className={CLASS.header} data-testid="rail-header">
+            {showBrand && (
+              <div data-testid="rail-brand" className={CLASS.brand}>
+                <EvenerMark className={CLASS.mark} testId="rail-mark" />
+                {!iPhoneHost() && (
+                  <span data-testid="rail-wordmark" className={CLASS.wordmark}>
+                    evener
+                  </span>
+                )}
+                <div className={CLASS.brandActions}>
+                  <RailNavigationActions />
+                  {onHide ? (
+                    <IconButton
+                      data-rail-toggle=""
+                      label="Hide sidebar"
+                      icon={<SidebarIcon />}
+                      variant="quiet"
+                      size="md"
+                      onClick={onHide}
+                    />
+                  ) : (
+                    headerAction
+                  )}
+                </div>
+              </div>
+            )}
+            {isMobile && (
+              <div className={CLASS.filterRow}>
+                <Input
+                  ref={filterInputRef}
+                  type="text"
+                  role="searchbox"
+                  fill
+                  value={filterQuery}
+                  onChange={(event) => updateFilterQuery(event.target.value)}
+                  onKeyDown={handleFilterKeyDown}
+                  placeholder="Filter sessions…"
+                  aria-label="Filter sessions"
+                  autoComplete="off"
+                  data-testid="rail-filter"
+                />
+                {filterQuery.length > 0 && (
                   <IconButton
-                    data-rail-toggle=""
-                    label="Hide sidebar"
-                    icon={<SidebarIcon />}
+                    data-testid="rail-filter-clear"
+                    label="Clear filter"
+                    icon={<CloseIcon />}
                     variant="quiet"
-                    size="md"
-                    onClick={onHide}
+                    size="sm"
+                    onClick={clearFilter}
                   />
-                ) : (
-                  headerAction
                 )}
               </div>
-            </div>
-          )}
-          {isMobile && (
-            <div className={CLASS.filterRow}>
-              <Input
-                ref={filterInputRef}
-                type="text"
-                role="searchbox"
-                fill
-                value={filterQuery}
-                onChange={(event) => updateFilterQuery(event.target.value)}
-                onKeyDown={handleFilterKeyDown}
-                placeholder="Filter sessions…"
-                aria-label="Filter sessions"
-                autoComplete="off"
-                data-testid="rail-filter"
-              />
-              {filterQuery.length > 0 && (
-                <IconButton
-                  data-testid="rail-filter-clear"
-                  label="Clear filter"
-                  icon={<CloseIcon />}
-                  variant="quiet"
-                  size="sm"
-                  onClick={clearFilter}
-                />
-              )}
-            </div>
-          )}
-        </div>
-      )}
-      {/* The rail's clock (railNow.tsx): rows derive their relative stamps from
+            )}
+          </div>
+        )}
+        {/* The rail's clock (railNow.tsx): rows derive their relative stamps from
           it. It wraps the tree only - the header and the dialogs render no
           clock-derived value - so clock-derived chrome added later has to move
           inside this boundary to tick. */}
-      <RailTickProvider>
-        <div className={parentOwnsScroll ? `${CLASS.body} ${CLASS.parentScrollBody}` : CLASS.body} ref={bodyRef}>
-          {loading && !displayed && <Skeleton lines={6} />}
-          {!loading && !displayed && loadError && (
-            <EmptyState
-              title="Couldn't load sessions"
-              hint={loadError}
-              action={
-                <Button size="sm" onClick={() => void navigationStore.getState().loadManifest()}>
-                  Retry
-                </Button>
-              }
-            />
-          )}
-          {!loading && !displayed && !loadError && manifest && (
-            <EmptyState title="No sessions yet" hint="Start one with the button below." />
-          )}
-          {displayed && !hasFilteredMatches && (
-            <div role="status">
+        <RailTickProvider>
+          <div className={parentOwnsScroll ? `${CLASS.body} ${CLASS.parentScrollBody}` : CLASS.body} ref={bodyRef}>
+            {loading && !displayed && <Skeleton lines={6} />}
+            {!loading && !displayed && loadError && (
               <EmptyState
-                size="compact"
-                reason="empty"
-                title="No matching sessions"
-                hint="Try another title, status, or project."
+                title="Couldn't load sessions"
+                hint={loadError}
                 action={
-                  <Button variant="link" size="sm" onClick={clearFilter}>
-                    Clear filter
+                  <Button size="sm" onClick={() => void navigationStore.getState().loadManifest()}>
+                    Retry
                   </Button>
                 }
               />
-            </div>
-          )}
-          {displayed && hasFilteredMatches && (
-            <>
-              <RailSection
-                title="Live"
-                nodes={visibleLiveNodes}
-                open={sectionOpen(LIVE_SECTION_KEY, true)}
-                onToggleOpen={() => toggleSection(LIVE_SECTION_KEY, true)}
-                onToggle={handleToggle}
-                onActivate={handleActivate}
-                actions={rowActions}
-                isRowSelected={isRowSelected}
-                projectRetryCallback={projectRetryCallback}
-              />
-              {visiblePinSections.map(({ section, nodes }) => (
-                <PinnedRailSection
-                  key={section.id}
-                  section={section}
-                  nodes={nodes}
-                  open={sectionOpen(pinSectionDisclosureID(section.id), true)}
-                  onToggleOpen={() => toggleSection(pinSectionDisclosureID(section.id), true)}
-                  onRename={() => pinSectionDialogs.openRename(section)}
-                  onDelete={() => void pinSectionDialogs.requestDelete(section)}
+            )}
+            {!loading && !displayed && !loadError && manifest && (
+              <EmptyState title="No sessions yet" hint="Start one with the button below." />
+            )}
+            {displayed && !hasFilteredMatches && (
+              <div role="status">
+                <EmptyState
+                  size="compact"
+                  reason="empty"
+                  title="No matching sessions"
+                  hint="Try another title, status, or project."
+                  action={
+                    <Button variant="link" size="sm" onClick={clearFilter}>
+                      Clear filter
+                    </Button>
+                  }
+                />
+              </div>
+            )}
+            {displayed && hasFilteredMatches && (
+              <>
+                <RailSection
+                  title="Live"
+                  nodes={visibleLiveNodes}
+                  open={sectionOpen(LIVE_SECTION_KEY, true)}
+                  onToggleOpen={() => toggleSection(LIVE_SECTION_KEY, true)}
                   onToggle={handleToggle}
                   onActivate={handleActivate}
                   actions={rowActions}
                   isRowSelected={isRowSelected}
                   projectRetryCallback={projectRetryCallback}
                 />
-              ))}
-              {hostGrouping && !filtering && (
-                <div className={CLASS.organizeRow}>
-                  <OrganizeByControl mode={grouping} onChange={setGrouping} />
-                </div>
-              )}
-              <RailSection
-                title={projectsTier.title}
-                nodes={visibleProjectsNodes}
-                open={sectionOpen(PROJECTS_SECTION_KEY, true)}
-                onToggleOpen={() => toggleSection(PROJECTS_SECTION_KEY, true)}
-                onToggle={handleToggle}
-                onActivate={handleActivate}
-                actions={rowActions}
-                isRowSelected={isRowSelected}
-                projectRetryCallback={projectRetryCallback}
-              />
-              <RailSection
-                title="Test runs"
-                nodes={visibleTestRunNodes}
-                open={sectionOpen(TEST_RUNS_SECTION_KEY, true)}
-                onToggleOpen={() => toggleSection(TEST_RUNS_SECTION_KEY, true)}
-                onToggle={handleToggle}
-                onActivate={handleActivate}
-                actions={rowActions}
-                isRowSelected={isRowSelected}
-                projectRetryCallback={projectRetryCallback}
-              />
-              {visibleArchivedNodes.length > 0 && (
-                <RailSectionShell
-                  label={`Archived sessions (${filtering ? countSessionNodes(visibleArchivedNodes) : archivedCount(resources.archivedProjects, unarchived)})`}
-                  eyebrow
-                  open={sectionOpen(ARCHIVED_SECTION_KEY, false)}
-                  onToggleOpen={() => toggleSection(ARCHIVED_SECTION_KEY, false)}
-                  nodes={visibleArchivedNodes}
+                {visiblePinSections.map(({ section, nodes }) => (
+                  <PinnedRailSection
+                    key={section.id}
+                    section={section}
+                    nodes={nodes}
+                    open={sectionOpen(pinSectionDisclosureID(section.id), true)}
+                    onToggleOpen={() => toggleSection(pinSectionDisclosureID(section.id), true)}
+                    onRename={() => pinSectionDialogs.openRename(section)}
+                    onDelete={() => void pinSectionDialogs.requestDelete(section)}
+                    onToggle={handleToggle}
+                    onActivate={handleActivate}
+                    actions={rowActions}
+                    isRowSelected={isRowSelected}
+                    projectRetryCallback={projectRetryCallback}
+                  />
+                ))}
+                {hostGrouping && !filtering && (
+                  <div className={CLASS.organizeRow}>
+                    <OrganizeByControl mode={grouping} onChange={setGrouping} />
+                  </div>
+                )}
+                <RailSection
+                  title={projectsTier.title}
+                  nodes={visibleProjectsNodes}
+                  open={sectionOpen(PROJECTS_SECTION_KEY, true)}
+                  onToggleOpen={() => toggleSection(PROJECTS_SECTION_KEY, true)}
                   onToggle={handleToggle}
                   onActivate={handleActivate}
                   actions={rowActions}
                   isRowSelected={isRowSelected}
                   projectRetryCallback={projectRetryCallback}
                 />
-              )}
-            </>
-          )}
-          {/* The session list's floating New-session action. Last child of the
+                <RailSection
+                  title="Test runs"
+                  nodes={visibleTestRunNodes}
+                  open={sectionOpen(TEST_RUNS_SECTION_KEY, true)}
+                  onToggleOpen={() => toggleSection(TEST_RUNS_SECTION_KEY, true)}
+                  onToggle={handleToggle}
+                  onActivate={handleActivate}
+                  actions={rowActions}
+                  isRowSelected={isRowSelected}
+                  projectRetryCallback={projectRetryCallback}
+                />
+                {visibleArchivedNodes.length > 0 && (
+                  <RailSectionShell
+                    label={`Archived sessions (${filtering ? countSessionNodes(visibleArchivedNodes) : archivedCount(resources.archivedProjects, unarchived)})`}
+                    eyebrow
+                    open={sectionOpen(ARCHIVED_SECTION_KEY, false)}
+                    onToggleOpen={() => toggleSection(ARCHIVED_SECTION_KEY, false)}
+                    nodes={visibleArchivedNodes}
+                    onToggle={handleToggle}
+                    onActivate={handleActivate}
+                    actions={rowActions}
+                    isRowSelected={isRowSelected}
+                    projectRetryCallback={projectRetryCallback}
+                  />
+                )}
+              </>
+            )}
+            {/* The session list's floating New-session action. Last child of the
               scroll body across desktop, tablet, and mobile so its sticky row
               pins to whichever box owns scrolling while rows scroll beneath it
               and clear it at maximum scroll. */}
-          {!hideCreateAction && (
-            <div className={CLASS.newSessionRow}>
-              <RailCreateButton
-                onCreate={() => {
-                  dismissNavigationChrome?.();
-                  navigate("/new");
-                }}
-              />
-            </div>
-          )}
-        </div>
-      </RailTickProvider>
-      {pinSectionDialogs.dialogs}
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        title="Delete project?"
-        confirmLabel="Delete"
-        onConfirm={() => void confirmDelete()}
-        onCancel={closeDeleteDialog}
-      >
-        {deleteTarget &&
-          `Permanently delete every session in "${deleteTarget.name}", including their subagents? This removes their transcripts and cannot be undone.`}
-      </ConfirmDialog>
-    </div>
+            {!hideCreateAction && (
+              <div className={CLASS.newSessionRow}>
+                <RailCreateButton
+                  onCreate={() => {
+                    dismissNavigationChrome?.();
+                    navigate("/new");
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </RailTickProvider>
+        {pinSectionDialogs.dialogs}
+        <ConfirmDialog
+          open={deleteTarget !== null}
+          title="Delete project?"
+          confirmLabel="Delete"
+          onConfirm={() => void confirmDelete()}
+          onCancel={closeDeleteDialog}
+        >
+          {deleteTarget &&
+            `Permanently delete every session in "${deleteTarget.name}", including their subagents? This removes their transcripts and cannot be undone.`}
+        </ConfirmDialog>
+      </div>
+    </RailUnreadContext.Provider>
   );
 }
 
