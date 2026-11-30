@@ -71,10 +71,10 @@ const LEADING: { label: string; leadingClass: string }[] = [
 // The label is <token suffix> <resolved px>: each --rhythm-* step aliases
 // a --space-* value, and the bar beside it is exactly that tall.
 const RHYTHM: { label: string; barClass: string }[] = [
-  { label: "rhythm-line 4", barClass: CLASS.barLine },
-  { label: "rhythm-item 8", barClass: CLASS.barItem },
-  { label: "rhythm-group 16", barClass: CLASS.barGroup },
-  { label: "rhythm-exchange 24", barClass: CLASS.barExchange },
+  { label: "rhythm-line 2", barClass: CLASS.barLine },
+  { label: "rhythm-item 4", barClass: CLASS.barItem },
+  { label: "rhythm-group 8", barClass: CLASS.barGroup },
+  { label: "rhythm-exchange 16", barClass: CLASS.barExchange },
 ];
 
 // 600 characters of ordinary prose - long enough that the two measures

@@ -544,6 +544,7 @@ async function measureCollapsedChips(page) {
     "hydrated session pane in desktop workspace",
   );
   const createButtonClearance = await measureCreateButtonRowClearance(send, "desktop-rail");
+  const expandedMark = await readSelectorRect(send, '[data-testid="rail-mark"]');
   await clickControl(send, '[data-testid="rail-brand"] button[aria-label="Hide sidebar"]');
   await waitForDom(
     send,
@@ -675,17 +676,18 @@ async function measureCollapsedChips(page) {
       };
     })()`,
   );
-  return { single, split, spawn, createButtonClearance };
+  return { single, split, spawn, createButtonClearance, expandedMark };
 }
 
 function assertCollapsedChips(result, label) {
   const failures = [...assertCreateButtonRowClearance(result.createButtonClearance).map((f) => `${label}: ${f}`)];
-  const { single, split, spawn } = result;
+  const { single, split, spawn, expandedMark } = result;
   const w = single.viewport.width;
   const expectedInset = single.viewport.coarse ? 60 : 56;
-  // --speaker-avatar-size (24px) + --space-2 (8px), matching AppShell.module.css --collapsed-rail-inset.
-  const COLLAPSED_MARK_RESERVE = 32;
-  const expectedRailInset = expectedInset + COLLAPSED_MARK_RESERVE;
+  // --speaker-avatar-size (24px) + --space-2 (8px) + --collapsed-rail-leading-extra (4px desktop / 8px coarse).
+  const COLLAPSED_MARK_RESERVE_FINE = 36;
+  const COLLAPSED_MARK_RESERVE_COARSE = 40;
+  const expectedRailInset = expectedInset + (single.viewport.coarse ? COLLAPSED_MARK_RESERVE_COARSE : COLLAPSED_MARK_RESERVE_FINE);
   if (!single.content || !single.workspace || Math.abs(single.workspace.width - single.content.width) > 1) {
     failures.push(`${label}: workspaceColumn does not span .content: ${JSON.stringify({ content: single.content, workspace: single.workspace })}`);
   }
@@ -731,6 +733,8 @@ function assertCollapsedChips(result, label) {
   if (single.collapsedMark.right > single.showSidebar.left + 0.5) {
     failures.push(`${label}: collapsed Evener mark overlaps Show sidebar: ${JSON.stringify({ collapsedMark: single.collapsedMark, showSidebar: single.showSidebar })}`);
   }
+  const collapsedMarkError = markDriftError(`${label}: collapsed Evener mark`, single.collapsedMark, expandedMark, { anchorLeft: MARK_ANCHOR_LEFT });
+  if (collapsedMarkError) failures.push(collapsedMarkError);
   if (single.showSidebar.right > single.title.left + 0.5) {
     failures.push(`${label}: Show sidebar overlaps header title: ${JSON.stringify({ showSidebar: single.showSidebar, title: single.title })}`);
   }
@@ -1632,6 +1636,8 @@ async function measureTabletSplit(page) {
       pane: box(pane),
       topbar: box(topbar),
       topbarInPane: Boolean(pane && topbar && pane.contains(topbar)),
+      railMark: box(document.querySelector('[data-testid="rail-mark"]')),
+      topbarMark: box(topbar?.querySelector('[data-testid="topbar-mark"]') ?? null),
       title: box(title),
       trailing: box(overview?.parentElement ?? null),
       overview: box(overview),
@@ -2194,16 +2200,21 @@ function assertTabletSplit(result) {
   ) {
     failures.push(`tablet collapsed toggle must move into topbar leading edge: ${JSON.stringify(collapsed)}`);
   }
+  const tabletMarkError = markDriftError("tablet collapsed Evener mark", collapsed.topbarMark, open.railMark, {
+    anchorLeft: MARK_ANCHOR_LEFT,
+  });
+  if (tabletMarkError) failures.push(tabletMarkError);
   if (
     !collapsed.toggle ||
-    collapsed.toggle.left < collapsed.pane.left - 1 ||
-    collapsed.toggle.left > collapsed.pane.left + 20 ||
+    !collapsed.topbarMark ||
+    collapsed.toggle.left < collapsed.topbarMark.right - 0.5 ||
+    collapsed.toggle.left > collapsed.topbarMark.right + 12 ||
     collapsed.toggle.right > collapsed.title.left + 0.5 ||
     !collapsed.toggleHit ||
     collapsed.title.height <= 0
   ) {
     failures.push(
-      `tablet collapsed toggle overlaps or escapes leading conversation edge: ${JSON.stringify({ toggle: collapsed.toggle, title: collapsed.title, toggleHit: collapsed.toggleHit })}`,
+      `tablet collapsed toggle overlaps or escapes leading conversation edge: ${JSON.stringify({ mark: collapsed.topbarMark, toggle: collapsed.toggle, title: collapsed.title, toggleHit: collapsed.toggleHit })}`,
     );
   }
   if (open.toggleExpanded !== "true" || collapsed.toggleExpanded !== "false" || reopened.toggleExpanded !== "true") {
@@ -2344,6 +2355,31 @@ const LONG_VALUES = [
   `/work/${"directorysegment".repeat(12)}/session`,
 ];
 const LONG_LINK_URL = `https://artifacts.example.test/p/${"linksegment".repeat(8)}/final-suffix`;
+
+const MARK_ANCHOR_LEFT = 16;
+
+function readSelectorRect(send, selector) {
+  return evaluate(
+    send,
+    `(() => {
+      const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
+      return r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null;
+    })()`,
+  );
+}
+
+function markDriftError(label, actual, baseline, { anchorLeft = null } = {}) {
+  if (
+    !actual ||
+    !baseline ||
+    (anchorLeft !== null && Math.abs(actual.left - anchorLeft) > 1) ||
+    Math.abs(actual.left - baseline.left) > 1 ||
+    Math.abs(actual.top - baseline.top) > 1
+  ) {
+    return `${label} (${JSON.stringify(actual)}) drifted from baseline (${JSON.stringify(baseline)})`;
+  }
+  return null;
+}
 
 async function waitForDom(send, expression, label) {
   // Presence predicates can return DOM nodes, which must not cross CDP by value.
@@ -3828,6 +3864,48 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
       if (drawerLeaks.inListNewSession || drawerLeaks.hasDialogHeader) {
         throw new Error(`Duo ${edge} drawer leaked in-list create or dialog header: ${JSON.stringify(drawerLeaks)}`);
       }
+      const drawerMark = await readSelectorRect(send, '[role="dialog"] [data-testid="drawer-mark"]');
+      // Swiping up in the compact drawer must keep the compact brand strip
+      // pinned at its top inset, and a short filtered list must not overflow
+      // by the strip's height.
+      const scrollBehavior = await evaluate(
+        send,
+        `(async () => {
+          const rail = document.querySelector('[role="dialog"] [data-testid="rail"]');
+          const mark = document.querySelector('[role="dialog"] [data-testid="drawer-mark"]');
+          const filter = document.querySelector('[role="dialog"] [data-testid="rail-filter"]');
+          let scroller = rail?.parentElement ?? null;
+          while (scroller && scroller !== document.body && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)) {
+            scroller = scroller.parentElement;
+          }
+          if (!scroller || !mark || !filter) return { missing: true };
+          const beforeTop = mark.getBoundingClientRect().top;
+          scroller.scrollTop = scroller.scrollHeight;
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const scrolledTop = mark.getBoundingClientRect().top;
+          const actualScrollTop = scroller.scrollTop;
+          const fullClientHeight = scroller.clientHeight;
+          scroller.scrollTop = 0;
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(filter, 'no-such-session-xyz');
+          filter.dispatchEvent(new Event('input', { bubbles: true }));
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const shortScrollHeight = scroller.scrollHeight;
+          const shortClientHeight = scroller.clientHeight;
+          setter.call(filter, '');
+          filter.dispatchEvent(new Event('input', { bubbles: true }));
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return { beforeTop, scrolledTop, actualScrollTop, fullClientHeight, shortScrollHeight, shortClientHeight };
+        })()`,
+      );
+      if (
+        scrollBehavior.missing ||
+        scrollBehavior.actualScrollTop <= scrollBehavior.fullClientHeight ||
+        Math.abs(scrollBehavior.scrolledTop - scrollBehavior.beforeTop) > 1 ||
+        scrollBehavior.shortScrollHeight > scrollBehavior.shortClientHeight + 1
+      ) {
+        throw new Error(`Duo ${edge} compact drawer sticky/short-list scroll failed: ${JSON.stringify(scrollBehavior)}`);
+      }
 
       await clickControl(send, drawerSessionsSel);
       await waitForDom(
@@ -3836,6 +3914,9 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
         `Duo ${edge} Welcome gutter`,
       );
       await settleFiniteAnimations(send);
+      const welcomeMark = await readSelectorRect(send, '[data-testid="topbar-mark"]');
+      const duoOuterMarkError = markDriftError(`Duo ${edge} drawer mark`, drawerMark, welcomeMark);
+      if (duoOuterMarkError) throw new Error(duoOuterMarkError);
       const welcomeSessions = await evaluate(send, readCenter(workspaceSessionsSel));
       assertGutterCenter(`outer ${edge} Welcome Sessions`, welcomeSessions, drawerSessions, minLeft, maxRight);
 
@@ -3943,6 +4024,7 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
     await waitForDom(send, `Boolean(document.querySelector(${JSON.stringify(workspaceOverviewSel)}))`, "Duo landscape gutter Overview");
     await settleFiniteAnimations(send);
     const boardOpen = await evaluate(send, readCenter(workspaceBoardSel));
+    const landscapeRailMark = await readSelectorRect(send, '[data-testid="rail-mark"]');
     const workspaceOverview = await evaluate(send, readCenter(workspaceOverviewSel));
     const inRailBrand = await evaluate(send, `Boolean(document.querySelector('[data-testid="rail-brand"] [data-testid="board-toggle"]'))`);
     assertGutterCenter("landscape open Board", boardOpen, null, minLeft, maxRight);
@@ -3955,6 +4037,11 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
     await waitForDom(send, `document.querySelector('[data-testid="board-split"]')?.getAttribute('data-board') === 'collapsed'`, "Duo landscape board collapsed");
     await settleFiniteAnimations(send);
     const boardCollapsed = await evaluate(send, readCenter(workspaceBoardSel));
+    const landscapeCollapsedMark = await readSelectorRect(send, '[data-testid="topbar-mark"]');
+    const landscapeMarkError = markDriftError("Duo landscape collapsed topbar mark", landscapeCollapsedMark, landscapeRailMark, {
+      anchorLeft: MARK_ANCHOR_LEFT,
+    });
+    if (landscapeMarkError) throw new Error(landscapeMarkError);
     assertGutterCenter("landscape collapsed Board", boardCollapsed, boardOpen, minLeft, maxRight);
     if (boardCollapsed.pressed !== "false") {
       throw new Error(`Duo landscape collapsed Board aria-pressed=${boardCollapsed.pressed}, want false`);

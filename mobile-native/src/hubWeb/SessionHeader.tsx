@@ -176,6 +176,22 @@ export function SessionHeader({ header, glass, palette, onAction }: HeaderProps 
 			</Pressable>
 		);
 	}
+	let leadingMark: React.ReactNode = null;
+	if (!header.collapsed) {
+		leadingMark = (
+			<View
+				testID="native-topbar-mark"
+				accessibilityElementsHidden
+				importantForAccessibility="no-hide-descendants"
+				style={[styles.mark, { backgroundColor: palette.accentFill }]}
+			>
+				<View style={[styles.markBar, { backgroundColor: palette.onFill }]} />
+				<View style={[styles.markBar, { backgroundColor: palette.onFill }]} />
+			</View>
+		);
+	} else if (header.leading) {
+		leadingMark = <View pointerEvents="none" style={styles.mark} />;
+	}
 	return (
 		<View
 			pointerEvents="box-none"
@@ -187,26 +203,18 @@ export function SessionHeader({ header, glass, palette, onAction }: HeaderProps 
 				},
 			]}
 		>
-			{header.leading && (
-				<GlassControlGroup glass={glass} palette={palette}>
-					{control(header.leading)}
-				</GlassControlGroup>
-			)}
+			<View pointerEvents="box-none" style={styles.leadingCluster}>
+				{leadingMark}
+				{header.leading && (
+					<GlassControlGroup glass={glass} palette={palette}>
+						{control(header.leading)}
+					</GlassControlGroup>
+				)}
+			</View>
 			{!header.collapsed && (
-				<View style={styles.identity}>
-					<View
-						testID="native-topbar-mark"
-						accessibilityElementsHidden
-						importantForAccessibility="no-hide-descendants"
-						style={[styles.mark, { backgroundColor: palette.accentFill }]}
-					>
-						<View style={[styles.markBar, { backgroundColor: palette.onFill }]} />
-						<View style={[styles.markBar, { backgroundColor: palette.onFill }]} />
-					</View>
-					<Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: palette.inkHi }]}>
-						{header.title}
-					</Text>
-				</View>
+				<Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: palette.inkHi }]}>
+					{header.title}
+				</Text>
 			)}
 			<GlassControlGroup glass={glass} palette={palette}>
 				{control("find")}
@@ -225,10 +233,11 @@ const styles = StyleSheet.create({
 		flexDirection: "row",
 		alignItems: "center",
 		justifyContent: "space-between",
-		paddingHorizontal: 8,
-		gap: 10,
+		paddingLeft: 16,
+		paddingRight: 8,
+		gap: 8,
 	},
-	identity: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 },
+	leadingCluster: { flexDirection: "row", alignItems: "center", gap: 8 },
 	mark: {
 		width: 24,
 		height: 24,

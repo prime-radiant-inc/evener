@@ -353,8 +353,11 @@ renderer rather than becoming a second prose summary.
 
 **Group routine work by spacing and alignment.** Leave the page visible between calls,
 with no card or vertical line around the run. A prose or notification row breaks the
-run. Intent groups and calls inside a turn share their [row insets](../../cmd/evener-hub/frontend/src/styles/surface.module.css)
-on desktop and phone.
+run. Keep the action divider even for a single call. Its hairline header has 2px of
+vertical padding per edge, and its open body starts at the header's bottom. A collapsed
+Thought takes only the space its disclosure needs. On narrow screens and coarse pointers,
+each disclosure and separate Open control owns at least 44px in the layout, including Open
+on a wrapped summary's last line. Let larger text and expanded evidence grow the row.
 
 Keep each kind icon at the head of its row. A failed call gets a quiet `--surface-1`
 band and its failure glyph even while collapsed. Opening evidence reveals it directly
@@ -546,13 +549,14 @@ wordmark never truncates: the row is sized to fit at the 200px sidebar minimum, 
 mark's gap to the wordmark tightens. No rule closes the header: it
 shares the rail's one surface with the tree, and the first section's eyebrow does the
 dividing. The rail names the product once; it does not also print the hub's advertised
-server name, which is the constant `evener-hub` on every hub. Whenever the docked rail or
-tablet board is hidden, the shared decorative `EvenerMark` tile stays visible at the top
-left: leading `Show sidebar` in the desktop/wide-tablet collapsed chip (`--collapsed-rail-inset`
-widens horizontally while keeping the header band at `--collapsed-chip-inset`), beside the
-leading control in `StackHost`'s top bar (fading with the title while the reading bar
-collapses), and leading the filter input inside the phone/Duo Sessions drawer, which uses
-its Sheet header instead of the full brand row.
+server name, which is the constant `evener-hub` on every hub. Whenever the docked rail or tablet board is hidden, the shared decorative `EvenerMark`
+tile stays anchored at the same far top-left corner (`x = 16px`, row 1) ahead of
+navigation controls: leading `Show sidebar` in the desktop/wide-tablet collapsed chip
+(`--collapsed-rail-inset` widens horizontally while keeping the header band at
+`--collapsed-chip-inset`), leading the top bar in `StackHost` and native iPhone
+`SessionHeader` (fading with the title while the reading bar collapses), and leading the
+Sessions drawer's top row via `Sheet`'s `headerLeading` prop (or the compact brand strip
+on edge-gutter Duo drawers) instead of sitting beside the filter input.
 
 **Rail rows.** Compact rows sit one `--space-2` in from both rail edges and use `--radius-control` corners. Hover is the `--hover-1` wash
 and a press is `--hover-2`. The selected row, the session the workspace is showing, lifts
@@ -842,12 +846,11 @@ clear of, `max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset, 0px))`:
 0 off a phone, and it yields as the on-screen keyboard rises so a dock spends
 the band once rather than padding under it.
 
-**Vertical rhythm** is four named steps over that same grid, so the transcript has a vocabulary
-for how far apart two things sit: `--rhythm-line` (4px, inside one item, an intent line above
-its call), `--rhythm-item` (8px, between items in a run of tool calls), `--rhythm-group` (16px,
-between a run and the next speaker header, and above a turn footer) and `--rhythm-exchange`
-(24px, above a user message). `src/styles/rhythm.test.ts` pins each step to the site that names
-it.
+**Transcript rhythm** is four named steps over that same grid: `--rhythm-line` (2px, inside
+one item), `--rhythm-item` (4px, between related items), `--rhythm-group` (8px, at a group
+boundary) and `--rhythm-exchange` (16px, before a new exchange). These are gaps, not control
+heights. `src/styles/rhythm.test.ts` checks where the steps are used, and the
+`transcript-spacing` browser guard measures the messages and the bars in `/dev/type`.
 
 **`--session-measure` is the app's one reading measure**: 44rem (704px; actual character count depends on the face and preference), declared on `<body>` and raised to 64rem under
 `<body data-transcript-measure="wide">`. Settings → Theme → Transcript width is what writes that

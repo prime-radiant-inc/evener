@@ -36,9 +36,12 @@ type HostPlanFacts struct {
 // bound on its write half — belongs to the slice that ships
 // evener/host/running; this is only the value a plan binds.
 type HostRuntimeProbe struct {
-	Version          string
-	RunningHealthy   bool
-	ProcessStartTime *time.Time
+	Version            string
+	RunningHealthy     bool
+	ProcessStartTime   *time.Time
+	LaunchPath         string
+	ResolvedLaunchPath string
+	RestartSupported   bool
 }
 
 // Revision is §1's factsRevision: the canonical digest of every preflight field

@@ -63,6 +63,12 @@
   container: railheader / inline-size;
 }
 
+@media (max-width: 899px), (any-pointer: coarse) {
+  .header {
+    padding-top: var(--space-2);
+  }
+}
+
 /* One row: the mark and wordmark lead and the actions sit hard right. The
  * wordmark's own auto margin pushes the actions over, so the row needs no
  * spacer element, and align-items centers its text against the 32px icon
@@ -129,7 +135,7 @@
 .filterRow {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
 }
 
 .body {
@@ -164,6 +170,14 @@
    * the New-session row glues into; long content grows past it because
    * min-height does not cap. */
   min-height: 100%;
+}
+
+/* When an external edge gutter or system toolbar owns New session, no in-list
+ * create button needs pinning to the bottom; drop the 100% floor so a sticky
+ * compact brand strip above the rail does not introduce phantom scroll range. */
+.parentScrollRailCompact {
+  flex: 1 0 auto;
+  min-height: 0;
 }
 
 .parentScrollBody {

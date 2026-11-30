@@ -43,6 +43,9 @@ export interface OverlayPanelProps {
   open: boolean;
   onClose: () => void;
   title: string;
+  /** Decorative leading content anchored at the start of the header row,
+   * ahead of any leading dismiss control and title. */
+  headerLeading?: ReactNode;
   /** Internal seam: Sheet actions and Close share a row with the title. */
   headerActions?: ReactNode;
   /** Omits the visible header and Close button while keeping the dialog's
@@ -98,6 +101,8 @@ const CLASS = {
   headerWithActions: requireClass(styles.headerWithActions, "dialog.module.css", "headerWithActions"),
   headerTrailingDismiss: requireClass(styles.headerTrailingDismiss, "dialog.module.css", "headerTrailingDismiss"),
   headerLeadingDismiss: requireClass(styles.headerLeadingDismiss, "dialog.module.css", "headerLeadingDismiss"),
+  headerWithLeading: requireClass(styles.headerWithLeading, "dialog.module.css", "headerWithLeading"),
+  headerLeading: requireClass(styles.headerLeading, "dialog.module.css", "headerLeading"),
   leadingDismiss: requireClass(styles.leadingDismiss, "dialog.module.css", "leadingDismiss"),
   headerActions: requireClass(styles.headerActions, "dialog.module.css", "headerActions"),
   title: requireClass(styles.title, "dialog.module.css", "title"),
@@ -120,6 +125,7 @@ export function OverlayPanel({
   open,
   onClose,
   title,
+  headerLeading,
   headerActions,
   hideHeader = false,
   dismissControl,
@@ -175,6 +181,7 @@ export function OverlayPanel({
   // mid-exit.
   const shown = useShownWhileClosing(open, {
     title,
+    headerLeading,
     headerActions,
     hideHeader,
     dismissControl,
@@ -204,6 +211,7 @@ export function OverlayPanel({
 
   if (!mounted) return null;
   const closing = phase === "closing";
+  const hasHeaderLeading = Boolean(shown.headerLeading);
   const hasHeaderActions = Boolean(shown.headerActions);
   const leadingDismiss = shown.dismissControl?.placement === "leading";
   const customDismiss = shown.dismissControl !== undefined;
@@ -214,7 +222,9 @@ export function OverlayPanel({
       : hasHeaderActions
         ? CLASS.headerWithActions
         : undefined;
-  const headerClass = [CLASS.header, headerClassName, headerLayoutClass].filter(Boolean).join(" ");
+  const headerClass = [CLASS.header, headerClassName, headerLayoutClass, hasHeaderLeading && CLASS.headerWithLeading]
+    .filter(Boolean)
+    .join(" ");
   const heading = (
     <h2 id={titleId} className={shown.hideHeader ? CLASS.visuallyHidden : CLASS.title}>
       {shown.title}
@@ -296,6 +306,7 @@ export function OverlayPanel({
             heading
           ) : (
             <header className={headerClass} {...headerProps}>
+              {hasHeaderLeading && <span className={CLASS.headerLeading}>{shown.headerLeading}</span>}
               {leadingDismiss && <span className={CLASS.leadingDismiss}>{closeButton}</span>}
               {heading}
               {(hasHeaderActions || (!leadingDismiss && customDismiss)) && (

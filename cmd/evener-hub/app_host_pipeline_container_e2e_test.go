@@ -196,7 +196,14 @@ func runHostPipelineEndpointCase(t *testing.T, endpointCase hostPipelineEndpoint
 		configPath = home + "/.config/evener/hub.toml"
 	}
 	root := hostDir + "/state"
-	want := hostPipelineEndpointWant{binary: runTarget, config: configPath, root: root, listen: addr, source: "config", version: version}
+	initialVersion := version
+	if endpointCase.upgradeFromPrev {
+		initialVersion = "0000001"
+		if initialVersion == version {
+			initialVersion = "0000002"
+		}
+	}
+	want := hostPipelineEndpointWant{binary: runTarget, config: configPath, root: root, listen: addr, source: "config", version: initialVersion}
 	if endpointCase.bootstrap {
 		want.source = "flag"
 	}
@@ -252,9 +259,30 @@ func runHostPipelineEndpointCase(t *testing.T, endpointCase hostPipelineEndpoint
 	if disposableContainer {
 		host.writeFile(marker, []byte(markerContents))
 		unrelatedWant, unrelatedBefore = startHostPipelineUnrelated(t, host, staged, hostDir, version)
-		// A healthy default-port hub cannot stand in for the absent selected
-		// generation. Only Ensure may install and start the selected binary.
-		host.mustRun("test ! -e " + shellquote.RemoteWord(root+"/hub-endpoint.json"))
+		if endpointCase.upgradeFromPrev {
+			prevBin := stageDeployArtifactWithSHA(t, repoRoot, goos, goarch, initialVersion)
+			prevBytes, err := os.ReadFile(prevBin)
+			if err != nil {
+				t.Fatalf("read previous-build artifact %s: %v", prevBin, err)
+			}
+			host.writeFile(runTarget, prevBytes)
+			host.mustRun("chmod 700 " + shellquote.RemoteWord(runTarget))
+			host.mustRun("nohup " + shellquote.RemoteWord(runTarget) + " hub --config " + shellquote.RemoteWord(configPath) + " >" + shellquote.RemoteWord(hostDir+"/selected-prev.log") + " 2>&1 </dev/null &")
+			deadline := time.Now().Add(30 * time.Second)
+			for {
+				if _, err := host.run("test -s " + shellquote.RemoteWord(root+"/hub-endpoint.json")); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("previous-build selected hub failed to start; log=%s", host.output("cat "+shellquote.RemoteWord(hostDir+"/selected-prev.log")))
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		} else {
+			// A healthy default-port hub cannot stand in for the absent selected
+			// generation. Only Ensure may install and start the selected binary.
+			host.mustRun("test ! -e " + shellquote.RemoteWord(root+"/hub-endpoint.json"))
+		}
 	}
 
 	stack := startDeployStack(t, provider, hubBin, "-deploy-binary", staged)
@@ -292,8 +320,8 @@ func runHostPipelineEndpointCase(t *testing.T, endpointCase hostPipelineEndpoint
 	if attached.OS != goos || attached.Arch != goarch {
 		t.Fatalf("attached row for %q reports os/arch %s/%s, want %s/%s", hostName, attached.OS, attached.Arch, goos, goarch)
 	}
-	if attached.HubVersion != version {
-		t.Fatalf("attached row for %q reports hubVersion %q, want the controller's %q", hostName, attached.HubVersion, version)
+	if attached.HubVersion != initialVersion {
+		t.Fatalf("attached row for %q reports hubVersion %q, want %q", hostName, attached.HubVersion, initialVersion)
 	}
 	if p := attached.EvenerPath; filepath.Base(p) != "evener" || !strings.Contains(p, dirName) {
 		t.Fatalf("attached row for %q reports evenerPath %q, want the test's run target under %q (a path named evener)", hostName, p, dirName)
@@ -319,15 +347,15 @@ func runHostPipelineEndpointCase(t *testing.T, endpointCase hostPipelineEndpoint
 	} else {
 		beforeHealth = hostPipelineHostHealth(t, host, addr)
 	}
-	if beforeHealth.Version != version {
-		t.Fatalf("the host hub at %s reports health version %q, want the stamped %q", addr, beforeHealth.Version, version)
+	if beforeHealth.Version != initialVersion {
+		t.Fatalf("the host hub at %s reports health version %q, want the stamped %q", addr, beforeHealth.Version, initialVersion)
 	}
 	if beforeHealth.StartedAt.IsZero() {
 		t.Fatalf("the host hub at %s reports no started_at; the restart's process-replacement proof reads it", addr)
 	}
 
 	// Step 2: evener/host/plan mints the confirmation token deploy consumes.
-	planned := hostPipelinePlan(ctx, t, client, hostName, runTarget, version, attached)
+	planned := hostPipelinePlan(ctx, t, client, hostName, runTarget, version, initialVersion, endpointCase.upgradeFromPrev, attached)
 
 	// Step 3: evener/host/deploy consumes the token and starts the operation.
 	deployClientID := "e2e-deploy-" + runID
@@ -350,7 +378,26 @@ func runHostPipelineEndpointCase(t *testing.T, endpointCase hostPipelineEndpoint
 	assertHostPipelineRecord(t, deployRecord, "deploy", hostName, deployClientID, attached.Generation, attached.IncarnationID)
 	t.Logf("deploy operation %s: states %v, terminal %s result=%+v", deployRecord.ID, deployStates, deployRecord.State, deployRecord.Result)
 	if disposableContainer {
-		assertHostPipelineSameEndpoint(t, beforeSelected, hostPipelineEndpointRead(t, host, want, "selected-after-deploy-disk-replacement"))
+		if endpointCase.upgradeFromPrev {
+			want.version = version
+			afterDeploy := hostPipelineEndpointRead(t, host, want, "selected-after-in-place-deploy-upgrade")
+			assertHostPipelineInPlaceRestart(t, "planned deploy upgrade", beforeSelected, afterDeploy)
+			if !afterDeploy.health.StartedAt.After(beforeHealth.StartedAt) {
+				t.Fatalf("in-place deploy upgrade did not advance health started_at: %s -> %s",
+					beforeHealth.StartedAt.Format(time.RFC3339Nano), afterDeploy.health.StartedAt.Format(time.RFC3339Nano))
+			}
+			rowUpgraded, err := clientRequest[appwire.HostStatusResponse](ctx, client, appwire.MethodEvenerHostStatus, appwire.HostStatusParams{Name: hostName})
+			if err != nil {
+				t.Fatalf("step evener/host/status after in-place deploy upgrade: %v", err)
+			}
+			if !rowUpgraded.Host.Attached || rowUpgraded.Host.HubVersion != version {
+				t.Fatalf("after in-place deploy upgrade row reports attached=%t hubVersion=%q, want attached with %q", rowUpgraded.Host.Attached, rowUpgraded.Host.HubVersion, version)
+			}
+			beforeSelected = afterDeploy
+			beforeHealth = afterDeploy.health
+		} else {
+			assertHostPipelineSameEndpoint(t, beforeSelected, hostPipelineEndpointRead(t, host, want, "selected-after-deploy-disk-replacement"))
+		}
 		assertHostPipelineUnrelated(t, host, unrelatedWant, unrelatedBefore, "unrelated-after-deploy")
 		assertHostPipelineRemoteMarker(ctx, t, client, host, hostName, marker, markerContents)
 		assertConfigPreserved()
@@ -388,15 +435,14 @@ func runHostPipelineEndpointCase(t *testing.T, endpointCase hostPipelineEndpoint
 	assertHostPipelineRecord(t, restartRecord, "restart", hostName, restartClientID, attached.Generation, attached.IncarnationID)
 	t.Logf("restart operation %s: states %v, terminal %s result=%+v", restartRecord.ID, restartStates, restartRecord.State, restartRecord.Result)
 
-	// The host-side proof that the restart took: the same endpoint serves the
-	// same stamped build from a provably different process.
+	// The host-side proof that the in-place restart took: the same PID exec'd
+	// into a new hub incarnation (new boot ID and later start time) serving the
+	// stamped build through the reattached SSH bridge.
 	var afterHealth hubapi.HealthResponse
 	if disposableContainer {
 		after := hostPipelineEndpointRead(t, host, want, "selected-after-restart")
 		afterHealth = after.health
-		if after.record.PID == beforeSelected.record.PID || after.record.BootID == beforeSelected.record.BootID || after.birth == beforeSelected.birth {
-			t.Fatalf("selected restart did not replace process identity: before=%+v after=%+v", beforeSelected.record, after.record)
-		}
+		assertHostPipelineInPlaceRestart(t, "standalone restart", beforeSelected, after)
 		if endpointCase.portZero {
 			assertHostPipelineRetiredPort(t, host, hostDir, retiredPortReady, beforeSelected.record.Bound, after.record.Bound)
 		}
@@ -501,9 +547,9 @@ func runHostPipelineEndpointCase(t *testing.T, endpointCase hostPipelineEndpoint
 
 // hostPipelinePlan drives evener/host/plan and pins the planned arm's shape: the
 // token is minted, the plan names the run target and the controller's own
-// stamped revision, and — because the attach just provisioned the host with
-// that same build and it is healthy — no restart follows the push.
-func hostPipelinePlan(ctx context.Context, t *testing.T, client *appwire.Client, hostName, runTarget, version string, attached appwire.HostRow) appwire.HostPlanPlanned {
+// stamped revision, and restartFollows reflects whether the serving build
+// differs from the controller's.
+func hostPipelinePlan(ctx context.Context, t *testing.T, client *appwire.Client, hostName, runTarget, controllerVersion, runningVersion string, wantRestart bool, attached appwire.HostRow) appwire.HostPlanPlanned {
 	t.Helper()
 	result, err := clientRequest[appwire.HostPlanResult](ctx, client, appwire.MethodEvenerHostPlan, appwire.HostPlanParams{Name: hostName})
 	if err != nil {
@@ -527,23 +573,53 @@ func hostPipelinePlan(ctx context.Context, t *testing.T, client *appwire.Client,
 	if plan.TargetPath != runTarget {
 		t.Fatalf("plan targetPath = %q, want the run target %q", plan.TargetPath, runTarget)
 	}
-	if plan.ControllerRevision != version {
-		t.Fatalf("plan controllerRevision = %q, want the controller's stamped %q", plan.ControllerRevision, version)
+	if plan.ControllerRevision != controllerVersion {
+		t.Fatalf("plan controllerRevision = %q, want the controller's stamped %q", plan.ControllerRevision, controllerVersion)
 	}
 	if plan.Generation != attached.Generation {
 		t.Fatalf("plan generation = %d, want the row's %d", plan.Generation, attached.Generation)
 	}
-	if plan.RunningVersion != version {
-		t.Fatalf("plan runningVersion = %q, want the host's attached build %q", plan.RunningVersion, version)
+	if plan.RunningVersion != runningVersion {
+		t.Fatalf("plan runningVersion = %q, want the host's attached build %q", plan.RunningVersion, runningVersion)
 	}
 	if !plan.RunningHealthy {
 		t.Fatalf("plan runningHealthy = false, want true: the attach just provisioned this host with the controller's build")
 	}
-	if plan.RestartFollows {
-		t.Fatalf("plan restartFollows = true for a host already serving this controller's healthy build %q; a restart must not follow this push", version)
+	if plan.RestartFollows != wantRestart {
+		t.Fatalf("plan restartFollows = %t for running %q vs controller %q, want %t", plan.RestartFollows, runningVersion, controllerVersion, wantRestart)
 	}
 	t.Logf("plan: host=%s generation=%d target=%s controllerRevision=%s restartFollows=%t runningVersion=%s healthy=%t factsAgeSec=%d", plan.Host, plan.Generation, plan.TargetPath, plan.ControllerRevision, plan.RestartFollows, plan.RunningVersion, plan.RunningHealthy, plan.FactsAgeSec)
 	return planned
+}
+
+// assertHostPipelineInPlaceRestart proves the remote hub exec'd in place
+// through evener/hub/restart: PID stays the same while the hub incarnation
+// (boot ID and start timestamp) advances.
+func assertHostPipelineInPlaceRestart(t *testing.T, phase string, before, after hostPipelineEndpointSnapshot) {
+	t.Helper()
+	if after.record.PID != before.record.PID {
+		t.Fatalf("%s changed PID from %d to %d, want same PID from in-place syscall.Exec (before=%+v after=%+v)",
+			phase, before.record.PID, after.record.PID, before.record, after.record)
+	}
+	if after.record.BootID == before.record.BootID || !after.record.StartedAt.After(before.record.StartedAt) {
+		t.Fatalf("%s did not replace hub incarnation: before=%+v after=%+v", phase, before.record, after.record)
+	}
+}
+
+func stageDeployArtifactWithSHA(t *testing.T, repoRoot, goos, goarch, sha string) string {
+	t.Helper()
+	dir := filepath.Join(testEnv.Root, "deploy-e2e-artifact", goos+"-"+goarch+"-"+sha)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("create %s: %v", dir, err)
+	}
+	out := filepath.Join(dir, "evener")
+	build := exec.Command("go", "build", "-ldflags", deployLdflags(sha, ""), "-o", out, "./cmd/evener/")
+	build.Dir = repoRoot
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
+	if combined, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("stage a %s/%s artifact (%s) to %s: %v\n%s", goos, goarch, sha, out, err, combined)
+	}
+	return out
 }
 
 // awaitHostPipelineTerminal polls one operation record through

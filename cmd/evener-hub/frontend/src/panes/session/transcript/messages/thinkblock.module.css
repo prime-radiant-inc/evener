@@ -15,6 +15,10 @@
   padding: var(--space-1) 0;
 }
 
+.block:has(> details:not([open])) {
+  padding-block: 0;
+}
+
 /* Live: a quiet eyebrow row above the streaming text - the same stacked
  * eyebrow idiom the exchange boundaries use ("You" / "Agent · model"),
  * not a left gutter. */

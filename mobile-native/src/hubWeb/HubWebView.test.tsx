@@ -547,6 +547,7 @@ it("routes the active native session controls back to their pane and gives the h
 	const mark = tree.root.findByProps({ testID: "native-topbar-mark" });
 	expect(mark.props.accessibilityElementsHidden).toBe(true);
 	expect(mark.props.importantForAccessibility).toBe("no-hide-descendants");
+	expect(mark.parent?.children[0]).toBe(mark);
 	const press = (label: string) => act(() => tree.root.findByProps({ accessibilityLabel: label }).props.onPress());
 	const sessions = tree.root
 		.findAllByType("Pressable" as never)

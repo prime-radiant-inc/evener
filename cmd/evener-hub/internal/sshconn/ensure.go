@@ -595,6 +595,11 @@ func (a *ensureAttempt) collectFacts() error {
 // the host now proves.
 func (a *ensureAttempt) settlePending() error {
 	m, host, facts := a.m, a.host, a.facts
+	if m.pendingRestart(host.Name).inPlaceDispatched {
+		// The operation that dispatched an in-place restart owns settling or
+		// retaining its deployment intent after AppWire verification.
+		return nil
+	}
 	var err error
 	if pending := m.pendingRestart(host.Name); pending.deployment {
 		if a.preflight.launchErr != nil && !facts.ExecutableMissing {
@@ -666,7 +671,18 @@ func (a *ensureAttempt) attachLive() (*Channel, error) {
 	// Pending effects must settle before a usable old process can satisfy
 	// Connect. Otherwise the live handshake is the connection authority: disk
 	// build labels and optional startup flags do not justify replacing it.
-	if m.pendingRestart(host.Name).active() || facts.ExecutableMissing || a.report.State == "stopped" {
+	pending := m.pendingRestart(host.Name)
+	// An in-place restart already replaced the process over the live channel;
+	// reattaching is the read-only verification step. While inPlaceDispatched is
+	// set, never fall through to the mutating Ensure ladder: a momentarily
+	// stopped endpoint between exec lock release and successor startup stays
+	// retryable within the reattach window, and if that window expires verify
+	// converts the intent to startup recovery.
+	if pending.inPlaceDispatched {
+		if facts.ExecutableMissing || a.report.State == "stopped" {
+			return nil, fmt.Errorf("%w: host %q is restarting in place and has not published its replacement endpoint yet", ErrSSHStart, host.Name)
+		}
+	} else if pending.active() || facts.ExecutableMissing || a.report.State == "stopped" {
 		return nil, nil
 	}
 	m.stateEvent(host.Name, StateAttaching)
@@ -694,7 +710,7 @@ func (a *ensureAttempt) attachLive() (*Channel, error) {
 		return nil, fmt.Errorf("%w: host %q's running hub speaks an older protocol, but its installed executable speaks %q, newer than this controller's %q; update the controller or restart the host into its newer build instead of downgrading it",
 			ErrHostProtocolNewer, host.Name, facts.Protocol, appwire.ProtocolVersion)
 	}
-	if !m.canDeploy() {
+	if pending.inPlaceDispatched || !m.canDeploy() {
 		return nil, refuse(attachErr)
 	}
 	a.liveIncompatible = true

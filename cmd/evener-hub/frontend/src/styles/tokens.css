@@ -172,12 +172,11 @@
    * alone where the band is the whole inset. */
   --dock-clearance: max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset, 0px));
 
-  /* Vertical rhythm, named by what sits on either side (docs/web-ui/
-   * typography-spacing-critique-2026-09-06.md R3). */
-  --rhythm-line: var(--space-1); /* 4: inside one item (intent -> call) */
-  --rhythm-item: var(--space-2); /* 8: between items in a run */
-  --rhythm-group: var(--space-4); /* 16: run -> next speaker header; above a turn footer */
-  --rhythm-exchange: var(--space-5); /* 24: above a user message */
+  /* Transcript rhythm, named by what sits on either side. */
+  --rhythm-line: var(--space-half); /* 2: inside one item */
+  --rhythm-item: var(--space-1); /* 4: between related items */
+  --rhythm-group: var(--space-2); /* 8: at a group boundary */
+  --rhythm-exchange: var(--space-4); /* 16: before a new exchange */
 
   /* Transcript speaker geometry, declared once for every surface that
    * renders speaker rows (session pane's turn blocks AND focused view, the

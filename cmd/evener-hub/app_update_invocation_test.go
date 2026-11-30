@@ -181,6 +181,27 @@ func TestHubRestartArgsAddsBoundPortForConfigEphemeralAddress(t *testing.T) {
 	}
 }
 
+// TestHubRestartArgsForOriginPreservesEphemeralListenerForBridge pins Finding #1:
+// bridge-originated Restart and Apply keep configured ephemeral listener args
+// (like 127.0.0.1:0) so the controller rediscovers the successor via
+// hub-endpoint.json, while direct clients still pin hubBoundAddr.
+func TestHubRestartArgsForOriginPreservesEphemeralListenerForBridge(t *testing.T) {
+	resetHubRestartAddr(t)
+	hubBoundAddr = "127.0.0.1:53421"
+	hubBindWasEphemeral = true
+
+	bridge := withHostRoutingOrigin(context.Background(), hostRoutingOriginBridge)
+	if got := hubRestartArgsForOrigin(bridge, []string{"/x/evener", "hub", "-addr", "127.0.0.1:0"}); len(got) != 3 || got[2] != "127.0.0.1:0" {
+		t.Fatalf("bridge explicit ephemeral args = %v, want [hub -addr 127.0.0.1:0]", got)
+	}
+	if got := hubRestartArgsForOrigin(bridge, []string{"/x/evener", "hub"}); len(got) != 1 || got[0] != "hub" {
+		t.Fatalf("bridge config ephemeral args = %v, want [hub]", got)
+	}
+	if got := hubRestartArgsForOrigin(context.Background(), []string{"/x/evener", "hub", "-addr", "127.0.0.1:0"}); len(got) != 3 || got[2] != "127.0.0.1:53421" {
+		t.Fatalf("direct client ephemeral args = %v, want [hub -addr 127.0.0.1:53421]", got)
+	}
+}
+
 // TestHubRestartPreservesEntrypoint proves the restart execs the original
 // argv[0] entrypoint when it resolves to the newly installed binary: a
 // custom-BINDIR hub keeps launching through its configured symlink, so

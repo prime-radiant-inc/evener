@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -378,7 +379,7 @@ func hubUpdateApply(ctx context.Context, params appwire.UpdateApplyParams) (appw
 	// The process is about to be replaced: leave hubUpdateMu held so a
 	// second apply after this one is also refused.
 	unlockOnReturn = false
-	scheduleHubRestart(ctx, pin, entry, hubRestartArgs(hubProcessArgs()))
+	scheduleHubRestart(ctx, pin, entry, hubRestartArgsForOrigin(ctx, hubProcessArgs()))
 	return appwire.UpdateApplyResponse{
 		Release:    result.Release,
 		Channel:    result.Channel,
@@ -449,6 +450,22 @@ func isEphemeralAddr(addr string) bool {
 		return false
 	}
 	return port == "" || port == "0"
+}
+
+// hubRestartArgsForOrigin returns argv[1:] for an in-place restart or update.
+// Bridge-originated requests come from a controller hub that rediscovers the
+// successor's bound port via hub-endpoint.json, so preserving argv[1:] retains
+// configured ephemeral listeners (such as 127.0.0.1:0) instead of pinning the
+// retiring port. Direct clients keep hubRestartArgs's bound-port preservation
+// so they reconnect to the same URL.
+func hubRestartArgsForOrigin(ctx context.Context, args []string) []string {
+	if hostRoutingOrigin(ctx) == hostRoutingOriginBridge {
+		if len(args) <= 1 {
+			return nil
+		}
+		return slices.Clone(args[1:])
+	}
+	return hubRestartArgs(args)
 }
 
 func hubRestartArgs(args []string) []string {

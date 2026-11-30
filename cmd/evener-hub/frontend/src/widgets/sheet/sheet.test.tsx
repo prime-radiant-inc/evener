@@ -1471,3 +1471,40 @@ test("portals to the owning document body so isolated pane stacking contexts can
   expect(document.body.contains(dialog)).toBe(true);
   expect(scrim.parentElement).toBe(document.body);
 });
+
+test("headerLeading renders inside the header ahead of leading dismissControl and title, and hides under hideHeader", () => {
+  const { rerender } = render(
+    <Sheet
+      open
+      side="left"
+      onClose={vi.fn()}
+      title="Sessions"
+      headerLeading={<span data-testid="sheet-mark" aria-hidden="true" />}
+      dismissControl={{ placement: "leading", label: "Hide Sessions", icon: <span aria-hidden="true">H</span> }}
+    >
+      <p>Body</p>
+    </Sheet>,
+  );
+  const dialog = screen.getByRole("dialog", { name: "Sessions" });
+  const header = dialog.querySelector("header");
+  expect(header).not.toBeNull();
+  const mark = within(header!).getByTestId("sheet-mark");
+  const hide = within(header!).getByRole("button", { name: "Hide Sessions" });
+  const heading = within(header!).getByRole("heading", { level: 2, name: "Sessions" });
+  expect(mark.compareDocumentPosition(hide) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(hide.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+  rerender(
+    <Sheet
+      open
+      side="left"
+      onClose={vi.fn()}
+      title="Sessions"
+      hideHeader
+      headerLeading={<span data-testid="sheet-mark" aria-hidden="true" />}
+    >
+      <p>Body</p>
+    </Sheet>,
+  );
+  expect(screen.queryByTestId("sheet-mark")).toBeNull();
+});

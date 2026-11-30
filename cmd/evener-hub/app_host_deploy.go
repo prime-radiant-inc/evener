@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -48,6 +49,13 @@ const operationsShutdownNote = "interrupted: the controller is shutting down"
 // operationsShutdownTimeout bounds how long the hub's teardown waits for
 // in-flight workers to settle their records after their context is canceled.
 const operationsShutdownTimeout = 5 * time.Second
+
+// hubRestartDropTimeout bounds both the evener/hub/restart RPC and waiting for
+// an in-place restart's channel to drop. The remote execs after a short delay,
+// so a response can arrive before the old process is gone; waiting past the
+// bound falls back to the SSH restart rather than reconnecting to the process
+// being replaced.
+const hubRestartDropTimeout = 15 * time.Second
 
 // errHostDetached marks a probe refused because the attached channel the
 // operation resolved is gone (never a dial). Deploy maps it to the typed
@@ -529,7 +537,11 @@ func (m *hubHostManager) revalidateUnderGate(entry hostreg.Host, req operationRe
 		}); err != nil {
 			return staleEntryWire(entry.Name, err)
 		}
-		target, err := sshconn.DeployRunTargetFor(entry, facts.Home)
+		launchForTarget := ""
+		if m.willPushTarget(facts.OS, facts.Arch) {
+			launchForTarget = probe.LaunchPath
+		}
+		target, err := resolvedDeployTarget(entry, facts.Home, launchForTarget)
 		if err != nil {
 			return appwire.StaleEntry(appwire.StaleEntryBindingTarget, fmt.Sprintf(
 				"host %q: the deploy target this operation resolved no longer resolves: %v", entry.Name, err))
@@ -740,6 +752,7 @@ func (m *hubHostManager) runOperationWorker(ctx context.Context, work opWork) {
 
 	plan := planOperationRun(work)
 	beforeMutation := m.operationEntryValidator(work.entry, plan.fingerprint)
+	run.beforeMutation = beforeMutation
 
 	if m.interruptIfShuttingDown(ctx, run.id) {
 		return
@@ -775,8 +788,9 @@ type opRun struct {
 	// deferred finish in runOperationWorker on any earlier exit — so a restart
 	// that fails after an attach-first can never strand an attached channel
 	// without a supervisor.
-	handoff   func() bool
-	handedOff bool
+	handoff        func() bool
+	handedOff      bool
+	beforeMutation func() error
 }
 
 // opPlan is the state the deploy and restart flows hand to the verification.
@@ -794,6 +808,11 @@ type opPlan struct {
 	// build.
 	targetVersion string
 	startedAt     time.Time
+	// inPlaceDispatched records that the remote hub's own restart RPC dropped
+	// the channel: a verified refresh clears the pending intent, while a
+	// post-drop failure retains startup recovery so an ad-hoc hub is not
+	// stranded.
+	inPlaceDispatched bool
 }
 
 // planOperationRun is the plan an operation starts with, before either flow has
@@ -841,32 +860,46 @@ func (r *opRun) fail(err error) {
 	r.m.failOperation(r.ctx, r.id, r.work.entry.Name, err)
 }
 
+func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) string {
+	if strings.TrimSpace(r.work.entry.EvenerPath) != "" {
+		return r.work.token.TargetPath
+	}
+	if canUseInPlacePush {
+		if lp := strings.TrimSpace(plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
+			return r.work.token.TargetPath
+		}
+	}
+	return ""
+}
+
 // deploy pushes the controller's build, then runs the planned restart when the
-// token's bindings call for one.
+// token's bindings call for one — preferring in-place evener/hub/restart over
+// the attached channel with SSH restart as fallback.
 func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	m, id, entry := r.m, r.id, r.work.entry
+	if m.cfg.deployDisabled != nil && m.cfg.deployDisabled() {
+		return fmt.Errorf("%w: deploying is disabled on this controller (-no-deploy)", sshconn.ErrDeployDisabled)
+	}
 	if err := beforeMutation(); err != nil {
 		return err
 	}
-	if m.cfg.deployHost == nil {
+	if m.cfg.deployHostWithSpec == nil && m.cfg.deployHost == nil {
 		return errors.New("this hub has no deploy step wired, so the operation cannot run")
 	}
 	facts, ok := m.attachedFactsFor(entry.Name)
 	if !ok {
 		return hostDetachedRefusal(entry.Name)
 	}
+	canUseInPlacePush := m.willPushTarget(facts.OS, facts.Arch)
+	targetPath := r.resolvedSpecTargetPath(plan, canUseInPlacePush)
+	skipOwnerProbe := canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
 	m.recordProgress(id, "pushing the controller's build")
-	_, afterDeploy, err := m.cfg.deployHost(r.ctx, entry, facts, plan.restartFollows, beforeMutation, &sshconn.DeploymentJournal{
-		OperationID: id,
-		Supersede: func(priorID string) error {
-			prior, found := m.opsStore().Record(priorID)
-			if !found {
-				return hostops.ErrRecordNotFound
-			}
-			note := fmt.Sprintf("supersedes pending intent: priorOperationId=%s host=%q generation=%d incarnationId=%q", prior.ID, prior.Host, prior.Generation, prior.IncarnationID)
-			_, err := m.opsStore().AppendProgress(id, note)
-			return err
-		},
+	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, facts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), sshconn.DeployTargetSpec{
+		TargetPath:           targetPath,
+		ExpectedVersion:      plan.targetVersion,
+		ExpectedGitSHA:       buildinfo.GitSHA,
+		SkipOwnerProbe:       skipOwnerProbe,
+		PredecessorStartedAt: plan.beforeProbe.ProcessStartTime,
 	})
 	if err != nil {
 		return err
@@ -878,8 +911,209 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if err := beforeMutation(); err != nil {
 		return err
 	}
+	if skipOwnerProbe {
+		if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, afterDeploy, targetPath, beforeMutation); err != nil {
+			return err
+		} else if dispatched {
+			return nil
+		}
+	}
 	_, err = m.runRestartStep(r.ctx, id, entry, afterDeploy, beforeMutation)
 	return err
+}
+
+func (m *hubHostManager) deploymentJournal(id string) *sshconn.DeploymentJournal {
+	return &sshconn.DeploymentJournal{
+		OperationID: id,
+		Supersede: func(priorID string) error {
+			prior, found := m.opsStore().Record(priorID)
+			if !found {
+				return hostops.ErrRecordNotFound
+			}
+			note := fmt.Sprintf("supersedes pending intent: priorOperationId=%s host=%q generation=%d incarnationId=%q", prior.ID, prior.Host, prior.Generation, prior.IncarnationID)
+			_, err := m.opsStore().AppendProgress(id, note)
+			return err
+		},
+	}
+}
+
+func (m *hubHostManager) deployWithSpec(ctx context.Context, entry hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+	if m.cfg.deployHostWithSpec != nil {
+		return m.cfg.deployHostWithSpec(ctx, entry, facts, restart, beforeMutation, journal, spec)
+	}
+	if m.cfg.deployHost == nil {
+		return "", facts, errors.New("this hub has no deploy step wired, so the operation cannot run")
+	}
+	return m.cfg.deployHost(ctx, entry, facts, restart, beforeMutation, journal)
+}
+
+func channelClosed(ch <-chan struct{}) bool {
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *hubHostManager) liveChannelLost(entry hostreg.Host) (<-chan struct{}, bool) {
+	if m.cfg.channelLost == nil {
+		return nil, false
+	}
+	lost, ok := m.cfg.channelLost(entry.Name)
+	if !ok || lost == nil {
+		return nil, false
+	}
+	if channelClosed(lost) {
+		return nil, false
+	}
+	return lost, true
+}
+
+func (m *hubHostManager) restartRPCTimeout() time.Duration {
+	if m.cfg.restartDropTimeout > 0 {
+		return m.cfg.restartDropTimeout
+	}
+	return hubRestartDropTimeout
+}
+
+func (m *hubHostManager) awaitChannelLoss(ctx context.Context, lost <-chan struct{}) bool {
+	timer := time.NewTimer(m.restartRPCTimeout())
+	defer timer.Stop()
+	select {
+	case <-lost:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func operationHolder(id string) hostops.Holder {
+	return hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}
+}
+
+func isRequestNotSent(err error) bool {
+	_, ok := errors.AsType[appwire.RequestNotSentError](err)
+	return ok
+}
+
+// hubAssistedRestart asks an attached remote hub to exec its replacement
+// binary in place, waits for the channel to drop, and marks any active pending
+// deployment intent dispatched before reattach. Callers have already verified
+// that the install target matches the serving hub's launch path. Explicit
+// unsupported responses and requests AppWire proves were never sent leave the
+// SSH fallback intact; accepted or ambiguous requests wait for channel loss and
+// report an uncertain outcome without blind SSH fallback when the bridge stays
+// open.
+func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, plan *opPlan, entry hostreg.Host, facts sshconn.Preflight, checkPath string, beforeMutation func() error) (bool, error) {
+	if m.cfg.restartHub == nil {
+		return false, nil
+	}
+	client, attached := m.attachedClient(entry)
+	if !attached || client == nil {
+		return false, nil
+	}
+	if !plan.beforeProbe.RestartSupported {
+		return false, nil
+	}
+	lost, ok := m.liveChannelLost(entry)
+	if !ok {
+		return false, nil
+	}
+	if err := beforeMutation(); err != nil {
+		return false, err
+	}
+	if m.cfg.validateEndpointConfig != nil {
+		checkHost := entry
+		if checkPath != "" {
+			checkHost.EvenerPath = checkPath
+		}
+		if err := m.cfg.validateEndpointConfig(ctx, checkHost, facts); err != nil {
+			return false, fmt.Errorf("%w: %w", sshconn.ErrRestart, err)
+		}
+	}
+	m.recordProgress(id, "asking the host to restart in place")
+	rpcTimeout := m.restartRPCTimeout()
+	rpcCtx, cancelRPC := context.WithTimeout(ctx, rpcTimeout)
+	response, err := m.cfg.restartHub(rpcCtx, client)
+	timedOut := errors.Is(rpcCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	cancelRPC()
+	switch {
+	case err != nil && isRequestNotSent(err):
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, nil
+	case err != nil && !timedOut && !appwire.IsTransportFailure(err):
+		if wireErr, ok := errors.AsType[appwire.WireError](err); ok {
+			data, _ := typedWireErrorData(err)
+			switch {
+			case data.EvenerErrorInfo == appwire.ErrorInPlaceRestartUnsupported, wireErr.Code == appwire.CodeMethodNotFound:
+				return false, nil
+			case data.EvenerErrorInfo == appwire.ErrorUpdateInProgress:
+				return false, fmt.Errorf("%w: host %q is already updating, so its in-place restart was not attempted: %w", sshconn.ErrRestart, entry.Name, err)
+			case data.EvenerErrorInfo == appwire.ErrorRestartConfigInvalid:
+				return false, fmt.Errorf("%w: host %q's config failed validation before in-place restart: %w", sshconn.ErrRestart, entry.Name, err)
+			default:
+				return false, fmt.Errorf("%w: host %q refused in-place restart: %w", sshconn.ErrRestart, entry.Name, err)
+			}
+		}
+	case err == nil && !response.Restarting:
+		return false, nil
+	}
+	if timedOut && !appwire.IsTransportFailure(err) {
+		if !channelClosed(lost) {
+			return false, fmt.Errorf("%w: host %q's in-place restart request timed out after %s while the bridge stayed open: %w", sshconn.ErrRestart, entry.Name, rpcTimeout, err)
+		}
+	} else if !m.awaitChannelLoss(ctx, lost) {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if err != nil {
+			return false, fmt.Errorf("%w: host %q's in-place restart outcome is uncertain while the bridge stayed open: %w", sshconn.ErrRestart, entry.Name, err)
+		}
+		return false, fmt.Errorf("%w: host %q accepted the in-place restart, but its bridge stayed open for %s", sshconn.ErrRestart, entry.Name, rpcTimeout)
+	}
+	if err := m.markInPlaceDispatched(entry, id); err != nil {
+		return false, fmt.Errorf("%w: recording the dispatched in-place restart for host %q failed: %w", sshconn.ErrRestart, entry.Name, err)
+	}
+	if plan.targetVersion == "" && response.TargetVersion != "" {
+		plan.targetVersion = response.TargetVersion
+	}
+	plan.inPlaceDispatched = true
+	plan.restartFollows = true
+	m.recordProgress(id, "the in-place restart dropped the channel; verifying")
+	return true, nil
+}
+
+func (m *hubHostManager) markInPlaceDispatched(entry hostreg.Host, id string) error {
+	if m.cfg.markInPlaceDispatched == nil {
+		return nil
+	}
+	return m.cfg.markInPlaceDispatched(entry.Name, operationHolder(id))
+}
+
+func (m *hubHostManager) clearPendingRestart(entry hostreg.Host, id string) {
+	if m.cfg.clearPendingRestart == nil {
+		return
+	}
+	if err := m.cfg.clearPendingRestart(entry.Name, operationHolder(id)); err != nil {
+		m.logf("operation %s: the verified operation's pending restart could not be cleared: %v", id, err)
+	}
+}
+
+func (m *hubHostManager) retainStartupRecovery(entry hostreg.Host, id, expectedVersion string, beforeMutation func() error) {
+	if m.cfg.retainStartupRecovery == nil {
+		return
+	}
+	if err := m.cfg.retainStartupRecovery(entry, operationHolder(id), expectedVersion, beforeMutation); err != nil {
+		m.logf("operation %s: the unverified in-place restart could not be converted to startup recovery: %v", id, err)
+	}
 }
 
 // restart runs a standalone restart: first any deployment repair a pending
@@ -891,7 +1125,7 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 		return err
 	}
 	if m.cfg.recoverDeployment != nil {
-		result, err := m.cfg.recoverDeployment(r.ctx, entry, hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}, beforeMutation)
+		result, err := m.cfg.recoverDeployment(r.ctx, entry, operationHolder(id), beforeMutation)
 		if err != nil {
 			return err
 		}
@@ -911,6 +1145,74 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 		}
 	}
 	if plan.restartFollows {
+		return nil
+	}
+	// Preferred standalone path: an attached host is asked to restart in place
+	// over AppWire after confirming its recorded launch path matches the
+	// configured target and checking that launch path's staged protocol. When
+	// unsupported or when launch path cannot be established, fall back to SSH.
+	if _, attached := m.attachedClient(entry); attached && m.cfg.restartHub != nil && m.cfg.channelLost != nil {
+		probe, err := m.probeBeforeRestart(r.ctx, r.work)
+		if err != nil {
+			if _, stillAttached := m.attachedClient(entry); !stillAttached {
+				return r.attachFirstRestart(plan, beforeMutation)
+			}
+			return err
+		}
+		plan.beforeProbe = probe
+		inPlaceTarget := runningLaunchPath(probe)
+		restartTarget := strings.TrimSpace(entry.EvenerPath)
+		if restartTarget == "" {
+			restartTarget = inPlaceTarget
+		}
+		if inPlaceTarget != "" && probe.RestartSupported && m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe.LaunchPath, probe.ResolvedLaunchPath) {
+			if facts, ok := m.attachedFactsFor(entry.Name); ok {
+				serviceManaged := false
+				if m.cfg.isServiceManaged != nil {
+					checkHost := entry
+					checkHost.EvenerPath = inPlaceTarget
+					managed, err := m.cfg.isServiceManaged(r.ctx, checkHost, facts)
+					if err != nil {
+						return fmt.Errorf("%w: %w", sshconn.ErrRestart, err)
+					}
+					serviceManaged = managed
+				}
+				if !serviceManaged {
+					if m.cfg.checkInstalledProtocol != nil {
+						checkHost := entry
+						checkHost.EvenerPath = inPlaceTarget
+						stagedVersion, err := m.cfg.checkInstalledProtocol(r.ctx, checkHost, facts)
+						if err != nil {
+							return err
+						}
+						if plan.targetVersion == "" && stagedVersion != "" {
+							plan.targetVersion = stagedVersion
+						}
+					}
+					if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, facts, inPlaceTarget, beforeMutation); err != nil {
+						return err
+					} else if dispatched {
+						return nil
+					}
+				}
+			}
+		}
+		if _, stillAttached := m.attachedClient(entry); !stillAttached {
+			return r.attachFirstRestart(plan, beforeMutation)
+		}
+		if err := beforeMutation(); err != nil {
+			return err
+		}
+		facts, ok := m.attachedFactsFor(entry.Name)
+		if !ok {
+			return r.attachFirstRestart(plan, beforeMutation)
+		}
+		target, err := m.runRestartStep(r.ctx, id, entry, facts, beforeMutation)
+		if err != nil {
+			return err
+		}
+		plan.targetVersion = target
+		plan.restartFollows = true
 		return nil
 	}
 	return r.attachFirstRestart(plan, beforeMutation)
@@ -983,6 +1285,7 @@ func (r *opRun) verify(plan opPlan) {
 			r.handoff = h
 		}
 		if err != nil {
+			r.retainAfterInPlaceFailure(plan)
 			r.fail(err)
 			return
 		}
@@ -1005,6 +1308,7 @@ func (r *opRun) verify(plan opPlan) {
 		return
 	}
 	if refreshErr != nil || handoffErr != nil {
+		r.retainAfterInPlaceFailure(plan)
 		err := errors.Join(refreshErr, handoffErr)
 		if plan.restartFollows && !errors.Is(err, sshconn.ErrRestart) {
 			err = fmt.Errorf("%w: %w", sshconn.ErrRestart, err)
@@ -1012,7 +1316,21 @@ func (r *opRun) verify(plan opPlan) {
 		r.fail(err)
 		return
 	}
+	if plan.inPlaceDispatched {
+		m.clearPendingRestart(r.work.entry, id)
+	}
 	m.recordTerminal(id, hostops.StateComplete, true, "operation complete")
+}
+
+func (r *opRun) retainAfterInPlaceFailure(plan opPlan) {
+	if !plan.inPlaceDispatched {
+		return
+	}
+	retainVersion := plan.targetVersion
+	if retainVersion == "" {
+		retainVersion = plan.beforeProbe.Version
+	}
+	r.m.retainStartupRecovery(r.work.entry, r.id, retainVersion, r.beforeMutation)
 }
 
 // probeBeforeRestart runs the pre-restart running probe under the worker's held
@@ -1085,7 +1403,7 @@ func (m *hubHostManager) refreshOperation(ctx context.Context, id string, work o
 	if m.cfg.planFacts == nil {
 		return errors.New("the post-operation preflight is not wired")
 	}
-	_, err := m.cfg.planFacts(ctx, work.entry)
+	afterFacts, err := m.cfg.planFacts(ctx, work.entry)
 	if err != nil {
 		return fmt.Errorf("the post-operation preflight failed: %w", err)
 	}
@@ -1123,9 +1441,13 @@ func (m *hubHostManager) refreshOperation(ctx context.Context, id string, work o
 				probe.ProcessStartTime.Format(time.RFC3339Nano))
 		}
 	}
-	if !sshconn.UnverifiableVersion(target) && probe.Version != target {
+	expectedVersion := target
+	if expectedVersion == "" && work.record.Kind == hostops.KindRestart {
+		expectedVersion = afterFacts.Version
+	}
+	if !sshconn.UnverifiableVersion(expectedVersion) && probe.Version != expectedVersion {
 		return fmt.Errorf("the post-operation probe reports build %q, want the %s build %q; the operation is not a verified success",
-			probe.Version, work.record.Kind, target)
+			probe.Version, work.record.Kind, expectedVersion)
 	}
 	m.recordProgress(id, "post-operation refresh verified")
 	return nil
@@ -1158,7 +1480,7 @@ func (m *hubHostManager) attachOperationChannel(ctx context.Context, id string, 
 // not publish must not turn into a failed operation, and a retry must present
 // the same holder the first try did.
 func (m *hubHostManager) attachUnderGateOnce(ctx context.Context, id string, entry hostreg.Host, explicit bool) (func() bool, error) {
-	holder := hostops.Holder{Kind: hostops.HolderOperation, OperationID: id}
+	holder := operationHolder(id)
 	if err := m.cfg.gate.HoldAs(entry.Name, holder); err != nil {
 		return nil, fmt.Errorf("the operation holder could not be published on host %q's gate, so the attach under it cannot run: %w", entry.Name, err)
 	}
