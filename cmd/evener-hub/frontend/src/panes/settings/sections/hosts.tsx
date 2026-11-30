@@ -1478,7 +1478,10 @@ function DeployDialog({ row, onClose, onEdit, initialAllowLegacyUpgrade = false 
   let recovery: HostOpRecovery = "none";
   if (state?.phase === "error") recovery = state.recovery;
   else if (planned !== null && planned.refusal !== null) recovery = deployRefusalAction(planned.refusal.kind);
-  const noTokenRecovery = noToken !== null ? planNoTokenAction(noToken.staleFacts.reason, noToken.terminal) : "none";
+  const noTokenRecovery =
+    noToken !== null
+      ? planNoTokenAction(noToken.staleFacts.reason, noToken.terminal, noToken.staleFacts.attached)
+      : "none";
   const noTokenDiagnostic =
     noToken === null ? null : planNoTokenDiagnostic(name, noToken.staleFacts, noToken.diagnostic);
   const noTokenHeal = noTokenDiagnostic?.heal ?? null;

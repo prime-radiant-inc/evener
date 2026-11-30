@@ -3828,3 +3828,67 @@ test("DeployDialog surfaces the attach diagnostic heal action after Connect and 
   await waitFor(() => expect(updateCheckCalled).toBe(1));
   await waitFor(() => expect(refusalReasons(dialog)).toContain("unknown"));
 });
+
+test("DeployDialog offers Connect and plan alongside Plan legacy SSH upgrade for detached endpoint-migration", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let attached = false;
+  let attachCalls = 0;
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5max.ts.net",
+        attached,
+        lastAttachDiagnostic: attached
+          ? undefined
+          : {
+              code: "old-remote-binary",
+              summary: 'host "m5max" runs an older binary that predates managed endpoints',
+              heal: { kind: "upgrade-legacy-binary" },
+            },
+      }),
+    ],
+  }));
+  fake.on("evener/host/plan", () => {
+    if (!attached) {
+      return {
+        outcome: "no-token",
+        terminal: false,
+        staleFacts: {
+          reason: "endpoint-migration",
+          attached: false,
+          message: 'host "m5max" last attach failed because its binary predates managed endpoints',
+        },
+        diagnostic: {
+          code: "old-remote-binary",
+          summary: 'host "m5max" last attach failed because its binary predates managed endpoints',
+          heal: { kind: "upgrade-legacy-binary" },
+        },
+      };
+    }
+    return {
+      outcome: "planned",
+      token: "tok-after-manual-upgrade",
+      plan: planFixture({ host: "m5max", targetPath: "/Users/jesse/.local/bin/evener", strategy: "push" }),
+    };
+  });
+  fake.on("evener/host/attach", () => {
+    attachCalls += 1;
+    attached = true;
+    return { attached: true, host: "m5max" };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+
+  expect(await within(dialog).findByRole("button", { name: "Plan legacy SSH upgrade" })).toBeTruthy();
+  const connectBtn = await within(dialog).findByRole("button", { name: "Connect and plan" });
+  await user.click(connectBtn);
+
+  await waitFor(() => expect(attachCalls).toBe(1));
+  await waitFor(() => expect(within(dialog).getByText("/Users/jesse/.local/bin/evener")).toBeTruthy());
+});

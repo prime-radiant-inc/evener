@@ -38,6 +38,13 @@ func TestClassifyHostError(t *testing.T) {
 		ConfiguredPath:         "/opt/evener/bin/evener",
 		ResolvedConfiguredPath: "/opt/evener/bin/evener",
 	}
+	nonUTF8Mismatch := &sshconn.ExecutableMismatchError{
+		Host:                   "m4",
+		RunningPath:            "/opt/\xff/evener",
+		ResolvedRunningPath:    "/opt/\xff/evener",
+		ConfiguredPath:         "/opt/evener/bin/evener",
+		ResolvedConfiguredPath: "/opt/evener/bin/evener",
+	}
 	relativeMismatch := &sshconn.ExecutableMismatchError{
 		Host:                   "m4",
 		RunningPath:            "evener",
@@ -85,6 +92,12 @@ func TestClassifyHostError(t *testing.T) {
 		{
 			name:     "executable mismatch running directly from managed share/evener/bin/evener falls back to edit-host",
 			err:      managedBackingMismatch,
+			code:     appwire.HostDiagnosticCodeEvenerPathMismatch,
+			healKind: appwire.HostHealKindEditHost,
+		},
+		{
+			name:     "executable mismatch with invalid UTF-8 running path falls back to edit-host",
+			err:      nonUTF8Mismatch,
 			code:     appwire.HostDiagnosticCodeEvenerPathMismatch,
 			healKind: appwire.HostHealKindEditHost,
 		},

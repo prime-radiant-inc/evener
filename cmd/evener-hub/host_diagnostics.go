@@ -32,7 +32,8 @@ var hostDiagnosticControllerRestartPending = controllerLaunchDrift
 // installerDirs to nest a second share/evener/bin under it) fall back to
 // edit-host rather than offering an unsafe one-click adoption.
 func isAdoptableRunningPath(hostName, p string) bool {
-	if p == "" || !path.IsAbs(p) || strings.TrimSpace(p) != p || strings.ContainsAny(p, "\r\n\x00") {
+	if p == "" || !path.IsAbs(p) || strings.TrimSpace(p) != p || strings.ContainsAny(p, "\r\n\x00") ||
+		!utf8.ValidString(p) || len(p) > hostops.MaxOperationMessageBytes {
 		return false
 	}
 	if strings.HasSuffix(path.Clean(p), "/share/evener/bin/evener") {

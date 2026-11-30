@@ -269,15 +269,16 @@ export function planRefusalAction(kind: HostOpRefusalKind): HostOpRecovery {
  * and never Connects, because a re-plan mints nothing while the remnant is
  * open (its teardown-retry affordance is S16); the terminal arms disable the
  * confirmation with no retry. */
-export function planNoTokenAction(reason: string, terminal: boolean): HostOpRecovery {
+export function planNoTokenAction(reason: string, terminal: boolean, attached = true): HostOpRecovery {
   if (terminal) return "none";
   switch (reason) {
     case "unattached":
       return "connect";
+    case "endpoint-migration":
+      return attached ? "replan" : "connect";
     case "refresh-failed":
     case "probe-failed":
     case "handler-absent":
-    case "endpoint-migration":
     case "controller-restart-required":
       return "replan";
     case "remnant-open":
