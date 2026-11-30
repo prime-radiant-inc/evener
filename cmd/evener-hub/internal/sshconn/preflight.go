@@ -66,6 +66,22 @@ type Preflight struct {
 	// when a deploy path is configured, `Ensure` routes it into the
 	// deploy/install ladder, which creates the missing run target.
 	ExecutableMissing bool
+	// EvenerPath is the executable path this preflight resolved for the host:
+	// the configured evener_path when the registration names one, otherwise a
+	// target resolved from the controller's discovery. Empty when neither did.
+	EvenerPath string
+}
+
+// withoutLaunchContract returns a copy with cached launch-contract fields
+// cleared so a post-install re-probe cannot inherit stale pre-install schema or
+// protocol fields when the remote launch-check fails.
+func (p Preflight) withoutLaunchContract() Preflight {
+	p.LaunchCheckKnown = false
+	p.HubEndpointSchema = 0
+	p.Protocol = ""
+	p.LaunchFlags = nil
+	p.Version = ""
+	return p
 }
 
 // osArchTargetsSupported reports whether a build ships for this target. Only
@@ -271,6 +287,7 @@ func (m *Manager) collectPreflight(ctx context.Context, host hostreg.Host) (pref
 
 	probeHost := host
 	m.applyResolvedTarget(&probeHost)
+	pf.EvenerPath = probeHost.EvenerPath
 	lc, err := m.probeLaunchCheck(ctx, probeHost)
 	// An unfinished effect owns its selected installation. Its absence must not
 	// redirect recovery into a second installation discovered at the default.
@@ -284,6 +301,9 @@ func (m *Manager) collectPreflight(ctx context.Context, host hostreg.Host) (pref
 			// Probe the selected installation, not an unowned discovery's facts.
 			probeHost.EvenerPath = m.publishDiscoveredTarget(host, target)
 			lc, err = m.probeLaunchCheck(ctx, probeHost)
+			// The facts name the path the preflight actually probed, so a later
+			// plan or deploy resolves the discovered installation.
+			pf.EvenerPath = probeHost.EvenerPath
 		}
 	}
 	if pending := m.pendingRestart(host.Name); pending.deployment && (pending.selected != nil || pending.installTarget != "") {

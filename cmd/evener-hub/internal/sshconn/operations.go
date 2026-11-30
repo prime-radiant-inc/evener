@@ -177,6 +177,17 @@ func (m *Manager) deployForOperation(ctx context.Context, host hostreg.Host, fac
 func (m *Manager) deployForOperationWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, intent pendingRestartState, supersede func() error, spec DeployTargetSpec) (string, Preflight, error) {
 	deployCtx, cancel := context.WithTimeout(ctx, m.opts.deployLimit())
 	defer cancel()
+	wrote := false
+	if spec.AllowLegacyPredecessor {
+		// One-time legacy SSH upgrades do not retain mid-drop recovery state in
+		// pendingRestarts; clearing after a started write prevents a dropped
+		// legacy install from wedging ordinary Connect or Restart recovery.
+		defer func() {
+			if wrote {
+				m.clearPendingRestart(host.Name)
+			}
+		}()
+	}
 	beforeWrite := func(target string) error {
 		if !spec.SkipOwnerProbe && intent.restart && intent.replaced.startedAt.IsZero() && intent.command == "" {
 			intent.replaced, _ = m.probeRunningHub(deployCtx, host, facts)
@@ -185,9 +196,14 @@ func (m *Manager) deployForOperationWithSpec(ctx context.Context, host hostreg.H
 			// The supersession callback already validated the binding and appended
 			// the journal note. Publication below cannot fail after that note.
 			m.recordDeploymentWithSpec(host.Name, intent, target, spec.SkipOwnerProbe)
+			wrote = true
 			return nil
 		}
-		return m.deploymentRecorderWithSpec(host.Name, intent, spec.SkipOwnerProbe)(target)
+		if err := m.deploymentRecorderWithSpec(host.Name, intent, spec.SkipOwnerProbe)(target); err != nil {
+			return err
+		}
+		wrote = true
+		return nil
 	}
 	retained := m.pendingRestart(host.Name)
 	outcome, err := m.deploySelectedWithOutcome(deployCtx, host, facts, deployOpts{
@@ -272,8 +288,17 @@ func (m *Manager) RecoverDeploymentForRestart(ctx context.Context, host hostreg.
 // beforeMutation revalidates the worker's bound entry before each execution
 // phase, including replacement after an installation repair within this call.
 func (m *Manager) RestartForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (string, error) {
-	result, err := m.restartForOperation(ctx, host, facts, beforeMutation)
+	result, err := m.restartForOperationWithMode(ctx, host, facts, beforeMutation, false)
 	return result.TargetVersion, err
+}
+
+// RestartLegacyWithResultForOperation restarts a host after an explicitly
+// confirmed legacy-ssh-upgrade installation: the proven running predecessor is
+// established and revalidated through lock/service, user, executable, and
+// config checks while permitted to predate hub_endpoint_schema, and the
+// successor must still serve the current endpoint schema.
+func (m *Manager) RestartLegacyWithResultForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (RestartResult, error) {
+	return m.restartForOperationWithMode(ctx, host, facts, beforeMutation, true)
 }
 
 // CheckInstalledProtocol re-reads the launch contract of the selected remote
@@ -437,6 +462,10 @@ func (m *Manager) RetainStartupRecoveryForOperation(host hostreg.Host, holder ho
 }
 
 func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (RestartResult, error) {
+	return m.restartForOperationWithMode(ctx, host, facts, beforeMutation, false)
+}
+
+func (m *Manager) restartForOperationWithMode(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error, allowLegacyPredecessor bool) (RestartResult, error) {
 	binding, err := m.renewRestartBinding(host, beforeMutation)
 	if err != nil {
 		return RestartResult{}, err
@@ -518,7 +547,13 @@ func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, fa
 		if err := m.checkEffectBinding(binding); err != nil {
 			return result, err
 		}
-		owner, resolveErr := m.resolveOwnedEndpoint(restartCtx, host, facts)
+		var owner selectedOwner
+		var resolveErr error
+		if allowLegacyPredecessor {
+			owner, resolveErr = m.resolveOwnedEndpointLegacy(restartCtx, host, facts)
+		} else {
+			owner, resolveErr = m.resolveOwnedEndpoint(restartCtx, host, facts)
+		}
 		if resolveErr != nil {
 			return result, fmt.Errorf("%w: %w", ErrRestart, resolveErr)
 		}
@@ -530,6 +565,11 @@ func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, fa
 		pending, err = m.prepareAndStoreRestart(restartCtx, host, facts, owner, version, pin, previous.restartPredecessor(running), binding)
 		if err != nil {
 			return result, err
+		}
+		if allowLegacyPredecessor {
+			// Clear the transient legacy restart intent on exit so a mid-restart
+			// SSH drop does not leave a legacy selected owner in pendingRestarts.
+			defer m.clearPendingRestart(host.Name)
 		}
 		started = pending.start
 		if err = m.checkEffectBinding(binding); err != nil {

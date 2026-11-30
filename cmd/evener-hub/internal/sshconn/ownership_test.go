@@ -269,3 +269,151 @@ func TestRemoteOwnerSelectsUserService(t *testing.T) {
 		t.Fatalf("owner=%+v err=%v", got, err)
 	}
 }
+
+func TestRemoteOwnerStartingStateResolvesLiveOwnerBeforeStoppedFallback(t *testing.T) {
+	t.Run("legacy restart resolves and revalidates live pre-endpoint lock owner during starting state", func(t *testing.T) {
+		host, commands := ownerCommands(t)
+		report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+		report.HubStateRoot = "/srv/state"
+		report.State, report.Reason, report.Running = "starting", "lock_held_without_record", nil
+		commands[0].output = mustOwnerJSON(t, report)
+		both := append(append([]ownerCommand{}, commands...), commands...)
+		fr, _ := ownerRunner(t, both)
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		facts := Preflight{OS: "linux", LaunchCheckKnown: true, HubEndpointSchema: 1}
+		got, err := m.resolveOwnedEndpointLegacy(t.Context(), host, facts)
+		if err != nil || got.pid != "4242" || !got.legacyPredecessor {
+			t.Fatalf("owner=%+v err=%v", got, err)
+		}
+		reval, err := m.revalidateOwnedEndpointUsing(t.Context(), host, facts, got, m.resolveHostEndpoint)
+		if err != nil || reval.pid != "4242" {
+			t.Fatalf("revalidate=%+v err=%v", reval, err)
+		}
+	})
+
+	t.Run("legacy restart falls back to stopped owner when no live lock or service owns starting state", func(t *testing.T) {
+		host := hostreg.Host{Name: "selected", SSH: "dev@remote", EvenerPath: "/opt/evener", ConfigPath: "/srv/selected.toml"}
+		report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+		report.HubStateRoot = "/srv/state"
+		report.State, report.Reason, report.Running = "starting", "lock_held_without_record", nil
+		commands := []ownerCommand{
+			{"/opt/evener hub endpoint --json --config /srv/selected.toml", mustOwnerJSON(t, report)},
+			{"selected-lock", ""},
+			{systemctlListUnits, ""},
+			{systemctlListUnitsUser, ""},
+			{systemctlListUnits, ""},
+			{systemctlListUnitsUser, ""},
+			{"pwd", "/srv\n"},
+			{freshOwnerEnvironmentRemote, "HOME=/home/dev\x00"},
+			{"canonical", "/opt/evener\n"},
+			{"CDPATH='' cd -P -- /srv && pwd -P", "/srv\n"},
+			{ownerContext("/srv", []string{"HOME=/home/dev"}) + "/opt/evener hub endpoint --json --config /srv/selected.toml", mustOwnerJSON(t, report)},
+		}
+		fr, _ := ownerRunner(t, commands)
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		got, err := m.resolveOwnedEndpointLegacy(t.Context(), host, Preflight{OS: "linux", LaunchCheckKnown: true, HubEndpointSchema: 1})
+		if err != nil {
+			t.Fatalf("resolveOwnedEndpointLegacy starting->stopped fallback: %v", err)
+		}
+		if got.pid != "0" {
+			t.Fatalf("got pid=%q on stopped fallback, want %q", got.pid, "0")
+		}
+	})
+
+	t.Run("ordinary non-legacy restart preserves live lock-owner resolution during starting state", func(t *testing.T) {
+		host, commands := ownerCommands(t)
+		report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+		report.HubStateRoot = "/srv/state"
+		report.State, report.Reason, report.Running = "starting", "lock_held_without_record", nil
+		commands[0].output = mustOwnerJSON(t, report)
+		// Non-legacy starting still probes the mapped image capability before killing.
+		commands = append(commands[:16], append([]ownerCommand{{"/proc/4242/exe launch-check --json", goodLaunchCheck}}, commands[16:]...)...)
+		fr, _ := ownerRunner(t, commands)
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		got, err := m.resolveOwnedEndpoint(t.Context(), host, Preflight{OS: "linux", LaunchCheckKnown: true, HubEndpointSchema: 1})
+		if err != nil || got.pid != "4242" || got.legacyPredecessor {
+			t.Fatalf("non-legacy starting resolveOwnedEndpoint = (%+v, %v), want live pid 4242 with legacyPredecessor=false", got, err)
+		}
+	})
+
+	t.Run("legacy restart resolves live flock-only Linux predecessor even when endpoint reports stopped", func(t *testing.T) {
+		host, commands := ownerCommands(t)
+		report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+		report.HubStateRoot = "/srv/state"
+		// Pre-endpoint v0.3.15 holds only flock(2), which F_GETLK cannot see on
+		// Linux, so the newly installed binary's endpoint --json reports stopped.
+		report.State, report.Reason, report.Running = "stopped", "", nil
+		commands[0].output = mustOwnerJSON(t, report)
+		both := append(append([]ownerCommand{}, commands...), commands...)
+		fr, _ := ownerRunner(t, both)
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		facts := Preflight{OS: "linux", LaunchCheckKnown: true, HubEndpointSchema: 1}
+		got, err := m.resolveOwnedEndpointLegacy(t.Context(), host, facts)
+		if err != nil || got.pid != "4242" || !got.legacyPredecessor {
+			t.Fatalf("legacy stopped-report flock predecessor = (%+v, %v), want live pid 4242 with legacyPredecessor=true", got, err)
+		}
+		reval, err := m.revalidateOwnedEndpointUsing(t.Context(), host, facts, got, m.resolveHostEndpoint)
+		if err != nil || reval.pid != "4242" {
+			t.Fatalf("revalidate stopped-report flock predecessor = (%+v, %v), want pid 4242", reval, err)
+		}
+	})
+
+	t.Run("legacy Linux bare argv[0] verifies executable via /proc/pid/exe when SSH PATH omits install dir", func(t *testing.T) {
+		const (
+			installedLink = "/home/dev/.local/bin/evener"
+			sharedBacking = "/home/dev/.local/share/evener/bin/evener"
+		)
+		host, base := ownerCommands(t)
+		host.EvenerPath = installedLink
+		report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+		report.HubStateRoot = "/srv/state"
+		report.State, report.Reason, report.Running = "stopped", "", nil
+
+		buildPass := func(procExeOut string) []ownerCommand {
+			return []ownerCommand{
+				{installedLink + " hub endpoint --json --config /srv/selected.toml", mustOwnerJSON(t, report)},
+				base[1], // selected-lock -> 4242
+				base[2], // generation
+				base[3], // ps -o user= -> dev
+				{hubArgvRemote("4242"), "evener\x00hub\x00--config=/srv/selected.toml\x00--addr=[::]:0\x00"},
+				base[5], // readlink /proc/4242/cwd -> /srv
+				{"readlink /proc/4242/exe", procExeOut},
+				{resolveDeployCommand(sharedBacking), sharedBacking + "\n"},
+				{resolveDeployCommand(installedLink), sharedBacking + "\n"},
+				base[8], // ownerEnvironment
+				{ownerContext("/srv", []string{"HOME=/home/dev"}) + installedLink + " hub endpoint --json --config /srv/selected.toml --addr '[::]:0'", mustOwnerJSON(t, report)},
+				{systemctlListUnits, ""},
+				{systemctlListUnitsUser, ""},
+				{"cat /proc/4242/cgroup", "0::/user.slice/user-1000.slice/session-1.scope\n"},
+				base[16], // after generation
+				base[17], // re-check selected-lock -> 4242
+			}
+		}
+
+		pass := buildPass(sharedBacking + " (deleted)\n")
+		both := append(append([]ownerCommand{}, pass...), pass...)
+		fr, _ := ownerRunner(t, both)
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		facts := Preflight{OS: "linux", LaunchCheckKnown: true, HubEndpointSchema: 1}
+		got, err := m.resolveOwnedEndpointLegacy(t.Context(), host, facts)
+		if err != nil || got.pid != "4242" || !got.legacyPredecessor {
+			t.Fatalf("legacy bare argv[0] owner = (%+v, %v), want live pid 4242", got, err)
+		}
+		if len(got.argv) != 4 || got.argv[0] != installedLink || got.argv[1] != "hub" || got.argv[2] != "--config=/srv/selected.toml" {
+			t.Fatalf("got.argv = %q, want verified absolute %q with original flags preserved", got.argv, installedLink)
+		}
+		reval, err := m.revalidateOwnedEndpointUsing(t.Context(), host, facts, got, m.resolveHostEndpoint)
+		if err != nil || reval.pid != "4242" {
+			t.Fatalf("revalidate bare argv[0] legacy owner = (%+v, %v), want pid 4242", reval, err)
+		}
+
+		// A process whose /proc/<pid>/exe points to a different binary must still be refused.
+		mismatchCmds := buildPass("/opt/other/bin/evener (deleted)\n")[:9]
+		mismatchCmds[7] = ownerCommand{resolveDeployCommand("/opt/other/bin/evener"), "/opt/other/bin/evener\n"}
+		frBad, _ := ownerRunner(t, mismatchCmds)
+		mBad := newTestManager(t, testRegistry(t, host), frBad, Options{})
+		if _, err := mBad.resolveOwnedEndpointLegacy(t.Context(), host, facts); !errors.Is(err, errOwnerEvidence) {
+			t.Fatalf("mismatched /proc/pid/exe legacy owner = %v, want errOwnerEvidence", err)
+		}
+	})
+}
