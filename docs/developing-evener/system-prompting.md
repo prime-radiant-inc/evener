@@ -17,7 +17,7 @@ flowchart LR
   Replay[Full assistant reasoning replay] --> Tail
 ```
 
-At session startup, [`agent/session_prompts.go`](../../agent/session_prompts.go) renders [`agent/prompts/system.md.tmpl`](../../agent/prompts/system.md.tmpl) once from live capabilities and freezes it (`systemPromptFrozen`). `rebuildToolDefsCache` in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go) supplies full schemas for tools selected for the provider-visible `req.Tools` list (`cachedToolDefs`), preserving provider-specific tool selection (such as advertising only the active profile's `apply_patch` or `edit_file` while keeping both registered for model switching) so `req.Tools` stays stable across rounds. Runtime changes, concise lifecycle and paging instructions (such as `formatShellResult` in [`agent/session_tools_shell.go`](../../agent/session_tools_shell.go)), job completions, and loaded skills append to the conversation tail, preserving the prefix cache.
+At session startup, [`agent/session_prompts.go`](../../agent/session_prompts.go) renders [`agent/prompts/system.md.tmpl`](../../agent/prompts/system.md.tmpl) once from live capabilities and freezes it (`systemPromptFrozen`). `rebuildToolDefsCache` in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go) builds one cached wire `req.Tools` list (`cachedToolDefs`) carrying full schemas for preloaded tools and bare open-object stubs for deferred tools, preserving provider-specific tool selection (such as advertising only the active profile's `apply_patch` or `edit_file` while keeping both registered for model switching) so `req.Tools` stays unchanged across schema discovery and disclosure rounds. Runtime changes, concise lifecycle and paging instructions (such as `formatShellResult` in [`agent/session_tools_shell.go`](../../agent/session_tools_shell.go)), job completions, and loaded skills append to the conversation tail, preserving the prefix cache.
 
 ## Identity and original prose
 
@@ -33,11 +33,11 @@ Empirical prompt testing across reasoning models shows six durable rules for how
 
 | Dimension | Avoid | Evener standard |
 | --- | --- | --- |
-| Voice | Imperative command checklists (`"Be concise."`, `"Automate work."`) | Descriptive persona and ethos statements (`"You are concise and grounded in what you ran."`, `"You believe automation is always better than doing work by hand."`) |
+| Voice | Imperative command checklists (`"Be concise."`, `"Automate work."`) | Descriptive persona and ethos statements (`"You are direct, concise, and grounded in what you checked."`, `"You believe automation is always better than doing work by hand."`) |
 | Structure | Multi-clause prose walls and nested essays prescribing serialized loops | Short, single-clause atomic bullets that encourage fast inspect-and-verify cycles |
-| Opening | Abstract meta-directives (`"Think first."`) | Concrete engineering actions (inspecting files, writing and editing code, running commands directly) |
+| Opening | Abstract meta-directives (`"Think first."`) or coding-only chore lists | Collaborative outcomes and direct agency (`"You collaborate with your human partner to achieve outcomes, doing the work directly with your own judgment and pushing back when something is wrong."`) |
 | Framing | Negative checklists and forbidden-behavior lists | Positive statements of what Evener does, avoiding the pink-elephant effect |
-| Scope | Task-specific hints or narrow benchmark workarounds | Timeless engineering principles that hold across all sessions |
+| Scope | Task-specific hints or narrow benchmark workarounds | Timeless working principles that hold across coding, research, ops, and analysis |
 | Markup | Decorative `<rules>` wrappers or a duplicated `<tools>` catalog | Plain Markdown headings and bullets, leaving tool schemas solely in the API `tools` array |
 
 ### Descriptive ethos outperforms imperative checklists
@@ -48,19 +48,31 @@ Descriptive identity statements (*"You are concise and grounded in what you ran"
 
 Short, single-clause bullets outperform dense multi-clause paragraphs and nested multi-heading essays. Packing three or four prescriptions into a single sentence, or scripting rigid multi-hypothesis serialized loops, causes reasoning models to compose upfront essays ahead of inspecting the workspace. Atomic statements keep models moving through short inspect-edit-verify cycles.
 
-### Lead with concrete actions
+### Lead with collaborative outcomes and direct agency
 
-Open the system prompt with concrete engineering actions: inspecting files, writing and editing code, and running commands directly. Abstract meta-directives such as *"Think first"* invite extended pre-action deliberation without improving accuracy.
+Open the system prompt with collaborative outcomes and independent judgment rather than abstract meta-directives (*"Think first"*) or coding-only chore lists (*"by inspecting files, writing and editing code, and running commands directly"*). Evener works across coding, research, writing, operations, and analysis; opening with direct agency toward outcomes keeps models action-oriented without narrowing the persona to software tasks.
 
 ### Positive framing and the pink-elephant effect
 
 State what Evener does directly, leaving out negative shopping lists of forbidden behaviors. Naming an unwanted behavior activates the exact behavior it tries to suppress. Telling a model *"instead of trying to work it out in your head"* primes mental simulation; stating *"Write a quick script to compute or verify results"* directs the model straight to execution. Keep guidance compact and omit rules that tool schemas already enforce.
 
-Pair perseverance with a clear stop condition in the same positive ethos: verify every requirement on the real deliverable, try another approach without weakening tests when a check still fails, and stop as soon as every requirement is verified. That pairing prevents both premature surrender and post-pass thrashing across model families.
+### Bound verification with an explicit single-pass stop
 
-### General engineering principles only
+Verification phrasing sits on a sharp two-sided trade-off across model families:
 
-Every behavioral rule in [`agent/prompts/system.md.tmpl`](../../agent/prompts/system.md.tmpl) must read naturally as timeless engineering guidance to someone who has never seen a particular evaluation task. Principles such as *"Automation is always better than doing work by hand"* and *"Writing shell one-liners can save you a bunch of back and forth"* belong in every session. Narrow benchmark workarounds, task-tailored library hints, and eval-specific shortcuts stay out of the prompt.
+- **Too soft loses passes:** Replacing concrete requirement checking and retry-on-failure with vague phrases (*"as soon as the work is done"*, *"when one stalls"*) leads models to stop with unchecked requirements or drift into unstructured extra work.
+- **Unbounded strength triggers test marathons:** Adding open-ended phrases such as *"verify every stated requirement and edge case"* or unbounded *"prove that every stated requirement has been satisfied"* raises pass rates on missed-requirement tasks, yet on open-ended tasks without a pre-existing verifier suite it drives multi-script post-pass testing loops that multiply input tokens, output tokens, and tool calls severalfold.
+- **Pair completeness with a pass-and-stop boundary:** State the requirement bar, perseverance on failure without weakening checks, and a clear pass-and-stop boundary in one crisp bullet: check every stated requirement against the real outcome; when a check fails, fix it or try a different approach and re-run the affected checks without weakening them; as soon as every stated requirement passes, stop verifying and deliver the answer. That pairing preserves pass rates while preventing post-pass over-testing across models.
+
+### Keep automation, batching, questions, and safety crisp and specific
+
+- **Keep parallel batching general, and do not split shell automation with a dedicated-tool caveat:** State batching in plain outcome terms (*"batch all the tool calls you can safely parallelize into one turn"*). Do not insert a *"using dedicated file and search tools when they fit"* caveat inside the automation and shell-one-liner bullet: controlled ablations show that caveat adds tool-selection friction across models, inflating output tokens and triggering dozens of sequential file and search calls where a single command or batched probe suffices.
+- **Name missing-value asking explicitly:** Generic phrases such as *"batch consequential questions"* miss routine cases where only the human partner knows specific values (a new environment's region or port, a renamed entity, or scope), tempting models to copy values from neighboring files. State directly that Evener checks what it can first and asks via `ask_user` rather than guessing missing values or scope only the partner knows.
+- **Name retention and policy checks on destructive actions:** Concise safety lines should explicitly pair exact-path scoping with checking retention or policy notes first, so models preserve compliance or archival files when cleaning directories.
+
+### General working principles only
+
+Every behavioral rule in [`agent/prompts/system.md.tmpl`](../../agent/prompts/system.md.tmpl) must read naturally as timeless working guidance to someone who has never seen a particular evaluation task. Principles such as *"Automation is always better than doing work by hand"* and *"concise shell one-liners to avoid back and forth"* belong in every session. Narrow benchmark workarounds, task-tailored library hints, and eval-specific shortcuts stay out of the prompt.
 
 ### Clean markup without duplicated tool schemas
 
@@ -92,29 +104,29 @@ Every prompt line, section, and environment block must reflect the session's act
 
 Provider prompt prefix KV-caches across Anthropic, OpenAI Responses, Chat Completions, and Gemini require byte-identical prefixes: the system prompt, the `req.Tools` array (order, names, and schemas), and all prior messages.
 
-- **Freeze the launch prefix and `req.Tools`:** Evener freezes the rendered system prompt at launch (`systemPromptFrozen` in [`agent/session_prompts.go`](../../agent/session_prompts.go)) and serves a cached wire tool list (`cachedToolDefs` built by `rebuildToolDefsCache` in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go)) with full schemas for tools selected for the provider-visible `req.Tools` list. Avoid mutating `req.Tools` mid-session to swap schemas in or out. Mid-session tool-array mutations bust the entire prompt prefix cache and convert cheap cached reads into expensive uncached prefills.
+- **Freeze the launch prefix and cache `req.Tools`:** Evener freezes the rendered system prompt at launch (`systemPromptFrozen` in [`agent/session_prompts.go`](../../agent/session_prompts.go)) and serves one cached wire tool list (`cachedToolDefs` built by `rebuildToolDefsCache` in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go)) containing full schemas for preloaded tools and bare open-object stubs for deferred tools. Schema discovery and disclosure leave that list byte-identical across rounds; only genuine session-capability changes rebuild it. Avoid mutating `req.Tools` mid-session to swap deferred schemas in or out, because mid-session tool-array mutations bust the prompt prefix cache and convert cheap cached reads into expensive uncached prefills.
 - **Never elide or prune earlier reasoning replay:** Preserve full assistant reasoning history across all wire adapters (`llm/providers/anthropic/`, `llm/providers/responses/`, `llm/providers/chatcompletions/`, and `llm/providers/google/`). Dropping or window-pruning earlier reasoning blocks invalidates the prompt prefix KV-cache and breaks continuity on reasoning models. Achieve input-token reductions by cutting static Turn-1 prompt weight, schema size, tool-result boilerplate, and unnecessary rounds while leaving history intact.
 
-### Two-tier tool surface (when deferral is enabled)
+### Preloaded and deferred tool surface
 
-Today, `rebuildToolDefsCache` supplies full schemas for tools selected for the provider-visible `req.Tools` list (including `delegate`, `job_watch`, and `read_transcript` when enabled for the session, while preserving provider-specific selection such as exposing only the active profile's `apply_patch` or `edit_file` even though both remain registered for model switching), and Evener has no schema-deferral setting or `tool_search` tool. When a session enables tool deferral to shrink Turn-1 schema overhead, keep the wire tool list immutable by splitting tools into two tiers at launch:
+`rebuildToolDefsCache` in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go) keeps the wire tool list stable across schema discovery and disclosure while shrinking Turn-1 schema overhead by splitting permitted built-in tools into **preloaded** (full schema at Turn 1) and **deferred** (bare open-object stub callable directly by name, backed by `tool_search`). The cache rebuilds only when the session's advertised capabilities genuinely change (such as activating a goal in [`agent/session_goal.go`](../../agent/session_goal.go) to expose `update_goal`, or switching models):
 
-| Tier | Membership | Wire representation in `req.Tools` | Discovery mechanism |
+| Group (defaults) | Membership | Wire representation in `req.Tools` | Discovery mechanism |
 | --- | --- | --- | --- |
-| **Tier 1 (upfront)** | Core file, search, and shell tools, planning and delegation tools (`task_list`, `delegate`, `delegate_send`), `use_skill`, `web_fetch`, result reporting, and configured `Tier1Tools` promotions | Full JSON schema and concise description | Directly visible at Turn 1 |
-| **Tier 2 (deferred)** | Rare or schema-heavy tools permitted by session policy (`job_*`, `manage_worktree`, `read_transcript`, `find_session_transcripts`, `doctor_evener`, `compact_context`, `model_list`, `notes_*`, `urls_*`, `memory_*`) | Empty-description open-object stub callable directly by name | Compact read-only `tool_search` lookup, reactive event-triggered schema disclosure in tail notifications, and one-time live-schema self-disclosure on invalid arguments |
+| **Preloaded (upfront)** | Core file, search, and shell tools (preserving provider-specific `apply_patch` or `edit_file` selection), planning and delegation tools (`task_list`, `delegate`, `delegate_send`), `use_skill`, `web_fetch`, result reporting, non-built-in tools (MCP, plugin, custom), `tool_search` (when any deferred tools exist), configured `PreloadTools` (`--preload-tool` / `preload_tools`), and role-based preloads (`job_*` and `read_transcript` in Manager and parent-observer sessions, plus `model_list` in Manager sessions) | Full JSON schema and concise description | Directly visible at Turn 1 |
+| **Deferred (ordinary sessions)** | Secondary or schema-heavy built-in tools permitted by session policy when not preloaded by role or config (`job_*`, `manage_worktree`, `read_transcript`, `find_session_transcripts`, `doctor_evener`, `compact_context`, `model_list`, `notes_*`, `urls_*`, `memory_*`) | Empty-description open-object stub callable directly by name | Compact read-only `tool_search` lookup, reactive event-triggered schema disclosure in tail notifications, and one-time live-schema self-disclosure on invalid arguments |
 
-Five design invariants govern a deferred tool surface:
+Five design invariants govern the deferred tool surface:
 
-1. **Keep planning and delegation in Tier 1:** Place core planning and delegation tools (`task_list`, `delegate`, `delegate_send`) in Tier 1 with compact schemas alongside file, search, shell, `use_skill`, `web_fetch`, and result reporting. Multi-step repository work then avoids stub-guessing and suppressed delegation while rare or schema-heavy tools stay deferred as empty stubs.
-2. **Additive promotion respects policy ceilings:** Configurable `Tier1Tools` promotion promotes permitted tools from Tier 2 to Tier 1 for workflows that invoke them heavily. Promotion stays strictly inside the session's policy and denied tool ceilings; it never makes a denied or excluded tool callable.
-3. **Direct open-object stubs beat wrapper indirection:** Keeping every Tier 2 tool in `req.Tools` under its own name lets the model call the tool directly without `call_tool` wrapper keys. Direct calls avoid double-encoded JSON errors, keep transcripts and UI rows legible, and keep `req.Tools` byte-identical across turns.
+1. **Keep planning and delegation preloaded:** Place core planning and delegation tools (`task_list`, `delegate`, `delegate_send`) in the preloaded set with compact schemas alongside file, search, shell, `use_skill`, `web_fetch`, and result reporting. Multi-step work then avoids stub-guessing and suppressed delegation while rare or schema-heavy tools stay deferred as empty stubs.
+2. **Additive preloading respects policy ceilings:** Configurable `PreloadTools` (`--preload-tool` / `preload_tools` in [`agent/session_config.go`](../../agent/session_config.go)) promotes permitted deferred tools to preloaded for workflows that invoke them heavily. Preloading stays strictly inside the session's policy and denied tool ceilings; it never makes a denied or excluded tool callable.
+3. **Direct open-object stubs beat wrapper indirection:** Keeping every deferred tool in `req.Tools` under its own name lets the model call the tool directly without `call_tool` wrapper keys. Direct calls avoid double-encoded JSON errors, keep transcripts and UI rows legible, and keep `req.Tools` byte-identical across schema discovery and disclosure rounds (rebuilding only on genuine capability changes).
 4. **Empty stub descriptions prevent blind bypass calls:** Deferred stubs carry empty descriptions on purpose. Putting a short summary on a deferred stub tempts models to guess parameters and skip `tool_search`. Leaving the stub bare guides the model to inspect the full schema with `tool_search` first, while one-time live-schema self-disclosure on invalid arguments recovers cleanly if the model calls a deferred tool with bad parameters.
-5. **Disclose deferred schemas reactively on lifecycle events:** When a session enables tool deferral, back deferred stubs with **reactive event-triggered schema disclosure** alongside `tool_search`. Only for tools whose schemas were actually deferred behind stubs, disclose the relevant deferred tool's full schema once in a tail notification when a matching skill loads, a background job launches or promotes, a delegate spawns, or output truncates into an artifact, achieving zero `req.Tools` mutation and zero KV-cache invalidation. Never re-emit schemas that `req.Tools` already advertises in full.
+5. **Disclose deferred schemas reactively on lifecycle events:** Back deferred stubs with **reactive event-triggered schema disclosure** alongside `tool_search`. Only for tools whose schemas were actually deferred behind stubs, disclose the relevant deferred tool's full schema once in a tail notification when a matching skill loads, a background job launches or promotes, a delegate spawns, or output truncates into an artifact, achieving zero `req.Tools` mutation and zero KV-cache invalidation. Reset the disclosed-schema tracking map on context compaction so deferred schemas can be re-delivered after older turns fold away. Never re-emit schemas that `req.Tools` already advertises in full.
 
 ### Preserve delegation discoverability
 
-Hiding delegation completely suppresses delegation on multi-part work, even when parallel subagents would finish faster and cleaner. Whenever `delegate` is registered (including if a deferred tool surface ever places its schema in Tier 2), retain a compact Turn-1 delegation cue:
+Hiding delegation completely suppresses delegation on multi-part work, even when parallel subagents would finish faster and cleaner. Whenever `delegate` is available in the session, retain a compact Turn-1 delegation cue:
 
 - a single-sentence cue stating when to delegate;
 - a compact `<available_agents>` roster (role names, brief descriptions, and default task summaries, with authoritative per-role tool lists computed dynamically in [`agent/session_tool_definitions.go`](../../agent/session_tool_definitions.go) so the frozen launch prompt and live `delegate` schema never disagree);
@@ -133,7 +145,7 @@ Move specialized, multi-step lifecycle playbooks out of [`agent/prompts/system.m
 Follow two strict rules for bundled skills and runtime disclosures:
 
 - **Skill frontmatter states strictly when to read the skill:** Every `SKILL.md` `description` field states only the triggering situations (`"Use when ..."`), and nothing else. Summarizing rules or procedures in `<skill-catalog>` wastes Turn-1 tokens on every session and tempts models to act on the catalog blurb without loading the skill. Keep skill bodies free of parameter rules already documented in tool schemas.
-- **Reinforce with event-triggered tail disclosures:** When a rare lifecycle event actually fires, append a concise `<system-notification>` or `<system-reminder>` ([`agent/system_notification.go`](../../agent/system_notification.go)) at the tail of the message stream. Tail disclosures cost zero Turn-1 tokens, preserve the prefix KV-cache, and surface instructions at the exact moment they are needed.
+- **Unify reactive guides with native skill activation (`auto_disclosure`):** Post-tool processing in [`agent/session_guide_disclosures.go`](../../agent/session_guide_disclosures.go) evaluates native bundled-guide activation (`auto_disclosure`) and deferred-tool `<system-notification>` schema notices ([`agent/system_notification.go`](../../agent/system_notification.go)) as independent outcomes. Calling `manage_worktree` activates `using-worktrees` on its own without emitting a schema notice, whereas background jobs, delegates, and truncated outputs activate their matching bundled guide and independently disclose deferred tool schemas when their schema triggers fire. Native activation costs zero Turn-1 tokens, preserves the prefix KV-cache, deduplicates against explicit `use_skill` calls, and survives context compaction cleanly.
 
 ### Required `intent` parameters
 
@@ -187,12 +199,13 @@ Run multiple repetitions per prefix to separate genuine signal from sampling var
 Validate surviving candidates end-to-end before merging:
 
 - **Wave-interleaved paired AB/BA runs:** Pair every candidate against a control built from the same base commit, run on the same fleet and day, interleaving A/B and B/A waves to control for gateway load and time-of-day variance. Isolate individual hypotheses before stacking them so regressions stay attributable.
-- **Gateway weather hygiene:** Record raw API logs (`--api-log on`) for every trial and compute normalized metrics directly from raw logs. Exclude pairs contaminated by rate-limit stalls or provider outages from efficiency deltas, while reporting raw pass rates, behavior timeouts, gateway timeouts, and outages side-by-side. Never hide behavior timeouts inside passed-only averages.
+- **Gateway weather hygiene and concurrency caps:** Record raw API logs (`--api-log on`) for every trial and compute normalized metrics directly from raw logs. Keep concurrent evaluation streams well inside the provider gateway's rate-limit pool so retries and stream drops do not contaminate trials. Exclude pairs contaminated by rate-limit stalls or provider outages from efficiency deltas, while reporting raw pass rates, behavior timeouts, gateway timeouts, and outages side-by-side. Never hide behavior timeouts inside passed-only averages.
+- **Judge efficiency by tokens and tool calls, not wall-clock seconds:** Shared provider gateways have variable latency, so wall-clock duration (`agent_s`) measures gateway jitter more than prompt efficiency. Compare arms by normalized input tokens, output tokens, and tool-call counts, keeping every comparison table on one consistent metric set across our runs and external baselines.
 - **Complete normalized accounting:** Track all four efficiency and reliability dimensions together so token savings never trade away pass rate:
   - **Reliability:** raw pass rate, deterministic guard pass rate, behavior timeouts, tool-error rate, and 100% reasoning-replay continuity.
   - **Input tokens:** Turn-1 input tokens, total input tokens (uncached input plus cache read plus all cache-creation tiers), and uncached input tokens.
   - **Output tokens:** total output tokens including reasoning tokens, plus peak single-round output tokens (the primary detector of runaway reasoning spirals).
-  - **Execution efficiency:** tool-call counts and timing splits (generation wait, gateway stall wait, and tool execution time).
+  - **Execution efficiency:** tool-call counts and token spend per trial (using timing splits only to separate gateway stall wait from local execution).
 - **Multi-model, multi-suite coverage:** Test prompt and tool-schema changes across multiple model families on both short-horizon and large-repository suites, then audit session health with `evener doctor` before shipping. Single-model or short-task screens miss large-codebase pagination traps, premature surrender, and provider-specific schema friction.
 - **Weak-model schema microbenchmarks:** Microbenchmark compressed tool descriptions on small and weak models alongside frontier models to catch schema ambiguity that frontier models silently paper over.
 
@@ -201,7 +214,7 @@ Validate surviving candidates end-to-end before merging:
 Before opening a pull request that edits [`agent/prompts/system.md.tmpl`](../../agent/prompts/system.md.tmpl), [`agent/internal/tool/definitions.go`](../../agent/internal/tool/definitions.go), `internal/bundled/skills/`, or runtime tool result text:
 
 1. Read every changed line for original Evener collaborator prose in clear, grammatical English.
-2. Confirm positive, descriptive, atomic phrasing carrying general engineering principles.
+2. Confirm positive, descriptive, atomic phrasing carrying general working principles, with bounded verification and zero dedicated-tool caveats inside shell automation.
 3. Verify every tool mention and section is gated on live capabilities (`HasTool` and runtime flags) and run the structural prompt tests.
 4. Confirm launch-prefix and `req.Tools` immutability and full reasoning-replay preservation.
 5. Verify any touched skill `description` states strictly when to read the skill.
