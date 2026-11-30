@@ -31,16 +31,29 @@ const buildinfoPkg = "primeradiant.com/evener/buildinfo"
 
 // DeployTargetSpec narrows one deploy call to a confirmed operation plan. Its
 // zero value is the ordinary deploy. TargetPath pins the planned destination,
-// ExpectedVersion/ExpectedGitSHA carry the build identity, SkipOwnerProbe lets
-// an online push deploy whose target positively matches the serving hub skip
-// redundant pre-write SSH process scraping, and PredecessorStartedAt seeds the
+// ExpectedVersion/ExpectedGitSHA carry the build identity, AllowChannelTip and
+// Channel/CheckChannelTip permit a published-channel installer deploy whose
+// mutable tip moved ahead of this controller, SkipOwnerProbe lets an online
+// deploy whose target positively matches the serving hub skip redundant
+// pre-write SSH process scraping, and PredecessorStartedAt seeds the
 // predecessor start time for post-restart verification.
 type DeployTargetSpec struct {
 	TargetPath           string
 	ExpectedVersion      string
 	ExpectedGitSHA       string
+	AllowChannelTip      bool
+	Channel              string
+	CheckChannelTip      func(ctx context.Context, channel string) (string, error)
 	SkipOwnerProbe       bool
 	PredecessorStartedAt *time.Time
+}
+
+// deployOutcome carries the installed target path alongside any verified
+// channel-tip commit accepted during an installer deploy so post-install
+// verification receives it as a return value without mutating DeployTargetSpec.
+type deployOutcome struct {
+	target      string
+	acceptedTip string
 }
 
 // deployTempSuffix precedes the mktemp XXXXXX template that names the file the
@@ -344,13 +357,18 @@ func (m *Manager) WillPush(facts Preflight) bool {
 // attach paths address the binary that was actually installed instead of a bare
 // `evener` a fresh host's non-interactive PATH may not carry.
 func (m *Manager) deploy(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, retainedTarget *string) (string, error) {
+	outcome, err := m.deployWithSpec(ctx, host, facts, beforeWrite, retainedTarget, DeployTargetSpec{})
+	return outcome.target, err
+}
+
+func (m *Manager) deployWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, retainedTarget *string, spec DeployTargetSpec) (deployOutcome, error) {
 	// Deploying turned off wins over every deploy source: a hub started with
 	// -no-deploy installs nothing on a host, not even through the installer
 	// fallback a release or snapshot controller would otherwise use. The attach
 	// ladder never gets here (canDeploy is false), so this refusal is the
 	// explicit host-deploy operation's answer: terminal, naming the remedy.
 	if m.opts.DeployDisabled {
-		return "", fmt.Errorf("%w: host %q: this controller was started with deploying disabled, so it will not install a build on any host; %s",
+		return deployOutcome{}, fmt.Errorf("%w: host %q: this controller was started with deploying disabled, so it will not install a build on any host; %s",
 			ErrDeployDisabled, host.Name, m.deployHelp())
 	}
 	// A dirty controller cannot install a build it cannot reproduce. A dirty
@@ -385,7 +403,7 @@ func (m *Manager) deploy(ctx context.Context, host hostreg.Host, facts Preflight
 	// endless cross-compile, because every attempt failed as a retryable ErrDeploy
 	// and markDevDeployed was never reached.
 	if version := m.opts.controllerVersion(); isDirtyVersion(version) && !m.ownExecutableIsStagingPath() {
-		return "", fmt.Errorf("%w: host %q: this controller was built from a dirty tree (version %q), so it cannot install this build: a checkout cannot be proven to reproduce the dirty tree, the installer fallback has no published artifact to pin, and a named artifact cannot be told apart from a foreign dirty build (a %q version names a commit plus uncommitted changes, not the code); rebuild the controller from a clean checkout, or deploy the controller's own executable — the one source a dirty controller can install",
+		return deployOutcome{}, fmt.Errorf("%w: host %q: this controller was built from a dirty tree (version %q), so it cannot install this build: a checkout cannot be proven to reproduce the dirty tree, the installer fallback has no published artifact to pin, and a named artifact cannot be told apart from a foreign dirty build (a %q version names a commit plus uncommitted changes, not the code); rebuild the controller from a clean checkout, or deploy the controller's own executable — the one source a dirty controller can install",
 			ErrControllerDirty, host.Name, version, version)
 	}
 	// The defaulted own executable is this process's build, so it can serve only
@@ -407,12 +425,13 @@ func (m *Manager) deploy(ctx context.Context, host hostreg.Host, facts Preflight
 		return nil
 	}
 	if m.WillPush(facts) {
-		return m.deployPush(ctx, host, facts, guardedWrite, retainedTarget)
+		target, err := m.deployPush(ctx, host, facts, guardedWrite, retainedTarget)
+		return deployOutcome{target: target}, err
 	}
 	if retainedTarget != nil {
 		// The installer writes a share directory and replaces the launch path
 		// with a symlink, so its run target cannot pin the retained write.
-		return "", fmt.Errorf("%w: host %q: installer layout cannot preserve recorded install target %q; %s", errRetainedInstaller, host.Name, *retainedTarget, m.installerRemedy())
+		return deployOutcome{}, fmt.Errorf("%w: host %q: installer layout cannot preserve recorded install target %q; %s", errRetainedInstaller, host.Name, *retainedTarget, m.installerRemedy())
 	}
 	if m.ownExecutableCannotServe(facts) {
 		// The only source is the own executable, the host runs another target, and
@@ -424,11 +443,11 @@ func (m *Manager) deploy(ctx context.Context, host hostreg.Host, facts Preflight
 		// ErrDeploy — in this position the reconnect loop would retry it forever
 		// while the host was never attached (round thirteen).
 		if _, err := installerRefFor(buildinfo.BuildChannel(), buildinfo.ReleaseTag, buildinfo.GitDirty, m.installerRemedy()); err != nil {
-			return "", fmt.Errorf("%w: host %q: this controller's own executable targets %s/%s but the host runs %s/%s, and the installer fallback has no published artifact to pin for this controller's build (a dev or dirty controller has none, and a release needs a stamped tag); %s",
+			return deployOutcome{}, fmt.Errorf("%w: host %q: this controller's own executable targets %s/%s but the host runs %s/%s, and the installer fallback has no published artifact to pin for this controller's build (a dev or dirty controller has none, and a release needs a stamped tag); %s",
 				ErrOwnExecutableCannotServe, host.Name, runtime.GOOS, runtime.GOARCH, facts.OS, facts.Arch, m.deployHelp())
 		}
 	}
-	return m.deployInstaller(ctx, host, facts, guardedWrite)
+	return m.deployInstallerWithSpec(ctx, host, facts, guardedWrite, spec)
 }
 
 // refuseNewerInstalledProtocol re-reads the executable at target immediately
@@ -788,12 +807,36 @@ const resolvePathSuffix = `  d=$(evener_path_value dirname "$p") || return 1
 }
 evener_resolve `
 
-const resolvePathScript = resolvePathPrefix + "  [ -f \"$p\" ] || return 1\n" + resolvePathSuffix
+const resolvePathFunction = resolvePathPrefix + "  [ -f \"$p\" ] || return 1\n" +
+	"  d=$(evener_path_value dirname \"$p\") || return 1\n" +
+	"  d=$(evener_path_value evener_directory \"$d\") || return 1\n" +
+	"  printf '%s\\n' \"$d/${p##*/}\"\n}\n"
+
+const resolvePathScript = resolvePathFunction + "evener_resolve "
 
 // resolveDeployCommand builds the remote command that prints the real path p
 // names.
 func resolveDeployCommand(p string) string {
 	return resolvePathScript + shellquote.RemoteWord(p)
+}
+
+// resolveSymlinkAliasCommand prints the real backing path only when p itself is
+// a symlink pointing to a regular file in a different physical directory than
+// p's own parent directory. A regular file reached through a symlinked parent
+// directory (such as /var/... -> /private/var/... on Darwin) exits nonzero so
+// install.sh keeps its standard layout instead of colliding EVENER_SHARE_BINDIR
+// with BINDIR.
+func resolveSymlinkAliasCommand(p string) string {
+	return resolvePathFunction + `evener_resolve_alias() {
+  [ -L "$1" ] || return 1
+  parent=$(evener_path_value dirname "$1") || return 1
+  parent=$(evener_path_value evener_directory "$parent") || return 1
+  target=$(evener_path_value evener_resolve "$1") || return 1
+  target_dir=$(evener_path_value dirname "$target") || return 1
+  [ "$target_dir" != "$parent" ] || return 1
+  printf '%s\n' "$target"
+}
+evener_resolve_alias ` + shellquote.RemoteWord(p)
 }
 
 // Only retained recovery may resolve an absent final file. The caller must
@@ -1007,9 +1050,14 @@ func DeployRunTargetFor(host hostreg.Host, home string) (string, error) {
 // moved artifact is a failed verification (a terminal ErrVersionMismatch), never
 // a retry of the same pinned ref and never an attach.
 func (m *Manager) deployInstaller(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error) (string, error) {
+	outcome, err := m.deployInstallerWithSpec(ctx, host, facts, beforeWrite, DeployTargetSpec{})
+	return outcome.target, err
+}
+
+func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, spec DeployTargetSpec) (deployOutcome, error) {
 	ref, err := installerRefFor(buildinfo.BuildChannel(), buildinfo.ReleaseTag, buildinfo.GitDirty, m.installerRemedy())
 	if err != nil {
-		return "", err
+		return deployOutcome{}, err
 	}
 	// With no configured evener_path, preserve the install location the host
 	// already uses: install the controller's build over the running hub's own
@@ -1026,16 +1074,37 @@ func (m *Manager) deployInstaller(ctx context.Context, host hostreg.Host, facts 
 	}
 	bindir, shareBindir, runTarget, err := installerDirs(host, facts)
 	if err != nil {
-		return "", err
+		return deployOutcome{}, err
+	}
+	if spec.Channel != "" && runTarget != "" {
+		// When an explicit evener_path is itself a symlink alias pointing to an
+		// evener executable in another physical directory (for example
+		// /usr/local/bin/evener -> ~/.local/share/evener/bin/evener), preserve
+		// that backing directory as EVENER_SHARE_BINDIR so install.sh replaces
+		// the shared backing file in place instead of repointing the alias away
+		// from the serving hub. Regular executables reached through a symlinked
+		// parent directory (such as /var -> /private/var on Darwin) are excluded
+		// by resolveSymlinkAlias so EVENER_SHARE_BINDIR never collides with BINDIR.
+		if resolved, resolveErr := m.resolveSymlinkAlias(ctx, host, runTarget); resolveErr == nil &&
+			path.IsAbs(resolved) && path.Base(resolved) == "evener" && path.Dir(resolved) != bindir {
+			shareBindir = path.Dir(resolved)
+		}
 	}
 	if beforeWrite != nil {
 		if err := beforeWrite(runTarget); err != nil {
-			return "", err
+			return deployOutcome{}, err
 		}
+	}
+	var preInstallTip string
+	if spec.AllowChannelTip && spec.CheckChannelTip != nil {
+		// Capture the mutable channel tip right before install.sh fetches it,
+		// so a tip advance during download or a transient post-install lookup
+		// failure does not turn a valid channel install into a terminal refusal.
+		preInstallTip, _ = spec.CheckChannelTip(ctx, spec.Channel)
 	}
 	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, remoteinstall.Command(ref, "", bindir, shareBindir)), bytes.NewReader(remoteinstall.Script))
 	if err != nil {
-		return "", fmt.Errorf("%w: host %q installer (%s): %w: %s", ErrDeploy, host.Name, ref, err, tail(out))
+		return deployOutcome{}, fmt.Errorf("%w: host %q installer (%s): %w: %s", ErrDeploy, host.Name, ref, err, tail(out))
 	}
 	// Verify the binary the installer left at the run target. With an empty
 	// evener_path the launch-check must address the installed file directly: the
@@ -1047,7 +1116,7 @@ func (m *Manager) deployInstaller(ctx context.Context, host hostreg.Host, facts 
 	}
 	lc, err := m.probeLaunchCheck(ctx, probeHost)
 	if err != nil {
-		return "", fmt.Errorf("%w: host %q installer verification: %w", ErrDeploy, host.Name, err)
+		return deployOutcome{}, fmt.Errorf("%w: host %q installer verification: %w", ErrDeploy, host.Name, err)
 	}
 	// The installer ran, so the fetched artifact is a definitive answer rather
 	// than a transient deploy failure: an installed version other than the
@@ -1057,10 +1126,19 @@ func (m *Manager) deployInstaller(ctx context.Context, host hostreg.Host, facts 
 	// re-downloading and re-rejecting the same unmatchable artifact. The remedy
 	// clause names the path that does carry a provable identity, so the operator
 	// is told how to stop depending on the moved channel.
+	acceptedTip := ""
 	if want := m.opts.controllerVersion(); lc.Version != want {
-		return "", fmt.Errorf("%w: host %q installer installed version %q, want %q (the pinned artifact %q does not match the controller's build; a moved channel cannot be resolved by retrying); %s", ErrVersionMismatch, host.Name, lc.Version, want, ref, m.installerRemedy())
+		// A confirmed channel plan may be ahead of this controller: accept the
+		// installed commit when it matches the planned commit, the pre-install
+		// tip, or the channel's current tip, then stamp that commit on the
+		// pending intent and return it for completeDeployLegWithSpec.
+		if !m.channelTipMatches(ctx, &spec, lc.Version, preInstallTip) {
+			return deployOutcome{}, fmt.Errorf("%w: host %q installer installed version %q, want %q (the pinned artifact %q does not match the controller's build; a moved channel cannot be resolved by retrying); %s", ErrVersionMismatch, host.Name, lc.Version, want, ref, m.installerRemedy())
+		}
+		acceptedTip = lc.Version
+		m.stampPendingRestartVersion(host.Name, lc.Version)
 	}
-	return runTarget, nil
+	return deployOutcome{target: runTarget, acceptedTip: acceptedTip}, nil
 }
 
 // existingInstallableEvener resolves the user-facing install path of the evener
@@ -1101,9 +1179,15 @@ type deployOpts struct {
 }
 
 func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts Preflight, opts deployOpts) (string, error) {
+	outcome, err := m.deploySelectedWithOutcome(ctx, host, facts, opts)
+	return outcome.target, err
+}
+
+func (m *Manager) deploySelectedWithOutcome(ctx context.Context, host hostreg.Host, facts Preflight, opts deployOpts) (deployOutcome, error) {
 	m.applyResolvedTarget(&host)
 	if m.opts.DeployDisabled || (isDirtyVersion(m.opts.controllerVersion()) && !m.ownExecutableIsStagingPath()) {
-		return m.deploy(ctx, host, facts, nil, nil)
+		target, err := m.deploy(ctx, host, facts, nil, nil)
+		return deployOutcome{target: target}, err
 	}
 	retained := m.pendingRestart(host.Name)
 	skipOwner := opts.spec.SkipOwnerProbe
@@ -1113,10 +1197,11 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 		// retained operation's original write. The post-write contract stays strict.
 		unusable, probeErr := m.recordedTargetUnusable(ctx, host)
 		if unusable {
-			return m.reinstallRetainedTarget(ctx, host, facts, retained, opts.record)
+			target, err := m.reinstallRetainedTarget(ctx, host, facts, retained, opts.record)
+			return deployOutcome{target: target}, err
 		}
 		if probeErr != nil {
-			return "", probeErr
+			return deployOutcome{}, probeErr
 		}
 	}
 	readEndpoint := m.resolveHostEndpoint
@@ -1128,10 +1213,10 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 		if host.EvenerPath == "" {
 			target, err := m.evenerOnPath(ctx, host)
 			if err != nil {
-				return "", err
+				return deployOutcome{}, err
 			}
 			if target == "" {
-				return "", fmt.Errorf("%w: installed executable no longer resolves", errOwnerEvidence)
+				return deployOutcome{}, fmt.Errorf("%w: installed executable no longer resolves", errOwnerEvidence)
 			}
 			host.EvenerPath = target
 			m.setResolvedTarget(host.Name, target)
@@ -1139,7 +1224,7 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 		var err error
 		owner, err = m.resolveOwnedEndpointUsing(ctx, host, facts, readEndpoint)
 		if err != nil {
-			return "", err
+			return deployOutcome{}, err
 		}
 	}
 	checkRetained := func(now selectedOwner) error {
@@ -1178,7 +1263,7 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 	}
 	if !skipOwner {
 		if err := checkRetained(owner); err != nil {
-			return "", err
+			return deployOutcome{}, err
 		}
 	}
 	beforeWrite := func(target string) error {
@@ -1248,14 +1333,14 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 	if retainedDeployment || (skipOwner && opts.supersede == nil && opts.spec.TargetPath == "" && retained.deployment && retained.skipOwnerProbe && retained.installTarget != "") {
 		retainedTarget = &retained.installTarget
 	}
-	target, err := m.deploy(ctx, host, facts, beforeWrite, retainedTarget)
+	outcome, err := m.deployWithSpec(ctx, host, facts, beforeWrite, retainedTarget, opts.spec)
 	if err != nil {
-		return "", err
+		return deployOutcome{}, err
 	}
 	if !facts.ExecutableMissing {
-		return host.EvenerPath, nil
+		outcome.target = host.EvenerPath
 	}
-	return target, nil
+	return outcome, nil
 }
 
 func (m *Manager) recordedTargetUnusable(ctx context.Context, host hostreg.Host) (bool, error) {

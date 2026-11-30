@@ -2691,6 +2691,10 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 	})
 
 	t.Run("cross-platform installer fallback keeps implicit SSH target instead of binding share/evener/bin launch path", func(t *testing.T) {
+		origChannel, origTag := buildinfo.Channel, buildinfo.ReleaseTag
+		t.Cleanup(func() { buildinfo.Channel, buildinfo.ReleaseTag = origChannel, origTag })
+		buildinfo.Channel, buildinfo.ReleaseTag = "release", "v1.0.0"
+
 		entry := deployTestHost()
 		entry.EvenerPath = ""
 		configPath := deployTestConfigPath(t, entry)
@@ -3220,4 +3224,281 @@ func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
+	t.Run("snapshot channel plans remote-installer, accepts moved tip, and restarts in place", func(t *testing.T) {
+		entry := deployTestHost()
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		after := before.Add(time.Minute)
+		counters := &deployCounters{}
+		script := &hubRPCScript{
+			lost: make(chan struct{}),
+			respond: func(string, json.RawMessage) (any, error) {
+				return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v0.9.0", TargetVersion: "eeeeeee"}, nil
+			},
+		}
+		client := newScriptedHubClient(t, script)
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
+				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
+				hubcore.HostRuntimeProbe{Version: "eeeeeee", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: entry.EvenerPath, RestartSupported: true},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+			counters:       counters,
+		})
+		origChannel := buildinfo.Channel
+		t.Cleanup(func() { buildinfo.Channel = origChannel })
+		buildinfo.Channel = "snapshot"
+		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
+		m.cfg.checkChannelTip = func(_ context.Context, channel string) (string, error) {
+			if channel != "snapshot" {
+				t.Fatalf("checkChannelTip channel = %q, want snapshot", channel)
+			}
+			return "abcdef1234567890", nil
+		}
+		var gotSpec sshconn.DeployTargetSpec
+		m.cfg.deployHostWithSpec = func(_ context.Context, host hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+			gotSpec = spec
+			afterFacts := facts
+			// Snapshot tip advanced between Plan (abcdef1) and install (eeeeeee).
+			afterFacts.Version = "eeeeeee"
+			return deployTestTarget(t, host), afterFacts, nil
+		}
+		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+		m.cfg.restartHub = hubRestartWireRequest
+
+		planResult, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || planResult.HostPlanPlanned == nil {
+			t.Fatalf("Plan = (%+v, %v), want planned", planResult, err)
+		}
+		plan := planResult.Plan
+		if plan.Strategy != appwire.HostDeployStrategyRemoteInstaller || plan.Channel != "snapshot" ||
+			plan.TargetRevision != "abcdef1" || !plan.RestartFollows {
+			t.Fatalf("plan = %+v, want remote-installer/snapshot/abcdef1/restartFollows=true", plan)
+		}
+		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planResult.Token, OperationID: "op-snapshot-installer",
+		})
+		if err != nil {
+			t.Fatalf("Deploy: %v", err)
+		}
+		record := waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
+		if record.Result == nil || !record.Result.OK {
+			t.Fatalf("completed record carries result %+v", record.Result)
+		}
+		if !gotSpec.AllowChannelTip || gotSpec.Channel != "snapshot" || gotSpec.ExpectedVersion != "abcdef1" || !gotSpec.SkipOwnerProbe {
+			t.Fatalf("deploy spec = %+v, want AllowChannelTip/snapshot/abcdef1/SkipOwnerProbe", gotSpec)
+		}
+		if !script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
+			t.Fatalf("hub/restart called=%v sshRestarts=%d, want true and 0", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+		}
+	})
+
+	t.Run("release channel pins stamped ReleaseTag and refuses tag-less release terminally", func(t *testing.T) {
+		origChannel, origTag := buildinfo.Channel, buildinfo.ReleaseTag
+		t.Cleanup(func() { buildinfo.Channel, buildinfo.ReleaseTag = origChannel, origTag })
+		buildinfo.Channel = "release"
+
+		entry := deployTestHost()
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
+				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
+		})
+		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
+
+		buildinfo.ReleaseTag = ""
+		noTag, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || noTag.HostPlanNoToken == nil || !noTag.Terminal || noTag.StaleFacts.Reason != appwire.HostPlanReasonCrossPlatformNoSource {
+			t.Fatalf("tag-less release Plan = (%+v, %v), want terminal cross-platform-no-source", noTag, err)
+		}
+
+		buildinfo.ReleaseTag = "v1.2.3"
+		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || planned.HostPlanPlanned == nil {
+			t.Fatalf("tagged release Plan = (%+v, %v), want planned", planned, err)
+		}
+		if p := planned.Plan; p.Strategy != appwire.HostDeployStrategyRemoteInstaller || p.Channel != "release" || p.TargetRevision != buildinfo.Version() || !p.RestartFollows {
+			t.Fatalf("release plan = %+v, want remote-installer/release/%q/restartFollows=true", p, buildinfo.Version())
+		}
+
+		// When the host already runs the exact stamped healthy release build,
+		// release channel plans restartFollows=false (matching push behavior).
+		origSHA, origDirty := buildinfo.GitSHA, buildinfo.GitDirty
+		t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty = origSHA, origDirty })
+		buildinfo.GitSHA, buildinfo.GitDirty = "1234567", ""
+		m.cfg.planProbe = probeScript(t,
+			hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
+		)
+		sameRelease, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || sameRelease.HostPlanPlanned == nil {
+			t.Fatalf("same-version release Plan = (%+v, %v), want planned", sameRelease, err)
+		}
+		if sameRelease.Plan.RestartFollows {
+			t.Fatalf("same-version healthy release plan set restartFollows=true, want false")
+		}
+	})
+
+	t.Run("no cross-platform source refuses terminally and tip lookup failure refuses retryably", func(t *testing.T) {
+		origChannel := buildinfo.Channel
+		t.Cleanup(func() { buildinfo.Channel = origChannel })
+
+		entry := deployTestHost()
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before},
+				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
+		})
+		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
+		buildinfo.Channel = ""
+		noSrc, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || noSrc.HostPlanNoToken == nil || !noSrc.Terminal || noSrc.StaleFacts.Reason != appwire.HostPlanReasonCrossPlatformNoSource {
+			t.Fatalf("no source Plan = (%+v, %v), want terminal cross-platform-no-source", noSrc, err)
+		}
+
+		buildinfo.Channel = "snapshot"
+		m.cfg.checkChannelTip = func(context.Context, string) (string, error) { return "", errors.New("github unavailable") }
+		tipErr, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || tipErr.HostPlanNoToken == nil || tipErr.Terminal || tipErr.StaleFacts.Reason != appwire.HostPlanReasonRefreshFailed {
+			t.Fatalf("tip failure Plan = (%+v, %v), want retryable refresh-failed", tipErr, err)
+		}
+	})
+
+	t.Run("cross-prefix symlink alias on remote-installer preserves owner probe and SSH restart", func(t *testing.T) {
+		origChannel := buildinfo.Channel
+		t.Cleanup(func() { buildinfo.Channel = origChannel })
+		buildinfo.Channel = "snapshot"
+
+		entry := deployTestHost()
+		entry.EvenerPath = "/usr/local/bin/evener"
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		after := before.Add(time.Minute)
+		counters := &deployCounters{}
+		script := &hubRPCScript{
+			lost: make(chan struct{}),
+			respond: func(string, json.RawMessage) (any, error) {
+				return appwire.HubRestartResponse{Restarting: true}, nil
+			},
+		}
+		client := newScriptedHubClient(t, script)
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			restartVersion: "abcdef1",
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: "/Users/jesse/.local/bin/evener", ResolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener", RestartSupported: true},
+				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: "/Users/jesse/.local/bin/evener", ResolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener", RestartSupported: true},
+				hubcore.HostRuntimeProbe{Version: "abcdef1", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: "/Users/jesse/.local/bin/evener", ResolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener", RestartSupported: true},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+			counters:       counters,
+		})
+		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
+		m.cfg.checkChannelTip = func(context.Context, string) (string, error) { return "abcdef1234567890", nil }
+		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+		m.cfg.restartHub = hubRestartWireRequest
+		var gotSpec sshconn.DeployTargetSpec
+		m.cfg.deployHostWithSpec = func(_ context.Context, host hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+			gotSpec = spec
+			afterFacts := facts
+			afterFacts.Version = "abcdef1"
+			return deployTestTarget(t, host), afterFacts, nil
+		}
+		planResult, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || planResult.HostPlanPlanned == nil {
+			t.Fatalf("Plan = (%+v, %v), want planned", planResult, err)
+		}
+		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planResult.Token, OperationID: "op-installer-alias",
+		})
+		if err != nil {
+			t.Fatalf("Deploy: %v", err)
+		}
+		waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
+		if gotSpec.SkipOwnerProbe {
+			t.Fatal("cross-prefix symlink alias on remote-installer set SkipOwnerProbe=true, want false")
+		}
+		if script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 1 {
+			t.Fatalf("hub/restart called=%t sshRestarts=%d, want false and 1 for cross-prefix alias installer deploy", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+		}
+	})
+
+	t.Run("unset evener_path with custom-prefix LaunchPath binds serving path for remote-installer and restarts in place", func(t *testing.T) {
+		origChannel := buildinfo.Channel
+		t.Cleanup(func() { buildinfo.Channel = origChannel })
+		buildinfo.Channel = "snapshot"
+
+		entry := deployTestHost()
+		entry.EvenerPath = ""
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		after := before.Add(time.Minute)
+		const customServing = "/opt/custom/bin/evener"
+		counters := &deployCounters{}
+		script := &hubRPCScript{
+			lost: make(chan struct{}),
+			respond: func(string, json.RawMessage) (any, error) {
+				return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v0.9.0", TargetVersion: "abcdef1"}, nil
+			},
+		}
+		client := newScriptedHubClient(t, script)
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: customServing, RestartSupported: true},
+				hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: customServing, RestartSupported: true},
+				hubcore.HostRuntimeProbe{Version: "abcdef1", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: customServing, RestartSupported: true},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+			counters:       counters,
+		})
+		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
+		m.cfg.checkChannelTip = func(context.Context, string) (string, error) { return "abcdef1234567890", nil }
+		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+		m.cfg.restartHub = hubRestartWireRequest
+		var gotSpec sshconn.DeployTargetSpec
+		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+			gotSpec = spec
+			afterFacts := facts
+			afterFacts.Version = "abcdef1"
+			return customServing, afterFacts, nil
+		}
+
+		planResult, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || planResult.HostPlanPlanned == nil {
+			t.Fatalf("Plan = (%+v, %v), want planned", planResult, err)
+		}
+		if planResult.Plan.TargetPath != customServing {
+			t.Fatalf("Plan TargetPath = %q, want %q", planResult.Plan.TargetPath, customServing)
+		}
+		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planResult.Token, OperationID: "op-custom-prefix-installer",
+		})
+		if err != nil {
+			t.Fatalf("Deploy: %v", err)
+		}
+		waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
+		if gotSpec.TargetPath != customServing || !gotSpec.SkipOwnerProbe {
+			t.Fatalf("deploy spec = (TargetPath=%q, SkipOwnerProbe=%t), want %q and true", gotSpec.TargetPath, gotSpec.SkipOwnerProbe, customServing)
+		}
+		if !script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
+			t.Fatalf("hub/restart called=%t sshRestarts=%d, want true and 0", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+		}
+	})
+
+	t.Run("managerless hub keeps push deploy source default", func(t *testing.T) {
+		m := newHubHostManager(nil, nil, hubcore.WebConfig{}, "", nil, nil)
+		if !m.willPushTarget("darwin", "arm64") {
+			t.Fatal("managerless willPushTarget = false, want true")
+		}
+	})
 }

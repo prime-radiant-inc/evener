@@ -537,10 +537,7 @@ func (m *hubHostManager) revalidateUnderGate(entry hostreg.Host, req operationRe
 		}); err != nil {
 			return staleEntryWire(entry.Name, err)
 		}
-		launchForTarget := ""
-		if m.willPushTarget(facts.OS, facts.Arch) {
-			launchForTarget = probe.LaunchPath
-		}
+		launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), probe.LaunchPath)
 		target, err := resolvedDeployTarget(entry, facts.Home, launchForTarget)
 		if err != nil {
 			return appwire.StaleEntry(appwire.StaleEntryBindingTarget, fmt.Sprintf(
@@ -799,6 +796,10 @@ type opPlan struct {
 	// re-reads against.
 	fingerprint    string
 	restartFollows bool
+	// strategy is the token's deploy path; channel is the published channel a
+	// channel-based strategy follows.
+	strategy string
+	channel  string
 	// beforeProbe is the pre-replacement running-state the post-operation
 	// refresh compares the new process against: the step-(3) probe for a deploy,
 	// and the worker's own pre-restart probe for a restart.
@@ -821,15 +822,25 @@ func planOperationRun(work opWork) opPlan {
 	plan := opPlan{
 		fingerprint:   work.fingerprint,
 		beforeProbe:   work.probe,
+		strategy:      appwire.HostDeployStrategyPush,
 		targetVersion: work.token.ControllerRevision,
 	}
 	if work.record.Kind == hostops.KindDeploy {
 		plan.fingerprint = work.token.HubTOMLFingerprint
-		plan.restartFollows = planRestartFollows(hubcore.HostRuntimeProbe{
-			Version:          work.token.RunningVersion,
-			RunningHealthy:   work.token.RunningHealthy,
-			ProcessStartTime: work.token.ProcessStartTime,
-		}, work.token.ControllerRevision)
+		if work.token.Strategy != "" {
+			plan.strategy = work.token.Strategy
+			plan.channel = work.token.Channel
+			plan.restartFollows = work.token.RestartFollows
+		} else {
+			plan.restartFollows = planRestartFollows(hubcore.HostRuntimeProbe{
+				Version:          work.token.RunningVersion,
+				RunningHealthy:   work.token.RunningHealthy,
+				ProcessStartTime: work.token.ProcessStartTime,
+			}, work.token.ControllerRevision)
+		}
+		if work.token.TargetRevision != "" {
+			plan.targetVersion = work.token.TargetRevision
+		}
 	}
 	return plan
 }
@@ -864,10 +875,8 @@ func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) str
 	if strings.TrimSpace(r.work.entry.EvenerPath) != "" {
 		return r.work.token.TargetPath
 	}
-	if canUseInPlacePush {
-		if lp := strings.TrimSpace(plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
-			return r.work.token.TargetPath
-		}
+	if lp := launchPathForDeployTarget(canUseInPlacePush, plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
+		return r.work.token.TargetPath
 	}
 	return ""
 }
@@ -892,19 +901,43 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	}
 	canUseInPlacePush := m.willPushTarget(facts.OS, facts.Arch)
 	targetPath := r.resolvedSpecTargetPath(plan, canUseInPlacePush)
-	skipOwnerProbe := canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
-	m.recordProgress(id, "pushing the controller's build")
-	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, facts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), sshconn.DeployTargetSpec{
+	var skipOwnerProbe bool
+	if plan.strategy == appwire.HostDeployStrategyRemoteInstaller {
+		// install.sh replaces targetPath itself rather than following a
+		// cross-prefix alias, so in-place restart is safe only when targetPath
+		// directly matches the serving hub's LaunchPath.
+		skipOwnerProbe = targetPath != "" && targetPath == strings.TrimSpace(plan.beforeProbe.LaunchPath)
+	} else {
+		skipOwnerProbe = canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
+	}
+	spec := sshconn.DeployTargetSpec{
 		TargetPath:           targetPath,
 		ExpectedVersion:      plan.targetVersion,
-		ExpectedGitSHA:       buildinfo.GitSHA,
 		SkipOwnerProbe:       skipOwnerProbe,
 		PredecessorStartedAt: plan.beforeProbe.ProcessStartTime,
-	})
+	}
+	installing, installed := "pushing the controller's build", "the controller's build is installed and verified"
+	if plan.strategy == appwire.HostDeployStrategyRemoteInstaller {
+		spec.AllowChannelTip = channelAllowsTipMove(plan.channel)
+		spec.Channel = plan.channel
+		spec.CheckChannelTip = m.cfg.checkChannelTip
+		installing = "installing the channel's build on the host"
+		installed = "the channel's build is installed and verified"
+	} else {
+		spec.ExpectedGitSHA = buildinfo.GitSHA
+	}
+	m.recordProgress(id, installing)
+	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, facts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), spec)
 	if err != nil {
 		return err
 	}
-	m.recordProgress(id, "the controller's build is installed and verified")
+	if spec.AllowChannelTip && afterDeploy.Version != "" {
+		// A mutable snapshot channel may advance between Plan and install.sh;
+		// deployWithSpec already verified the installed tip via channelTipMatches
+		// and stamped it on the pending intent, so verify against that commit.
+		plan.targetVersion = afterDeploy.Version
+	}
+	m.recordProgress(id, installed)
 	if !plan.restartFollows {
 		return nil
 	}

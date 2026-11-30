@@ -5,6 +5,7 @@ import {
   HOST_POLL_MS,
   type HostDiagnostic,
   type HostEntry,
+  type HostPlan,
   type HostRow,
   hostChangedSinceOpened,
   hostFieldError,
@@ -1043,6 +1044,33 @@ function planNoTokenDiagnostic(
   return normalizeHostDiagnostic(staleFacts.message);
 }
 
+function deployPlanRows(plan: HostPlan): Array<{ label: string; value: string; wrap: boolean }> {
+  const isRemoteInstaller = plan.strategy === "remote-installer";
+  const isMutableSnapshot = isRemoteInstaller && plan.channel === "snapshot";
+  const revision = plan.targetRevision || plan.controllerRevision;
+  return [
+    { label: "Target host", value: plan.host, wrap: true },
+    ...(isRemoteInstaller ? [{ label: "Install method", value: "Remote installer", wrap: true }] : []),
+    ...(plan.channel ? [{ label: "Channel", value: plan.channel, wrap: true }] : []),
+    {
+      label: isMutableSnapshot ? "Observed snapshot tip" : "Target revision",
+      value: isMutableSnapshot ? `${revision} (tip observed when planning; may advance before installation)` : revision,
+      wrap: true,
+    },
+    ...(plan.targetRevision && plan.targetRevision !== plan.controllerRevision
+      ? [{ label: "Controller revision", value: plan.controllerRevision, wrap: true }]
+      : []),
+    { label: "Remote target path", value: plan.targetPath, wrap: true },
+    { label: "Restart follows", value: plan.restartFollows ? "yes" : "no", wrap: true },
+    { label: "Running build", value: plan.runningVersion, wrap: true },
+    {
+      label: "Facts captured",
+      value: `${plan.factsCapturedAt} (${plan.factsAgeSec}s ago)`,
+      wrap: true,
+    },
+  ];
+}
+
 function DeployDialog({ row, onClose }: HostOpDialogProps) {
   const name = row.name;
   const liveRow = useHostsStore((s) =>
@@ -1160,20 +1188,7 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
           )}
           {/* The operator is confirming exactly these values, so each wraps in
               full rather than truncating the part that matters. */}
-          <PropertyList
-            rows={[
-              { label: "Target host", value: planned.plan.host, wrap: true },
-              { label: "Controller revision", value: planned.plan.controllerRevision, wrap: true },
-              { label: "Remote target path", value: planned.plan.targetPath, wrap: true },
-              { label: "Restart follows", value: planned.plan.restartFollows ? "yes" : "no", wrap: true },
-              { label: "Running build", value: planned.plan.runningVersion, wrap: true },
-              {
-                label: "Facts captured",
-                value: `${planned.plan.factsCapturedAt} (${planned.plan.factsAgeSec}s ago)`,
-                wrap: true,
-              },
-            ]}
-          />
+          <PropertyList rows={deployPlanRows(planned.plan)} />
           {refusal !== null && (
             <HostDiagnosticNotice
               diagnostic={normalizeHostDiagnostic(refusal.message)}

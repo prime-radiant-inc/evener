@@ -1727,6 +1727,24 @@ func (m *Manager) recordDeploymentWithSpec(name string, intent pendingRestartSta
 	m.pendingRestarts[name] = intent
 }
 
+// stampPendingRestartVersion updates an active deployment intent's expected
+// build to the verified commit a confirmed channel-based deploy actually
+// installed, clearing a snapshot commit pin that the accepted build supersedes.
+func (m *Manager) stampPendingRestartVersion(name, version string) {
+	if version == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pending := m.pendingRestarts[name]
+	if !pending.active() {
+		return
+	}
+	pending.expectedVersion = version
+	pending.expectedGitSHA = ""
+	m.pendingRestarts[name] = pending
+}
+
 func (m *Manager) acknowledgeDeployment(name string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

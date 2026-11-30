@@ -669,6 +669,70 @@ test("Deploy opens the plan confirmation and renders the controller-minted plan"
   expect((within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+test("Deploy confirmation distinguishes remote-installer mutable snapshot tip from pinned release and push plans", async () => {
+  const planRows = (dialog: HTMLElement): Array<[string, string]> => {
+    const terms = Array.from(dialog.querySelectorAll("dt")).map((el) => el.textContent?.trim() ?? "");
+    const defs = Array.from(dialog.querySelectorAll("dd")).map((el) => el.textContent?.trim() ?? "");
+    return terms.map((label, i) => [label, defs[i] ?? ""]);
+  };
+
+  const renderPlanDialog = async (plan: ReturnType<typeof planFixture>) => {
+    const user = userEvent.setup();
+    const fake = connectReadyFakeClient();
+    fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta", address: "b.example" })] }));
+    fake.on("evener/host/plan", () => ({ outcome: "planned", token: "tok-plan", plan }));
+    const view = render(<HostsSection sectionId="hosts" />);
+    const betaSheet = await openHost("beta");
+    await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
+    const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+    await waitFor(() => expect(dialog.querySelectorAll("dt").length).toBeGreaterThan(0));
+    const rows = planRows(dialog);
+    view.unmount();
+    return rows;
+  };
+
+  const pushRows = await renderPlanDialog(
+    planFixture({ controllerRevision: "controller-rev-9", targetRevision: "controller-rev-9", strategy: "push" }),
+  );
+  const releaseRows = await renderPlanDialog(
+    planFixture({
+      controllerRevision: "controller-rev-9",
+      targetRevision: "v1.2.3",
+      channel: "release",
+      strategy: "remote-installer",
+    }),
+  );
+  const snapshotRows = await renderPlanDialog(
+    planFixture({
+      controllerRevision: "controller-rev-9",
+      targetRevision: "abcdef1",
+      channel: "snapshot",
+      strategy: "remote-installer",
+    }),
+  );
+
+  // Remote-installer plans surface the install method row that push plans omit.
+  const pushLabels = new Set(pushRows.map(([l]) => l));
+  const releaseExtraLabels = releaseRows.map(([l]) => l).filter((l) => !pushLabels.has(l));
+  expect(releaseExtraLabels.length).toBeGreaterThanOrEqual(3); // method, channel, controller revision
+
+  // Pinned release keeps the same revision label as push and shows the exact pinned revision.
+  const pushRevRow = pushRows.find(([, v]) => v === "controller-rev-9");
+  const releaseRevRow = releaseRows.find(([, v]) => v === "v1.2.3");
+  expect(pushRevRow).toBeDefined();
+  expect(releaseRevRow).toBeDefined();
+  expect(releaseRevRow?.[0]).toBe(pushRevRow?.[0]);
+
+  // Mutable snapshot shows the observed tip, channel, and controller revision, with a distinct
+  // revision label and qualified value signaling the tip can advance before install.
+  const snapshotRevRow = snapshotRows.find(([, v]) => v.includes("abcdef1"));
+  expect(snapshotRevRow).toBeDefined();
+  expect(snapshotRevRow?.[0]).not.toBe(releaseRevRow?.[0]);
+  expect(snapshotRevRow?.[1]).not.toBe("abcdef1");
+  expect(snapshotRows.some(([, v]) => v === "snapshot")).toBe(true);
+  expect(snapshotRows.some(([, v]) => v === "controller-rev-9")).toBe(true);
+});
+
 test("the confirmation submits exactly the displayed plan's token and operation ID", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();

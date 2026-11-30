@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"time"
 	"unicode/utf8"
+
+	"primeradiant.com/evener/appwire"
 )
 
 // Confirmation tokens (spec 08b §3) are minted by `plan` and consumed by
@@ -117,6 +119,12 @@ type Token struct {
 	FreshnessBoundSec int64     `json:"freshnessBoundSec"`
 	MintedAt          time.Time `json:"mintedAt"`
 	ExpiresAt         time.Time `json:"expiresAt"`
+	// Strategy-aware fields minted by Plan. Absent on pre-strategy token rows,
+	// which decode to zero values and fall back to the plan's own restart rule.
+	Strategy       string `json:"strategy,omitempty"`
+	TargetRevision string `json:"targetRevision,omitempty"`
+	RestartFollows bool   `json:"restartFollows,omitempty"`
+	Channel        string `json:"channel,omitempty"`
 }
 
 // MintRequest is the caller-supplied half of a token: every binding, plus the
@@ -137,6 +145,10 @@ type MintRequest struct {
 	ProcessStartTime   *time.Time
 	FreshnessBound     time.Duration
 	TTL                time.Duration
+	Strategy           string
+	TargetRevision     string
+	RestartFollows     bool
+	Channel            string
 }
 
 // TokenExpectation is the caller's freshly re-resolved half of §6 step 3's
@@ -278,6 +290,10 @@ func (s *Store) mintToken(req MintRequest, quiescentSince *uint64) (Token, error
 		RunningVersion:     req.RunningVersion,
 		RunningHealthy:     req.RunningHealthy,
 		ProcessStartTime:   utcPointer(req.ProcessStartTime),
+		Strategy:           req.Strategy,
+		TargetRevision:     req.TargetRevision,
+		RestartFollows:     req.RestartFollows,
+		Channel:            req.Channel,
 	}
 	if err := validateTokenBindings(row); err != nil {
 		return Token{}, err
@@ -777,10 +793,23 @@ func validateTokenBindings(row Token) error {
 		{row.TargetPath, "target path"},
 		{row.ControllerRevision, "controller revision"},
 		{row.RunningVersion, "running version"},
+		{row.Strategy, "deploy strategy"},
+		{row.TargetRevision, "target revision"},
+		{row.Channel, "update channel"},
 	} {
 		if !utf8.ValidString(text.value) {
 			return fmt.Errorf("%w: token for %q carries a %s that is not valid UTF-8", ErrInvalidToken, row.Host, text.what)
 		}
+	}
+	switch row.Strategy {
+	case "", appwire.HostDeployStrategyPush, appwire.HostDeployStrategyRemoteInstaller:
+	default:
+		return fmt.Errorf("%w: token for %q names an unknown deploy strategy", ErrInvalidToken, row.Host)
+	}
+	switch row.Channel {
+	case "", "release", "snapshot":
+	default:
+		return fmt.Errorf("%w: token for %q names an unknown update channel", ErrInvalidToken, row.Host)
 	}
 	if row.ProcessStartTime != nil && row.ProcessStartTime.IsZero() {
 		return fmt.Errorf("%w: token for %q carries a zero process start time", ErrInvalidToken, row.Host)
@@ -877,6 +906,12 @@ type tokenFile struct {
 	FreshnessBoundSec  *int64     `json:"freshnessBoundSec"`
 	MintedAt           *time.Time `json:"mintedAt"`
 	ExpiresAt          *time.Time `json:"expiresAt"`
+	// Strategy-aware fields are optional so rows persisted before they existed
+	// decode cleanly to zero values.
+	Strategy       *string `json:"strategy"`
+	TargetRevision *string `json:"targetRevision"`
+	RestartFollows *bool   `json:"restartFollows"`
+	Channel        *string `json:"channel"`
 }
 
 // token maps the decode shape to a row, refusing every omitted field.
@@ -922,9 +957,20 @@ func (f tokenFile) token() (Token, error) {
 		FreshnessBoundSec:  *f.FreshnessBoundSec,
 		MintedAt:           f.MintedAt.UTC(),
 		ExpiresAt:          f.ExpiresAt.UTC(),
+		Strategy:           optionalString(f.Strategy),
+		TargetRevision:     optionalString(f.TargetRevision),
+		RestartFollows:     f.RestartFollows != nil && *f.RestartFollows,
+		Channel:            optionalString(f.Channel),
 	}
 	if err := validateTokenRow(row); err != nil {
 		return Token{}, err
 	}
 	return row, nil
+}
+
+func optionalString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }

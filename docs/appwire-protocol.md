@@ -1821,6 +1821,9 @@ Underlying Go kind: `string` (no struct fields).
 | `runningVersion` | string |  |  |
 | `runningHealthy` | bool |  |  |
 | `runningProcessStartTime` | string | yes |  |
+| `strategy` | string | yes |  |
+| `targetRevision` | string | yes |  |
+| `channel` | string | yes |  |
 
 
 ### `HostPlanNoToken`

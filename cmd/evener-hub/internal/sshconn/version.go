@@ -674,6 +674,20 @@ func (m *Manager) expectedHubExecutable(ctx context.Context, host hostreg.Host) 
 	return m.resolveRemotePath(ctx, host, p)
 }
 
+// resolveSymlinkAlias resolves p only when p itself is a symlink whose real
+// target lies in a different physical directory than p's parent directory.
+func (m *Manager) resolveSymlinkAlias(ctx context.Context, host hostreg.Host, p string) (string, error) {
+	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, resolveSymlinkAliasCommand(p)), nil)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := ownerPathOutput(out)
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
 // resolveRemotePath canonicalizes a remote path, following symlinks, with the
 // resolver deployTarget uses.
 func (m *Manager) resolveRemotePath(ctx context.Context, host hostreg.Host, p string) (string, error) {
