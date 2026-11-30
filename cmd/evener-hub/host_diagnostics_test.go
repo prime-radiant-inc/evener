@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -297,16 +299,32 @@ func TestClassifyHostError(t *testing.T) {
 		})
 	}
 
-	t.Run("protocol-newer offers restart-controller when controller binary already drifted on disk", func(t *testing.T) {
-		prev := hostDiagnosticControllerRestartPending
-		hostDiagnosticControllerRestartPending = func() bool { return true }
-		t.Cleanup(func() { hostDiagnosticControllerRestartPending = prev })
+	t.Run("protocol-newer keeps update-controller even when controller binary drifted on disk", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		launchBin := filepath.Join(tmpDir, "evener")
+		if err := os.WriteFile(launchBin, []byte("older-staged-build"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		prevEntry := hubLaunchEntrypoint
+		prevSHA := hubLaunchBinarySHA256
+		prevErr := errHubLaunchEntrypoint
+		hubLaunchEntrypoint = launchBin
+		hubLaunchBinarySHA256 = strings.Repeat("a", 64)
+		errHubLaunchEntrypoint = nil
+		t.Cleanup(func() {
+			hubLaunchEntrypoint = prevEntry
+			hubLaunchBinarySHA256 = prevSHA
+			errHubLaunchEntrypoint = prevErr
+		})
+		if !controllerLaunchDrift() {
+			t.Fatal("precondition: controllerLaunchDrift() = false, want true for drifted binary")
+		}
 		diag := classifyHostError("m4", sshconn.ErrHostProtocolNewer)
 		if diag.Code != appwire.HostDiagnosticCodeProtocolNewer {
 			t.Fatalf("code = %q, want %q", diag.Code, appwire.HostDiagnosticCodeProtocolNewer)
 		}
-		if diag.Heal == nil || diag.Heal.Kind != appwire.HostHealKindRestartController {
-			t.Fatalf("heal = %+v, want restart-controller", diag.Heal)
+		if diag.Heal == nil || diag.Heal.Kind != appwire.HostHealKindUpdateController {
+			t.Fatalf("heal = %+v, want update-controller", diag.Heal)
 		}
 	})
 

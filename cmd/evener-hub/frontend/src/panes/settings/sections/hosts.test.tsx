@@ -5,6 +5,7 @@ import {
   type HostRow,
   type OperationRecord,
   RequestTimeoutError,
+  type UpdateCheckResponse,
   WireError,
 } from "@evener/appwire-client";
 import { type FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
@@ -3386,11 +3387,24 @@ test("update-controller heal surfaces already-up-to-date refusal on the host she
   await waitFor(() => expect(refusalReasons(sheet)).toContain("unknown"));
 });
 
-test("update-controller heal surfaces response checkError inline and still restarts when a build is staged locally", async () => {
+test("update-controller heal surfaces response checkError and restarts only when staged build matches latest", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   const rpcOrder: string[] = [];
-  let restartPending = false;
+  let checkResponse: UpdateCheckResponse = {
+    channel: "release",
+    buildChannel: "release",
+    currentVersion: "0.3.15",
+    currentCommit: "aaa1111",
+    startedAt: "2026-11-30T15:00:00Z",
+    updateAvailable: false,
+    installAvailable: false,
+    applicable: true,
+    restartSupported: true,
+    restartPending: false,
+    checkError: "update channel unreachable: dial tcp timeout",
+    installTargetMatchesLaunch: true,
+  };
 
   resetHubUpdateStoreForTests({
     fetchImpl: (async () => ({
@@ -3416,20 +3430,7 @@ test("update-controller heal surfaces response checkError inline and still resta
   }));
   fake.on("evener/update/check", () => {
     rpcOrder.push("check");
-    return {
-      channel: "release",
-      buildChannel: "release",
-      currentVersion: "0.3.15",
-      currentCommit: "aaa1111",
-      startedAt: "2026-11-30T15:00:00Z",
-      updateAvailable: false,
-      installAvailable: false,
-      applicable: true,
-      restartSupported: true,
-      restartPending,
-      checkError: "update channel unreachable: dial tcp timeout",
-      installTargetMatchesLaunch: true,
-    };
+    return checkResponse;
   });
   fake.on("evener/hub/restart", () => {
     rpcOrder.push("restart");
@@ -3448,9 +3449,41 @@ test("update-controller heal surfaces response checkError inline and still resta
   await waitFor(() => expect(rpcOrder).toEqual(["check"]));
   await waitFor(() => expect(within(sheet).getByText("update channel unreachable: dial tcp timeout")).toBeTruthy());
 
-  // When a newer build is already staged locally, restartPending still restarts even with a checkError.
+  // When checkError is set, an unverified staged build must not auto-restart.
   rpcOrder.length = 0;
-  restartPending = true;
+  checkResponse = { ...checkResponse, restartPending: true, onDiskCommit: "0001111" };
+  await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
+  await waitFor(() => expect(rpcOrder).toEqual(["check"]));
+  await waitFor(() => expect(within(sheet).getByText("update channel unreachable: dial tcp timeout")).toBeTruthy());
+
+  // When an older build is staged on disk (onDiskCommit != latestCommit) and auto-install is unavailable, do not exec the older build.
+  rpcOrder.length = 0;
+  checkResponse = {
+    ...checkResponse,
+    checkError: "",
+    updateAvailable: true,
+    installAvailable: false,
+    installTargetMatchesLaunch: false,
+    restartPending: true,
+    latestCommit: "bbb2222deadbeef",
+    onDiskCommit: "0001111",
+  };
+  await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
+  await waitFor(() => expect(rpcOrder).toEqual(["check"]));
+  await waitFor(() => expect(refusalReasons(sheet)).toContain("unknown"));
+
+  // When the check succeeds and confirms the staged on-disk commit matches the latest build, restart directly without re-downloading.
+  rpcOrder.length = 0;
+  checkResponse = {
+    ...checkResponse,
+    checkError: "",
+    updateAvailable: true,
+    installAvailable: false,
+    installTargetMatchesLaunch: true,
+    restartPending: true,
+    latestCommit: "bbb2222deadbeef",
+    onDiskCommit: "bbb2222",
+  };
   await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
   await waitFor(() => expect(rpcOrder).toEqual(["check", "restart"]));
   act(() => resetHubUpdateStoreForTests());
@@ -3544,6 +3577,7 @@ test("update-controller heal reconciles a dropped upgrade on reconnect and offer
       startedAt: "2026-11-30T15:00:00Z",
       latestVersion: "0.4.0",
       latestCommit: "bbb2222",
+      onDiskCommit: landed ? "bbb2222" : "aaa1111",
       updateAvailable: !landed,
       installAvailable: !landed,
       applicable: true,
@@ -3635,6 +3669,7 @@ test("hubUpdateStore reconciles a dropped upgrade even while HostSheet is closed
       startedAt: "2026-11-30T15:00:00Z",
       latestVersion: "0.4.0",
       latestCommit: "bbb2222",
+      onDiskCommit: landed ? "bbb2222" : "aaa1111",
       updateAvailable: !landed,
       installAvailable: !landed,
       applicable: true,
@@ -4007,4 +4042,88 @@ test("removed host sheet keeps its historical failure summary visible without re
   const sheet = await openHost("m5max");
   await waitFor(() => expect(within(sheet).getByText("path mismatch before removal")).toBeTruthy());
   expect(within(sheet).queryByRole("button", { name: "Adopt running path" })).toBeNull();
+});
+
+test("update-controller heal keeps Update this hub and installs latest when an older build is staged on disk", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rpcOrder: string[] = [];
+
+  resetHubUpdateStoreForTests({
+    fetchImpl: (async () => ({
+      ok: true,
+      json: async () => ({ version: "0.4.0", started_at: "2026-11-30T16:00:00Z" }),
+    })) as unknown as typeof fetch,
+    reload: vi.fn(),
+  });
+  const olderStagedCheck: UpdateCheckResponse = {
+    channel: "release",
+    buildChannel: "release",
+    currentVersion: "0.3.15",
+    currentCommit: "aaa1111",
+    startedAt: "2026-11-30T15:00:00Z",
+    latestTag: "v0.4.0",
+    latestCommit: "bbb2222deadbeef",
+    onDiskCommit: "0001111",
+    updateAvailable: true,
+    installAvailable: true,
+    applicable: true,
+    restartSupported: true,
+    restartPending: true,
+    installTargetMatchesLaunch: true,
+  };
+  hubUpdateStore.setState({
+    channel: null,
+    check: olderStagedCheck,
+  });
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "newer-host",
+        address: "newer.ts.net",
+        attached: false,
+        lastAttachDiagnostic: {
+          code: "protocol-newer",
+          summary: "Host speaks a newer protocol than this controller.",
+          heal: { kind: "update-controller" },
+        },
+      }),
+    ],
+  }));
+  fake.on("evener/update/check", () => {
+    rpcOrder.push("check");
+    return olderStagedCheck;
+  });
+  fake.on("evener/upgrade", () => {
+    rpcOrder.push("upgrade");
+    return {
+      release: "v0.4.0",
+      channel: "release",
+      url: "https://example.test/evener.tar.gz",
+      archive: "evener.tar.gz",
+      prefix: "/home/dev/.local",
+      binDir: "/home/dev/.local/bin",
+      shareBinDir: "/home/dev/.local/share/evener/bin",
+      installed: ["/home/dev/.local/share/evener/bin/evener"],
+      target: "linux/amd64",
+      restartMessage: "restart to switch to the updated binary",
+    };
+  });
+  fake.on("evener/hub/restart", () => {
+    rpcOrder.push("restart");
+    return {
+      restarting: true,
+      incarnation: "inc-old",
+      currentVersion: "0.3.15",
+      targetVersion: "0.4.0",
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("newer-host");
+  expect(within(sheet).queryByRole("button", { name: "Restart this hub" })).toBeNull();
+  await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
+  await waitFor(() => expect(rpcOrder).toEqual(["check", "upgrade", "restart"]));
+  act(() => resetHubUpdateStoreForTests());
 });

@@ -20,11 +20,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 )
 
-// hostDiagnosticControllerRestartPending reports whether the controller's own
-// binary on disk has drifted since startup, allowing protocol-newer diagnostics
-// to offer restart-controller instead of update-controller. Overridable in tests.
-var hostDiagnosticControllerRestartPending = controllerLaunchDrift
-
 // isAdoptableRunningPath reports whether p is an absolute, deployable evener
 // path accepted by both evener/host/update and remote deploys (checkRunTarget).
 // Custom-named hub binaries (basename other than "evener") and managed
@@ -107,11 +102,6 @@ func classifyHostErrorParts(hostName, raw string, err error) (string, string, *a
 			fmt.Sprintf("host %q runs a hub build that predates a capability this controller needs; upgrade the host's binary before retrying", hostName),
 			&appwire.HostHealAction{Kind: appwire.HostHealKindUpgradeLegacyBinary}
 	case errors.Is(err, sshconn.ErrHostProtocolNewer):
-		if hostDiagnosticControllerRestartPending() {
-			return appwire.HostDiagnosticCodeProtocolNewer,
-				fmt.Sprintf("host %q speaks a newer AppWire protocol than this controller, and a newer controller binary is already on disk; restart this hub and retry", hostName),
-				&appwire.HostHealAction{Kind: appwire.HostHealKindRestartController}
-		}
 		return appwire.HostDiagnosticCodeProtocolNewer,
 			fmt.Sprintf("host %q speaks a newer AppWire protocol than this controller; update the controller before retrying", hostName),
 			&appwire.HostHealAction{Kind: appwire.HostHealKindUpdateController}

@@ -779,6 +779,22 @@ function controllerUpdateInlineNotice(
  * path, restart or check+update this controller hub, open/plan the legacy SSH
  * upgrade, or edit the host entry. Unknown kinds render nothing.
  */
+function stagedBuildMatchesLatest(check: NonNullable<HubUpdateStoreState["check"]>): boolean {
+  const latest = (check.latestCommit ?? "").trim();
+  const onDisk = (check.onDiskCommit ?? "").trim();
+  // Mirror server selfupdate.CommitIsCurrent and reject dirty local builds so
+  // host-initiated repairs only take the restart-only shortcut when the staged
+  // binary is confirmed to match the channel's latest published commit.
+  return onDisk.length >= 7 && !onDisk.endsWith("-dirty") && latest !== "" && latest.startsWith(onDisk);
+}
+
+function checkReadyForStagedRestart(check: HubUpdateStoreState["check"]): boolean {
+  if (check === null) return false;
+  if ((check.checkError ?? "").trim() !== "") return false;
+  if (check.installAvailable === true) return false;
+  return check.restartPending === true && stagedBuildMatchesLatest(check);
+}
+
 function HealActionButton({
   row,
   heal,
@@ -799,8 +815,17 @@ function HealActionButton({
   // never misses a reconnect check and a failed check stays retryable inline
   // without repeating the single-shot evener/upgrade RPC.
   const unresolvedInstall = isUpdateHeal && updateState.installReconcile;
+  const checkMatchesDefaultChannel =
+    updateState.channel === null ||
+    (updateState.check !== null &&
+      updateState.check.buildChannel !== "" &&
+      updateState.channel === updateState.check.buildChannel);
   const stagedRestartReady =
-    isUpdateHeal && !unresolvedInstall && !updateState.checking && updateState.check?.restartPending === true;
+    isUpdateHeal &&
+    !unresolvedInstall &&
+    !updateState.checking &&
+    checkMatchesDefaultChannel &&
+    checkReadyForStagedRestart(updateState.check);
   const sharedUpdateNotice = isUpdateHeal ? controllerUpdateInlineNotice(updateState, connectionReady) : null;
 
   async function adopt(): Promise<void> {
@@ -875,17 +900,11 @@ function HealActionButton({
       const installable = check.installAvailable ?? check.updateAvailable;
       if (!installable) {
         const responseCheckError = (check.checkError ?? "").trim();
-        if (check.restartPending && check.restartSupported) {
-          await hubUpdateStore.getState().restart();
-          const refusal = hubUpdateFailureRefusal(hubUpdateStore.getState(), false);
-          if (refusal !== null) onRefused(refusal);
-          return;
-        }
         if (responseCheckError !== "") {
           onRefused({ kind: "unknown", message: responseCheckError });
           return;
         }
-        if (check.restartPending) {
+        if (check.restartPending && stagedBuildMatchesLatest(check)) {
           await hubUpdateStore.getState().restart();
           const refusal = hubUpdateFailureRefusal(hubUpdateStore.getState(), false);
           if (refusal !== null) onRefused(refusal);
