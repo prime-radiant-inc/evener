@@ -52,7 +52,7 @@ import { MobileOverlayPortalProvider } from "./mobileOverlayPortal";
 import { NeedsYouProvider, useNeedsYou } from "./NeedsYouProvider";
 import { NotFound } from "./NotFound";
 import { CommandPalette } from "./palette/CommandPalette";
-import { openPalette, paletteStore } from "./palette/paletteController";
+import { openPalette, openSearchPalette, paletteStore } from "./palette/paletteController";
 import { RailHost } from "./rail";
 import { liveCycleRefs } from "./rail/liveBands";
 import {
@@ -514,7 +514,8 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
         if (trigger instanceof HTMLElement && trigger.ownerDocument.activeElement !== trigger) {
           trigger.focus({ preventScroll: true });
         }
-        openPalette();
+        if (transcriptDisplayStore.getState().viewport === "mobile") openSearchPalette();
+        else openPalette();
       }
     }
     document.addEventListener("click", onClick);

@@ -30,6 +30,7 @@ import { closeCheatsheet } from "./cheatsheet/cheatsheetController";
 import { focusedSessionPaneId, focusedSessionRef } from "./focusedSession";
 import { resolveFocusedComposer } from "./holdhints/HoldHints";
 import { paletteStore } from "./palette/paletteController";
+import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, TABLET_QUERY } from "./useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
 // Await the welcome/session panes' lazy-loaded modules ONCE up front so
@@ -94,7 +95,7 @@ afterEach(() => {
   window.history.pushState({}, "", "/");
   // The command palette store is a module singleton; reset it so one test's
   // open palette never leaks into the next.
-  paletteStore.setState({ open: false, query: "" });
+  paletteStore.setState({ open: false, query: "", searchFirst: false });
   closeCheatsheet();
   // Several tests below navigate to /settings/* and mount the real
   // HubSection, whose mount effect touches settingsOverviewStore for
@@ -381,6 +382,55 @@ test("clicking the rail's own Search button opens the command palette", async ()
   await user.click(await screen.findByTestId("rail-search"));
 
   expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
+  expect(paletteStore.getState().searchFirst).toBe(false);
+});
+
+test("tablet split with fine pointer: Board Search button uses searchFirst so unmatched slash paths stay open and do not send", async () => {
+  vi.stubGlobal("matchMedia", ((query: string) => ({
+    matches: query === MOBILE_QUERY || query === TABLET_QUERY || query === FINE_HOVER_POINTER_QUERY,
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia);
+
+  const user = userEvent.setup();
+  const client = navClient();
+  client.on("evener/search", () => ({ live: [], past: [] }));
+  client.on("turn/start", (params) => ({
+    receipt: {
+      clientMutationId: params.clientMutationId,
+      disposition: "applied",
+      threadId: "thr_abc123",
+      projectionState: "reflected",
+    },
+    turn: { id: "turn_slash", status: "inProgress", itemsView: "" },
+  }));
+  window.history.pushState({}, "", "/s/local:ref_abc123");
+  installLocationForRoute("local:ref_abc123");
+  render(<AppShell client={client} />);
+
+  const railSearch = await screen.findByTestId("rail-search");
+  await user.click(railSearch);
+
+  const palette = await screen.findByRole("dialog", { name: "Command palette" });
+  expect(paletteStore.getState().searchFirst).toBe(true);
+
+  await user.type(within(palette).getByRole("combobox"), "/tmp/build.log");
+  await waitFor(() => expect(client.calls.some((call) => call.method === "evener/search")).toBe(true));
+  await user.keyboard("{Enter}");
+
+  expect(screen.getByRole("dialog", { name: "Command palette" })).toBeTruthy();
+  expect(client.calls.some((call) => call.method === "turn/start")).toBe(false);
+
+  // Dismissing restores focus back to the Board Search trigger (proving AppShell's
+  // click handler focused the trigger before opening the palette).
+  await user.click(within(palette).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+  expect(document.activeElement).toBe(railSearch);
 });
 
 test("mobile: dismissing the command palette opened via Ctrl+K from the Sessions drawer filter restores focus and keeps Tab inside the drawer", async () => {
