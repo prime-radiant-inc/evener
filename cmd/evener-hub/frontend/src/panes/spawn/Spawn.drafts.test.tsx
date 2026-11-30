@@ -4,6 +4,7 @@ import type {
   ThreadStartParams,
   ThreadStartResponse,
 } from "@evener/appwire-client";
+import { MAX_ATTACHMENTS } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -11,6 +12,7 @@ import { ClientProvider } from "../../shell/clientContext";
 import { connectionStore } from "../../stores/connection";
 import { credentialsStore } from "../../stores/credentials";
 import { Toast } from "../../widgets";
+import { getToasts } from "../../widgets/toast/store";
 import { insertEditorTextAt, selectEditorText } from "../session/testing/editor";
 import Spawn from "./Spawn";
 import {
@@ -1714,4 +1716,159 @@ test("deleting a file share's caption keeps the share and its markers across a p
   await waitFor(() =>
     expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "caption-share" }]),
   );
+});
+
+test("a project switch carries a shared file into a draft that already holds an attachment", async () => {
+  installCanvasStubs();
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/carry-occupied-b");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+
+  act(() => pastePngInto(promptField(), "existing.png"));
+  await screen.findByRole("button", { name: "View existing.png" });
+  const projectB = completionDraft("/tmp/carry-occupied-b");
+  expect(projectB.attachments.getState().items.map((item) => item.marker)).toEqual([1]);
+
+  await visitSpawnURL("/new?dir=/tmp/carry-occupied-a");
+  deliverSharedFile("/new", "occupied-share", "", {
+    name: "shared-notes.txt",
+    mediaType: "text/plain",
+    data: btoa("shared bytes"),
+  });
+  await screen.findByText("shared-notes.txt");
+  const projectA = completionDraft("/tmp/carry-occupied-a");
+  await waitFor(() => expect(projectA.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+  expect(projectA.fields.getState()).toMatchObject({
+    shareId: "occupied-share",
+    shareHasFiles: true,
+    shareAttachmentMarkers: [1],
+  });
+
+  await setWorkingDir(user, "/tmp/carry-occupied-b");
+  await settled();
+
+  expect(projectA.fields.getState()).toMatchObject({ shareId: null, shareAttachmentMarkers: [] });
+  expect(projectA.attachments.getState().items).toEqual([]);
+  expect(projectB.fields.getState()).toMatchObject({
+    shareId: "occupied-share",
+    shareHasFiles: true,
+    shareAttachmentMarkers: [2],
+  });
+  expect(projectB.attachments.getState().items.map(({ marker, name }) => ({ marker, name }))).toEqual([
+    { marker: 1, name: "existing.png" },
+    { marker: 2, name: "shared-notes.txt" },
+  ]);
+  expect(projectB.fields.getState().prompt).toContain("[image 1]");
+  expect(projectB.fields.getState().prompt).toContain("[file 2]");
+  expect(screen.getByRole("button", { name: "View existing.png" })).toBeTruthy();
+  expect(screen.getByText("shared-notes.txt")).toBeTruthy();
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+  await act(async () => started.resolve(startResponse("local:carry-occupied")));
+  await waitFor(() =>
+    expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "occupied-share" }]),
+  );
+});
+
+test("a project switch keeps a shared file on its draft and says so when the destination is full", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/carry-full-b");
+  const fake = readyClient();
+  renderSpawn(fake);
+  await settled();
+
+  const projectB = completionDraft("/tmp/carry-full-b");
+  // The destination draft is already at the attachment cap before the share
+  // arrives, so there is no room for the shared file's tile.
+  const occupied = Array.from({ length: MAX_ATTACHMENTS }, (_, index) => ({
+    marker: index + 1,
+    name: `existing-${index + 1}.txt`,
+    mediaType: "text/plain",
+    kind: "file" as const,
+    size: 3,
+    pending: false,
+  }));
+  act(() => {
+    projectB.attachments.setState({ items: occupied });
+    projectB.attachments.getState().nextMarkerRef.current = MAX_ATTACHMENTS;
+  });
+
+  await visitSpawnURL("/new?dir=/tmp/carry-full-a");
+  deliverSharedFile("/new", "full-share", "", {
+    name: "shared-notes.txt",
+    mediaType: "text/plain",
+    data: btoa("shared bytes"),
+  });
+  await screen.findByText("shared-notes.txt");
+  const projectA = completionDraft("/tmp/carry-full-a");
+  await waitFor(() => expect(projectA.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+
+  await setWorkingDir(user, "/tmp/carry-full-b");
+  await settled();
+
+  expect(getToasts().some((toast) => toast.kind === "info" && toast.reason === "share-carry")).toBe(true);
+  expect(projectB.attachments.getState().items.map((item) => item.marker)).toEqual(occupied.map((item) => item.marker));
+  expect(projectB.fields.getState().shareId).toBeNull();
+  expect(projectA.fields.getState()).toMatchObject({
+    shareId: "full-share",
+    shareHasFiles: true,
+    shareAttachmentMarkers: [1],
+  });
+  expect(projectA.attachments.getState().items.map((item) => item.marker)).toEqual([1]);
+});
+
+test("a project switch keeps a pending shared image on its draft and says so", async () => {
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/carry-pending-a");
+  renderSpawn(readyClient());
+  await settled();
+
+  const projectA = completionDraft("/tmp/carry-pending-a");
+  // The tile the share staged while its encode is still in flight.
+  act(() => {
+    projectA.fields.setState({
+      shareId: "pending-share",
+      shareHasFiles: true,
+      shareText: null,
+      shareStart: null,
+      shareAttachmentMarkers: [1],
+    });
+    projectA.attachments.setState({
+      items: [{ marker: 1, name: "shared.png", mediaType: "image/png", kind: "image", pending: true }],
+    });
+    projectA.attachments.getState().nextMarkerRef.current = 1;
+  });
+
+  await setWorkingDir(user, "/tmp/carry-pending-b");
+  await settled();
+
+  expect(getToasts().some((toast) => toast.kind === "info" && toast.reason === "share-carry")).toBe(true);
+  expect(projectA.fields.getState()).toMatchObject({
+    shareId: "pending-share",
+    shareHasFiles: true,
+    shareAttachmentMarkers: [1],
+  });
+  expect(projectA.attachments.getState().items).toMatchObject([{ marker: 1, name: "shared.png", pending: true }]);
+  const projectB = completionDraft("/tmp/carry-pending-b");
+  expect(projectB.fields.getState().shareId).toBeNull();
+  expect(projectB.attachments.getState().items).toEqual([]);
 });

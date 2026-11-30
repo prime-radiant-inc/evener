@@ -9,11 +9,17 @@ import type {
   PluginSelectionError,
   PluginSelectionState,
 } from "@evener/appwire-client";
-import { markerText, mergeDraftText, sharedPrefixLength, sharedSuffixLength } from "@evener/appwire-client";
+import {
+  checkAttachmentCaps,
+  markerText,
+  mergeDraftText,
+  sharedPrefixLength,
+  sharedSuffixLength,
+} from "@evener/appwire-client";
 import { type Dispatch, type SetStateAction, useCallback } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import { createAttachmentStore, type PendingAttachment } from "../session/composer/attachments/useAttachments";
+import { createAttachmentStore } from "../session/composer/attachments/useAttachments";
 import { patchSelectionText, type SkillEditorValue } from "../session/composer/skillDocument";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import { readUrlPrefill } from "./urlPrefill";
@@ -230,27 +236,26 @@ export function updateSpawnPrompt(
   });
 }
 
+export type ShareCarryOutcome = "moved" | "not-needed" | "pending" | "destination-full";
+
 /** Moves an unstarted iPhone share with a user-selected launch project while
  * keeping each project's independent prompt selections. */
-export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): void {
-  if (from === to || from.fields === to.fields || from.busyRef.current) return;
+export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): ShareCarryOutcome {
+  if (from === to || from.fields === to.fields || from.busyRef.current) return "not-needed";
   const source = from.fields.getState();
-  if (!source.shareId) return;
+  if (!source.shareId) return "not-needed";
   const destination = to.fields.getState();
-  if (destination.shareId !== null && destination.shareId !== source.shareId) return;
-  if (source.shareHasFiles) {
-    carryFileShare(from, to, source, destination);
-    return;
-  }
-  if (!source.shareText || source.shareStart === null) return;
+  if (destination.shareId !== null && destination.shareId !== source.shareId) return "not-needed";
+  if (source.shareHasFiles) return carryFileShare(from, to, source, destination);
+  if (!source.shareText || source.shareStart === null) return "not-needed";
 
   const { shareStart, shareText } = source;
-  if (source.prompt.slice(shareStart, shareStart + shareText.length) !== shareText) return;
+  if (source.prompt.slice(shareStart, shareStart + shareText.length) !== shareText) return "not-needed";
   const removeStart =
     shareStart >= 2 && source.prompt.slice(shareStart - 2, shareStart) === "\n\n" ? shareStart - 2 : shareStart;
   updateSpawnPrompt(from, source.prompt.slice(0, removeStart) + source.prompt.slice(shareStart + shareText.length));
   from.fields.setState(NO_SHARE);
-  if (destination.shareId === source.shareId) return;
+  if (destination.shareId === source.shareId) return "moved";
 
   const withShare = mergeDraftText(destination.prompt, shareText);
   updateSpawnPrompt(to, withShare);
@@ -260,17 +265,44 @@ export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): void {
     shareText,
     shareStart: withShare.length - shareText.length,
   });
+  return "moved";
 }
 
 /** Moves a file-bearing share to the launch project the person chose. The
  * staged tiles live only in this page's memory, so they travel with the share
  * rather than being stranded on the draft that was left. */
-function carryFileShare(from: SpawnDraft, to: SpawnDraft, source: DraftFields, destination: DraftFields): void {
+function carryFileShare(
+  from: SpawnDraft,
+  to: SpawnDraft,
+  source: DraftFields,
+  destination: DraftFields,
+): ShareCarryOutcome {
+  // Only the share's own tiles travel: anything staged on the draft for other
+  // work stays with it, and the destination keeps its own attachments.
+  const sharedMarkers = new Set(source.shareAttachmentMarkers);
+  const fromItems = from.attachments.getState().items;
+  const sharedItems = fromItems.filter((item) => sharedMarkers.has(item.marker));
+  if (sharedItems.length === 0) return "not-needed";
+  const toItems = to.attachments.getState().items;
   // An in-flight encode's continuation still points at its own store; moving
   // the tile now would settle it into a draft the person has left.
-  if (from.attachments.getState().items.some((item) => item.pending)) return;
-  if (to.attachments.getState().items.length > 0) return;
-  const items = from.attachments.getState().items;
+  if (sharedItems.some((item) => item.pending) || toItems.some((item) => item.pending)) return "pending";
+  const combined = [...toItems, ...sharedItems].map((item) => ({
+    kind: item.kind ?? "image",
+    size: item.size ?? item.blob?.size ?? 0,
+  }));
+  if (checkAttachmentCaps(combined) !== undefined) return "destination-full";
+  // The share's numbers are renumbered against the destination's own, so a
+  // moved tile can never overwrite (or be paired with) an attachment already
+  // staged there.
+  let nextMarker = Math.max(
+    to.attachments.getState().nextMarkerRef.current,
+    toItems.reduce((highest, item) => Math.max(highest, item.marker), 0),
+  );
+  const movedItems = sharedItems.map((item) => {
+    nextMarker += 1;
+    return { ...item, marker: nextMarker };
+  });
   const shareText =
     source.shareText !== null &&
     source.shareStart !== null &&
@@ -285,15 +317,21 @@ function carryFileShare(from: SpawnDraft, to: SpawnDraft, source: DraftFields, d
         : source.shareStart;
     prompt = prompt.slice(0, removeStart) + prompt.slice(source.shareStart + shareText.length);
   }
-  const literals = items.map((item) => markerText(item.marker, item.kind));
-  for (const literal of literals) prompt = prompt.replace(literal, "");
+  const oldLiterals = sharedItems.map((item) => markerText(item.marker, item.kind));
+  for (const literal of oldLiterals) prompt = prompt.replace(literal, "");
   // Clear these before the prompt update so its own share-text tracking reads a
   // share that is moving, not one the person deleted.
   from.fields.setState(NO_SHARE);
   updateSpawnPrompt(from, prompt);
-  if (destination.shareId === source.shareId) return;
+  const remaining = fromItems.filter((item) => !sharedMarkers.has(item.marker));
+  from.attachments.setState({ items: remaining });
+  if (remaining.length === 0) from.attachments.getState().nextMarkerRef.current = 0;
+  if (destination.shareId === source.shareId) return "moved";
 
-  const addition = [shareText, ...literals].filter((part): part is string => part !== null && part !== "").join("\n\n");
+  const newLiterals = movedItems.map((item) => markerText(item.marker, item.kind));
+  const addition = [shareText, ...newLiterals]
+    .filter((part): part is string => part !== null && part !== "")
+    .join("\n\n");
   const withShare = mergeDraftText(destination.prompt, addition);
   updateSpawnPrompt(to, withShare);
   to.fields.setState({
@@ -301,22 +339,12 @@ function carryFileShare(from: SpawnDraft, to: SpawnDraft, source: DraftFields, d
     shareHasFiles: true,
     shareText,
     shareStart: shareText === null ? null : withShare.length - addition.length,
-    shareAttachmentMarkers: source.shareAttachmentMarkers,
+    shareAttachmentMarkers: movedItems.map((item) => item.marker),
     selectionRestoreRevision: destination.selectionRestoreRevision + 1,
   });
-  moveAttachments(from, to, items);
-}
-
-function moveAttachments(from: SpawnDraft, to: SpawnDraft, items: PendingAttachment[]): void {
-  if (items.length === 0) return;
-  const highWater = items.reduce((highest, item) => Math.max(highest, item.marker), 0);
-  to.attachments.setState({ items });
-  to.attachments.getState().nextMarkerRef.current = Math.max(
-    to.attachments.getState().nextMarkerRef.current,
-    highWater,
-  );
-  from.attachments.setState({ items: [] });
-  from.attachments.getState().nextMarkerRef.current = 0;
+  to.attachments.setState({ items: [...toItems, ...movedItems] });
+  to.attachments.getState().nextMarkerRef.current = nextMarker;
+  return "moved";
 }
 
 /** The controller's own default working directory: the ?dir= prefill when this

@@ -2129,7 +2129,16 @@ function SpawnForm({
   // and its note read the same resolution, so each is derived once.
   const cwdText = cwd === "" ? "Choose a folder" : cwd;
   function changeWorkingDirectory(path: string): void {
-    carryPendingShare(draft, setCwd(path));
+    const outcome = carryPendingShare(draft, setCwd(path));
+    if (outcome === "pending") {
+      toasts.push("info", "Shared files stayed on the previous project while images finish preparing.", "share-carry");
+    } else if (outcome === "destination-full") {
+      toasts.push(
+        "info",
+        "Shared files stayed on the previous project because this draft is at the attachment limit.",
+        "share-carry",
+      );
+    }
   }
   const accessValue =
     resolveStatus === "ready"
