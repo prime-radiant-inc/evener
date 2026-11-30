@@ -2,6 +2,7 @@ package transcriptindex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -37,9 +38,10 @@ type toolName struct {
 // the assistant entry that set them (for the paired result's Context), and
 // the logical turn id that entry projected under.
 type commState struct {
-	rawArgs string
-	pos     contributor
-	turnID  string
+	rawArgs    string
+	pos        contributor
+	turnID     string
+	authorship *schema.TranscriptAuthorship
 }
 
 // builder applies entries, in file order, to the index's records.
@@ -61,6 +63,12 @@ type builder struct {
 	calls    map[string]uint64 // open legacy group: call id -> item slot
 	names    map[string]toolName
 	global   map[string]string
+	// pendingOpeners holds the call item of command records whose result has
+	// not contributed yet, keyed by item slot. A command opener has no body
+	// worth storing, so the builder keeps it in memory until the result
+	// arrives; a result in a later build falls back to re-projecting the
+	// opener. The map is bounded by calls whose result follows.
+	pendingOpeners map[uint64]appwire.ThreadItem
 	// open maps the TurnID of each new-format turn that can still take
 	// entries to its summary slot: open executions, the latest gap turn and
 	// the prelude. An entry of any other turn searches for it (findTurn).
@@ -77,6 +85,9 @@ type builder struct {
 	entryItemIndex uint32
 	entryItemCount uint32
 	entryItems     bool
+	// entryIdentity reports that the entry being applied is new-format, so
+	// the records it opens carry itemIdentity.
+	entryIdentity bool
 	// replayOrdinals is set only while a crash replay extends turns whose
 	// summaries the interrupted extension already advanced: each committed
 	// turn's item count as the replay has advanced it; see itemBase.
@@ -155,6 +166,9 @@ type builder struct {
 	seedBuf     map[string]string
 	regNames    map[string]string
 	regCommArgs map[string]string
+	// regCommAuthorship mirrors registryCommArgs for the announcing entry's
+	// authorship, which a deferred result projects into its visible item.
+	regCommAuthorship map[string]*schema.TranscriptAuthorship
 	// entryAwaitingText carries the awaiting assistant entry's echo text for
 	// the one entry being projected: a COMMUNICATE entry that echoesAwaiting
 	// already decided is not a repeat seeds "" so the projection, which reads
@@ -171,9 +185,12 @@ type builder struct {
 func newBuilder(x *Index) builder {
 	return builder{
 		x: x, calls: map[string]uint64{}, names: map[string]toolName{}, open: map[string]uint64{}, models: map[string]strRef{},
-		commCalls: map[string]commState{},
-		seedBuf:   map[string]string{}, regNames: map[string]string{}, regCommArgs: map[string]string{},
-		failures: transcript.NewFailureCounter(0),
+		commCalls:         map[string]commState{},
+		seedBuf:           map[string]string{},
+		regNames:          map[string]string{},
+		regCommArgs:       map[string]string{},
+		regCommAuthorship: map[string]*schema.TranscriptAuthorship{},
+		failures:          transcript.NewFailureCounter(0),
 	}
 }
 
@@ -185,6 +202,7 @@ func (b *builder) apply(ordinal uint64, offset int64, length uint32, entry *sche
 		// its ordinal and contributes no turn, usage, or failure.
 		return nil
 	}
+	b.entryIdentity = entry.Format == schema.TurnFormatIdentity
 	before := b.failures.Count()
 	b.entryInexact = b.failures.ObserveEntry(*entry)
 	b.entryFailures = uint32(b.failures.Count() - before)
@@ -245,6 +263,7 @@ func (b *builder) applyLegacy(ordinal uint64, offset int64, length uint32, entry
 	reg := &apptranscript.ToolCallRegistry{
 		Names:               b.registryNames(seed),
 		CommRawArgs:         b.registryCommArgs(),
+		CommAuthorship:      b.registryCommAuthorship(),
 		LastAssistantText:   b.lastAssistantText,
 		LastAssistantTurnID: b.lastAssistantTurnID,
 	}
@@ -266,11 +285,18 @@ func (b *builder) applyLegacy(ordinal uint64, offset int64, length uint32, entry
 				}
 			}
 			if slot, ok := b.calls[item.CallID]; ok {
-				if err := b.addContributor(slot, c, version); err != nil {
+				if err := b.addContributor(slot, c, version, item, true); err != nil {
 					return err
 				}
 				continue
 			}
+		}
+		// A legacy entry can project several items for one call; the record
+		// for the first stands for the fold of them all (see reader.item),
+		// so its stored outline must be encoded from that same fold.
+		outlineItem := item
+		if merges {
+			outlineItem = foldCall(item, items[i+1:], item.CallID)
 		}
 		var context strRef
 		if callID, ok := b.resultContextTarget(entry, item, seed); ok {
@@ -278,7 +304,7 @@ func (b *builder) applyLegacy(ordinal uint64, offset int64, length uint32, entry
 				return err
 			}
 		}
-		slot, err := b.appendItemWithContext(item, parts[i], b.turnSlot, c, context)
+		slot, err := b.appendItemWithContext(item, outlineItem, parts[i], b.turnSlot, c, context)
 		if err != nil {
 			return err
 		}
@@ -313,6 +339,20 @@ func (b *builder) registryCommArgs() map[string]string {
 		}
 	}
 	return b.regCommArgs
+}
+
+// registryCommAuthorship refills the builder's scratch CommAuthorship snapshot
+// from commCalls, the same way registryCommArgs refills CommRawArgs: the
+// projection deletes from it as results consume calls, and the refill restores
+// the snapshot for the next entry.
+func (b *builder) registryCommAuthorship() map[string]*schema.TranscriptAuthorship {
+	clear(b.regCommAuthorship)
+	for id, state := range b.commCalls {
+		if state.authorship != nil {
+			b.regCommAuthorship[id] = state.authorship
+		}
+	}
+	return b.regCommAuthorship
 }
 
 // resultContextTarget reports whether item produced by entry needs a
@@ -402,7 +442,7 @@ func (b *builder) recordCommState(entry *schema.Turn, turnID string, seed map[st
 			if !deferredCommCall(entry, part) {
 				continue
 			}
-			state := commState{pos: c, turnID: turnID}
+			state := commState{pos: c, turnID: turnID, authorship: entry.Authorship.Clone()}
 			if entry.Format != schema.TurnFormatIdentity || (entry.Authorship != nil && entry.Authorship.Inherited) {
 				state.rawArgs = part.ToolCall.SentArguments()
 			}
@@ -684,7 +724,7 @@ func (b *builder) applyResults(slot uint64, summary turnRecord, entry *schema.Tu
 				return false, err
 			}
 		}
-		return true, b.addContributor(target, completer, version)
+		return true, b.addContributor(target, completer, version, item, true)
 	})
 }
 
@@ -723,7 +763,7 @@ func (b *builder) interruptAwaitedCalls(summary turnRecord, completion contribut
 		if record := decodeItem(buf); record.Completer.Length > 0 && record.Completer.Ordinal != completion.Ordinal {
 			continue
 		}
-		if err := b.addContributor(slot, completion, completion.Ordinal+1); err != nil {
+		if err := b.addContributor(slot, completion, completion.Ordinal+1, appwire.ThreadItem{}, false); err != nil {
 			return err
 		}
 	}
@@ -736,6 +776,7 @@ func (b *builder) interruptAwaitedCalls(summary turnRecord, completion contribut
 func (b *builder) appendItems(slot uint64, entry *schema.Turn, c contributor, seed map[string]string, absorb func(appwire.ThreadItem) (bool, error)) error {
 	reg := &apptranscript.ToolCallRegistry{
 		Names: b.registryNames(seed), CommRawArgs: b.registryCommArgs(),
+		CommAuthorship:    b.registryCommAuthorship(),
 		LastAssistantText: b.lastAssistantText, LastAssistantTurnID: b.lastAssistantTurnID,
 		CommAwaitingText: b.entryAwaitingText,
 	}
@@ -762,7 +803,7 @@ func (b *builder) appendItems(slot uint64, entry *schema.Turn, c contributor, se
 				return err
 			}
 		}
-		if _, err := b.appendItemWithContext(item, parts[i], slot, c, context); err != nil {
+		if _, err := b.appendItemWithContext(item, item, parts[i], slot, c, context); err != nil {
 			return err
 		}
 	}
@@ -773,9 +814,16 @@ func (b *builder) appendItems(slot uint64, entry *schema.Turn, c contributor, se
 
 // appendItemWithContext appends the record of an item the entry c opens at
 // part. Only deferred communicate results need Context (communicateContext).
-func (b *builder) appendItemWithContext(item appwire.ThreadItem, part int, turnSlot uint64, c contributor, context strRef) (uint64, error) {
+// outlineItem is what the record's stored outline is encoded from: item
+// itself, except for a legacy entry's first item of a call, which stands for
+// the fold of the entry's later items of that call (see reader.item).
+func (b *builder) appendItemWithContext(item, outlineItem appwire.ThreadItem, part int, turnSlot uint64, c contributor, context strRef) (uint64, error) {
 	version := c.Ordinal + 1
-	record := itemRecord{Entry: version, Part: uint32(part), Turn: uint32(turnSlot), Version: version, Opener: c, ItemIndex: b.entryItemIndex, Context: context}
+	var flags uint32
+	if b.entryIdentity {
+		flags = itemIdentity
+	}
+	record := itemRecord{Entry: version, Part: uint32(part), Turn: uint32(turnSlot), Version: version, Opener: c, ItemIndex: b.entryItemIndex, Context: context, Flags: flags}
 	b.entryItemIndex++
 	if b.entryReplayOrdinal {
 		b.replayOrdinals[b.entryReplayTurn]++
@@ -786,7 +834,81 @@ func (b *builder) appendItemWithContext(item appwire.ThreadItem, part int, turnS
 			return 0, err
 		}
 	}
-	return b.x.items.append(encodeItemInto(b.itemBuf[:], record))
+	if apptranscript.OutlineStorageNeeded(outlineItem) {
+		if err := b.storeOutline(outlineItem, &record); err != nil {
+			return 0, err
+		}
+	}
+	slot, err := b.x.items.append(encodeItemInto(b.itemBuf[:], record))
+	if err != nil {
+		return 0, err
+	}
+	// Only a command still awaiting its result can receive the contributor
+	// that consumes the retained opener; a settled command (a rejected
+	// communicate, for example) never gets one, and the live builder outlives
+	// every extension.
+	if b.x.outlinesEnabled && item.Type == "commandExecution" && item.Output == "" && item.Status == appwire.TurnStatusInProgress {
+		if b.pendingOpeners == nil {
+			b.pendingOpeners = map[uint64]appwire.ThreadItem{}
+		}
+		b.pendingOpeners[slot] = outlineItem
+	}
+	return slot, nil
+}
+
+// storeOutline encodes the item's stripped outline once, at build time, so a
+// collapsed row never re-reads source records or source files.
+func (b *builder) storeOutline(item appwire.ThreadItem, record *itemRecord) error {
+	if !b.x.outlinesEnabled {
+		return nil
+	}
+	return b.storeStrippedOutline(apptranscript.StripToOutline(item), record)
+}
+
+// storeStrippedOutline encodes an already-stripped item into the outlines
+// file and points the record at it.
+func (b *builder) storeStrippedOutline(stripped appwire.ThreadItem, record *itemRecord) error {
+	if !b.x.outlinesEnabled {
+		return nil
+	}
+	data, err := json.Marshal(stripped)
+	if err != nil {
+		return err
+	}
+	ref, err := b.x.outlines.put(data)
+	if err != nil {
+		return err
+	}
+	record.Outline = ref
+	record.BodyBytes = uint32(stripped.BodyBytes)
+	return nil
+}
+
+// refreshCommandOutline updates a command item's stored outline from the
+// result entry's already-projected item. Only an opener this build still
+// holds in memory carries the arguments and metadata the merge needs; a
+// stored opener has already lost them, so that case re-projects the committed
+// contributors instead.
+func (b *builder) refreshCommandOutline(record *itemRecord, completer appwire.ThreadItem, completedAtEntry uint64, slot uint64) error {
+	opener, pending := b.pendingOpeners[slot]
+	if pending {
+		delete(b.pendingOpeners, slot)
+	}
+	if !b.x.outlinesEnabled || !pending {
+		return b.refreshOutline(record)
+	}
+	merged := apptranscript.MergeThreadItems(opener, completer)
+	finishCommandFold(&merged, opener.ID, opener.RoundID, record.Flags&itemIdentity != 0, completedAtEntry)
+	// Eligibility follows the full merged command. Testing the stripped item
+	// instead would drop the outline for every completed command whose body
+	// is exactly what stripping removes.
+	if !apptranscript.OutlineStorageNeeded(merged) {
+		record.Outline = strRef{}
+		record.BodyBytes = 0
+		return nil
+	}
+	stampConversationProvenance(&merged)
+	return b.storeStrippedOutline(apptranscript.StripToOutline(merged), record)
 }
 
 // itemBase is the ordinal the entry being applied gives its first item. A turn
@@ -844,7 +966,7 @@ func (b *builder) linkCommunicationEvidence(slot uint64, id string, c contributo
 				return err
 			}
 			if matches {
-				return b.addContributor(position-1, c, c.Ordinal+1)
+				return b.addContributor(position-1, c, c.Ordinal+1, appwire.ThreadItem{}, false)
 			}
 		}
 		end = start
@@ -896,7 +1018,7 @@ func (b *builder) attachCommunicationEcho(summary turnRecord, entry *schema.Turn
 			return err
 		}
 		if found {
-			return b.addContributor(slot, c, c.Ordinal+1)
+			return b.addContributor(slot, c, c.Ordinal+1, appwire.ThreadItem{}, false)
 		}
 	}
 	return nil
@@ -1061,7 +1183,7 @@ func (b *builder) setName(id string, name toolName) {
 
 // addContributor records a later entry's contribution to a call item. The
 // previous completer, if any, moves to the middle list.
-func (b *builder) addContributor(slot uint64, c contributor, version uint64) error {
+func (b *builder) addContributor(slot uint64, c contributor, version uint64, completer appwire.ThreadItem, haveCompleter bool) error {
 	buf, err := b.x.items.read(slot, 1)
 	if err != nil {
 		return err
@@ -1098,6 +1220,22 @@ func (b *builder) addContributor(slot uint64, c contributor, version uint64) err
 			}
 		}
 	}
+	// The completed item's body changed, so its outline must be re-encoded
+	// against the new contributor rather than the opener alone. A command
+	// result already has its projected item here; merging it into the stored
+	// opener outline avoids re-decoding both entries from the transcript.
+	if haveCompleter && completer.Type == "commandExecution" {
+		if err := b.refreshCommandOutline(&record, completer, c.Ordinal+1, slot); err != nil {
+			return err
+		}
+	} else {
+		// The item settled without a command result, so an opener retained for
+		// one can never be consumed.
+		delete(b.pendingOpeners, slot)
+		if err := b.refreshOutline(&record); err != nil {
+			return err
+		}
+	}
 	// Logged before the write, like stampTurn: an extension interrupted
 	// between the two must leave a leftover update-log row behind it, or a
 	// later CatchUpTo for a length short of this entry could truncate the
@@ -1114,6 +1252,40 @@ func (b *builder) addContributor(slot uint64, c contributor, version uint64) err
 		}
 	}
 	return b.x.items.write(slot, encodeItemInto(b.itemBuf[:], record))
+}
+
+// outlineRefreshEntryLimit is the contributor line size below which a record
+// without a stored outline stays on the on-demand path: no body it can carry
+// is large enough to be worth storing.
+const outlineRefreshEntryLimit = 2 << 10
+
+// refreshOutline re-encodes an updated item's outline from the projection of
+// its committed contributors.
+func (b *builder) refreshOutline(record *itemRecord) error {
+	if !b.x.outlinesEnabled {
+		return nil
+	}
+	// A small contributor cannot carry a body worth storing, and the opener
+	// stored none: leave the record on the on-demand path instead of paying
+	// to re-decode and re-project the opener for every result.
+	if record.Outline.Len == 0 && record.Completer.Length <= outlineRefreshEntryLimit {
+		return nil
+	}
+	r := newReader(b.x)
+	stamped, err := r.turn(record.Turn)
+	if err != nil {
+		return err
+	}
+	item, err := r.item(*record, stamped.turn.ID)
+	if err != nil {
+		return err
+	}
+	if !apptranscript.OutlineStorageNeeded(item) {
+		record.Outline = strRef{}
+		record.BodyBytes = 0
+		return nil
+	}
+	return b.storeOutline(item, record)
 }
 
 // logUpdate records an in-place update, so a reader holding an older snapshot

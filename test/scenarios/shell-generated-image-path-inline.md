@@ -5,11 +5,13 @@ shell command writes an image under the session cwd and prints its path; the
 **server** — never the frontend — scans that output text for image-looking
 paths, validates each against the cwd boundary and the four supported media
 types, and only then mints a descriptor the browser renders. The scan is
-`shellOutputImageCandidates` (`cmd/evener-hub/output_images.go#shellOutputImageCandidates`), reached
-only for `shell` / `exec_command` (`:66-69`); the frontend has no shell-output
-parser at all — `ImageGallery` renders `item.outputImages` and constructs no
-URLs of its own (`ImageGallery.tsx:1-16`). If path inference leaks to the
-client, or the server stops inferring, this catches it.
+`ScanOutputImagePaths` (`internal/apptranscript/outline.go#ScanOutputImagePaths`),
+shared with outline extraction and reached for `shell` / `exec_command` from
+`outputImagesForToolCall` (`cmd/evener-hub/output_images.go#outputImagesForToolCall`) at `:65,69`;
+the frontend has no shell-output parser at all; `ImageGallery` renders
+`item.outputImages` and constructs no URLs of its own (`ImageGallery.tsx:1-16`).
+If path inference leaks to the client, or the server stops inferring, this
+catches it.
 
 **Surface**: see `docs/developing-evener/agentic-testing.md`, "Driving the web UI" — its selector
 map is the single place these hooks are maintained. The `.tool-output-images
@@ -111,9 +113,12 @@ and `rm -rf` `$WORK` plus your own run dir. Leave any real hub untouched.
   cannot use this one as its source session.
 - **Keep the printed path plain and relative.** The scanner is deliberately
   conservative: it takes bare, single-quoted, or double-quoted tokens ending in
-  `.png/.jpg/.jpeg/.gif/.webp` (regex, `output_images.go:30`), drops anything
-  containing `://` (`:224-226`), caps at 20 candidates (`:26`) and 8 rendered
-  descriptors (`:27`). Traversal, out-of-cwd, missing, non-image and SVG
+  `.png/.jpg/.jpeg/.gif/.webp` (regex `outline.go:41`, scan `:1231`;
+  `internal/apptranscript/outline.go#ScanOutputImagePaths`), drops anything
+  containing `://`, caps at 20 candidates in the hub
+  (`outputImageMaxCandidates`, `cmd/evener-hub/output_images.go:25`), renders at
+  most 8 descriptors (`:26`), and the shell and `exec_command` cases call the
+  scan at `:65,69`. Traversal, out-of-cwd, missing, non-image and SVG
   candidates are `unsafe-image-path-ignored.md`'s subject.
 - **Every `.png`-looking token in the output is a candidate**, so a chatty
   command that echoes several filenames produces several descriptors. Keep the
@@ -121,8 +126,9 @@ and `rm -rf` `$WORK` plus your own run dir. Leave any real hub untouched.
 - The gallery drops any `src` the browser refuses to load (`onError` →
   `markUnloadable`, `ImageGallery.tsx:73-77,140`), so a deleted file reads as
   "never rendered". Step 4's out-of-band fetch distinguishes them.
-- Inference itself is unit-tested — `TestShellOutputImageCandidatesConservative`,
+- Inference itself is unit-tested: `TestScanOutputImagePaths`
+  (`internal/apptranscript/outline_test.go#TestScanOutputImagePaths`),
   `TestOutputImagesForToolCallShellOutput`,
   `TestOutputImagesForToolCallCapsRenderedShellImages`
-  (`output_images_test.go:17,334,347`). If those pass and this card fails, the
-  break is in the wiring, not the scanner.
+  (`cmd/evener-hub/output_images_test.go`). If those pass and this card fails,
+  the break is in the wiring, not the scanner.

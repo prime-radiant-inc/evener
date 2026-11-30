@@ -29,7 +29,7 @@ import (
 const (
 	// formatVersion is the sidecar's layout. projectionID names the projection
 	// its records reproduce; either changing rebuilds every index.
-	formatVersion = 8
+	formatVersion = 9
 	// Echo attachment targets visible prose rather than trailing whitespace.
 	projectionID = "transcript-read-model-v16"
 
@@ -147,6 +147,7 @@ const (
 	turnsFile       = "turns"
 	updatesFile     = "updates"
 	stringsFile     = "strings"
+	outlinesFile    = "outlines"
 )
 
 // meta is a build's small header. The extender writes it after the
@@ -183,6 +184,10 @@ type meta struct {
 	HeaderLength int64  `json:"header_length"` // 0: no header yet
 	Items        uint64 `json:"items"`
 	Turns        uint64 `json:"turns"`
+	// OutlineBytes is how many bytes of the outlines file are committed.
+	// Records past the committed counts may name outlines the meta did not
+	// cover; a recovery ignores them and re-appends.
+	OutlineBytes uint64 `json:"outline_bytes,omitempty"`
 	// LatestExecutionTurnSlot is the one-based turn-table slot of the latest
 	// execution summary; zero means the covered transcript has no execution.
 	LatestExecutionTurnSlot uint64 `json:"latest_execution_turn_slot,omitempty"`
@@ -263,10 +268,11 @@ func validatePersistedPos(m meta, p persistedPos) error {
 // persistedCommCall is one builder.commCalls entry (see commState), persisted
 // so restoreBuilder can reconstruct it without a rebuild.
 type persistedCommCall struct {
-	ID           string `json:"id"`
-	RawArgs      string `json:"raw_args"`
-	persistedPos        // flattened: offset, ordinal, length
-	TurnID       string `json:"turn_id"`
+	ID           string                       `json:"id"`
+	RawArgs      string                       `json:"raw_args"`
+	persistedPos                              // flattened: offset, ordinal, length
+	TurnID       string                       `json:"turn_id"`
+	Authorship   *schema.TranscriptAuthorship `json:"authorship,omitempty"`
 }
 
 // EntryError reports the entry the index could not apply: a decode failure or
@@ -294,6 +300,12 @@ type Index struct {
 	turns      table
 	updates    table
 	strings    blob
+	// outlines is append-only like strings, but stays unbuffered on idle
+	// handles so reads come from the file through the OS page cache.
+	outlines blob
+	// outlinesEnabled is false on a private fallback replay, whose records
+	// are never written back to the sidecar.
+	outlinesEnabled bool
 	// turnSlots maps turn ids to turn-table slots (see turnslots.go). Nil on a
 	// view that holds no table, whose reads scan the turn table instead.
 	turnSlots *turnSlotTable
@@ -810,7 +822,21 @@ func (x *Index) adopt(m meta) error {
 	if err != nil {
 		return err
 	}
+	outlinesInfo, err := x.outlines.file.Stat()
+	if err != nil {
+		return err
+	}
+	if m.OutlineBytes > uint64(outlinesInfo.Size()) {
+		return fmt.Errorf("%w: meta counts outline bytes the outlines file lacks", errCorrupt)
+	}
 	x.meta, x.items.n, x.turns.n, x.updates.n, x.strings.n = m, m.Items, m.Turns, m.Updates, uint64(info.Size())
+	// The outlines file is append-only, so a crashed extension can leave
+	// bytes past the committed count. Adopt only the counted prefix: a later
+	// append overwrites the leftovers instead of publishing them.
+	x.outlines.n = m.OutlineBytes
+	// Reads of an idle handle must go through the OS page cache, never a
+	// multi-gigabyte in-memory copy of the outlines file.
+	x.outlines.buf, x.outlines.flushed = nil, 0
 	x.builderStale = true
 	// The records this handle can now see changed without a table.write of its
 	// own: another handle extended the sidecar and this one adopted its counts.
@@ -943,6 +969,12 @@ func (x *Index) extend(length int64) error {
 			return err
 		}
 	}
+	// Outlines never buffer, so an interrupted or refused extension can have
+	// written bytes past the committed count. Drop them before this scan
+	// appends: the commit below counts only what it publishes.
+	if err := x.resetOutlines(); err != nil {
+		return err
+	}
 	if err := x.scan(length); err != nil {
 		// The records may hold part of this scan; only a full build is
 		// known to be consistent. The transcript still extends the covered
@@ -950,6 +982,9 @@ func (x *Index) extend(length int64) error {
 		incarnation := ""
 		if errors.Is(err, errRebuild) {
 			incarnation = x.meta.Incarnation
+		}
+		if resetErr := x.resetOutlines(); resetErr != nil {
+			return resetErr
 		}
 		return x.rebuild(length, incarnation)
 	}
@@ -984,6 +1019,9 @@ func (x *Index) extend(length int64) error {
 		// existed (a lower formatVersion rebuilds instead, but a defense in
 		// depth costs nothing here). The echo check pendingFlush relies on
 		// would be missing the true prior text otherwise.
+		if err := x.resetOutlines(); err != nil {
+			return err
+		}
 		return x.rebuild(length, x.meta.Incarnation)
 	}
 	return x.writeMeta()
@@ -1143,7 +1181,7 @@ func (x *Index) restoreBuilder() error {
 func restoreDeferredState(b *builder, m meta, below uint64) {
 	for _, c := range m.CommCalls {
 		if c.Ordinal < below {
-			b.commCalls[c.ID] = commState{rawArgs: c.RawArgs, pos: c.contributor(), turnID: c.TurnID}
+			b.commCalls[c.ID] = commState{rawArgs: c.RawArgs, pos: c.contributor(), turnID: c.TurnID, authorship: c.Authorship.Clone()}
 		}
 	}
 	b.lastAssistantText, b.lastAssistantTurnID, b.lastAssistantKnown = m.LastAssistantText, m.LastAssistantTurnID, m.LastAssistantKnown
@@ -1515,6 +1553,11 @@ func (x *Index) writeMeta() error {
 	if err := x.strings.flush(); err != nil {
 		return err
 	}
+	// Outlines flush with the strings they sit beside: both are referenced
+	// by item records that must never reach the file ahead of their bytes.
+	if err := x.outlines.flush(); err != nil {
+		return err
+	}
 	if testKillBetweenFlushes != nil {
 		if err := testKillBetweenFlushes(); err != nil {
 			return err
@@ -1556,6 +1599,23 @@ func (x *Index) writeMeta() error {
 	return nil
 }
 
+// resetOutlines drops outline bytes past the committed count. The outlines
+// file is append-only and never buffered (see openFiles), so an extension
+// that writes outlines and then refuses or fails leaves them on disk with no
+// record counting them; truncating restores the committed prefix without
+// rewriting it.
+func (x *Index) resetOutlines() error {
+	if !x.outlinesEnabled || x.outlines.file == nil {
+		return nil
+	}
+	if err := x.outlines.file.Truncate(int64(x.meta.OutlineBytes)); err != nil {
+		return fmt.Errorf("truncate index outlines: %w", err)
+	}
+	x.outlines.n = x.meta.OutlineBytes
+	x.outlines.buf, x.outlines.flushed = nil, 0
+	return nil
+}
+
 // stopBufferingStrings puts the strings blob into write-through, flushing
 // what it holds first: a record table in write-through can land a record
 // naming a string that is still only buffered, and once the record is out no
@@ -1566,6 +1626,10 @@ func (x *Index) stopBufferingStrings() error {
 		return err
 	}
 	x.strings.buf, x.strings.flushed = nil, 0
+	if err := x.outlines.flush(); err != nil {
+		return err
+	}
+	x.outlines.buf, x.outlines.flushed = nil, 0
 	return nil
 }
 
@@ -1581,6 +1645,7 @@ func (x *Index) publishMeta() error {
 	b := &x.builder
 	x.meta.TailSHA256 = sum
 	x.meta.Items, x.meta.Turns, x.meta.Updates = x.items.n, x.turns.n, x.updates.n
+	x.meta.OutlineBytes = x.outlines.n
 	if x.turnSlots != nil {
 		x.meta.TurnSlotsFile, x.meta.TurnSlotsCapacity = x.turnSlots.name, x.turnSlots.capacity
 	}
@@ -1609,7 +1674,7 @@ func persistCommCalls(m map[string]commState) []persistedCommCall {
 	}
 	list := make([]persistedCommCall, 0, len(m))
 	for id, state := range m {
-		list = append(list, persistedCommCall{ID: id, RawArgs: state.rawArgs, persistedPos: posOf(state.pos), TurnID: state.turnID})
+		list = append(list, persistedCommCall{ID: id, RawArgs: state.rawArgs, persistedPos: posOf(state.pos), TurnID: state.turnID, Authorship: state.authorship.Clone()})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
 	return list
@@ -1649,7 +1714,7 @@ func (x *Index) syncBuild() error {
 	if x.build == "" {
 		return nil
 	}
-	for _, f := range []recordFile{x.items.file, x.turns.file, x.updates.file, x.strings.file, x.turnSlotsFile()} {
+	for _, f := range []recordFile{x.items.file, x.turns.file, x.updates.file, x.strings.file, x.outlines.file, x.turnSlotsFile()} {
 		if f == nil {
 			continue
 		}
@@ -1699,6 +1764,12 @@ func (x *Index) openFiles(create bool) error {
 	if err != nil {
 		return err
 	}
+	x.outlines.file, err = open(outlinesFile)
+	if err != nil {
+		return err
+	}
+	x.outlines.buf, x.outlines.flushed = nil, 0
+	x.outlinesEnabled = true
 	// The record files buffer their content in memory (see table and blob):
 	// a build's appends and in-place rewrites become memcpys, flushed once
 	// before the meta that counts them publishes. The update log does not:
@@ -1723,7 +1794,7 @@ func (x *Index) closeBuild() error {
 		x.transcript = nil
 	}
 	x.closeTurnSlots()
-	for _, f := range []*recordFile{&x.items.file, &x.turns.file, &x.updates.file, &x.strings.file} {
+	for _, f := range []*recordFile{&x.items.file, &x.turns.file, &x.updates.file, &x.strings.file, &x.outlines.file} {
 		if *f != nil {
 			errs = append(errs, (*f).Close())
 			*f = nil
@@ -1735,7 +1806,7 @@ func (x *Index) closeBuild() error {
 	x.cutView, x.cutLength = nil, 0
 	x.meta = meta{}
 	x.prelude = nil
-	x.items.n, x.turns.n, x.updates.n, x.strings.n = 0, 0, 0, 0
+	x.items.n, x.turns.n, x.updates.n, x.strings.n, x.outlines.n = 0, 0, 0, 0, 0
 	// The table is empty now; a memo built from the previous records describes
 	// a build that no longer exists.
 	x.turns.epoch++

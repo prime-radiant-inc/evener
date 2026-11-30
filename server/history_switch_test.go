@@ -348,7 +348,10 @@ func TestHistorySwitchPublishesRecordedHistoryAndTheOverlay(t *testing.T) {
 			readItems[item.TranscriptKey] = item
 		}
 	}
-	if !reflect.DeepEqual(reduced.items, readItems) {
+	// A live history/updated frame carries Go-extracted outline display
+	// metadata (spec slice 2, 6.1.A) that a full read does not; clear the
+	// live-only field so every other field still compares exactly.
+	if !reflect.DeepEqual(withoutOutlineMeta(reduced.items), withoutOutlineMeta(readItems)) {
 		t.Fatalf("reduced history/updated items differ from a fresh read:\nreduced %s\nread    %s", describeItems(reduced.items), describeItems(readItems))
 	}
 	if !turnIDs[statusTurnID] {
@@ -375,6 +378,17 @@ func describeItems(items map[string]appwire.ThreadItem) string {
 	}
 	sort.Strings(keys)
 	return strings.Join(keys, "\n        ")
+}
+
+// withoutOutlineMeta copies items keyed by transcript key with the live-only
+// outline display metadata cleared.
+func withoutOutlineMeta(items map[string]appwire.ThreadItem) map[string]appwire.ThreadItem {
+	out := make(map[string]appwire.ThreadItem, len(items))
+	for key, item := range items {
+		item.OutlineMeta = nil
+		out[key] = item
+	}
+	return out
 }
 
 // servedTranscript is a server serving one thread from a real transcript

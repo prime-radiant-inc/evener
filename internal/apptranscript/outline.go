@@ -1,0 +1,1420 @@
+package apptranscript
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"primeradiant.com/evener/agent/searchresult"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/envvars"
+)
+
+// Outline stripping thresholds. They are the wire contract: appwire-client
+// applies the same numbers to live items, and transcriptindex stores the Go
+// result once at build time.
+const (
+	outlineMessageInlineLimit    = 16 << 10
+	outlinePreviewLimit          = 512
+	outlineSystemInlineLimit     = 2 << 10
+	outlineCommandArgsLimit      = 2 << 10
+	outlineAskUserArgsLimit      = 16 << 10
+	outlineCommandOutputLimit    = 512
+	outlineCommandRawLimit       = 2 << 10
+	outlineReasoningInlineLimit  = 512
+	outlineFirstLineLimit        = 256
+	outlineThoughtPreviewLimit   = 120
+	outlineSummaryTargetClip     = 120
+	outlineTaskSummaryClip       = 160
+	outlineOutputImagePathLimit  = 8
+	outlineEssentialRawByteLimit = outlineSystemInlineLimit
+)
+
+var (
+	legacyExitFooter = regexp.MustCompile(`\[exit (-?\d+)(?:[^\]\n]*)\]\s*$`)
+	// outputImageCandidate matches a quoted path with spaces or an unquoted
+	// path. It is the parser shared with the hub's full-history scan.
+	outputImageCandidate = regexp.MustCompile(`(?i)(?:"([^"]+\.(?:png|jpe?g|gif|webp))"|'([^']+\.(?:png|jpe?g|gif|webp))'|([^\s"']+\.(?:png|jpe?g|gif|webp)))`)
+	notificationOpen     = regexp.MustCompile(`<(job|delegate|watch|watch-send)-notification\s+([^>]*)>`)
+	notificationAttr     = regexp.MustCompile(`([A-Za-z0-9_:-]+)="([^"]*)"`)
+	notificationBody     = regexp.MustCompile(`(?s)<(?:job|delegate|watch|watch-send)-notification\s+[^>]*>.*?</(?:job|delegate|watch|watch-send)-notification>`)
+	patchFileHeader      = regexp.MustCompile(`^\*\*\* (?:Add|Update|Delete) File: (.+)$`)
+	numberedRow          = regexp.MustCompile(`^(\d+)\t`)
+	jobStopFooter        = regexp.MustCompile(`^\[([^\]\n]*)\]`)
+)
+
+// ExtractOutlineMeta pre-extracts the collapsed-row display metadata of a
+// full projected item. It never mutates or truncates the item.
+func ExtractOutlineMeta(item appwire.ThreadItem) *appwire.ThreadItemOutlineMeta {
+	meta := &appwire.ThreadItemOutlineMeta{}
+	switch item.Type {
+	case "agentMessage":
+		meta.FirstSubstantiveLine = firstSubstantiveLine(item.Text)
+	case "reasoning":
+		meta.ThoughtCharCount = utf8.RuneCountInString(item.Text)
+		meta.ThoughtPreview = lastMeaningfulThoughtLine(item.Text)
+	case "systemMessage":
+		meta.HasQuietYieldCommentary = item.EventKind == appwire.ThreadItemEventKindQuietYield && hasQuietYieldCommentary(item.Raw)
+		meta.EchoesTurnError = item.EventKind == appwire.ThreadItemEventKindError
+	case "steering":
+		headers, routine := notificationHeaders(item.Text)
+		if len(headers) > 0 {
+			meta.NotificationHeaders = headers
+			meta.RoutineNotification = new(routine)
+		}
+	case "commandExecution":
+		extractCommandOutlineMeta(meta, item)
+	}
+	if outlineMetaEmpty(meta) {
+		return nil
+	}
+	return meta
+}
+
+func outlineMetaEmpty(meta *appwire.ThreadItemOutlineMeta) bool {
+	return meta.SummaryTarget == "" &&
+		meta.SummaryDetail == "" &&
+		meta.TaskMutation == nil &&
+		meta.TaskSummary == "" &&
+		meta.Delegate == nil &&
+		meta.FirstSubstantiveLine == "" &&
+		meta.JobSummary == "" &&
+		meta.WatchSummary == "" &&
+		meta.WatchHasBody == nil &&
+		len(meta.WatchRecords) == 0 &&
+		meta.AskUser == nil &&
+		meta.BinaryPayloadKind == "" &&
+		len(meta.OutputImagePaths) == 0 &&
+		meta.ThoughtCharCount == 0 &&
+		meta.ThoughtPreview == "" &&
+		meta.RoutineNotification == nil &&
+		len(meta.NotificationHeaders) == 0 &&
+		!meta.HasQuietYieldCommentary &&
+		!meta.EchoesTurnError
+}
+
+func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire.ThreadItem) {
+	args := parseArguments(item.ArgumentsJSON)
+	switch item.ToolName {
+	case "read_file", "write_file", "edit_file":
+		meta.SummaryTarget = filePathArg(args)
+		if meta.SummaryTarget == "" {
+			meta.SummaryTarget = patchTargets(args) // edit_file's patch form
+		}
+		if strings.HasPrefix(item.Output, "[image:") {
+			meta.BinaryPayloadKind = "image"
+		} else if strings.HasPrefix(item.Output, "[document:") {
+			meta.BinaryPayloadKind = "document"
+		}
+		switch item.ToolName {
+		case "read_file":
+			if meta.BinaryPayloadKind == "" {
+				meta.SummaryDetail = readLineRange(args, item.Output)
+			}
+		case "write_file":
+			meta.SummaryDetail = formatByteCount(len(stringArg(args, "content")))
+		case "edit_file":
+			// The edits[] replacement form carries no patch prefixes, so its
+			// counts come from the replacement fields; a legacy patch-form
+			// edit_file still counts its patch lines.
+			if stats := editFileStats(args); stats != "" {
+				meta.SummaryDetail = stats
+			} else {
+				meta.SummaryDetail = diffStats(args)
+			}
+		}
+	case "apply_patch":
+		meta.SummaryTarget = patchTargets(args)
+		meta.SummaryDetail = diffStats(args)
+	case "grep":
+		if pattern := stringArg(args, "pattern"); pattern != "" {
+			meta.SummaryTarget = `"` + clipBytes(pattern, outlineSummaryTargetClip) + `"`
+			meta.SummaryDetail = searchResultCount(item.Output, "hits")
+		}
+	case "glob":
+		if pattern := envvars.FirstNonEmpty(stringArg(args, "pattern"), stringArg(args, "glob")); pattern != "" {
+			meta.SummaryTarget = pattern
+			meta.SummaryDetail = searchResultCount(item.Output, "matches")
+		}
+	case "list_dir":
+		if path := envvars.FirstNonEmpty(stringArg(args, "path"), stringArg(args, "pattern")); path != "" {
+			meta.SummaryTarget = path
+			meta.SummaryDetail = listDirSummary(item.Output)
+		}
+	case "shell":
+		meta.SummaryTarget = clipBytes(firstLine(envvars.FirstNonEmpty(stringArg(args, "command"), stringArg(args, "cmd"))), outlineSummaryTargetClip)
+	case "web_fetch":
+		meta.SummaryTarget = stringArg(args, "url")
+		if item.Output != "" {
+			meta.SummaryDetail = formatByteCount(webFetchByteCount(item.Output))
+		}
+	case "web_search":
+		if query := envvars.FirstNonEmpty(stringArg(args, "query"), stringArg(args, "q")); query != "" {
+			meta.SummaryTarget = `"` + clipBytes(query, outlineSummaryTargetClip) + `"`
+			meta.SummaryDetail = searchResultCount(item.Output, "results")
+		}
+	case "ask_user":
+		if ask := outlineAskUser(args); ask != nil {
+			meta.AskUser = ask
+			meta.SummaryTarget = ask.Questions[0].Header
+			meta.SummaryDetail = pluralCount(len(ask.Questions), "question", "questions")
+		}
+	case "task_list":
+		mutation := taskListMutates(args)
+		meta.TaskMutation = new(mutation)
+		meta.TaskSummary = taskSummary(item, args)
+	case "delegate", "delegate_send":
+		meta.Delegate = outlineDelegate(item, args)
+	case "job_status", "job_stop":
+		target := envvars.FirstNonEmpty(stringArg(args, "target"), stringArg(args, "job_id"))
+		status := jobStatus(item.ToolName, item.Output)
+		meta.SummaryTarget = target
+		meta.JobSummary = joinDetail(target, status)
+	case "job_list":
+		meta.JobSummary = "jobs"
+	case "job_watch":
+		records, summary, hasBody := outlineWatchRecords(item.Raw, args)
+		if len(records) > 0 {
+			meta.WatchRecords = records
+			meta.WatchSummary = summary
+			meta.WatchHasBody = new(hasBody)
+		}
+	}
+	if len(meta.OutputImagePaths) == 0 {
+		meta.OutputImagePaths = ScanOutputImagePaths(item.Output, outlineOutputImagePathLimit)
+	}
+	if meta.SummaryTarget == "" {
+		meta.SummaryTarget = item.ToolName
+	}
+}
+
+// outlineStoreBodyLimit is the body size above which keeping a pre-stripped
+// outline saves a collapsed row from re-projecting the source entry. Items
+// below every threshold in their kind are left out of the outline file and
+// built on demand, which produces the same row for a fraction of the rebuild
+// cost.
+const outlineStoreBodyLimit = 2 << 10
+
+// StripToOutline reduces a full projected item to an outline row. It is the
+// single source of truth for outline thresholds; clients normalize live items
+// with the same numbers. Scalar identity and lifecycle fields stay intact.
+func StripToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	switch item.Type {
+	case "userMessage", "agentMessage":
+		return stripMessageToOutline(item)
+	case "steering":
+		return stripSteeringToOutline(item)
+	case "systemMessage":
+		return stripSystemMessageToOutline(item)
+	case "commandExecution":
+		return stripCommandToOutline(item)
+	case "reasoning":
+		return stripReasoningToOutline(item)
+	}
+	return item
+}
+
+// OutlineStorageNeeded reports whether an item is worth storing in the
+// outlines file: either its kind's stripping thresholds would clear or
+// truncate a body field, or a body field is large enough that re-projecting
+// it for a collapsed row would cost real work. Items that answer false are
+// stripped on demand.
+func OutlineStorageNeeded(item appwire.ThreadItem) bool {
+	switch item.Type {
+	case "userMessage", "agentMessage", "steering":
+		return len(item.Text) > outlineStoreBodyLimit
+	case "systemMessage":
+		return len(item.Text) > outlineSystemInlineLimit || len(item.Raw) > outlineSystemInlineLimit
+	case "commandExecution":
+		argsLimit := outlineCommandArgsLimit
+		if item.ToolName == "ask_user" {
+			argsLimit = outlineAskUserArgsLimit
+		}
+		return len(item.ArgumentsJSON) > argsLimit ||
+			len(item.ArgumentsJSON) > outlineStoreBodyLimit ||
+			len(item.Output) > outlineCommandOutputLimit ||
+			len(item.Raw) > outlineCommandRawLimit
+	case "reasoning":
+		return len(item.Text) > outlineReasoningInlineLimit
+	}
+	return false
+}
+
+// PromoteLegacyExitCode promotes a legacy "[exit N]" footer in a shell
+// command's output onto ExitCode without changing the body. Only a shell
+// process has an exit status; a file tool whose output ends in that text is
+// reading it, not reporting it.
+func PromoteLegacyExitCode(item appwire.ThreadItem) appwire.ThreadItem {
+	if item.ExitCode != nil || item.Type != "commandExecution" || item.ToolName != "shell" {
+		return item
+	}
+	text := strings.TrimSpace(item.Output)
+	line := lastLine(text)
+	match := legacyExitFooter.FindStringSubmatch(line)
+	if match == nil {
+		return item
+	}
+	var code int64
+	if _, err := fmt.Sscanf(match[1], "%d", &code); err != nil {
+		return item
+	}
+	item.ExitCode = &code
+	return item
+}
+
+func stripMessageToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	if len(item.Text) <= outlineMessageInlineLimit {
+		return item
+	}
+	original := item.Text
+	item.Text = truncateUTF8(original, outlinePreviewLimit)
+	item.BodyOmitted = true
+	item.BodyBytes = len(original)
+	if item.Type == "agentMessage" {
+		if meta := ExtractOutlineMeta(appwire.ThreadItem{Type: item.Type, Text: original}); meta != nil {
+			item.OutlineMeta = meta
+		}
+	}
+	return item
+}
+
+func stripSteeringToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	if len(item.Text) <= outlineMessageInlineLimit {
+		return item
+	}
+	original := item.Text
+	headers, routine := notificationHeaders(original)
+	if len(headers) > 0 {
+		item.OutlineMeta = &appwire.ThreadItemOutlineMeta{
+			RoutineNotification: new(routine),
+			NotificationHeaders: headers,
+		}
+		item.Text = ""
+	} else {
+		item.Text = truncateUTF8(strings.TrimSpace(notificationBody.ReplaceAllString(original, "")), outlinePreviewLimit)
+	}
+	item.BodyOmitted = true
+	item.BodyBytes = len(original)
+	return item
+}
+
+func stripSystemMessageToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	text := item.Text
+	raw := item.Raw
+	stripped := false
+	if len(text) > outlineSystemInlineLimit {
+		if scaffoldEventKind(item.EventKind) {
+			item.Text = ""
+		} else {
+			item.Text = truncateUTF8(text, outlinePreviewLimit)
+		}
+		stripped = true
+	}
+	if len(raw) > outlineSystemInlineLimit {
+		item.Raw = essentialRaw(raw)
+		stripped = true
+	}
+	if !stripped {
+		return item
+	}
+	item.BodyOmitted = true
+	item.BodyBytes = len(text)
+	item.BodyBytes = max(item.BodyBytes, len(raw))
+	if meta := ExtractOutlineMeta(appwire.ThreadItem{
+		Type:      item.Type,
+		EventKind: item.EventKind,
+		Text:      text,
+		Raw:       raw,
+	}); meta != nil {
+		item.OutlineMeta = meta
+	}
+	return item
+}
+
+func stripCommandToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	item = PromoteLegacyExitCode(item)
+	meta := ExtractOutlineMeta(item)
+	argsLimit := outlineCommandArgsLimit
+	if item.ToolName == "ask_user" {
+		argsLimit = outlineAskUserArgsLimit
+	}
+	originalArgs, originalOutput, originalRaw := len(item.ArgumentsJSON), len(item.Output), len(item.Raw)
+	stripped := false
+	if originalArgs > argsLimit {
+		item.ArgumentsJSON = ""
+		stripped = true
+	}
+	if originalOutput > outlineCommandOutputLimit {
+		item.Output = ""
+		stripped = true
+	}
+	if originalRaw > outlineCommandRawLimit {
+		item.Raw = nil
+		stripped = true
+	}
+	if stripped {
+		item.BodyOmitted = true
+		item.BodyBytes = originalArgs
+		item.BodyBytes = max(item.BodyBytes, originalOutput, originalRaw)
+	}
+	if meta != nil {
+		item.OutlineMeta = meta
+	}
+	return item
+}
+
+func stripReasoningToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	if len(item.Text) <= outlineReasoningInlineLimit {
+		return item
+	}
+	original := item.Text
+	item.OutlineMeta = &appwire.ThreadItemOutlineMeta{
+		ThoughtCharCount: utf8.RuneCountInString(original),
+		ThoughtPreview:   lastMeaningfulThoughtLine(original),
+	}
+	item.Text = ""
+	item.BodyOmitted = true
+	item.BodyBytes = len(original)
+	return item
+}
+
+func scaffoldEventKind(kind appwire.ThreadItemEventKind) bool {
+	switch kind {
+	case appwire.ThreadItemEventKindSystemPrompt,
+		appwire.ThreadItemEventKindCompaction,
+		appwire.ThreadItemEventKindContextCompaction,
+		appwire.ThreadItemEventKindNotesContext,
+		appwire.ThreadItemEventKindMemoryContext:
+		return true
+	}
+	return false
+}
+
+// essentialRaw keeps the classifier subfields clients still need after an
+// oversized systemMessage raw is cleared.
+func essentialRaw(raw json.RawMessage) json.RawMessage {
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return nil
+	}
+	if memoryContext, ok := decoded["memoryContext"]; ok && string(memoryContext) != "null" {
+		var mc MemoryContextDisplay
+		if err := json.Unmarshal(memoryContext, &mc); err != nil {
+			return nil
+		}
+		mc.Content = ""
+		encoded, err := json.Marshal(map[string]MemoryContextDisplay{"memoryContext": mc})
+		if err == nil && len(encoded) <= outlineEssentialRawByteLimit {
+			return encoded
+		}
+	}
+	for _, key := range []string{"warning", "compaction", "pluginLoaded", "approvalDecision", "roundTimings"} {
+		value, ok := decoded[key]
+		if !ok || len(value) == 0 || string(value) == "null" {
+			continue
+		}
+		encoded, err := json.Marshal(map[string]json.RawMessage{key: value})
+		if err != nil || len(encoded) > outlineEssentialRawByteLimit {
+			continue
+		}
+		return encoded
+	}
+	return nil
+}
+
+func hasQuietYieldCommentary(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var decoded struct {
+		Commentary string `json:"commentary"`
+	}
+	return json.Unmarshal(raw, &decoded) == nil && strings.TrimSpace(decoded.Commentary) != ""
+}
+
+func notificationHeaders(text string) ([]appwire.OutlineNotificationHeader, bool) {
+	matches := notificationOpen.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return nil, false
+	}
+	headers := make([]appwire.OutlineNotificationHeader, 0, len(matches))
+	// A failed notification is an attention row, matching the clients'
+	// hasFailedNotification rule; every other outcome can fold quietly.
+	routine := true
+	for _, match := range matches {
+		elementKind := text[match[2]:match[3]]
+		kind := elementKind
+		attrs := parseQuotedAttrs(text[match[4]:match[5]])
+		status := strings.ToLower(strings.TrimSpace(envvars.FirstNonEmpty(attrs["status"], attrs["event"])))
+		if status == "watch" || kind == "watch" || kind == "watch-send" {
+			kind = "watch"
+		}
+		switch delegateTerminalOutcome(elementKind, attrs, notificationPayload(text, elementKind, match[1])) {
+		case "failed", "exhausted":
+			status = "error"
+		}
+		header := appwire.OutlineNotificationHeader{
+			Type: kind,
+			Title: envvars.FirstNonEmpty(
+				attrs["intent"],
+				attrs["description"],
+				attrs["name"],
+				attrs["job_id"],
+				attrs["delegate_id"],
+				attrs["watch_id"],
+				kind,
+			),
+			Tone: notificationTone(kind, attrs, status),
+		}
+		if header.Tone == "error" {
+			routine = false
+		}
+		headers = append(headers, header)
+	}
+	return headers, routine
+}
+
+// notificationPayload returns the body between an opening notification tag
+// and its matching close, or "" when the close is missing.
+func notificationPayload(text, elementKind string, start int) string {
+	end := strings.Index(text[start:], "</"+elementKind+"-notification>")
+	if end < 0 {
+		return ""
+	}
+	return text[start : start+end]
+}
+
+// delegateTerminalOutcome reads a delegate terminal report's outcome from the
+// JSON packet body. Update packets carry the delegate's own words, so they
+// never classify.
+func delegateTerminalOutcome(elementKind string, attrs map[string]string, body string) string {
+	if elementKind != "delegate" || attrs["kind"] == "update" {
+		return ""
+	}
+	var packet struct {
+		Metadata struct {
+			Outcome string `json:"outcome"`
+		} `json:"metadata"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(body)), &packet) != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(packet.Metadata.Outcome))
+}
+
+func notificationTone(kind string, attrs map[string]string, status string) string {
+	switch {
+	case status == "command_exited_nonzero",
+		status == "command_killed",
+		status == "error",
+		status == "exhausted",
+		strings.Contains(status, "fail"):
+		return "error"
+	case status == "cancelled", status == "stopped":
+		return "warning"
+	case status == "completed", status == "done":
+		if exit := strings.TrimSpace(attrs["exit_code"]); exit != "" && exit != "0" {
+			return "error"
+		}
+		return "success"
+	}
+	if exit := strings.TrimSpace(attrs["exit_code"]); exit != "" && exit != "0" {
+		return "error"
+	}
+	return "neutral"
+}
+
+func parseQuotedAttrs(src string) map[string]string {
+	attrs := make(map[string]string)
+	for _, match := range notificationAttr.FindAllStringSubmatch(src, -1) {
+		attrs[match[1]] = match[2]
+	}
+	return attrs
+}
+
+func parseArguments(encoded string) map[string]any {
+	if strings.TrimSpace(encoded) == "" {
+		return nil
+	}
+	var args map[string]any
+	if json.Unmarshal([]byte(encoded), &args) != nil {
+		return nil
+	}
+	return args
+}
+
+func stringArg(args map[string]any, key string) string {
+	if args == nil {
+		return ""
+	}
+	value, _ := args[key].(string)
+	return value
+}
+
+func numberArg(args map[string]any, key string) (float64, bool) {
+	if args == nil {
+		return 0, false
+	}
+	value, ok := args[key].(float64)
+	return value, ok
+}
+
+func filePathArg(args map[string]any) string {
+	return envvars.FirstNonEmpty(stringArg(args, "file_path"), stringArg(args, "path"))
+}
+
+func patchTargets(args map[string]any) string {
+	patch := stringArg(args, "patch")
+	if patch == "" {
+		return ""
+	}
+	seen := make(map[string]bool)
+	var targets []string
+	for line := range strings.SplitSeq(patch, "\n") {
+		match := patchFileHeader.FindStringSubmatch(line)
+		if len(match) < 2 || seen[match[1]] {
+			continue
+		}
+		seen[match[1]] = true
+		targets = append(targets, match[1])
+	}
+	return strings.Join(targets, ", ")
+}
+
+func diffStats(args map[string]any) string {
+	var added, removed int
+	var walk func(value any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			for line := range strings.SplitSeq(typed, "\n") {
+				switch {
+				case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"):
+				case strings.HasPrefix(line, "+"):
+					added++
+				case strings.HasPrefix(line, "-"):
+					removed++
+				}
+			}
+		case map[string]any:
+			for _, nested := range typed {
+				walk(nested)
+			}
+		case []any:
+			for _, nested := range typed {
+				walk(nested)
+			}
+		}
+	}
+	walk(args)
+	if added == 0 && removed == 0 {
+		return ""
+	}
+	return fmt.Sprintf("+%d -%d", added, removed)
+}
+
+// editFileStats counts the lines an edit_file replacement removes and adds.
+// The canonical edits[] form and the historical top-level old_string /
+// new_string form both carry the replacement text without patch prefixes,
+// which diffStats cannot count. Mirrors appwire-client editDiff.ts.
+func editFileStats(args map[string]any) string {
+	operations := editOperations(args)
+	var added, removed int
+	for _, operation := range operations {
+		removed += strings.Count(operation.old, "\n") + 1
+		added += strings.Count(operation.new, "\n") + 1
+	}
+	if added == 0 && removed == 0 {
+		return ""
+	}
+	return fmt.Sprintf("+%d -%d", added, removed)
+}
+
+type editOperation struct {
+	old string
+	new string
+}
+
+func editOperations(args map[string]any) []editOperation {
+	if raw, present := args["edits"]; present {
+		edits, ok := raw.([]any)
+		if !ok || len(edits) == 0 {
+			return nil
+		}
+		operations := make([]editOperation, 0, len(edits))
+		for _, rawEdit := range edits {
+			edit, ok := rawEdit.(map[string]any)
+			if !ok {
+				return nil
+			}
+			oldString, oldOK := edit["old_string"].(string)
+			newString, newOK := edit["new_string"].(string)
+			if !oldOK || !newOK {
+				return nil
+			}
+			operations = append(operations, editOperation{old: oldString, new: newString})
+		}
+		return operations
+	}
+	oldString, oldOK := args["old_string"].(string)
+	newString, newOK := args["new_string"].(string)
+	if !oldOK && !newOK {
+		return nil
+	}
+	return []editOperation{{old: oldString, new: newString}}
+}
+
+func readLineRange(args map[string]any, output string) string {
+	if strings.TrimSpace(output) == "" {
+		return ""
+	}
+	first, last := 0, 0
+	for line := range strings.SplitSeq(output, "\n") {
+		match := numberedRow.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		number, err := strconv.Atoi(match[1])
+		if err != nil {
+			continue
+		}
+		if first == 0 || number < first {
+			first = number
+		}
+		if number > last {
+			last = number
+		}
+	}
+	if first != 0 {
+		if first == last {
+			return fmt.Sprintf("line %d", first)
+		}
+		return fmt.Sprintf("lines %d-%d", first, last)
+	}
+	// Unnumbered output: fall back to the requested offset and row count.
+	rows := 0
+	for line := range strings.SplitSeq(strings.TrimSuffix(output, "\n"), "\n") {
+		if strings.TrimSpace(line) != "" {
+			rows++
+		}
+	}
+	if rows == 0 {
+		return ""
+	}
+	start := 1
+	if offset, ok := numberArg(args, "offset"); ok && offset > 0 {
+		start = int(offset)
+	}
+	if rows == 1 {
+		return fmt.Sprintf("line %d", start)
+	}
+	return fmt.Sprintf("lines %d-%d", start, start+rows-1)
+}
+
+func searchResultCount(output, noun string) string {
+	count := searchresult.EntryCount(output)
+	if count == 0 {
+		return ""
+	}
+	singular := noun
+	switch noun {
+	case "hits":
+		singular = "hit"
+	case "matches":
+		singular = "match"
+	case "results":
+		singular = "result"
+	}
+	return pluralCount(count, singular, noun)
+}
+
+func pluralCount(count int, singular, plural string) string {
+	if count == 1 {
+		return "1 " + singular
+	}
+	return fmt.Sprintf("%d %s", count, plural)
+}
+
+func formatByteCount(n int) string {
+	if n == 0 {
+		return ""
+	}
+	if n == 1 {
+		return "1 byte"
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+// listDirCountHeader is a listing footer's count line: "N entries", a page
+// "N entries (offset M)" with an optional paging hint, or "N of M entries
+// (offset K)". It mirrors the client's LIST_DIR_COUNT_RE, including the
+// tool's own em dash in the paging hint.
+var listDirCountHeader = regexp.MustCompile(`^(\d+)(?:(?: of \d+)? entries \(offset \d+\)(?: \x{2014} more with [A-Za-z][A-Za-z0-9_-]*\(offset=\d+\))?| entries)$`)
+
+const (
+	outlineOutputTailWindow = 8 << 10
+	outlineMaxOutputTails   = 16
+)
+
+// listDirSummary reports how many entries the listing returned, read from the
+// footer count (or the listing's own lines when it has no footer). It mirrors
+// listDirCount in appwire-client/typescript/toolSummaries.ts.
+func listDirSummary(output string) string {
+	if output == "" {
+		return ""
+	}
+	tails := outlineOutputTails(output)
+	for _, tail := range tails {
+		if match := listDirCountHeader.FindStringSubmatch(listDirFooterHeader(tail)); match != nil {
+			return entryCountText(match[1])
+		}
+	}
+	return entryCountText(strconv.Itoa(outlineLineCount(tails[len(tails)-1])))
+}
+
+// outlineOutputTails is where a tool's own output may end: the whole output,
+// then the output cut at each blank line from the last back, within the last
+// outlineOutputTailWindow bytes and at most outlineMaxOutputTails cuts. The
+// registry appends an intervention after a blank line, so a reader takes the
+// first tail that reads as the tool's own.
+func outlineOutputTails(output string) []string {
+	tails := []string{output}
+	floor := max(0, len(output)-outlineOutputTailWindow)
+	for cut := strings.LastIndex(output, "\n\n"); cut > 0 && cut >= floor && len(tails) <= outlineMaxOutputTails; cut = strings.LastIndex(output[:cut], "\n\n") {
+		tails = append(tails, output[:cut])
+	}
+	return tails
+}
+
+// listDirFooterHeader is the first line of the footer block, or the output's
+// last line when it has no blank-line separator, mirroring the client's
+// footerCountHeader.
+func listDirFooterHeader(tail string) string {
+	trimmed := strings.TrimRight(tail, " \t\n")
+	if _, block, found := strings.CutLast(trimmed, "\n\n"); found {
+		header, _, _ := strings.Cut(block, "\n")
+		return header
+	}
+	if newline := strings.Index(trimmed, "\n"); newline >= 0 && strings.HasPrefix(trimmed, "0 ") {
+		note := trimmed[newline+1:]
+		if strings.HasPrefix(note, "The walk stopped ") || strings.HasPrefix(note, "The listing stopped ") {
+			return trimmed[:newline]
+		}
+	}
+	return trimmed[strings.LastIndex(trimmed, "\n")+1:]
+}
+
+func outlineLineCount(text string) int {
+	if text == "" {
+		return 0
+	}
+	lines := strings.Split(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return len(lines)
+}
+
+func entryCountText(count string) string {
+	if count == "1" {
+		return "1 entry"
+	}
+	return count + " entries"
+}
+
+// webFetchByteCount is the fetched page's size: the result's size_bytes when
+// the output is the tool's JSON result, else the serialized result's length.
+// It mirrors webFetchByteCount in appwire-client/typescript/toolSummaries.ts.
+func webFetchByteCount(output string) int {
+	var result struct {
+		SizeBytes *int `json:"size_bytes"`
+	}
+	if json.Unmarshal([]byte(output), &result) == nil && result.SizeBytes != nil {
+		return *result.SizeBytes
+	}
+	return len(output)
+}
+
+func outlineAskUser(args map[string]any) *appwire.OutlineAskUserMeta {
+	rawQuestions, ok := args["questions"].([]any)
+	if !ok || len(rawQuestions) == 0 {
+		return nil
+	}
+	questions := make([]appwire.OutlineAskUserQuestion, 0, len(rawQuestions))
+	for _, raw := range rawQuestions {
+		question, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		entry := appwire.OutlineAskUserQuestion{
+			Header:   stringArg(question, "header"),
+			Question: stringArg(question, "question"),
+		}
+		if options, ok := question["options"].([]any); ok {
+			for _, rawOption := range options {
+				if option, ok := rawOption.(map[string]any); ok {
+					if label := stringArg(option, "label"); label != "" {
+						entry.OptionLabels = append(entry.OptionLabels, label)
+					}
+				}
+			}
+		}
+		questions = append(questions, entry)
+	}
+	if len(questions) == 0 {
+		return nil
+	}
+	return &appwire.OutlineAskUserMeta{Questions: questions}
+}
+
+func taskListMutates(args map[string]any) bool {
+	nonEmpty := func(value any) bool {
+		list, ok := value.([]any)
+		return ok && len(list) > 0
+	}
+	switch stringArg(args, "action") {
+	case "":
+		return nonEmpty(args["add"]) || nonEmpty(args["update"])
+	case "append":
+		return nonEmpty(args["tasks"])
+	case "update":
+		return nonEmpty(args["updates"])
+	}
+	return false
+}
+
+// taskSummary names the last task mutation the call made, in the order the
+// full-history folded line reads it: additions first, then updates, then the
+// task the daemon started on the call's behalf. Recorded state fills in a
+// description or status an update left off.
+func taskSummary(item appwire.ThreadItem, args map[string]any) string {
+	states := recordedTaskStates(item.Raw)
+	statesByID := make(map[float64]recordedTaskState, len(states))
+	for _, state := range states {
+		statesByID[state.ID] = state
+	}
+	last := ""
+	note := func(detail string) {
+		if detail != "" {
+			last = detail
+		}
+	}
+	for _, key := range []string{"add", "tasks"} {
+		list, _ := args[key].([]any)
+		for _, raw := range list {
+			task, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			note(taskFieldSummary(task))
+		}
+	}
+	named := make(map[float64]bool)
+	completedAny := false
+	for _, key := range []string{"update", "updates"} {
+		list, _ := args[key].([]any)
+		for _, raw := range list {
+			task, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			summary := taskFieldSummary(task)
+			status := stringArg(task, "status")
+			if status == "done" || status == "cancelled" {
+				completedAny = true
+			}
+			if id, ok := task["id"].(float64); ok {
+				named[id] = true
+				if state, found := statesByID[id]; found {
+					if summary == "" {
+						summary = state.Description
+					}
+					if status == "" {
+						status = state.Status
+					}
+				}
+			}
+			note(joinDetail(summary, status))
+		}
+	}
+	if state := autoStartedTask(states, named, completedAny); state != nil {
+		note(joinDetail(state.Description, state.Status))
+	}
+	return clipBytes(last, outlineTaskSummaryClip)
+}
+
+// autoStartedTask names the task the daemon advanced into progress on the
+// call's behalf. A snapshot that carries the recorded started marker answers
+// directly; an older snapshot without it falls back to the first unnamed
+// in_progress task once the call completed or cancelled one, which is only
+// when the daemon advances.
+func autoStartedTask(states []recordedTaskState, named map[float64]bool, completedAny bool) *recordedTaskState {
+	if !completedAny {
+		return nil
+	}
+	flagged := false
+	for i := range states {
+		if states[i].Status == "in_progress" && states[i].Started != nil {
+			flagged = true
+			break
+		}
+	}
+	for i := range states {
+		state := &states[i]
+		if state.Status != "in_progress" || named[state.ID] {
+			continue
+		}
+		if flagged && (state.Started == nil || !*state.Started) {
+			continue
+		}
+		return state
+	}
+	return nil
+}
+
+func taskFieldSummary(task map[string]any) string {
+	return envvars.FirstNonEmpty(
+		stringArg(task, "description"),
+		stringArg(task, "activeForm"),
+		stringArg(task, "subject"),
+		stringArg(task, "content"),
+	)
+}
+
+type recordedTaskState struct {
+	ID          float64 `json:"id"`
+	Description string  `json:"description"`
+	Status      string  `json:"status"`
+	// Started is the recorded marker the task tool stamps on every
+	// in_progress task of a mutation snapshot: true only when this call moved
+	// the task into progress. Older snapshots lack it.
+	Started *bool `json:"started"`
+}
+
+func recordedTaskStates(raw json.RawMessage) []recordedTaskState {
+	if len(raw) == 0 {
+		return nil
+	}
+	var states []recordedTaskState
+	if json.Unmarshal(raw, &states) != nil {
+		return nil
+	}
+	return states
+}
+
+// outlineDelegate extracts a collapsed delegate row's stable fields. The call
+// arguments describe a pending send; a settled result state, when present,
+// carries the child identity and outcome.
+func outlineDelegate(item appwire.ThreadItem, args map[string]any) *appwire.OutlineDelegateMeta {
+	prompt := envvars.FirstNonEmpty(stringArg(args, "prompt"), stringArg(args, "message"))
+	meta := &appwire.OutlineDelegateMeta{
+		DelegateID:    envvars.FirstNonEmpty(stringArg(args, "delegate_id"), stringArg(args, "target"), stringArg(args, "to")),
+		PromptPreview: clipBytes(prompt, outlineSummaryTargetClip),
+		Action:        envvars.FirstNonEmpty(stringArg(args, "action"), item.ToolName),
+	}
+	if background, ok := args["run_in_background"].(bool); ok {
+		meta.RunningInBackground = background
+	}
+	if len(item.Raw) > 0 {
+		var state struct {
+			DelegateID          string `json:"delegate_id"`
+			TranscriptRef       string `json:"transcript_ref"`
+			Status              string `json:"status"`
+			Reason              string `json:"reason"`
+			Error               string `json:"error"`
+			ExhaustionBudget    string `json:"exhaustion_budget"`
+			ExhaustionLimit     int    `json:"exhaustion_limit"`
+			Action              string `json:"action"`
+			RunningInBackground *bool  `json:"running_in_background"`
+		}
+		if json.Unmarshal(item.Raw, &state) == nil {
+			meta.DelegateID = envvars.FirstNonEmpty(state.DelegateID, meta.DelegateID)
+			meta.TranscriptRef = state.TranscriptRef
+			meta.Status = state.Status
+			meta.Reason = state.Reason
+			meta.Error = state.Error
+			meta.ExhaustionBudget = state.ExhaustionBudget
+			meta.ExhaustionLimit = state.ExhaustionLimit
+			meta.Action = envvars.FirstNonEmpty(state.Action, meta.Action)
+			if state.RunningInBackground != nil {
+				meta.RunningInBackground = *state.RunningInBackground
+			}
+		}
+	}
+	// A delegate launch result can carry the receipt as JSON output with no
+	// structured Raw state; the receipt names the child transcript so the
+	// collapsed row keeps the link after stripping. Raw state still wins.
+	if (meta.DelegateID == "" || meta.TranscriptRef == "" || meta.Status == "") && strings.TrimSpace(item.Output) != "" {
+		var state struct {
+			DelegateID    string `json:"delegate_id"`
+			TranscriptRef string `json:"transcript_ref"`
+			Status        string `json:"status"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(item.Output)), &state) == nil {
+			meta.DelegateID = envvars.FirstNonEmpty(meta.DelegateID, state.DelegateID)
+			meta.TranscriptRef = envvars.FirstNonEmpty(meta.TranscriptRef, state.TranscriptRef)
+			meta.Status = envvars.FirstNonEmpty(meta.Status, state.Status)
+		}
+	}
+	if *meta == (appwire.OutlineDelegateMeta{}) {
+		return nil
+	}
+	return meta
+}
+
+func jobStatus(toolName, output string) string {
+	if toolName == "job_stop" {
+		match := jobStopFooter.FindStringSubmatch(strings.TrimSpace(output))
+		if match != nil {
+			parts := strings.Split(match[1], " · ")
+			if len(parts) > 1 {
+				return strings.TrimSpace(parts[1])
+			}
+		}
+		return ""
+	}
+	var decoded struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal([]byte(output), &decoded) == nil && decoded.Status != "" {
+		return decoded.Status
+	}
+	return ""
+}
+
+func outlineWatchRecords(raw json.RawMessage, args map[string]any) ([]appwire.OutlineWatchRecord, string, bool) {
+	if len(raw) == 0 {
+		return nil, "", false
+	}
+	var root map[string]any
+	if json.Unmarshal(raw, &root) != nil {
+		return nil, "", false
+	}
+	operation := stringArg(args, "operation")
+	if operation == "" {
+		operation = watchResultOperation(root)
+	}
+	hasBody := operation != "clear"
+	entries := make([]any, 0)
+	if watches, ok := root["watches"].([]any); ok {
+		entries = append(entries, watches...)
+	}
+	if recent, ok := root["recent_watches"].([]any); ok {
+		entries = append(entries, recent...)
+	}
+	if len(entries) == 0 {
+		entries = append(entries, root)
+	}
+	records := make([]appwire.OutlineWatchRecord, 0, len(entries))
+	for _, rawEntry := range entries {
+		entry, ok := rawEntry.(map[string]any)
+		if !ok {
+			continue
+		}
+		record := appwire.OutlineWatchRecord{
+			ID:        stringArg(entry, "watch_id"),
+			State:     watchState(entry),
+			Source:    stringArg(entry, "source"),
+			Condition: envvars.FirstNonEmpty(stringArg(entry, "condition"), watchCondition(entry, args)),
+			Note:      stringArg(entry, "note"),
+			EndReason: stringArg(entry, "end_reason"),
+		}
+		if deliveries, ok := numberArg(entry, "deliveries"); ok {
+			record.Deliveries = int(deliveries)
+		}
+		if record.ID == "" {
+			continue
+		}
+		records = append(records, record)
+	}
+	if len(records) == 0 {
+		return nil, "", false
+	}
+	summary := records[0].ID + " · " + records[0].State
+	if operation == "list" {
+		summary = watchListSummary(records)
+	}
+	return records, summary, hasBody
+}
+
+// watchListSummary counts a list result's rows the way the full-history list
+// line does: active always, pending and ended only when nonzero.
+func watchListSummary(records []appwire.OutlineWatchRecord) string {
+	active, pending, ended := 0, 0, 0
+	for _, record := range records {
+		switch record.State {
+		case "watching":
+			active++
+		case "pending":
+			pending++
+		default:
+			ended++
+		}
+	}
+	parts := []string{fmt.Sprintf("%d active", active)}
+	if pending > 0 {
+		parts = append(parts, fmt.Sprintf("%d pending", pending))
+	}
+	if ended > 0 {
+		parts = append(parts, fmt.Sprintf("%d ended", ended))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// watchResultOperation names a recorded watch result's operation when the
+// call arguments do not carry one. Clear results are the summary-only shape;
+// list and inspect results keep their body.
+func watchResultOperation(root map[string]any) string {
+	if _, ok := root["watches"].([]any); ok {
+		return "list"
+	}
+	if _, ok := root["recent_watches"].([]any); ok {
+		return "list"
+	}
+	if _, ok := root["deliveries"].(float64); ok {
+		return "inspect"
+	}
+	if stringArg(root, "created_at") != "" || stringArg(root, "end_reason") != "" {
+		return "inspect"
+	}
+	if watching, ok := root["watching"].(bool); ok && !watching && stringArg(root, "watch_id") != "" {
+		if _, ok := root["replaced_existing"]; ok {
+			return "clear"
+		}
+		if _, ok := root["fired"]; ok {
+			return "clear"
+		}
+	}
+	return ""
+}
+
+func watchState(entry map[string]any) string {
+	if terminal, ok := entry["terminal_catchup"].(bool); ok && terminal {
+		return "terminal-catch-up"
+	}
+	if stringArg(entry, "end_reason") != "" {
+		return "ended"
+	}
+	watching, watchingPresent := entry["watching"].(bool)
+	if watching {
+		return "watching"
+	}
+	if _, replaced := entry["replaced_existing"]; replaced {
+		return "cleared"
+	}
+	if _, fired := entry["fired"]; fired {
+		return "cleared"
+	}
+	if watchingPresent {
+		if stringArg(entry, "source") == "" {
+			return "missing"
+		}
+		return "pending"
+	}
+	return "missing"
+}
+
+// watchCondition renders a watch's trigger from its create result, falling
+// back to the create arguments for fields the result does not repeat. It
+// follows the job_list form in agent/watch_projection.go so the collapsed row
+// and the full result describe the trigger the same way.
+func watchCondition(entry, args map[string]any) string {
+	lookup := func(name string) (any, bool) {
+		if value, ok := entry[name]; ok && value != nil {
+			return value, true
+		}
+		value, ok := args[name]
+		return value, ok
+	}
+	var parts []string
+	if match, ok := lookup("output_match"); ok {
+		if text, ok := match.(string); ok && text != "" {
+			parts = append(parts, "output_match: "+clipBytes(text, outlineSummaryTargetClip))
+		}
+	}
+	if seconds, ok := watchNumber(lookup, "after_seconds"); ok {
+		parts = append(parts, fmt.Sprintf("after_seconds: %d", int(seconds)))
+	}
+	if seconds, ok := watchNumber(lookup, "repeat_seconds"); ok {
+		parts = append(parts, fmt.Sprintf("repeat_seconds: %d", int(seconds)))
+	}
+	if millis, ok := watchNumber(lookup, "progress_interval_ms"); ok && millis > 0 {
+		parts = append(parts, fmt.Sprintf("progress_interval_ms: %d", int(millis)))
+	}
+	if events, ok := lookup("events"); ok {
+		if names := watchEventNames(events); len(names) > 0 {
+			summary := "events: [" + strings.Join(names, ", ") + "]"
+			if every, ok := watchNumber(lookup, "every"); ok && every > 1 {
+				summary += fmt.Sprintf(" every %d", int(every))
+			}
+			if filter, found := lookup("event_filter"); found {
+				if where := watchFilterSummary(filter); where != "" {
+					summary += " where " + where
+				}
+			}
+			parts = append(parts, summary)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func watchNumber(lookup func(string) (any, bool), name string) (float64, bool) {
+	value, ok := lookup(name)
+	if !ok {
+		return 0, false
+	}
+	number, ok := value.(float64)
+	return number, ok
+}
+
+func watchEventNames(value any) []string {
+	events, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	names := make([]string, 0, len(events))
+	for _, event := range events {
+		name, ok := event.(string)
+		if !ok || name == "" {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+func watchFilterSummary(value any) string {
+	filter, ok := value.(map[string]any)
+	if !ok {
+		return ""
+	}
+	var parts []string
+	if tool, ok := filter["tool_name"].(string); ok && tool != "" {
+		parts = append(parts, "tool_name="+tool)
+	}
+	if status, ok := filter["status"].(string); ok && status != "" {
+		parts = append(parts, "status="+status)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// firstSubstantiveLine mirrors the web's plainQuoteLine: the first non-empty
+// line that is not a heading, with emphasis and code markers removed.
+func firstSubstantiveLine(text string) string {
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = markdownPlain(line)
+		if line == "" {
+			continue
+		}
+		return truncateUTF8(line, outlineFirstLineLimit)
+	}
+	return ""
+}
+
+// lastMeaningfulThoughtLine mirrors lastMeaningfulThoughtLine in the client's
+// reasoning formatter: the last non-empty paragraph line, in plain markdown.
+func lastMeaningfulThoughtLine(text string) string {
+	lines := strings.Split(text, "\n")
+	for _, raw := range slices.Backward(lines) {
+		line := markdownPlain(strings.TrimSpace(raw))
+		if line == "" {
+			continue
+		}
+		return clipRunes(line, outlineThoughtPreviewLimit)
+	}
+	return ""
+}
+
+func markdownPlain(line string) string {
+	line = strings.TrimSpace(line)
+	line = strings.TrimLeft(line, "#> ")
+	line = strings.NewReplacer("**", "", "__", "", "`", "", "*", "", "_", "").Replace(line)
+	return strings.TrimSpace(line)
+}
+
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return line
+}
+
+func lastLine(text string) string {
+	_, line, _ := strings.CutLast(text, "\n")
+	return line
+}
+
+func joinDetail(target, detail string) string {
+	if target == "" {
+		return detail
+	}
+	if detail == "" {
+		return target
+	}
+	return target + " · " + detail
+}
+
+// ScanOutputImagePaths returns up to limit unique image paths named in tool
+// output, in order of first appearance. It is the parser shared by full
+// history and outline extraction.
+func ScanOutputImagePaths(output string, limit int) []string {
+	matches := outputImageCandidate.FindAllStringSubmatch(output, -1)
+	if len(matches) == 0 || limit <= 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(matches))
+	paths := make([]string, 0, min(len(matches), limit))
+	for _, match := range matches {
+		candidate := ""
+		for i := 1; i < len(match); i++ {
+			if match[i] != "" {
+				candidate = strings.TrimSpace(match[i])
+				break
+			}
+		}
+		if candidate == "" || strings.Contains(candidate, "://") || seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		paths = append(paths, candidate)
+		if len(paths) >= limit {
+			break
+		}
+	}
+	return paths
+}
+
+func truncateUTF8(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
+}
+
+func clipRunes(text string, limit int) string {
+	if utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	count := 0
+	for index := range text {
+		if count == limit {
+			return text[:index]
+		}
+		count++
+	}
+	return text
+}
+
+func clipBytes(text string, limit int) string {
+	return truncateUTF8(strings.TrimSpace(text), limit)
+}

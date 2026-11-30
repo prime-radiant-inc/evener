@@ -18,6 +18,19 @@ func (s *Snapshot) Before(before appwire.ThreadItemPosition, limit int) (Window,
 func (s *Snapshot) CandidateAt(position appwire.ThreadItemPosition) (appitempaging.TranscriptItemCandidate, error) {
 	return s.index.CandidateAt(position)
 }
+func (s *Snapshot) Outline(limit int, byteBudget int) (Window, error) {
+	return s.index.Outline(limit, byteBudget)
+}
+func (s *Snapshot) OutlineBefore(before appwire.ThreadItemPosition, limit int, byteBudget int) (Window, error) {
+	return s.index.OutlineBefore(before, limit, byteBudget)
+}
+func (s *Snapshot) OutlineSince(length int64, limit int, byteBudget int) (Changes, bool, error) {
+	return s.index.OutlineSince(length, limit, byteBudget)
+}
+func (s *Snapshot) CandidatesAt(positions []appwire.ThreadItemPosition) ([]appitempaging.TranscriptItemCandidate, []appwire.ThreadItemPosition, error) {
+	return s.index.CandidatesAt(positions)
+}
+func (s *Snapshot) PendingCommunicate() bool { return s.index.PendingCommunicate() }
 func (s *Snapshot) ResolveTurnWindow(selector appwire.ThreadTurnWindow) (ResolvedTurnWindow, error) {
 	return s.index.ResolveTurnWindow(selector)
 }
@@ -69,8 +82,10 @@ func (x *Index) readAtLocked(length int64, fn func(*Snapshot) error) error {
 	// and leave it owning its own memo.
 	view := &Index{readView: true, transcript: x.transcript, path: x.path, derivedOwner: x,
 		meta: x.meta, items: x.items, turns: x.turns, updates: x.updates,
-		strings: x.strings, prelude: x.prelude, builder: x.builder,
+		strings: x.strings, outlines: x.outlines, prelude: x.prelude, builder: x.builder,
 		turnSlots: x.turnSlots, preludeOwner: x}
+	// A read view never writes outlines back to the live sidecar.
+	view.outlinesEnabled = false
 	if length >= x.meta.Length {
 		x.cutView = nil
 	} else if cached := x.cutView; cached != nil && x.cutLength == length && cached.meta.Incarnation == x.meta.Incarnation {
@@ -94,11 +109,18 @@ func (x *Index) readAtLocked(length int64, fn func(*Snapshot) error) error {
 			view.preludeOwner = nil
 			view.updates = table{size: updateRecordSize, buf: []byte{}}
 			view.strings = blob{buf: []byte{}}
+			view.outlines = blob{buf: []byte{}}
+			view.outlinesEnabled = false
 			view.builder = newBuilder(view)
 			view.builder.global = map[string]string{}
 			if err := view.scan(length); err != nil {
 				return err
 			}
+			// The replayed builder knows the calls still pending at the cut,
+			// so the view answers that state the same way the surgical cut
+			// does; without it OutlineSince would accept a delta that omits
+			// the ephemeral message Outline returns here.
+			view.meta.PendingCommunicate = len(view.builder.commCalls) > 0
 		}
 		x.cutView, x.cutLength = view, length
 	}

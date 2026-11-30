@@ -132,12 +132,51 @@ func (x *Index) pruneSupersededSidecars(candidates []string) {
 	for _, dir := range candidates {
 		// The age and idleness checks are repeated here: a rebuild takes long
 		// enough that the projection's own binary can wake up and start using
-		// the sidecar between the scan and this point.
-		if !sidecarUnusedSince(dir, time.Now().Add(-supersededGrace)) || !sidecarIdle(dir) {
+		// the sidecar between the scan and this point. The lock stays held
+		// across both the recheck and the deletion, so a binary waking after
+		// the check but before the deletion cannot have its fresh writes
+		// deleted beneath it.
+		unlock, ok := lockSupersededSidecar(dir)
+		if !ok {
 			continue
 		}
+		if !sidecarUnusedSince(dir, time.Now().Add(-supersededGrace)) {
+			unlock()
+			continue
+		}
+		if testWhilePruningSuperseded != nil {
+			testWhilePruningSuperseded(dir)
+		}
 		emptySupersededSidecar(dir)
+		unlock()
 	}
+}
+
+// testWhilePruningSuperseded, when set, runs while the superseded sidecar's
+// lock is held, immediately before its deletion. Test seam only; nil in
+// production.
+var testWhilePruningSuperseded func(dir string)
+
+// lockSupersededSidecar takes the sidecar's exclusive lock without waiting
+// and returns the release for it. A sidecar with no lock file is idle by
+// definition, so it is still pruned (with a no-op release); any other failure
+// leaves it alone.
+func lockSupersededSidecar(dir string) (func(), bool) {
+	f, err := os.OpenFile(filepath.Join(dir, lockFileName), os.O_RDWR, 0o600)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return func() {}, true
+		}
+		return nil, false
+	}
+	if err := lockFileTry(f, true); err != nil {
+		_ = f.Close()
+		return nil, false
+	}
+	return func() {
+		_ = unlockFile(f)
+		_ = f.Close()
+	}, true
 }
 
 // sidecarUnusedSince reports whether every file in the sidecar was last
@@ -170,16 +209,11 @@ func sidecarUnusedSince(dir string, deadline time.Time) bool {
 // is idle by definition. Any other error reads as busy, which keeps the
 // sidecar rather than deleting one whose state cannot be established.
 func sidecarIdle(dir string) bool {
-	f, err := os.OpenFile(filepath.Join(dir, lockFileName), os.O_RDWR, 0o600)
-	if err != nil {
-		return os.IsNotExist(err)
-	}
-	defer func() { _ = f.Close() }()
-	if err := lockFileTry(f, true); err != nil {
+	unlock, ok := lockSupersededSidecar(dir)
+	if !ok {
 		return false
 	}
-	// Closing releases the lock even when the explicit unlock faults.
-	_ = unlockFile(f)
+	unlock()
 	return true
 }
 
