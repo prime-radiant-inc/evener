@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -638,6 +639,116 @@ func (m *Manager) hubExecutableMatches(ctx context.Context, host hostreg.Host, e
 	return nil
 }
 
+// ResolveRunningExecutable reads the running hub's executable paths without
+// changing anything on the host. It is the compatibility fallback for older
+// remotes whose evener/host/running response predates LaunchPath: the endpoint
+// report names the PID, bare argv[0] resolves through `command -v`,
+// slash-relative argv[0] (such as `./evener`) resolves against the reported
+// process's working directory rather than the SSH login cwd, and the canonical
+// resolver follows symlinks. launchPath is always absolute, preserving symlink
+// launch paths when safe and falling back to resolvedPath otherwise.
+func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Host, facts Preflight) (launchPath, resolvedPath string, err error) {
+	report, err := m.readHostEndpoint(ctx, host, facts)
+	if err != nil {
+		return "", "", err
+	}
+	if report.Running == nil || report.Running.PID <= 0 {
+		return "", "", fmt.Errorf("%w: host %q reports no running hub", ErrRestart, host.Name)
+	}
+	pid := strconv.Itoa(report.Running.PID)
+	argv, err := m.recoverHubArgvRaw(ctx, host, pid)
+	if err != nil {
+		return "", "", err
+	}
+	rawExe := argv[0]
+	var candidate, launch string
+	switch {
+	case path.IsAbs(rawExe):
+		candidate = rawExe
+		launch = rawExe
+	case strings.Contains(rawExe, "/"):
+		cwd, cwdErr := m.processWorkingDir(ctx, host, facts.OS, pid)
+		if cwdErr != nil {
+			return "", "", fmt.Errorf("%w: host %q pid %s resolve working directory for %q: %w", ErrRestart, host.Name, pid, rawExe, cwdErr)
+		}
+		// Keep uncleaned cwd + "/" + rawExe for the remote resolver so symlink/..
+		// segments keep filesystem meaning, matching checkOwnerExecutable.
+		candidate = cwd + "/" + rawExe
+		if !hasParentPathSegment(rawExe) {
+			launch = path.Clean(candidate)
+		}
+	default:
+		resolvedName, nameErr := m.resolveExecutableName(ctx, host, rawExe)
+		if nameErr != nil {
+			return "", "", nameErr
+		}
+		candidate = resolvedName
+		if path.IsAbs(resolvedName) {
+			launch = resolvedName
+		}
+	}
+	resolved, err := m.resolveRemotePath(ctx, host, candidate)
+	if err != nil {
+		return "", "", err
+	}
+	if !path.IsAbs(launch) {
+		launch = resolved
+	}
+	return launch, resolved, nil
+}
+
+// processWorkingDir reads the working directory of pid using the same OS-native
+// evidence the ownership checks use: Linux /proc/<pid>/cwd, Darwin lsof cwd.
+func (m *Manager) processWorkingDir(ctx context.Context, host hostreg.Host, goos, pid string) (string, error) {
+	readLinux := func() (string, error) {
+		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "readlink /proc/"+pid+"/cwd"), nil)
+		if err != nil {
+			return "", err
+		}
+		return ownerPathOutput(out)
+	}
+	readDarwin := func() (string, error) {
+		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "lsof -a -p "+pid+" -d cwd -Fn"), nil)
+		if err != nil {
+			return "", err
+		}
+		return parseDarwinLsofCwd(out)
+	}
+	switch goos {
+	case "linux":
+		return readLinux()
+	case "darwin":
+		return readDarwin()
+	default:
+		if cwd, err := readLinux(); err == nil {
+			return cwd, nil
+		}
+		return readDarwin()
+	}
+}
+
+func parseDarwinLsofCwd(out []byte) (string, error) {
+	var cwd string
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if strings.HasPrefix(line, "n/") {
+			cwd = strings.TrimPrefix(line, "n")
+		}
+	}
+	if !path.IsAbs(cwd) || strings.ContainsAny(cwd, "\r\n") {
+		return "", errors.New("process working directory unavailable")
+	}
+	return cwd, nil
+}
+
+func hasParentPathSegment(p string) bool {
+	for seg := range strings.SplitSeq(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveExecutableName turns a recovered hub argv[0] into a path the on-host
 // resolver can canonicalize. A bare name is a PATH lookup — the ad hoc hub is
 // commonly launched as `evener hub` — and the resolver's `test -f` cannot perform
@@ -708,11 +819,29 @@ func (m *Manager) resolveSymlinkAlias(ctx context.Context, host hostreg.Host, p 
 	return resolved, nil
 }
 
+// isResolvePathMissing reports whether err came from resolvePathScript's
+// distinct missing-file exit status (with no stdout), separating definite
+// filesystem absence from symlink loops, shell parse errors, and SSH transport
+// failures.
+func isResolvePathMissing(err error, out []byte) bool {
+	var exitErr interface{ ExitCode() int }
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != resolvePathMissingExitCode {
+		return false
+	}
+	if runErr, ok := errors.AsType[*RunError](err); ok {
+		return len(runErr.Stdout) == 0
+	}
+	return len(out) == 0
+}
+
 // resolveRemotePath canonicalizes a remote path, following symlinks, with the
 // resolver deployTarget uses.
 func (m *Manager) resolveRemotePath(ctx context.Context, host hostreg.Host, p string) (string, error) {
 	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, resolveDeployCommand(p)), nil)
 	if err != nil {
+		if isResolvePathMissing(err, out) {
+			return "", fmt.Errorf("%w: %w: host %q path %q", ErrRestart, ErrRemotePathMissing, host.Name, p)
+		}
 		return "", fmt.Errorf("%w: host %q resolve %q: %w: %s", ErrRestart, host.Name, p, err, tail(out))
 	}
 	resolved, err := ownerPathOutput(out)

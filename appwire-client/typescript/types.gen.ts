@@ -1567,6 +1567,7 @@ export interface HostDiagnostic {
   code: string;
   summary: string;
   detail?: string;
+  heal?: HostHealAction;
 }
 
 export interface HostEntry {
@@ -1581,6 +1582,13 @@ export interface HostEntry {
 }
 
 export interface HostForwardedResult {
+}
+
+export interface HostHealAction {
+  kind: string;
+  label?: string;
+  targetPath?: string;
+  channel?: string;
 }
 
 export interface HostListResponse {
@@ -1687,6 +1695,12 @@ export interface HostPlanNoToken {
   staleFacts: HostPlanStaleFacts;
   terminal: boolean;
   remnantId?: string;
+  /**
+   * Diagnostic is the structured reason the plan minted no token; StaleFacts
+   * carries its Summary. Present only for reasons in the closed diagnostic
+   * vocabulary; absent on remaining arms and on hubs that predate the field.
+   */
+  diagnostic?: HostDiagnostic;
 }
 
 export interface HostPlanParams {

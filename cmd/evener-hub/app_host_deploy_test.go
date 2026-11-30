@@ -4077,3 +4077,67 @@ func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
 		}
 	})
 }
+
+func TestHostDeployDay1OmittedLaunchPathRevalidatesAndTargetsRunningBinary(t *testing.T) {
+	entry := deployTestHost()
+	entry.EvenerPath = ""
+	configPath := deployTestConfigPath(t, entry)
+	const runningLaunch = "/opt/custom-prefix/bin/evener"
+	const runningReal = "/opt/custom-prefix/share/evener/bin/evener"
+	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+	after := time.Date(2026, 9, 27, 12, 5, 0, 0, time.UTC)
+	var deployed atomic.Bool
+	var gotSpec sshconn.DeployTargetSpec
+	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+			if deployed.Load() {
+				return hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after}, nil
+			}
+			// Day-1 older remote hub omits LaunchPath and ResolvedLaunchPath.
+			return hubcore.HostRuntimeProbe{Version: "fa494c9", RunningHealthy: true, ProcessStartTime: &before}, nil
+		},
+		clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
+	})
+	m.cfg.planRunningExecutable = func(context.Context, hostreg.Host, string) (string, string, error) {
+		return runningLaunch, runningReal, nil
+	}
+	m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, beforeMutation func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+		if err := beforeMutation(); err != nil {
+			return "", facts, err
+		}
+		gotSpec = spec
+		deployed.Store(true)
+		return runningLaunch, facts, nil
+	}
+	m.cfg.restartHost = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight, beforeMutation func() error) (string, error) {
+		if err := beforeMutation(); err != nil {
+			return "", err
+		}
+		return buildinfo.Version(), nil
+	}
+	m.cfg.attachUnderGate = func(context.Context, hostreg.Host, hostops.Holder, bool) (func() bool, error) {
+		return func() bool { return true }, nil
+	}
+
+	planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+	if err != nil || planned.HostPlanPlanned == nil {
+		t.Fatalf("Plan = (%+v, %v), want planned", planned, err)
+	}
+	if planned.Plan.TargetPath != runningLaunch {
+		t.Fatalf("Plan targetPath = %q, want %q", planned.Plan.TargetPath, runningLaunch)
+	}
+
+	resp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+		Name: entry.Name, Token: planned.Token, OperationID: "op-day1-launch-path",
+	})
+	if err != nil {
+		t.Fatalf("Deploy = %v, want nil (Day-1 token must revalidate using stored RunningLaunchPath)", err)
+	}
+	record := waitOperationState(t, store, resp.ID, hostops.StateComplete)
+	if record.Result == nil || !record.Result.OK {
+		t.Fatalf("Deploy record = %+v, want OK", record.Result)
+	}
+	if gotSpec.TargetPath != runningLaunch {
+		t.Fatalf("deploy target spec = %+v, want TargetPath %q", gotSpec, runningLaunch)
+	}
+}

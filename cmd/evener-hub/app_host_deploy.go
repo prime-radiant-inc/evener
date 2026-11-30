@@ -609,7 +609,11 @@ func (m *hubHostManager) revalidateUnderGate(ctx context.Context, entry hostreg.
 		if legacy {
 			target = legacyTarget
 		} else {
-			launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), probe.LaunchPath)
+			effectiveLaunch := runningLaunchPath(probe)
+			if effectiveLaunch == "" {
+				effectiveLaunch = token.RunningLaunchPath
+			}
+			launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), effectiveLaunch)
 			target, targetErr = resolvedDeployTarget(entry, facts.Home, launchForTarget)
 		}
 		if targetErr != nil || target == "" {
@@ -951,7 +955,11 @@ func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) str
 	if strings.TrimSpace(r.work.entry.EvenerPath) != "" {
 		return r.work.token.TargetPath
 	}
-	if lp := launchPathForDeployTarget(canUseInPlacePush, plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
+	effectiveLaunch := runningLaunchPath(plan.beforeProbe)
+	if effectiveLaunch == "" {
+		effectiveLaunch = r.work.token.RunningLaunchPath
+	}
+	if lp := launchPathForDeployTarget(canUseInPlacePush, effectiveLaunch); lp != "" && lp == r.work.token.TargetPath {
 		return r.work.token.TargetPath
 	}
 	return ""

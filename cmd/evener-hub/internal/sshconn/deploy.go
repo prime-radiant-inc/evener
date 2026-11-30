@@ -350,7 +350,14 @@ var ErrDeployUnstamped = errors.New("sshconn: deployed build is not stamped by t
 // script (which can replace a configured alias symlink with a link into its
 // own install prefix).
 func (m *Manager) WillPush(facts Preflight) bool {
-	return m.canBuild() && !m.ownExecutableCannotServe(facts)
+	if !m.canBuild() || m.ownExecutableCannotServe(facts) {
+		return false
+	}
+	if strings.TrimSpace(m.opts.BuildSource) == "" && m.opts.BuildBinary != nil && !m.opts.OwnExecutable &&
+		m.opts.DeployTargetOS != "" && m.opts.DeployTargetArch != "" {
+		return TargetMatches(m.opts.DeployTargetOS, m.opts.DeployTargetArch, facts.OS, facts.Arch)
+	}
+	return true
 }
 
 // deploy installs a matching build on the host. The cross-compile + push path is
@@ -887,7 +894,14 @@ const resolvePathSuffix = `  d=$(evener_path_value dirname "$p") || return 1
 }
 evener_resolve `
 
-const resolvePathFunction = resolvePathPrefix + "  [ -f \"$p\" ] || return 1\n" +
+// resolvePathMissingExitCode is the distinct exit code evener_resolve returns
+// when the final target does not resolve to an existing regular file. It lets
+// resolveRemotePath separate definite filesystem absence (ErrRemotePathMissing)
+// from symlink cycles (exit 1), shell/parse failures, and SSH transport errors
+// (exit 255).
+const resolvePathMissingExitCode = 42
+
+const resolvePathFunction = resolvePathPrefix + "  [ -f \"$p\" ] || return 42\n" +
 	"  d=$(evener_path_value dirname \"$p\") || return 1\n" +
 	"  d=$(evener_path_value evener_directory \"$d\") || return 1\n" +
 	"  printf '%s\\n' \"$d/${p##*/}\"\n}\n"

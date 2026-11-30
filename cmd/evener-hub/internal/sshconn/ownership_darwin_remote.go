@@ -302,13 +302,8 @@ func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, f
 	if err != nil {
 		return selectedOwner{}, err
 	}
-	var actualCwd string
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if strings.HasPrefix(line, "n/") {
-			actualCwd = strings.TrimPrefix(line, "n")
-		}
-	}
-	if !path.IsAbs(actualCwd) {
+	actualCwd, err := parseDarwinLsofCwd(out)
+	if err != nil {
 		return selectedOwner{}, fmt.Errorf("%w: Darwin process cwd disagrees", errOwnerEvidence)
 	}
 	if allowLegacyPredecessor && !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
