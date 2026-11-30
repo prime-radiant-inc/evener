@@ -300,7 +300,14 @@ func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, f
 	if !path.IsAbs(actualCwd) {
 		return selectedOwner{}, fmt.Errorf("%w: Darwin process cwd disagrees", errOwnerEvidence)
 	}
-	if err := m.checkOwnerExecutable(ctx, host, argv[0], actualCwd); err != nil {
+	if allowLegacyPredecessor && !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
+		verifiedExe, err := m.verifyLegacyDarwinBareExecutable(ctx, host, pid)
+		if err != nil {
+			return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
+		}
+		argv = slices.Clone(argv)
+		argv[0] = verifiedExe
+	} else if err := m.checkOwnerExecutable(ctx, host, argv[0], actualCwd); err != nil {
 		return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
 	}
 	if sup.kind != supervisorNone {
@@ -449,6 +456,95 @@ func darwinOpenVnode(out []byte, pid string, device uint64, inode string) bool {
 	}
 	finish()
 	return found && !bad && process == pid
+}
+
+// verifyLegacyDarwinBareExecutable verifies a legacy macOS predecessor launched
+// with a bare PATH name (such as `evener hub` from an interactive shell whose
+// PATH included ~/.local/bin, omitted by non-interactive SSH). On Darwin,
+// `ps -o comm=` prints bare argv[0], whereas `lsof -a -p <pid> -d txt -F pftn`
+// reports the mapped executable vnode path even after atomic replacement. Prove
+// a mapped executable matches the confirmed install target and return the
+// verified absolute path for config inspection and relaunch.
+func (m *Manager) verifyLegacyDarwinBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
+	out, err := m.ownerRead(ctx, host, "lsof -a -p "+pid+" -d txt -F pftn")
+	if err != nil {
+		return "", err
+	}
+	mapped, ok := darwinMappedExecutables(out, pid)
+	if !ok {
+		return "", fmt.Errorf("darwin mapped executable unavailable for pid %s", pid)
+	}
+	expected, err := m.expectedHubExecutable(ctx, host)
+	if err != nil {
+		return "", err
+	}
+	matched := false
+	expectedBase := path.Base(expected)
+	for _, cand := range mapped {
+		if cand == expected {
+			matched = true
+			break
+		}
+		if path.Base(cand) == expectedBase {
+			if actual, resolveErr := m.resolveRemotePath(ctx, host, cand); resolveErr == nil && actual == expected {
+				matched = true
+				break
+			}
+		}
+	}
+	if !matched {
+		return "", fmt.Errorf("%w: host %q running Darwin executable does not match configured target %q; refusing to restart it",
+			errOwnerSelectionMismatch, host.Name, expected)
+	}
+	if p := strings.TrimSpace(host.EvenerPath); path.IsAbs(p) {
+		return p, nil
+	}
+	if p := strings.TrimSpace(m.resolvedTarget(host.Name)); path.IsAbs(p) {
+		return p, nil
+	}
+	return expected, nil
+}
+
+func darwinMappedExecutables(out []byte, pid string) ([]string, bool) {
+	var process, fd, kind, name string
+	var paths []string
+	finish := func() {
+		if fd == "txt" && kind == "REG" && path.IsAbs(name) {
+			paths = append(paths, name)
+		}
+	}
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(out), "\n"), "\n") {
+		if len(line) < 2 {
+			return nil, false
+		}
+		switch line[0] {
+		case 'p':
+			if process != "" || line[1:] != pid {
+				return nil, false
+			}
+			process = line[1:]
+		case 'f':
+			if process == "" {
+				return nil, false
+			}
+			finish()
+			fd, kind, name = line[1:], "", ""
+		case 't':
+			if fd == "" || kind != "" {
+				return nil, false
+			}
+			kind = line[1:]
+		case 'n':
+			if fd == "" || name != "" {
+				return nil, false
+			}
+			name = line[1:]
+		default:
+			return nil, false
+		}
+	}
+	finish()
+	return paths, process == pid && len(paths) > 0
 }
 
 // Darwin ps exposes process environment only through its wide command output.

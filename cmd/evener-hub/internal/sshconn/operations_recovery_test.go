@@ -1191,6 +1191,48 @@ func TestDeployForOperationWithSpecClassifiesPostInstallEndpointSchema(t *testin
 			}
 		})
 	}
+
+	t.Run("SSH drop during post-install launch-check preserves transport error instead of stale pre-install schema 0", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: targetPath}
+		reg := testRegistry(t, host)
+		host, _ = reg.Get(host.Name)
+		installed := false
+		sshDrop := errors.New("ssh connection reset during launch-check")
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			if stdin != nil {
+				_, _ = io.Copy(io.Discard, stdin)
+			}
+			switch classifyRemote(argv) {
+			case opInstallDirProbe:
+				return nil, nil
+			case opResolveExec:
+				return []byte(targetPath + "\n"), nil
+			case opBinaryInstall:
+				installed = true
+				return nil, nil
+			case opLaunchCheck:
+				if !installed {
+					return []byte(fmt.Sprintf(`{"protocol":%q,"version":"oldsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
+				}
+				return nil, sshDrop
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %v", argv)
+			}
+		}}
+		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "newsha", BuildBinary: writeStageBinary})
+		stalePreEndpointFacts := Preflight{OS: "linux", Arch: "amd64", LaunchCheckKnown: true, HubEndpointSchema: 0, Protocol: appwire.ProtocolVersion}
+		_, _, err := m.DeployForOperationWithSpec(t.Context(), host, stalePreEndpointFacts, true, nil, nil, DeployTargetSpec{
+			TargetPath:      targetPath,
+			ExpectedVersion: "newsha",
+			SkipOwnerProbe:  true,
+		})
+		if !installed {
+			t.Fatal("binary install never ran")
+		}
+		if !errors.Is(err, sshDrop) || errors.Is(err, ErrDeployArtifactUnusable) || errors.Is(err, ErrHostProtocolNewer) {
+			t.Fatalf("DeployForOperationWithSpec on post-install SSH drop = %v, want wrapped sshDrop and neither schema refusal", err)
+		}
+	})
 }
 
 func TestInterruptedLegacyDeploymentResumesLegacyPredecessorProof(t *testing.T) {
@@ -1329,6 +1371,188 @@ func TestInterruptedLegacyDeploymentResumesLegacyPredecessorProof(t *testing.T) 
 				ch, err := m.Ensure(t.Context(), host.Name)
 				if err != nil || ch == nil || !restarted {
 					t.Fatalf("Ensure after interrupted legacy deploy = (%v, %v, restarted=%t), want completed legacy systemd restart and attach", ch, err, restarted)
+				}
+				t.Cleanup(func() { _ = ch.Close() })
+			}
+		})
+	}
+}
+
+func TestInterruptedCrossPlatformLegacyInstallerResumesWhenReleaseInstalledOnDisk(t *testing.T) {
+	origChannel, origTag, origSHA, origDirty := buildinfo.Channel, buildinfo.ReleaseTag, buildinfo.GitSHA, buildinfo.GitDirty
+	t.Cleanup(func() {
+		buildinfo.Channel, buildinfo.ReleaseTag, buildinfo.GitSHA, buildinfo.GitDirty = origChannel, origTag, origSHA, origDirty
+	})
+	buildinfo.Channel, buildinfo.ReleaseTag, buildinfo.GitSHA, buildinfo.GitDirty = "release", "v1.2.3", "1234567", ""
+
+	for _, tc := range []struct {
+		name         string
+		via          string
+		diskUpgraded bool
+		wantErr      error
+	}{
+		{name: "restart-recovery acknowledges verified release on disk and resumes legacy restart", via: "restart-recovery", diskUpgraded: true},
+		{name: "ensure-connect acknowledges verified release on disk and resumes legacy restart", via: "ensure-connect", diskUpgraded: true},
+		{name: "unverified old binary on disk keeps errRetainedInstaller refusal", via: "restart-recovery", diskUpgraded: false, wantErr: errRetainedInstaller},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origChannel, origDirty, origTag := buildinfo.Channel, buildinfo.GitDirty, buildinfo.ReleaseTag
+			t.Cleanup(func() { buildinfo.Channel, buildinfo.GitDirty, buildinfo.ReleaseTag = origChannel, origDirty, origTag })
+			buildinfo.Channel, buildinfo.GitDirty, buildinfo.ReleaseTag = "release", "", "v0.4.0"
+
+			const releaseVersion = "abc1234"
+			const (
+				remoteOS   = "linux"
+				remoteArch = "amd64"
+				unameOS    = "Linux"
+				unameArch  = "x86_64"
+			)
+			host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: "/opt/evener/bin/evener", ConfigPath: "/srv/selected.toml"}
+			restarted := false
+			dropInstaller := true
+			stoppedReport := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-old")
+			stoppedReport.HubStateRoot = "/srv/state"
+			stoppedReport.State, stoppedReport.Reason, stoppedReport.Running = "stopped", "", nil
+			runningReport := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-new")
+			runningReport.HubStateRoot = "/srv/state"
+			runningReport.Running.HubStateRoot = "/srv/state"
+			runningReport.Running.PID = 5151
+			runningReport.Running.Version = releaseVersion
+			runningReport.Running.StartedAt = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+
+			systemdUnit := "Id=evener-hub.service\nMainPID=4242\nUser=dev\nExecStart={ path=/opt/evener/bin/evener ; argv[]=/opt/evener/bin/evener hub --config=/srv/selected.toml --addr=[::]:0 ; ignore_errors=no ; }\nWorkingDirectory=/srv\n"
+			systemdUnitAfter := strings.ReplaceAll(systemdUnit, "MainPID=4242", "MainPID=5151")
+
+			fr := &fakeRunner{
+				startFn: goodStartFn(t),
+				runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+					if stdin != nil {
+						_, _ = io.Copy(io.Discard, stdin)
+					}
+					remote := sshRemoteCommand(argv)
+					switch {
+					case remote == serviceDefinitionRemote(supervisor{kind: supervisorSystemd, label: "evener-hub.service"}):
+						return []byte("1234 567\n"), nil
+					case strings.Contains(remote, "systemctl show --property=Environment --value"):
+						return nil, nil
+					case strings.Contains(remote, "systemctl show --property=User,EnvironmentFiles"):
+						return []byte("User=dev\nEnvironmentFiles=\nPassEnvironment=\nUnsetEnvironment=\nSetLoginEnvironment=yes\n"), nil
+					case strings.Contains(remote, "getent passwd"):
+						return []byte("/home/dev\n"), nil
+					case strings.Contains(remote, "hub endpoint --json"):
+						if restarted {
+							return []byte(mustOwnerJSON(t, runningReport)), nil
+						}
+						return []byte(mustOwnerJSON(t, stoppedReport)), nil
+					case strings.Contains(remote, "EVENER_INSTALL_VERSION="):
+						if dropInstaller {
+							dropInstaller = false
+							return nil, errors.New("ssh reply dropped right after install.sh replaced binary")
+						}
+						return nil, nil
+					case strings.Contains(remote, "launch-check"):
+						if !dropInstaller && tc.diskUpgraded {
+							return launchContract(releaseVersion), nil
+						}
+						return []byte(fmt.Sprintf(`{"protocol":%q,"version":"oldsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
+					case strings.Contains(remote, "/environ"):
+						return []byte("HOME=/home/dev\x00"), nil
+					case classifyRemote(argv) == opUnameKernel:
+						return []byte(unameOS + "\n"), nil
+					case classifyRemote(argv) == opUnameArch:
+						return []byte(unameArch + "\n"), nil
+					case classifyRemote(argv) == opEnvironment:
+						return []byte("HOME=/home/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
+					case classifyRemote(argv) == opUserID:
+						return []byte("1000\n"), nil
+					case strings.Contains(remote, "systemctl restart"):
+						restarted = true
+						return nil, nil
+					case strings.Contains(remote, "/proc/locks"), strings.Contains(remote, "fdinfo"):
+						if restarted {
+							return []byte("5151"), nil
+						}
+						return []byte("4242"), nil
+					case strings.Contains(remote, "boot_id"):
+						if restarted {
+							return []byte("kernel-boot\n12600\n"), nil
+						}
+						return []byte("kernel-boot\n12500\n"), nil
+					case strings.Contains(remote, "ps -o user="):
+						return []byte("dev\n"), nil
+					case strings.Contains(remote, "/cmdline"):
+						return []byte("/opt/evener/bin/evener\x00hub\x00--config=/srv/selected.toml\x00--addr=[::]:0\x00"), nil
+					case strings.Contains(remote, "/cwd"):
+						return []byte("/srv\n"), nil
+					case strings.Contains(remote, "evener_resolve_alias"):
+						return nil, errors.New("not a symlink")
+					case strings.Contains(remote, "evener_resolve"):
+						return []byte("/opt/evener/bin/evener\n"), nil
+					case strings.Contains(remote, "systemctl list-units --type=service"):
+						return []byte("evener-hub.service loaded active running Evener Hub\n"), nil
+					case strings.Contains(remote, "systemctl --user list-units"):
+						return []byte(""), nil
+					case strings.Contains(remote, "systemctl show --property=Id,MainPID"):
+						if restarted {
+							return []byte(systemdUnitAfter), nil
+						}
+						return []byte(systemdUnit), nil
+					case strings.Contains(remote, "pwd -P"):
+						return []byte("/srv\n"), nil
+					case strings.Contains(remote, "cat /proc/"):
+						return []byte("0::/system.slice/evener-hub.service\n"), nil
+					case strings.Contains(remote, "/api/health"):
+						return fmt.Appendf(nil, `{"version":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:19371","started_at":"2026-10-16T12:00:00Z"}`, releaseVersion), nil
+					default:
+						return nil, fmt.Errorf("unexpected remote command: %s", remote)
+					}
+				},
+			}
+			reg := testRegistry(t, host)
+			host, _ = reg.Get(host.Name)
+			m := newTestManager(t, reg, fr, Options{
+				controllerVersionOverride: releaseVersion,
+				sleep:                     func(context.Context, time.Duration) error { return nil },
+			})
+			recordConnectionOperations(t, m)
+
+			// Step 1: Installer-channel legacy deploy drops SSH before reply, leaving writeAcknowledged=false.
+			_, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: remoteOS, Arch: remoteArch, Home: "/home/dev"}, true, nil, nil, DeployTargetSpec{
+				TargetPath:             host.EvenerPath,
+				ExpectedVersion:        releaseVersion,
+				Channel:                "release",
+				SkipOwnerProbe:         true,
+				AllowLegacyPredecessor: true,
+			})
+			if err == nil {
+				t.Fatal("expected dropped installer reply error")
+			}
+			if pending := m.pendingRestart(host.Name); !pending.deployment || pending.writeAcknowledged || !pending.allowLegacyPredecessor {
+				t.Fatalf("pending after dropped installer reply = %+v, want unacknowledged legacy deployment", pending)
+			}
+
+			// Step 2: Resume via Restart recovery or Connect (Ensure).
+			if tc.via == "restart-recovery" {
+				holder := attachUnderGateCaller()
+				release, err := m.TryAcquire(host.Name, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				res, err := m.RecoverDeploymentForRestart(t.Context(), host, holder, nil)
+				if tc.wantErr != nil {
+					if !errors.Is(err, tc.wantErr) || restarted {
+						t.Fatalf("RecoverDeploymentForRestart = (%+v, %v, restarted=%t), want %v and restarted=false", res, err, restarted, tc.wantErr)
+					}
+					return
+				}
+				if err != nil || res == nil || !restarted {
+					t.Fatalf("RecoverDeploymentForRestart = (%+v, %v, restarted=%t), want completed legacy systemd restart", res, err, restarted)
+				}
+			} else {
+				ch, err := m.Ensure(t.Context(), host.Name)
+				if err != nil || ch == nil || !restarted {
+					t.Fatalf("Ensure after dropped cross-platform legacy installer = (%v, %v, restarted=%t), want completed legacy restart and attach", ch, err, restarted)
 				}
 				t.Cleanup(func() { _ = ch.Close() })
 			}

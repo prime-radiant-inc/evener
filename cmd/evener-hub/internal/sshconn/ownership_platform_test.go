@@ -208,6 +208,74 @@ func TestRemoteOwnerDarwinAdHocLegacyPredecessorDiscoversAndVerifiesCandidate(t 
 			t.Fatalf("custom-label launchd candidate = (%+v, %v), want errOwnerEvidence refusal", got, err)
 		}
 	})
+
+	t.Run("verifies bare argv[0] via Darwin lsof txt mapping when SSH PATH omits ~/.local/bin", func(t *testing.T) {
+		const (
+			installedLink = "/Users/dev/.local/bin/evener"
+			sharedBacking = "/Users/dev/.local/share/evener/bin/evener"
+		)
+		bareHost := host
+		bareHost.EvenerPath = installedLink
+		bareReport := report
+		bareReport.State, bareReport.Reason, bareReport.Running = "stopped", "", nil
+		buildCmds := func(txtPath string) []ownerCommand {
+			lsofOut := "p4242\nftxt\ntREG\nn" + txtPath + "\nftxt\ntREG\nn/usr/lib/dyld\n"
+			cmds := []ownerCommand{
+				{installedLink + " hub endpoint --json --config /srv/selected.toml", mustOwnerJSON(t, bareReport)},
+				{"launchctl list", ""},
+				{"ps -A -o pid=,user=,command=", "4242 dev evener hub --config=/srv/selected.toml --addr=[::]:0\n"},
+				{"ps -p 4242 -o lstart=", "Fri Oct 16 10:00:00 2026\n"},
+				{"ps -o user= -p 4242", "dev\n"},
+				{hubArgvRemote("4242"), ""},
+				{"ps -p 4242 -ww -o command=", "evener hub --config=/srv/selected.toml --addr=[::]:0\n"},
+				{"lsof -a -p 4242 -d cwd -Fn", "p4242\nfcwd\nn/srv\n"},
+				{"lsof -a -p 4242 -d txt -F pftn", lsofOut},
+				{resolveDeployCommand(installedLink), sharedBacking + "\n"},
+			}
+			if txtPath != sharedBacking {
+				cmds = append(cmds, ownerCommand{resolveDeployCommand(txtPath), txtPath + "\n"})
+			}
+			cmds = append(cmds,
+				ownerCommand{darwinEnvironmentRemote("4242"), "HOME=/home/dev\x00"},
+				ownerCommand{ownerContext("/srv", []string{"HOME=/home/dev"}) + installedLink + " hub endpoint --json --config /srv/selected.toml --addr '[::]:0'", mustOwnerJSON(t, bareReport)},
+				ownerCommand{rootStat, "16777234 777\n"},
+				ownerCommand{"lsof -a -p 4242 -F pftDi", "p4242\nf3\ntREG\nD0x1000012\ni777\n"},
+				ownerCommand{rootStat, "16777234 777\n"},
+				ownerCommand{"ps -p 4242 -o lstart=", "Fri Oct 16 10:00:00 2026\n"},
+			)
+			return cmds
+		}
+
+		pass := buildCmds(sharedBacking)
+		// Revalidation locates pid 4242 from the recorded witness (no ps -A scan)
+		// and verifies generation, user, argv, cwd, lsof txt mapping, env, config,
+		// and final generation (witness skips redundant root-lock vnode probe).
+		revalPass := append([]ownerCommand{}, pass[0:2]...)
+		revalPass = append(revalPass, pass[3:12]...)
+		revalPass = append(revalPass, pass[15])
+		both := append(append([]ownerCommand{}, pass...), revalPass...)
+		frBare, idxBare := ownerRunner(t, both)
+		mBare := newTestManager(t, testRegistry(t, bareHost), frBare, Options{})
+		got, err := mBare.resolveOwnedEndpointLegacy(t.Context(), bareHost, facts)
+		if err != nil || got.pid != "4242" || !got.legacyPredecessor {
+			t.Fatalf("Darwin bare argv[0] legacy owner = (%+v, %v), want live pid 4242", got, err)
+		}
+		if len(got.argv) != 4 || got.argv[0] != installedLink || got.argv[1] != "hub" || got.argv[2] != "--config=/srv/selected.toml" {
+			t.Fatalf("Darwin bare got.argv = %q, want verified %q with flags preserved", got.argv, installedLink)
+		}
+		reval, err := mBare.revalidateOwnedEndpointUsing(t.Context(), bareHost, facts, got, mBare.resolveHostEndpoint)
+		if err != nil || reval.pid != "4242" || *idxBare != len(both) {
+			t.Fatalf("Darwin bare revalidate = (%+v, %v, cmds=%d/%d), want pid 4242", reval, err, *idxBare, len(both))
+		}
+
+		// Mismatched mapped executable must be rejected and fall back to errNoDarwinOwner.
+		badPass := buildCmds("/opt/other/bin/evener")[1:11]
+		frBad, idxBad := ownerRunner(t, badPass)
+		mBad := newTestManager(t, testRegistry(t, bareHost), frBad, Options{})
+		if _, err := mBad.resolveDarwinOwnerWithMode(t.Context(), bareHost, facts, bareReport, true); !errors.Is(err, errNoDarwinOwner) || *idxBad != len(badPass) {
+			t.Fatalf("mismatched Darwin bare txt mapping = (%v, cmds=%d/%d), want errNoDarwinOwner", err, *idxBad, len(badPass))
+		}
+	})
 }
 
 func TestRemoteOwnerServiceAssociationWithoutVisibleLock(t *testing.T) {

@@ -430,6 +430,11 @@ func (m *Manager) deployWithSpec(ctx context.Context, host hostreg.Host, facts P
 		return deployOutcome{target: target}, err
 	}
 	if retainedTarget != nil {
+		if target, ok, err := m.verifyCompletedRetainedInstaller(ctx, host, facts, *retainedTarget, guardedWrite); err != nil {
+			return deployOutcome{}, err
+		} else if ok {
+			return deployOutcome{target: target}, nil
+		}
 		// The installer writes a share directory and replaces the launch path
 		// with a symlink, so its run target cannot pin the retained write.
 		return deployOutcome{}, fmt.Errorf("%w: host %q: installer layout cannot preserve recorded install target %q; %s", errRetainedInstaller, host.Name, *retainedTarget, m.installerRemedy())
@@ -449,6 +454,63 @@ func (m *Manager) deployWithSpec(ctx context.Context, host hostreg.Host, facts P
 		}
 	}
 	return m.deployInstallerWithSpec(ctx, host, facts, guardedWrite, spec)
+}
+
+// verifyCompletedRetainedInstaller proves whether an interrupted
+// legacy-upgrade installer write already installed the confirmed release on
+// disk before SSH dropped. Only an unacknowledged legacy deployment whose fresh
+// launch-check at the recorded run path proves the confirmed version and
+// current endpoint schema may be acknowledged; any unverified or mismatched
+// installation keeps the errRetainedInstaller refusal.
+func (m *Manager) verifyCompletedRetainedInstaller(ctx context.Context, host hostreg.Host, facts Preflight, target string, guardedWrite func(string) error) (string, bool, error) {
+	pending := m.pendingRestart(host.Name)
+	if !pending.deployment || !pending.allowLegacyPredecessor || pending.writeAcknowledged || target == "" || pending.installTarget != target {
+		return "", false, nil
+	}
+	if pending.expectedVersion == "" || pending.expectedVersion == "dev" || isDirtyVersion(pending.expectedVersion) {
+		return "", false, nil
+	}
+	if host.EvenerPath != "" && host.EvenerPath != target {
+		return "", false, nil
+	}
+	if err := m.checkEffectBinding(pending.binding); err != nil {
+		return "", false, err
+	}
+	probeHost := host
+	probeHost.EvenerPath = target
+	probeFacts := facts
+	probeFacts.LaunchCheckKnown = false
+	probeFacts.HubEndpointSchema = 0
+	probeFacts.Protocol = ""
+	probeFacts.LaunchFlags = nil
+	probeFacts.Version = ""
+	after, err := m.reReadLaunchContract(ctx, probeHost, probeFacts)
+	if after.LaunchCheckKnown && appwire.NewerProtocolVersion(after.Protocol) {
+		return "", false, fmt.Errorf("%w: host %q's installed executable speaks %q, newer than this controller's %q; update the controller instead of downgrading the host",
+			ErrHostProtocolNewer, host.Name, after.Protocol, appwire.ProtocolVersion)
+	}
+	if after.LaunchCheckKnown && after.HubEndpointSchema > hubendpoint.SchemaVersion {
+		return "", false, fmt.Errorf("%w: host %q's installed executable reports hub endpoint schema %d, newer than this controller's schema %d; update this controller",
+			ErrHostProtocolNewer, host.Name, after.HubEndpointSchema, hubendpoint.SchemaVersion)
+	}
+	if err != nil {
+		if errors.Is(err, ErrExecutableMissing) || errors.Is(err, ErrEndpointMigration) || errors.Is(err, ErrProtocolIncompatible) || errors.Is(err, ErrLaunchContract) || errors.Is(err, ErrLaunchCheckFailed) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if !after.LaunchCheckKnown || after.HubEndpointSchema != hubendpoint.SchemaVersion || after.Protocol != appwire.ProtocolVersion {
+		return "", false, nil
+	}
+	if hostBuildDiffers(after, pending.expectedVersion) || !hubBuildSHAMatches(after.Version, pending.expectedGitSHA) {
+		return "", false, nil
+	}
+	if guardedWrite != nil {
+		if err := guardedWrite(target); err != nil {
+			return "", false, err
+		}
+	}
+	return target, true, nil
 }
 
 // refuseNewerInstalledProtocol re-reads the executable at target immediately
@@ -1338,7 +1400,7 @@ func (m *Manager) deploySelectedWithOutcome(ctx context.Context, host hostreg.Ho
 	if err != nil {
 		return deployOutcome{}, err
 	}
-	if !facts.ExecutableMissing {
+	if !facts.ExecutableMissing && host.EvenerPath != "" {
 		outcome.target = host.EvenerPath
 	}
 	return outcome, nil
