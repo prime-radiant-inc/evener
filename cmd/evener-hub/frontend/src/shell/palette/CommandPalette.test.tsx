@@ -2567,3 +2567,102 @@ test('openSearchPalette treats bare "?" as a literal search query while keeping 
   await user.type(screen.getByRole("combobox"), "?");
   expect(paletteSection("help")).not.toBeNull();
 });
+
+test("openSearchPalette skips indirect grouping anchors for default selection while keeping them selectable and preserving desktop Cmd-K default", async () => {
+  const user = userEvent.setup();
+  scriptSearch({
+    live: [],
+    past: [
+      {
+        id: "sub1",
+        ref: "local:sub1",
+        title: "delegate frobnitz",
+        project: "proj",
+        state: "ended",
+        age: "2h",
+        topLevel: { id: "root1", ref: "local:root1", title: "Alpha root", state: "ended", age: "3h" },
+      },
+    ],
+  });
+  focusSession("ref_a", {
+    turns: [turn([item("i-plain", "unrelated loaded turn")])],
+  });
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Mobile Search skips the synthesized indirect parent row and selects the matching subagent.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "frobnitz");
+  await waitFor(() => expect(paletteRowsOfKind("past")).toHaveLength(2));
+  const mobileRows = paletteRowsOfKind("past");
+  expect(mobileRows[0]?.getAttribute("aria-selected")).toBe("false");
+  expect(mobileRows[1]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(decodeURIComponent(window.location.pathname)).toBe("/s/local:sub1");
+
+  // 2. The indirect parent row remains visible and explicitly clickable.
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "frobnitz");
+  await waitFor(() => expect(paletteRowsOfKind("past")).toHaveLength(2));
+  await user.click(paletteRowsOfKind("past")[0] as HTMLElement);
+  expect(decodeURIComponent(window.location.pathname)).toBe("/s/local:root1");
+
+  // 3. Desktop Cmd-K preserves its existing default selection (first non-command row).
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "frobnitz");
+  await waitFor(() => expect(paletteRowsOfKind("past")).toHaveLength(2));
+  expect(paletteRowsOfKind("past")[0]?.getAttribute("aria-selected")).toBe("true");
+});
+
+test("openSearchPalette updates In session results when the focused session transcript arrives after the query settles", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient("ready");
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  connectionStore.getState().connect(fake);
+
+  // Focus a session whose transcript has not loaded into threadsStore yet.
+  workspaceStore.setState({
+    panes: [{ id: "p1", type: "session", params: { ref: "ref_a" }, slot: "main" }],
+    focusedPaneId: "p1",
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "late arrival phrase");
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/search")).toBe(true));
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+
+  // Transcript arrives with no olderCursor and no plugin inventory change.
+  act(() => {
+    threadsStore.setState({
+      threads: new Map([
+        [
+          "ref_a",
+          testModel({
+            ref: "ref_a",
+            turns: [turn([item("i-late", "Found the late arrival phrase in this ended session")])],
+          }),
+        ],
+      ]),
+    });
+  });
+
+  // In session hit appears without another keystroke and Enter lands on it.
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "late arrival phrase", target: "p1", itemId: "i-late" });
+});

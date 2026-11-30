@@ -7,7 +7,7 @@
 // panel - all ported from search.js, adapted to React state instead of
 // imperative innerHTML.
 
-import type { CommandDescriptor, GroupedSearchRow, SearchResponse } from "@evener/appwire-client";
+import type { CommandDescriptor, GroupedSearchRow, SearchResponse, ThreadModel } from "@evener/appwire-client";
 import {
   countSearchMatches,
   errorText,
@@ -495,14 +495,13 @@ function PaletteBody({
   // The results view (rows + parallel nav list), rebuilt only when its data
   // deps change - never on a bare activeIndex change, so arrow-key navigation
   // doesn't reset the selection (see the reset effect below).
-  const hasOlder = Boolean(activeThread?.olderCursor);
   const view = useMemo<ResultsView>(
     () =>
       buildView({
         mode,
         query,
         searchFirst,
-        hasOlder,
+        activeThread,
         ctx,
         searchResp,
         selectedCommand,
@@ -515,7 +514,7 @@ function PaletteBody({
       mode,
       query,
       searchFirst,
-      hasOlder,
+      activeThread,
       ctx,
       searchResp,
       selectedCommand,
@@ -934,9 +933,10 @@ function PaletteBody({
 
 // Default active row for a rebuilt list (§2.3/§2.4): an empty query highlights
 // row 0; under searchFirst (mobile Search magnifier) plain-text search prefers
-// a loaded transcript match, then another matching session, then an exact
-// command, and only selects the older-history fallback when those are absent;
-// ordinary Cmd-K keeps exact-command priority ahead of non-command rows.
+// a loaded transcript match, then a direct matching session (skipping
+// synthesized indirect grouping anchors), then an exact command, and only
+// selects the older-history fallback when those are absent; ordinary Cmd-K
+// keeps exact-command priority ahead of non-command rows.
 function pickDefaultActiveIndex(
   items: readonly PaletteItem[],
   query: string,
@@ -946,11 +946,17 @@ function pickDefaultActiveIndex(
   const trimmed = query.trim();
   const q = query.replace(/^\/+/, "").trim().toLowerCase();
   if (trimmed === "" || (mode === "command-filter" && q === "")) return items.length > 0 ? 0 : -1;
-  const firstDirectResult = items.findIndex((item) => item.kind !== "command" && item.kind !== "findInSession");
+  const firstResult = items.findIndex((item) => item.kind !== "command" && item.kind !== "findInSession");
   const firstFallback = items.findIndex((item) => item.kind === "findInSession");
   if (mode === "search" && searchFirst) {
     const firstInSession = items.findIndex((item) => item.kind === "insession");
     if (firstInSession >= 0) return firstInSession;
+    const firstDirectResult = items.findIndex(
+      (item) =>
+        item.kind !== "command" &&
+        item.kind !== "findInSession" &&
+        !((item.kind === "live" || item.kind === "past") && item.row.indirect === true),
+    );
     if (firstDirectResult >= 0) return firstDirectResult;
   }
   const exactCommand =
@@ -961,7 +967,7 @@ function pickDefaultActiveIndex(
             item.kind === "command" && (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
         );
   if (exactCommand >= 0) return exactCommand;
-  return firstDirectResult >= 0 ? firstDirectResult : firstFallback;
+  return firstResult >= 0 ? firstResult : firstFallback;
 }
 
 // buildView computes the ordered rows for the current mode plus the parallel
@@ -971,7 +977,7 @@ function buildView(args: {
   mode: ReturnType<typeof computeMode>;
   query: string;
   searchFirst: boolean;
-  hasOlder: boolean;
+  activeThread: ThreadModel | undefined;
   ctx: ReturnType<typeof buildPaletteContext>;
   searchResp: SearchResponse | null;
   selectedCommand: Command | null;
@@ -984,7 +990,7 @@ function buildView(args: {
     mode,
     query,
     searchFirst,
-    hasOlder,
+    activeThread,
     ctx,
     searchResp,
     selectedCommand,
@@ -1053,8 +1059,9 @@ function buildView(args: {
     // command matching for it.
     if (!trimmed.startsWith("/")) pushCommandMatches(query);
     const grouped = groupSearchResults(searchResp?.live ?? [], searchResp?.past ?? []);
-    const model = focusedModel(ctx.sessionRef);
-    const inSession = model ? findInSessionMatches(model, trimmed, transcriptDisplayStore.getState().effective()) : [];
+    const inSession = activeThread
+      ? findInSessionMatches(activeThread, trimmed, transcriptDisplayStore.getState().effective())
+      : [];
     if (grouped.live.length) {
       entries.push({ type: "header", section: "live", label: "Live" });
       for (const row of grouped.live) {
@@ -1070,7 +1077,7 @@ function buildView(args: {
     if (inSession.length) {
       entries.push({ type: "header", section: "in-session", label: `In session · ${inSession.length}` });
       for (const match of inSession) push({ kind: "insession", match });
-    } else if (searchFirst && ctx.sessionRef !== null && hasOlder) {
+    } else if (searchFirst && ctx.sessionRef !== null && activeThread?.olderCursor) {
       entries.push({ type: "header", section: "in-session", label: "In session" });
       push({ kind: "findInSession", query: trimmed });
     }
