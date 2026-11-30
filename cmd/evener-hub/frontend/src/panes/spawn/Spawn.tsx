@@ -749,7 +749,7 @@ function SpawnForm({
     return cancel;
   }, [client, draft, submittedSource]);
   const [busy, setBusy] = useDraftField(draft, "busy");
-  useIPhoneShare(focused && !busy ? "/new" : null, (id, text) => {
+  useIPhoneShare(focused && !busy ? "/new" : null, (id, text, files) => {
     if (draft.busyRef.current) return;
     const detachedShare = spawnDraftsStore.getState().detachedShare;
     if (detachedShare?.id === id && detachedShare.cwd === draft.cwd && detachedShare.url === window.location.href)
@@ -760,12 +760,27 @@ function SpawnForm({
       if (retained.fields.getState().shareId === id) return;
     }
     const current = draft.fields.getState();
-    const prompt = mergeDraftText(current.prompt, text);
-    updatePrompt(prompt);
+    if (files.length === 0) {
+      const prompt = mergeDraftText(current.prompt, text);
+      updatePrompt(prompt);
+      draft.fields.setState({
+        shareId: id,
+        shareHasFiles: false,
+        shareText: text,
+        shareStart: prompt.length - text.length,
+        selectionRestoreRevision: current.selectionRestoreRevision + 1,
+      });
+      return;
+    }
+    const hasText = text.trim() !== "";
+    const prompt = hasText ? mergeDraftText(current.prompt, text) : current.prompt;
+    if (hasText) updatePrompt(prompt);
+    attachments.ingestFiles(files, (message) => toasts.push("error", message, "attachment-rejected"));
     draft.fields.setState({
       shareId: id,
-      shareText: text,
-      shareStart: prompt.length - text.length,
+      shareHasFiles: true,
+      shareText: hasText ? text : null,
+      shareStart: hasText ? prompt.length - text.length : null,
       selectionRestoreRevision: current.selectionRestoreRevision + 1,
     });
   });
@@ -2340,16 +2355,17 @@ function SpawnForm({
       : null;
 
   function captureLaunchPrompt() {
-    const { promptRevision, shareId, shareText, shareStart } = draft.fields.getState();
-    const containsShare =
-      shareText !== null &&
-      shareStart !== null &&
-      prompt.slice(shareStart, shareStart + shareText.length) === shareText;
+    const { promptRevision, shareId, shareText, shareStart, shareHasFiles } = draft.fields.getState();
     // Snapshot settled attachments and their tile keys together with the prompt
     // before directory preflight or creation awaits, so anything staged during
     // the wait stays in the draft rather than riding the earlier launch.
     const submittedAttachments = attachments.toInputAttachments();
     const submittedMarkers = new Set(submittedAttachments.map((item) => attachmentMarkerKey(item.kind, item.marker)));
+    const shareTextSurvives =
+      shareText !== null &&
+      shareStart !== null &&
+      prompt.slice(shareStart, shareStart + shareText.length) === shareText;
+    const containsShare = shareHasFiles ? submittedAttachments.length > 0 || shareTextSurvives : shareTextSurvives;
     return {
       revision: promptRevision,
       shareId: containsShare ? shareId : null,
@@ -2502,7 +2518,7 @@ function SpawnForm({
     draft.fields.setState({
       pendingStart: null,
       ...(submittedShareId && completed.shareId === submittedShareId
-        ? { shareId: null, shareText: null, shareStart: null }
+        ? { shareId: null, shareHasFiles: false, shareText: null, shareStart: null }
         : {}),
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {

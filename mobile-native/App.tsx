@@ -22,7 +22,8 @@ import { locations } from "./src/nativeLocation";
 import { stackRoutes } from "./src/navigationRoutes";
 import { useRootStackOptions } from "./src/rootStack";
 import type { Routes } from "./src/screens";
-import type { SharedPayload, WorkspaceShare } from "./src/share/sharePayload";
+import { appGroupSharePort } from "./src/share/appGroupSharePort";
+import type { SharedPayload, SharePort, WorkspaceShare } from "./src/share/sharePayload";
 import { ShareTargetSheet } from "./src/share/ShareTargetSheet";
 import { useShareIntake } from "./src/share/useShareIntake";
 import { ErrorMessage, useColors } from "./src/ui";
@@ -51,7 +52,10 @@ function Navigation() {
 	const [offer, setOffer] = useState<SharedPayload | null>(null);
 	const [share, setShare] = useState<WorkspaceShare>();
 	const picker = useRef<string | null>(null);
-	const intake = useShareIntake({ ready: connectionState === "ready", onShare: setOffer });
+	// One App Group directory for the app's life: the intake reads shares from
+	// it and the workspace streams the files beside them from the same place.
+	const [sharePort] = useState<SharePort>(() => appGroupSharePort());
+	const intake = useShareIntake({ ready: connectionState === "ready", onShare: setOffer, port: sharePort });
 	const reportRoutes = useReportRoutes();
 	const colors = useColors();
 	const rootStackOptions = useRootStackOptions();
@@ -129,6 +133,7 @@ function Navigation() {
 							<WorkspaceScreen
 								{...props}
 								share={share}
+								sharePort={sharePort}
 								onSharePlaced={(id) => {
 									const front = navigationRef.getCurrentRoute();
 									finishShare(id);

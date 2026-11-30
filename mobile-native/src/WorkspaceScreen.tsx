@@ -7,7 +7,7 @@ import { type HubProfile, HubProfiles } from "./connection";
 import { HubWebView } from "./hubWeb/HubWebView";
 import { isWorkspacePath } from "./location";
 import type { Routes } from "./screens";
-import type { WorkspaceShare } from "./share/sharePayload";
+import type { SharePort, WorkspaceShare } from "./share/sharePayload";
 import { Button } from "./sheet/Grouped";
 import { ErrorMessage } from "./ui";
 
@@ -15,6 +15,8 @@ const hubs = new HubProfiles(SecureStore);
 type Props = NativeStackScreenProps<Routes, "Workspace"> & {
 	share?: WorkspaceShare;
 	onSharePlaced?(id: string): void;
+	/** The one App Group directory the app's intake and this workspace read. */
+	sharePort?: SharePort;
 };
 
 export function WorkspaceScreen(props: Props) {
@@ -23,7 +25,14 @@ export function WorkspaceScreen(props: Props) {
 	return <PairedWorkspace key={activeProfile.id} profile={activeProfile} {...props} />;
 }
 
-function PairedWorkspace({ profile, route, navigation, share, onSharePlaced }: Props & { profile: HubProfile }) {
+function PairedWorkspace({
+	profile,
+	route,
+	navigation,
+	share,
+	onSharePlaced,
+	sharePort,
+}: Props & { profile: HubProfile }) {
 	const [credential, setCredential] = useState<{ token: string; version: number } | null>(null);
 	const [failed, setFailed] = useState(false);
 	const [attempt, setAttempt] = useState(0);
@@ -78,6 +87,7 @@ function PairedWorkspace({ profile, route, navigation, share, onSharePlaced }: P
 			onHubMenu={openHub}
 			share={share?.hubId === profile.id ? share : undefined}
 			onSharePlaced={onSharePlaced}
+			sharePort={sharePort}
 		/>
 	);
 }

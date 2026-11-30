@@ -7,7 +7,7 @@ import type { WorkspaceScreen } from "./src/WorkspaceScreen";
 import { render, settleMicrotasks, unmountMountedTrees } from "./src/renderNative.testkit";
 import { answerFleetRead, fleetSession } from "./src/session/fleetTestUtils";
 import { share, sharePort } from "./src/share/shareTestkit";
-import type { SharePort } from "./src/share/sharePayload";
+import { type SharePort, shareFilesDirRelPath } from "./src/share/sharePayload";
 
 const harness = vi.hoisted(() => ({
 	connection: {} as Record<string, unknown>,
@@ -135,4 +135,52 @@ it("routes an incoming share through its picker target and waits for the matchin
 	});
 	expect(workspace().props.share).toBeUndefined();
 	expect(await port.list()).toHaveLength(0);
+});
+
+it("forwards a file-bearing share intact and removes its record and copied files on placement", async () => {
+	const file = {
+		relPath: `${shareFilesDirRelPath("files-in")}/photo.heic`,
+		name: "photo.heic",
+		mediaType: "image/heic",
+		size: 4,
+	};
+	const incoming = {
+		id: "files-in",
+		text: "",
+		createdAt: new Date(Date.UTC(2026, 10, 27)).toISOString(),
+		files: [file],
+	};
+	const port = sharePort([incoming], { [file.relPath]: "aGVpYw==" });
+	harness.port = port;
+	const tree = render(<App />);
+	await settleMicrotasks();
+	expect(port.fileUri?.(file.relPath)).not.toBeNull();
+
+	const start = tree.root.find(
+		(node) => node.props.accessibilityRole === "button" && node.props.accessibilityLabel === "New session",
+	);
+	await act(async () => {
+		start.props.onPress();
+		await settleMicrotasks();
+	});
+	const workspace = () => tree.root.find((node) => (node.type as string) === "WorkspaceShare");
+	expect(workspace().props.route).toMatchObject({
+		name: "Workspace",
+		params: { hubId: "hub-1", path: "/new" },
+	});
+	expect(workspace().props.share).toMatchObject({
+		id: "files-in",
+		hubId: "hub-1",
+		path: "/new",
+		files: [file],
+	});
+	expect(workspace().props.sharePort).toBe(port);
+
+	await act(async () => {
+		workspace().props.onSharePlaced("files-in");
+		await settleMicrotasks();
+	});
+	expect(workspace().props.share).toBeUndefined();
+	expect(await port.list()).toHaveLength(0);
+	expect(port.fileUri?.(file.relPath)).toBeNull();
 });

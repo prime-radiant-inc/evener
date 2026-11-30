@@ -1,13 +1,20 @@
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import type { AnyNotification, SearchResponse } from "@evener/appwire-client";
+import { type AnyNotification, formatBytes, type SearchResponse } from "@evener/appwire-client";
 import type { ReactTestRenderer } from "react-test-renderer";
 import { act } from "react-test-renderer";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ConversationClientLike } from "../conversation/services/conversation";
 import { answerFleetRead, type FleetShape, fleetSession } from "../session/fleetTestUtils";
-import { alertRequests, render, settleMicrotasks, unmountMountedTrees, until } from "../renderNative.testkit";
+import {
+	alertRequests,
+	render,
+	renderedText,
+	settleMicrotasks,
+	unmountMountedTrees,
+	until,
+} from "../renderNative.testkit";
 import { ShareTargetSheet } from "./ShareTargetSheet";
-import type { SharedPayload } from "./sharePayload";
+import type { SharedFile, SharedPayload } from "./sharePayload";
 
 const harness = vi.hoisted(() => ({
 	connection: {} as Record<string, unknown>,
@@ -19,7 +26,7 @@ vi.mock("react-native", async () => ({
 	...(await import("../renderNative.testkit")).nativeModuleMock(),
 	Linking: { getInitialURL: async () => null, addEventListener: () => ({ remove: () => {} }) },
 }));
-vi.mock("expo-file-system", () => ({ Paths: { appleSharedContainers: {} } }));
+vi.mock("expo-file-system", () => ({ Paths: { appleSharedContainers: {} }, File: class {}, Directory: class {} }));
 vi.mock("expo-sqlite/kv-store", () => ({
 	Storage: {
 		getItemSync: (key: string) => harness.kv.get(key) ?? null,
@@ -99,14 +106,24 @@ function connect(client: unknown, state = "ready") {
 
 const share: SharedPayload = { id: "share-1", text: "What I shared", createdAt: at(0) };
 
+function fileFor(id: string, name: string, size: number, mediaType = "image/jpeg"): SharedFile {
+	return { relPath: `share-files/${id}/${name}`, name, mediaType, size };
+}
+
+const photo = fileFor("share-2", "0-photo.jpg", 2 * 1024 * 1024);
+const report = fileFor("share-2", "1-report.pdf", 15 * 1024, "application/pdf");
+const fileOnlyShare: SharedPayload = { id: "share-2", text: "   ", createdAt: at(0), files: [photo, report] };
+const textShare: SharedPayload = { id: "share-3", text: "Look at this", createdAt: at(0), files: [photo] };
+
 function sheet(
 	navigation: { replace: ReturnType<typeof vi.fn>; goBack: ReturnType<typeof vi.fn> },
 	onChoose = vi.fn(),
+	item: SharedPayload = share,
 ) {
 	return (
 		<ShareTargetSheet
 			navigation={navigation as never}
-			route={{ key: "ShareTarget", name: "ShareTarget", params: { item: share } } as never}
+			route={{ key: "ShareTarget", name: "ShareTarget", params: { item } } as never}
 			onChoose={onChoose}
 		/>
 	);
@@ -127,6 +144,9 @@ const rowTitled = (tree: ReactTestRenderer, title: string) =>
 			typeof node.props.accessibilityLabel === "string" &&
 			(node.props.accessibilityLabel as string).startsWith(`${title},`),
 	);
+
+const nodesWithTestID = (tree: ReactTestRenderer, testID: string) =>
+	tree.root.findAll((node) => node.props.testID === testID);
 
 it("lists live sessions in attention order", async () => {
 	const { client } = hub();
@@ -160,6 +180,62 @@ it("starts a new session with the share when New session is chosen", async () =>
 	await settleMicrotasks();
 	act(() => tree.root.find((node) => node.props.testID === "share-new-session").props.onPress());
 	expect(onChoose).toHaveBeenCalledWith("hub-1", "/new", share);
+});
+
+it("summarizes a file-only share with names and sizes", async () => {
+	const { client } = hub();
+	connect(client);
+	const tree = render(sheet({ replace: vi.fn(), goBack: vi.fn() }, vi.fn(), fileOnlyShare));
+	await settleMicrotasks();
+	expect(nodesWithTestID(tree, "share-files-summary")).toHaveLength(1);
+	const rendered = renderedText(tree);
+	for (const file of fileOnlyShare.files ?? []) {
+		expect(rendered).toContain(file.name);
+		expect(rendered).toContain(formatBytes(file.size));
+	}
+});
+
+it("shows both the text and the file summary for a mixed share", async () => {
+	const { client } = hub();
+	connect(client);
+	const tree = render(sheet({ replace: vi.fn(), goBack: vi.fn() }, vi.fn(), textShare));
+	await settleMicrotasks();
+	expect(nodesWithTestID(tree, "share-text-preview")).toHaveLength(1);
+	expect(nodesWithTestID(tree, "share-files-summary")).toHaveLength(1);
+	const rendered = renderedText(tree);
+	expect(rendered).toContain(textShare.text);
+	for (const file of textShare.files ?? []) {
+		expect(rendered).toContain(file.name);
+		expect(rendered).toContain(formatBytes(file.size));
+	}
+});
+
+it("omits the text block for a file-only share", async () => {
+	const { client } = hub();
+	connect(client);
+	const tree = render(sheet({ replace: vi.fn(), goBack: vi.fn() }, vi.fn(), fileOnlyShare));
+	await settleMicrotasks();
+	expect(nodesWithTestID(tree, "share-text-preview")).toHaveLength(0);
+	expect(nodesWithTestID(tree, "share-files-summary")).toHaveLength(1);
+});
+
+it("shows no file summary for a text-only share", async () => {
+	const { client } = hub();
+	connect(client);
+	const tree = render(sheet({ replace: vi.fn(), goBack: vi.fn() }));
+	await settleMicrotasks();
+	expect(nodesWithTestID(tree, "share-text-preview")).toHaveLength(1);
+	expect(nodesWithTestID(tree, "share-files-summary")).toHaveLength(0);
+});
+
+it("forwards the share's files when a new session is chosen", async () => {
+	const { client } = hub();
+	connect(client);
+	const onChoose = vi.fn();
+	const tree = render(sheet({ replace: vi.fn(), goBack: vi.fn() }, onChoose, fileOnlyShare));
+	await settleMicrotasks();
+	act(() => tree.root.find((node) => node.props.testID === "share-new-session").props.onPress());
+	expect(onChoose).toHaveBeenCalledWith("hub-1", "/new", fileOnlyShare);
 });
 
 it("searches with the Board's backend and offers a past result", async () => {
@@ -224,7 +300,7 @@ it("releases the intake when the sheet closes without choosing", async () => {
 	expect(onClosed).toHaveBeenCalledTimes(1);
 });
 
-it("discards the share only when the confirmation says so", async () => {
+it("discards the share only when the destructive confirmation is pressed", async () => {
 	const { client } = hub();
 	connect(client);
 	const navigation = { replace: vi.fn(), goBack: vi.fn(), setOptions: vi.fn() };
@@ -232,7 +308,7 @@ it("discards the share only when the confirmation says so", async () => {
 	render(
 		<ShareTargetSheet
 			navigation={navigation as never}
-			route={{ key: "ShareTarget", name: "ShareTarget", params: { item: share } } as never}
+			route={{ key: "ShareTarget", name: "ShareTarget", params: { item: fileOnlyShare } } as never}
 			onChoose={vi.fn()}
 			onDiscarded={onDiscarded}
 		/>,
@@ -241,8 +317,10 @@ it("discards the share only when the confirmation says so", async () => {
 	const cancel = navigation.setOptions.mock.calls.at(-1)?.[0]?.headerLeft as () => { props: { onPress(): void } };
 	act(() => cancel().props.onPress());
 	const request = alertRequests.at(-1);
-	expect(request?.buttons?.map((button) => button.text)).toEqual(["Keep share", "Discard share"]);
-	act(() => request?.buttons?.[1]?.onPress?.());
-	expect(onDiscarded).toHaveBeenCalledWith(share);
+	const discard = request?.buttons?.find((button) => button.style === "destructive");
+	expect(request?.buttons).toHaveLength(2);
+	expect(discard).toBeDefined();
+	act(() => discard?.onPress?.());
+	expect(onDiscarded).toHaveBeenCalledWith(fileOnlyShare);
 	expect(navigation.goBack).toHaveBeenCalled();
 });

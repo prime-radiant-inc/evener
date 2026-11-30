@@ -6,6 +6,7 @@ import {
   imageMarkerNumbersOf,
   markerNumbersOf,
   mergeDraftText,
+  parseAttachmentMarkerKey,
   type TextSplice,
   validMarkerRanges,
 } from "@evener/appwire-client";
@@ -90,6 +91,11 @@ function recoveryCompositionFingerprint(composition: RecoveryComposition): strin
   });
 }
 type SelectionMeta = { commandNames: string[]; mentions: ComposerMention[] | undefined };
+
+/** A file-bearing iPhone share whose staged tiles still live only in this
+ * page's memory. iOS keeps its App Group copy until the turn commits durably,
+ * so this record names the share and the marker keys it staged. */
+type PendingFileShare = { id: string; path: string; keys: ReadonlySet<string> };
 
 export interface ComposerSourceSnapshot {
   text: string;
@@ -185,6 +191,18 @@ export interface ComposerSourceState {
   claimDraftRevision(): void;
   persistDraft(text: string): void;
   placeShare(id: string, text: string): boolean;
+  /** Whether this source already ingested a file-bearing share, so a
+   * redelivery of the same id neither stages duplicates nor repeats its
+   * rejection feedback. */
+  hasAcceptedFileShare(id: string): boolean;
+  /** Records a file-bearing share's staged marker keys. An empty key set (every
+   * file was refused synchronously) still marks the id accepted but leaves no
+   * pending entry, so no acknowledgement is ever owed for it. */
+  acceptFileShare(id: string, path: string, keys: ReadonlySet<string>): void;
+  /** Retires the pending file shares whose staged markers rode `items` and
+   * returns the ids iOS may now release. Matching is by marker number, so a
+   * staged image that fell back to a file at the same number still matches. */
+  settleSubmittedFileShares(items: readonly PendingAttachment[]): { id: string; path: string }[];
   /** `splice` is the exact span the caller's own edit replaced, when it knows
    * it. Passing it keeps a marker the edit did not touch from being read as
    * spliced through (see TextEditor.write). */
@@ -369,6 +387,8 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
   // legacy number-only reading, because for it a number really is all the
   // provenance there is.
   const positionedStagedMarkers = new Set<string>();
+  const acceptedFileShareIds = new Set<string>();
+  let pendingFileShares: PendingFileShare[] = [];
   let recoveryWrites: Promise<void> = Promise.resolve();
   let recoveryOperations: Promise<void> = Promise.resolve();
   let recoveryOperationHeld = false;
@@ -1293,6 +1313,27 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
       markRestore();
       return true;
     },
+    hasAcceptedFileShare(id) {
+      return acceptedFileShareIds.has(id);
+    },
+    acceptFileShare(id, path, keys) {
+      if (disposed) return;
+      acceptedFileShareIds.add(id);
+      if (keys.size === 0) return;
+      if (!pendingFileShares.some((share) => share.id === id))
+        pendingFileShares.push({ id, path, keys: new Set(keys) });
+    },
+    settleSubmittedFileShares(items) {
+      const submittedMarkers = new Set(items.map((item) => item.marker));
+      const settled = pendingFileShares
+        .filter((share) => [...share.keys].some((key) => submittedMarkers.has(parseAttachmentMarkerKey(key).marker)))
+        .map((share) => ({ id: share.id, path: share.path }));
+      if (settled.length > 0) {
+        const retired = new Set(settled.map((share) => share.id));
+        pendingFileShares = pendingFileShares.filter((share) => !retired.has(share.id));
+      }
+      return settled;
+    },
     writeDraft,
     compositionOwnerId,
     runRecoveryOperation,
@@ -1360,6 +1401,8 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
     dispose() {
       if (disposed) return;
       disposed = true;
+      acceptedFileShareIds.clear();
+      pendingFileShares = [];
       cancelCleanupRetry();
       boundEditor = null;
       recoveryWriteVersionRef.current += 1;

@@ -1,11 +1,30 @@
+import { MAX_ATTACHMENTS } from "@evener/appwire-client";
 import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 import { isTextEntryTarget } from "../keybindings/dispatcher";
+import { base64ToBytes } from "../stores/attachmentHydration";
 import { navigate, refParam, urlToPane } from "./routing";
 import { openSessionByRef } from "./sessionPlacement";
 
 export const FLOATING_WEB_LAYER = ':is([data-focus-layer], [aria-modal="true"], [role="listbox"])';
 export const MODAL_WEB_LAYER = '[aria-modal="true"]';
 const NEEDS_YOU_PATH = "/?attention=needs-you";
+/** The native side sends one file chunk per message. A share with more chunks
+ * than this is malformed, and accepting it would let a bad sender pin an
+ * unbounded array of strings in memory. */
+const MAX_SHARE_CHUNKS = 64;
+
+interface ShareFileAssembly {
+  name: string;
+  mediaType: string;
+  chunkCount: number;
+  chunks: (string | undefined)[];
+}
+
+interface ShareAssembly {
+  id: string;
+  text: string;
+  files: ShareFileAssembly[];
+}
 
 function containsLayer(node: Node, selector: string): boolean {
   return node instanceof Element && (node.matches(selector) || node.querySelector(selector) !== null);
@@ -59,7 +78,7 @@ export interface IPhoneHeader {
 export type IPhoneHeaderAction = NonNullable<IPhoneHeader["leading"]> | "find" | "overview";
 
 type HostMessage =
-  | { type: "ready"; capabilities: ("incomingShare" | "needsYouNavigation")[] }
+  | { type: "ready"; capabilities: ("incomingShare" | "incomingShareFiles" | "needsYouNavigation")[] }
   | { type: "hubMenu" }
   | { type: "appearance"; dark: boolean }
   | { type: "sessionHeader"; header: IPhoneHeader | null }
@@ -144,6 +163,13 @@ export function iPhoneCommand(event: MessageEvent): {
   action?: unknown;
   glass?: unknown;
   edgeToolbar?: unknown;
+  fileCount?: unknown;
+  index?: unknown;
+  chunkIndex?: unknown;
+  chunkCount?: unknown;
+  name?: unknown;
+  mediaType?: unknown;
+  data?: unknown;
 } | null {
   // WebKit dispatches the native command directly on this window. Messages
   // posted by another document carry its origin and window.
@@ -157,27 +183,121 @@ export function iPhoneCommand(event: MessageEvent): {
 }
 
 /** Only the focused composer's document may accept a share addressed by the picker. */
-export function useIPhoneShare(path: string | null, place: (id: string, text: string) => void): void {
+export function useIPhoneShare(path: string | null, place: (id: string, text: string, files: File[]) => void): void {
   const onShare = useEffectEvent(place);
   useEffect(() => {
     if (!path || !iPhoneHost()) return;
+    // One share's chunks at a time, so a redelivered or superseded id cannot
+    // mix files from two sends. A later shareBegin replaces a stale buffer.
+    let assembly: ShareAssembly | null = null;
+    const clear = () => {
+      assembly = null;
+    };
+    const addressee = (command: { path?: unknown; id?: unknown }) =>
+      command.path === path && window.location.pathname === path && typeof command.id === "string" && command.id !== "";
     const receive = (event: MessageEvent) => {
       const command = iPhoneCommand(event);
-      if (
-        command?.type !== "shareText" ||
-        command.path !== path ||
-        window.location.pathname !== path ||
-        typeof command.id !== "string" ||
-        !command.id ||
-        typeof command.text !== "string" ||
-        !command.text.trim()
-      )
+      if (!command) return;
+      if (command.type === "shareText") {
+        if (!addressee(command) || typeof command.text !== "string" || !command.text.trim()) return;
+        onShare(command.id as string, command.text, []);
         return;
-      onShare(command.id, command.text);
+      }
+      if (!addressee(command)) return;
+      if (command.type === "shareBegin") {
+        const { fileCount } = command;
+        if (
+          typeof command.text !== "string" ||
+          typeof fileCount !== "number" ||
+          !Number.isInteger(fileCount) ||
+          fileCount < 1 ||
+          fileCount > MAX_ATTACHMENTS
+        )
+          return;
+        assembly = {
+          id: command.id as string,
+          text: command.text,
+          files: Array.from({ length: fileCount }, () => ({
+            name: "",
+            mediaType: "",
+            chunkCount: 0,
+            chunks: [],
+          })),
+        };
+        return;
+      }
+      if (!assembly || assembly.id !== command.id) return;
+      if (command.type === "shareAbort") {
+        clear();
+        return;
+      }
+      if (command.type === "shareFileChunk") {
+        const { index, chunkIndex, chunkCount, name, mediaType, data } = command;
+        if (
+          typeof index !== "number" ||
+          !Number.isInteger(index) ||
+          index < 0 ||
+          index >= assembly.files.length ||
+          typeof chunkCount !== "number" ||
+          !Number.isInteger(chunkCount) ||
+          chunkCount < 1 ||
+          chunkCount > MAX_SHARE_CHUNKS ||
+          typeof chunkIndex !== "number" ||
+          !Number.isInteger(chunkIndex) ||
+          chunkIndex < 0 ||
+          chunkIndex >= chunkCount ||
+          typeof name !== "string" ||
+          typeof mediaType !== "string" ||
+          typeof data !== "string"
+        )
+          return;
+        const file = assembly.files[index];
+        if (!file) return;
+        if (file.chunkCount !== 0 && file.chunkCount !== chunkCount) {
+          // Sender disagreement about one file's shape makes the whole share
+          // ambiguous; drop it rather than assemble mixed chunks.
+          clear();
+          return;
+        }
+        if (file.chunkCount === 0) {
+          file.chunkCount = chunkCount;
+          file.chunks = new Array<string | undefined>(chunkCount);
+        }
+        file.chunks[chunkIndex] = data;
+        file.name = name;
+        file.mediaType = mediaType;
+        return;
+      }
+      if (command.type === "shareCommit") {
+        const pending = assembly;
+        clear();
+        if (!pending) return;
+        const files: File[] = [];
+        try {
+          for (const file of pending.files) {
+            if (
+              file.chunkCount < 1 ||
+              file.chunks.length !== file.chunkCount ||
+              file.chunks.some((chunk) => chunk === undefined)
+            )
+              return;
+            const bytes = base64ToBytes(file.chunks.join(""));
+            files.push(new File([bytes], file.name || "file", { type: file.mediaType || "application/octet-stream" }));
+          }
+        } catch {
+          // Malformed base64 discards the buffer; a partial share must never
+          // reach the composer as silent truncation.
+          return;
+        }
+        onShare(pending.id, pending.text, files);
+      }
     };
     window.addEventListener("message", receive);
     tellIPhoneHost({ type: "shareTarget", path });
-    return () => window.removeEventListener("message", receive);
+    return () => {
+      window.removeEventListener("message", receive);
+      clear();
+    };
   }, [path]);
 }
 
@@ -262,7 +382,7 @@ export function connectIPhoneHost(openNeedsYou: () => void): (() => void) | unde
   document.addEventListener("input", onInput);
   const onMessage = (event: MessageEvent) => receiveHostCommand(event, openNeedsYou);
   window.addEventListener("message", onMessage);
-  tellIPhoneHost({ type: "ready", capabilities: ["incomingShare", "needsYouNavigation"] });
+  tellIPhoneHost({ type: "ready", capabilities: ["incomingShare", "incomingShareFiles", "needsYouNavigation"] });
   trackEditor(document.activeElement);
   reportModal();
   return () => {

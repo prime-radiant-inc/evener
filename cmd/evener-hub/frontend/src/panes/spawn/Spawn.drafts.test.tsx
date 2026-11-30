@@ -1503,3 +1503,112 @@ test("a remounted draft still shows the path-validation error stored with its in
   expect(completionDraft("/tmp/remount-validation-a").fields.getState().advancedOverrides).toEqual({});
   expect(await screen.findByText("remount-a-invalid")).toBeTruthy();
 });
+
+function deliverSharedFile(
+  path: string,
+  id: string,
+  text: string,
+  file: { name: string; mediaType: string; data: string },
+): void {
+  const deliver = (message: Record<string, unknown>) =>
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(message) }));
+    });
+  deliver({ type: "shareBegin", path, id, text, fileCount: 1 });
+  deliver({
+    type: "shareFileChunk",
+    path,
+    id,
+    index: 0,
+    chunkIndex: 0,
+    chunkCount: 1,
+    name: file.name,
+    mediaType: file.mediaType,
+    data: file.data,
+  });
+  deliver({ type: "shareCommit", path, id });
+}
+
+function sharePlacedMessages(postMessage: ReturnType<typeof vi.fn>): unknown[] {
+  return postMessage.mock.calls
+    .map(([raw]) => JSON.parse(raw as string))
+    .filter((message) => message.type === "sharePlaced");
+}
+
+test("a file-only share stages its file and acknowledges only when the new session starts", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-file-only");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+
+  deliverSharedFile("/new", "file-only-share", "", {
+    name: "notes.txt",
+    mediaType: "text/plain",
+    data: btoa("shared bytes"),
+  });
+  await screen.findByTestId("attachment-file");
+  expect(screen.getByText("notes.txt")).toBeTruthy();
+  expect(completionDraft("/tmp/share-file-only").fields.getState()).toMatchObject({
+    shareId: "file-only-share",
+    shareHasFiles: true,
+    shareText: null,
+    shareStart: null,
+  });
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+  await act(async () => started.resolve(startResponse("local:abc123")));
+  await waitFor(() =>
+    expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "file-only-share" }]),
+  );
+});
+
+test("a text-and-file share stages both and acknowledges the share only when the new session starts", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-with-text");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+
+  deliverSharedFile("/new", "text-file-share", "extension-content", {
+    name: "notes.txt",
+    mediaType: "text/plain",
+    data: btoa("shared bytes"),
+  });
+  await screen.findByTestId("attachment-file");
+  expect(promptField().textContent).toContain("extension-content");
+  expect(screen.getByText("notes.txt")).toBeTruthy();
+  expect(completionDraft("/tmp/share-with-text").fields.getState()).toMatchObject({
+    shareId: "text-file-share",
+    shareHasFiles: true,
+    shareText: "extension-content",
+  });
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+  await act(async () => started.resolve(startResponse("local:def456")));
+  await waitFor(() =>
+    expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "text-file-share" }]),
+  );
+});

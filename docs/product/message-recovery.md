@@ -178,9 +178,13 @@ The iPhone runs the browser composer in the saved hub’s persistent WebKit
 profile. Its draft, queue, and recovery controls follow the browser contracts
 above. The app does not import or dispatch work from the retired iPhone editor.
 An incoming share stays in the App Group until its destination saves the text
-in a conversation draft or starts the new session with it. In the launcher, editing a share and
-choosing another project carries the edited text along. Replacing the launch
-prompt from the command palette leaves the original share pending.
+in a conversation draft or starts the new session with it. A share carrying
+files or images stays longer: the destination conversation acknowledges it only
+once the turn is committed to the durable outbox, and the launcher only once the
+new session starts with those files, because the staged bytes live in the page
+until then. In the launcher, editing a share and choosing another project
+carries the edited text and its staged files along. Replacing the launch prompt
+from the command palette leaves the original share pending.
 Choosing a hub that cannot receive the share leaves the item pending on the
 phone and prompts for an update to that hub.
 An existing conversation saves the proposed draft before displaying the shared
