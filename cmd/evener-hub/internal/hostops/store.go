@@ -1259,7 +1259,7 @@ var (
 	attestationKeys = []string{"operator", "statement", "recordId", "boundaryRef", "observedAt", "unattributed"}
 	resultKeys      = []string{"ok", "message", "diagnostic"}
 	diagnosticKeys  = []string{"code", "summary", "detail", "heal"}
-	healKeys        = []string{"kind", "label", "targetPath", "channel"}
+	healKeys        = []string{"kind", "targetPath"}
 	progressKeys    = []string{"ts", "message"}
 )
 

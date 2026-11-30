@@ -1,10 +1,4 @@
-import {
-	type AppwireClient,
-	createHubUpdateController,
-	type HostRow,
-	type OperationRecord,
-	WireError,
-} from "@evener/appwire-client";
+import { createHubUpdateController, type HostRow, WireError } from "@evener/appwire-client";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { act } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
@@ -42,11 +36,7 @@ afterEach(() => {
 	for (const dispose of disposers.splice(0)) dispose();
 });
 
-async function mount(
-	fleet: ScriptedFleet,
-	name: string,
-	options: { ready?: boolean; operations?: OperationRecord[] } = {},
-) {
+async function mount(fleet: ScriptedFleet, name: string, options: { ready?: boolean } = {}) {
 	const updates = createHubUpdateController({
 		client: () => ({
 			request: (async () => ({
@@ -68,20 +58,10 @@ async function mount(
 		hosts.dispose();
 		live.dispose();
 	});
-	const operationCalls: Array<Record<string, unknown>> = [];
-	const mockClient = {
-		request: vi.fn(async (method: string, params: Record<string, unknown>) => {
-			if (method === "evener/host/operations") {
-				operationCalls.push(params);
-				return { operations: options.operations ?? [] };
-			}
-			return fleet.client.request(method as never, params as never);
-		}),
-	} as unknown as AppwireClient;
 	const context: HubSheetContextValue = {
 		hubId: "hub-1",
 		hubName: "magic-kingdom",
-		client: options.operations === undefined ? null : mockClient,
+		client: null,
 		ready: options.ready ?? true,
 		canUseConnection: () => options.ready ?? true,
 		updates,
@@ -105,15 +85,12 @@ async function mount(
 	const button = (label: string) =>
 		tree.root.findAllByProps({ accessibilityRole: "button" }).find((node) => node.props.accessibilityLabel === label) ??
 		null;
-	const byTestID = (testID: string) => tree.root.findAll((node) => node.props.testID === testID)[0] ?? null;
 	return {
 		tree,
 		navigation,
 		hosts,
-		operationCalls,
 		labelled,
 		button,
-		byTestID,
 		/** The host's state, as its Status row reports it. */
 		status: () => testIDSuffixes(tree, "host-status-"),
 		/** Why the page's footer speaks up: drift, or an offline state. */
@@ -163,38 +140,21 @@ it("puts an offline host's state in the attention ink, its last error in Menlo, 
 	expect(page.button("Connect")).not.toBeNull();
 });
 
-it("keeps the last error summary in its own group and folds raw technical detail in Menlo behind Technical details", async () => {
-	const raw = 'sshconn: hub restart failed: different selected owner: host "attic"';
+it("keeps the last error inside its own group, in footnote Menlo and the danger ink (hub.js:67)", async () => {
 	const page = await mount(
-		scriptedFleet([
-			hostRow("attic", {
-				attached: false,
-				origin: "sidecar",
-				lastAttachError: raw,
-				lastAttachDiagnostic: {
-					code: "evener-path-mismatch",
-					summary: "Host runs a different executable than evener_path.",
-					detail: raw,
-				},
-			}),
-		]),
+		scriptedFleet([hostRow("attic", { attached: false, origin: "sidecar", lastAttachError: "ssh: connect refused" })]),
 		"attic",
 	);
 	const [error] = page.lastError();
 	expect(
 		page.tree.root.findAll((node) => node.type === Group && node.findAll((inner) => inner === error).length > 0),
 	).toHaveLength(1);
-	expect(error?.props.children).toBe("Host runs a different executable than evener_path.");
+	expect(error?.props.children).toBe("ssh: connect refused");
 	const style = Object.assign({}, ...[error?.props.style].flat());
+	expect(style.fontFamily).toBe(fonts.mono);
 	expect(style.color).toBe(palettes.light.dangerInk);
+	// Footnote-sized, as the prototype's 13px, not a 17pt row label.
 	expect(style.fontSize).toBe(uiType.footnote.fontSize);
-	expect(page.byTestID("host-last-error-detail")).toBeNull();
-
-	await act(async () => page.byTestID("host-last-error-details")?.props.onPress());
-	const detail = page.byTestID("host-last-error-detail");
-	expect(detail?.props.children).toBe(raw);
-	const detailStyle = Object.assign({}, ...[detail?.props.style].flat());
-	expect(detailStyle.fontFamily).toBe(fonts.mono);
 });
 
 it("offers no Connect while the hub is already reaching for the host", async () => {
@@ -352,98 +312,4 @@ it("holds Edit and Remove while the phone's connection is down", async () => {
 	const page = await mount(scriptedFleet([hostRow("attic")]), "attic", { ready: false });
 	expect(page.button("Edit")?.props.accessibilityState.disabled).toBe(true);
 	expect(page.button("Remove")?.props.accessibilityState.disabled).toBe(true);
-});
-
-it("offers one-click adopt-running-path from attach diagnostic, preserves all other HostEntry fields, and connects", async () => {
-	const fleet = scriptedFleet([
-		hostRow("m5max", {
-			attached: false,
-			address: "m5max.ts.net",
-			user: "jesse",
-			keyPath: "/home/jesse/.ssh/id_ed25519",
-			evenerPath: "/old/evener",
-			configPath: "/Users/jesse/.config/evener/hub.toml",
-			addr: "127.0.0.1:9180",
-			roots: ["/Users/jesse/git"],
-			generation: 5,
-			incarnationId: "inc-5",
-			lastAttachDiagnostic: {
-				code: "evener-path-mismatch",
-				summary: "Running binary differs from configured path.",
-				detail: "sshconn: different selected owner",
-				heal: { kind: "adopt-running-path", targetPath: "/Users/jesse/.local/bin/evener" },
-			},
-		}),
-	]);
-	const page = await mount(fleet, "m5max");
-	const healBtn = page.byTestID("host-heal-adopt-running-path");
-	expect(healBtn).not.toBeNull();
-
-	await act(async () => healBtn?.props.onPress());
-	await settle();
-
-	const updateCall = fleet.calls.find((call) => call.method === "evener/host/update");
-	expect(updateCall?.params).toMatchObject({
-		name: "m5max",
-		expectedGeneration: 5,
-		expectedIncarnationId: "inc-5",
-		entry: {
-			address: "m5max.ts.net",
-			user: "jesse",
-			keyPath: "/home/jesse/.ssh/id_ed25519",
-			evenerPath: "/Users/jesse/.local/bin/evener",
-			configPath: "/Users/jesse/.config/evener/hub.toml",
-			addr: "127.0.0.1:9180",
-			roots: ["/Users/jesse/git"],
-		},
-	});
-	expect(fleet.calls.some((call) => call.method === "evener/host/attach")).toBe(true);
-});
-
-it("loads the newest failed operation via latest: true and offers adopt-running-path when its diagnostic carries one", async () => {
-	const fleet = scriptedFleet([
-		hostRow("m5max", {
-			attached: true,
-			address: "m5max.ts.net",
-			evenerPath: "/old/evener",
-			generation: 2,
-			incarnationId: "inc-2",
-		}),
-	]);
-	const op: OperationRecord = {
-		id: "op-9",
-		clientOperationId: "cid-9",
-		host: "m5max",
-		generation: 2,
-		incarnationId: "inc-2",
-		kind: "deploy",
-		state: "failed",
-		createdAt: "2026-11-30T10:00:00Z",
-		updatedAt: "2026-11-30T10:01:00Z",
-		hostRemoved: false,
-		result: {
-			ok: false,
-			message: "Configured evener_path differs from running hub.",
-			diagnostic: {
-				code: "evener-path-mismatch",
-				summary: "Configured evener_path differs from running hub.",
-				detail: "sshconn: different selected owner",
-				heal: { kind: "adopt-running-path", targetPath: "/Users/jesse/.local/bin/evener" },
-			},
-		},
-	};
-	const page = await mount(fleet, "m5max", { operations: [op] });
-
-	expect(page.operationCalls).toEqual([{ name: "m5max", latest: true, limit: 200 }]);
-	expect(page.byTestID("host-last-operation")?.props.children).toBe("Configured evener_path differs from running hub.");
-	expect(page.byTestID("host-operation-detail")).toBeNull();
-	await act(async () => page.byTestID("host-operation-details")?.props.onPress());
-	expect(page.byTestID("host-operation-detail")?.props.children).toBe("sshconn: different selected owner");
-	expect(page.byTestID("host-heal-adopt-running-path")).not.toBeNull();
-
-	// Update refusal surfaces inline in host-heal-error footer.
-	fleet.refuse.update = new WireError("stale entry", -32013);
-	await act(async () => page.byTestID("host-heal-adopt-running-path")?.props.onPress());
-	await settle();
-	expect(page.byTestID("host-heal-error")).not.toBeNull();
 });

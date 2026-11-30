@@ -1714,9 +1714,7 @@ Underlying Go kind: `struct` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `kind` | string |  |  |
-| `label` | string | yes |  |
 | `targetPath` | string | yes |  |
-| `channel` | string | yes |  |
 
 
 ### `HostListResponse`

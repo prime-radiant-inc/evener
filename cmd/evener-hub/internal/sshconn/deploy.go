@@ -360,9 +360,18 @@ func (m *Manager) fixedArtifactTarget() (goos, goarch string, ok bool) {
 // WillPush reports whether deploy will push a binary directly onto the
 // resolved target rather than falling back to the cross-platform installer
 // script (which can replace a configured alias symlink with a link into its
-// own install prefix).
+// own install prefix). An explicit -deploy-binary stays on the push path so a
+// wrong-platform artifact refuses terminally with ErrDeployArtifactUnusable
+// instead of falling back to the published installer.
 func (m *Manager) WillPush(facts Preflight) bool {
-	if !m.canBuild() || m.ownExecutableCannotServe(facts) {
+	return m.canBuild() && !m.ownExecutableCannotServe(facts)
+}
+
+// CanPushTarget reports whether this manager's push source can serve facts'
+// OS/architecture for plan-time strategy selection, honoring fixed
+// -deploy-binary target metadata in addition to WillPush.
+func (m *Manager) CanPushTarget(facts Preflight) bool {
+	if !m.WillPush(facts) {
 		return false
 	}
 	if targetOS, targetArch, ok := m.fixedArtifactTarget(); ok {

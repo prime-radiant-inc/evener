@@ -1586,9 +1586,7 @@ export interface HostForwardedResult {
 
 export interface HostHealAction {
   kind: string;
-  label?: string;
   targetPath?: string;
-  channel?: string;
 }
 
 export interface HostListResponse {

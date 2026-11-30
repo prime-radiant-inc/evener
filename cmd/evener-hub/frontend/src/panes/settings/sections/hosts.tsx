@@ -699,11 +699,8 @@ function HostDiagnosticNotice({ diagnostic, disclosureId, reason, action }: Host
   );
 }
 
-/** healLabel prefers the hub's own label hint; fallbacks keep every kind
- * actionable on a hub that omits it. */
+/** healLabel maps each closed HostHealAction kind to its button copy. */
 function healLabel(heal: HostHealAction): string {
-  const label = heal.label ?? "";
-  if (label !== "") return label;
   switch (heal.kind) {
     case "adopt-running-path":
       return "Adopt running path";
@@ -818,6 +815,17 @@ function HealActionButton({
       }
       const installable = check.installAvailable ?? check.updateAvailable;
       if (!installable) {
+        const responseCheckError = (check.checkError ?? "").trim();
+        if (check.restartPending && check.restartSupported) {
+          await hubUpdateStore.getState().restart();
+          const refusal = hubUpdateFailureRefusal(hubUpdateStore.getState(), false);
+          if (refusal !== null) onRefused(refusal);
+          return;
+        }
+        if (responseCheckError !== "") {
+          onRefused({ kind: "unknown", message: responseCheckError });
+          return;
+        }
         if (check.restartPending) {
           await hubUpdateStore.getState().restart();
           const refusal = hubUpdateFailureRefusal(hubUpdateStore.getState(), false);

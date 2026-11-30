@@ -2736,23 +2736,58 @@ func TestResolveRunningExecutable(t *testing.T) {
 		}
 	})
 
-	t.Run("WillPush honors fixed DeployTargetOS and DeployTargetArch", func(t *testing.T) {
-		m := newTestManager(t, testRegistry(t, host), &fakeRunner{}, Options{
-			BuildBinary:      func(context.Context, string, string, string) error { return nil },
+	t.Run("CanPushTarget honors fixed DeployTargetOS and DeployTargetArch while deploy still refuses wrong-platform explicit binary instead of falling back to installer", func(t *testing.T) {
+		buildCalled := false
+		installerCalled := false
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			cmd := strings.Join(argv, " ")
+			remote := argv[len(argv)-1]
+			switch {
+			case strings.Contains(cmd, "install") || strings.Contains(cmd, "sh -s"):
+				installerCalled = true
+				return nil, fmt.Errorf("unexpected installer fallback: %s", cmd)
+			case strings.Contains(remote, "command -v evener"):
+				return []byte("/Users/jesse/.local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve"):
+				return []byte("/Users/jesse/.local/bin/evener\n"), nil
+			case strings.Contains(cmd, "launch-check"):
+				return []byte(`{"hub_endpoint_schema":1,"protocol":"evener-appwire-v7","version":"oldsha","launch_flags":["api-log"]}`), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", cmd)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{
+			BuildBinary: func(_ context.Context, goos, goarch, _ string) error {
+				buildCalled = true
+				return fmt.Errorf("%w: artifact targets linux/amd64, host needs %s/%s", ErrDeployArtifactUnusable, goos, goarch)
+			},
 			DeployTargetOS:   "linux",
 			DeployTargetArch: "amd64",
 		})
-		if !m.WillPush(Preflight{OS: "linux", Arch: "amd64"}) {
-			t.Fatal("WillPush(matching fixed target) = false, want true")
+		if !m.CanPushTarget(Preflight{OS: "linux", Arch: "amd64"}) {
+			t.Fatal("CanPushTarget(matching fixed target) = false, want true")
 		}
-		if m.WillPush(Preflight{OS: "darwin", Arch: "arm64"}) {
-			t.Fatal("WillPush(mismatched fixed target) = true, want false")
+		if m.CanPushTarget(Preflight{OS: "darwin", Arch: "arm64"}) {
+			t.Fatal("CanPushTarget(mismatched fixed target) = true, want false")
+		}
+		if !m.WillPush(Preflight{OS: "darwin", Arch: "arm64"}) {
+			t.Fatal("WillPush(mismatched explicit -deploy-binary) = false, want true so shared deploy refuses with ErrDeployArtifactUnusable instead of running installer")
 		}
 		if m.PushesOwnExecutable() {
 			t.Fatal("PushesOwnExecutable = true for explicit -deploy-binary, want false")
 		}
 		if !m.HasExplicitDeploySource() {
 			t.Fatal("HasExplicitDeploySource = false for explicit -deploy-binary, want true")
+		}
+		_, err := m.deployWithSpec(context.Background(), host, Preflight{Host: host.Name, OS: "darwin", Arch: "arm64", Home: "/Users/jesse"}, nil, nil, DeployTargetSpec{})
+		if !errors.Is(err, ErrDeployArtifactUnusable) {
+			t.Fatalf("deployWithSpec(mismatched explicit binary) = %v, want ErrDeployArtifactUnusable", err)
+		}
+		if !buildCalled {
+			t.Fatal("BuildBinary was not invoked to enforce explicit artifact target refusal")
+		}
+		if installerCalled {
+			t.Fatal("shared deploy path fell back to remote installer despite explicit -deploy-binary")
 		}
 	})
 }

@@ -346,9 +346,7 @@ func validateResult(result *Result, what string) error {
 			field string
 		}{
 			{heal.Kind, "heal.kind"},
-			{heal.Label, "heal.label"},
 			{heal.TargetPath, "heal.targetPath"},
-			{heal.Channel, "heal.channel"},
 		} {
 			if !utf8.ValidString(text.value) {
 				return fmt.Errorf("%w: %s carries a diagnostic %s that is not valid UTF-8",

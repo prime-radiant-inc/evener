@@ -459,7 +459,7 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.checkInstalledProtocol = manager.CheckInstalledProtocol
 		m.cfg.validateEndpointConfig = manager.ValidateEndpointConfig
 		m.cfg.isServiceManaged = manager.HostServiceManaged
-		m.cfg.willPush = manager.WillPush
+		m.cfg.willPush = manager.CanPushTarget
 		m.cfg.resolveRemotePath = manager.ResolveRemotePath
 		m.cfg.markInPlaceDispatched = manager.MarkInPlaceRestartDispatched
 		m.cfg.clearPendingRestart = manager.ClearPendingRestartForOperation

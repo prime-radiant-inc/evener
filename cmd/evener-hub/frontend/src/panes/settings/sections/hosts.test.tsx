@@ -3370,6 +3370,76 @@ test("update-controller heal surfaces already-up-to-date refusal on the host she
   await waitFor(() => expect(refusalReasons(sheet)).toContain("unknown"));
 });
 
+test("update-controller heal surfaces response checkError inline and still restarts when a build is staged locally", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rpcOrder: string[] = [];
+  let restartPending = false;
+
+  resetHubUpdateStoreForTests({
+    fetchImpl: (async () => ({
+      ok: true,
+      json: async () => ({ version: "0.4.0", started_at: "2026-11-30T16:00:00Z" }),
+    })) as unknown as typeof fetch,
+    reload: vi.fn(),
+  });
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "newer-host",
+        address: "newer.ts.net",
+        attached: false,
+        lastAttachDiagnostic: {
+          code: "protocol-newer",
+          summary: "Host speaks a newer protocol than this controller.",
+          heal: { kind: "update-controller" },
+        },
+      }),
+    ],
+  }));
+  fake.on("evener/update/check", () => {
+    rpcOrder.push("check");
+    return {
+      channel: "release",
+      buildChannel: "release",
+      currentVersion: "0.3.15",
+      currentCommit: "aaa1111",
+      startedAt: "2026-11-30T15:00:00Z",
+      updateAvailable: false,
+      installAvailable: false,
+      applicable: true,
+      restartSupported: true,
+      restartPending,
+      checkError: "update channel unreachable: dial tcp timeout",
+      installTargetMatchesLaunch: true,
+    };
+  });
+  fake.on("evener/hub/restart", () => {
+    rpcOrder.push("restart");
+    return {
+      restarting: true,
+      incarnation: "inc-old",
+      currentVersion: "0.3.15",
+      targetVersion: "0.4.0",
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("newer-host");
+  await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
+
+  await waitFor(() => expect(rpcOrder).toEqual(["check"]));
+  await waitFor(() => expect(within(sheet).getByText("update channel unreachable: dial tcp timeout")).toBeTruthy());
+
+  // When a newer build is already staged locally, restartPending still restarts even with a checkError.
+  rpcOrder.length = 0;
+  restartPending = true;
+  await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
+  await waitFor(() => expect(rpcOrder).toEqual(["check", "restart"]));
+  resetHubUpdateStoreForTests();
+});
+
 test("restart-controller heal invokes evener/hub/restart and surfaces restart refusal on DeployDialog", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();

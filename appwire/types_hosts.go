@@ -202,14 +202,11 @@ type HostUpdateParams struct {
 }
 
 // HostHealAction names one concrete repair a client may offer beside a
-// HostDiagnostic. Kind is the closed repair class below; Label is an optional
-// button label hint; TargetPath is populated for adopt-running-path; Channel is
-// populated when a repair targets a named update channel.
+// HostDiagnostic. Kind is the closed repair class below; TargetPath is
+// populated for adopt-running-path.
 type HostHealAction struct {
 	Kind       string `json:"kind"`
-	Label      string `json:"label,omitempty"`
 	TargetPath string `json:"targetPath,omitempty"`
-	Channel    string `json:"channel,omitempty"`
 }
 
 // The closed HostHealAction.Kind vocabulary.
