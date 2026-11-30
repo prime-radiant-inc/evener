@@ -14,6 +14,7 @@ import {
   canReadSharedNotes,
   effortLabel,
   effortOptionLevels,
+  hostIdOf,
   NO_ACTIVE_TURN,
   sessionEffortLevels,
   slashCommandInvocation,
@@ -448,10 +449,10 @@ export function buildCommands(): Command[] {
       args: {
         kind: "enum",
         placeholder: "choose a model…",
-        // The launchable SET and metadata come from the session-cached
-        // model/list response, which is the same catalog ModelSwitch uses.
-        source: async () => {
-          const catalog = modelListToCatalog(await threadsStore.getState().listModels());
+        // Share the owning hub's catalog with the composer's model picker.
+        source: async (ctx) => {
+          if (!ctx.sessionRef) return [];
+          const catalog = modelListToCatalog(await threadsStore.getState().listModels(hostIdOf(ctx.sessionRef)));
           return catalog.models.map((m) => ({
             id: `${m.provider}/${m.model}`,
             label: m.displayName,

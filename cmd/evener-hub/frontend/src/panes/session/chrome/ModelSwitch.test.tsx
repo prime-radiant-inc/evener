@@ -337,6 +337,29 @@ test("picking an option calls setModel with that option's provider/model and clo
   expect(screen.queryByRole("combobox")).toBeNull();
 });
 
+test("a remote session picks its owner's provider after a local picker warmed the catalog", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("model/list", () => ({ data: [{ provider: "controller-only", model: "shared" }] }));
+  fake.on("evener/host/request", ({ host, method }) => {
+    if (host !== "studio" || method !== "model/list") throw new Error("Unexpected host request");
+    return { data: [{ provider: "studio-only", model: "shared" }] };
+  });
+  fake.on("thread/model/set", () => ({}));
+
+  const pane = render(<ModelSwitch sessionRef="local:session" model={testModel({ ref: "local:session" })} />);
+  await user.click(trigger());
+  await screen.findByRole("option");
+
+  pane.rerender(<ModelSwitch sessionRef="studio:session" model={testModel({ ref: "studio:session" })} />);
+  expect(screen.queryByRole("option")).toBeNull();
+  await user.click(trigger());
+  await user.click(await screen.findByRole("option"));
+  expect(fake.calls.filter((call) => call.method === "thread/model/set").map((call) => call.params)).toEqual([
+    { ref: "studio:session", modelProvider: "studio-only", model: "shared" },
+  ]);
+});
+
 // A failed load surfaces the reason inline, in the open panel, over the search
 // field (which stays: the panel is still dismissable and the field still holds
 // the current model). No option list, since there is no catalog to list.
@@ -546,19 +569,34 @@ test("a setModel that fails because the session would not start names the start,
 
 // The hub announces a refreshed model list on evener/auth/updated (#3539): an
 // open picker re-reads it and shows the new list without being reopened.
-test("an open picker shows the hub's refreshed model list when it is announced", async () => {
+test.each(["local", "studio"])("an open %s picker refreshes only when its hub announces a new list", async (host) => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   let response = modelListResponse();
   fake.on("model/list", () => response);
-  render(<ModelSwitch sessionRef="ref_a" model={testModel()} />);
+  fake.on("evener/host/request", ({ host: target, method }) => {
+    if (target !== host || method !== "model/list") throw new Error("Unexpected host request");
+    return response;
+  });
+  const ref = `${host}:ref_a`;
+  render(<ModelSwitch sessionRef={ref} model={testModel({ ref })} />);
   await user.click(trigger());
   await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
 
   response = { data: [...(modelListResponse().data ?? []), { provider: "openai", model: "gpt-6" }] };
-  act(() => {
-    fake.emitNotification({ method: "evener/auth/updated", params: {} });
-  });
+  const announce = (origin: string) =>
+    act(() => {
+      if (origin === "local") fake.emitNotification({ method: "evener/auth/updated", params: {} });
+      else
+        fake.emitNotification({
+          method: "evener/host/notification",
+          params: { host: origin, method: "evener/auth/updated" },
+        });
+    });
+  const callsBefore = fake.calls.length;
+  await announce(host === "local" ? "studio" : "local");
+  expect(fake.calls).toHaveLength(callsBefore);
+  await announce(host);
   await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(4));
 });
 
@@ -586,4 +624,30 @@ test("session picker retry refreshes a cached empty catalogue through the RPC", 
     }),
   );
   expect(fake.calls.filter((call) => call.method === "model/list").at(-1)?.params).toEqual({ refresh: true });
+});
+
+test("an unavailable remote catalog offers no local models and retries on its owner", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("model/list", () => modelListResponse());
+  fake.on("evener/host/request", ({ host, method, params }) => {
+    if (host !== "studio" || method !== "model/list") throw new Error("Unexpected host request");
+    if (!(params as { refresh?: boolean }).refresh) throw new WireError("offline", -32014);
+    return { data: [{ provider: "studio-only", model: "shared" }] };
+  });
+  fake.on("thread/model/set", () => ({}));
+  const ref = "studio:session";
+  render(<ModelSwitch sessionRef={ref} model={testModel({ ref })} />);
+  await user.click(trigger());
+  await screen.findByRole("alert");
+  expect(screen.queryAllByRole("option")).toHaveLength(0);
+
+  await user.click(screen.getByRole("button", { name: "Retry models" }));
+  await user.click(await screen.findByRole("option"));
+  expect(fake.calls.find((c) => c.method === "thread/model/set")?.params).toEqual({
+    ref,
+    modelProvider: "studio-only",
+    model: "shared",
+  });
+  expect(fake.calls.filter((c) => c.method === "model/list")).toHaveLength(0);
 });
