@@ -86,7 +86,7 @@ export function useTranscriptViewRegistration(
   const observedPlanRef = useRef(false);
   const heldForOpeningRef = useRef(false);
   if ((options.anchorEntries?.length ?? 0) > 0) observedPlanRef.current = true;
-  const foldedRunCaptureRef = useRef<CapturedTranscriptView | undefined>(undefined);
+  const regroupCaptureRef = useRef<CapturedTranscriptView | undefined>(undefined);
   const committedLayoutRef = useRef<CommittedVirtualListLayout | undefined>(undefined);
   const pendingRef = useRef<PendingTranscriptViewRestore | null>(
     options.initialViewCapture && captureIsCurrent(options.initialViewCapture, readView)
@@ -120,10 +120,13 @@ export function useTranscriptViewRegistration(
   // row has a new virtual key, so the list's same-row measurement correction
   // does not apply, and no viewport size changed to trip the reflow path:
   // without a restore, the reader's place in the call they were reading is
-  // lost. The capture that holds that place is still current when this render
-  // starts, and a child's layout effect replaces it before this hook's effects
-  // run, so the transition is detected here and carried to the arming effect
-  // below.
+  // lost. An open intent or quiet-yield group does not change shape, but a
+  // prepend that adds actions ahead of its leader changes the group row's
+  // leader-based virtual key the same way, so the list's reading-point row no
+  // longer matches. The capture that holds that place is still current when
+  // this render starts, and a child's layout effect replaces it before this
+  // hook's effects run, so the transition is detected here and carried to the
+  // arming effect below.
   if (options.anchorEntries !== previousAnchorEntriesRef.current) {
     const previousEntries = previousAnchorEntriesRef.current;
     previousAnchorEntriesRef.current = options.anchorEntries;
@@ -133,7 +136,11 @@ export function useTranscriptViewRegistration(
       const heldIds = new Set([heldId, options.settlement?.resolveAnchorId(heldId)]);
       const wasStandalone = previousEntries.some((entry) => heldIds.has(entry.id) && entry.members === undefined);
       const movedIntoRun = options.anchorEntries?.some((entry) => entry.members?.some((member) => heldIds.has(member)));
-      if (wasStandalone && movedIntoRun) foldedRunCaptureRef.current = held;
+      const heldBefore = previousEntries.find((entry) => heldIds.has(entry.id));
+      const heldAfter = options.anchorEntries?.find((entry) => heldIds.has(entry.id));
+      const regroupedRow =
+        heldBefore?.rowKey !== undefined && heldAfter?.rowKey !== undefined && heldBefore.rowKey !== heldAfter.rowKey;
+      if ((wasStandalone && movedIntoRun) || regroupedRow) regroupCaptureRef.current = held;
     }
   }
 
@@ -249,11 +256,24 @@ export function useTranscriptViewRegistration(
         const current = measured.find((position) => position.id === restored.id);
         if (current) {
           if (!current.height || current.height <= 0) return;
+          // A member can disappear inside a group that folded or closed around
+          // it: the item rows become one run summary, and the capture resolves
+          // through that summary's members. The member's deep offset cannot
+          // apply to the short summary; landing it there scrolls the summary
+          // out of view and leaves the restore armed against the row it just
+          // scrolled past. Land the summary at the visible edge instead, and
+          // keep the captured offset whenever the member itself is mounted.
+          const resolvedAnchor =
+            anchor === undefined ? undefined : positionForAnchor(anchor, candidates, currentOptions.settlement);
+          const fellBackToGroup =
+            mountedMember === undefined && resolvedAnchor?.members !== undefined && restored.id === resolvedAnchor.id;
           const sameSource =
             mountedMember !== undefined ||
-            (anchor && positionForAnchor(anchor, candidates, currentOptions.settlement)?.id === restored.id);
+            (!fellBackToGroup &&
+              anchor !== undefined &&
+              positionForAnchor(anchor, candidates, currentOptions.settlement)?.id === restored.id);
           let desired: number;
-          if (!pending.viewportReflow) {
+          if (!pending.viewportReflow && !fellBackToGroup) {
             desired = restored.offset;
           } else if (sameSource) {
             desired = readingPointOffset(pending.captured, current.height, el.clientHeight, el.clientWidth);
@@ -465,14 +485,15 @@ export function useTranscriptViewRegistration(
     });
   }, [enabled, logicalRef]);
 
-  // A coalesced run that swallowed the held reading point arms the ordinary
-  // captured-view restore: once the run mounts, the mounted member lands at
-  // its prior viewport offset, and a closed run falls back to its summary. A
-  // reader following the live end stays pinned to the end instead.
+  // A coalesced run or a regrouped intent/quiet-yield row that swallowed the
+  // held reading point arms the ordinary captured-view restore: once the row
+  // mounts, the surviving mounted member lands at its prior viewport offset,
+  // and a closed run falls back to its summary. A reader following the live
+  // end stays pinned to the end instead.
   useLayoutEffect(() => {
-    const captured = foldedRunCaptureRef.current;
+    const captured = regroupCaptureRef.current;
     if (captured === undefined) return;
-    foldedRunCaptureRef.current = undefined;
+    regroupCaptureRef.current = undefined;
     const currentOptions = optionsRef.current;
     if (!currentOptions.enabled || currentOptions.readView?.alive === false) return;
     if (currentOptions.followingBottom?.() === true) return;

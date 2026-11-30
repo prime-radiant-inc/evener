@@ -1,5 +1,5 @@
 import type { ItemModel, ProjectedEntry, ThreadModel, TranscriptProjection, TurnModel } from "@evener/appwire-client";
-import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
+import { makeTranscriptDisplayConfig, scopedDisclosureId } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef, type ReactNode } from "react";
@@ -14,7 +14,7 @@ import { resetThreadsStoreForTests } from "../../../stores/threads";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
 import type { VirtualListHandle } from "../../../widgets";
-import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
+import { resetDisclosureStoreForTests, setDisclosureOpen } from "../../../widgets/disclosure/disclosureStore";
 import Session from "../Session";
 // Registers the tool descriptors (fsTools' read_file is fold: "quiet") the
 // same way the real session pane does - through TurnBlock's side-effect
@@ -987,6 +987,86 @@ test("an expanded system notice group keeps the first notice when an older page 
   }
 });
 
+test("an expanded intent group keeps the reading action when an older page prepends ahead of its leader", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [640, 0],
+    entryBoxes: {
+      '[data-view-anchor-id="intent:b"]': { top: 100, height: 40 },
+      '[data-view-anchor-id="intent:c"]': { top: 200, height: 40 },
+      '[data-view-anchor-id="intent:d"]': { top: 300, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map((id) => toolItem(id, "read_file")),
+  });
+  const base = { ...makeTranscriptPreviewModel(), turns: [turnWith(["b", "c", "d"])] };
+  const body = (ids: readonly string[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [turnWith(ids)] }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "intent" })}
+      surface="readOnly"
+      disclosureScope="intent-leader-prepend"
+      viewId="intent-leader-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(["b", "c", "d"]));
+    await act(async () => external.notify());
+    expect((screen.getByTestId("intent-group") as HTMLDetailsElement).open).toBe(true);
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    // The open group anchors every action, so the reader's line resolves to
+    // the action rather than only the group's summary.
+    expect(port.querySelector('[data-view-anchor-id="intent:b"]')).not.toBeNull();
+    await act(async () => {
+      port.scrollTop = 120;
+      fireEvent.scroll(port);
+    });
+    const readingAction = () => port.querySelector<HTMLElement>('[data-view-anchor-id="intent:b"]');
+    expect(readingAction()?.getBoundingClientRect().top).toBe(-20);
+    expect(captureTranscriptView("intent-leader-prepend")).toMatchObject({
+      anchorId: "intent:b",
+      anchorOffset: -20,
+    });
+
+    // The older page adds an action ahead of the group's leader. The group
+    // row is keyed by that leader, so the virtual row key changes even though
+    // the reader's action stays mounted and the group stays open.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="intent:a"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="intent:b"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="intent:c"]': { top: 240, height: 40 },
+      '[data-view-anchor-id="intent:d"]': { top: 340, height: 40 },
+    };
+    geometry.rowHeights = [680, 0];
+    mounted.rerender(body(["a", "b", "c", "d"]));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    expect(port.querySelector('[data-view-anchor-id="intent:a"]')).not.toBeNull();
+    expect((screen.getByTestId("intent-group") as HTMLDetailsElement).open).toBe(true);
+    expect(readingAction()).not.toBeNull();
+    expect(port.scrollTop).toBe(160);
+    expect(readingAction()?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
 // A width reflow must restore the call the reader is looking at, not the
 // expanded run's summary above it. The run's static anchor is the only one the
 // inventory knows, so the mounted member anchor has to win.
@@ -1161,6 +1241,73 @@ test("a live turn's coalesced run keeps a following reader on the live end", asy
     await act(async () => external.notify());
     await act(async () => external.notify());
     await waitFor(() => expect(port.scrollTop + port.clientHeight).toBeGreaterThanOrEqual(port.scrollHeight - 1.5));
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+// A turn that folds into a closed run replaces the call's own row with a short
+// summary. The call's captured offset is meaningless against that summary:
+// landing the summary there scrolls it out of view and leaves the restore armed
+// against the row it just scrolled past. The summary must land visible and the
+// restore must complete.
+test("a live turn's fold into a closed run lands the summary visible", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+  } = { width: 500, viewportHeight: 400, rowHeights: [300, 200, 200, 200, 1000, 0] };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const opener = { id: "u", turnId: "t1", type: "userMessage", text: "look around", status: "completed" } as ItemModel;
+  const items = [opener, toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "read_file")];
+  const tail = readingRow("tail");
+  const live = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "inProgress", items }, tail],
+  } as unknown as ThreadModel;
+  const settled = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "completed", items }, tail],
+  } as unknown as ThreadModel;
+  const body = (model: ThreadModel) => (
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+      surface="readOnly"
+      disclosureScope="closed-fold"
+      viewId="closed-fold"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(live));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = 800;
+      fireEvent.scroll(port);
+    });
+    const readingCall = () => port.querySelector<HTMLElement>('[data-view-anchor-id="c"]');
+    expect(readingCall()?.getBoundingClientRect().top).toBe(-100);
+
+    // The settled calls fold into a run the reader keeps closed.
+    setDisclosureOpen(scopedDisclosureId("closed-fold", "run:a"), false);
+    geometry.rowHeights = [300, 40, 1000, 0];
+    mounted.rerender(body(settled));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    const summary = port.querySelector<HTMLElement>('[data-view-anchor-id="run:a"]');
+    await waitFor(() => expect(summary?.getBoundingClientRect().top).toBe(0));
+    expect(port.scrollTop).toBe(300);
+    // A completed restore captures the summary the reader now sees, not the
+    // call it was reading when the run folded.
+    expect(captureTranscriptView("closed-fold")).toMatchObject({ anchorId: "run:a", anchorOffset: 0 });
   } finally {
     mounted?.unmount();
     external.restore();

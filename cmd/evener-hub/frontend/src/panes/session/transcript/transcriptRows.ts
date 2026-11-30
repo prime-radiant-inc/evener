@@ -124,6 +124,8 @@ export interface TranscriptAnchorEntry {
   readonly isMessage: boolean;
   /** For a folded tool run: the entry ids it stands in for (toolRuns.ts). */
   readonly members?: readonly string[];
+  /** Virtual row key of the row that owns this entry; see ViewAnchorPosition. */
+  readonly rowKey?: string;
 }
 
 // ---- quiet wakes (shared with the transcript body's cross-turn coalescing) --
@@ -739,6 +741,7 @@ export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[
           sourceIndex: entry.sourceIndex,
           index,
           isMessage: false,
+          rowKey: row.id,
         }));
       case "systemGroup": {
         // One row anchor for the group, exactly like a folded run: the

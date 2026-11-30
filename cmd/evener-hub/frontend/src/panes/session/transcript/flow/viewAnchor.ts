@@ -19,6 +19,10 @@ export interface ViewAnchorPosition {
   /** For a folded tool run (toolRuns.ts): the entry ids it stands in for. A
    * capture on any of them resolves to this anchor. */
   members?: readonly string[];
+  /** Virtual row key of the row that owns this entry. A row keyed by its
+   * leader (an intent or quiet-yield group) changes when a prepend adds
+   * actions ahead of it, so a held member's row no longer matches. */
+  rowKey?: string;
 }
 
 export interface ViewAnchor {
