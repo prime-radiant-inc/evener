@@ -662,7 +662,11 @@ func (m *hubHostManager) planDetachedLegacy(ctx context.Context, name string, en
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
 			fmt.Sprintf("no channel-free SSH preflight is wired for host %q", name), false, "")
 	}
-	facts, err := m.cfg.legacyPreflight(ctx, entry)
+	target, facts, err, targetErr := m.probeLegacyTarget(ctx, entry)
+	if targetErr != nil {
+		return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
+			fmt.Sprintf("host %q's legacy deploy target is unusable: %v", name, targetErr), false, "")
+	}
 	if err != nil && !legacyPreflightUsable(facts, err) {
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
 			fmt.Sprintf("refreshing host %q's legacy preflight facts failed: %v", name, err), false, "")
@@ -671,10 +675,9 @@ func (m *hubHostManager) planDetachedLegacy(ctx context.Context, name string, en
 		return planNoToken(appwire.HostPlanReasonUnattached,
 			fmt.Sprintf("host %q already supports managed endpoints (schema %d); connect it and run ordinary Deploy", name, facts.HubEndpointSchema), false, "")
 	}
-	target, targetErr := m.legacyTargetFor(ctx, entry, facts)
-	if targetErr != nil || target == "" {
+	if target == "" {
 		return planNoToken(appwire.HostPlanReasonTargetMissingPrereq,
-			fmt.Sprintf("host %q's legacy deploy target is unusable: %v", name, targetErr), false, "")
+			fmt.Sprintf("host %q's legacy deploy target is unusable", name), false, "")
 	}
 	return m.mintLegacyUpgrade(ctx, name, planMintInputs{
 		entry:          entry,
@@ -685,6 +688,28 @@ func (m *hubHostManager) planDetachedLegacy(ctx context.Context, name string, en
 		legacyDetached: true,
 		allowLegacy:    true,
 	})
+}
+
+// probeLegacyTarget resolves the host's legacy deploy target before judging
+// endpoint-schema eligibility: when evener_path is unset and a default binary
+// already speaks the current schema while an older hub runs from another
+// prefix, running-process discovery finds that target and re-probes its launch
+// contract so eligibility reflects the executable that would be upgraded.
+func (m *hubHostManager) probeLegacyTarget(ctx context.Context, entry hostreg.Host) (target string, facts sshconn.Preflight, preflightErr, targetErr error) {
+	facts, preflightErr = m.cfg.legacyPreflight(ctx, entry)
+	if preflightErr != nil && !legacyPreflightUsable(facts, preflightErr) {
+		return "", facts, preflightErr, nil
+	}
+	target, targetErr = m.legacyTargetFor(ctx, entry, facts)
+	if targetErr != nil || target == "" {
+		return "", facts, preflightErr, targetErr
+	}
+	if strings.TrimSpace(entry.EvenerPath) == "" && target != strings.TrimSpace(facts.EvenerPath) {
+		targetEntry := entry
+		targetEntry.EvenerPath = target
+		facts, preflightErr = m.cfg.legacyPreflight(ctx, targetEntry)
+	}
+	return target, facts, preflightErr, nil
 }
 
 // legacyPreflightUsable accepts the pre-endpoint refusal when it still carried

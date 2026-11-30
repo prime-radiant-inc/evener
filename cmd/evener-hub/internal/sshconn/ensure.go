@@ -603,7 +603,7 @@ func (a *ensureAttempt) settlePending() error {
 	}
 	var err error
 	if pending := m.pendingRestart(host.Name); pending.deployment {
-		if a.preflight.launchErr != nil && !facts.ExecutableMissing {
+		if a.preflight.launchErr != nil && !facts.ExecutableMissing && !m.pendingLegacyPushRepair(pending, facts) {
 			if pending.selected != nil {
 				probeCtx, cancelProbe := context.WithTimeout(a.ctx, m.opts.attemptLimit())
 				a.repairUnusableTarget, err = m.recordedTargetUnusable(probeCtx, host)
@@ -726,7 +726,8 @@ func (a *ensureAttempt) decide() error {
 	// unclassified installation. All other management keeps the capability gate.
 	retainedRepair := m.pendingRestart(host.Name)
 	retainedReinstall := a.repairUnusableTarget && retainedRepair.deployment && retainedRepair.selected != nil && retainedRepair.needsDeployment(facts)
-	if !facts.ExecutableMissing && !a.liveIncompatible && !retainedReinstall {
+	retainedLegacyPush := m.pendingLegacyPushRepair(retainedRepair, facts)
+	if !facts.ExecutableMissing && !a.liveIncompatible && !retainedReinstall && !retainedLegacyPush {
 		if err := endpointCapability(host, facts); err != nil {
 			if a.preflight.launchErr != nil {
 				return fmt.Errorf("%w: %w", err, a.preflight.launchErr)
@@ -949,6 +950,26 @@ func (m *Manager) ensureDecision(name string, facts Preflight, liveIncompatible,
 		restart = pending.restart
 	}
 	return deploy, restart
+}
+
+// pendingLegacyPushRepair reports whether an explicitly confirmed same-platform
+// legacy SSH upgrade recorded its target before SSH dropped and still needs its
+// push write replayed. Only a pending legacy push whose on-disk executable does
+// not speak a newer protocol or schema may bypass pre-install endpoint
+// capability checks on Connect; the deploy leg still enforces the recorded
+// target, entry binding, pre-write protocol guard, and post-install schema
+// verification.
+func (m *Manager) pendingLegacyPushRepair(pending pendingRestartState, facts Preflight) bool {
+	if !pending.deployment || !pending.allowLegacyPredecessor || !pending.skipOwnerProbe || pending.installTarget == "" || !pending.needsDeployment(facts) {
+		return false
+	}
+	if !m.WillPush(facts) {
+		return false
+	}
+	if facts.LaunchCheckKnown && (appwire.NewerProtocolVersion(facts.Protocol) || facts.HubEndpointSchema > hubendpoint.SchemaVersion) {
+		return false
+	}
+	return true
 }
 
 // validateStartupContract checks the executable that will serve the next hub.

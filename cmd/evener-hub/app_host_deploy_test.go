@@ -3741,4 +3741,78 @@ func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
 			t.Fatalf("cross-platform legacy spec = %+v, want Channel=snapshot AllowChannelTip=true SkipOwnerProbe=true", gotSpec)
 		}
 	})
+
+	t.Run("resolves custom PREFIX legacy target before checking endpoint schema eligibility", func(t *testing.T) {
+		const customTarget = "/opt/custom/bin/evener"
+		entry := deployTestHost()
+		entry.EvenerPath = "" // unset; Connect already installed schema-1 at ~/.local/bin/evener
+		configPath := deployTestConfigPath(t, entry)
+		after := time.Date(2026, 9, 27, 12, 10, 0, 0, time.UTC)
+		var isAttached atomic.Bool
+		var gotTarget string
+		customUpgraded := false
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				return hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after, LaunchPath: customTarget, RestartSupported: true}, nil
+			},
+			clientAttached: func(string) (*appwire.Client, bool) {
+				if !isAttached.Load() {
+					return nil, false
+				}
+				return &appwire.Client{}, true
+			},
+		})
+		m.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) string {
+			return customTarget
+		}
+		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			if host.EvenerPath == customTarget {
+				if customUpgraded {
+					return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: customTarget, HubEndpointSchema: 1, LaunchCheckKnown: true, Version: buildinfo.Version()}, nil
+				}
+				return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: customTarget, HubEndpointSchema: 0, LaunchCheckKnown: true, Version: "oldsha"}, sshconn.ErrEndpointMigration
+			}
+			// Default ~/.local/bin/evener already speaks schema 1 from an earlier Connect.
+			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: "/home/ops/.local/bin/evener", HubEndpointSchema: 1, LaunchCheckKnown: true, Version: buildinfo.Version()}, nil
+		}
+		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+			gotTarget = spec.TargetPath
+			afterFacts := facts
+			afterFacts.Version = buildinfo.Version()
+			afterFacts.HubEndpointSchema = 1
+			return spec.TargetPath, afterFacts, nil
+		}
+		m.cfg.restartLegacyHostWithResult = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight, _ func() error) (sshconn.RestartResult, error) {
+			return sshconn.RestartResult{TargetVersion: buildinfo.Version(), StartedAt: after}, nil
+		}
+		m.cfg.attachUnderGate = func(_ context.Context, _ hostreg.Host, _ hostops.Holder, _ bool) (func() bool, error) {
+			isAttached.Store(true)
+			return func() bool { return true }, nil
+		}
+
+		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || planned.HostPlanPlanned == nil || planned.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade || planned.Plan.TargetPath != customTarget {
+			t.Fatalf("custom PREFIX legacy Plan = (%+v, %v), want planned legacy-ssh-upgrade targeting %q", planned, err, customTarget)
+		}
+		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planned.Token, OperationID: "op-custom-prefix-legacy",
+		})
+		if err != nil {
+			t.Fatalf("Deploy custom PREFIX legacy: %v", err)
+		}
+		record := waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
+		if record.Result == nil || !record.Result.OK || gotTarget != customTarget {
+			t.Fatalf("custom PREFIX legacy record = (%+v, target=%q), want OK targeting %q", record.Result, gotTarget, customTarget)
+		}
+
+		// When the discovered custom PREFIX target itself already speaks schema 1,
+		// legacy planning must still refuse in favor of ordinary Deploy.
+		m.cfg.opsWG.Wait()
+		isAttached.Store(false)
+		customUpgraded = true
+		refused, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || refused.HostPlanNoToken == nil || refused.StaleFacts.Reason != appwire.HostPlanReasonUnattached {
+			t.Fatalf("upgraded custom PREFIX legacy Plan = (%+v, %v), want host-unattached refusal", refused, err)
+		}
+	})
 }
