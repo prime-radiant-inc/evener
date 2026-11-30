@@ -446,7 +446,7 @@ func (s *LocalDaemonSource) ReadItemCandidates(ctx context.Context, params appwi
 		return ItemCandidateResult{}, err
 	}
 
-	itemLimit, err := appwire.NormalizeTranscriptItemLimit(params.ItemLimit)
+	itemLimit, err := appwire.NormalizeTranscriptItemLimitForView(params.ItemLimit, params.ItemsView)
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}
@@ -455,7 +455,7 @@ func (s *LocalDaemonSource) ReadItemCandidates(ctx context.Context, params appwi
 		return ItemCandidateResult{}, err
 	}
 	identity := localDaemonItemSnapshotIdentity(snapshot)
-	selected, hasOlder, err := appitempaging.SelectCandidates(snapshot.Candidates, nil, itemLimit)
+	selected, hasOlder, err := appitempaging.SelectCandidatesForView(snapshot.Candidates, nil, itemLimit, params.ItemsView)
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}
@@ -593,7 +593,7 @@ func (s *LocalDaemonSource) ListItemCandidates(ctx context.Context, params appwi
 		return ItemCandidateResult{}, err
 	}
 
-	itemLimit, err := appwire.NormalizeTranscriptItemLimit(params.ItemLimit)
+	itemLimit, err := appwire.NormalizeTranscriptItemLimitForView(params.ItemLimit, params.ItemsView)
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}
@@ -611,7 +611,7 @@ func (s *LocalDaemonSource) ListItemCandidates(ctx context.Context, params appwi
 			if !snapshot.state.Prefix {
 				return ItemCandidateResult{}, appwire.TranscriptItemCursorStale()
 			}
-			return s.localDaemonSnapshotWindow(ctx, resolved, snapshot, *params.Before, itemLimit)
+			return s.localDaemonSnapshotWindow(ctx, resolved, snapshot, *params.Before, params.ItemsView, itemLimit)
 		}
 		if err := s.itemSnapshots.putContext(ctx, resolved.pagingRef, snapshot.state); err != nil {
 			return ItemCandidateResult{}, err
@@ -625,7 +625,7 @@ func (s *LocalDaemonSource) ListItemCandidates(ctx context.Context, params appwi
 			return ItemCandidateResult{}, err
 		}
 		identity := localDaemonItemSnapshotIdentity(snapshot)
-		selected, hasOlder, err := appitempaging.SelectCandidates(snapshot.Candidates, nil, itemLimit)
+		selected, hasOlder, err := appitempaging.SelectCandidatesForView(snapshot.Candidates, nil, itemLimit, params.ItemsView)
 		if err != nil {
 			return ItemCandidateResult{}, err
 		}
@@ -660,7 +660,7 @@ func (s *LocalDaemonSource) ListItemCandidates(ctx context.Context, params appwi
 		if err != nil {
 			return ItemCandidateResult{}, err
 		}
-		return s.localDaemonSnapshotWindow(ctx, resolved, snapshot, before, itemLimit)
+		return s.localDaemonSnapshotWindow(ctx, resolved, snapshot, before, params.ItemsView, itemLimit)
 	}
 	identity := appitempaging.CursorIdentity{
 		ThreadRef:         state.ThreadRef,
@@ -676,9 +676,9 @@ func (s *LocalDaemonSource) ListItemCandidates(ctx context.Context, params appwi
 
 // localDaemonSnapshotWindow is the page before a boundary out of a snapshot
 // that holds the whole thread, retained for the next page.
-func (s *LocalDaemonSource) localDaemonSnapshotWindow(ctx context.Context, resolved localDaemonItemThread, snapshot localDaemonItemSnapshot, before appwire.ThreadItemPosition, itemLimit int) (ItemCandidateResult, error) {
+func (s *LocalDaemonSource) localDaemonSnapshotWindow(ctx context.Context, resolved localDaemonItemThread, snapshot localDaemonItemSnapshot, before appwire.ThreadItemPosition, itemsView string, itemLimit int) (ItemCandidateResult, error) {
 	identity := localDaemonItemSnapshotIdentity(snapshot)
-	selected, hasOlder, err := appitempaging.SelectCandidates(snapshot.Candidates, &before, itemLimit)
+	selected, hasOlder, err := appitempaging.SelectCandidatesForView(snapshot.Candidates, &before, itemLimit, itemsView)
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}
@@ -991,6 +991,7 @@ func (s *LocalDaemonSource) refreshLocalDaemonItemSnapshot(
 		Ref:          resolved.routeRef,
 		ThreadID:     resolved.threadID,
 		IncludeTurns: true,
+		ItemsView:    itemsView,
 		ItemLimit:    itemLimit,
 	})
 	if err != nil {

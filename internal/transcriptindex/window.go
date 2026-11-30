@@ -223,7 +223,14 @@ func (x *Index) derivedLocked(fromEntryOrdinal int) ([4]int64, int, error) {
 // the window alone cannot be trusted, since held items outside it may have
 // changed and the caller has no way to tell.
 func (x *Index) LatestSince(limit int, held appwire.SnapshotIdentity) (Window, *Changes, error) {
-	limit, err := appwire.NormalizeTranscriptItemLimit(limit)
+	return x.LatestSinceForView(limit, held, "")
+}
+
+// LatestSinceForView is LatestSince for the request's items view, so a full
+// or fragment page keeps the raised limit its request validation accepted
+// instead of re-clamping to the legacy page size.
+func (x *Index) LatestSinceForView(limit int, held appwire.SnapshotIdentity, itemsView string) (Window, *Changes, error) {
+	limit, err := appwire.NormalizeTranscriptItemLimitForView(limit, itemsView)
 	if err != nil {
 		return Window{}, nil, err
 	}

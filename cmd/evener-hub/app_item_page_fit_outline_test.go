@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -188,7 +189,7 @@ func TestOutlinePackBinarySearchMatchesLinearOracleAndEnrichesOnce(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(gotJSON) != string(wantJSON) || got.OlderCursor != want.OlderCursor {
+	if !bytes.Equal(gotJSON, wantJSON) || got.OlderCursor != want.OlderCursor {
 		t.Fatalf("binary-search page differs from linear oracle: items=%d/%d older=%q/%q",
 			len(flattenTestItems(got.Thread.Turns)), len(flattenTestItems(want.Thread.Turns)), got.OlderCursor, want.OlderCursor)
 	}

@@ -27,12 +27,6 @@ const (
 	// carries. Rows are pre-stripped metadata, so a full outline window fits
 	// well inside one AppWire message.
 	outlinePageBytes = 1 << 20
-
-	// historyItemsFetchBytes bounds the uncompressed full item bodies one
-	// history items fetch returns. The first requested item is always served,
-	// even alone over budget, so a reader can always expand the row it asked
-	// for.
-	historyItemsFetchBytes = 2 << 20
 )
 
 // historyWindowTransferPageBytes bounds the projected turns one windowed read
@@ -575,7 +569,7 @@ func (h *threadHistory) fetchItemsAt(params appwire.ThreadHistoryItemsFetchParam
 		if err != nil {
 			return err
 		}
-		items, remaining, err := boundHistoryItemsFetch(candidates)
+		items, remaining, err := appitempaging.BoundHistoryItems(candidates)
 		if err != nil {
 			return err
 		}
@@ -588,29 +582,6 @@ func (h *threadHistory) fetchItemsAt(params appwire.ThreadHistoryItemsFetchParam
 		return nil
 	})
 	return response, err
-}
-
-// boundHistoryItemsFetch applies the soft uncompressed byte budget to the full
-// items candidates named, keeping the first item even when it alone exceeds
-// the budget. Positions left out for the budget are reported so the client can
-// ask for them in a later fetch.
-func boundHistoryItemsFetch(candidates []appitempaging.TranscriptItemCandidate) ([]appwire.ThreadItem, []appwire.ThreadItemPosition, error) {
-	items := make([]appwire.ThreadItem, 0, len(candidates))
-	var remaining []appwire.ThreadItemPosition
-	bytesUsed := 0
-	for index, candidate := range candidates {
-		encoded, err := json.Marshal(candidate.Item)
-		if err != nil {
-			return nil, nil, err
-		}
-		if index > 0 && bytesUsed+len(encoded) > historyItemsFetchBytes {
-			remaining = append(remaining, candidate.Position)
-			continue
-		}
-		items = append(items, candidate.Item)
-		bytesUsed += len(encoded)
-	}
-	return items, remaining, nil
 }
 
 // read runs fn on the thread's index extended to the recorded length, after

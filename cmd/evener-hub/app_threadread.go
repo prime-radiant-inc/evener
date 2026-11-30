@@ -495,7 +495,7 @@ func pastEntryItemReadResponseOwned(
 	}
 	if !params.IncludeTurns {
 		if appwire.HistoryServingFactsRequested(ctx) {
-			page, err := pastEntryLatestItems(ctx, entry, 1, nil, false)
+			page, err := pastEntryLatestItems(ctx, entry, "", 1, nil, false)
 			if err != nil {
 				return appwire.ThreadReadResponse{}, true, err
 			}
@@ -519,7 +519,7 @@ func pastEntryItemReadResponseOwned(
 	if params.TurnWindow != nil {
 		page, err = pastEntryTurnWindowItems(ctx, entry, *params.TurnWindow, true)
 	} else {
-		page, err = pastEntryLatestItems(ctx, entry, itemLimit, params.HeldSnapshot, true)
+		page, err = pastEntryLatestItems(ctx, entry, params.ItemsView, itemLimit, params.HeldSnapshot, true)
 	}
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, err
@@ -548,7 +548,10 @@ func pastEntryItemReadResponseOwned(
 				return response, nil
 			}, options)
 		}
-		return packThreadReadItemCandidates(candidates, enrich, itemLimit)
+		return packThreadReadItemCandidatesWithOptions(candidates, enrich, packItemCandidatesOptions{
+			requestedLimit: itemLimit,
+			itemsView:      params.ItemsView,
+		})
 	}
 	packed, packErr := pack(page.candidateResult(), func(response appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error) {
 		thread.Turns = response.Thread.Turns
@@ -629,10 +632,6 @@ func pastEntryOutlineReadResponse(
 	return packed, true, nil
 }
 
-// historyItemsFetchBytes is the soft uncompressed budget one items/fetch
-// response carries. The first item is always returned, even alone over budget.
-const historyItemsFetchBytes = 2 << 20
-
 // fetchHistoryItems hydrates full items at positions the client's outline page
 // named. A live or remote source owns the answer when it is serving the thread;
 // otherwise the saved index answers under its own incarnation and serving
@@ -665,6 +664,18 @@ func (o *sessionOperations) fetchHistoryItems(ctx context.Context, params appwir
 	}
 	response, err := fetcher.FetchHistoryItems(ctx, params)
 	if err != nil {
+		// A dead local route with the roster establishing absence is an
+		// archived session: its saved index answers the same positions under
+		// its own incarnation.
+		if isDeadSessionError(err) && rosterEstablishesAbsence(ctx, o.cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}) {
+			saved, found, savedErr := fetchSavedHistoryItems(ctx, o.cfg, params)
+			if savedErr != nil {
+				return appwire.ThreadHistoryItemsFetchResponse{}, savedErr
+			}
+			if found {
+				return saved, nil
+			}
+		}
 		return response, err
 	}
 	return enrichFetchedHistoryItems(ctx, source, params, response), nil
@@ -724,7 +735,7 @@ func fetchSavedHistoryItems(ctx context.Context, cfg hubcore.WebConfig, params a
 		if err != nil {
 			return err
 		}
-		items, remaining, err := boundHistoryItemsFetch(candidates)
+		items, remaining, err := appitempaging.BoundHistoryItems(candidates)
 		if err != nil {
 			return err
 		}
@@ -746,27 +757,6 @@ func fetchSavedHistoryItems(ctx context.Context, cfg hubcore.WebConfig, params a
 		return nil
 	})
 	return response, true, err
-}
-
-// boundHistoryItemsFetch applies the soft byte budget to the full items named,
-// reporting the positions a later fetch must ask for again.
-func boundHistoryItemsFetch(candidates []appitempaging.TranscriptItemCandidate) ([]appwire.ThreadItem, []appwire.ThreadItemPosition, error) {
-	items := make([]appwire.ThreadItem, 0, len(candidates))
-	var remaining []appwire.ThreadItemPosition
-	bytesUsed := 0
-	for index, candidate := range candidates {
-		encoded, err := json.Marshal(candidate.Item)
-		if err != nil {
-			return nil, nil, err
-		}
-		if index > 0 && bytesUsed+len(encoded) > historyItemsFetchBytes {
-			remaining = append(remaining, candidate.Position)
-			continue
-		}
-		items = append(items, candidate.Item)
-		bytesUsed += len(encoded)
-	}
-	return items, remaining, nil
 }
 
 // pastTranscriptIndexes holds the hub's open transcript indexes, one per
@@ -934,19 +924,19 @@ func answerPastTranscriptIndexError(entry hubcore.PastEntry, err error) error {
 // snapshot of the same incarnation, what changed since it. Only a caller that
 // returns the session totals (thread/read) asks for them with includeTotals; a
 // history page discards them and must not pay to derive them.
-func pastEntryLatestItems(ctx context.Context, entry hubcore.PastEntry, limit int, held *appwire.SnapshotIdentity, includeTotals bool) (pastItemPage, error) {
+func pastEntryLatestItems(ctx context.Context, entry hubcore.PastEntry, itemsView string, limit int, held *appwire.SnapshotIdentity, includeTotals bool) (pastItemPage, error) {
 	var page pastItemPage
 	err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
 		var window transcriptindex.Window
 		var changes *transcriptindex.Changes
 		if held == nil {
 			var err error
-			if window, err = index.Latest(limit); err != nil {
+			if window, err = index.LatestForView(limit, itemsView); err != nil {
 				return err
 			}
 		} else {
 			var err error
-			window, changes, err = index.LatestSince(limit, *held)
+			window, changes, err = index.LatestSinceForView(limit, *held, itemsView)
 			if errors.Is(err, transcriptindex.ErrUpdateLogTruncated) {
 				return appwire.TranscriptItemCursorStale()
 			}
@@ -1061,7 +1051,7 @@ func pastEntryPageItems(ctx context.Context, entry hubcore.PastEntry, params app
 		return pastEntryOutlinePageItems(ctx, entry, params, limit)
 	}
 	if params.Cursor == "" && params.Before == nil {
-		return pastEntryLatestItems(ctx, entry, limit, nil, false)
+		return pastEntryLatestItems(ctx, entry, params.ItemsView, limit, nil, false)
 	}
 	var page pastItemPage
 	err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
@@ -1073,7 +1063,7 @@ func pastEntryPageItems(ctx context.Context, entry hubcore.PastEntry, params app
 		if err != nil {
 			return err
 		}
-		window, err := index.Before(before, limit)
+		window, err := index.BeforeForView(before, limit, params.ItemsView)
 		if err != nil {
 			return err
 		}

@@ -1519,13 +1519,25 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		// Keep the first attempt's saved-history eligibility if the
 		// discovered owner disappears before the retry lands.
 		if !recovered && allowPast {
-			saved, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedFallbackReadParams(params), savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
+			// A dead local route with the roster establishing absence is an
+			// archived session, not a live read that failed: keep its outline
+			// view and held snapshot instead of answering with the live-failure
+			// full-body fallback.
+			archivedOutline := params.ItemsView == appwire.ItemsViewOutline && rosterEstablishesAbsence(ctx, cfg, params)
+			savedParams := savedFallbackReadParams(params)
+			if archivedOutline {
+				savedParams = params
+			}
+			saved, ok, pastErr := unavailableThreadReadResponseOwned(ctx, cfg, sources, savedParams, savedHistoryStampFor(ctx, cfg, params, err), func(options *transcriptWindowPackOptions) {
 				o.retainCanonicalWindowOptions(options)
 			})
 			if pastErr != nil {
 				return appwire.ThreadReadResponse{}, pastErr
 			}
 			if ok {
+				if archivedOutline {
+					return saved, nil
+				}
 				return fallbackServingFacts(withoutHeldHistoryFlags(saved), "live-read-failed"), nil
 			}
 		}

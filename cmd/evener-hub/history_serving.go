@@ -12,8 +12,11 @@ import (
 
 type pastTranscriptView interface {
 	Latest(int) (transcriptindex.Window, error)
+	LatestForView(int, string) (transcriptindex.Window, error)
 	LatestSince(int, appwire.SnapshotIdentity) (transcriptindex.Window, *transcriptindex.Changes, error)
+	LatestSinceForView(int, appwire.SnapshotIdentity, string) (transcriptindex.Window, *transcriptindex.Changes, error)
 	Before(appwire.ThreadItemPosition, int) (transcriptindex.Window, error)
+	BeforeForView(appwire.ThreadItemPosition, int, string) (transcriptindex.Window, error)
 	// The outline view is pre-budgeted by stored outline sizes, so the byte
 	// budget can bound the compressed text a page carries before it loads.
 	Outline(int, int) (transcriptindex.Window, error)

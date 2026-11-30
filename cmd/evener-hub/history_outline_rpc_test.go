@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -281,9 +282,7 @@ func TestLiveOutlineItemsFetchResolvesFileBackedImages(t *testing.T) {
 	position := appwire.ThreadItemPosition{Entry: 1}
 	sources := appsource.NewRegistry()
 	source := &historyItemsLiveSource{
-		servingLiveSource: servingLiveSource{
-			read: appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "live-session", SessionID: "live-session", CWD: cwd}},
-		},
+		read: appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "live-session", SessionID: "live-session", CWD: cwd}},
 		fetched: appwire.ThreadHistoryItemsFetchResponse{
 			Items: []appwire.ThreadItem{{
 				Type: "commandExecution", ID: "item-1", TranscriptKey: "item-1", ToolName: "read_file",
@@ -498,6 +497,164 @@ func TestListItemTurnsFullViewAcceptsLargerItemLimit(t *testing.T) {
 	}
 }
 
+// seedFullViewTurns seeds a saved session with one item per turn and returns
+// the hub config, the entry and the client's ref.
+func seedFullViewTurns(t *testing.T, turns int) (hubcore.WebConfig, hubcore.PastEntry, string) {
+	t.Helper()
+	entries := make([]schema.Turn, 0, turns*2)
+	for index := range turns {
+		turnID := fmt.Sprintf("turn-%02d", index)
+		entries = append(entries,
+			execution(turnID, schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("question %d", index)))),
+			completedExecution(turnID),
+		)
+	}
+	cfg, entry, _ := seedIndexedPastSession(t, entries...)
+	return cfg, entry, "local:" + entry.Meta.ID
+}
+
+// TestSavedFullViewReadKeepsRaisedLimit proves a saved-index read honors the
+// raised full-view limit its request validation accepted instead of failing
+// the legacy item page maximum.
+func TestSavedFullViewReadKeepsRaisedLimit(t *testing.T) {
+	const turns = 45
+	cfg, _, ref := seedFullViewTurns(t, turns)
+	client := dialHubClientForConfig(t, cfg, appsource.NewRegistry())
+
+	response, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
+		Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull), ItemLimit: turns,
+	})
+	if err != nil {
+		t.Fatalf("full-view read with itemLimit %d: %v", turns, err)
+	}
+	if got := len(outlineItemPositions(t, response.Thread.Turns)); got != turns {
+		t.Fatalf("full-view read returned %d items, want %d", got, turns)
+	}
+	if response.ServedFrom != "saved-index" {
+		t.Fatalf("full-view read served from %q", response.ServedFrom)
+	}
+}
+
+// TestSavedFullViewTurnsListKeepsRaisedLimit proves a saved-index list page
+// before a boundary honors the raised full-view limit instead of failing the
+// legacy item page maximum.
+func TestSavedFullViewTurnsListKeepsRaisedLimit(t *testing.T) {
+	const turns = 45
+	cfg, _, ref := seedFullViewTurns(t, turns)
+	client := dialHubClientForConfig(t, cfg, appsource.NewRegistry())
+
+	first, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline})
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions := outlineItemPositions(t, first.Thread.Turns)
+	if len(positions) != turns {
+		t.Fatalf("outline read returned %d positions, want %d", len(positions), turns)
+	}
+	before := positions[len(positions)-1]
+	page, err := client.ThreadHistoryTurnsList(t.Context(), appwire.ThreadTurnsListParams{
+		Ref: ref, ItemsView: string(appwire.TurnItemsViewFull), ItemLimit: turns, Before: &before,
+	})
+	if err != nil {
+		t.Fatalf("full-view turns list with itemLimit %d: %v", turns, err)
+	}
+	if got := len(outlineItemPositions(t, page.Data)); got != turns-1 {
+		t.Fatalf("full-view turns list returned %d items, want %d", got, turns-1)
+	}
+}
+
+// archivedSessionHub wires the production archived-session shape: the local
+// source resolves every local ref, its dead route answers the read, and the
+// roster establishes that no daemon owns the session.
+func archivedSessionHub(t *testing.T) (*appwire.Client, hubcore.PastEntry) {
+	t.Helper()
+	const turns = 2
+	entries := make([]schema.Turn, 0, turns*2)
+	for index := range turns {
+		turnID := fmt.Sprintf("turn-%02d", index)
+		entries = append(entries,
+			execution(turnID, schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("question %d", index)))),
+			execution(turnID, schema.NewTurn(schema.TurnAssistant, llm.Assistant(fmt.Sprintf("answer %d", index)))),
+			completedExecution(turnID),
+		)
+	}
+	cfg, entry, _ := seedIndexedPastSession(t, entries...)
+	runDir := t.TempDir()
+	roster := hubcore.NewRoster(runDir, nil)
+	roster.Refresh()
+	cfg.RunDir = runDir
+	cfg.Roster = roster
+	sources := appsource.NewRegistry()
+	sources.Add(appsource.NewLocalDaemonSourceWithEntries(appwire.LocalSourceID, func() []appsource.LocalDaemonEntry { return nil }, nil))
+	return dialHubClientForConfig(t, cfg, sources), entry
+}
+
+// TestArchivedOutlineReadStaysOutline proves an archived session whose local
+// route answers with a dead session is served as an ordinary saved outline
+// read, including its held-snapshot delta, rather than as the live-failure
+// full-body fallback.
+func TestArchivedOutlineReadStaysOutline(t *testing.T) {
+	client, entry := archivedSessionHub(t)
+	ref := "local:" + entry.Meta.ID
+	params := appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline}
+
+	first, err := client.ThreadHistoryRead(t.Context(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.FallbackReason != "" {
+		t.Fatalf("archived outline read fallback reason = %q, want none", first.FallbackReason)
+	}
+	if first.ServedFrom != "saved-index" {
+		t.Fatalf("archived outline read served from %q", first.ServedFrom)
+	}
+	if first.Snapshot == nil || first.Snapshot.Incarnation == "" {
+		t.Fatalf("archived outline read snapshot=%+v", first.Snapshot)
+	}
+	if len(first.Thread.Turns) == 0 {
+		t.Fatal("archived outline read returned no turns")
+	}
+
+	deltaParams := params
+	deltaParams.HeldSnapshot = first.Snapshot
+	delta, err := client.ThreadHistoryRead(t.Context(), deltaParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !delta.DeltaOnly || len(delta.Thread.Turns) != 0 {
+		t.Fatalf("held archived outline read deltaOnly=%t turns=%d, want a delta", delta.DeltaOnly, len(delta.Thread.Turns))
+	}
+}
+
+// TestArchivedItemsFetchUsesSavedIndex proves an archived session whose local
+// route answers with a dead session hydrates item bodies from the saved index
+// instead of returning the dead route's error.
+func TestArchivedItemsFetchUsesSavedIndex(t *testing.T) {
+	client, entry := archivedSessionHub(t)
+	ref := "local:" + entry.Meta.ID
+
+	read, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline})
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions := outlineItemPositions(t, read.Thread.Turns)
+	if len(positions) == 0 || read.Snapshot == nil || read.Snapshot.Incarnation == "" {
+		t.Fatalf("outline read positions=%d snapshot=%+v", len(positions), read.Snapshot)
+	}
+	fetched, err := client.ThreadHistoryItemsFetch(t.Context(), appwire.ThreadHistoryItemsFetchParams{
+		Ref: ref, Incarnation: read.Snapshot.Incarnation, Positions: positions,
+	})
+	if err != nil {
+		t.Fatalf("archived items fetch: %v", err)
+	}
+	if len(fetched.Items) != len(positions) {
+		t.Fatalf("archived items fetch returned %d items, want %d", len(fetched.Items), len(positions))
+	}
+	if fetched.ServedFrom != "saved-index" {
+		t.Fatalf("archived items fetch served from %q", fetched.ServedFrom)
+	}
+}
+
 func outlineItemPositions(t *testing.T, turns []appwire.Turn) []appwire.ThreadItemPosition {
 	t.Helper()
 	var positions []appwire.ThreadItemPosition
@@ -513,12 +670,7 @@ func outlineItemPositions(t *testing.T, turns []appwire.Turn) []appwire.ThreadIt
 }
 
 func hasOutputImage(images []appwire.OutputImage, match func(appwire.OutputImage) bool) bool {
-	for _, image := range images {
-		if match(image) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(images, match)
 }
 
 func requireOutlineUnsupported(t *testing.T, err error) {
