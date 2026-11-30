@@ -79,10 +79,10 @@ func TestValidateThreadReadParamsOutlineExclusivity(t *testing.T) {
 		params ThreadReadParams
 	}{
 		{"content selection", ThreadReadParams{
-			Ref: "local:thread", ItemsView: ItemsViewOutline, ThreadContentParams: ThreadContentParams{IncludeConversation: &excludeConversation},
+			Ref: "local:thread", ItemsView: ItemsViewOutline, IncludeConversation: &excludeConversation,
 		}},
 		{"turn window", ThreadReadParams{
-			Ref: "local:thread", ItemsView: ItemsViewOutline, ThreadWindowParams: ThreadWindowParams{TurnWindow: &ThreadTurnWindow{Latest: 1}},
+			Ref: "local:thread", ItemsView: ItemsViewOutline, TurnWindow: &ThreadTurnWindow{Latest: 1},
 		}},
 		{"fetch cursor", ThreadReadParams{
 			Ref: "local:thread", ItemsView: ItemsViewOutline, FetchCursor: "opaque",
@@ -289,9 +289,7 @@ func TestThreadHistoryItemsFetchWireRoundTrip(t *testing.T) {
 		Snapshot:           &SnapshotIdentity{Incarnation: "inc", Length: 12},
 		BootGeneration:     "3",
 		Epoch:              2,
-		HistoryServingFacts: HistoryServingFacts{
-			ServedFrom: "live-daemon", AsOf: "2026-11-30T00:00:00Z", InstanceID: "inst",
-		},
+		ServedFrom:         "live-daemon", AsOf: "2026-11-30T00:00:00Z", InstanceID: "inst",
 	}
 	raw, err = json.Marshal(response)
 	if err != nil {

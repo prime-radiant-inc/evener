@@ -48,12 +48,12 @@ func NormalizeTranscriptItemLimitForView(limit int, itemsView string) (int, erro
 	if itemsView == "" {
 		return NormalizeTranscriptItemLimit(limit)
 	}
-	def, max := TranscriptItemPageLimit, TranscriptItemPageLimit
+	def, pageMax := TranscriptItemPageLimit, TranscriptItemPageLimit
 	switch itemsView {
 	case ItemsViewOutline:
-		def, max = OutlineTranscriptItemPageLimit, OutlineTranscriptItemPageMax
+		def, pageMax = OutlineTranscriptItemPageLimit, OutlineTranscriptItemPageMax
 	case string(TurnItemsViewFull), string(TurnItemsViewFragment):
-		max = TranscriptItemPageMax
+		pageMax = TranscriptItemPageMax
 	}
 	if limit < 0 && itemsView == ItemsViewOutline {
 		return 0, InvalidParams("itemLimit must not be negative")
@@ -61,8 +61,8 @@ func NormalizeTranscriptItemLimitForView(limit int, itemsView string) (int, erro
 	if limit <= 0 {
 		return def, nil
 	}
-	if limit > max {
-		return 0, InvalidParams("itemLimit must be between 1 and " + strconv.Itoa(max))
+	if limit > pageMax {
+		return 0, InvalidParams("itemLimit must be between 1 and " + strconv.Itoa(pageMax))
 	}
 	return limit, nil
 }
