@@ -900,7 +900,9 @@ export function ToolRow({
           intent-only row never reaches this fallback: its control rides the
           disclosure line via intentLineTrailing (the summaryLine div below
           only mounts when there is no such slot). */}
-      {!hasIntent && anchor === undefined ? trailing : null}
+      {!hasIntent && hasTrailing && anchor === undefined ? (
+        <span className={CLASS.summaryTrailing}>{trailing}</span>
+      ) : null}
     </>
   );
   // The accessible name for a body disclosure trigger: the failure prefix
