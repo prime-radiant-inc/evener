@@ -624,6 +624,27 @@ func TestArchivedOutlineReadStaysOutline(t *testing.T) {
 	if !delta.DeltaOnly || len(delta.Thread.Turns) != 0 {
 		t.Fatalf("held archived outline read deltaOnly=%t turns=%d, want a delta", delta.DeltaOnly, len(delta.Thread.Turns))
 	}
+
+	positions := outlineItemPositions(t, first.Thread.Turns)
+	if len(positions) < 2 {
+		t.Fatalf("archived outline read positions=%d, want at least 2", len(positions))
+	}
+	before := positions[len(positions)-1]
+	older, err := client.ThreadHistoryTurnsList(t.Context(), appwire.ThreadTurnsListParams{
+		Ref: ref, ItemsView: appwire.ItemsViewOutline, Before: &before,
+	})
+	if err != nil {
+		t.Fatalf("archived outline turns list: %v", err)
+	}
+	if older.FallbackReason != "" {
+		t.Fatalf("archived outline turns list fallback reason = %q, want none", older.FallbackReason)
+	}
+	if older.ServedFrom != "saved-index" {
+		t.Fatalf("archived outline turns list served from %q", older.ServedFrom)
+	}
+	if len(older.Data) == 0 {
+		t.Fatal("archived outline turns list returned no turns")
+	}
 }
 
 // TestArchivedItemsFetchUsesSavedIndex proves an archived session whose local

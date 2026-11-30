@@ -1615,7 +1615,12 @@ func registerThreadHandlers(
 			return appwire.ThreadTurnsListResponse{}, stamp(pastErr)
 		}
 		if ok {
-			if srcErr == nil && saved.ServingFacts != nil {
+			// A registered local route with no live owner is the archived
+			// session's normal serving path, not a fallback: stamping it would
+			// make clients treat an authoritative outline page as additive.
+			archivedOutline := params.ItemsView == appwire.ItemsViewOutline &&
+				rosterEstablishesAbsence(ctx, cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID})
+			if srcErr == nil && saved.ServingFacts != nil && !archivedOutline {
 				facts := *saved.ServingFacts
 				facts.FallbackReason = "live-read-empty"
 				if liveErr != nil {
