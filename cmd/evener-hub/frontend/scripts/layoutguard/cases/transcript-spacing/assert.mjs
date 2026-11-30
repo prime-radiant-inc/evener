@@ -8,14 +8,18 @@ const phoneViewport = { width: 466, height: 678, mobile: true, touch: true, devi
 export default async function assert(desktop, { page }) {
   let phone;
   let intentRead;
-  const readAnchored = (level) =>
-    evaluate(page.send, `import('/src/dev/transcript-spacing-guard.tsx').then(m => m.measureAnchoredRead('${level}'))`);
-  const toolsRead = await readAnchored("tools");
+  const toolRow = (...args) =>
+    evaluate(page.send, `import('/src/dev/transcript-spacing-guard.tsx').then(m => m.measureToolRow(...${JSON.stringify(args)}))`);
+  const toolsRead = await toolRow("tools");
+  const toolsEdit = await toolRow("tools", "edit_file");
+  const toolsWrite = await toolRow("tools", "write_file");
+  const expandedEdit = await toolRow("tools", "edit_file", true);
+  const noInline = await toolRow("tools", "shell");
   try {
     await applyViewport(page.send, phoneViewport);
     phone = await evaluate(page.send, "window.measure()");
     await applyViewport(page.send, { ...phoneViewport, width: 382 });
-    intentRead = await readAnchored("intent");
+    intentRead = await toolRow("intent");
   } finally {
     await clearViewportOverride(page.send);
     await applyViewport(page.send, desktopViewport);
@@ -43,6 +47,18 @@ export default async function assert(desktop, { page }) {
       `anchored Open lost its independent ${min}px target: ${JSON.stringify(sample)}`,
     );
   }
+  for (const [tool, sample] of [["edit_file", toolsEdit], ["write_file", toolsWrite]]) {
+    check(
+      sample.intent && sample.bodyClosed && !sample.anchored && sample.textLines === 1 && sample.callHeight <= 50 &&
+        sample.openSize.length === 2 && sample.openSize.every((size) => size >= 28) &&
+        sample.openInsets.every((inset) => inset >= 0) && sample.openHits.every(Boolean),
+      `${tool}: expected a compact Tools row with an independent 28px trailing Open: ${JSON.stringify(sample)}`,
+    );
+  }
+  check(expandedEdit.intent && !expandedEdit.bodyClosed && expandedEdit.callPadding === "4px" && expandedEdit.openSize.length === 2,
+    `expanded edit lost its regular inset or inline target: ${JSON.stringify(expandedEdit)}`);
+  check(noInline.intent && noInline.bodyClosed && noInline.callPadding === "4px" && noInline.openSize.length === 0,
+    `Tools row without inline Open lost its regular inset: ${JSON.stringify(noInline)}`);
   for (const [surface, { conversation, specimen, fontsLoaded }] of Object.entries({ desktop, phone })) {
     check(fontsLoaded, `${surface}: local font did not load`);
     check(specimen.map(({ theme }) => theme).join("/") === "dark/light", `${surface}: expected both specimen themes`);
@@ -87,7 +103,7 @@ export default async function assert(desktop, { page }) {
   const after = await reducedMotion();
   check(before === after, `reduced motion changed across case navigation: ${before} -> ${after}`);
   const measurements = JSON.stringify({
-    desktop, phone, toolsRead, intentRead, interval, staticLineGap, staticTextGap, interactions, reducedMotion: { before, after },
+    desktop, phone, toolsRead, intentRead, toolsEdit, toolsWrite, expandedEdit, noInline, interval, staticLineGap, staticTextGap, interactions, reducedMotion: { before, after },
   });
   return { pass: failures.length === 0, reason: [...failures, measurements].join("; ") };
 }

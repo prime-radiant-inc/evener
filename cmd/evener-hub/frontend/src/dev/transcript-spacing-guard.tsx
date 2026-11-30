@@ -252,15 +252,30 @@ export async function mountActivity() {
   };
 }
 
-export async function measureAnchoredRead(level: "tools" | "intent") {
+export async function measureToolRow(
+  level: "tools" | "intent",
+  tool: "read_file" | "edit_file" | "write_file" | "shell" = "read_file",
+  expand = false,
+) {
   const model = makeTranscriptPreviewModel();
-  // The receipt tutorial's first read is short and carries a stated intent.
+  // Receipt tutorial calls, plus the recorded toolwire write with stated intent.
+  const inputs = {
+    read_file: { file_path: "README.md", intent: "Reading receipt fixture" },
+    edit_file: {
+      file_path: "receipt.py",
+      intent: "Fixing quantity multiplication",
+      old_string: "return sum(price_cents for price_cents, quantity in items)",
+      new_string: "return sum(price_cents * quantity for price_cents, quantity in items)",
+    },
+    write_file: { ...JSON.parse(toolWireStep("call_write_file").argumentsJSON ?? "{}"), intent: "Writing tree order" },
+    shell: { command: "python3 check.py", intent: "Reproducing receipt failure", mode: "foreground" },
+  };
   const item =
     level === "tools"
-      ? fixtureItem("anchored", "receipt-read", "commandExecution", "", {
-          toolName: "read_file",
-          description: "Reading receipt fixture",
-          argumentsJSON: '{"file_path":"README.md","intent":"Reading receipt fixture"}',
+      ? fixtureItem("spacing-row", tool, "commandExecution", "", {
+          toolName: tool,
+          description: inputs[tool].intent,
+          argumentsJSON: JSON.stringify(inputs[tool]),
         })
       : toolWireStep("call_read_file_range");
   model.turns = [{ id: item.turnId, status: "completed", items: [item] }];
@@ -274,17 +289,18 @@ export async function measureAnchoredRead(level: "tools" | "intent") {
           surface="preview"
           sessionRef={model.ref}
           sourcePaneId="spacing"
-          disclosureScope={`spacing:anchor:${level}`}
+          disclosureScope={`spacing:row:${level}:${tool}:${expand}`}
         />,
       ),
     );
     await document.fonts.ready;
-    const call = element('[data-tool-name="read_file"]');
+    const call = element(`[data-tool-name="${tool}"]`);
     const row = element('[data-testid="tool-row"]', call);
+    if (expand) flushSync(() => element('[data-testid="tool-row-body-trigger"]', row).click());
     const summary = element('[data-testid="tool-row-summary"]', row);
     const icon = element('[data-testid="tool-row-icon-slot"] svg', row).getBoundingClientRect();
-    const open = element("[data-open-shell] button", summary);
-    const target = open.getBoundingClientRect();
+    const open = summary.querySelector("[data-open-shell] button");
+    const target = open?.getBoundingClientRect();
     const box = call.getBoundingClientRect();
     const walker = document.createTreeWalker(summary, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
@@ -296,7 +312,7 @@ export async function measureAnchoredRead(level: "tools" | "intent") {
     }
     const center = (rect: DOMRect) => rect.top + rect.height / 2;
     const first = text.sort((a, b) => a.top - b.top)[0];
-    if (!first) throw new Error("Expected visible summary text in the anchored read");
+    if (!first) throw new Error("Expected visible summary text in the tool row");
     return {
       level,
       width: innerWidth,
@@ -304,7 +320,7 @@ export async function measureAnchoredRead(level: "tools" | "intent") {
       coarse: matchMedia("(pointer: coarse)").matches,
       intent: row.dataset.intent === "true",
       bodyClosed: !call.querySelector('[data-testid="tool-call-body"]'),
-      anchored: Boolean(open.closest('[data-testid="tool-row-trailing"]')),
+      anchored: Boolean(open?.closest('[data-testid="tool-row-trailing"]')),
       callHeight: box.height,
       callPadding: getComputedStyle(call).paddingBlock,
       summaryPadding: getComputedStyle(summary).paddingBlock,
@@ -313,11 +329,14 @@ export async function measureAnchoredRead(level: "tools" | "intent") {
       firstTextLeft: first.left - box.left,
       iconLeft: icon.left - box.left,
       textLines: new Set(text.map(({ top }) => top)).size,
-      openSize: [target.width, target.height],
-      openInsets: [target.top - box.top, box.bottom - target.bottom],
-      openHits: [target.top + 1, target.bottom - 1].map((y) =>
-        open.contains(document.elementFromPoint(target.left + target.width / 2, y)),
-      ),
+      openSize: target ? [target.width, target.height] : [],
+      openInsets: target ? [target.top - box.top, box.bottom - target.bottom] : [],
+      openHits:
+        open && target
+          ? [target.top + 1, target.bottom - 1].map((y) =>
+              open.contains(document.elementFromPoint(target.left + target.width / 2, y)),
+            )
+          : [],
     };
   } finally {
     root.unmount();

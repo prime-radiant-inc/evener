@@ -9,9 +9,9 @@
   padding: var(--tool-card-row-pad) 0;
 }
 
-/* The padded summary already gives its anchored control vertical space.
+/* The padded summary already gives its trailing control vertical space.
  * Keep the inset with expanded evidence and let the touch rule take precedence. */
-.call:where(:has(> .row[data-intent="true"][data-summary-anchored="true"] .summary .summaryTrailing):not(:has(> .body))) {
+.call:where(:has(> .row[data-intent="true"] > .summaryLine > .summary .summaryTrailing):not(:has(> .body))) {
   padding-block: var(--rhythm-line);
 }
 
@@ -693,11 +693,11 @@
 
   /* Seat the icon and summary together on the first line. Reserve Open's
    * overhang at the row edge, not just around the text. */
-  .row[data-summary-anchored="true"]:not([data-intent="true"]):has(> .summaryLine > .summary .summaryTrailing) {
+  .row:not([data-intent="true"]):has(> .summaryLine > .summary .summaryTrailing) {
     padding-block: max(0px, calc((var(--tap-min) - var(--font-size-ui) * var(--line-height-body)) / 2 + var(--rhythm-line)));
   }
 
-  .row[data-summary-anchored="true"]:not([data-intent="true"]) > .summaryLine > .summary:has(.summaryTrailing) {
+  .row:not([data-intent="true"]) > .summaryLine > .summary:has(.summaryTrailing) {
     padding-block: 0;
   }
 
