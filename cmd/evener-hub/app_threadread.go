@@ -590,18 +590,8 @@ func pastEntryOutlineReadResponse(
 	}
 	thread.Turns = nil
 	thread = stampDerivedTotalsWith(cfg, entry, thread, page.Derived)
-	response := appwire.ThreadReadResponse{
-		Thread:                thread,
-		RequestGeneration:     params.RequestGeneration,
-		BootGeneration:        appwire.DaemonlessBootGeneration,
-		Snapshot:              &page.Snapshot,
-		Authoritative:         true,
-		LatestExecutionTurnID: page.LatestExecutionTurnID,
-		ServingFacts:          savedServingFacts(page.AsOf),
-		DeltaOnly:             page.DeltaOnly,
-		ReplacedHeldHistory:   page.ReplacedHeldHistory,
-	}
 	if page.DeltaOnly {
+		response := stampSavedOutlineRead(appwire.ThreadReadResponse{Thread: thread}, page, params)
 		response.Changes = pastHistoryChanges(cfg, entry, page.Changes, nil)
 		return response, true, nil
 	}
@@ -623,13 +613,21 @@ func pastEntryOutlineReadResponse(
 	if packErr != nil {
 		return appwire.ThreadReadResponse{}, true, packErr
 	}
-	packed.RequestGeneration = params.RequestGeneration
-	packed.BootGeneration = appwire.DaemonlessBootGeneration
-	packed.Snapshot = &page.Snapshot
-	packed.Authoritative = true
-	packed.ServingFacts = savedServingFacts(page.AsOf)
-	packed.ReplacedHeldHistory = page.ReplacedHeldHistory
-	return packed, true, nil
+	return stampSavedOutlineRead(packed, page, params), true, nil
+}
+
+// stampSavedOutlineRead applies a saved outline page's serving identity to a
+// delta reply or a packed page.
+func stampSavedOutlineRead(response appwire.ThreadReadResponse, page pastItemPage, params appwire.ThreadReadParams) appwire.ThreadReadResponse {
+	response.RequestGeneration = params.RequestGeneration
+	response.BootGeneration = appwire.DaemonlessBootGeneration
+	response.Snapshot = &page.Snapshot
+	response.Authoritative = true
+	response.LatestExecutionTurnID = page.LatestExecutionTurnID
+	response.ServingFacts = savedServingFacts(page.AsOf)
+	response.DeltaOnly = page.DeltaOnly
+	response.ReplacedHeldHistory = page.ReplacedHeldHistory
+	return response
 }
 
 // fetchHistoryItems hydrates full items at positions the client's outline page
@@ -1003,9 +1001,6 @@ func pastEntryOutlineItems(ctx context.Context, entry hubcore.PastEntry, limit i
 				return err
 			}
 			if err == nil && fits {
-				page.Candidates = changes.Items
-				page.Identity = pastCursorIdentity(entry, changes.Incarnation)
-				page.Exhausted = true
 				page.Snapshot = appwire.SnapshotIdentity{Incarnation: changes.Incarnation, Length: changes.Length}
 				page.Changes = &changes
 				page.DeltaOnly = true
@@ -1045,13 +1040,24 @@ func pastIndexDerivedTotals(index pastTranscriptView, entry hubcore.PastEntry) *
 // pastEntryPageItems reads the page before the request's cursor, or before
 // its Before boundary with no cursor (appitempaging.Boundary), or the latest
 // window when it names neither. A cursor from another incarnation is stale:
-// the client re-reads the latest window.
+// the client re-reads the latest window. Outline pages read through the
+// outline projection, which applies the transcript RPC soft budget.
 func pastEntryPageItems(ctx context.Context, entry hubcore.PastEntry, params appwire.ThreadTurnsListParams, limit int) (pastItemPage, error) {
-	if params.ItemsView == appwire.ItemsViewOutline {
-		return pastEntryOutlinePageItems(ctx, entry, params, limit)
-	}
 	if params.Cursor == "" && params.Before == nil {
-		return pastEntryLatestItems(ctx, entry, params.ItemsView, limit, nil, false)
+		if params.ItemsView != appwire.ItemsViewOutline {
+			return pastEntryLatestItems(ctx, entry, params.ItemsView, limit, nil, false)
+		}
+		var page pastItemPage
+		err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
+			window, err := index.Outline(limit, transcriptRPCResultSoftLimit)
+			if err != nil {
+				return err
+			}
+			page = pastItemPageFromWindow(entry, window)
+			page.AsOf = asOf
+			return nil
+		})
+		return page, err
 	}
 	var page pastItemPage
 	err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
@@ -1063,49 +1069,18 @@ func pastEntryPageItems(ctx context.Context, entry hubcore.PastEntry, params app
 		if err != nil {
 			return err
 		}
-		window, err := index.BeforeForView(before, limit, params.ItemsView)
+		var window transcriptindex.Window
+		if params.ItemsView == appwire.ItemsViewOutline {
+			window, err = index.OutlineBefore(before, limit, transcriptRPCResultSoftLimit)
+		} else {
+			window, err = index.BeforeForView(before, limit, params.ItemsView)
+		}
 		if err != nil {
 			return err
 		}
 		// Another handle may rebuild between the two reads.
 		if window.Incarnation != incarnation {
 			return appwire.TranscriptItemCursorStale()
-		}
-		page = pastItemPageFromWindow(entry, window)
-		page.AsOf = asOf
-		return nil
-	})
-	return page, err
-}
-
-// pastEntryOutlinePageItems pages the outline view backward from the request's
-// cursor or boundary, or returns the newest outline window.
-func pastEntryOutlinePageItems(ctx context.Context, entry hubcore.PastEntry, params appwire.ThreadTurnsListParams, limit int) (pastItemPage, error) {
-	var page pastItemPage
-	err := withPastServingView(ctx, entry, func(index pastTranscriptView, asOf string) error {
-		var window transcriptindex.Window
-		var err error
-		if params.Cursor == "" && params.Before == nil {
-			window, err = index.Outline(limit, transcriptRPCResultSoftLimit)
-		} else {
-			var incarnation string
-			incarnation, err = index.Incarnation()
-			if err != nil {
-				return err
-			}
-			var before appwire.ThreadItemPosition
-			before, err = appitempaging.Boundary(params, pastCursorIdentity(entry, incarnation))
-			if err != nil {
-				return err
-			}
-			window, err = index.OutlineBefore(before, limit, transcriptRPCResultSoftLimit)
-			if err == nil && window.Incarnation != incarnation {
-				// Another handle may rebuild between the two reads.
-				return appwire.TranscriptItemCursorStale()
-			}
-		}
-		if err != nil {
-			return err
 		}
 		page = pastItemPageFromWindow(entry, window)
 		page.AsOf = asOf
