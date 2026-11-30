@@ -119,8 +119,10 @@ async function checkFileDivider(send, read, check) {
     for (const type of ["mousePressed", "mouseReleased"])
       await send("Input.dispatchMouseEvent", { type, button: "left", clickCount: 1, x, y });
   };
-  const fine = await read(() => matchMedia("(pointer: fine)").matches);
-  const desktop = await read(() => innerWidth === 1200 && !navigator.maxTouchPoints && !matchMedia("(any-pointer: coarse)").matches);
+  const { fine, desktop } = await read(() => ({
+    fine: matchMedia("(pointer: fine)").matches,
+    desktop: innerWidth === 1200 && !navigator.maxTouchPoints && !matchMedia("(any-pointer: coarse)").matches,
+  }));
   check(desktop, "expected non-touch desktop for file divider clicks");
   const clicks = [];
   for (const mode of ["divider", "edit-open"]) {
