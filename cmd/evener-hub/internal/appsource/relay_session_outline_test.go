@@ -68,7 +68,11 @@ func relayLeaseDemands(t *testing.T, session *relaySession, lease RelaySessionLe
 	if session.leases[concrete.id] != concrete {
 		t.Fatalf("lease %d is not live", concrete.id)
 	}
-	return concrete.subscribedRefs
+	demands := make(map[string]relaySubscriptionDemand, len(concrete.subscribedRefs))
+	for key, demand := range concrete.subscribedRefs {
+		demands[key] = demand
+	}
+	return demands
 }
 
 func relayRouteLease(t *testing.T, lease RelaySessionLease) RelaySessionRoutePublicationLease {
