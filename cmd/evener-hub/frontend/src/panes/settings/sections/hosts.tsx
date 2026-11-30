@@ -1134,8 +1134,8 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
   const noTokenDiagnostic = noToken === null ? null : planNoTokenDiagnostic(name, noToken.staleFacts);
   const legacyUpgradeEligible =
     noToken !== null &&
-    (noToken.staleFacts.reason === "handler-absent" ||
-      (noToken.staleFacts.reason === "unattached" && resolveAttachDiagnostic(liveRow)?.code === "old-remote-binary"));
+    noToken.remnantId === null &&
+    (noToken.staleFacts.reason === "handler-absent" || noToken.staleFacts.reason === "unattached");
 
   return (
     <Dialog

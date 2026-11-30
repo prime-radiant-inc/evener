@@ -733,8 +733,8 @@ test("Deploy confirmation distinguishes remote-installer mutable snapshot tip fr
   expect(snapshotRows.some(([, v]) => v === "controller-rev-9")).toBe(true);
 });
 
-test("Deploy dialog offers explicit legacy SSH upgrade for detached old-remote-binary and attached handler-absent refusals", async () => {
-  for (const scenario of ["detached-old-binary", "attached-handler-absent"] as const) {
+test("Deploy dialog offers explicit legacy SSH upgrade for detached and attached handler-absent refusals", async () => {
+  for (const scenario of ["detached-old-binary", "detached-lock-failure", "attached-handler-absent"] as const) {
     const user = userEvent.setup();
     const fake = connectReadyFakeClient();
     const hostRow =
@@ -749,7 +749,18 @@ test("Deploy dialog offers explicit legacy SSH upgrade for detached old-remote-b
               detail: "sshconn: remote hub endpoint migration required",
             },
           })
-        : row({ name: "paradise-park", address: "pp.example", attached: true });
+        : scenario === "detached-lock-failure"
+          ? row({
+              name: "paradise-park",
+              address: "pp.example",
+              attached: false,
+              lastAttachDiagnostic: {
+                code: "ssh-start-failed",
+                summary: "Remote hub failed to start.",
+                detail: "sshconn: hub start failed: lock already held",
+              },
+            })
+          : row({ name: "paradise-park", address: "pp.example", attached: true });
     fake.on("evener/host/list", () => ({ hosts: [hostRow] }));
     const planParams: Array<{ name: string; allowLegacyUpgrade?: boolean }> = [];
     fake.on("evener/host/plan", (params) => {
@@ -767,12 +778,13 @@ test("Deploy dialog offers explicit legacy SSH upgrade for detached old-remote-b
           }),
         };
       }
+      const isDetached = scenario !== "attached-handler-absent";
       return {
         outcome: "no-token",
         terminal: false,
         staleFacts: {
-          reason: scenario === "detached-old-binary" ? "unattached" : "handler-absent",
-          attached: scenario !== "detached-old-binary",
+          reason: isDetached ? "unattached" : "handler-absent",
+          attached: !isDetached,
           message: "upgrade required",
         },
       };
@@ -788,6 +800,9 @@ test("Deploy dialog offers explicit legacy SSH upgrade for detached old-remote-b
     await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
     const dialog = await screen.findByRole("dialog", { name: "Deploy paradise-park" });
     const legacyBtn = await within(dialog).findByRole("button", { name: /legacy/i });
+    if (scenario !== "attached-handler-absent") {
+      expect(within(dialog).getByRole("button", { name: /connect/i })).toBeTruthy();
+    }
     expect(planParams).toHaveLength(1);
     expect(planParams[0]?.allowLegacyUpgrade).toBeUndefined();
     expect(deployCalls).toHaveLength(0);
