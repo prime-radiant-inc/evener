@@ -145,10 +145,10 @@ type MintRequest struct {
 	ProcessStartTime   *time.Time
 	FreshnessBound     time.Duration
 	TTL                time.Duration
-	Strategy       string
-	TargetRevision string
-	RestartFollows bool
-	Channel        string
+	Strategy           string
+	TargetRevision     string
+	RestartFollows     bool
+	Channel            string
 }
 
 // TokenExpectation is the caller's freshly re-resolved half of §6 step 3's

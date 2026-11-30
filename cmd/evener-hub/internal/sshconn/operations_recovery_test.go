@@ -761,7 +761,7 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 		return m, after, err
 	}
 
-	t.Run("accepts planned snapshot tip without extra tip lookup", func(t *testing.T) {
+	t.Run("accepts planned snapshot tip without post-install tip lookup", func(t *testing.T) {
 		tipCalls := 0
 		m, after, err := runInstallerCase(t, launchContract("bbbbbbb"), DeployTargetSpec{
 			TargetPath:      targetPath,
@@ -777,8 +777,9 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DeployForOperationWithSpec = %v, want nil", err)
 		}
-		if after.Version != "bbbbbbb" || tipCalls != 0 {
-			t.Fatalf("after.Version=%q tipCalls=%d, want bbbbbbb and 0", after.Version, tipCalls)
+		// One pre-install snapshot capture; zero post-install lookups needed.
+		if after.Version != "bbbbbbb" || tipCalls != 1 {
+			t.Fatalf("after.Version=%q tipCalls=%d, want bbbbbbb and 1", after.Version, tipCalls)
 		}
 		if pending := m.pendingRestart("alpha"); pending.expectedVersion != "bbbbbbb" || pending.expectedGitSHA != "" {
 			t.Fatalf("pending = %+v, want expectedVersion=bbbbbbb and empty expectedGitSHA", pending)
@@ -801,11 +802,50 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DeployForOperationWithSpec = %v, want nil", err)
 		}
-		if after.Version != "ccccccc" || tipCalls == 0 {
-			t.Fatalf("after.Version=%q tipCalls=%d, want ccccccc and >0", after.Version, tipCalls)
+		// Resolved once pre-install and cached in acceptedChannelTip (no duplicate lookup in completeDeployLegWithSpec).
+		if after.Version != "ccccccc" || tipCalls != 1 {
+			t.Fatalf("after.Version=%q tipCalls=%d, want ccccccc and 1", after.Version, tipCalls)
 		}
 		if pending := m.pendingRestart("alpha"); pending.expectedVersion != "ccccccc" || pending.expectedGitSHA != "" {
 			t.Fatalf("pending = %+v, want expectedVersion=ccccccc and empty expectedGitSHA", pending)
+		}
+	})
+
+	t.Run("accepts pre-install snapshot tip even if channel advances again or lookup fails post-install", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			postTip string
+			postErr error
+		}{
+			{name: "channel advances again during download", postTip: "eeeeeee1111111111"},
+			{name: "post-install tip lookup returns network error", postErr: errors.New("github unreachable")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				calls := 0
+				m, after, err := runInstallerCase(t, launchContract("ccccccc"), DeployTargetSpec{
+					TargetPath:      targetPath,
+					ExpectedVersion: "bbbbbbb",
+					AllowChannelTip: true,
+					Channel:         "snapshot",
+					SkipOwnerProbe:  true,
+					CheckChannelTip: func(context.Context, string) (string, error) {
+						calls++
+						if calls == 1 {
+							return "ccccccc9876543210", nil
+						}
+						return tc.postTip, tc.postErr
+					},
+				})
+				if err != nil {
+					t.Fatalf("DeployForOperationWithSpec = %v, want nil", err)
+				}
+				if after.Version != "ccccccc" || calls != 1 {
+					t.Fatalf("after.Version=%q calls=%d, want ccccccc and 1", after.Version, calls)
+				}
+				if pending := m.pendingRestart("alpha"); pending.expectedVersion != "ccccccc" {
+					t.Fatalf("pending.expectedVersion = %q, want ccccccc", pending.expectedVersion)
+				}
+			})
 		}
 	})
 

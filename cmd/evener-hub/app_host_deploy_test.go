@@ -3321,8 +3321,24 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		if err != nil || planned.HostPlanPlanned == nil {
 			t.Fatalf("tagged release Plan = (%+v, %v), want planned", planned, err)
 		}
-		if p := planned.Plan; p.Strategy != appwire.HostDeployStrategyRemoteInstaller || p.Channel != "release" || p.TargetRevision != buildinfo.Version() {
-			t.Fatalf("release plan = %+v, want remote-installer/release/%q", p, buildinfo.Version())
+		if p := planned.Plan; p.Strategy != appwire.HostDeployStrategyRemoteInstaller || p.Channel != "release" || p.TargetRevision != buildinfo.Version() || !p.RestartFollows {
+			t.Fatalf("release plan = %+v, want remote-installer/release/%q/restartFollows=true", p, buildinfo.Version())
+		}
+
+		// When the host already runs the exact stamped healthy release build,
+		// release channel plans restartFollows=false (matching push behavior).
+		origSHA, origDirty := buildinfo.GitSHA, buildinfo.GitDirty
+		t.Cleanup(func() { buildinfo.GitSHA, buildinfo.GitDirty = origSHA, origDirty })
+		buildinfo.GitSHA, buildinfo.GitDirty = "1234567", ""
+		m.cfg.planProbe = probeScript(t,
+			hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
+		)
+		sameRelease, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || sameRelease.HostPlanPlanned == nil {
+			t.Fatalf("same-version release Plan = (%+v, %v), want planned", sameRelease, err)
+		}
+		if sameRelease.Plan.RestartFollows {
+			t.Fatalf("same-version healthy release plan set restartFollows=true, want false")
 		}
 	})
 

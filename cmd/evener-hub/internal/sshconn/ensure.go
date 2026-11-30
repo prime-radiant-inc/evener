@@ -1049,7 +1049,7 @@ func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.H
 	buildDiffers := hostBuildDiffers(after, expected)
 	tipAccepted := false
 	if buildDiffers {
-		tipAccepted = m.channelTipMatches(ctx, spec, after.Version)
+		tipAccepted = m.channelTipMatches(ctx, spec, after.Version, "")
 		if !tipAccepted {
 			return facts, m.deployedBuildNotStamped(host.Name, after, expected)
 		}
@@ -1069,15 +1069,21 @@ func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.H
 	return after, nil
 }
 
-// channelTipMatches reports whether an installed build is the commit a
-// confirmed channel plan accepted: the planned commit itself, or the channel's
-// current tip resolved by the plan's own checker. Both compare a full latest
-// commit against the installed short commit with selfupdate.CommitIsCurrent.
-func (m *Manager) channelTipMatches(ctx context.Context, spec *DeployTargetSpec, installed string) bool {
+// channelTipMatches reports whether an installed build is a commit a confirmed
+// channel plan accepted: a commit already accepted by the installer step, the
+// planned commit itself, the pre-install tip captured immediately before
+// install.sh ran, or the channel's current tip resolved by the plan's checker.
+func (m *Manager) channelTipMatches(ctx context.Context, spec *DeployTargetSpec, installed, preInstallTip string) bool {
 	if spec == nil || !spec.AllowChannelTip || installed == "" {
 		return false
 	}
+	if spec.acceptedChannelTip != "" && selfupdate.CommitIsCurrent(spec.acceptedChannelTip, installed) {
+		return true
+	}
 	if spec.ExpectedVersion != "" && selfupdate.CommitIsCurrent(spec.ExpectedVersion, installed) {
+		return true
+	}
+	if preInstallTip != "" && selfupdate.CommitIsCurrent(preInstallTip, installed) {
 		return true
 	}
 	if spec.CheckChannelTip == nil {

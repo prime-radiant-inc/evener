@@ -194,7 +194,7 @@ func (m *Manager) deployForOperationWithSpec(ctx context.Context, host hostreg.H
 		realEndpointAuthority: supersede == nil && !spec.SkipOwnerProbe && retained.deployment && retained.selected != nil,
 		supersede:             supersede,
 		record:                beforeWrite,
-		spec:                  spec,
+		spec:                  &spec,
 	})
 	if err != nil {
 		return "", facts, err

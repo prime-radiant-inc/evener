@@ -46,6 +46,10 @@ type DeployTargetSpec struct {
 	CheckChannelTip      func(ctx context.Context, channel string) (string, error)
 	SkipOwnerProbe       bool
 	PredecessorStartedAt *time.Time
+	// acceptedChannelTip caches the verified commit accepted by
+	// deployInstallerWithSpec so completeDeployLegWithSpec does not re-query
+	// a mutable channel tip after install.
+	acceptedChannelTip string
 }
 
 // deployTempSuffix precedes the mktemp XXXXXX template that names the file the
@@ -349,10 +353,10 @@ func (m *Manager) WillPush(facts Preflight) bool {
 // attach paths address the binary that was actually installed instead of a bare
 // `evener` a fresh host's non-interactive PATH may not carry.
 func (m *Manager) deploy(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, retainedTarget *string) (string, error) {
-	return m.deployWithSpec(ctx, host, facts, beforeWrite, retainedTarget, DeployTargetSpec{})
+	return m.deployWithSpec(ctx, host, facts, beforeWrite, retainedTarget, nil)
 }
 
-func (m *Manager) deployWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, retainedTarget *string, spec DeployTargetSpec) (string, error) {
+func (m *Manager) deployWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, retainedTarget *string, spec *DeployTargetSpec) (string, error) {
 	// Deploying turned off wins over every deploy source: a hub started with
 	// -no-deploy installs nothing on a host, not even through the installer
 	// fallback a release or snapshot controller would otherwise use. The attach
@@ -1016,10 +1020,10 @@ func DeployRunTargetFor(host hostreg.Host, home string) (string, error) {
 // moved artifact is a failed verification (a terminal ErrVersionMismatch), never
 // a retry of the same pinned ref and never an attach.
 func (m *Manager) deployInstaller(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error) (string, error) {
-	return m.deployInstallerWithSpec(ctx, host, facts, beforeWrite, DeployTargetSpec{})
+	return m.deployInstallerWithSpec(ctx, host, facts, beforeWrite, nil)
 }
 
-func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, spec DeployTargetSpec) (string, error) {
+func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host, facts Preflight, beforeWrite func(string) error, spec *DeployTargetSpec) (string, error) {
 	ref, err := installerRefFor(buildinfo.BuildChannel(), buildinfo.ReleaseTag, buildinfo.GitDirty, m.installerRemedy())
 	if err != nil {
 		return "", err
@@ -1045,6 +1049,13 @@ func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host
 		if err := beforeWrite(runTarget); err != nil {
 			return "", err
 		}
+	}
+	var preInstallTip string
+	if spec != nil && spec.AllowChannelTip && spec.CheckChannelTip != nil {
+		// Capture the mutable channel tip right before install.sh fetches it,
+		// so a tip advance during download or a transient post-install lookup
+		// failure does not turn a valid channel install into a terminal refusal.
+		preInstallTip, _ = spec.CheckChannelTip(ctx, spec.Channel)
 	}
 	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, remoteinstall.Command(ref, "", bindir, shareBindir)), bytes.NewReader(remoteinstall.Script))
 	if err != nil {
@@ -1072,10 +1083,14 @@ func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host
 	// is told how to stop depending on the moved channel.
 	if want := m.opts.controllerVersion(); lc.Version != want {
 		// A confirmed channel plan may be ahead of this controller: accept the
-		// installed commit when it matches the planned commit or the channel's
-		// current tip, then stamp that actual commit on the pending intent.
-		if !m.channelTipMatches(ctx, &spec, lc.Version) {
+		// installed commit when it matches the planned commit, the pre-install
+		// tip, or the channel's current tip, then stamp that commit on the
+		// pending intent and cache it for completeDeployLegWithSpec.
+		if !m.channelTipMatches(ctx, spec, lc.Version, preInstallTip) {
 			return "", fmt.Errorf("%w: host %q installer installed version %q, want %q (the pinned artifact %q does not match the controller's build; a moved channel cannot be resolved by retrying); %s", ErrVersionMismatch, host.Name, lc.Version, want, ref, m.installerRemedy())
+		}
+		if spec != nil {
+			spec.acceptedChannelTip = lc.Version
 		}
 		m.stampPendingRestartVersion(host.Name, lc.Version)
 	}
@@ -1116,7 +1131,7 @@ type deployOpts struct {
 	// record runs at the write boundary with the install target.
 	record func(target string) error
 	// spec carries the confirmed plan's target, build, and owner-probe choice.
-	spec DeployTargetSpec
+	spec *DeployTargetSpec
 }
 
 func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts Preflight, opts deployOpts) (string, error) {
@@ -1125,7 +1140,11 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 		return m.deploy(ctx, host, facts, nil, nil)
 	}
 	retained := m.pendingRestart(host.Name)
-	skipOwner := opts.spec.SkipOwnerProbe
+	skipOwner := opts.spec != nil && opts.spec.SkipOwnerProbe
+	specTargetPath := ""
+	if opts.spec != nil {
+		specTargetPath = opts.spec.TargetPath
+	}
 	retainedDeployment := opts.realEndpointAuthority && !skipOwner && retained.deployment && retained.selected != nil
 	if retainedDeployment && (facts.ExecutableMissing || facts.HubEndpointSchema != 1) {
 		// A failed executable probe, not unreadable metadata, authorizes only the
@@ -1264,7 +1283,7 @@ func (m *Manager) deploySelected(ctx context.Context, host hostreg.Host, facts P
 		return nil
 	}
 	var retainedTarget *string
-	if retainedDeployment || (skipOwner && opts.supersede == nil && opts.spec.TargetPath == "" && retained.deployment && retained.skipOwnerProbe && retained.installTarget != "") {
+	if retainedDeployment || (skipOwner && opts.supersede == nil && specTargetPath == "" && retained.deployment && retained.skipOwnerProbe && retained.installTarget != "") {
 		retainedTarget = &retained.installTarget
 	}
 	target, err := m.deployWithSpec(ctx, host, facts, beforeWrite, retainedTarget, opts.spec)

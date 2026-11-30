@@ -589,12 +589,18 @@ func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMint
 		}
 		return nil, &refusal, nil
 	}
+	restartFollows := true
+	if in.source.Channel == "release" {
+		// Release artifacts are pinned to an immutable tag, so a host already
+		// running that exact healthy build needs no restart after confirming.
+		restartFollows = planRestartFollows(in.probe, revision)
+	}
 	return &planStrategy{
 		strategy:          appwire.HostDeployStrategyRemoteInstaller,
 		channel:           in.source.Channel,
 		targetRevision:    revision,
 		runningLaunchPath: launch,
-		restartFollows:    true,
+		restartFollows:    restartFollows,
 	}, nil, nil
 }
 
