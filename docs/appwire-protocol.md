@@ -212,6 +212,7 @@ no router (reserved).
 | `thread/unsubscribe` | both | [ThreadUnsubscribeParams](#threadunsubscribeparams) | [EmptyResponse](#emptyresponse) | Drops this connection's live-update subscription to a thread without reading it. |
 | `thread/turns/list` | both | [ThreadTurnsListParams](#threadturnslistparams) | [ThreadTurnsListResponse](#threadturnslistresponse) | Pages atomic projected items backward (older) for lazy transcript loading; requests carry an opaque item cursor, a before position (which rebases the cursor, or with no cursor pages before it in the current transcript, for threads advertising pageBefore), or both. |
 | `evener/thread/history/turns/list` | both | [ThreadTurnsListParams](#threadturnslistparams) | [ThreadHistoryTurnsListResponse](#threadhistoryturnslistresponse) | Pages history with serving facts and the whole served view's execution frontier, not the page's newest item. |
+| `evener/thread/history/items/fetch` | unimplemented | [ThreadHistoryItemsFetchParams](#threadhistoryitemsfetchparams) | [ThreadHistoryItemsFetchResponse](#threadhistoryitemsfetchresponse) | Fetches full projected items at explicit transcript positions from one history incarnation, fenced by incarnation, for outline body hydration. |
 | `thread/turns/items/list` | unimplemented | [ThreadTurnItemsListParams](#threadturnitemslistparams) | [ThreadTurnItemsListResponse](#threadturnitemslistresponse) | Codex-parity: paginated items for one turn. Experimental even in Codex (returns method-not-supported) and served by no evener router. |
 | `thread/start` | hub | [ThreadStartParams](#threadstartparams) | [ThreadStartResponse](#threadstartresponse) | Starts a new thread and attaches a live-update relay. |
 | `thread/resume` | hub | [ThreadResumeParams](#threadresumeparams) | [ThreadResumeResponse](#threadresumeresponse) | Resumes an existing session and attaches its relay. |
@@ -1471,6 +1472,7 @@ Underlying Go kind: `string` (no struct fields).
 | `threadStartIdempotency` | bool | yes |  |
 | `fileInput` | bool | yes |  |
 | `mutationStatusV1` | bool | yes |  |
+| `historyOutlineV1` | bool | yes |  |
 
 
 ### `FencingEpoch`
@@ -3190,6 +3192,60 @@ Underlying Go kind: `string` (no struct fields).
 Underlying Go kind: `string` (no struct fields).
 
 
+### `OutlineAskUserMeta`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `questions` | [][appwire.OutlineAskUserQuestion](#outlineaskuserquestion) | yes |  |
+
+
+### `OutlineAskUserQuestion`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `header` | string | yes |  |
+| `question` | string | yes |  |
+| `optionLabels` | []string | yes |  |
+
+
+### `OutlineDelegateMeta`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `delegateId` | string | yes |  |
+| `transcriptRef` | string | yes |  |
+| `status` | string | yes |  |
+| `reason` | string | yes |  |
+| `error` | string | yes |  |
+| `exhaustionBudget` | string | yes |  |
+| `exhaustionLimit` | int | yes |  |
+| `promptPreview` | string | yes |  |
+| `action` | string | yes |  |
+| `runningInBackground` | bool | yes |  |
+
+
+### `OutlineNotificationHeader`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `type` | string | yes |  |
+| `title` | string | yes |  |
+| `tone` | string | yes |  |
+
+
+### `OutlineWatchRecord`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string | yes |  |
+| `state` | string | yes |  |
+| `source` | string | yes |  |
+| `condition` | string | yes |  |
+| `deliveries` | int | yes |  |
+| `note` | string | yes |  |
+| `endReason` | string | yes |  |
+
+
 ### `OutputImage`
 
 | Field | Go type | Omitempty | Embedded |
@@ -4884,6 +4940,29 @@ Underlying Go kind: `string` (no struct fields).
 | `originalInput` | string | yes |  |
 
 
+### `ThreadHistoryItemsFetchParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `threadId` | string | yes |  |
+| `ref` | string | yes |  |
+| `incarnation` | string |  |  |
+| `positions` | [][appwire.ThreadItemPosition](#threaditemposition) |  |  |
+
+
+### `ThreadHistoryItemsFetchResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `HistoryServingFacts` | [appwire.HistoryServingFacts](#historyservingfacts) |  | yes |
+| `items` | [][appwire.ThreadItem](#threaditem) |  |  |
+| `remainingPositions` | [][appwire.ThreadItemPosition](#threaditemposition) | yes |  |
+| `missingPositions` | [][appwire.ThreadItemPosition](#threaditemposition) | yes |  |
+| `snapshot` | \*[appwire.SnapshotIdentity](#snapshotidentity) | yes |  |
+| `bootGeneration` | string | yes |  |
+| `epoch` | uint64 | yes |  |
+
+
 ### `ThreadHistoryReadResponse`
 
 | Field | Go type | Omitempty | Embedded |
@@ -4926,6 +5005,10 @@ Underlying Go kind: `string` (no struct fields).
 | `error` | string | yes |  |
 | `truncated` | bool | yes |  |
 | `truncatedBytes` | int | yes |  |
+| `bodyOmitted` | bool | yes |  |
+| `bodyBytes` | int | yes |  |
+| `ephemeralFlush` | bool | yes |  |
+| `outlineMeta` | \*[appwire.ThreadItemOutlineMeta](#threaditemoutlinemeta) | yes |  |
 | `inFlight` | bool | yes |  |
 | `fetchCursor` | string | yes |  |
 | `outputImages` | [][appwire.OutputImage](#outputimage) |  |  |
@@ -4950,6 +5033,31 @@ Underlying Go kind: `string` (no struct fields).
 ### `ThreadItemEventKind`
 
 Underlying Go kind: `string` (no struct fields).
+
+
+### `ThreadItemOutlineMeta`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `summaryTarget` | string | yes |  |
+| `summaryDetail` | string | yes |  |
+| `taskMutation` | \*bool | yes |  |
+| `taskSummary` | string | yes |  |
+| `delegate` | \*[appwire.OutlineDelegateMeta](#outlinedelegatemeta) | yes |  |
+| `firstSubstantiveLine` | string | yes |  |
+| `jobSummary` | string | yes |  |
+| `watchSummary` | string | yes |  |
+| `watchHasBody` | \*bool | yes |  |
+| `watchRecords` | [][appwire.OutlineWatchRecord](#outlinewatchrecord) | yes |  |
+| `askUser` | \*[appwire.OutlineAskUserMeta](#outlineaskusermeta) | yes |  |
+| `binaryPayloadKind` | string | yes |  |
+| `outputImagePaths` | []string | yes |  |
+| `thoughtCharCount` | int | yes |  |
+| `thoughtPreview` | string | yes |  |
+| `routineNotification` | \*bool | yes |  |
+| `notificationHeaders` | [][appwire.OutlineNotificationHeader](#outlinenotificationheader) | yes |  |
+| `hasQuietYieldCommentary` | bool | yes |  |
+| `echoesTurnError` | bool | yes |  |
 
 
 ### `ThreadItemPosition`
@@ -5112,6 +5220,8 @@ Underlying Go kind: `string` (no struct fields).
 | `snapshot` | \*[appwire.SnapshotIdentity](#snapshotidentity) | yes |  |
 | `overlay` | [][appwire.OverlayItem](#overlayitem) | yes |  |
 | `authoritative` | bool | yes |  |
+| `deltaOnly` | bool | yes |  |
+| `replacedHeldHistory` | bool | yes |  |
 | `changes` | \*[appwire.HistoryChanges](#historychanges) | yes |  |
 
 

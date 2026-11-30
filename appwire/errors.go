@@ -48,10 +48,14 @@ const (
 	ErrorFetchUnavailableRemote      ErrorInfo = "fetch-unavailable-remote"
 	ErrorWindowUnsupportedOnDaemon   ErrorInfo = "window-unsupported-on-daemon"
 	ErrorItemUnreachableOnCompat     ErrorInfo = "item-unreachable-on-compat"
-	ErrorTranscriptTurnNotFound      ErrorInfo = "transcriptTurnNotFound"
-	ErrorSessionActivityCursorStale  ErrorInfo = "sessionActivityCursorStale"
-	ErrorJobOutputPruned             ErrorInfo = "jobOutputPruned"
-	ErrorInternal                    ErrorInfo = "internal"
+	// ErrorOutlineUnsupported refuses an outline view the peer did not
+	// negotiate through FeatureSet.HistoryOutlineV1. The method exists, so it
+	// never shares CodeMethodNotFound with an unknown method.
+	ErrorOutlineUnsupported         ErrorInfo = "outlineUnsupported"
+	ErrorTranscriptTurnNotFound     ErrorInfo = "transcriptTurnNotFound"
+	ErrorSessionActivityCursorStale ErrorInfo = "sessionActivityCursorStale"
+	ErrorJobOutputPruned            ErrorInfo = "jobOutputPruned"
+	ErrorInternal                   ErrorInfo = "internal"
 	// ErrorTranscriptHistoryFailed marks a read of a thread whose history
 	// entered its failed state: its projection or rebuild failed for a reason
 	// outside the entries (I/O, a corrupt index) three times in a row, and a

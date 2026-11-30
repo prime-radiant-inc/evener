@@ -1375,6 +1375,11 @@ export interface FeatureSet {
    * ID-only reconnect settlement.
    */
   mutationStatusV1?: boolean;
+  /**
+   * HistoryOutlineV1 marks a server that serves itemsView "outline" reads,
+   * outline item pages, and evener/thread/history/items/fetch.
+   */
+  historyOutlineV1?: boolean;
 }
 
 export interface FencingEpoch {
@@ -3275,6 +3280,45 @@ export interface OperationResult {
   diagnostic?: HostDiagnostic;
 }
 
+export interface OutlineAskUserMeta {
+  questions?: OutlineAskUserQuestion[];
+}
+
+export interface OutlineAskUserQuestion {
+  header?: string;
+  question?: string;
+  optionLabels?: string[];
+}
+
+export interface OutlineDelegateMeta {
+  delegateId?: string;
+  transcriptRef?: string;
+  status?: string;
+  reason?: string;
+  error?: string;
+  exhaustionBudget?: string;
+  exhaustionLimit?: number;
+  promptPreview?: string;
+  action?: string;
+  runningInBackground?: boolean;
+}
+
+export interface OutlineNotificationHeader {
+  type?: string;
+  title?: string;
+  tone?: string;
+}
+
+export interface OutlineWatchRecord {
+  id?: string;
+  state?: string;
+  source?: string;
+  condition?: string;
+  deliveries?: number;
+  note?: string;
+  endReason?: string;
+}
+
 export interface OutputImage {
   source: string;
   name?: string;
@@ -5121,6 +5165,34 @@ export interface ThreadForkResponse {
   originalInput?: string;
 }
 
+export interface ThreadHistoryItemsFetchParams {
+  threadId?: string;
+  ref?: string;
+  /**
+   * Incarnation is the history line every requested position belongs to.
+   */
+  incarnation: string;
+  positions: ThreadItemPosition[];
+}
+
+export interface ThreadHistoryItemsFetchResponse {
+  servedFrom?: string;
+  fallbackReason?: string;
+  asOf?: string;
+  instanceId?: string;
+  servingFactsUnavailableReason?: string;
+  items: ThreadItem[];
+  remainingPositions?: ThreadItemPosition[];
+  missingPositions?: ThreadItemPosition[];
+  snapshot?: SnapshotIdentity;
+  /**
+   * BootGeneration and Epoch identify the serving daemon's history line the
+   * same way a read response does. See CompareBootGeneration.
+   */
+  bootGeneration?: string;
+  epoch?: number;
+}
+
 export interface ThreadHistoryReadResponse {
   thread: Thread;
   pendingAskPage?: PendingAskPage;
@@ -5175,6 +5247,16 @@ export interface ThreadHistoryReadResponse {
    * live-daemon serves; its serving facts own the new range merge policy.
    */
   authoritative?: boolean;
+  /**
+   * DeltaOnly marks a read answered with Changes against the held snapshot
+   * instead of a fresh Thread.Turns window.
+   */
+  deltaOnly?: boolean;
+  /**
+   * ReplacedHeldHistory marks a read that replaced the held history with a
+   * fresh window; a client discards its held turns.
+   */
+  replacedHeldHistory?: boolean;
   /**
    * Changes carries items and turns outside the client's held window whose
    * version grew since HeldSnapshot, in place of a full re-read.
@@ -5240,6 +5322,23 @@ export interface ThreadItem {
   error?: string;
   truncated?: boolean;
   truncatedBytes?: number;
+  /**
+   * BodyOmitted marks an outline row whose heavy body fields were stripped;
+   * BodyBytes is the original body length, so a client can size the row and
+   * knows a body fetch is required.
+   */
+  bodyOmitted?: boolean;
+  bodyBytes?: number;
+  /**
+   * EphemeralFlush marks a synthetic trailing unpaired communicate item that
+   * is never persisted to disk.
+   */
+  ephemeralFlush?: boolean;
+  /**
+   * OutlineMeta replaces stripped bodies with pre-extracted display
+   * metadata on outline rows.
+   */
+  outlineMeta?: ThreadItemOutlineMeta;
   inFlight?: boolean;
   fetchCursor?: string;
   /**
@@ -5341,6 +5440,43 @@ export interface ThreadItem {
    * that serves the thread.
    */
   files?: AttachedFile[];
+}
+
+export interface ThreadItemOutlineMeta {
+  summaryTarget?: string;
+  summaryDetail?: string;
+  /**
+   * TaskMutation carries the task_list mutation bit for the collapsed row's
+   * suppression gate.
+   */
+  taskMutation?: boolean;
+  taskSummary?: string;
+  delegate?: OutlineDelegateMeta;
+  /**
+   * FirstSubstantiveLine is the UTF-8-safe 256-byte first line of an
+   * oversized agent message, matching the full-body quote cap.
+   */
+  firstSubstantiveLine?: string;
+  jobSummary?: string;
+  watchSummary?: string;
+  watchHasBody?: boolean;
+  watchRecords?: OutlineWatchRecord[];
+  askUser?: OutlineAskUserMeta;
+  /**
+   * BinaryPayloadKind is "image" or "document" on a read_file row.
+   */
+  binaryPayloadKind?: string;
+  outputImagePaths?: string[];
+  thoughtCharCount?: number;
+  thoughtPreview?: string;
+  /**
+   * RoutineNotification carries the steering routine-notification bit for
+   * the collapsed row's quiet classification.
+   */
+  routineNotification?: boolean;
+  notificationHeaders?: OutlineNotificationHeader[];
+  hasQuietYieldCommentary?: boolean;
+  echoesTurnError?: boolean;
 }
 
 export interface ThreadItemPosition {
@@ -5563,6 +5699,16 @@ export interface ThreadReadResponse {
    * live-daemon serves; its serving facts own the new range merge policy.
    */
   authoritative?: boolean;
+  /**
+   * DeltaOnly marks a read answered with Changes against the held snapshot
+   * instead of a fresh Thread.Turns window.
+   */
+  deltaOnly?: boolean;
+  /**
+   * ReplacedHeldHistory marks a read that replaced the held history with a
+   * fresh window; a client discards its held turns.
+   */
+  replacedHeldHistory?: boolean;
   /**
    * Changes carries items and turns outside the client's held window whose
    * version grew since HeldSnapshot, in place of a full re-read.
@@ -6251,6 +6397,7 @@ export const METHOD_NAMES = [
   "thread/unsubscribe",
   "thread/turns/list",
   "evener/thread/history/turns/list",
+  "evener/thread/history/items/fetch",
   "thread/turns/items/list",
   "thread/start",
   "thread/resume",
@@ -6898,7 +7045,7 @@ export const WIRE_FIELD_KEYS = {
   ThreadItemPosition: ["entry", "item", "sub"],
   TurnError: ["message", "additionalDetails", "codexErrorInfo", "source", "title", "hint", "cause"],
   DiagnosticCause: ["kind", "provider", "model", "status"],
-  ThreadItem: ["conversationProvenance", "actor", "observation", "authorship", "type", "id", "transcriptKey", "position", "turnId", "transcriptEntryIndex", "text", "delta", "images", "toolName", "callId", "argumentsJson", "description", "output", "error", "truncated", "truncatedBytes", "inFlight", "fetchCursor", "outputImages", "status", "prevalOnly", "startedAt", "completedAt", "durationMs", "exitCode", "raw", "eventKind", "source", "steeringKind", "clientMutationId", "conversationInputIds", "version", "roundId", "completedAtEntry", "files"],
+  ThreadItem: ["conversationProvenance", "actor", "observation", "authorship", "type", "id", "transcriptKey", "position", "turnId", "transcriptEntryIndex", "text", "delta", "images", "toolName", "callId", "argumentsJson", "description", "output", "error", "truncated", "truncatedBytes", "bodyOmitted", "bodyBytes", "ephemeralFlush", "outlineMeta", "inFlight", "fetchCursor", "outputImages", "status", "prevalOnly", "startedAt", "completedAt", "durationMs", "exitCode", "raw", "eventKind", "source", "steeringKind", "clientMutationId", "conversationInputIds", "version", "roundId", "completedAtEntry", "files"],
   InputItem: ["type", "text", "mentions", "url", "mediaType", "data", "name", "path", "metadata", "voicePresentation"],
   InputMention: ["kind", "name", "offset"],
   OutputImage: ["source", "name", "mediaType", "size", "url", "sha", "path"],
@@ -6918,7 +7065,7 @@ export const WIRE_FIELD_KEYS = {
   GoalState: ["objective", "status", "iterations"],
   EvenerTurnSlots: ["inUse", "cap", "jobs", "driveTurns"],
   ThreadTurnsListResponse: ["data", "nextCursor", "window", "bootGeneration", "epoch", "snapshot", "authoritative"],
-  ThreadHistoryReadResponse: ["thread", "pendingAskPage", "window", "fetch", "targetSessionToolsSupported", "latestExecutionTurnId", "answerContinuation", "olderCursor", "requestGeneration", "bootGeneration", "epoch", "snapshot", "overlay", "authoritative", "changes", "servedFrom", "fallbackReason", "asOf", "instanceId", "servingFactsUnavailableReason"],
+  ThreadHistoryReadResponse: ["thread", "pendingAskPage", "window", "fetch", "targetSessionToolsSupported", "latestExecutionTurnId", "answerContinuation", "olderCursor", "requestGeneration", "bootGeneration", "epoch", "snapshot", "overlay", "authoritative", "deltaOnly", "replacedHeldHistory", "changes", "servedFrom", "fallbackReason", "asOf", "instanceId", "servingFactsUnavailableReason"],
   ThreadHistoryTurnsListResponse: ["data", "nextCursor", "window", "bootGeneration", "epoch", "snapshot", "authoritative", "servedFrom", "fallbackReason", "asOf", "instanceId", "servingFactsUnavailableReason", "latestExecutionTurnId"],
   SnapshotIdentity: ["incarnation", "length"],
   Turn: ["id", "items", "itemsView", "elision", "status", "error", "version", "hasEarlierItems", "hasLaterItems", "startedAt", "completedAt", "durationMs", "usage", "cost"],
@@ -6941,6 +7088,7 @@ export interface MethodTypes {
   "thread/unsubscribe": { params: ThreadUnsubscribeParams; result: EmptyResponse };
   "thread/turns/list": { params: ThreadTurnsListParams; result: ThreadTurnsListResponse };
   "evener/thread/history/turns/list": { params: ThreadTurnsListParams; result: ThreadHistoryTurnsListResponse };
+  "evener/thread/history/items/fetch": { params: ThreadHistoryItemsFetchParams; result: ThreadHistoryItemsFetchResponse };
   "thread/turns/items/list": { params: ThreadTurnItemsListParams; result: ThreadTurnItemsListResponse };
   "thread/start": { params: ThreadStartParams; result: ThreadStartResponse };
   "thread/resume": { params: ThreadResumeParams; result: ThreadResumeResponse };

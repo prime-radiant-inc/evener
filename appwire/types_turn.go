@@ -209,8 +209,19 @@ type ThreadItem struct {
 	Error                  string                        `json:"error,omitempty"`
 	Truncated              bool                          `json:"truncated,omitempty"`
 	TruncatedBytes         int                           `json:"truncatedBytes,omitempty"`
-	InFlight               bool                          `json:"inFlight,omitempty"`
-	FetchCursor            string                        `json:"fetchCursor,omitempty"`
+	// BodyOmitted marks an outline row whose heavy body fields were stripped;
+	// BodyBytes is the original body length, so a client can size the row and
+	// knows a body fetch is required.
+	BodyOmitted bool `json:"bodyOmitted,omitempty"`
+	BodyBytes   int  `json:"bodyBytes,omitempty"`
+	// EphemeralFlush marks a synthetic trailing unpaired communicate item that
+	// is never persisted to disk.
+	EphemeralFlush bool `json:"ephemeralFlush,omitempty"`
+	// OutlineMeta replaces stripped bodies with pre-extracted display
+	// metadata on outline rows.
+	OutlineMeta *ThreadItemOutlineMeta `json:"outlineMeta,omitempty"`
+	InFlight    bool                   `json:"inFlight,omitempty"`
+	FetchCursor string                 `json:"fetchCursor,omitempty"`
 	// OutputImages is omitzero; see the nil-vs-empty rule in output_images.go.
 	// Images stays omitempty: nothing removes an item's input images.
 	OutputImages []OutputImage `json:"outputImages,omitzero"`
@@ -286,6 +297,85 @@ type ThreadItem struct {
 	// never carry raw bytes; Path names the materialized upload on the host
 	// that serves the thread.
 	Files []AttachedFile `json:"files,omitempty"`
+}
+
+// ThreadItemOutlineMeta is the pre-extracted display metadata an outline row
+// carries in place of stripped or truncated body fields. It never substitutes
+// for a body the client already holds.
+type ThreadItemOutlineMeta struct {
+	SummaryTarget string `json:"summaryTarget,omitempty"`
+	SummaryDetail string `json:"summaryDetail,omitempty"`
+	// TaskMutation carries the task_list mutation bit for the collapsed row's
+	// suppression gate.
+	TaskMutation *bool                `json:"taskMutation,omitempty"`
+	TaskSummary  string               `json:"taskSummary,omitempty"`
+	Delegate     *OutlineDelegateMeta `json:"delegate,omitempty"`
+	// FirstSubstantiveLine is the UTF-8-safe 256-byte first line of an
+	// oversized agent message, matching the full-body quote cap.
+	FirstSubstantiveLine string               `json:"firstSubstantiveLine,omitempty"`
+	JobSummary           string               `json:"jobSummary,omitempty"`
+	WatchSummary         string               `json:"watchSummary,omitempty"`
+	WatchHasBody         *bool                `json:"watchHasBody,omitempty"`
+	WatchRecords         []OutlineWatchRecord `json:"watchRecords,omitempty"`
+	AskUser              *OutlineAskUserMeta  `json:"askUser,omitempty"`
+	// BinaryPayloadKind is "image" or "document" on a read_file row.
+	BinaryPayloadKind string   `json:"binaryPayloadKind,omitempty"`
+	OutputImagePaths  []string `json:"outputImagePaths,omitempty"`
+	ThoughtCharCount  int      `json:"thoughtCharCount,omitempty"`
+	ThoughtPreview    string   `json:"thoughtPreview,omitempty"`
+	// RoutineNotification carries the steering routine-notification bit for
+	// the collapsed row's quiet classification.
+	RoutineNotification     *bool                       `json:"routineNotification,omitempty"`
+	NotificationHeaders     []OutlineNotificationHeader `json:"notificationHeaders,omitempty"`
+	HasQuietYieldCommentary bool                        `json:"hasQuietYieldCommentary,omitempty"`
+	EchoesTurnError         bool                        `json:"echoesTurnError,omitempty"`
+}
+
+// OutlineDelegateMeta is a collapsed delegate or delegate_send row's stable
+// display state.
+type OutlineDelegateMeta struct {
+	DelegateID          string `json:"delegateId,omitempty"`
+	TranscriptRef       string `json:"transcriptRef,omitempty"`
+	Status              string `json:"status,omitempty"`
+	Reason              string `json:"reason,omitempty"`
+	Error               string `json:"error,omitempty"`
+	ExhaustionBudget    string `json:"exhaustionBudget,omitempty"`
+	ExhaustionLimit     int    `json:"exhaustionLimit,omitempty"`
+	PromptPreview       string `json:"promptPreview,omitempty"`
+	Action              string `json:"action,omitempty"`
+	RunningInBackground bool   `json:"runningInBackground,omitempty"`
+}
+
+// OutlineWatchRecord is one watch fact an EntityRef hover card renders.
+type OutlineWatchRecord struct {
+	ID         string `json:"id,omitempty"`
+	State      string `json:"state,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Condition  string `json:"condition,omitempty"`
+	Deliveries int    `json:"deliveries,omitempty"`
+	Note       string `json:"note,omitempty"`
+	EndReason  string `json:"endReason,omitempty"`
+}
+
+// OutlineAskUserMeta is a compact ask_user prompt for a collapsed row.
+type OutlineAskUserMeta struct {
+	Questions []OutlineAskUserQuestion `json:"questions,omitempty"`
+}
+
+// OutlineAskUserQuestion is one ask_user question without its full option
+// objects.
+type OutlineAskUserQuestion struct {
+	Header       string   `json:"header,omitempty"`
+	Question     string   `json:"question,omitempty"`
+	OptionLabels []string `json:"optionLabels,omitempty"`
+}
+
+// OutlineNotificationHeader names one notification inside an oversized
+// steering message without carrying its body.
+type OutlineNotificationHeader struct {
+	Type  string `json:"type,omitempty"`
+	Title string `json:"title,omitempty"`
+	Tone  string `json:"tone,omitempty"`
 }
 
 type OutputImage struct {
@@ -479,6 +569,12 @@ type ThreadReadResponse struct {
 	// saved transcripts. ThreadHistoryReadResponse corrects it to true only for
 	// live-daemon serves; its serving facts own the new range merge policy.
 	Authoritative bool `json:"authoritative,omitempty"`
+	// DeltaOnly marks a read answered with Changes against the held snapshot
+	// instead of a fresh Thread.Turns window.
+	DeltaOnly bool `json:"deltaOnly,omitempty"`
+	// ReplacedHeldHistory marks a read that replaced the held history with a
+	// fresh window; a client discards its held turns.
+	ReplacedHeldHistory bool `json:"replacedHeldHistory,omitempty"`
 	// Changes carries items and turns outside the client's held window whose
 	// version grew since HeldSnapshot, in place of a full re-read.
 	Changes *HistoryChanges `json:"changes,omitempty"`
