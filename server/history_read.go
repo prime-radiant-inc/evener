@@ -118,18 +118,22 @@ func (h *threadHistory) capture() historyCapture {
 }
 
 // latest projects the newest limit items for the request's items view after
-// the cut, up to the recorded length, and returns the captured overlay minus
-// the items the overlay no longer holds: a stream, preview or tool state an
-// entry recorded since the cut covered is history in this response. The read
-// applies every queued entry within the projected length to the overlay
-// first, so nothing within it is left in both, except while the overlay gap
-// is open (a dropped queue not yet replayed, or a failed thread): then the
-// overlay may still hold state the returned history covers, and the client
-// drops it by key and version as it does for a notification that races a
-// read.
+// the cut, up to the recorded length. An outline view is pre-budgeted against
+// outlinePageBytes by the index. The captured overlay loses the items it no
+// longer holds: a stream, preview or tool state an entry recorded since the
+// cut covered is history in this response. The read applies every queued
+// entry within the projected length to the overlay first, so nothing within
+// it is left in both, except while the overlay gap is open (a dropped queue
+// not yet replayed, or a failed thread): then the overlay may still hold
+// state the returned history covers, and the client drops it by key and
+// version as it does for a notification that races a read.
 func (h *threadHistory) latest(c historyCapture, threadRef string, limit int, itemsView string) (turns []appwire.Turn, olderCursor string, snapshot appwire.SnapshotIdentity, latestExecutionTurnID string, overlay []appwire.OverlayItem, err error) {
 	var window transcriptindex.Window
 	err = h.read(func(idx *transcriptindex.Snapshot) (err error) {
+		if itemsView == appwire.ItemsViewOutline {
+			window, err = idx.Outline(limit, outlinePageBytes)
+			return err
+		}
 		window, err = idx.LatestForView(limit, itemsView)
 		return err
 	})
@@ -483,9 +487,10 @@ func transferTrimmedEnd(keepNewest bool) string {
 // beforeWithFrontier pages the request's ItemLimit items before its cursor from
 // the transcript, or before its Before boundary when it has no cursor, taken
 // under the current incarnation (appitempaging.Boundary), alongside the
-// snapshot's latest execution frontier. A cursor naming another thread or an
-// incarnation other than the current one is appwire.TranscriptItemCursorStale():
-// the client re-reads the latest window.
+// snapshot's latest execution frontier. An outline view pages the pre-budgeted
+// outline projection instead. A cursor naming another thread or an incarnation
+// other than the current one is appwire.TranscriptItemCursorStale(): the
+// client re-reads the latest window.
 func (h *threadHistory) beforeWithFrontier(threadRef string, params appwire.ThreadTurnsListParams) (turns []appwire.Turn, olderCursor string, snapshot appwire.SnapshotIdentity, frontier string, err error) {
 	var window transcriptindex.Window
 	err = h.read(func(idx *transcriptindex.Snapshot) error {
@@ -497,7 +502,11 @@ func (h *threadHistory) beforeWithFrontier(threadRef string, params appwire.Thre
 		if err != nil {
 			return err
 		}
-		window, err = idx.BeforeForView(position, params.ItemLimit, params.ItemsView)
+		if params.ItemsView == appwire.ItemsViewOutline {
+			window, err = idx.OutlineBefore(position, params.ItemLimit, outlinePageBytes)
+		} else {
+			window, err = idx.BeforeForView(position, params.ItemLimit, params.ItemsView)
+		}
 		if err != nil {
 			return err
 		}
@@ -512,31 +521,6 @@ func (h *threadHistory) beforeWithFrontier(threadRef string, params appwire.Thre
 	}
 	turns, olderCursor, snapshot, err = h.page(window, threadRef)
 	return turns, olderCursor, snapshot, window.LatestExecutionTurnID, err
-}
-
-// latestOutline projects the newest outline rows: stripped bodies and
-// pre-extracted display metadata, up to outlinePageBytes, with the cursor to
-// the rows before them. It answers the fresh half of an outline read, both
-// for a first window and for a delta that did not fit.
-func (h *threadHistory) latestOutline(c historyCapture, threadRef string, limit int) (turns []appwire.Turn, olderCursor string, snapshot appwire.SnapshotIdentity, frontier string, overlay []appwire.OverlayItem, err error) {
-	var window transcriptindex.Window
-	err = h.read(func(idx *transcriptindex.Snapshot) error {
-		var err error
-		window, err = idx.Outline(limit, outlinePageBytes)
-		if err != nil {
-			return err
-		}
-		frontier, err = idx.ExecutionFrontier()
-		return err
-	})
-	if err != nil {
-		return nil, "", appwire.SnapshotIdentity{}, "", nil, err
-	}
-	turns, olderCursor, snapshot, err = h.page(window, threadRef)
-	if err != nil {
-		return nil, "", appwire.SnapshotIdentity{}, "", nil, err
-	}
-	return turns, olderCursor, snapshot, frontier, h.capturedOverlay(c), nil
 }
 
 // outlineSince answers the outline form of everything a held window missed.
@@ -576,39 +560,6 @@ func (h *threadHistory) outlineSince(held appwire.SnapshotIdentity, limit int) (
 	return changes, snapshot, frontier, fits, nil
 }
 
-// beforeOutlineWithFrontier pages the request's ItemLimit outline rows before
-// its cursor, or before its Before boundary, under the current incarnation,
-// alongside the snapshot's latest execution frontier. It mirrors
-// beforeWithFrontier with the outline window and its byte budget.
-func (h *threadHistory) beforeOutlineWithFrontier(threadRef string, params appwire.ThreadTurnsListParams) (turns []appwire.Turn, olderCursor string, snapshot appwire.SnapshotIdentity, frontier string, err error) {
-	var window transcriptindex.Window
-	err = h.read(func(idx *transcriptindex.Snapshot) error {
-		incarnation, err := idx.Incarnation()
-		if err != nil {
-			return err
-		}
-		position, err := appitempaging.Boundary(params, historyCursorIdentity(threadRef, incarnation))
-		if err != nil {
-			return err
-		}
-		window, err = idx.OutlineBefore(position, params.ItemLimit, outlinePageBytes)
-		if err != nil {
-			return err
-		}
-		// Another handle may rebuild between the two reads.
-		if window.Incarnation != incarnation {
-			return appwire.TranscriptItemCursorStale()
-		}
-		frontier, err = idx.ExecutionFrontier()
-		return err
-	})
-	if err != nil {
-		return nil, "", appwire.SnapshotIdentity{}, "", err
-	}
-	turns, olderCursor, snapshot, err = h.page(window, threadRef)
-	return turns, olderCursor, snapshot, frontier, err
-}
-
 // fetchItemsAt hydrates the full projected items at the request's positions
 // from the request's history incarnation. Another incarnation is stale, never
 // a partial answer; a position the snapshot no longer holds is reported back
@@ -616,16 +567,9 @@ func (h *threadHistory) beforeOutlineWithFrontier(threadRef string, params appwi
 func (h *threadHistory) fetchItemsAt(params appwire.ThreadHistoryItemsFetchParams) (appwire.ThreadHistoryItemsFetchResponse, error) {
 	var response appwire.ThreadHistoryItemsFetchResponse
 	err := h.read(func(idx *transcriptindex.Snapshot) error {
-		incarnation, err := idx.Incarnation()
-		if err != nil {
-			return err
-		}
-		if incarnation != params.Incarnation {
+		snapshot := idx.Identity()
+		if snapshot.Incarnation != params.Incarnation {
 			return appwire.TranscriptItemCursorStale()
-		}
-		identity, err := idx.Latest(1)
-		if err != nil {
-			return err
 		}
 		candidates, missing, err := idx.CandidatesAt(params.Positions)
 		if err != nil {
@@ -639,7 +583,7 @@ func (h *threadHistory) fetchItemsAt(params appwire.ThreadHistoryItemsFetchParam
 			Items:              items,
 			RemainingPositions: remaining,
 			MissingPositions:   missing,
-			Snapshot:           &appwire.SnapshotIdentity{Incarnation: identity.Incarnation, Length: identity.Length},
+			Snapshot:           &snapshot,
 		}
 		return nil
 	})

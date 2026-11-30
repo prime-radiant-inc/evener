@@ -1231,7 +1231,8 @@ func stampConversationProvenance(item *appwire.ThreadItem) {
 
 // Outline reads the newest outline window. The window is pre-budgeted against
 // byteBudget (default 1 MiB) using the stored outline sizes, and it includes
-// the stripped prelude and any pending-communicate flush.
+// the stripped prelude and any pending-communicate flush. Like Latest, the
+// returned window carries the snapshot's latest execution frontier.
 func (x *Index) Outline(limit int, byteBudget int) (Window, error) {
 	limit, err := appwire.NormalizeTranscriptItemLimitForView(limit, appwire.ItemsViewOutline)
 	if err != nil {
@@ -1245,11 +1246,18 @@ func (x *Index) Outline(limit int, byteBudget int) (Window, error) {
 		if err != nil {
 			return Window{}, err
 		}
-		return x.outlineWindow(r, x.preludeCount()+x.items.n+uint64(len(flush)), limit, budget, flush)
+		window, err := x.outlineWindow(r, x.preludeCount()+x.items.n+uint64(len(flush)), limit, budget, flush)
+		if err != nil {
+			return Window{}, err
+		}
+		window.LatestExecutionTurnID, err = x.latestExecutionTurnID()
+		return window, err
 	})
 }
 
-// OutlineBefore reads the outline window ending just before the position.
+// OutlineBefore reads the outline window ending just before the position. Like
+// Before, the returned window carries the snapshot's latest execution
+// frontier.
 func (x *Index) OutlineBefore(before appwire.ThreadItemPosition, limit int, byteBudget int) (Window, error) {
 	limit, err := appwire.NormalizeTranscriptItemLimitForView(limit, appwire.ItemsViewOutline)
 	if err != nil {
@@ -1267,7 +1275,12 @@ func (x *Index) OutlineBefore(before appwire.ThreadItemPosition, limit int, byte
 		if err != nil {
 			return Window{}, err
 		}
-		return x.outlineWindow(r, end, limit, budget, flush)
+		window, err := x.outlineWindow(r, end, limit, budget, flush)
+		if err != nil {
+			return Window{}, err
+		}
+		window.LatestExecutionTurnID, err = x.latestExecutionTurnID()
+		return window, err
 	})
 }
 

@@ -308,8 +308,8 @@ func TestHistoryItemsFetchHydratesWithinBudget(t *testing.T) {
 	if len(fetched.MissingPositions) != 0 {
 		t.Fatalf("missing positions = %+v, want none", fetched.MissingPositions)
 	}
-	if fetched.Snapshot == nil || fetched.Snapshot.Incarnation != incarnation {
-		t.Fatalf("fetch snapshot = %+v, want incarnation %q", fetched.Snapshot, incarnation)
+	if fetched.Snapshot == nil || fetched.Snapshot.Incarnation != incarnation || fetched.Snapshot.Length != first.Snapshot.Length {
+		t.Fatalf("fetch snapshot = %+v, want incarnation %q length %d", fetched.Snapshot, incarnation, first.Snapshot.Length)
 	}
 	if fetched.BootGeneration != "1" {
 		t.Fatalf("fetch boot generation = %q, want 1", fetched.BootGeneration)

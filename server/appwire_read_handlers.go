@@ -27,7 +27,7 @@ func (s *Server) registerAppWireHandlers() {
 	s.registerSessionActivityHandlers()
 	appserver.HandleTyped(router, appwire.MethodThreadList, s.handleAppThreadList)
 	appserver.HandleThreadHistory(router, s.handleAppThreadRead, s.handleAppThreadTurnsList)
-	appserver.HandleThreadHistoryItemsFetch(router, s.handleAppThreadHistoryItemsFetch)
+	appserver.HandleTyped(router, appwire.MethodThreadHistoryItemsFetch, s.handleAppThreadHistoryItemsFetch)
 	appserver.HandleTyped(router, appwire.MethodThreadUnsubscribe, s.handleAppThreadUnsubscribe)
 	appserver.HandleTyped(router, appwire.MethodTurnStart, s.handleAppTurnStart)
 	appserver.HandleTyped(router, appwire.MethodTurnSteer, s.handleAppTurnSteer)
@@ -346,7 +346,7 @@ func (s *Server) finishOutlineRead(params appwire.ThreadReadParams, cut appThrea
 			return nil
 		}
 	}
-	turns, olderCursor, snapshot, frontier, overlay, err := cut.history.latestOutline(cut.capture, cut.history.ref, params.ItemLimit)
+	turns, olderCursor, snapshot, frontier, overlay, err := cut.history.latest(cut.capture, cut.history.ref, params.ItemLimit, params.ItemsView)
 	if err != nil {
 		return err
 	}
@@ -550,11 +550,7 @@ func (s *Server) handleAppThreadTurnsList(ctx context.Context, params appwire.Th
 	var olderCursor string
 	var snapshot appwire.SnapshotIdentity
 	var frontier string
-	if params.ItemsView == appwire.ItemsViewOutline {
-		turns, olderCursor, snapshot, frontier, err = history.beforeOutlineWithFrontier(history.ref, params)
-	} else {
-		turns, olderCursor, snapshot, frontier, err = history.beforeWithFrontier(history.ref, params)
-	}
+	turns, olderCursor, snapshot, frontier, err = history.beforeWithFrontier(history.ref, params)
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, appwire.WithHistoryReadIdentity(appserver.WireError(err), history.bootGeneration, epoch)
 	}

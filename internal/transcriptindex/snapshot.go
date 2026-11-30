@@ -40,7 +40,15 @@ func (s *Snapshot) PendingCommunicate() bool { return s.index.PendingCommunicate
 func (s *Snapshot) ResolveTurnWindow(selector appwire.ThreadTurnWindow) (ResolvedTurnWindow, error) {
 	return s.index.ResolveTurnWindow(selector)
 }
-func (s *Snapshot) Incarnation() (string, error)               { return s.index.Incarnation() }
+func (s *Snapshot) Incarnation() (string, error) { return s.index.Incarnation() }
+
+// Identity reports the incarnation and recorded length this snapshot reads,
+// without projecting an item.
+func (s *Snapshot) Identity() appwire.SnapshotIdentity {
+	s.index.mu.Lock()
+	defer s.index.mu.Unlock()
+	return appwire.SnapshotIdentity{Incarnation: s.index.meta.Incarnation, Length: s.index.meta.Length}
+}
 func (s *Snapshot) ChangedSince(length int64) (Changes, error) { return s.index.ChangedSince(length) }
 func (s *Snapshot) LatestSince(limit int, held appwire.SnapshotIdentity) (Window, *Changes, error) {
 	return s.index.LatestSince(limit, held)
