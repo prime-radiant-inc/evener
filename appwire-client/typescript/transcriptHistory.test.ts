@@ -3099,6 +3099,76 @@ test("an observed outline read never upgrades an equal-version identity-only row
   expect(itemById(applyReadResponse(held, full, 3000), "row").text).toBe("body");
 });
 
+test("an observed full read replaces an equal-version held outline row", () => {
+  const rowTurn = (text: string, outline: boolean): Turn => ({
+    id: "turn_1",
+    status: "completed",
+    version: 1,
+    itemsView: "fragment",
+    items: [
+      {
+        id: "row",
+        turnId: "turn_1",
+        type: "agentMessage",
+        text,
+        version: 1,
+        position: { entry: 1, item: 0 },
+        ...(outline ? { bodyOmitted: true } : {}),
+      },
+    ],
+  });
+  const outline = {
+    ...historyRead(),
+    thread: testThread({ turns: [rowTurn("preview", true)] }),
+    servedFrom: "live-daemon",
+    asOf: "2026-11-08T00:00:00Z",
+  } as ThreadReadResponse;
+  const held = hydrateThread(outline, "ref_t", 1000);
+  expect(itemById(held, "row").text).toBe("preview");
+
+  const full = {
+    ...outline,
+    thread: testThread({ turns: [rowTurn("body", false)] }),
+  } as ThreadReadResponse;
+  const merged = applyReadResponse(held, full, 2000);
+  expect(itemById(merged, "row").text).toBe("body");
+  expect(itemById(merged, "row").bodyOmitted).toBeUndefined();
+});
+
+test("an equal-version outline refresh never replaces a held full row", () => {
+  const rowTurn = (text: string, outline: boolean): Turn => ({
+    id: "turn_1",
+    status: "completed",
+    version: 1,
+    itemsView: "fragment",
+    items: [
+      {
+        id: "row",
+        turnId: "turn_1",
+        type: "agentMessage",
+        text,
+        version: 1,
+        position: { entry: 1, item: 0 },
+        ...(outline ? { bodyOmitted: true } : {}),
+      },
+    ],
+  });
+  const full = {
+    ...historyRead(),
+    thread: testThread({ turns: [rowTurn("body", false)] }),
+    servedFrom: "live-daemon",
+    asOf: "2026-11-08T00:00:00Z",
+  } as ThreadReadResponse;
+  const held = hydrateThread(full, "ref_t", 1000);
+  const outline = {
+    ...full,
+    thread: testThread({ turns: [rowTurn("preview", true)] }),
+  } as ThreadReadResponse;
+  const merged = applyReadResponse(held, outline, 2000);
+  expect(itemById(merged, "row").text).toBe("body");
+  expect(itemById(merged, "row").bodyOmitted).toBeUndefined();
+});
+
 test("an observed outline page never upgrades an equal-version identity-only row", () => {
   const rowTurn = (text: string, outline: boolean): Turn => ({
     id: "turn_1",

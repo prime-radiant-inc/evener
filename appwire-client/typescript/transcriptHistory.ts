@@ -192,10 +192,20 @@ export function mergeTranscriptItemVersioned(
   incomingVersion: number,
   fullBodyView = true,
 ): ItemModel {
+  // A full-body view may replace a held row whose body a previous outline
+  // view stripped: both projections share the item version, so the version
+  // rule alone would keep the preview. An outline fragment never upgrades a
+  // held row, and a newer held version still wins.
   if (
     held !== undefined &&
     !supersedes(heldVersion, incomingVersion) &&
-    !(fullBodyView && heldVersion === incomingVersion && itemIsIdentityOnly(held) && !itemIsIdentityOnly(incoming))
+    !(
+      fullBodyView &&
+      heldVersion === incomingVersion &&
+      !itemIsIdentityOnly(incoming) &&
+      incoming.bodyOmitted !== true &&
+      (itemIsIdentityOnly(held) || held.bodyOmitted === true)
+    )
   ) {
     if (heldVersion === incomingVersion && fillsAskEvidence(held, incoming)) {
       return withAskEvidence(held, incoming);
