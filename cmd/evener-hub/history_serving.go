@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/internal/transcriptindex"
 )
 
@@ -13,6 +14,16 @@ type pastTranscriptView interface {
 	Latest(int) (transcriptindex.Window, error)
 	LatestSince(int, appwire.SnapshotIdentity) (transcriptindex.Window, *transcriptindex.Changes, error)
 	Before(appwire.ThreadItemPosition, int) (transcriptindex.Window, error)
+	// The outline view is pre-budgeted by stored outline sizes, so the byte
+	// budget can bound the compressed text a page carries before it loads.
+	Outline(int, int) (transcriptindex.Window, error)
+	OutlineBefore(appwire.ThreadItemPosition, int, int) (transcriptindex.Window, error)
+	// OutlineSince answers only when the update log covers length, no
+	// communicate call is pending, and the delta fits the item and byte
+	// budgets; fits=false asks the caller for a replacing outline window.
+	OutlineSince(length int64, limit int, byteBudget int) (transcriptindex.Changes, bool, error)
+	CandidatesAt([]appwire.ThreadItemPosition) ([]appitempaging.TranscriptItemCandidate, []appwire.ThreadItemPosition, error)
+	PendingCommunicate() bool
 	ResolveTurnWindow(appwire.ThreadTurnWindow) (transcriptindex.ResolvedTurnWindow, error)
 	Incarnation() (string, error)
 	DerivedTotals(int) (*appwire.EvenerUsage, int, error)

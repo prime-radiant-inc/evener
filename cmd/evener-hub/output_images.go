@@ -27,11 +27,7 @@ const outputImageMaxRendered = 8
 const outputImageMaxBytes = 8 * 1024 * 1024
 
 func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output string) []appwire.OutputImage {
-	type candidate struct {
-		path   string
-		source string
-	}
-	var candidates []candidate
+	var candidates []outputImageCandidate
 	var args map[string]any
 	// Repair malformed bytes before parsing (F5 round 6): the live path
 	// emits byte-faithful ArgumentsJSON, so a repairable-malformed
@@ -41,7 +37,7 @@ func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output str
 	_ = json.Unmarshal(argrepair.RepairJSON([]byte(argumentsJSON)), &args)
 	addArgPath := func(key, source string) {
 		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
-			candidates = append(candidates, candidate{path: v, source: source})
+			candidates = append(candidates, outputImageCandidate{path: v, source: source})
 		}
 	}
 	switch toolName {
@@ -63,16 +59,40 @@ func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output str
 		addArgPath("path", "read-file")
 	case "apply_patch":
 		for _, p := range apptranscript.ScanOutputImagePaths(output, outputImageMaxCandidates) {
-			candidates = append(candidates, candidate{path: p, source: "written-file"})
+			candidates = append(candidates, outputImageCandidate{path: p, source: "written-file"})
 		}
 	case "shell", "exec_command":
 		for _, p := range apptranscript.ScanOutputImagePaths(output, outputImageMaxCandidates) {
-			candidates = append(candidates, candidate{path: p, source: "shell-path"})
+			candidates = append(candidates, outputImageCandidate{path: p, source: "shell-path"})
 		}
 	}
+	return resolveOutputImageCandidates(sessionID, cwd, candidates)
+}
+
+type outputImageCandidate struct {
+	path   string
+	source string
+}
+
+// outputImageHasSupportedExtension is the pre-filter that keeps ordinary
+// source files from being opened and content-sniffed as images.
+func outputImageHasSupportedExtension(path string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return true
+	}
+	return false
+}
+
+// resolveOutputImageCandidates resolves the file-backed route for each
+// candidate that names an image by extension, deduplicating by route.
+func resolveOutputImageCandidates(sessionID, cwd string, candidates []outputImageCandidate) []appwire.OutputImage {
 	out := make([]appwire.OutputImage, 0, min(len(candidates), outputImageMaxRendered))
 	seen := map[string]struct{}{}
 	for _, c := range candidates {
+		if !outputImageHasSupportedExtension(c.path) {
+			continue
+		}
 		img, ok := outputImageResolve(sessionID, cwd, c.path, c.source)
 		if !ok || img.URL == "" {
 			continue
@@ -87,6 +107,39 @@ func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output str
 		}
 	}
 	return out
+}
+
+// outputImagesForOutlineItem resolves the same file-backed routes for an
+// outline item whose arguments are stripped. The display target and the
+// pre-extracted image paths are the only path evidence such an item carries.
+func outputImagesForOutlineItem(sessionID, cwd, toolName, argumentsJSON, output string, meta *appwire.ThreadItemOutlineMeta) []appwire.OutputImage {
+	images := outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output)
+	if meta == nil {
+		return images
+	}
+	source := outputImageSourceForTool(toolName)
+	var extra []outputImageCandidate
+	if outputImageHasSupportedExtension(meta.SummaryTarget) {
+		extra = append(extra, outputImageCandidate{path: meta.SummaryTarget, source: source})
+	}
+	for _, path := range meta.OutputImagePaths {
+		extra = append(extra, outputImageCandidate{path: path, source: source})
+	}
+	if len(extra) == 0 {
+		return images
+	}
+	return appendOutputImagesUnique(images, resolveOutputImageCandidates(sessionID, cwd, extra))
+}
+
+func outputImageSourceForTool(toolName string) string {
+	switch toolName {
+	case "read_file":
+		return "read-file"
+	case "write_file", "edit_file", "apply_patch":
+		return "written-file"
+	default:
+		return "shell-path"
+	}
 }
 
 // enrichOutputImageNotification completes a live tool call's output images on

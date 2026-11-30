@@ -193,7 +193,7 @@ func continueLiveTranscriptWindowOwned(
 			return appwire.ThreadTurnsListResponse{}, listErr
 		}
 	}
-	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, params.ItemLimit)
+	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, params.ItemLimit, params.ItemsView)
 	if err != nil {
 		return appwire.ThreadTurnsListResponse{}, err
 	}

@@ -366,6 +366,10 @@ func withReadHistoryIdentity(response, from appwire.ThreadReadResponse) appwire.
 	response.Authoritative = from.Authoritative
 	response.Changes = from.Changes
 	response.ServingFacts = from.ServingFacts
+	// The held-snapshot verdict describes the read that produced these items:
+	// a delta stays a delta, and a replacing window stays a replacement.
+	response.DeltaOnly = from.DeltaOnly
+	response.ReplacedHeldHistory = from.ReplacedHeldHistory
 	return response
 }
 
@@ -432,15 +436,21 @@ func listItemTurns(
 	params appwire.ThreadTurnsListParams,
 	log *slog.Logger,
 ) (appwire.ThreadTurnsListResponse, bool, error) {
-	itemLimit, err := appwire.NormalizeTranscriptItemLimit(params.ItemLimit)
-	if err != nil {
-		return appwire.ThreadTurnsListResponse{}, true, err
-	}
-	// A native source decodes the cursor it minted from the requested view. An
+	// An outline page keeps its view so the packer applies the outline default
+	// and maximum; every other list request keeps the legacy fragment view.
+	// A native source decodes the cursor it minted from the requested view: an
 	// outline cursor names the outline view, so keep it; every other page is a
 	// fragment page, and a legacy source only ever serves fragments.
 	_, nativeSource := source.(appsource.ItemCandidateSource)
-	if !nativeSource || params.ItemsView != appwire.ItemsViewOutline {
+	itemsView := ""
+	if nativeSource && params.ItemsView == appwire.ItemsViewOutline {
+		itemsView = appwire.ItemsViewOutline
+	}
+	itemLimit, err := appwire.NormalizeTranscriptItemLimitForView(params.ItemLimit, itemsView)
+	if err != nil {
+		return appwire.ThreadTurnsListResponse{}, true, err
+	}
+	if itemsView == "" {
 		params.ItemsView = string(appwire.TurnItemsViewFragment)
 	}
 	var live appwire.ThreadTurnsListResponse
@@ -465,28 +475,33 @@ func listItemTurns(
 	if metaErr != nil && log != nil {
 		log.Info("thread turns metadata enrichment unavailable", "err", metaErr)
 	}
-	packed, packErr := packThreadTurnsItemCandidates(candidates, func(response appwire.ThreadTurnsListResponse) (appwire.ThreadTurnsListResponse, error) {
-		thread := appwire.Thread{Turns: response.Data}
-		if metaErr == nil {
-			thread.ID = meta.Thread.ID
-			thread.SessionID = meta.Thread.SessionID
-			thread.CWD = meta.Thread.CWD
-		}
-		// Image handling is independent of the optional metadata read. A remote
-		// source's root-relative routes are neutralized whether or not that read
-		// succeeded — nothing about neutralizing them needs the session id or CWD it
-		// would have supplied, and a route left on the page resolves against this
-		// hub's origin for a session this hub does not have. The two local passes do
-		// need those, so they run only after a successful read.
-		switch {
-		case !threadImagesLocal(source):
-			thread = stripRemoteImageRoutes(thread)
-		case metaErr == nil:
-			thread = enrichLocalSourcedThreadImages(thread)
-		}
-		response.Data = thread.Turns
+	base := appwire.Thread{}
+	if metaErr == nil {
+		base.ID = meta.Thread.ID
+		base.SessionID = meta.Thread.SessionID
+		base.CWD = meta.Thread.CWD
+	}
+	packed, packErr := packThreadTurnsItemCandidatesWithOptions(candidates, func(response appwire.ThreadTurnsListResponse) (appwire.ThreadTurnsListResponse, error) {
 		return response, nil
-	}, itemLimit)
+	}, packItemCandidatesOptions{
+		requestedLimit: itemLimit,
+		itemsView:      itemsView,
+		canonicalizeCandidates: func(window []appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, error) {
+			// Image handling is independent of the optional metadata read. A
+			// remote source's root-relative routes are neutralized whether or
+			// not that read succeeded. The two local passes need the session id
+			// and CWD it would have supplied.
+			return canonicalizeTranscriptItemCandidatesWith(base, window, func(thread appwire.Thread) appwire.Thread {
+				switch {
+				case !threadImagesLocal(source):
+					return stripRemoteImageRoutes(thread)
+				case metaErr == nil:
+					return enrichLocalSourcedThreadImages(thread)
+				}
+				return thread
+			})
+		},
+	})
 	if packErr != nil {
 		return appwire.ThreadTurnsListResponse{}, true, packErr
 	}
@@ -937,6 +952,12 @@ func nameTargetDeletedFailure(clientMutationID string, err error) error {
 // relay is available. A subscribed local read with no rendezvous entry never
 // acquired a relay, so it may still hydrate the persisted transcript.
 func allowsPastFallbackAfterLiveReadFailure(source appsource.Source, params appwire.ThreadReadParams, err error) bool {
+	// A peer refusing the outline view is alive and negotiating, not gone. Its
+	// saved transcript would be older history than the live full-view pages
+	// the caller should page instead.
+	if appwire.IsOutlineUnsupported(err) {
+		return false
+	}
 	if params.LiveOnly {
 		return false
 	}
@@ -1275,6 +1296,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 			ThreadStartIdempotency:     cfg.CreationIdempotencyAvailable(),
 			FileInput:                  true,
 			MutationStatusV1:           true,
+			HistoryOutlineV1:           true,
 		},
 	})
 	// One credentials store for every credential surface this server builds.
@@ -1570,6 +1592,11 @@ func registerThreadHandlers(
 				return live, nil
 			}
 		}
+		// A live peer that refused the outline view is alive; its full-view
+		// pages are the answer, not an older saved-index outline.
+		if appwire.IsOutlineUnsupported(liveErr) {
+			return live, liveErr
+		}
 		saved, ok, pastErr := pastThreadTurnsList(ctx, cfg, params)
 		if pastErr != nil {
 			// The failed saved read inherits this read's own evidence: a ref no
@@ -1604,6 +1631,7 @@ func registerThreadHandlers(
 		return live, liveErr
 	}
 	appserver.HandleThreadHistory(server.Router(), readThread, listThreadTurns)
+	appserver.HandleTyped(server.Router(), appwire.MethodThreadHistoryItemsFetch, operations.fetchHistoryItems)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSubagentPreview, func(ctx context.Context, params appwire.EvenerSubagentPreviewParams) (appwire.EvenerSubagentPreviewResponse, error) {
 		ref := strings.TrimSpace(params.Ref)
 		if ref == "" {

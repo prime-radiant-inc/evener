@@ -692,7 +692,7 @@ func TestContinueLiveTranscriptWindowPreservesResolvedLatestRangeAfterAppend(t *
 	params := appwire.ThreadWindowParams{
 		TurnWindow: &appwire.ThreadTurnWindow{Latest: 3}, WindowBudgetBytes: 1,
 	}
-	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, 0)
+	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -971,7 +971,7 @@ func TestContinueHubCompatibilityWindowPreservesResolvedLatestRangeAfterAppend(t
 	params := appwire.ThreadWindowParams{
 		TurnWindow: &appwire.ThreadTurnWindow{Latest: 3}, WindowBudgetBytes: 1,
 	}
-	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, 0)
+	itemLimit, err := normalizeTranscriptWindowItemLimit(params.TurnWindow, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
