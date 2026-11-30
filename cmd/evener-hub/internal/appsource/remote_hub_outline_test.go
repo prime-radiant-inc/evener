@@ -160,8 +160,10 @@ func TestRemoteHubReadItemCandidatesPreservesThreadIDAndServingFacts(t *testing.
 		}
 		return scriptedReply{result: appwire.ThreadHistoryReadResponse{
 			ThreadReadResponse: outlineRemoteRead(outlinePositions(1, 3), "inc-1", ""),
-			ServedFrom:         "live-daemon",
-			InstanceID:         "instance-1",
+			HistoryServingFacts: appwire.HistoryServingFacts{
+				ServedFrom: "live-daemon",
+				InstanceID: "instance-1",
+			},
 		}}
 	})
 	result, err := source.ReadItemCandidates(appwire.WithHistoryServingFacts(t.Context()), appwire.ThreadReadParams{
