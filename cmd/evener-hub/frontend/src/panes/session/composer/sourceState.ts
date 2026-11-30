@@ -6,6 +6,7 @@ import {
   imageMarkerNumbersOf,
   markerNumbersOf,
   mergeDraftText,
+  parseAttachmentMarkerKey,
   type TextSplice,
   validMarkerRanges,
 } from "@evener/appwire-client";
@@ -90,6 +91,16 @@ function recoveryCompositionFingerprint(composition: RecoveryComposition): strin
   });
 }
 type SelectionMeta = { commandNames: string[]; mentions: ComposerMention[] | undefined };
+
+/** A file-bearing iPhone share whose staged tiles still live only in this
+ * page's memory. iOS keeps its App Group copy until the turn commits durably,
+ * so this record names the share and the marker keys it staged. */
+type PendingFileShare = {
+  id: string;
+  path: string;
+  /** Every marker the share must commit; the ack waits until none remain. */
+  remainingMarkers: Set<number>;
+};
 
 export interface ComposerSourceSnapshot {
   text: string;
@@ -185,6 +196,18 @@ export interface ComposerSourceState {
   claimDraftRevision(): void;
   persistDraft(text: string): void;
   placeShare(id: string, text: string): boolean;
+  /** Whether this source already ingested a file-bearing share, so a
+   * redelivery of the same id neither stages duplicates nor repeats its
+   * rejection feedback. */
+  hasAcceptedFileShare(id: string): boolean;
+  /** Records a file-bearing share's staged marker keys. A key set short of
+   * `expectedCount` marks the id accepted with no pending entry: a share that
+   * lost a file is never acknowledged. */
+  acceptFileShare(id: string, path: string, keys: ReadonlySet<string>, expectedCount?: number): void;
+  /** Retires the pending file shares whose staged markers rode `items` and
+   * returns the ids iOS may now release. Matching is by marker number, so a
+   * staged image that fell back to a file at the same number still matches. */
+  settleSubmittedFileShares(items: readonly PendingAttachment[]): { id: string; path: string }[];
   /** `splice` is the exact span the caller's own edit replaced, when it knows
    * it. Passing it keeps a marker the edit did not touch from being read as
    * spliced through (see TextEditor.write). */
@@ -369,6 +392,8 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
   // legacy number-only reading, because for it a number really is all the
   // provenance there is.
   const positionedStagedMarkers = new Set<string>();
+  // Every file-bearing share id this source ingested: its pending record, or null once settled.
+  const fileShares = new Map<string, PendingFileShare | null>();
   let recoveryWrites: Promise<void> = Promise.resolve();
   let recoveryOperations: Promise<void> = Promise.resolve();
   let recoveryOperationHeld = false;
@@ -1293,6 +1318,33 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
       markRestore();
       return true;
     },
+    hasAcceptedFileShare(id) {
+      return fileShares.has(id);
+    },
+    acceptFileShare(id, path, keys, expectedCount = keys.size) {
+      if (disposed || fileShares.has(id)) return;
+      fileShares.set(
+        id,
+        keys.size > 0 && keys.size === expectedCount
+          ? { id, path, remainingMarkers: new Set([...keys].map((key) => parseAttachmentMarkerKey(key).marker)) }
+          : null,
+      );
+    },
+    settleSubmittedFileShares(items) {
+      const submittedMarkers = new Set(items.map((item) => item.marker));
+      const settled: Array<{ id: string; path: string }> = [];
+      for (const [id, share] of fileShares) {
+        if (!share) continue;
+        for (const marker of submittedMarkers) share.remainingMarkers.delete(marker);
+        if (share.remainingMarkers.size === 0) {
+          settled.push({ id: share.id, path: share.path });
+          // Keep the id mapped to null so a redelivery of the settled share
+          // cannot re-stage its files in this document.
+          fileShares.set(id, null);
+        }
+      }
+      return settled;
+    },
     writeDraft,
     compositionOwnerId,
     runRecoveryOperation,
@@ -1360,6 +1412,7 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
     dispose() {
       if (disposed) return;
       disposed = true;
+      fileShares.clear();
       cancelCleanupRetry();
       boundEditor = null;
       recoveryWriteVersionRef.current += 1;

@@ -200,13 +200,15 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 	}
 	pair := hostops.OperationPair{Generation: entry.Generation, IncarnationID: entry.IncarnationID}
 
-	query, replay, err := m.admitOperation(entry, req, pair)
+	query, replay, tokenStrategy, err := m.admitOperation(entry, req, pair)
 	if err != nil {
 		return hostops.Record{}, err
 	}
 	if replay != nil {
 		return *replay, nil
 	}
+
+	legacy := req.kind == hostops.KindDeploy && tokenStrategy == appwire.HostDeployStrategyLegacySSHUpgrade
 
 	// (3) The gate, then the probe window and the under-gate re-resolution.
 	release, err := m.acquireHostGate(entry.Name, hostops.Holder{Kind: hostops.HolderOperation})
@@ -225,7 +227,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 			"host %q's registration moved while this operation was being resolved; retry", entry.Name))
 	}
 	client, attached := m.attachedClient(entry)
-	if req.kind == hostops.KindDeploy && !attached {
+	if req.kind == hostops.KindDeploy && !attached && !legacy {
 		// §6's detached-during-deploy rule: deploy must not consume its
 		// single-use token to open a worker that then attach-firsts into an
 		// unvalidated channel.
@@ -248,8 +250,13 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 	}()
 	var probe hubcore.HostRuntimeProbe
 	var facts sshconn.Preflight
+	var legacyTarget string
 	if req.kind == hostops.KindDeploy {
-		epoch, probe, facts, err = m.probeDeployUnderGate(ctx, entry, client)
+		if legacy {
+			epoch, legacyTarget, facts, err = m.probeLegacyDeployUnderGate(ctx, entry, attached, client)
+		} else {
+			epoch, probe, facts, err = m.probeDeployUnderGate(ctx, entry, client)
+		}
 		if err != nil {
 			return hostops.Record{}, err
 		}
@@ -257,7 +264,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 
 	// The under-gate re-resolution: a mutation can legally commit between the
 	// resolution above and this gate.
-	if err := m.revalidateUnderGate(entry, req, probe, facts); err != nil {
+	if err := m.revalidateUnderGate(ctx, entry, req, probe, facts, legacy, legacyTarget); err != nil {
 		return hostops.Record{}, err
 	}
 
@@ -300,6 +307,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 		entry:       entry,
 		probe:       probe,
 		fingerprint: req.fingerprint,
+		gateFacts:   facts,
 		release:     release,
 	}
 	if req.kind == hostops.KindDeploy {
@@ -318,7 +326,7 @@ func (m *hubHostManager) startOperation(ctx context.Context, req operationReques
 // admitOperation is the start path's pre-gate half: §6 steps 1 and 2. It
 // returns the dedup query the atomic write re-runs, and the existing record when
 // the request is a replay.
-func (m *hubHostManager) admitOperation(entry hostreg.Host, req operationRequest, pair hostops.OperationPair) (hostops.OperationDedupQuery, *hostops.Record, error) {
+func (m *hubHostManager) admitOperation(entry hostreg.Host, req operationRequest, pair hostops.OperationPair) (hostops.OperationDedupQuery, *hostops.Record, string, error) {
 	ops := m.opsStore()
 
 	// (1) Dedup first: a hit returns the record with no token validation and no
@@ -327,26 +335,29 @@ func (m *hubHostManager) admitOperation(entry hostreg.Host, req operationRequest
 	query := m.operationDedupQuery(entry, req, pair)
 	record, hit, err := ops.LookupOperation(query)
 	if err != nil {
-		return query, nil, operationRefusal(entry.Name, err)
+		return query, nil, "", operationRefusal(entry.Name, err)
 	}
 	if hit {
-		return query, &record, nil
+		return query, &record, "", nil
 	}
 
 	// (2) The provisional token check (deploy) is a fail-fast readability check
 	// only: nothing is decided here, and a concurrent plan can supersede the
 	// value before the gate is acquired. Then the remnant fence: a fenced name
 	// never reaches the gate.
+	var tokenStrategy string
 	if req.kind == hostops.KindDeploy {
-		if _, err := ops.ValidateToken(entry.Name, req.tokenValue); err != nil {
-			return query, nil, tokenRefusalWire(entry.Name, err)
+		token, err := ops.ValidateToken(entry.Name, req.tokenValue)
+		if err != nil {
+			return query, nil, "", tokenRefusalWire(entry.Name, err)
 		}
+		tokenStrategy = token.Strategy
 	}
 	if remnantID := m.remnantOpen(entry.Name); remnantID != "" {
-		return query, nil, appwire.RemnantOpen(remnantID, fmt.Sprintf(
+		return query, nil, "", appwire.RemnantOpen(remnantID, fmt.Sprintf(
 			"host %q has an open teardown remnant; resume it through teardown-retry before deploying or restarting", entry.Name))
 	}
-	return query, nil, nil
+	return query, nil, tokenStrategy, nil
 }
 
 // operationDedupQuery is the identity a retry of req is looked up by.
@@ -379,14 +390,22 @@ func (m *hubHostManager) operationDedupQuery(entry hostreg.Host, req operationRe
 // read for the deployment's target re-resolution and running-state checks (the
 // deploy path runs no fresh preflight of its own). The epoch is returned even
 // on a refusal so the caller can drop it.
-func (m *hubHostManager) probeDeployUnderGate(ctx context.Context, entry hostreg.Host, client *appwire.Client) (hostops.ProbeEpoch, hubcore.HostRuntimeProbe, sshconn.Preflight, error) {
+func (m *hubHostManager) persistProbeEpochOrRefuse(entry hostreg.Host) (hostops.ProbeEpoch, error) {
 	epoch, err := m.persistProbeEpoch(entry)
 	switch {
 	case err != nil && !hostops.RenameLanded(err):
-		return epoch, hubcore.HostRuntimeProbe{}, sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, fmt.Sprintf(
+		return epoch, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, fmt.Sprintf(
 			"host %q: the durable probe epoch could not be persisted, so nothing was probed: %v", entry.Name, err))
 	case err != nil:
 		m.logf("host %q: the probe epoch's directory sync failed after its rename landed; the epoch is durable: %v", entry.Name, err)
+	}
+	return epoch, nil
+}
+
+func (m *hubHostManager) probeDeployUnderGate(ctx context.Context, entry hostreg.Host, client *appwire.Client) (hostops.ProbeEpoch, hubcore.HostRuntimeProbe, sshconn.Preflight, error) {
+	epoch, err := m.persistProbeEpochOrRefuse(entry)
+	if err != nil {
+		return epoch, hubcore.HostRuntimeProbe{}, sshconn.Preflight{}, err
 	}
 	probe, err := m.probeForOperation(ctx, entry, client, epoch)
 	if err != nil {
@@ -397,6 +416,54 @@ func (m *hubHostManager) probeDeployUnderGate(ctx context.Context, entry hostreg
 		return epoch, probe, sshconn.Preflight{}, hostDetachedRefusal(entry.Name)
 	}
 	return epoch, probe, facts, nil
+}
+
+// probeLegacyDeployUnderGate is the legacy-ssh-upgrade deploy's §6 step 3
+// substitute: the probe epoch is still persisted for post-upgrade verification,
+// while the running probe is replaced by the channel-free SSH preflight a
+// pre-endpoint host can still answer.
+func (m *hubHostManager) probeLegacyDeployUnderGate(ctx context.Context, entry hostreg.Host, attached bool, client *appwire.Client) (hostops.ProbeEpoch, string, sshconn.Preflight, error) {
+	epoch, err := m.persistProbeEpochOrRefuse(entry)
+	if err != nil {
+		return epoch, "", sshconn.Preflight{}, err
+	}
+	stillAttached := attached
+	runningProbeOK := false
+	if stillAttached && client != nil && m.cfg.planProbe != nil {
+		_, probeErr := m.probeForOperation(ctx, entry, client, epoch)
+		switch {
+		case probeErr == nil:
+			runningProbeOK = true
+		case errors.Is(probeErr, errHostDetached):
+			stillAttached = false
+		case !errors.Is(probeErr, errPlanHandlerAbsent):
+			return epoch, "", sshconn.Preflight{}, m.operationProbeRefusal(entry.Name, probeErr)
+		}
+	}
+	if m.cfg.legacyPreflight == nil {
+		return epoch, "", sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, fmt.Sprintf(
+			"host %q: no channel-free SSH preflight is wired for the legacy upgrade", entry.Name))
+	}
+	probe := m.probeLegacyTarget(ctx, entry)
+	// Require a pre-endpoint target whenever the host is detached or serves the
+	// running probe (v0.3.15 serves evener/host/running while lacking
+	// hub_endpoint_schema). Only an attached handler-absent host may proceed
+	// when disk already carries schema 1.
+	if refusal, refused := checkDetachedLegacyProbe(entry.Name, probe, !stillAttached || runningProbeOK); refused {
+		switch refusal.planReason {
+		case appwire.HostPlanReasonTargetMissingPrereq:
+			return epoch, "", sshconn.Preflight{}, appwire.StaleEntry(appwire.StaleEntryBindingTarget, refusal.message)
+		case appwire.HostPlanReasonRefreshFailed:
+			return epoch, "", sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, refusal.message)
+		default:
+			if runningProbeOK {
+				return epoch, "", sshconn.Preflight{}, appwire.StaleEntry(appwire.StaleEntryBindingRunningVersion, fmt.Sprintf(
+					"host %q now supports managed endpoints and the running probe; re-plan and run ordinary Deploy", entry.Name))
+			}
+			return epoch, "", sshconn.Preflight{}, appwire.HostDetached(refusal.message)
+		}
+	}
+	return epoch, probe.target, probe.facts, nil
 }
 
 // createOperationRecord is §6 step 4's atomic write. For a deploy it re-reads
@@ -504,12 +571,12 @@ func (m *hubHostManager) attachedFactsFor(name string) (sshconn.Preflight, bool)
 // resolves (or resolves elsewhere), facts past the token-bound freshness
 // bound, and a re-probed running revision or health that differs from the
 // token's bindings.
-func (m *hubHostManager) revalidateUnderGate(entry hostreg.Host, req operationRequest, probe hubcore.HostRuntimeProbe, facts sshconn.Preflight) error {
+func (m *hubHostManager) revalidateUnderGate(ctx context.Context, entry hostreg.Host, req operationRequest, probe hubcore.HostRuntimeProbe, facts sshconn.Preflight, legacy bool, legacyTarget string) error {
 	if !m.cfg.hosts.SameRegistration(entry.Name, entry) {
 		return appwire.StaleEntry(appwire.StaleEntryBindingGeneration, fmt.Sprintf(
 			"host %q's registration moved while this operation held its gate; retry", entry.Name))
 	}
-	if _, attached := m.attachedClient(entry); !attached && req.kind == hostops.KindDeploy {
+	if _, attached := m.attachedClient(entry); !attached && req.kind == hostops.KindDeploy && !legacy {
 		// The deploy's detached-during-deploy rule. A restart proceeds without a
 		// channel: §6's attach-first arm attaches the host under this same held
 		// gate.
@@ -537,11 +604,17 @@ func (m *hubHostManager) revalidateUnderGate(entry hostreg.Host, req operationRe
 		}); err != nil {
 			return staleEntryWire(entry.Name, err)
 		}
-		launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), probe.LaunchPath)
-		target, err := resolvedDeployTarget(entry, facts.Home, launchForTarget)
-		if err != nil {
+		var target string
+		var targetErr error
+		if legacy {
+			target = legacyTarget
+		} else {
+			launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), probe.LaunchPath)
+			target, targetErr = resolvedDeployTarget(entry, facts.Home, launchForTarget)
+		}
+		if targetErr != nil || target == "" {
 			return appwire.StaleEntry(appwire.StaleEntryBindingTarget, fmt.Sprintf(
-				"host %q: the deploy target this operation resolved no longer resolves: %v", entry.Name, err))
+				"host %q: the deploy target this operation resolved no longer resolves: %v", entry.Name, targetErr))
 		}
 		if err := hostops.CheckTokenBindings(token, hostops.TokenExpectation{TargetPath: target}); err != nil {
 			return staleEntryWire(entry.Name, err)
@@ -549,12 +622,14 @@ func (m *hubHostManager) revalidateUnderGate(entry hostreg.Host, req operationRe
 		if err := hostops.CheckTokenFactsAge(token, ops.EffectiveNow()); err != nil {
 			return staleEntryWire(entry.Name, err)
 		}
-		if err := hostops.CheckTokenRunningState(token, hostops.TokenRunningState{
-			Version:          probe.Version,
-			Healthy:          probe.RunningHealthy,
-			ProcessStartTime: probe.ProcessStartTime,
-		}); err != nil {
-			return staleEntryWire(entry.Name, err)
+		if !legacy {
+			if err := hostops.CheckTokenRunningState(token, hostops.TokenRunningState{
+				Version:          probe.Version,
+				Healthy:          probe.RunningHealthy,
+				ProcessStartTime: probe.ProcessStartTime,
+			}); err != nil {
+				return staleEntryWire(entry.Name, err)
+			}
 		}
 		return nil
 	}
@@ -640,6 +715,7 @@ type opWork struct {
 	probe       hubcore.HostRuntimeProbe
 	epoch       appwire.FencingEpoch
 	fingerprint string
+	gateFacts   sshconn.Preflight
 	release     func()
 }
 
@@ -889,6 +965,9 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if m.cfg.deployDisabled != nil && m.cfg.deployDisabled() {
 		return fmt.Errorf("%w: deploying is disabled on this controller (-no-deploy)", sshconn.ErrDeployDisabled)
 	}
+	if plan.strategy == appwire.HostDeployStrategyLegacySSHUpgrade {
+		return r.deployLegacy(plan, beforeMutation)
+	}
 	if err := beforeMutation(); err != nil {
 		return err
 	}
@@ -953,6 +1032,82 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	}
 	_, err = m.runRestartStep(r.ctx, id, entry, afterDeploy, beforeMutation)
 	return err
+}
+
+// deployLegacy heals a pre-endpoint host over SSH: installs the confirmed build
+// using the preflight facts captured under the gate (letting sshconn verify the
+// installed endpoint schema) and restarts through the legacy-predecessor-aware
+// SSH restart path.
+func (r *opRun) deployLegacy(plan *opPlan, beforeMutation func() error) error {
+	m, id, entry := r.m, r.id, r.work.entry
+	if err := beforeMutation(); err != nil {
+		return err
+	}
+	if m.cfg.deployHostWithSpec == nil && m.cfg.deployHost == nil {
+		return errors.New("this hub has no deploy step wired, so the operation cannot run")
+	}
+	spec := sshconn.DeployTargetSpec{
+		TargetPath:             r.work.token.TargetPath,
+		ExpectedVersion:        plan.targetVersion,
+		AllowChannelTip:        channelAllowsTipMove(plan.channel),
+		Channel:                plan.channel,
+		CheckChannelTip:        m.cfg.checkChannelTip,
+		SkipOwnerProbe:         true,
+		AllowLegacyPredecessor: true,
+	}
+	if plan.channel == "" {
+		spec.ExpectedGitSHA = buildinfo.GitSHA
+	}
+	m.recordProgress(id, "installing the legacy upgrade over SSH")
+	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, r.work.gateFacts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), spec)
+	if err != nil {
+		return err
+	}
+	if spec.AllowChannelTip && afterDeploy.Version != "" {
+		plan.targetVersion = afterDeploy.Version
+	}
+	m.recordProgress(id, "the legacy build is installed and serves the endpoint schema")
+	if !plan.restartFollows {
+		return nil
+	}
+	if err := beforeMutation(); err != nil {
+		return err
+	}
+	result, err := m.runLegacyRestartStep(r.ctx, id, entry, afterDeploy, beforeMutation)
+	if err != nil {
+		return err
+	}
+	applyRestartResult(plan, result)
+	return nil
+}
+
+func (m *hubHostManager) runLegacyRestartStep(ctx context.Context, id string, entry hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (sshconn.RestartResult, error) {
+	if m.cfg.restartLegacyHostWithResult == nil {
+		return sshconn.RestartResult{}, errors.New("this hub has no legacy restart step wired, so the operation cannot run")
+	}
+	m.recordProgress(id, "restarting the host")
+	result, err := m.cfg.restartLegacyHostWithResult(ctx, entry, facts, beforeMutation)
+	if err != nil {
+		return sshconn.RestartResult{}, err
+	}
+	m.recordProgress(id, "restart verified healthy")
+	return result, nil
+}
+
+// applyRestartResult folds the verified successor identity a restart reports
+// into the plan the post-operation refresh compares against.
+func applyRestartResult(plan *opPlan, result sshconn.RestartResult) {
+	if result.TargetVersion != "" {
+		plan.targetVersion = result.TargetVersion
+	}
+	switch {
+	case !result.StartedAt.IsZero():
+		plan.startedAt = result.StartedAt
+		plan.beforeProbe.ProcessStartTime = nil
+	case !result.ReplacedStartedAt.IsZero():
+		started := result.ReplacedStartedAt
+		plan.beforeProbe.ProcessStartTime = &started
+	}
 }
 
 func (m *hubHostManager) deploymentJournal(id string) *sshconn.DeploymentJournal {

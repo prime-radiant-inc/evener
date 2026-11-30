@@ -25,22 +25,54 @@ func serviceWords(out []byte) (map[string]string, []string, error) {
 		fields[key] = value
 	}
 	exec := fields["ExecStart"]
-	if strings.Count(exec, "{ path=") != 1 {
+	if strings.Count(exec, "{ path=") != 1 || !strings.HasPrefix(exec, "{ path=") {
 		return nil, nil, errOwnerEvidence
 	}
-	_, args, ok := strings.Cut(exec, " ; argv[]=")
-	if !ok {
+	rawPath, args, ok := strings.Cut(strings.TrimPrefix(exec, "{ path="), " ; argv[]=")
+	if !ok || rawPath == "" || strings.ContainsAny(rawPath, "\t\r\n\\\"';$") {
 		return nil, nil, errOwnerEvidence
 	}
 	args, _, ok = strings.Cut(args, " ; ")
-	if !ok || strings.ContainsAny(args, "\\\"';$") {
+	if !ok || strings.ContainsAny(args, "\t\r\n\\\"';$") {
 		return nil, nil, errOwnerEvidence
 	}
-	argv := strings.Fields(args)
-	if validateHubArgv(argv) != nil || !strings.HasPrefix(exec, "{ path="+argv[0]+" ; argv[]=") {
+	rest, ok := strings.CutPrefix(args, rawPath+" ")
+	if !ok {
+		return nil, nil, errOwnerEvidence
+	}
+	argv := append([]string{rawPath}, strings.Fields(rest)...)
+	if validateHubArgv(argv) != nil {
 		return nil, nil, errOwnerEvidence
 	}
 	return fields, argv, nil
+}
+
+// corroborateSystemdExecStart verifies that a systemd ExecStart property
+// unambiguously corroborates the recovered NUL-delimited process argv. Spaces
+// inside argv[0] (an install prefix with spaces) stay unambiguous because
+// systemd delimits `{ path=... ; argv[]=`, while remaining arguments must be
+// whitespace- and shell-metacharacter-free words.
+func corroborateSystemdExecStart(out []byte, fields map[string]string, argv []string) ([]string, error) {
+	if strings.Count(fields["ExecStart"], "{ path=") != 1 {
+		return nil, fmt.Errorf("%w: service executable association is ambiguous", errOwnerEvidence)
+	}
+	if len(argv) == 0 || strings.ContainsAny(argv[0], "\t\r\n\\\"';$") {
+		return nil, fmt.Errorf("%w: service argv formatting is ambiguous", errOwnerEvidence)
+	}
+	for _, arg := range argv[1:] {
+		if strings.ContainsAny(arg, " \t\r\n\\\"';$") {
+			return nil, fmt.Errorf("%w: service argv formatting is ambiguous", errOwnerEvidence)
+		}
+	}
+	_, definitionArgv, err := serviceWords(out)
+	if err != nil {
+		return nil, err
+	}
+	definitionPrefix := "{ path=" + definitionArgv[0] + " ; argv[]=" + strings.Join(definitionArgv, " ") + " ; "
+	if !strings.HasPrefix(fields["ExecStart"], definitionPrefix) {
+		return nil, fmt.Errorf("%w: service argv formatting is ambiguous", errOwnerEvidence)
+	}
+	return definitionArgv, nil
 }
 
 // Only positive selection mismatch makes a launchd candidate unrelated. Unknown

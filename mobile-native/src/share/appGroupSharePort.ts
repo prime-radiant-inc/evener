@@ -2,8 +2,8 @@
 // identifier is the app's bundle id with the group. prefix, the same default
 // @bacons/apple-targets applies to the extension's entitlements, so the two
 // sides can't drift apart in configuration without this changing too.
-import { File, Paths } from "expo-file-system";
-import { isShareFileName, type SharePort } from "./sharePayload";
+import { Directory, File, Paths } from "expo-file-system";
+import { confinedSharePathSegments, isShareFileName, type SharePort } from "./sharePayload";
 
 export const SHARE_APP_GROUP = "group.com.primeradiant.evener.native";
 
@@ -11,6 +11,11 @@ export const SHARE_APP_GROUP = "group.com.primeradiant.evener.native";
 export interface ShareGroupEntry {
 	name: string;
 	text(): Promise<string>;
+	/** The file's bytes as base64, for a shared file the app hands to the web
+	 * composer. */
+	base64?(): Promise<string>;
+	/** A URI a native file viewer can open. */
+	uri?: string;
 	delete(): void;
 }
 
@@ -23,6 +28,12 @@ export interface ShareGroupDirectory {
 	 * Reads and deletes go through it, so neither re-enumerates the
 	 * directory. */
 	file(name: string): ShareGroupEntry | null;
+	/** The entry at `segments` below the container, or null when it is not a
+	 * file. Segments have already been confined by `confinedSharePathSegments`. */
+	nestedFile?(segments: string[]): ShareGroupEntry | null;
+	/** The directory at `segments` below the container, or null when it does
+	 * not exist. */
+	nestedDir?(segments: string[]): { exists: boolean; delete(): void } | null;
 }
 
 /** expo-file-system's Directory, narrowed to what this port reads. A file is
@@ -39,6 +50,14 @@ function entriesOf(directory: {
 		file(name) {
 			const file = new File(directory.uri, name);
 			return file.exists ? file : null;
+		},
+		nestedFile(segments) {
+			const file = new File(directory.uri, ...segments);
+			return file.exists ? file : null;
+		},
+		nestedDir(segments) {
+			const nested = new Directory(directory.uri, ...segments);
+			return { exists: nested.exists, delete: () => nested.delete() };
 		},
 	};
 }
@@ -78,6 +97,29 @@ export function appGroupSharePort(directory: () => ShareGroupDirectory | null = 
 		},
 		async remove(name) {
 			find(name)?.delete();
+		},
+		async readFileBase64(relPath) {
+			const segments = confinedSharePathSegments(relPath, "file");
+			if (!segments) throw new Error(`Share file ${relPath} is outside the share directory.`);
+			const group = directory();
+			const entry = group?.exists ? group.nestedFile?.(segments) : null;
+			if (!entry) throw new Error(`Share file ${relPath} is no longer there.`);
+			if (!entry.base64) throw new Error(`Share file ${relPath} cannot be read.`);
+			return entry.base64();
+		},
+		fileUri(relPath) {
+			const segments = confinedSharePathSegments(relPath, "file");
+			if (!segments) return null;
+			const group = directory();
+			if (!group || !group.exists) return null;
+			return group.nestedFile?.(segments)?.uri ?? null;
+		},
+		async removeDir(relPath) {
+			const segments = confinedSharePathSegments(relPath, "dir");
+			if (!segments) return;
+			const group = directory();
+			if (!group || !group.exists) return;
+			group.nestedDir?.(segments)?.delete();
 		},
 	};
 }

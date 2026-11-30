@@ -93,12 +93,35 @@ func parseLaunchdDefinition(out []byte) (launchdDefinition, error) {
 }
 
 func (m *Manager) launchdOwners(ctx context.Context, host hostreg.Host, facts Preflight, selectedPID ...string) (map[supervisor]launchdDefinition, error) {
+	defs, _, err := m.launchdOwnersWithPIDs(ctx, host, facts, false, selectedPID...)
+	return defs, err
+}
+
+func parseLaunchdPIDs(out []byte) map[string]struct{} {
+	pids := map[string]struct{}{}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		if _, err := numericPID(fields[0]); err == nil && fields[0] != "0" {
+			pids[fields[0]] = struct{}{}
+		}
+	}
+	return pids
+}
+
+func (m *Manager) launchdOwnersWithPIDs(ctx context.Context, host hostreg.Host, facts Preflight, collectPIDs bool, selectedPID ...string) (map[supervisor]launchdDefinition, map[string]struct{}, error) {
 	if !isNumericUID(facts.UID) {
-		return nil, fmt.Errorf("%w: launchd UID unavailable", errOwnerEvidence)
+		return nil, nil, fmt.Errorf("%w: launchd UID unavailable", errOwnerEvidence)
 	}
 	out, err := m.ownerRead(ctx, host, "launchctl list")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	var launchdPIDs map[string]struct{}
+	if collectPIDs {
+		launchdPIDs = parseLaunchdPIDs(out)
 	}
 	live, dormant := parseLaunchdHubs(out)
 	listing := string(out)
@@ -115,19 +138,19 @@ func (m *Manager) launchdOwners(ctx context.Context, host hostreg.Host, facts Pr
 			if unrelated {
 				continue
 			}
-			return nil, errOwnerEvidence
+			return nil, nil, errOwnerEvidence
 		}
 		out, err := m.ownerRead(ctx, host, launchdDefinitionRemote(facts.UID, label))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		def, err := parseLaunchdDefinition(out)
 		if err != nil {
-			return nil, fmt.Errorf("%w: launchd definition unavailable", errOwnerEvidence)
+			return nil, nil, fmt.Errorf("%w: launchd definition unavailable", errOwnerEvidence)
 		}
 		defs[supervisor{kind: supervisorLaunchd, label: label}] = def
 	}
-	return defs, nil
+	return defs, launchdPIDs, nil
 }
 
 func (m *Manager) darwinGeneration(ctx context.Context, host hostreg.Host, pid string) (string, error) {
@@ -143,11 +166,15 @@ func (m *Manager) darwinGeneration(ctx context.Context, host hostreg.Host, pid s
 }
 
 func (m *Manager) resolveDarwinOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report) (selectedOwner, error) {
+	return m.resolveDarwinOwnerWithMode(ctx, host, facts, report, false)
+}
+
+func (m *Manager) resolveDarwinOwnerWithMode(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, allowLegacyPredecessor bool) (selectedOwner, error) {
 	var selectedPID []string
 	if report.Running != nil {
 		selectedPID = []string{strconv.Itoa(report.Running.PID)}
 	}
-	defs, err := m.launchdOwners(ctx, host, facts, selectedPID...)
+	defs, launchdPIDs, err := m.launchdOwnersWithPIDs(ctx, host, facts, allowLegacyPredecessor, selectedPID...)
 	if err != nil {
 		return selectedOwner{}, err
 	}
@@ -191,13 +218,72 @@ func (m *Manager) resolveDarwinOwner(ctx context.Context, host hostreg.Host, fac
 			prior, ok := m.ownerWitnesses[host.Name]
 			m.mu.Unlock()
 			if !ok || prior.supervisor.kind != supervisorNone || !hostreg.SameRegistrationAndPresence(host, prior.host) || report.ConfigPath != prior.report.ConfigPath || report.HubStateRoot != prior.report.HubStateRoot {
-				return selectedOwner{}, fmt.Errorf("%w: no selected Darwin owner", errOwnerEvidence)
+				if allowLegacyPredecessor {
+					return m.resolveAdHocLegacyDarwinOwner(ctx, host, facts, report, launchdPIDs)
+				}
+				return selectedOwner{}, errNoDarwinOwner
+			}
+			if allowLegacyPredecessor && report.State == "stopped" {
+				aliveOut, err := m.ownerRead(ctx, host, processAliveRemote(prior.pid))
+				if err != nil {
+					return selectedOwner{}, err
+				}
+				if strings.TrimSpace(string(aliveOut)) == pidGoneMarker {
+					return m.resolveAdHocLegacyDarwinOwner(ctx, host, facts, report, launchdPIDs)
+				}
 			}
 			pid = prior.pid
 		} else {
 			pid = strconv.Itoa(report.Running.PID)
 		}
+	} else if pid == "0" && allowLegacyPredecessor && report.State == "stopped" {
+		return selectedOwner{}, errNoDarwinOwner
 	}
+	owner, err := m.verifyDarwinOwnerPID(ctx, host, facts, report, sup, def, pid, allowLegacyPredecessor)
+	if err != nil {
+		return selectedOwner{}, err
+	}
+	m.rememberOwner(owner)
+	return owner.clone(), nil
+}
+
+// resolveAdHocLegacyDarwinOwner locates an ad-hoc running pre-endpoint Darwin
+// hub (not supervised by launchd and with no prior owner witness) during an
+// explicitly confirmed legacy upgrade. Every candidate PID from process
+// discovery must pass the full user, executable, config, root-lock vnode, and
+// process-birth checks, must not belong to an unresolved launchd job, and
+// exactly one candidate may match.
+func (m *Manager) resolveAdHocLegacyDarwinOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, launchdPIDs map[string]struct{}) (selectedOwner, error) {
+	candidates := m.processHubPIDs(ctx, host, facts.OS)
+	if ctx.Err() != nil {
+		return selectedOwner{}, ctx.Err()
+	}
+	var matched *selectedOwner
+	for _, pid := range candidates {
+		owner, err := m.verifyDarwinOwnerPID(ctx, host, facts, report, supervisor{}, launchdDefinition{}, pid, true)
+		if err != nil {
+			if ctx.Err() != nil {
+				return selectedOwner{}, ctx.Err()
+			}
+			continue
+		}
+		if _, supervised := launchdPIDs[owner.pid]; supervised {
+			return selectedOwner{}, fmt.Errorf("%w: selected process %s belongs to an unresolved launchd service", errOwnerEvidence, owner.pid)
+		}
+		if matched != nil && matched.pid != owner.pid {
+			return selectedOwner{}, fmt.Errorf("%w: multiple selected ad-hoc Darwin owners", errOwnerEvidence)
+		}
+		copyOwner := owner
+		matched = &copyOwner
+	}
+	if matched == nil {
+		return selectedOwner{}, errNoDarwinOwner
+	}
+	m.rememberOwner(*matched)
+	return matched.clone(), nil
+}
+
+func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, sup supervisor, def launchdDefinition, pid string, allowLegacyPredecessor bool) (selectedOwner, error) {
 	if _, err := numericPID(pid); err != nil || pid == "0" {
 		return selectedOwner{}, errOwnerEvidence
 	}
@@ -225,7 +311,14 @@ func (m *Manager) resolveDarwinOwner(ctx context.Context, host hostreg.Host, fac
 	if !path.IsAbs(actualCwd) {
 		return selectedOwner{}, fmt.Errorf("%w: Darwin process cwd disagrees", errOwnerEvidence)
 	}
-	if err := m.checkOwnerExecutable(ctx, host, argv[0], actualCwd); err != nil {
+	if allowLegacyPredecessor && !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
+		verifiedExe, err := m.verifyLegacyDarwinBareExecutable(ctx, host, pid)
+		if err != nil {
+			return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
+		}
+		argv = slices.Clone(argv)
+		argv[0] = verifiedExe
+	} else if err := m.checkOwnerExecutable(ctx, host, argv[0], actualCwd); err != nil {
 		return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
 	}
 	if sup.kind != supervisorNone {
@@ -253,7 +346,7 @@ func (m *Manager) resolveDarwinOwner(ctx context.Context, host hostreg.Host, fac
 	} else if !m.supervisorArgvMatches(ctx, host, pid, argv, def.argv, report, def.env, true) {
 		return selectedOwner{}, errOwnerEvidence
 	}
-	owner := selectedOwner{host: host, pid: pid, supervisor: sup, generation: generation, argv: argv, cwd: def.cwd, cwdIdentity: actualCwd, env: def.env, report: report}
+	owner := selectedOwner{host: host, pid: pid, supervisor: sup, generation: generation, argv: argv, cwd: def.cwd, cwdIdentity: actualCwd, env: def.env, report: report, legacyPredecessor: allowLegacyPredecessor}
 	// Ad-hoc launch identity is argv, cwd and environment, just as for a fresh
 	// start. Domain and service definition identify launchd ownership only.
 	if sup.kind != supervisorNone {
@@ -264,20 +357,24 @@ func (m *Manager) resolveDarwinOwner(ctx context.Context, host hostreg.Host, fac
 		}
 	}
 	// A witness is scoped to birth plus the entire independently selected launch,
-	// never a PID alone. Without continuity, re-establish mapped-image capability.
+	// never a PID alone. Without continuity, re-establish root-lock vnode
+	// ownership and (outside an explicitly confirmed legacy predecessor restart,
+	// whose atomic install already replaced the on-disk inode) mapped-image
+	// capability.
 	if report.Running == nil && !m.hasOwnerWitness(owner) {
 		if err := m.checkDarwinRootVnode(ctx, host, pid, report.HubStateRoot); err != nil {
 			return selectedOwner{}, err
 		}
-		if err := m.probeDarwinImage(ctx, host, pid, facts); err != nil {
-			return selectedOwner{}, err
+		if !allowLegacyPredecessor {
+			if err := m.probeDarwinImage(ctx, host, pid, facts); err != nil {
+				return selectedOwner{}, err
+			}
 		}
 	}
 	after, err := m.darwinGeneration(ctx, host, pid)
 	if err != nil || after != generation {
 		return selectedOwner{}, errOwnerEvidence
 	}
-	m.rememberOwner(owner)
 	return owner.clone(), nil
 }
 
@@ -370,6 +467,97 @@ func darwinOpenVnode(out []byte, pid string, device uint64, inode string) bool {
 	}
 	finish()
 	return found && !bad && process == pid
+}
+
+func (m *Manager) darwinMappedExecutablePaths(ctx context.Context, host hostreg.Host, pid string) ([]string, error) {
+	out, err := m.ownerRead(ctx, host, "lsof -a -p "+pid+" -d txt -F pftn")
+	if err != nil {
+		return nil, err
+	}
+	mapped, ok := darwinMappedExecutables(out, pid)
+	if !ok {
+		return nil, fmt.Errorf("darwin mapped executable unavailable for pid %s", pid)
+	}
+	return mapped, nil
+}
+
+// verifyLegacyDarwinBareExecutable verifies a legacy macOS predecessor launched
+// with a bare PATH name (such as `evener hub` from an interactive shell whose
+// PATH included ~/.local/bin, omitted by non-interactive SSH). On Darwin,
+// `ps -o comm=` prints bare argv[0], whereas `lsof -a -p <pid> -d txt -F pftn`
+// reports the mapped executable vnode path even after atomic replacement. Prove
+// a mapped executable matches the confirmed install target and return the
+// verified absolute path for config inspection and relaunch.
+func (m *Manager) verifyLegacyDarwinBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
+	mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
+	if err != nil {
+		return "", err
+	}
+	expected, err := m.expectedHubExecutable(ctx, host)
+	if err != nil {
+		return "", err
+	}
+	matched := false
+	expectedBase := path.Base(expected)
+	for _, cand := range mapped {
+		if cand == expected {
+			matched = true
+			break
+		}
+		if path.Base(cand) == expectedBase {
+			if actual, resolveErr := m.resolveRemotePath(ctx, host, cand); resolveErr == nil && actual == expected {
+				matched = true
+				break
+			}
+		}
+	}
+	if !matched {
+		return "", fmt.Errorf("%w: host %q running Darwin executable does not match configured target %q; refusing to restart it",
+			errOwnerSelectionMismatch, host.Name, expected)
+	}
+	return m.verifiedLaunchExecutablePath(host, expected), nil
+}
+
+func darwinMappedExecutables(out []byte, pid string) ([]string, bool) {
+	var process, fd, kind, name string
+	var paths []string
+	finish := func() {
+		if fd == "txt" && kind == "REG" && path.IsAbs(name) {
+			paths = append(paths, name)
+		}
+	}
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(out), "\n"), "\n") {
+		if len(line) < 2 {
+			return nil, false
+		}
+		switch line[0] {
+		case 'p':
+			if process != "" || line[1:] != pid {
+				return nil, false
+			}
+			process = line[1:]
+		case 'f':
+			if process == "" {
+				return nil, false
+			}
+			finish()
+			fd, kind, name = line[1:], "", ""
+		case 't':
+			if fd == "" || kind != "" {
+				return nil, false
+			}
+			kind = line[1:]
+		case 'n':
+			if fd == "" || name != "" {
+				return nil, false
+			}
+			name = line[1:]
+		default:
+			return nil, false
+		}
+	}
+	finish()
+	return paths, process == pid && len(paths) > 0
 }
 
 // Darwin ps exposes process environment only through its wide command output.

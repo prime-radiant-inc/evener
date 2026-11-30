@@ -978,6 +978,7 @@ func (m *Manager) refreshLaunchContract(ctx context.Context, host hostreg.Host, 
 			if described, _, describeErr := m.describeLaunchContract(ctx, host); describeErr == nil {
 				facts.ExecutableMissing = false
 				facts.LaunchCheckKnown = true
+				facts.HubEndpointSchema = described.HubEndpointSchema
 				facts.Protocol = described.Protocol
 				facts.LaunchFlags = described.LaunchFlags
 				facts.Version = described.Version
@@ -1034,10 +1035,18 @@ func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.H
 		host.EvenerPath = target
 		m.setResolvedTarget(host.Name, target)
 	}
-	after, err := m.reReadLaunchContract(ctx, *host, facts)
+	after, err := m.reReadLaunchContract(ctx, *host, facts.withoutLaunchContract())
 	if after.LaunchCheckKnown && appwire.NewerProtocolVersion(after.Protocol) {
 		return facts, fmt.Errorf("%w: host %q's installed executable speaks %q, newer than this controller's %q; update the controller instead of downgrading the host",
 			ErrHostProtocolNewer, host.Name, after.Protocol, appwire.ProtocolVersion)
+	}
+	if after.LaunchCheckKnown && after.HubEndpointSchema > hubendpoint.SchemaVersion {
+		return facts, fmt.Errorf("%w: host %q's installed executable reports hub endpoint schema %d, newer than this controller's schema %d; update this controller",
+			ErrHostProtocolNewer, host.Name, after.HubEndpointSchema, hubendpoint.SchemaVersion)
+	}
+	if after.LaunchCheckKnown && after.HubEndpointSchema < hubendpoint.SchemaVersion {
+		return facts, fmt.Errorf("%w: host %q's installed executable reports hub endpoint schema %d, want %d, so the deployed artifact does not support managed endpoints",
+			ErrDeployArtifactUnusable, host.Name, after.HubEndpointSchema, hubendpoint.SchemaVersion)
 	}
 	if err != nil {
 		return facts, err

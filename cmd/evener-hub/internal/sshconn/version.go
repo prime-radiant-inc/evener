@@ -162,15 +162,16 @@ func (s supervisor) restartStatusIsAdvisory() bool {
 	return s.kind == supervisorLaunchd
 }
 
-// parseLaunchdHubs classifies launchd jobs whose labels name an evener hub.
-// `launchctl list` prints "PID Status Label" per line; a loaded-but-not-running
-// job shows "-" in the PID column. A numeric PID is a RUNNING hub (live); "-" is
-// a job that exists but is not serving (dormant). The two are kept apart because
-// treating a dormant job as live would make restartHub start a second hub while
-// an ad hoc hub kept serving the old version, whereas a dormant job with the hub
-// port free is exactly the case where restarting the job is the correct repair.
-// The doc's precedent is `launchctl list | grep evener-hub`.
-func parseLaunchdHubs(out []byte) (live, dormant []string) {
+type launchdHubEntry struct {
+	pid   string
+	label string
+	live  bool
+}
+
+// parseLaunchdHubEntries extracts launchd jobs whose labels name an evener hub
+// from `launchctl list` ("PID Status Label") output.
+func parseLaunchdHubEntries(out []byte) []launchdHubEntry {
+	var entries []launchdHubEntry
 	for line := range strings.SplitSeq(string(out), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 3 || fields[0] == "PID" {
@@ -180,11 +181,30 @@ func parseLaunchdHubs(out []byte) (live, dormant []string) {
 		if !isEvenerHubName(label) {
 			continue
 		}
-		if fields[0] == "-" {
-			dormant = append(dormant, label)
+		entries = append(entries, launchdHubEntry{
+			pid:   fields[0],
+			label: label,
+			live:  fields[0] != "-",
+		})
+	}
+	return entries
+}
+
+// parseLaunchdHubs classifies launchd jobs whose labels name an evener hub.
+// `launchctl list` prints "PID Status Label" per line; a loaded-but-not-running
+// job shows "-" in the PID column. A numeric PID is a RUNNING hub (live); "-" is
+// a job that exists but is not serving (dormant). The two are kept apart because
+// treating a dormant job as live would make restartHub start a second hub while
+// an ad hoc hub kept serving the old version, whereas a dormant job with the hub
+// port free is exactly the case where restarting the job is the correct repair.
+// The doc's precedent is `launchctl list | grep evener-hub`.
+func parseLaunchdHubs(out []byte) (live, dormant []string) {
+	for _, entry := range parseLaunchdHubEntries(out) {
+		if !entry.live {
+			dormant = append(dormant, entry.label)
 			continue
 		}
-		live = append(live, label)
+		live = append(live, entry.label)
 	}
 	return live, dormant
 }
@@ -978,7 +998,7 @@ func (m *Manager) prepareAndStoreRestart(ctx context.Context, host hostreg.Host,
 		return pendingRestartState{}, err
 	}
 	pending.replaced, pending.binding = replaced, binding
-	pending.start = owner.report.State == "stopped"
+	pending.start = owner.report.State == "stopped" && owner.pid == "0"
 	m.storePendingRestart(host.Name, pending)
 	return pending, nil
 }

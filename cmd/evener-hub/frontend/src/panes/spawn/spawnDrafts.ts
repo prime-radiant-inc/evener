@@ -9,11 +9,17 @@ import type {
   PluginSelectionError,
   PluginSelectionState,
 } from "@evener/appwire-client";
-import { mergeDraftText, sharedPrefixLength, sharedSuffixLength } from "@evener/appwire-client";
+import {
+  checkAttachmentCaps,
+  markerText,
+  mergeDraftText,
+  sharedPrefixLength,
+  sharedSuffixLength,
+} from "@evener/appwire-client";
 import { type Dispatch, type SetStateAction, useCallback } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import { createAttachmentStore } from "../session/composer/attachments/useAttachments";
+import { createAttachmentStore, removeAttachmentsByMarker } from "../session/composer/attachments/useAttachments";
 import { patchSelectionText, type SkillEditorValue } from "../session/composer/skillDocument";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import { readUrlPrefill } from "./urlPrefill";
@@ -23,6 +29,17 @@ interface DraftFields {
   shareId: string | null;
   shareText: string | null;
   shareStart: number | null;
+  /** Whether the pending share also staged files or images. Their bytes live
+   * only in this page's attachment store until the launch commits, so the
+   * launch must carry them and acknowledge the share only after `thread/start`
+   * succeeds. */
+  shareHasFiles: boolean;
+  /** The attachment markers the share's files were staged with. A launch
+   * acknowledges the share only when every one of them still rides it. */
+  shareAttachmentMarkers: readonly number[];
+  /** Whether every file of the pending share was staged; a partial share is
+   * never acknowledged. */
+  shareFilesComplete: boolean;
   skillNames: string[];
   commandNames: string[];
   mentions?: ComposerMention[];
@@ -83,6 +100,19 @@ interface DraftFields {
   pendingStart: { clientMutationId: string; fingerprint: string } | null;
 }
 
+/** A draft's share fields once no share is pending. */
+export const NO_SHARE: Pick<
+  DraftFields,
+  "shareId" | "shareHasFiles" | "shareText" | "shareStart" | "shareAttachmentMarkers" | "shareFilesComplete"
+> = {
+  shareId: null,
+  shareHasFiles: false,
+  shareText: null,
+  shareStart: null,
+  shareAttachmentMarkers: [],
+  shareFilesComplete: false,
+};
+
 function createDraft(cwd: string) {
   const defaults = resolveInitialDefaults({ serverPrefillDir: cwd });
   const savedModel = defaults.model ?? "";
@@ -90,9 +120,7 @@ function createDraft(cwd: string) {
     cwd,
     fields: createStore<DraftFields>(() => ({
       prompt: "",
-      shareId: null,
-      shareText: null,
-      shareStart: null,
+      ...NO_SHARE,
       skillNames: [],
       commandNames: [],
       promptRevision: 0,
@@ -173,6 +201,9 @@ export function updateSpawnPrompt(
   let shareStart = fields.shareStart;
   let shareText = fields.shareText;
   let shareId = fields.shareId;
+  let shareHasFiles = fields.shareHasFiles;
+  let shareAttachmentMarkers = fields.shareAttachmentMarkers;
+  let shareFilesComplete = fields.shareFilesComplete;
   if (shareStart !== null && fields.shareText !== null) {
     const prefix = replacedRange?.start ?? sharedPrefixLength(fields.prompt, prompt);
     const oldEnd = replacedRange?.end ?? fields.prompt.length - sharedSuffixLength(fields.prompt, prompt, prefix);
@@ -187,12 +218,21 @@ export function updateSpawnPrompt(
         oldEnd >= shareEnd ? newEnd : shareEnd + prompt.length - fields.prompt.length,
       );
       if (removedWholeShare || shareText === "") {
-        if (shareId) {
-          spawnDraftsStore.setState({ detachedShare: { id: shareId, cwd: draft.cwd, url: window.location.href } });
+        if (shareHasFiles) {
+          // The caption is gone, but its staged files still ride this launch.
+          shareText = null;
+          shareStart = null;
+        } else {
+          if (shareId) {
+            spawnDraftsStore.setState({ detachedShare: { id: shareId, cwd: draft.cwd, url: window.location.href } });
+          }
+          shareId = null;
+          shareHasFiles = false;
+          shareText = null;
+          shareStart = null;
+          shareAttachmentMarkers = [];
+          shareFilesComplete = false;
         }
-        shareId = null;
-        shareText = null;
-        shareStart = null;
       }
     }
   }
@@ -205,29 +245,122 @@ export function updateSpawnPrompt(
     shareId,
     shareText,
     shareStart,
+    shareHasFiles,
+    shareAttachmentMarkers,
+    shareFilesComplete,
   });
+}
+
+export type ShareCarryOutcome = "moved" | "not-needed" | "pending" | "destination-full";
+
+/** The prompt with a pending share's caption cut out, or null when the caption
+ * it names no longer survives in that prompt. The blank line that separated
+ * the caption from the person's own text goes with it. */
+function exciseShareCaption(prompt: string, shareStart: number | null, shareText: string | null): string | null {
+  if (shareText === null || shareStart === null) return null;
+  if (prompt.slice(shareStart, shareStart + shareText.length) !== shareText) return null;
+  const removeStart =
+    shareStart >= 2 && prompt.slice(shareStart - 2, shareStart) === "\n\n" ? shareStart - 2 : shareStart;
+  return prompt.slice(0, removeStart) + prompt.slice(shareStart + shareText.length);
 }
 
 /** Moves an unstarted iPhone share with a user-selected launch project while
  * keeping each project's independent prompt selections. */
-export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): void {
-  if (from === to || from.fields === to.fields || from.busyRef.current) return;
+export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): ShareCarryOutcome {
+  if (from === to || from.fields === to.fields || from.busyRef.current) return "not-needed";
   const source = from.fields.getState();
-  if (!source.shareId || !source.shareText || source.shareStart === null) return;
+  if (!source.shareId) return "not-needed";
   const destination = to.fields.getState();
-  if (destination.shareId !== null && destination.shareId !== source.shareId) return;
+  if (destination.shareId !== null && destination.shareId !== source.shareId) return "not-needed";
+  if (source.shareHasFiles) return carryFileShare(from, to, source, destination);
+  if (!source.shareText || source.shareStart === null) return "not-needed";
 
-  const { shareStart, shareText } = source;
-  if (source.prompt.slice(shareStart, shareStart + shareText.length) !== shareText) return;
-  const removeStart =
-    shareStart >= 2 && source.prompt.slice(shareStart - 2, shareStart) === "\n\n" ? shareStart - 2 : shareStart;
-  updateSpawnPrompt(from, source.prompt.slice(0, removeStart) + source.prompt.slice(shareStart + shareText.length));
-  from.fields.setState({ shareId: null, shareText: null, shareStart: null });
-  if (destination.shareId === source.shareId) return;
+  const { shareText } = source;
+  const remaining = exciseShareCaption(source.prompt, source.shareStart, shareText);
+  if (remaining === null) return "not-needed";
+  updateSpawnPrompt(from, remaining);
+  from.fields.setState(NO_SHARE);
+  if (destination.shareId === source.shareId) return "moved";
 
   const withShare = mergeDraftText(destination.prompt, shareText);
   updateSpawnPrompt(to, withShare);
-  to.fields.setState({ shareId: source.shareId, shareText, shareStart: withShare.length - shareText.length });
+  to.fields.setState({
+    shareId: source.shareId,
+    shareHasFiles: false,
+    shareText,
+    shareStart: withShare.length - shareText.length,
+    shareFilesComplete: false,
+  });
+  return "moved";
+}
+
+/** Moves a file-bearing share to the launch project the person chose. The
+ * staged tiles live only in this page's memory, so they travel with the share
+ * rather than being stranded on the draft that was left. */
+function carryFileShare(
+  from: SpawnDraft,
+  to: SpawnDraft,
+  source: DraftFields,
+  destination: DraftFields,
+): ShareCarryOutcome {
+  // Only the share's own tiles travel: anything staged on the draft for other
+  // work stays with it, and the destination keeps its own attachments.
+  const sharedMarkers = new Set(source.shareAttachmentMarkers);
+  const fromItems = from.attachments.getState().items;
+  const sharedItems = fromItems.filter((item) => sharedMarkers.has(item.marker));
+  if (sharedItems.length === 0) return "not-needed";
+  const toItems = to.attachments.getState().items;
+  // An in-flight encode's continuation still points at its own store; moving
+  // the tile now would settle it into a draft the person has left.
+  if (sharedItems.some((item) => item.pending) || toItems.some((item) => item.pending)) return "pending";
+  const combined = [...toItems, ...sharedItems].map((item) => ({
+    kind: item.kind ?? "image",
+    size: item.size ?? item.blob?.size ?? 0,
+  }));
+  if (checkAttachmentCaps(combined) !== undefined) return "destination-full";
+  // The share's numbers are renumbered against the destination's own, so a
+  // moved tile can never overwrite (or be paired with) an attachment already
+  // staged there.
+  let nextMarker = Math.max(
+    to.attachments.getState().nextMarkerRef.current,
+    toItems.reduce((highest, item) => Math.max(highest, item.marker), 0),
+  );
+  const movedItems = sharedItems.map((item) => {
+    nextMarker += 1;
+    return { ...item, marker: nextMarker };
+  });
+  const excised = exciseShareCaption(source.prompt, source.shareStart, source.shareText);
+  const shareText = excised === null ? null : source.shareText;
+  let prompt = excised ?? source.prompt;
+  const oldLiterals = sharedItems.map((item) => markerText(item.marker, item.kind));
+  for (const literal of oldLiterals) prompt = prompt.replace(literal, "");
+  // Clear these before the prompt update so its own share-text tracking reads a
+  // share that is moving, not one the person deleted.
+  from.fields.setState(NO_SHARE);
+  updateSpawnPrompt(from, prompt);
+  const remaining = fromItems.filter((item) => !sharedMarkers.has(item.marker));
+  from.attachments.setState({ items: remaining });
+  if (remaining.length === 0) from.attachments.getState().nextMarkerRef.current = 0;
+  if (destination.shareId === source.shareId) return "moved";
+
+  const newLiterals = movedItems.map((item) => markerText(item.marker, item.kind));
+  const addition = [shareText, ...newLiterals]
+    .filter((part): part is string => part !== null && part !== "")
+    .join("\n\n");
+  const withShare = mergeDraftText(destination.prompt, addition);
+  updateSpawnPrompt(to, withShare);
+  to.fields.setState({
+    shareId: source.shareId,
+    shareHasFiles: true,
+    shareText,
+    shareStart: shareText === null ? null : withShare.length - addition.length,
+    shareAttachmentMarkers: movedItems.map((item) => item.marker),
+    shareFilesComplete: source.shareFilesComplete,
+    selectionRestoreRevision: destination.selectionRestoreRevision + 1,
+  });
+  to.attachments.setState({ items: [...toItems, ...movedItems] });
+  to.attachments.getState().nextMarkerRef.current = nextMarker;
+  return "moved";
 }
 
 /** The controller's own default working directory: the ?dir= prefill when this
@@ -277,7 +410,10 @@ export function applySpawnURL(onNavigation = false): void {
         spawnDraftsStore.setState({
           detachedShare: { id: current.shareId, cwd: draft.cwd, url: window.location.href },
         });
-        draft.fields.setState({ shareId: null, shareText: null, shareStart: null });
+        // The share's own tiles go with it; unrelated attachments stay.
+        if (current.shareAttachmentMarkers.length > 0)
+          removeAttachmentsByMarker(draft.attachments, new Set(current.shareAttachmentMarkers));
+        draft.fields.setState(NO_SHARE);
       }
       setDraftField(draft, "prompt", prefill.prompt);
       draft.fields.setState({ skillNames: [], commandNames: [], mentions: undefined });

@@ -100,3 +100,30 @@ it("keeps a placed share pending when its file cannot be deleted", async () => {
 	await intake.advance("one");
 	expect(offered.map((entry) => entry.id)).toEqual(["one"]);
 });
+
+it("skips a share the workspace already holds and offers the next pending one untouched", async () => {
+	const assigned = share("assigned", HOUR);
+	const pending = share("pending", 2 * HOUR);
+	const file = "share-files/assigned/photo.heic";
+	const subject = sharePort([assigned, pending], { [file]: "aGVpYw==" });
+	const offered: SharedPayload[] = [];
+	let assignedUnsent = true;
+	const intake = createShareIntake({
+		port: subject,
+		onShare: (entry) => offered.push(entry),
+		skip: (id) => assignedUnsent && id === "assigned",
+	});
+	await intake.offer();
+	expect(offered.map((entry) => entry.id)).toEqual(["pending"]);
+	// The skipped share waits for its receipt: its record and files are intact.
+	expect(await subject.list()).toHaveLength(2);
+	expect(subject.fileUri?.(file)).not.toBeNull();
+
+	// Once the assigned share settles, the next scan offers it.
+	intake.release();
+	assignedUnsent = false;
+	await intake.offer();
+	expect(offered.map((entry) => entry.id)).toEqual(["pending", "assigned"]);
+	expect(await subject.list()).toHaveLength(2);
+	expect(subject.fileUri?.(file)).not.toBeNull();
+});

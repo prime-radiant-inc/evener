@@ -13,11 +13,12 @@ import { paletteFor } from "../design/tokens";
 import { haptic } from "../haptics";
 import { workspaceSessionRef } from "../location";
 import { externalMarkdownLink } from "../markdownLinks";
-import type { WorkspaceShare } from "../share/sharePayload";
+import type { SharePort, WorkspaceShare } from "../share/sharePayload";
 import { Button } from "../sheet/Grouped";
 import { ErrorMessage, useColors } from "../ui";
 import { type ButtonFrame, CreateSessionButton, isButtonFrame } from "./CreateSessionButton";
 import { hubPagePath, hubPageSource } from "./hubWebPolicy";
+import { chunkBase64, type HeicEncoder, prepareSharedFile } from "./shareFilePrep";
 import {
 	type EdgeAction,
 	EdgeSessionToolbar,
@@ -37,17 +38,33 @@ interface HubWebViewProps {
 	onHubMenu(): void;
 	share?: WorkspaceShare;
 	onSharePlaced?(id: string): void;
+	/** The App Group directory shares read from. Production uses the app group;
+	 * tests and the app hand in one port so intake and delivery read the same
+	 * files. */
+	sharePort?: SharePort;
+	/** A HEIC encoder seam for unit tests; production loads the native picker
+	 * lazily when a photo converts. */
+	encodeSharedHeic?: HeicEncoder;
 }
 
 interface HubCapabilities {
 	incomingShare: boolean;
+	incomingShareFiles: boolean;
 	needsYouNavigation: boolean;
 }
+
+/** The action each update alert names, and whether its share is already saved on this iPhone. */
+const HUB_UPDATE_FEATURE_COPY: Record<keyof HubCapabilities, { action: string; shareSaved?: boolean }> = {
+	incomingShare: { action: "receive this share", shareSaved: true },
+	incomingShareFiles: { action: "receive shared files", shareSaved: true },
+	needsYouNavigation: { action: "open grouped Needs You alerts" },
+};
 
 function capabilitiesFrom(value: unknown): HubCapabilities {
 	const capabilities = Array.isArray(value) ? (value as unknown[]) : [];
 	return {
 		incomingShare: capabilities.includes("incomingShare"),
+		incomingShareFiles: capabilities.includes("incomingShareFiles"),
 		needsYouNavigation: capabilities.includes("needsYouNavigation"),
 	};
 }
@@ -65,7 +82,17 @@ function initialEntryPath(path: string, origin: string, share?: WorkspaceShare):
 	return isNeedsYouPath(path, origin) || share?.path === path ? "/" : path;
 }
 
-export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, share, onSharePlaced }: HubWebViewProps) {
+export function HubWebView({
+	profile,
+	token,
+	initialPath,
+	onPath,
+	onHubMenu,
+	share,
+	onSharePlaced,
+	sharePort,
+	encodeSharedHeic,
+}: HubWebViewProps) {
 	const { origin } = profile;
 	const { palette } = useColors();
 	const web = useRef<WebView<unknown>>(null);
@@ -82,7 +109,9 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 	const [readingDocument, setReadingDocument] = useState(false);
 	const [covered, setCovered] = useState(false);
 	const [shareTarget, setShareTarget] = useState<{ path: string } | null>(null);
-	const deliveredShares = useRef(new Map<string, Pick<WorkspaceShare, "hubId" | "path">>());
+	const deliveredShares = useRef(new Map<string, { hubId: string; path: string; hasFiles: boolean }>());
+	const activeFileDeliveryRef = useRef<{ id: string } | null>(null);
+	const documentGenerationRef = useRef(0);
 	const navigatedShareId = useRef<string | null>(null);
 	const [header, setHeader] = useState<SessionHeaderState | null>(null);
 	const [sessionsToolbar, setSessionsToolbar] = useState<SessionsToolbar | null>(null);
@@ -124,21 +153,108 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 		if (bridgeReady) web.current?.postMessage(material);
 	}, [bridgeReady, material]);
 	const inFront = bridgeReady && focused && !error;
-	const incomingShareAvailable = hubCapabilities?.incomingShare;
+	const shareHasFiles = Boolean(share?.files && share.files.length > 0);
+	const requiredShareFeature: keyof HubCapabilities = shareHasFiles ? "incomingShareFiles" : "incomingShare";
+	const requiredShareCapability = hubCapabilities?.[requiredShareFeature];
 	const needsYouNavigationAvailable = hubCapabilities?.needsYouNavigation;
+	const post = (message: object) => web.current?.postMessage(JSON.stringify(message));
 	useEffect(() => {
 		if (
-			inFront &&
-			!covered &&
-			incomingShareAvailable === true &&
-			share?.hubId === profile.id &&
-			share.path === shareTarget?.path &&
-			initialPath === share.path
+			!inFront ||
+			covered ||
+			requiredShareCapability !== true ||
+			!share ||
+			share.hubId !== profile.id ||
+			share.path !== shareTarget?.path ||
+			initialPath !== share.path
 		) {
-			deliveredShares.current.set(share.id, { hubId: share.hubId, path: share.path });
-			web.current?.postMessage(JSON.stringify({ type: "shareText", path: share.path, id: share.id, text: share.text }));
+			return;
 		}
-	}, [inFront, covered, incomingShareAvailable, share, profile.id, shareTarget, initialPath]);
+		if (!shareHasFiles) {
+			deliveredShares.current.set(share.id, { hubId: share.hubId, path: share.path, hasFiles: false });
+			post({ type: "shareText", path: share.path, id: share.id, text: share.text });
+			return;
+		}
+		const files = share.files;
+		if (!files) return;
+		// A file share streams once per document. The receipt is cleared by a
+		// reload, which is what lets a retry after a hub update run again.
+		if (deliveredShares.current.has(share.id) || activeFileDeliveryRef.current?.id === share.id) return;
+		const run = { id: share.id };
+		activeFileDeliveryRef.current = run;
+		const id = share.id;
+		const path = share.path;
+		const text = share.text;
+		const generation = documentGenerationRef.current;
+		let cancelled = false;
+		let settled = false;
+		void (async () => {
+			try {
+				deliveredShares.current.set(id, { hubId: share.hubId, path, hasFiles: true });
+				post({ type: "shareBegin", path, id, text, fileCount: files.length });
+				const port = sharePort ?? (await import("../share/appGroupSharePort")).appGroupSharePort();
+				if (cancelled || documentGenerationRef.current !== generation) return;
+				for (let index = 0; index < files.length; index += 1) {
+					const file = files[index];
+					if (!file) continue;
+					const prepared = await prepareSharedFile(file, port, encodeSharedHeic);
+					// Cleanup cancelled this run and released its receipt already; a
+					// superseded prepare must post nothing into the live document.
+					if (cancelled || documentGenerationRef.current !== generation) return;
+					const chunks = chunkBase64(prepared.data);
+					for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
+						post({
+							type: "shareFileChunk",
+							path,
+							id,
+							index,
+							chunkIndex,
+							chunkCount: chunks.length,
+							name: prepared.name,
+							mediaType: prepared.mediaType,
+							data: chunks[chunkIndex] ?? "",
+						});
+					}
+				}
+				if (!cancelled && documentGenerationRef.current === generation) {
+					settled = true;
+					post({ type: "shareCommit", path, id });
+				}
+			} catch {
+				// A superseded run's rejection must not clobber a newer retry.
+				if (!cancelled && documentGenerationRef.current === generation) {
+					settled = true;
+					deliveredShares.current.delete(id);
+					post({ type: "shareAbort", path, id });
+					Alert.alert(
+						"Could not open shared files",
+						"The files could not be read from this iPhone. Try sharing them again.",
+					);
+				}
+			} finally {
+				if (activeFileDeliveryRef.current === run) activeFileDeliveryRef.current = null;
+			}
+		})();
+		return () => {
+			cancelled = true;
+			if (!settled && documentGenerationRef.current === generation) {
+				deliveredShares.current.delete(id);
+				if (activeFileDeliveryRef.current === run) activeFileDeliveryRef.current = null;
+				post({ type: "shareAbort", path, id });
+			}
+		};
+	}, [
+		inFront,
+		covered,
+		requiredShareCapability,
+		share,
+		shareHasFiles,
+		shareTarget?.path,
+		initialPath,
+		profile.id,
+		sharePort,
+		encodeSharedHeic,
+	]);
 	useWorkspaceDocument(profile.id, readingDocument && bridgeReady && !error);
 	useHoldAlerts(inFront && (editing || readingDocument), "quiet");
 	useHoldAlerts(inFront && covered, "covered");
@@ -163,12 +279,7 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 			if (path === "/") return;
 			if (!isNeedsYouPath(path, origin)) pendingNeedsYou.current = false;
 		}
-		if (
-			share?.hubId === profile.id &&
-			share.path === initialPath &&
-			path === "/" &&
-			hubCapabilities?.incomingShare !== true
-		)
+		if (share?.hubId === profile.id && share.path === initialPath && path === "/" && requiredShareCapability !== true)
 			return;
 		if (path === currentPath.current) return;
 		endRestore();
@@ -177,6 +288,8 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 		onPath(path);
 	};
 	const resetDocument = useCallback(() => {
+		documentGenerationRef.current += 1;
+		activeFileDeliveryRef.current = null;
 		deliveredShares.current.clear();
 		navigatedShareId.current = null;
 		setShareTarget(null);
@@ -216,7 +329,7 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 		if (initialPath === currentPath.current) return;
 		const path = hubPagePath(origin, origin + initialPath);
 		if (!path) return;
-		if (share?.hubId === profile.id && share.path === path && incomingShareAvailable !== true) return;
+		if (share?.hubId === profile.id && share.path === path && requiredShareCapability !== true) return;
 		if (isNeedsYouPath(path, origin) && needsYouNavigationAvailable !== true) {
 			pendingNeedsYou.current = true;
 			return;
@@ -230,7 +343,7 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 	}, [
 		initialPath,
 		bridgeReady,
-		incomingShareAvailable,
+		requiredShareCapability,
 		needsYouNavigationAvailable,
 		share,
 		profile.id,
@@ -243,7 +356,7 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 	useEffect(() => {
 		if (
 			!bridgeReady ||
-			incomingShareAvailable !== true ||
+			requiredShareCapability !== true ||
 			share?.hubId !== profile.id ||
 			share.path !== initialPath ||
 			share.path !== currentPath.current ||
@@ -252,13 +365,13 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 			return;
 		navigatedShareId.current = share.id;
 		web.current?.postMessage(JSON.stringify({ type: "navigate", path: share.path }));
-	}, [bridgeReady, incomingShareAvailable, share, profile.id, initialPath]);
+	}, [bridgeReady, requiredShareCapability, share, profile.id, initialPath]);
 	const requestHubUpdate = useCallback(
-		(feature: keyof HubCapabilities, action: string) => {
-			const message =
-				feature === "incomingShare"
-					? `Update ${profile.name} in Settings → Hub → Updates to ${action}. The share is saved on this iPhone.`
-					: `Update ${profile.name} in Settings → Hub → Updates to ${action}.`;
+		(feature: keyof HubCapabilities) => {
+			const { action, shareSaved } = HUB_UPDATE_FEATURE_COPY[feature];
+			const message = `Update ${profile.name} in Settings → Hub → Updates to ${action}.${
+				shareSaved ? " The share is saved on this iPhone." : ""
+			}`;
 			Alert.alert("Hub update needed", message, [
 				{
 					text: "Not now",
@@ -274,12 +387,13 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 		[profile.name],
 	);
 	useEffect(() => {
-		if (share?.hubId === profile.id && share.path === initialPath && incomingShareAvailable === false)
-			requestHubUpdate("incomingShare", "receive this share");
+		if (share?.hubId === profile.id && share.path === initialPath && requiredShareCapability === false)
+			requestHubUpdate(requiredShareFeature);
 		if (isNeedsYouPath(initialPath, origin) && needsYouNavigationAvailable === false)
-			requestHubUpdate("needsYouNavigation", "open grouped Needs You alerts");
+			requestHubUpdate("needsYouNavigation");
 	}, [
-		incomingShareAvailable,
+		requiredShareCapability,
+		requiredShareFeature,
 		needsYouNavigationAvailable,
 		share?.id,
 		share?.hubId,
@@ -325,10 +439,16 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 				break;
 			}
 			case "legacyHub":
-				setHubCapabilities((current) => current ?? { incomingShare: false, needsYouNavigation: false });
+				setHubCapabilities(
+					(current) => current ?? { incomingShare: false, incomingShareFiles: false, needsYouNavigation: false },
+				);
 				break;
 			case "shareTarget":
-				if (data.path === new URL(nativeEvent.url).pathname) setShareTarget({ path: data.path });
+				if (data.path === null) {
+					setShareTarget((current) => (typeof data.from === "string" && current?.path !== data.from ? current : null));
+				} else if (typeof data.path === "string" && data.path === new URL(nativeEvent.url).pathname) {
+					setShareTarget({ path: data.path });
+				}
 				break;
 			case "sharePlaced": {
 				const delivery = deliveredShares.current.get(data.id);
@@ -336,7 +456,9 @@ export function HubWebView({ profile, token, initialPath, onPath, onHubMenu, sha
 				// A retained launch draft can finish after navigation or while a picker
 				// covers the workspace. Its receipt belongs to this WebKit document.
 				const accepted =
-					documentPath === currentPath.current || (delivery.path === "/new" && documentPath === delivery.path);
+					documentPath === currentPath.current ||
+					(delivery.path === "/new" && documentPath === delivery.path) ||
+					delivery.hasFiles;
 				if (accepted) {
 					deliveredShares.current.delete(data.id);
 					onSharePlaced?.(data.id);
