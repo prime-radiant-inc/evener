@@ -850,7 +850,9 @@ export interface OutlineCacheWrite {
   readonly turns: readonly CachedTurnScalars[];
 }
 
-/** A cache write's durable outcome. Only "applied" changed storage. */
+/** A cache write's durable outcome. "applied" means the write was accepted;
+ * it also covers an idempotent no-op putBodies whose bodies are already
+ * stored at equal or newer versions. */
 export type CacheWriteOutcome =
   | "applied"
   | "ignored"

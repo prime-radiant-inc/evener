@@ -610,9 +610,24 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     expect((await tiny.getSession(HUB, tinyKeyA)).session).toBeUndefined();
     expect((await tiny.getSession(HUB, tinyKeyB)).session).toBeDefined();
     expect(await tiny.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+    const tinySession = (await tiny.getSession(HUB, tinyKeyA)).session;
+    expect(tinySession === undefined ? 0 : tinySession.meta.outlineBytes).toBeGreaterThan(200);
     expect(await tiny.putBodies(HUB, tinyKeyA, [body("a-1", 1, 10)], await tiny.readFence(HUB, [REF]), [REF])).toBe(
-      "applied",
+      "skipped",
     );
+    expect((await tiny.getBodies(HUB, tinyKeyA, ["a-1"])).size).toBe(0);
+  });
+
+  it("skips a body write that cannot fit after eviction", async () => {
+    const cache = port({ maxBytes: 50 });
+    const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+    expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+    const outline = (await cache.getSession(HUB, key)).session;
+    expect(outline === undefined ? 0 : outline.meta.outlineBytes).toBeGreaterThan(50);
+    expect(await cache.putBodies(HUB, key, [body("a-1", 1, 10)], await cache.readFence(HUB, [REF]), [REF])).toBe(
+      "skipped",
+    );
+    expect((await cache.getBodies(HUB, key, ["a-1"])).size).toBe(0);
   });
 });
 

@@ -308,6 +308,147 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
   return { outcome: "applied", meta, items: finalItems, turns: finalTurns, prunedCacheKeys };
 }
 
+export interface EvictionSession {
+  readonly cacheKey: string;
+  readonly outlineBytes: number;
+  readonly bodyBytes: number;
+  readonly accessedAt: number;
+}
+
+export interface EvictionBody {
+  readonly cacheKey: string;
+  readonly transcriptKey: string;
+  readonly encodedBytes: number;
+  readonly accessedAt: number;
+}
+
+export interface EvictionPlanInput {
+  readonly sessions: readonly EvictionSession[];
+  readonly bodies: readonly EvictionBody[];
+  readonly activeCacheKey: string;
+  readonly incomingBytes: number;
+  readonly maxBytes: number;
+  readonly ttlMs: number;
+  readonly now: number;
+}
+
+export interface EvictionPlan {
+  readonly deleteBodies: readonly { readonly cacheKey: string; readonly transcriptKey: string }[];
+  readonly deleteSessions: readonly string[];
+  /** Remaining body bytes per surviving session, after body deletions. */
+  readonly bodyBytes: ReadonlyMap<string, number>;
+  /** The cache total after every planned deletion. */
+  readonly used: number;
+}
+
+interface SessionSize {
+  outlineBytes: number;
+  bodyBytes: number;
+  accessedAt: number;
+  deleted: boolean;
+}
+
+/**
+ * Orders eviction for one write: expired sessions first, then non-active
+ * bodies, then active bodies, then whole non-active sessions. It deletes only
+ * as much as the incoming bytes need, never the active session's outline, and
+ * reports the resulting total so a caller can skip optional bytes that still
+ * do not fit.
+ */
+export function planEviction(input: EvictionPlanInput): EvictionPlan {
+  const states = new Map<string, SessionSize>();
+  for (const session of input.sessions) {
+    states.set(session.cacheKey, {
+      outlineBytes: session.outlineBytes,
+      bodyBytes: session.bodyBytes,
+      accessedAt: session.accessedAt,
+      deleted: false,
+    });
+  }
+  const deleteSessions: string[] = [];
+  for (const [cacheKey, state] of states) {
+    if (cacheKey !== input.activeCacheKey && input.now - state.accessedAt > input.ttlMs) {
+      state.deleted = true;
+      deleteSessions.push(cacheKey);
+    }
+  }
+  let used = 0;
+  for (const state of states.values()) {
+    if (!state.deleted) used += state.outlineBytes + state.bodyBytes;
+  }
+  const deleteBodies: { cacheKey: string; transcriptKey: string }[] = [];
+  if (used + input.incomingBytes > input.maxBytes) {
+    const bodies = input.bodies
+      .filter((row) => states.get(row.cacheKey)?.deleted === false)
+      .sort((left, right) => {
+        const leftActive = left.cacheKey === input.activeCacheKey ? 1 : 0;
+        const rightActive = right.cacheKey === input.activeCacheKey ? 1 : 0;
+        return (
+          leftActive - rightActive ||
+          left.accessedAt - right.accessedAt ||
+          left.cacheKey.localeCompare(right.cacheKey) ||
+          left.transcriptKey.localeCompare(right.transcriptKey)
+        );
+      });
+    for (const row of bodies) {
+      if (used + input.incomingBytes <= input.maxBytes) break;
+      const state = states.get(row.cacheKey);
+      if (state === undefined || state.deleted) continue;
+      state.bodyBytes -= row.encodedBytes;
+      used -= row.encodedBytes;
+      deleteBodies.push({ cacheKey: row.cacheKey, transcriptKey: row.transcriptKey });
+    }
+  }
+  if (used + input.incomingBytes > input.maxBytes) {
+    const sessions = [...states]
+      .filter(([cacheKey, state]) => !state.deleted && cacheKey !== input.activeCacheKey)
+      .sort((left, right) => left[1].accessedAt - right[1].accessedAt || left[0].localeCompare(right[0]));
+    for (const [cacheKey, state] of sessions) {
+      if (used + input.incomingBytes <= input.maxBytes) break;
+      state.deleted = true;
+      deleteSessions.push(cacheKey);
+      used -= state.outlineBytes + state.bodyBytes;
+    }
+  }
+  const bodyBytes = new Map<string, number>();
+  for (const [cacheKey, state] of states) {
+    if (!state.deleted) bodyBytes.set(cacheKey, state.bodyBytes);
+  }
+  return { deleteBodies, deleteSessions, bodyBytes, used };
+}
+
+export interface BodyWritePlanInput {
+  readonly bodies: readonly CachedItemBody[];
+  readonly stored: ReadonlyMap<string, CachedItemBody>;
+  readonly maxBytes: number;
+}
+
+export type BodyWritePlan =
+  | { readonly outcome: "skipped" }
+  | { readonly outcome: "noop" }
+  | { readonly outcome: "write"; readonly effective: readonly CachedItemBody[]; readonly addedBytes: number };
+
+/**
+ * Plans which bodies a write actually changes. A body larger than the whole
+ * cache cap can never fit; a body already stored at an equal or newer version
+ * is a no-op. The returned added bytes feed eviction and the post-eviction fit
+ * check.
+ */
+export function planBodyWrite(input: BodyWritePlanInput): BodyWritePlan {
+  const candidates = input.bodies.filter((body) => body.encodedBytes <= input.maxBytes);
+  if (candidates.length === 0) return { outcome: "skipped" };
+  let addedBytes = 0;
+  const effective: CachedItemBody[] = [];
+  for (const candidate of candidates) {
+    const existing = input.stored.get(candidate.transcriptKey);
+    if (existing !== undefined && existing.version >= candidate.version) continue;
+    addedBytes += candidate.encodedBytes - (existing?.encodedBytes ?? 0);
+    effective.push(candidate);
+  }
+  if (effective.length === 0) return { outcome: "noop" };
+  return { outcome: "write", effective, addedBytes };
+}
+
 interface MemorySession {
   meta: CachedSessionMeta;
   items: Map<string, TranscriptOutlineRow>;
@@ -317,11 +458,6 @@ interface MemorySession {
 
 function refKey(hubScope: string, ref: string): string {
   return JSON.stringify([hubScope, ref]);
-}
-
-interface BodyCandidate {
-  readonly session: MemorySession;
-  readonly row: TranscriptBodyRow;
 }
 
 /**
@@ -384,47 +520,43 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     }
   }
 
-  #evict(activeCacheKey: string, incomingBytes: number): void {
-    const now = this.#now();
-    const used = () => {
-      let total = 0;
-      for (const session of this.#sessions.values()) total += session.meta.outlineBytes + session.meta.bodyBytes;
-      return total;
-    };
-    for (const [cacheKey, session] of [...this.#sessions]) {
-      if (cacheKey !== activeCacheKey && now - session.meta.accessedAt > this.#ttlMs) this.#deleteSession(cacheKey);
-    }
-    if (used() + incomingBytes <= this.#maxBytes) return;
-    const bodies: BodyCandidate[] = [];
+  #applyEviction(activeCacheKey: string, incomingBytes: number): EvictionPlan {
+    const sessions: EvictionSession[] = [];
+    const bodies: EvictionBody[] = [];
     for (const session of this.#sessions.values()) {
-      for (const row of session.bodies.values()) bodies.push({ session, row });
+      sessions.push({
+        cacheKey: session.meta.cacheKey,
+        outlineBytes: session.meta.outlineBytes,
+        bodyBytes: session.meta.bodyBytes,
+        accessedAt: session.meta.accessedAt,
+      });
+      for (const row of session.bodies.values()) {
+        bodies.push({
+          cacheKey: row.cacheKey,
+          transcriptKey: row.transcriptKey,
+          encodedBytes: row.encodedBytes,
+          accessedAt: row.accessedAt,
+        });
+      }
     }
-    bodies.sort((left, right) => {
-      const leftActive = left.session.meta.cacheKey === activeCacheKey ? 1 : 0;
-      const rightActive = right.session.meta.cacheKey === activeCacheKey ? 1 : 0;
-      return (
-        leftActive - rightActive ||
-        left.row.accessedAt - right.row.accessedAt ||
-        left.session.meta.cacheKey.localeCompare(right.session.meta.cacheKey) ||
-        left.row.transcriptKey.localeCompare(right.row.transcriptKey)
-      );
+    const plan = planEviction({
+      sessions,
+      bodies,
+      activeCacheKey,
+      incomingBytes,
+      maxBytes: this.#maxBytes,
+      ttlMs: this.#ttlMs,
+      now: this.#now(),
     });
-    for (const { session, row } of bodies) {
-      if (used() + incomingBytes <= this.#maxBytes) return;
-      session.bodies.delete(row.transcriptKey);
-      session.meta = { ...session.meta, bodyBytes: session.meta.bodyBytes - row.encodedBytes };
+    for (const row of plan.deleteBodies) this.#sessions.get(row.cacheKey)?.bodies.delete(row.transcriptKey);
+    for (const cacheKey of plan.deleteSessions) this.#deleteSession(cacheKey);
+    for (const [cacheKey, bodyBytes] of plan.bodyBytes) {
+      const session = this.#sessions.get(cacheKey);
+      if (session !== undefined && session.meta.bodyBytes !== bodyBytes) {
+        session.meta = { ...session.meta, bodyBytes };
+      }
     }
-    if (used() + incomingBytes <= this.#maxBytes) return;
-    const sessions = [...this.#sessions.values()]
-      .filter((session) => session.meta.cacheKey !== activeCacheKey)
-      .sort(
-        (left, right) =>
-          left.meta.accessedAt - right.meta.accessedAt || left.meta.cacheKey.localeCompare(right.meta.cacheKey),
-      );
-    for (const session of sessions) {
-      if (used() + incomingBytes <= this.#maxBytes) return;
-      this.#deleteSession(session.meta.cacheKey);
-    }
+    return plan;
   }
 
   #notify(): void {
@@ -496,7 +628,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     };
     this.#sessions.set(meta.cacheKey, session);
     this.#writeRefs(meta);
-    this.#evict(meta.cacheKey, 0);
+    this.#applyEviction(meta.cacheKey, 0);
     this.#notify();
     return "applied";
   }
@@ -531,19 +663,14 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     }
     const session = this.#sessions.get(cacheKey);
     if (session === undefined) return "session-missing";
-    const candidates = bodies.filter((body) => body.encodedBytes <= this.#maxBytes);
-    if (candidates.length === 0) return "skipped";
-    let addedBytes = 0;
-    const effective: CachedItemBody[] = [];
-    for (const candidate of candidates) {
-      const existing = session.bodies.get(candidate.transcriptKey);
-      if (existing !== undefined && existing.version >= candidate.version) continue;
-      addedBytes += candidate.encodedBytes - (existing?.encodedBytes ?? 0);
-      effective.push(candidate);
-    }
-    if (effective.length === 0) return "applied";
-    this.#evict(cacheKey, Math.max(0, addedBytes));
-    for (const candidate of effective) {
+    const stored = new Map<string, CachedItemBody>();
+    for (const row of session.bodies.values()) stored.set(row.transcriptKey, row);
+    const bodyPlan = planBodyWrite({ bodies, stored, maxBytes: this.#maxBytes });
+    if (bodyPlan.outcome === "skipped") return "skipped";
+    if (bodyPlan.outcome === "noop") return "applied";
+    const eviction = this.#applyEviction(cacheKey, Math.max(0, bodyPlan.addedBytes));
+    if (eviction.used + Math.max(0, bodyPlan.addedBytes) > this.#maxBytes) return "skipped";
+    for (const candidate of bodyPlan.effective) {
       session.bodies.set(candidate.transcriptKey, { ...candidate, cacheKey, accessedAt: now });
     }
     let bodyBytes = 0;

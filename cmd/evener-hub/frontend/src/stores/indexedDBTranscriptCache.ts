@@ -9,6 +9,9 @@ import type {
 import { IDBConnection, requestResult, transactionCompletion, tryAbortTransaction } from "./idbConnection";
 import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
 import type {
+  EvictionBody,
+  EvictionPlan,
+  EvictionSession,
   TranscriptBodyRow,
   TranscriptCachePort,
   TranscriptCachePortOptions,
@@ -19,6 +22,8 @@ import type {
   TranscriptTurnRow,
 } from "./transcriptCachePort";
 import {
+  planBodyWrite,
+  planEviction,
   planOutlineWrite,
   TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES,
   TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS,
@@ -160,21 +165,17 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
 
   async #budget(): Promise<number> {
     if (this.#maxBytes !== undefined) return this.#maxBytes;
-    if (this.#explicitMaxBytes !== undefined) {
-      this.#maxBytes = this.#explicitMaxBytes;
-      return this.#maxBytes;
-    }
-    let quota: number | undefined;
+    if (this.#explicitMaxBytes !== undefined) return this.#explicitMaxBytes;
     try {
-      quota = (await globalThis.navigator?.storage?.estimate())?.quota;
+      const quota = (await globalThis.navigator?.storage?.estimate())?.quota;
+      if (quota === undefined) return TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES;
+      this.#maxBytes = Math.min(TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES, Math.floor(quota * 0.25));
+      return this.#maxBytes;
     } catch {
-      // An unavailable estimate keeps the absolute cap.
+      // A transient probe failure keeps the absolute cap for this write only;
+      // the next write probes the browser again.
+      return TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES;
     }
-    this.#maxBytes =
-      quota === undefined
-        ? TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES
-        : Math.min(TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES, Math.floor(quota * 0.25));
-    return this.#maxBytes;
   }
 
   async #run<T>(
@@ -300,60 +301,49 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     return total;
   }
 
-  async #evict(
+  async #applyEviction(
     transaction: IDBTransaction,
     activeCacheKey: string,
     incomingBytes: number,
     maxBytes: number,
     now: number,
-  ): Promise<void> {
+  ): Promise<EvictionPlan> {
     const metaStore = transaction.objectStore(SESSION_META_STORE);
-    const metas = new Map<string, CachedSessionMeta>();
-    const metaRows = (await requestResult(metaStore.getAll())) as CachedSessionMeta[];
-    let used = 0;
-    for (const meta of metaRows) {
-      metas.set(meta.cacheKey, meta);
-      used += meta.outlineBytes + meta.bodyBytes;
-    }
-    for (const [cacheKey, meta] of [...metas]) {
-      if (cacheKey === activeCacheKey || now - meta.accessedAt <= this.#ttlMs) continue;
-      used -= meta.outlineBytes + meta.bodyBytes;
-      metas.delete(cacheKey);
-      await this.#deleteSessionRows(transaction, cacheKey);
-    }
-    if (used + incomingBytes <= maxBytes) return;
     const bodyStore = transaction.objectStore(ITEM_BODY_STORE);
+    const metaRows = (await requestResult(metaStore.getAll())) as CachedSessionMeta[];
     const bodyRows = (await requestResult(bodyStore.getAll())) as TranscriptBodyRow[];
-    bodyRows.sort((left, right) => {
-      const leftActive = left.cacheKey === activeCacheKey ? 1 : 0;
-      const rightActive = right.cacheKey === activeCacheKey ? 1 : 0;
-      return (
-        leftActive - rightActive ||
-        left.accessedAt - right.accessedAt ||
-        left.cacheKey.localeCompare(right.cacheKey) ||
-        left.transcriptKey.localeCompare(right.transcriptKey)
-      );
+    const sessions: EvictionSession[] = metaRows.map((meta) => ({
+      cacheKey: meta.cacheKey,
+      outlineBytes: meta.outlineBytes,
+      bodyBytes: meta.bodyBytes,
+      accessedAt: meta.accessedAt,
+    }));
+    const bodies: EvictionBody[] = bodyRows.map((row) => ({
+      cacheKey: row.cacheKey,
+      transcriptKey: row.transcriptKey,
+      encodedBytes: row.encodedBytes,
+      accessedAt: row.accessedAt,
+    }));
+    const plan = planEviction({
+      sessions,
+      bodies,
+      activeCacheKey,
+      incomingBytes,
+      maxBytes,
+      ttlMs: this.#ttlMs,
+      now,
     });
-    for (const row of bodyRows) {
-      if (used + incomingBytes <= maxBytes) return;
-      const meta = metas.get(row.cacheKey);
-      if (meta === undefined) continue;
+    for (const row of plan.deleteBodies) {
       await requestResult(bodyStore.delete([row.cacheKey, row.transcriptKey]));
-      const updated: CachedSessionMeta = { ...meta, bodyBytes: meta.bodyBytes - row.encodedBytes };
-      metas.set(meta.cacheKey, updated);
-      metaStore.put(updated);
-      used -= row.encodedBytes;
     }
-    if (used + incomingBytes <= maxBytes) return;
-    const sessions = [...metas.values()]
-      .filter((meta) => meta.cacheKey !== activeCacheKey)
-      .sort((left, right) => left.accessedAt - right.accessedAt || left.cacheKey.localeCompare(right.cacheKey));
-    for (const meta of sessions) {
-      if (used + incomingBytes <= maxBytes) return;
-      await this.#deleteSessionRows(transaction, meta.cacheKey);
-      used -= meta.outlineBytes + meta.bodyBytes;
-      metas.delete(meta.cacheKey);
+    for (const cacheKey of plan.deleteSessions) await this.#deleteSessionRows(transaction, cacheKey);
+    const byKey = new Map<string, CachedSessionMeta>();
+    for (const meta of metaRows) byKey.set(meta.cacheKey, meta);
+    for (const [cacheKey, bodyBytes] of plan.bodyBytes) {
+      const meta = byKey.get(cacheKey);
+      if (meta !== undefined && meta.bodyBytes !== bodyBytes) metaStore.put({ ...meta, bodyBytes });
     }
+    return plan;
   }
 
   async readFence(hubScope: string, refs: readonly string[]): Promise<CacheFence> {
@@ -458,7 +448,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         const bodyBytes = await this.#sumBodyBytes(transaction, plan.meta.cacheKey);
         const meta: CachedSessionMeta = { ...plan.meta, bodyBytes };
         transaction.objectStore(SESSION_META_STORE).put(meta);
-        await this.#evict(transaction, meta.cacheKey, 0, maxBytes, now);
+        await this.#applyEviction(transaction, meta.cacheKey, 0, maxBytes, now);
         await complete;
         return "applied" as const;
       },
@@ -526,27 +516,32 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
             return "session-missing" as const;
           }
           const bodyStore = transaction.objectStore(ITEM_BODY_STORE);
-          const candidates = bodies.filter((body) => body.encodedBytes <= maxBytes);
-          if (candidates.length === 0) {
+          const storedRows = (await requestResult(
+            bodyStore.index(OUTLINE_INDEX).getAll(this.#keyRange.only(cacheKey)),
+          )) as TranscriptBodyRow[];
+          const stored = new Map<string, CachedItemBody>();
+          for (const row of storedRows) stored.set(row.transcriptKey, row);
+          const bodyPlan = planBodyWrite({ bodies, stored, maxBytes });
+          if (bodyPlan.outcome === "skipped") {
             await complete;
             return "skipped" as const;
           }
-          const effective: CachedItemBody[] = [];
-          let addedBytes = 0;
-          for (const candidate of candidates) {
-            const existing = (await requestResult(bodyStore.get([cacheKey, candidate.transcriptKey]))) as
-              | TranscriptBodyRow
-              | undefined;
-            if (existing !== undefined && existing.version >= candidate.version) continue;
-            addedBytes += candidate.encodedBytes - (existing?.encodedBytes ?? 0);
-            effective.push(candidate);
-          }
-          if (effective.length === 0) {
+          if (bodyPlan.outcome === "noop") {
             await complete;
             return "applied" as const;
           }
-          await this.#evict(transaction, cacheKey, Math.max(0, addedBytes), maxBytes, now);
-          for (const candidate of effective) {
+          const eviction = await this.#applyEviction(
+            transaction,
+            cacheKey,
+            Math.max(0, bodyPlan.addedBytes),
+            maxBytes,
+            now,
+          );
+          if (eviction.used + Math.max(0, bodyPlan.addedBytes) > maxBytes) {
+            await complete;
+            return "skipped" as const;
+          }
+          for (const candidate of bodyPlan.effective) {
             bodyStore.put({ ...candidate, cacheKey, accessedAt: now });
           }
           const bodyBytes = await this.#sumBodyBytes(transaction, cacheKey);
