@@ -9,6 +9,7 @@ export function IPhoneSessionsToolbar({
   onToggle,
   onBack,
   onOpenSessions,
+  onSearch,
   destination,
   needsYou = 0,
 }: {
@@ -18,13 +19,16 @@ export function IPhoneSessionsToolbar({
   needsYou?: number;
   onBack?: () => void;
   onOpenSessions?: () => void;
+  onSearch?: () => void;
   onToggle(): void;
 }) {
   const id = useId();
   const toggle = useEffectEvent(onToggle);
   const back = useEffectEvent(() => onBack?.());
   const openSessions = useEffectEvent(() => onOpenSessions?.());
+  const search = useEffectEvent(() => onSearch?.());
   const canGoBack = !!onBack;
+  const canSearch = !!onSearch;
   const openRailDestination = useEffectEvent(useOpenRailDestination());
   useLayoutEffect(() => {
     // Only the foreground sheet or Overview can act. Nested row menus and confirmations
@@ -46,6 +50,7 @@ export function IPhoneSessionsToolbar({
       const active = ownsActions();
       if (active === visible) return;
       visible = active;
+      const searchCapability = canSearch ? { search: true } : {};
       if (!active) tellIPhoneHost({ type: "sessionsToolbar", id, mode: null });
       else if (mode === "navigation")
         tellIPhoneHost({
@@ -55,8 +60,10 @@ export function IPhoneSessionsToolbar({
           back: canGoBack,
           destination: destination ?? null,
           needsYou,
+          ...searchCapability,
         });
       else if (mode === "overview") tellIPhoneHost({ type: "sessionsToolbar", id, mode, needsYou });
+      else if (mode === "launcher") tellIPhoneHost({ type: "sessionsToolbar", id, mode, ...searchCapability });
       else tellIPhoneHost({ type: "sessionsToolbar", id, mode });
     };
     const layers = new MutationObserver((records) => {
@@ -83,11 +90,13 @@ export function IPhoneSessionsToolbar({
       if (command?.type !== "sessionsAction" || command.id !== id || !ownsActions()) return;
       if (mode === "navigation") {
         if (command.action === "back" && canGoBack) back();
+        else if (command.action === "search" && canSearch) search();
         else if (destination && command.action === destination) toggle();
       } else if (mode === "overview") {
         if (command.action === "close") toggle();
         else if (command.action === "sessions") openSessions();
       } else if (command.action === (mode === "list" ? "close" : "open")) toggle();
+      else if (mode === "launcher" && command.action === "search" && canSearch) search();
       else if (mode === "list" && command.action === "newSession") {
         toggle();
         navigate("/new");
@@ -101,7 +110,7 @@ export function IPhoneSessionsToolbar({
       layers.disconnect();
       window.removeEventListener("message", receive);
     };
-  }, [id, mode, panelAnchor, canGoBack, destination, needsYou]);
+  }, [id, mode, panelAnchor, canGoBack, canSearch, destination, needsYou]);
   // A new badge or Board state updates the same native toolbar in place.
   useLayoutEffect(() => () => tellIPhoneHost({ type: "sessionsToolbar", id, mode: null }), [id]);
   return null;

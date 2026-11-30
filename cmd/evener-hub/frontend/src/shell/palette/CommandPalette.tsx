@@ -16,8 +16,9 @@ import {
   sessionPluginNames,
 } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
+import { isIMECompositionKeydown } from "../../keybindings/dispatcher";
 import { requestComposerFocus } from "../../panes/session/composer/composerFocus";
 import { requestQuoteInsert } from "../../panes/session/composer/quoteInsert";
 import { findableItemIds } from "../../panes/session/find/findHits";
@@ -77,6 +78,8 @@ import { rememberCommand } from "./recentCommands";
 import { fetchSearch, findInSessionMatches, type HighlightPart, highlightParts, type InSessionMatch } from "./search";
 
 const CLASS = {
+  dialogPanel: requireClass(styles.dialogPanel, "commandpalette.module.css", "dialogPanel"),
+  dialogBody: requireClass(styles.dialogBody, "commandpalette.module.css", "dialogBody"),
   palette: requireClass(styles.palette, "commandpalette.module.css", "palette"),
   commandChip: requireClass(styles.commandChip, "commandpalette.module.css", "commandChip"),
   results: requireClass(styles.results, "commandpalette.module.css", "results"),
@@ -253,6 +256,7 @@ export function CommandPalette() {
   const { controller, snapshot } = useNeedsYou();
   const open = usePaletteStore((s) => s.open);
   const query = usePaletteStore((s) => s.query);
+  const searchFirst = usePaletteStore((s) => s.searchFirst);
   const openSeq = usePaletteStore((s) => s.openSeq);
   const pendingSelection = useRef<(() => void) | null>(null);
   useEffect(
@@ -278,11 +282,18 @@ export function CommandPalette() {
     });
   };
   return (
-    <Dialog open={open} onClose={closePalette} title="Command palette">
+    <Dialog
+      open={open}
+      onClose={closePalette}
+      title="Command palette"
+      panelClassName={CLASS.dialogPanel}
+      bodyClassName={CLASS.dialogBody}
+    >
       {open ? (
         <PaletteBody
           key={openSeq}
           initialQuery={query}
+          searchFirst={searchFirst}
           needsYouChoices={snapshot.choices}
           onNeedsYouSelect={selectNeedsYou}
           onNeedsYouNext={nextNeedsYou}
@@ -294,11 +305,13 @@ export function CommandPalette() {
 
 function PaletteBody({
   initialQuery,
+  searchFirst,
   needsYouChoices,
   onNeedsYouSelect,
   onNeedsYouNext,
 }: {
   initialQuery: string;
+  searchFirst: boolean;
   needsYouChoices: readonly NeedsYouChoice[];
   onNeedsYouSelect: (ref: string) => void;
   onNeedsYouNext: () => void;
@@ -326,22 +339,6 @@ function PaletteBody({
   const searchTokenRef = useRef(0);
   const requestedNeedsPages = useRef(new Set<string>());
 
-  const mode = computeMode({ query, hasSelectedCommand: selectedCommand !== null });
-  useEffect(() => {
-    if (mode !== "search" || query.trim()) return;
-    const needsYouCount = needsYouChoices.length;
-    const initialDemand =
-      needsYouCount === 0 && !!navigation.manifest?.data && selectSectionCanDemand("needs_you", navigation);
-    const overflowDemand =
-      needsYouCount > 0 && activeIndex === needsYouCount - 1 && selectSectionRemaining("needs_you", navigation) > 0;
-    if (!initialDemand && !overflowDemand) return;
-    const offset = selectNextSectionOffset("needs_you", navigation);
-    const pageID = keyID({ kind: "section", section: "needs_you", offset, limit: 50 });
-    if (requestedNeedsPages.current.has(pageID)) return;
-    requestedNeedsPages.current.add(pageID);
-    void navigationStore.getState().loadSection("needs_you", offset);
-  }, [activeIndex, mode, navigation, needsYouChoices.length, query]);
-
   // The palette's context is fixed at open time - focus is trapped inside the
   // overlay, so the focused session can't change while it's open. Computing it
   // once on mount keeps a stable reference for the view memo below (a fresh
@@ -361,6 +358,35 @@ function PaletteBody({
     () => visibleCatalogCommands(catalogCommands, activePluginNames),
     [activePluginNames, catalogCommands],
   );
+  const rawMode = computeMode({ query, hasSelectedCommand: selectedCommand !== null });
+  const globalCommandIds = useMemo(() => appGlobalCommandsInScope(ctx).map((c) => c.id.toLowerCase()), [ctx]);
+  // When opened from a touch Search magnifier, enter command-filter mode only
+  // for bare "/" or registered slash command names/prefixes (never keyword-only
+  // fuzzy matches such as "/home" -> /dashboard), keeping paths and "//" literal.
+  const mode = useMemo(() => {
+    if (!searchFirst || rawMode !== "command-filter") return rawMode;
+    const stripped = query.replace(/^\//, "").trim().toLowerCase();
+    if (stripped === "") return rawMode;
+    const firstToken = stripped.split(/\s+/, 1)[0] ?? "";
+    const hasArgs = stripped.length > firstToken.length;
+    const matchesGlobal = globalCommandIds.some((id) => (hasArgs ? id === firstToken : id.startsWith(firstToken)));
+    if (matchesGlobal || sessionScopedHandoffMatch(query, visibleCatalog)) return rawMode;
+    return "search";
+  }, [searchFirst, rawMode, query, globalCommandIds, visibleCatalog]);
+  useEffect(() => {
+    if (mode !== "search" || query.trim()) return;
+    const needsYouCount = needsYouChoices.length;
+    const initialDemand =
+      needsYouCount === 0 && !!navigation.manifest?.data && selectSectionCanDemand("needs_you", navigation);
+    const overflowDemand =
+      needsYouCount > 0 && activeIndex === needsYouCount - 1 && selectSectionRemaining("needs_you", navigation) > 0;
+    if (!initialDemand && !overflowDemand) return;
+    const offset = selectNextSectionOffset("needs_you", navigation);
+    const pageID = keyID({ kind: "section", section: "needs_you", offset, limit: 50 });
+    if (requestedNeedsPages.current.has(pageID)) return;
+    requestedNeedsPages.current.add(pageID);
+    void navigationStore.getState().loadSection("needs_you", offset);
+  }, [activeIndex, mode, navigation, needsYouChoices.length, query]);
   const ui: PaletteUi = {
     clearToSearch: () => {
       setSelectedCommand(null);
@@ -492,24 +518,13 @@ function PaletteBody({
   const previousViewRef = useRef(view);
   const previousQueryRef = useRef(query);
   const userMovedRef = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previousView = previousViewRef.current;
     const queryChanged = previousQueryRef.current !== query;
     previousViewRef.current = view;
     previousQueryRef.current = query;
     setActiveIndex((previous) => {
-      const q = query.replace(/^\/+/, "").trim().toLowerCase();
-      const exactCommand =
-        q === ""
-          ? -1
-          : view.items.findIndex(
-              (item) =>
-                item.kind === "command" &&
-                (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
-            );
-      const firstResult = q === "" ? -1 : view.items.findIndex((item) => item.kind !== "command");
-      const fallback =
-        exactCommand >= 0 ? exactCommand : firstResult >= 0 ? firstResult : q === "" && view.items.length > 0 ? 0 : -1;
+      const fallback = pickDefaultActiveIndex(view.items, query, mode, searchFirst);
       if (queryChanged) {
         userMovedRef.current = false;
         return fallback;
@@ -522,7 +537,7 @@ function PaletteBody({
       }
       return fallback;
     });
-  }, [view, query]);
+  }, [view, query, mode, searchFirst]);
 
   function move(dir: number) {
     if (view.items.length === 0) return;
@@ -740,7 +755,7 @@ function PaletteBody({
       // text went NOWHERE, so its reason surfaces as a toast (the admission's
       // own refusal text among them) and the palette stays open with the typed
       // input instead of silently closing over a lost message.
-      if (firstToken !== "" && ctx.sessionRef) {
+      if (!searchFirst && firstToken !== "" && ctx.sessionRef) {
         void threadsStore
           .getState()
           .send(ctx.sessionRef, query)
@@ -771,6 +786,7 @@ function PaletteBody({
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (isIMECompositionKeydown(e.nativeEvent)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       move(1);
@@ -823,6 +839,10 @@ function PaletteBody({
         aria-expanded="true"
         aria-controls="palette-results"
         aria-activedescendant={activeId}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint={mode === "search" ? "search" : "go"}
         placeholder={placeholder}
         value={query}
         onChange={(e) => {
@@ -878,6 +898,32 @@ function PaletteBody({
       runWithArg(selectedCommand, item.item);
     }
   }
+}
+
+// Default active row for a rebuilt list (§2.3/§2.4): an empty query highlights
+// row 0; under searchFirst (mobile Search magnifier) plain-text search prefers
+// an in-session match, then another search result, before exact commands;
+// ordinary Cmd-K keeps exact-command priority ahead of non-command rows.
+function pickDefaultActiveIndex(
+  items: readonly PaletteItem[],
+  query: string,
+  mode: ReturnType<typeof computeMode>,
+  searchFirst: boolean,
+): number {
+  const q = query.replace(/^\/+/, "").trim().toLowerCase();
+  if (q === "") return items.length > 0 ? 0 : -1;
+  const firstResult = items.findIndex((item) => item.kind !== "command");
+  if (mode === "search" && searchFirst) {
+    const firstInSession = items.findIndex((item) => item.kind === "insession");
+    if (firstInSession >= 0) return firstInSession;
+    if (firstResult >= 0) return firstResult;
+  }
+  const exactCommand = items.findIndex(
+    (item) =>
+      item.kind === "command" && (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
+  );
+  if (exactCommand >= 0) return exactCommand;
+  return firstResult;
 }
 
 // buildView computes the ordered rows for the current mode plus the parallel

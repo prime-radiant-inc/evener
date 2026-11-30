@@ -11,9 +11,18 @@ import { createStore } from "zustand/vanilla";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { buildPaletteContext } from "./paletteContext";
 
+export interface OpenPaletteOptions {
+  /** Opened from a touch Search magnifier: prefer transcript/search matches
+   * over exact commands on plain-text Enter, and keep unmatched slash-prefixed
+   * queries (such as "/home", "/bin", or "/tmp/build.log") in literal search
+   * instead of forwarding to the focused session as a raw message. */
+  searchFirst?: boolean;
+}
+
 export interface PaletteState {
   open: boolean;
   query: string;
+  searchFirst: boolean;
   // Bumped on every openPalette call. The overlay keys its body on this so
   // EVERY open (even one issued while already open) remounts the body fresh,
   // which is how the atomic "reset state on open" contract (§2.1,
@@ -22,15 +31,29 @@ export interface PaletteState {
   openSeq: number;
 }
 
-export const paletteStore = createStore<PaletteState>(() => ({ open: false, query: "", openSeq: 0 }));
+export const paletteStore = createStore<PaletteState>(() => ({
+  open: false,
+  query: "",
+  searchFirst: false,
+  openSeq: 0,
+}));
 
-export function openPalette(initialQuery = ""): void {
-  paletteStore.setState((s) => ({ open: true, query: initialQuery, openSeq: s.openSeq + 1 }));
+export function openPalette(initialQuery = "", opts?: OpenPaletteOptions): void {
+  paletteStore.setState((s) => ({
+    open: true,
+    query: initialQuery,
+    searchFirst: opts?.searchFirst === true,
+    openSeq: s.openSeq + 1,
+  }));
   if (buildPaletteContext().sessionRef !== null) void useCommandCatalog.getState().refresh();
 }
 
+export function openSearchPalette(): void {
+  openPalette("", { searchFirst: true });
+}
+
 export function closePalette(): void {
-  paletteStore.setState({ open: false, query: "" });
+  paletteStore.setState({ open: false, query: "", searchFirst: false });
 }
 
 export function usePaletteStore<T>(selector: (state: PaletteState) => T): T {

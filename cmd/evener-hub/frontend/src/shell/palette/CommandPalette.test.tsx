@@ -50,7 +50,7 @@ import { updateNeedsYouPage } from "../needsYouTestUtils";
 import { navigate } from "../routing";
 import { isPaneOpen, resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { CommandPalette, commandErrorMessage } from "./CommandPalette";
-import { closePalette, openPalette, paletteStore } from "./paletteController";
+import { closePalette, openPalette, openSearchPalette, paletteStore } from "./paletteController";
 import {
   helpChords,
   paletteIndirectRows,
@@ -137,7 +137,7 @@ function focusSession(ref: string, overrides: Partial<ThreadModel> = {}): void {
 }
 
 beforeEach(() => {
-  paletteStore.setState({ open: false, query: "", openSeq: 0 });
+  paletteStore.setState({ open: false, query: "", searchFirst: false, openSeq: 0 });
   resetConnectionStoreForTests();
   useCommandCatalog.setState(useCommandCatalog.getInitialState());
   resetToastStoreForTests();
@@ -2231,4 +2231,158 @@ test("mounting alongside a Toast region does not throw", () => {
   );
   act(() => openPalette("/"));
   expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+test("openSearchPalette keeps unmatched slash paths (/home, /bin, /tmp/build.log) in literal search without sending, while keeping registered slash commands and desktop Cmd-K fallthrough", async () => {
+  const user = userEvent.setup();
+  const fake = new FakeClient();
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  fake.on("turn/start", (params) => ({
+    receipt: {
+      clientMutationId: params.clientMutationId,
+      disposition: "applied",
+      threadId: "thr_ref_a",
+      projectionState: "reflected",
+    },
+    turn: { id: "t-slash", status: "inProgress", itemsView: "" },
+  }));
+  connectionStore.getState().connect(fake);
+  focusSession("ref_a", {
+    turns: [
+      turn([
+        item("i-home", "Check /home for user configs"),
+        item("i-bin", "Inspect /bin helpers"),
+        item("i-log", "Read /tmp/build.log output"),
+      ]),
+    ],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. /home matches dashboard's "home" keyword, but mobile Search only enters
+  //    command mode for registered slash command name prefixes.
+  for (const [literal, itemId] of [
+    ["/home", "i-home"],
+    ["/bin", "i-bin"],
+    ["/tmp/build.log", "i-log"],
+  ] as const) {
+    act(() => openSearchPalette());
+    await user.type(screen.getByRole("combobox"), literal);
+    expect(paletteRowsOfKind("insession")).toHaveLength(1);
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fake.calls.some((call) => call.method === "turn/start")).toBe(false);
+    expect(request.result.current).toMatchObject({ query: literal, target: "p1", itemId });
+  }
+
+  // 2. Bare "/" and registered slash command prefixes remain in command-filter mode.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/set");
+  expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
+
+  // 3. Desktop Cmd-K preserves raw slash-message fallthrough for /tmp/build.log.
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "/tmp/build.log");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "turn/start")).toBe(true));
+});
+
+test("openSearchPalette prioritizes transcript matches ahead of Live rows and exact commands on Enter while preserving explicit selection and Cmd-K defaults", async () => {
+  const user = userEvent.setup();
+  scriptSearch({
+    live: [{ id: "ref_a", ref: "ref_a", title: "Settings review", project: "proj", state: "active", age: "now" }],
+    past: [],
+  });
+  focusSession("ref_a", {
+    turns: [turn([item("i-settings", "Adjust the settings file before deploying")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+  window.history.replaceState({}, "", "/s/ref_a");
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  // 1. Mobile Search magnifier prioritizes the transcript hit over both Open settings and Live "Settings review".
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("false");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(window.location.pathname).toBe("/s/ref_a");
+  expect(request.result.current).toMatchObject({ query: "settings", target: "p1", itemId: "i-settings" });
+
+  // 2. Explicit ArrowUp past Live to Open settings still navigates to /settings.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  await user.keyboard("{ArrowUp}");
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{ArrowUp}");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  // 3. Explicit slash command from magnifier keeps command priority.
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "/settings");
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  // 4. Desktop Cmd-K preserves exact-command priority for plain-text "settings".
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+});
+
+test("ignores IME composition Enter (isComposing and keyCode 229) before activating the highlighted result on plain Enter", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", {
+    turns: [turn([item("i-jp", "設定ファイルを確認")])],
+  });
+  const request = renderHook(() => useFindRequest("ref_a", "p1"));
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+
+  act(() => openSearchPalette());
+  const input = screen.getByRole("combobox");
+  await user.type(input, "設定");
+  expect(paletteRowsOfKind("insession")).toHaveLength(1);
+  expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
+
+  // 1. IME composition Enter with isComposing: true must leave palette open without handing off.
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(request.result.current).toBeUndefined();
+
+  // 2. Legacy IME commit keydown reporting keyCode 229 without isComposing must also be ignored.
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(request.result.current).toBeUndefined();
+
+  // 3. Subsequent plain Enter activates the highlighted transcript match.
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "設定", target: "p1", itemId: "i-jp" });
 });
