@@ -19,7 +19,7 @@ export interface EdgeGutterRailProps {
   hidden?: boolean;
   onToggleSessions: () => void;
   onToggleOverview?: (opener?: HTMLElement) => void;
-  onFind?: () => void;
+  onSearch?: (trigger?: HTMLElement) => void;
   onBack?: () => void;
   onNewSession?: () => void;
   onSettings?: () => void;
@@ -49,7 +49,7 @@ export function EdgeGutterRail({
   hidden,
   onToggleSessions,
   onToggleOverview,
-  onFind,
+  onSearch,
   onBack,
   onNewSession,
   onSettings,
@@ -75,8 +75,13 @@ export function EdgeGutterRail({
         {(mode === "navigation" || mode === "session") && onBack && (
           <IconButton label="Back" icon={<Chevron direction="left" size={24} />} variant="quiet" onClick={onBack} />
         )}
-        {mode === "session" && onFind && (
-          <IconButton label="Find in session" icon={<SearchIcon />} variant="quiet" onClick={onFind} />
+        {(mode === "welcome" || mode === "navigation" || mode === "session") && onSearch && (
+          <IconButton
+            label="Search"
+            icon={<SearchIcon />}
+            variant="quiet"
+            onClick={(event) => onSearch(event.currentTarget)}
+          />
         )}
         {(mode === "session" || mode === "overview") && onToggleOverview && (
           <IconButton

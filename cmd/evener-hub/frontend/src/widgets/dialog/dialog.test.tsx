@@ -500,3 +500,12 @@ test("the close button renders as the shared IconButton's quiet xs square", () =
   render(<IconButton label="Close" icon={<CloseIcon />} variant="quiet" size="xs" />);
   expect(closeButtonClasses).toEqual([...screen.getByRole("button", { name: "Close" }).classList].sort());
 });
+
+test("scrimFloat and dialog variants reserve keyboard and safe-area vertical gutters with 100dvh support", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const css = readFileSync(join(here, "dialog.module.css"), "utf8");
+  expect(css).toContain("--dialog-vertical-gutters");
+  expect(css).toContain("var(--keyboard-inset, 0px)");
+  expect(css).toContain("max-height: calc(100dvh - var(--dialog-vertical-gutters, var(--space-8)))");
+  expect(css).toContain("@media (max-height: 420px)");
+});

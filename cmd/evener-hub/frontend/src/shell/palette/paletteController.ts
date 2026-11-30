@@ -29,6 +29,25 @@ export function openPalette(initialQuery = ""): void {
   if (buildPaletteContext().sessionRef !== null) void useCommandCatalog.getState().refresh();
 }
 
+/** Focus the clicked trigger with preventScroll before opening the palette so
+ * FocusScope restores focus to that trigger on dismissal even in browsers
+ * (such as Safari) that do not focus a button on tap or click. */
+export function openPaletteFromTrigger(trigger: EventTarget | null | undefined, initialQuery = ""): void {
+  if (
+    trigger !== null &&
+    typeof trigger === "object" &&
+    "focus" in trigger &&
+    typeof trigger.focus === "function" &&
+    "ownerDocument" in trigger
+  ) {
+    const element = trigger as HTMLElement;
+    if (element.ownerDocument.activeElement !== element) {
+      element.focus({ preventScroll: true });
+    }
+  }
+  openPalette(initialQuery);
+}
+
 export function closePalette(): void {
   paletteStore.setState({ open: false, query: "" });
 }

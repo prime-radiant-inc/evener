@@ -1,7 +1,8 @@
 // SessionInspectionActions: the session pane's header entry to its
 // inspectors. Desktop renders Find in session alone, as the same icon-only
 // secondary square as the closed Overview's Show chip. Below 900px the header
-// renders Find in session then Overview as 44px icon buttons; Overview opens
+// renders Search (opening the command palette; singlePane share links keep
+// direct Find in session) then Overview as 44px icon buttons; Overview opens
 // the shared tabbed ActivitySidebar directly for that session.
 
 import {
@@ -9,6 +10,7 @@ import {
   activitySidebarStore,
   useActivitySidebarOpenFor,
 } from "../../../shell/activitybar/activitySidebarStore";
+import { openPaletteFromTrigger } from "../../../shell/palette/paletteController";
 import { OverviewIcon, SearchIcon } from "../../../shell/rail/railIcons";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { workspaceStore } from "../../../shell/workspace";
@@ -68,12 +70,30 @@ function MobileOverviewButton({ sessionRef, paneId }: { sessionRef: string; pane
   );
 }
 
-export function SessionInspectionActions({ sessionRef, paneId }: { sessionRef: string; paneId?: string }) {
+export function SessionInspectionActions({
+  sessionRef,
+  paneId,
+  singlePane = false,
+}: {
+  sessionRef: string;
+  paneId?: string;
+  singlePane?: boolean;
+}) {
   const isMobile = useIsMobile();
   if (isMobile) {
     return (
       <>
-        <FindInSessionButton sessionRef={sessionRef} paneId={paneId} variant="quiet" />
+        {singlePane ? (
+          <FindInSessionButton sessionRef={sessionRef} paneId={paneId} variant="quiet" />
+        ) : (
+          <IconButton
+            label="Search"
+            icon={<SearchIcon />}
+            variant="quiet"
+            data-pane-id={paneId}
+            onClick={(event) => openPaletteFromTrigger(event.currentTarget)}
+          />
+        )}
         <MobileOverviewButton sessionRef={sessionRef} paneId={paneId} />
       </>
     );

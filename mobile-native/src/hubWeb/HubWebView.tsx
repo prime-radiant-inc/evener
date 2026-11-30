@@ -494,7 +494,11 @@ export function HubWebView({
 				if (typeof data.id !== "string" || !data.id) break;
 				if (data.mode === "list" || data.mode === "launcher") {
 					endRestore();
-					setSessionsToolbar({ id: data.id, mode: data.mode });
+					setSessionsToolbar(
+						data.mode === "list"
+							? { id: data.id, mode: "list" }
+							: { id: data.id, mode: "launcher", ...(data.search === true ? { search: true } : {}) },
+					);
 				} else if (data.mode === "overview" && isNeedsYouCount(data.needsYou)) {
 					endRestore();
 					setSessionsToolbar({ id: data.id, mode: data.mode, needsYou: data.needsYou });
@@ -511,6 +515,7 @@ export function HubWebView({
 						back: data.back,
 						destination: data.destination,
 						needsYou: data.needsYou,
+						...(data.search === true ? { search: true } : {}),
 					});
 				} else if (data.mode === null) {
 					setSessionsToolbar((current) => (current?.id === data.id ? null : current));

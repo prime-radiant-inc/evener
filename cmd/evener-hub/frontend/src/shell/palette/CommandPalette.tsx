@@ -77,6 +77,8 @@ import { rememberCommand } from "./recentCommands";
 import { fetchSearch, findInSessionMatches, type HighlightPart, highlightParts, type InSessionMatch } from "./search";
 
 const CLASS = {
+  dialogPanel: requireClass(styles.dialogPanel, "commandpalette.module.css", "dialogPanel"),
+  dialogBody: requireClass(styles.dialogBody, "commandpalette.module.css", "dialogBody"),
   palette: requireClass(styles.palette, "commandpalette.module.css", "palette"),
   commandChip: requireClass(styles.commandChip, "commandpalette.module.css", "commandChip"),
   results: requireClass(styles.results, "commandpalette.module.css", "results"),
@@ -278,7 +280,13 @@ export function CommandPalette() {
     });
   };
   return (
-    <Dialog open={open} onClose={closePalette} title="Command palette">
+    <Dialog
+      open={open}
+      onClose={closePalette}
+      title="Command palette"
+      panelClassName={CLASS.dialogPanel}
+      bodyClassName={CLASS.dialogBody}
+    >
       {open ? (
         <PaletteBody
           key={openSeq}
