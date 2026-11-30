@@ -563,6 +563,46 @@ func TestSavedFullViewTurnsListKeepsRaisedLimit(t *testing.T) {
 	}
 }
 
+// TestArchivedFullViewReadKeepsRaisedLimit proves an archived session's
+// production-shaped local route serves the saved index with the request's own
+// full-view limit instead of the live-failure fallback's 40-item bound.
+func TestArchivedFullViewReadKeepsRaisedLimit(t *testing.T) {
+	const turns = 45
+	cfg, _, ref := seedFullViewTurns(t, turns)
+	client := archivedSessionClient(t, cfg)
+
+	response, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
+		Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull), ItemLimit: turns,
+	})
+	if err != nil {
+		t.Fatalf("archived full-view read with itemLimit %d: %v", turns, err)
+	}
+	if got := len(outlineItemPositions(t, response.Thread.Turns)); got != turns {
+		t.Fatalf("archived full-view read returned %d items, want %d", got, turns)
+	}
+	if response.FallbackReason != "" {
+		t.Fatalf("archived full-view read fallback reason = %q, want none", response.FallbackReason)
+	}
+	if response.ServedFrom != "saved-index" {
+		t.Fatalf("archived full-view read served from %q", response.ServedFrom)
+	}
+}
+
+// archivedSessionClient wires the production archived-session shape onto cfg:
+// the local source resolves every local ref, its dead route answers the read,
+// and the roster establishes that no daemon owns the session.
+func archivedSessionClient(t *testing.T, cfg hubcore.WebConfig) *appwire.Client {
+	t.Helper()
+	runDir := t.TempDir()
+	roster := hubcore.NewRoster(runDir, nil)
+	roster.Refresh()
+	cfg.RunDir = runDir
+	cfg.Roster = roster
+	sources := appsource.NewRegistry()
+	sources.Add(appsource.NewLocalDaemonSourceWithEntries(appwire.LocalSourceID, func() []appsource.LocalDaemonEntry { return nil }, nil))
+	return dialHubClientForConfig(t, cfg, sources)
+}
+
 // archivedSessionHub wires the production archived-session shape: the local
 // source resolves every local ref, its dead route answers the read, and the
 // roster establishes that no daemon owns the session.
@@ -579,14 +619,7 @@ func archivedSessionHub(t *testing.T) (*appwire.Client, hubcore.PastEntry) {
 		)
 	}
 	cfg, entry, _ := seedIndexedPastSession(t, entries...)
-	runDir := t.TempDir()
-	roster := hubcore.NewRoster(runDir, nil)
-	roster.Refresh()
-	cfg.RunDir = runDir
-	cfg.Roster = roster
-	sources := appsource.NewRegistry()
-	sources.Add(appsource.NewLocalDaemonSourceWithEntries(appwire.LocalSourceID, func() []appsource.LocalDaemonEntry { return nil }, nil))
-	return dialHubClientForConfig(t, cfg, sources), entry
+	return archivedSessionClient(t, cfg), entry
 }
 
 // TestArchivedOutlineReadStaysOutline proves an archived session whose local

@@ -20,12 +20,15 @@ func TestLocalItemCandidatesKeepsFullViewLimit(t *testing.T) {
 		SourceID:   "local",
 		Features:   appwire.FeatureSet{HistoryOutlineV1: true},
 	})
-	var readParams appwire.ThreadReadParams
+	readParams := make(chan appwire.ThreadReadParams, 1)
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 		if err := appwire.ValidateThreadReadParams(params); err != nil {
 			return appwire.ThreadReadResponse{}, appwire.InvalidParams(err.Error())
 		}
-		readParams = params
+		select {
+		case readParams <- params:
+		default:
+		}
 		return itemReadResponse(positionedItems(1, limit), ""), nil
 	})
 	httpServer := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
@@ -40,8 +43,14 @@ func TestLocalItemCandidatesKeepsFullViewLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListItemCandidates full view itemLimit %d: %v", limit, err)
 	}
-	if readParams.ItemsView != string(appwire.TurnItemsViewFull) || readParams.ItemLimit != limit {
-		t.Fatalf("daemon read params itemsView=%q itemLimit=%d, want %q and %d", readParams.ItemsView, readParams.ItemLimit, appwire.TurnItemsViewFull, limit)
+	var captured appwire.ThreadReadParams
+	select {
+	case captured = <-readParams:
+	default:
+		t.Fatal("daemon did not receive a thread read")
+	}
+	if captured.ItemsView != string(appwire.TurnItemsViewFull) || captured.ItemLimit != limit {
+		t.Fatalf("daemon read params itemsView=%q itemLimit=%d, want %q and %d", captured.ItemsView, captured.ItemLimit, appwire.TurnItemsViewFull, limit)
 	}
 	if got := len(result.Candidates.Candidates); got != limit {
 		t.Fatalf("ListItemCandidates returned %d candidates, want %d", got, limit)
