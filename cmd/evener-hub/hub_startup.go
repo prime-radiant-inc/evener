@@ -97,7 +97,11 @@ func publishEndpoint(web *WebServer, endpoint EndpointConfig, configIdentity, hu
 	if err != nil {
 		return hubendpoint.Record{}, nil, fmt.Errorf("publish hub endpoint: %w", err)
 	}
-	return record, retire, nil
+	prevPublished := setHubPublishedEndpoint(record.ConfigPath, record.HubStateRoot, endpoint.ConfigExists)
+	return record, func() error {
+		restoreHubPublishedEndpoint(prevPublished)
+		return retire()
+	}, nil
 }
 
 // announceHub tells the operator where the hub is listening and how to sign in.

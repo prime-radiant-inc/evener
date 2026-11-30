@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -297,6 +298,65 @@ func (m *Manager) ValidateEndpointConfig(ctx context.Context, host hostreg.Host,
 	defer cancel()
 	_, err := m.resolveHostEndpoint(checkCtx, host, facts)
 	return err
+}
+
+// HostServiceManaged reports whether the selected running hub on host is
+// supervised by a systemd unit or launchd job that sshconn's supervisor-aware
+// restart path manages. Standalone restarts route service-managed hubs through
+// SSH so service unit/plist environment updates (such as EnvironmentFile edits)
+// take effect, while ad-hoc hubs keep fast in-place exec.
+func (m *Manager) HostServiceManaged(ctx context.Context, host hostreg.Host, facts Preflight) (bool, error) {
+	checkCtx, cancel := context.WithTimeout(ctx, m.opts.deployLimit())
+	defer cancel()
+	report, err := m.resolveHostEndpoint(checkCtx, host, facts)
+	if err != nil {
+		return false, err
+	}
+	if report.Running == nil || report.Running.PID <= 0 {
+		return true, nil
+	}
+	pid := strconv.Itoa(report.Running.PID)
+	switch facts.OS {
+	case "linux":
+		out, err := m.ownerRead(checkCtx, host, "cat /proc/"+pid+"/cgroup")
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return true, nil
+		}
+		return cgroupHasEvenerHubService(out), nil
+	case "darwin":
+		out, err := m.ownerRead(checkCtx, host, "launchctl list")
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return true, nil
+		}
+		return launchctlListsEvenerHubPID(out, pid), nil
+	default:
+		return true, nil
+	}
+}
+
+func cgroupHasEvenerHubService(out []byte) bool {
+	for _, component := range strings.FieldsFunc(string(out), func(r rune) bool { return r == '/' || r == '\n' }) {
+		if strings.HasSuffix(component, ".service") && isEvenerHubName(component) {
+			return true
+		}
+	}
+	return false
+}
+
+func launchctlListsEvenerHubPID(out []byte, pid string) bool {
+	for line := range strings.SplitSeq(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[0] == pid && isEvenerHubName(fields[2]) {
+			return true
+		}
+	}
+	return false
 }
 
 // ResolveRemotePath canonicalizes target on host through the same remote link

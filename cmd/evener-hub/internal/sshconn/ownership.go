@@ -170,10 +170,8 @@ func (m *Manager) resolveLinuxOwner(ctx context.Context, host hostreg.Host, repo
 		if err != nil {
 			return selectedOwner{}, err
 		}
-		for _, component := range strings.FieldsFunc(string(out), func(r rune) bool { return r == '/' || r == '\n' }) {
-			if strings.HasSuffix(component, ".service") && isEvenerHubName(component) {
-				return selectedOwner{}, fmt.Errorf("%w: selected process belongs to an unresolved service", errOwnerEvidence)
-			}
+		if cgroupHasEvenerHubService(out) {
+			return selectedOwner{}, fmt.Errorf("%w: selected process belongs to an unresolved service", errOwnerEvidence)
 		}
 	}
 	if report.Running == nil && !m.hasOwnerWitness(owner) {

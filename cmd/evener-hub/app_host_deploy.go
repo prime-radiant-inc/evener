@@ -1167,21 +1167,33 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 		}
 		if inPlaceTarget != "" && probe.RestartSupported && m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe.LaunchPath, probe.ResolvedLaunchPath) {
 			if facts, ok := m.attachedFactsFor(entry.Name); ok {
-				if m.cfg.checkInstalledProtocol != nil {
+				serviceManaged := false
+				if m.cfg.isServiceManaged != nil {
 					checkHost := entry
 					checkHost.EvenerPath = inPlaceTarget
-					stagedVersion, err := m.cfg.checkInstalledProtocol(r.ctx, checkHost, facts)
+					managed, err := m.cfg.isServiceManaged(r.ctx, checkHost, facts)
 					if err != nil {
-						return err
+						return fmt.Errorf("%w: %w", sshconn.ErrRestart, err)
 					}
-					if plan.targetVersion == "" && stagedVersion != "" {
-						plan.targetVersion = stagedVersion
-					}
+					serviceManaged = managed
 				}
-				if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, facts, inPlaceTarget, beforeMutation); err != nil {
-					return err
-				} else if dispatched {
-					return nil
+				if !serviceManaged {
+					if m.cfg.checkInstalledProtocol != nil {
+						checkHost := entry
+						checkHost.EvenerPath = inPlaceTarget
+						stagedVersion, err := m.cfg.checkInstalledProtocol(r.ctx, checkHost, facts)
+						if err != nil {
+							return err
+						}
+						if plan.targetVersion == "" && stagedVersion != "" {
+							plan.targetVersion = stagedVersion
+						}
+					}
+					if dispatched, err := m.hubAssistedRestart(r.ctx, id, plan, entry, facts, inPlaceTarget, beforeMutation); err != nil {
+						return err
+					} else if dispatched {
+						return nil
+					}
 				}
 			}
 		}

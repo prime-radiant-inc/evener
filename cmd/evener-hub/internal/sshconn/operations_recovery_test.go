@@ -662,3 +662,42 @@ func TestValidateEndpointConfigAndWillPush(t *testing.T) {
 		}
 	})
 }
+
+func TestHostServiceManagedDetectsSystemdAndLaunchd(t *testing.T) {
+	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+	runningReport := `{"schema_version":1,"state":"running","config_path":"/home/dev/.config/evener/hub.toml","hub_state_root":"/home/dev/.local/state/evener","configured_listen_addr":"127.0.0.1:9180","listen_source":"default","running":{"schema_version":1,"boot_id":"boot-1","pid":4242,"started_at":"2026-10-15T00:00:00Z","config_path":"/home/dev/.config/evener/hub.toml","hub_state_root":"/home/dev/.local/state/evener","requested_listen_addr":"127.0.0.1:9180","listen_source":"default","bound_addr":"127.0.0.1:9180","local_url":"http://127.0.0.1:9180","loopback_url":"http://127.0.0.1:9180","version":"dev"}}`
+
+	cases := []struct {
+		name      string
+		osName    string
+		secondOut string
+		want      bool
+	}{
+		{name: "linux system systemd unit", osName: "linux", secondOut: "0::/system.slice/evener-hub.service\n", want: true},
+		{name: "linux user systemd unit", osName: "linux", secondOut: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/evener-hub.service\n", want: true},
+		{name: "linux ad-hoc session scope", osName: "linux", secondOut: "0::/user.slice/user-1000.slice/session-42.scope\n", want: false},
+		{name: "linux container root cgroup", osName: "linux", secondOut: "0::/\n", want: false},
+		{name: "darwin launchd evener-hub job", osName: "darwin", secondOut: "PID\tStatus\tLabel\n4242\t0\tcom.primeradiant.evener-hub\n", want: true},
+		{name: "darwin ad-hoc process absent from launchctl", osName: "darwin", secondOut: "PID\tStatus\tLabel\n9999\t0\tcom.apple.Finder\n", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			fr := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+				calls++
+				if calls == 1 {
+					return []byte(runningReport), nil
+				}
+				return []byte(tc.secondOut), nil
+			}}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{})
+			got, err := m.HostServiceManaged(t.Context(), host, Preflight{OS: tc.osName, Arch: "amd64", LaunchCheckKnown: true, HubEndpointSchema: 1})
+			if err != nil {
+				t.Fatalf("HostServiceManaged: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("HostServiceManaged(%s) = %t, want %t", tc.name, got, tc.want)
+			}
+		})
+	}
+}

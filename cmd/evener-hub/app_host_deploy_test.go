@@ -3089,6 +3089,46 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 			t.Fatalf("record.Result = %+v, want failed result reporting remote config validation refusal", record.Result)
 		}
 	})
+
+	t.Run("service-managed host routes standalone restart through supervisor-aware SSH path", func(t *testing.T) {
+		entry := deployTestHost()
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		after := before.Add(time.Minute)
+		script := &hubRPCScript{
+			lost: make(chan struct{}),
+			respond: func(string, json.RawMessage) (any, error) {
+				return appwire.HubRestartResponse{Restarting: true}, nil
+			},
+		}
+		client := newScriptedHubClient(t, script)
+		counters := &deployCounters{}
+		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			restartVersion: "v1.0.0",
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
+				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &after, LaunchPath: entry.EvenerPath, RestartSupported: true},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+			counters:       counters,
+		})
+		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+		m.cfg.restartHub = hubRestartWireRequest
+		m.cfg.isServiceManaged = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) (bool, error) {
+			return true, nil
+		}
+		live, _ := registry.Get(entry.Name)
+		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
+			Name: entry.Name, OperationID: "op-service-managed", Generation: live.Generation, IncarnationID: live.IncarnationID,
+		})
+		if err != nil {
+			t.Fatalf("Restart: %v", err)
+		}
+		waitOperationState(t, store, response.ID, hostops.StateComplete)
+		if script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 1 {
+			t.Fatalf("hub/restart called=%t sshRestarts=%d, want false and 1 for service-managed standalone restart", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+		}
+	})
 }
 
 func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {

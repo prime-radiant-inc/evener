@@ -142,6 +142,106 @@ func TestHubRestartRefusesRepointedMalformedConfigSymlink(t *testing.T) {
 	}
 }
 
+func TestHubRestartRefusesMovedStateRootOrRepointedConfig(t *testing.T) {
+	setBuild(t, "abc1234", "release")
+	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
+
+	previousSupported := hubRestartSupported
+	hubRestartSupported = func() bool { return true }
+	t.Cleanup(func() { hubRestartSupported = previousSupported })
+
+	dir := t.TempDir()
+	stateA := filepath.Join(dir, "state-a")
+	stateB := filepath.Join(dir, "state-b")
+	goodCfg := filepath.Join(dir, "good.toml")
+	otherCfg := filepath.Join(dir, "other.toml")
+	linkCfg := filepath.Join(dir, "hub.toml")
+	writeTOML := func(path, addr, root string) {
+		t.Helper()
+		content := "addr = \"" + addr + "\"\nhub_state_root = \"" + root + "\"\n"
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTOML(goodCfg, "127.0.0.1:19180", stateA)
+	writeTOML(otherCfg, "127.0.0.1:19180", stateB)
+	if err := os.Symlink(goodCfg, linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	goodCanonical, err := filepath.EvalSymlinks(goodCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevPublished := setHubPublishedEndpoint(goodCanonical, stateA, true)
+	t.Cleanup(func() { restoreHubPublishedEndpoint(prevPublished) })
+
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("abs repo root: %v", err)
+	}
+	bin := filepath.Join(liveStackBinaries(t, repoRoot), "evener")
+	previousPath := hubLaunchEntrypoint
+	hubLaunchEntrypoint = bin
+	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	previousLaunchErr := errHubLaunchEntrypoint
+	errHubLaunchEntrypoint = nil
+	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
+
+	t.Chdir(dir)
+	previousArgs := hubProcessArgs
+	hubProcessArgs = func() []string { return []string{bin, "hub", "--config", "./hub.toml"} }
+	t.Cleanup(func() { hubProcessArgs = previousArgs })
+
+	scheduled := 0
+	previousSchedule := scheduleHubRestartOnly
+	scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) { scheduled++ }
+	t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
+
+	// 1. Repointing the config symlink to another valid TOML with a different
+	// hub_state_root must refuse with RestartConfigInvalid while staying attached.
+	if err := os.Remove(linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherCfg, linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	_, err = hubRestart(context.Background(), appwire.HubRestartParams{})
+	if err == nil {
+		t.Fatal("hubRestart scheduled exec after config symlink moved to a different hub_state_root")
+	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorRestartConfigInvalid)
+	if scheduled != 0 {
+		t.Fatalf("scheduled = %d, want 0 after symlink redirect", scheduled)
+	}
+
+	// 2. Same config symlink restored, but editing hub_state_root in place also refuses.
+	if err := os.Remove(linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(goodCfg, linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	writeTOML(goodCfg, "127.0.0.1:19180", stateB)
+	_, err = hubRestart(context.Background(), appwire.HubRestartParams{})
+	if err == nil {
+		t.Fatal("hubRestart scheduled exec after hub_state_root changed in place")
+	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorRestartConfigInvalid)
+	if scheduled != 0 {
+		t.Fatalf("scheduled = %d, want 0 after state root change", scheduled)
+	}
+
+	// 3. Listener change within the same canonical config and state root succeeds.
+	writeTOML(goodCfg, "127.0.0.1:19181", stateA)
+	resp, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if err != nil {
+		t.Fatalf("hubRestart after in-place listener change: %v", err)
+	}
+	if !resp.Restarting || scheduled != 1 {
+		t.Fatalf("resp=%+v scheduled=%d, want restarting=true scheduled=1", resp, scheduled)
+	}
+}
+
 func TestHubRestartForwardsAddrOverrideToEndpointValidation(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })

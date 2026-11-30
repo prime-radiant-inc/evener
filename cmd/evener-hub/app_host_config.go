@@ -204,6 +204,10 @@ type hostManagerConfig struct {
 	// restart, so malformed remote hub.toml refuses without taking a healthy
 	// hub offline. Nil skips the pre-check for embedders/tests without SSH.
 	validateEndpointConfig func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) error
+	// isServiceManaged reports whether a host's running hub is supervised by a
+	// service manager (systemd/launchd) so standalone restarts route through
+	// the supervisor-aware SSH path and apply updated unit/plist environments.
+	isServiceManaged func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) (bool, error)
 	// willPush reports whether deploy will push a binary directly onto the
 	// resolved target rather than falling back to the cross-platform installer
 	// script. Nil assumes direct push for managerless embedders/tests.
@@ -409,6 +413,7 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.deployHostWithSpec = manager.DeployForOperationWithSpec
 		m.cfg.checkInstalledProtocol = manager.CheckInstalledProtocol
 		m.cfg.validateEndpointConfig = manager.ValidateEndpointConfig
+		m.cfg.isServiceManaged = manager.HostServiceManaged
 		m.cfg.willPush = manager.WillPush
 		m.cfg.resolveRemotePath = manager.ResolveRemotePath
 		m.cfg.markInPlaceDispatched = manager.MarkInPlaceRestartDispatched

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,41 @@ var (
 	launchDigestInfo os.FileInfo
 	launchDigest     string
 )
+
+type publishedHubEndpoint struct {
+	configPath   string
+	stateRoot    string
+	configExists bool
+}
+
+var (
+	publishedEndpointMu sync.Mutex
+	publishedEndpoint   publishedHubEndpoint
+)
+
+func setHubPublishedEndpoint(configPath, stateRoot string, configExists bool) publishedHubEndpoint {
+	publishedEndpointMu.Lock()
+	defer publishedEndpointMu.Unlock()
+	prev := publishedEndpoint
+	publishedEndpoint = publishedHubEndpoint{
+		configPath:   configPath,
+		stateRoot:    stateRoot,
+		configExists: configExists,
+	}
+	return prev
+}
+
+func restoreHubPublishedEndpoint(prev publishedHubEndpoint) {
+	publishedEndpointMu.Lock()
+	defer publishedEndpointMu.Unlock()
+	publishedEndpoint = prev
+}
+
+func currentHubPublishedEndpoint() publishedHubEndpoint {
+	publishedEndpointMu.Lock()
+	defer publishedEndpointMu.Unlock()
+	return publishedEndpoint
+}
 
 var errHubRestartLaunchPath = errors.New("hub launch path is unavailable")
 var errHubProbeTimeout = errors.New("version probe timed out")
@@ -292,8 +328,29 @@ func validateHubRestartConfig(ctx context.Context, binary string, restartArgs []
 		}
 		return fmt.Errorf("restart config validation: %w", err)
 	}
-	if _, err := hubendpoint.DecodeReport(strings.NewReader(stdout.String())); err != nil {
+	report, err := hubendpoint.DecodeReport(strings.NewReader(stdout.String()))
+	if err != nil {
 		return fmt.Errorf("restart config validation: invalid endpoint report: %w", err)
+	}
+	if err := checkHubRestartEndpointIdentity(report); err != nil {
+		return err
+	}
+	return nil
+}
+
+func checkHubRestartEndpointIdentity(report hubendpoint.Report) error {
+	published := currentHubPublishedEndpoint()
+	if published.stateRoot != "" && report.HubStateRoot != published.stateRoot {
+		return fmt.Errorf("restart config validation: staged config selects hub_state_root %q, expected %q", report.HubStateRoot, published.stateRoot)
+	}
+	expectedConfig := published.configPath
+	if expectedConfig != "" && !published.configExists && report.ConfigExists {
+		if resolved, err := filepath.EvalSymlinks(expectedConfig); err == nil {
+			expectedConfig = resolved
+		}
+	}
+	if expectedConfig != "" && report.ConfigPath != expectedConfig {
+		return fmt.Errorf("restart config validation: staged config selects %q, expected %q", report.ConfigPath, expectedConfig)
 	}
 	return nil
 }
