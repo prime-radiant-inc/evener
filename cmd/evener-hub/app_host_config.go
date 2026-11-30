@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -234,10 +233,6 @@ type hostManagerConfig struct {
 	// checkChannelTip resolves a published channel's tip commit on this
 	// controller, for plans whose target revision is channel-relative.
 	checkChannelTip func(ctx context.Context, channel string) (string, error)
-	// planDeploySource reports whether the controller can push its own build
-	// to a host OS/architecture and which published channel serves it when it
-	// cannot. Nil preserves the push-only behavior existing embeds rely on.
-	planDeploySource func(goos, goarch string) hostTargetSource
 	// deployDisabled reports whether deploying is turned off (--no-deploy).
 	deployDisabled func() bool
 	// restartDropTimeout bounds both the evener/hub/restart RPC and waiting for
@@ -453,24 +448,6 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		// restart's probe source. PreflightIfAttached never dials.
 		m.cfg.attachedFacts = manager.PreflightIfAttached
 		m.cfg.deployDisabled = manager.DeployDisabled
-		// The plan's source decision is installed only when a real SSH manager
-		// backs the hub; managerless embedders and test fixtures keep the
-		// push-only default in deploySourceFor so cross-platform test hosts do
-		// not fail on developer machines running another OS/arch.
-		m.cfg.planDeploySource = func(goos, goarch string) hostTargetSource {
-			if goos == runtime.GOOS && goarch == runtime.GOARCH {
-				return hostTargetSource{CanPush: true}
-			}
-			if manager.BuildsArbitraryTargets() {
-				// A configured build source cross-compiles for the host, so the push
-				// path serves a platform this process's own executable cannot.
-				return hostTargetSource{CanPush: true}
-			}
-			if channel := buildinfo.BuildChannel(); publishedChannel(channel) {
-				return hostTargetSource{Channel: channel}
-			}
-			return hostTargetSource{}
-		}
 	}
 	m.cfg.checkChannelTip = func(ctx context.Context, channel string) (string, error) {
 		result, err := selfupdate.Check(ctx, selfupdate.CheckOptions{Channel: channel, CurrentSHA: buildinfo.GitSHA})

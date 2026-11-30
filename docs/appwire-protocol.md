@@ -1823,7 +1823,6 @@ Underlying Go kind: `string` (no struct fields).
 | `runningProcessStartTime` | string | yes |  |
 | `strategy` | string | yes |  |
 | `targetRevision` | string | yes |  |
-| `runningLaunchPath` | string | yes |  |
 | `channel` | string | yes |  |
 
 

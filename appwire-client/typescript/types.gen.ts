@@ -1671,10 +1671,6 @@ export interface HostPlan {
    */
   targetRevision?: string;
   /**
-   * RunningLaunchPath is the remote hub's observed launch path when known.
-   */
-  runningLaunchPath?: string;
-  /**
    * Channel is the published channel (release or snapshot) a channel-based
    * strategy follows.
    */

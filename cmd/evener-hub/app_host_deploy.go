@@ -537,10 +537,7 @@ func (m *hubHostManager) revalidateUnderGate(entry hostreg.Host, req operationRe
 		}); err != nil {
 			return staleEntryWire(entry.Name, err)
 		}
-		launchForTarget := ""
-		if m.willPushTarget(facts.OS, facts.Arch) {
-			launchForTarget = probe.LaunchPath
-		}
+		launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), probe.LaunchPath)
 		target, err := resolvedDeployTarget(entry, facts.Home, launchForTarget)
 		if err != nil {
 			return appwire.StaleEntry(appwire.StaleEntryBindingTarget, fmt.Sprintf(
@@ -878,10 +875,8 @@ func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) str
 	if strings.TrimSpace(r.work.entry.EvenerPath) != "" {
 		return r.work.token.TargetPath
 	}
-	if canUseInPlacePush {
-		if lp := strings.TrimSpace(plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
-			return r.work.token.TargetPath
-		}
+	if lp := launchPathForDeployTarget(canUseInPlacePush, plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
+		return r.work.token.TargetPath
 	}
 	return ""
 }
@@ -908,10 +903,10 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	targetPath := r.resolvedSpecTargetPath(plan, canUseInPlacePush)
 	var skipOwnerProbe bool
 	if plan.strategy == appwire.HostDeployStrategyRemoteInstaller {
-		// install.sh replaces the planned target itself rather than following a
-		// cross-prefix alias, so in-place restart is safe only when that target
+		// install.sh replaces targetPath itself rather than following a
+		// cross-prefix alias, so in-place restart is safe only when targetPath
 		// directly matches the serving hub's LaunchPath.
-		skipOwnerProbe = r.work.token.TargetPath != "" && r.work.token.TargetPath == strings.TrimSpace(plan.beforeProbe.LaunchPath)
+		skipOwnerProbe = targetPath != "" && targetPath == strings.TrimSpace(plan.beforeProbe.LaunchPath)
 	} else {
 		skipOwnerProbe = canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
 	}

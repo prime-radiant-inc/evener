@@ -420,8 +420,6 @@ type HostPlan struct {
 	// revision for push deploys, or the channel build observed at plan time
 	// for published-channel installer deploys.
 	TargetRevision string `json:"targetRevision,omitempty"`
-	// RunningLaunchPath is the remote hub's observed launch path when known.
-	RunningLaunchPath string `json:"runningLaunchPath,omitempty"`
 	// Channel is the published channel (release or snapshot) a channel-based
 	// strategy follows.
 	Channel string `json:"channel,omitempty"`

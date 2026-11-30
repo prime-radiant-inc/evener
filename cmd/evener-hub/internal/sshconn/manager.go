@@ -1471,13 +1471,6 @@ func (m *Manager) canBuild() bool {
 	return m.opts.BuildBinary != nil || strings.TrimSpace(m.opts.BuildSource) != ""
 }
 
-// BuildsArbitraryTargets reports whether this manager has a build source that
-// can produce a binary for a platform other than this process's own. The own
-// executable is not such a source: its bytes serve exactly one target.
-func (m *Manager) BuildsArbitraryTargets() bool {
-	return strings.TrimSpace(m.opts.BuildSource) != "" || (m.opts.BuildBinary != nil && !m.opts.OwnExecutable)
-}
-
 // canDeploy reports whether the controller can install its own build on a host
 // at all: either the primary push path is available, or the installer fallback
 // can pin a published artifact for this controller's build channel. A dev/dirty

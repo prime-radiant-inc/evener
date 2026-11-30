@@ -703,27 +703,6 @@ func TestHostServiceManagedDetectsSystemdAndLaunchd(t *testing.T) {
 	}
 }
 
-func TestBuildsArbitraryTargets(t *testing.T) {
-	reg := testRegistry(t, hostreg.Host{Name: "alpha", SSH: "alpha.example"})
-	for _, tc := range []struct {
-		name string
-		opts Options
-		want bool
-	}{
-		{name: "no build source", opts: Options{}, want: false},
-		{name: "own executable only", opts: Options{BuildBinary: writeStageBinary, OwnExecutable: true}, want: false},
-		{name: "explicit non-own BuildBinary", opts: Options{BuildBinary: writeStageBinary, OwnExecutable: false}, want: true},
-		{name: "configured BuildSource checkout", opts: Options{BuildSource: "/srv/evener-src"}, want: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := newTestManager(t, reg, &fakeRunner{}, tc.opts)
-			if got := m.BuildsArbitraryTargets(); got != tc.want {
-				t.Fatalf("BuildsArbitraryTargets() = %t, want %t", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 	origChannel, origSHA, origDirty := buildinfo.Channel, buildinfo.GitSHA, buildinfo.GitDirty
 	t.Cleanup(func() {
@@ -734,22 +713,27 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 	buildinfo.GitDirty = ""
 
 	const targetPath = "/Users/dev/.local/bin/evener"
-	runInstallerCase := func(t *testing.T, installedContract []byte, spec DeployTargetSpec) (*Manager, Preflight, error) {
+	runInstallerCase := func(t *testing.T, installedContract []byte, spec DeployTargetSpec) (*Manager, Preflight, error, bool) {
 		t.Helper()
 		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: targetPath}
 		reg := testRegistry(t, host)
 		host, _ = reg.Get(host.Name)
+		installed := false
 		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 			if stdin != nil {
 				_, _ = io.Copy(io.Discard, stdin)
 			}
 			remote := sshRemoteCommand(argv)
 			switch {
-			case strings.Contains(remote, "EVENER_INSTALL_REF="):
+			case strings.Contains(remote, "EVENER_INSTALL_VERSION="):
+				installed = true
 				return nil, nil
 			case strings.Contains(remote, "launch-check"):
+				if !installed {
+					return launchContract("aaaaaaa"), nil
+				}
 				if strings.Contains(remote, "--protocol") && strings.Contains(string(installedContract), "evener-appwire-v999") {
-					return installedContract, &RunError{Err: exitStatus(t, 1)}
+					return fmt.Appendf(nil, "unsupported appwire protocol %q (supported %q)\n", appwire.ProtocolVersion, "evener-appwire-v999"), &RunError{Err: exitStatus(t, 1)}
 				}
 				return installedContract, nil
 			default:
@@ -758,12 +742,12 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 		}}
 		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "aaaaaaa"})
 		_, after, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", Home: "/Users/dev"}, true, nil, nil, spec)
-		return m, after, err
+		return m, after, err, installed
 	}
 
 	t.Run("accepts planned snapshot tip without post-install tip lookup", func(t *testing.T) {
 		tipCalls := 0
-		m, after, err := runInstallerCase(t, launchContract("bbbbbbb"), DeployTargetSpec{
+		m, after, err, installed := runInstallerCase(t, launchContract("bbbbbbb"), DeployTargetSpec{
 			TargetPath:      targetPath,
 			ExpectedVersion: "bbbbbbb",
 			AllowChannelTip: true,
@@ -774,8 +758,8 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 				return "bbbbbbb1234567890", nil
 			},
 		})
-		if err != nil {
-			t.Fatalf("DeployForOperationWithSpec = %v, want nil", err)
+		if err != nil || !installed {
+			t.Fatalf("DeployForOperationWithSpec = %v (installed=%t), want nil and true", err, installed)
 		}
 		// One pre-install snapshot capture; zero post-install lookups needed.
 		if after.Version != "bbbbbbb" || tipCalls != 1 {
@@ -788,7 +772,7 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 
 	t.Run("accepts moved snapshot tip verified by CheckChannelTip and stamps pending intent", func(t *testing.T) {
 		tipCalls := 0
-		m, after, err := runInstallerCase(t, launchContract("ccccccc"), DeployTargetSpec{
+		m, after, err, installed := runInstallerCase(t, launchContract("ccccccc"), DeployTargetSpec{
 			TargetPath:      targetPath,
 			ExpectedVersion: "bbbbbbb",
 			AllowChannelTip: true,
@@ -799,8 +783,8 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 				return "ccccccc9876543210", nil
 			},
 		})
-		if err != nil {
-			t.Fatalf("DeployForOperationWithSpec = %v, want nil", err)
+		if err != nil || !installed {
+			t.Fatalf("DeployForOperationWithSpec = %v (installed=%t), want nil and true", err, installed)
 		}
 		// Resolved once pre-install and cached in acceptedChannelTip (no duplicate lookup in completeDeployLegWithSpec).
 		if after.Version != "ccccccc" || tipCalls != 1 {
@@ -822,7 +806,7 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				calls := 0
-				m, after, err := runInstallerCase(t, launchContract("ccccccc"), DeployTargetSpec{
+				m, after, err, installed := runInstallerCase(t, launchContract("ccccccc"), DeployTargetSpec{
 					TargetPath:      targetPath,
 					ExpectedVersion: "bbbbbbb",
 					AllowChannelTip: true,
@@ -836,8 +820,8 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 						return tc.postTip, tc.postErr
 					},
 				})
-				if err != nil {
-					t.Fatalf("DeployForOperationWithSpec = %v, want nil", err)
+				if err != nil || !installed {
+					t.Fatalf("DeployForOperationWithSpec = %v (installed=%t), want nil and true", err, installed)
 				}
 				if after.Version != "ccccccc" || calls != 1 {
 					t.Fatalf("after.Version=%q calls=%d, want ccccccc and 1", after.Version, calls)
@@ -850,7 +834,7 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 	})
 
 	t.Run("rejects unverified commit with ErrVersionMismatch", func(t *testing.T) {
-		_, _, err := runInstallerCase(t, launchContract("ddddddd"), DeployTargetSpec{
+		_, _, err, installed := runInstallerCase(t, launchContract("ddddddd"), DeployTargetSpec{
 			TargetPath:      targetPath,
 			ExpectedVersion: "bbbbbbb",
 			AllowChannelTip: true,
@@ -860,22 +844,90 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 				return "ccccccc9876543210", nil
 			},
 		})
-		if !errors.Is(err, ErrVersionMismatch) {
-			t.Fatalf("DeployForOperationWithSpec = %v, want ErrVersionMismatch", err)
+		if !installed || !errors.Is(err, ErrVersionMismatch) {
+			t.Fatalf("DeployForOperationWithSpec = %v (installed=%t), want ErrVersionMismatch after install", err, installed)
 		}
 	})
 
 	t.Run("refuses installed binary speaking newer AppWire protocol before restart", func(t *testing.T) {
 		newerContract := []byte(`{"protocol":"evener-appwire-v999","version":"bbbbbbb","hub_endpoint_schema":1,"launch_flags":["api-log"]}`)
-		_, _, err := runInstallerCase(t, newerContract, DeployTargetSpec{
+		_, _, err, installed := runInstallerCase(t, newerContract, DeployTargetSpec{
 			TargetPath:      targetPath,
 			ExpectedVersion: "bbbbbbb",
 			AllowChannelTip: true,
 			Channel:         "snapshot",
 			SkipOwnerProbe:  true,
 		})
-		if !errors.Is(err, ErrHostProtocolNewer) {
-			t.Fatalf("DeployForOperationWithSpec = %v, want ErrHostProtocolNewer", err)
+		if !installed || !errors.Is(err, ErrHostProtocolNewer) {
+			t.Fatalf("DeployForOperationWithSpec = %v (installed=%t), want ErrHostProtocolNewer after install", err, installed)
+		}
+	})
+
+	t.Run("preserves shared backing file when evener_path is a cross-prefix symlink alias so SSH ownership matches", func(t *testing.T) {
+		const (
+			configuredAlias = "/usr/local/bin/evener"
+			servingLaunch   = "/Users/jesse/.local/bin/evener"
+			sharedBacking   = "/Users/jesse/.local/share/evener/bin/evener"
+		)
+		host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: configuredAlias}
+		reg := testRegistry(t, host)
+		host, _ = reg.Get(host.Name)
+		links := map[string]string{
+			configuredAlias: sharedBacking,
+			servingLaunch:   sharedBacking,
+		}
+		installed := false
+		var gotShareBindir string
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			if stdin != nil {
+				_, _ = io.Copy(io.Discard, stdin)
+			}
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "EVENER_INSTALL_VERSION="):
+				installed = true
+				for field := range strings.FieldsSeq(remote) {
+					if v, ok := strings.CutPrefix(field, "EVENER_SHARE_BINDIR="); ok {
+						gotShareBindir = strings.Trim(v, "'\"")
+					}
+				}
+				if gotShareBindir != "" {
+					// Model install.sh's `ln -s "$share_bindir/evener" "$bindir/evener"`.
+					links[configuredAlias] = gotShareBindir + "/evener"
+				}
+				return nil, nil
+			case strings.Contains(remote, "launch-check"):
+				if !installed {
+					return launchContract("aaaaaaa"), nil
+				}
+				return launchContract("bbbbbbb"), nil
+			case classifyRemote(argv) == opResolveExec:
+				for p, target := range links {
+					if strings.Contains(remote, p) {
+						return []byte(target + "\n"), nil
+					}
+				}
+				return []byte(sharedBacking + "\n"), nil
+			default:
+				return nil, nil
+			}
+		}}
+		m := newTestManager(t, reg, fr, Options{controllerVersionOverride: "aaaaaaa"})
+		_, after, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", Home: "/Users/jesse"}, true, nil, nil, DeployTargetSpec{
+			TargetPath:      configuredAlias,
+			ExpectedVersion: "bbbbbbb",
+			AllowChannelTip: true,
+			Channel:         "snapshot",
+			SkipOwnerProbe:  true,
+		})
+		if err != nil || !installed || after.Version != "bbbbbbb" {
+			t.Fatalf("DeployForOperationWithSpec alias = (%+v, %v, installed=%t), want bbbbbbb installed", after, err, installed)
+		}
+		if gotShareBindir != "/Users/jesse/.local/share/evener/bin" {
+			t.Fatalf("EVENER_SHARE_BINDIR = %q, want /Users/jesse/.local/share/evener/bin", gotShareBindir)
+		}
+		if err := m.hubExecutableMatches(t.Context(), host, servingLaunch); err != nil {
+			t.Fatalf("hubExecutableMatches after cross-prefix alias installer deploy failed: %v (alias now resolves to %q)", err, links[configuredAlias])
 		}
 	})
 }

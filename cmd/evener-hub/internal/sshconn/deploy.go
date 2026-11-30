@@ -1052,6 +1052,17 @@ func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host
 	if err != nil {
 		return deployOutcome{}, err
 	}
+	if spec.Channel != "" && runTarget != "" {
+		// When an explicit evener_path is a symlink alias pointing into another
+		// prefix's evener executable (for example /usr/local/bin/evener ->
+		// ~/.local/share/evener/bin/evener), preserve that backing directory as
+		// EVENER_SHARE_BINDIR so install.sh replaces the shared backing file in
+		// place instead of repointing the alias away from the serving hub.
+		if resolved, resolveErr := m.resolveRemotePath(ctx, host, runTarget); resolveErr == nil &&
+			path.IsAbs(resolved) && resolved != runTarget && path.Base(resolved) == "evener" && path.Dir(resolved) != bindir {
+			shareBindir = path.Dir(resolved)
+		}
+	}
 	if beforeWrite != nil {
 		if err := beforeWrite(runTarget); err != nil {
 			return deployOutcome{}, err

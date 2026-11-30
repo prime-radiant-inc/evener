@@ -349,7 +349,6 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 		target:         target,
 		epoch:          epoch,
 		sequenceBefore: sequenceBefore,
-		source:         m.deploySourceFor(facts.OS, facts.Arch),
 		// The attachment state the gate resolved, never the pre-gate read: the
 		// planned response and every under-gate refusal report what holds at the
 		// fence. (The early `!attachedNow` return below means this is always a
@@ -386,12 +385,11 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 			fmt.Sprintf("probing host %q's running state failed: %v", name, err), in.attached, "")
 	}
 	in.probe = probe
-	if m.willPushTarget(in.facts.OS, in.facts.Arch) {
-		if target, err := resolvedDeployTarget(in.entry, in.facts.Home, probe.LaunchPath); err == nil {
-			in.target = target
-		}
+	canPush := m.willPushTarget(in.facts.OS, in.facts.Arch)
+	if target, err := resolvedDeployTarget(in.entry, in.facts.Home, launchPathForDeployTarget(canPush, probe.LaunchPath)); err == nil {
+		in.target = target
 	}
-	strategy, refusal, err := m.chooseAttachedStrategy(ctx, in)
+	strategy, refusal, err := m.chooseAttachedStrategy(ctx, in, canPush)
 	if err != nil {
 		return appwire.HostPlanResult{}, err
 	}
@@ -407,6 +405,22 @@ func (m *hubHostManager) willPushTarget(goos, goarch string) bool {
 		return true
 	}
 	return m.cfg.willPush(sshconn.Preflight{OS: goos, Arch: goarch})
+}
+
+// launchPathForDeployTarget returns the serving hub's launch path when it is
+// valid to bind as the deploy target for this deploy mode. Pushes can target
+// any installable path; remote-installer skips a managed share/evener/bin
+// target so install.sh does not derive a nested share/evener/share/evener
+// directory, while still binding custom-prefix launch paths on PATH.
+func launchPathForDeployTarget(canPush bool, launchPath string) string {
+	lp := strings.TrimSpace(launchPath)
+	if lp == "" {
+		return ""
+	}
+	if !canPush && strings.HasSuffix(path.Clean(lp), "/share/evener/bin/evener") {
+		return ""
+	}
+	return lp
 }
 
 // runningLaunchPath is the remote hub's observed invocation path, preferring
@@ -491,38 +505,17 @@ type planMintInputs struct {
 	probe          hubcore.HostRuntimeProbe
 	sequenceBefore uint64
 	attached       bool
-	// source is the deploy source the controller can offer this host's
-	// OS/architecture, resolved once from the refreshed facts.
-	source   hostTargetSource
-	strategy *planStrategy
-}
-
-// hostTargetSource is the deploy source this controller can offer one host
-// OS/architecture: either its own build (push), or a published channel the
-// remote must install from. Neither means no source can serve the host.
-type hostTargetSource struct {
-	CanPush bool
-	Channel string
+	strategy       *planStrategy
 }
 
 // planStrategy is the plan-time choice the token persists: the strategy, the
 // channel it follows, the revision the confirmation dialog displays, and the
 // restart decision the worker inherits.
 type planStrategy struct {
-	strategy          string
-	channel           string
-	targetRevision    string
-	runningLaunchPath string
-	restartFollows    bool
-}
-
-// deploySourceFor asks the deploy-source seam, defaulting to the own-build push
-// an embedder without the seam has always used.
-func (m *hubHostManager) deploySourceFor(goos, goarch string) hostTargetSource {
-	if m.cfg.planDeploySource == nil {
-		return hostTargetSource{CanPush: true}
-	}
-	return m.cfg.planDeploySource(goos, goarch)
+	strategy       string
+	channel        string
+	targetRevision string
+	restartFollows bool
 }
 
 // publishedChannel reports whether channel names a published build channel.
@@ -551,10 +544,9 @@ func shortCommit(revision string) string {
 
 func pushPlanStrategy(probe hubcore.HostRuntimeProbe) *planStrategy {
 	return &planStrategy{
-		strategy:          appwire.HostDeployStrategyPush,
-		targetRevision:    buildinfo.Version(),
-		runningLaunchPath: runningLaunchPath(probe),
-		restartFollows:    planRestartFollows(probe, buildinfo.Version()),
+		strategy:       appwire.HostDeployStrategyPush,
+		targetRevision: buildinfo.Version(),
+		restartFollows: planRestartFollows(probe, buildinfo.Version()),
 	}
 }
 
@@ -570,36 +562,36 @@ func attachedPlanRefusal(reason, msg string) (*planStrategy, *appwire.HostPlanRe
 // A controller build that serves the host's platform is always the push path;
 // otherwise a published channel installs through the remote installer and
 // restarts in place via evener/hub/restart (with SSH fallback).
-func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMintInputs) (*planStrategy, *appwire.HostPlanResult, error) {
-	if in.source.CanPush {
+func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMintInputs, canPush bool) (*planStrategy, *appwire.HostPlanResult, error) {
+	if canPush {
 		return pushPlanStrategy(in.probe), nil, nil
 	}
-	if !publishedChannel(in.source.Channel) {
+	channel := buildinfo.BuildChannel()
+	if !publishedChannel(channel) {
 		return attachedPlanRefusal(appwire.HostPlanReasonCrossPlatformNoSource,
 			noCrossPlatformSourceMessage(in.entry.Name, in.facts.OS, in.facts.Arch))
 	}
-	revision, err := m.installerRevision(ctx, in.source.Channel)
+	revision, err := m.installerRevision(ctx, channel)
 	if err != nil {
 		return attachedPlanRefusal(appwire.HostPlanReasonRefreshFailed,
-			fmt.Sprintf("resolving host %q's %s channel tip failed: %v", in.entry.Name, in.source.Channel, err))
+			fmt.Sprintf("resolving host %q's %s channel tip failed: %v", in.entry.Name, channel, err))
 	}
 	if revision == "" {
 		return attachedPlanRefusal(appwire.HostPlanReasonCrossPlatformNoSource,
-			fmt.Sprintf("host %q's %s channel cannot name the build to install", in.entry.Name, in.source.Channel))
+			fmt.Sprintf("host %q's %s channel cannot name the build to install", in.entry.Name, channel))
 	}
 	restartFollows := true
-	if !channelAllowsTipMove(in.source.Channel) {
+	if !channelAllowsTipMove(channel) {
 		// Immutable channel artifacts (release tags) cannot move between Plan
 		// and install, so a host already running that exact healthy build needs
 		// no restart after confirming.
 		restartFollows = planRestartFollows(in.probe, revision)
 	}
 	return &planStrategy{
-		strategy:          appwire.HostDeployStrategyRemoteInstaller,
-		channel:           in.source.Channel,
-		targetRevision:    revision,
-		runningLaunchPath: runningLaunchPath(in.probe),
-		restartFollows:    restartFollows,
+		strategy:       appwire.HostDeployStrategyRemoteInstaller,
+		channel:        channel,
+		targetRevision: revision,
+		restartFollows: restartFollows,
 	}, nil, nil
 }
 
@@ -806,7 +798,6 @@ func (m *hubHostManager) mintPlannedToken(name string, in planMintInputs) (appwi
 		RunningHealthy:     token.RunningHealthy,
 		Strategy:           token.Strategy,
 		TargetRevision:     token.TargetRevision,
-		RunningLaunchPath:  strategy.runningLaunchPath,
 		Channel:            token.Channel,
 	}
 	if token.ProcessStartTime != nil {
