@@ -251,6 +251,7 @@ func TestRemoteOwnerDarwinAdHocLegacyPredecessorDiscoversAndVerifiesCandidate(t 
 		// and verifies generation, user, argv, cwd, lsof txt mapping, env, config,
 		// and final generation (witness skips redundant root-lock vnode probe).
 		revalPass := append([]ownerCommand{}, pass[0:2]...)
+		revalPass = append(revalPass, ownerCommand{processAliveRemote("4242"), pidAliveMarker + "\n"})
 		revalPass = append(revalPass, pass[3:12]...)
 		revalPass = append(revalPass, pass[15])
 		both := append(append([]ownerCommand{}, pass...), revalPass...)

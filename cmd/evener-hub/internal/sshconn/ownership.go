@@ -132,36 +132,54 @@ func (m *Manager) resolveOwnedEndpointWithMode(ctx context.Context, host hostreg
 }
 
 func (m *Manager) resolveStartingOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report) (selectedOwner, error) {
+	owner, found, err := m.resolveLiveLegacyOwner(ctx, host, facts, report)
+	if err != nil {
+		return selectedOwner{}, err
+	}
+	if found {
+		return owner, nil
+	}
+	return m.resolveStoppedOwner(ctx, host, facts, report)
+}
+
+// resolveLiveLegacyOwner checks whether a running pre-endpoint hub still owns
+// the selected root despite report.State == "stopped" or "starting". It
+// returns (owner, true, nil) when a live owner is independently proven,
+// (zero, false, nil) when absence is confirmed, and an error on probe failure
+// or ambiguous live ownership.
+func (m *Manager) resolveLiveLegacyOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report) (selectedOwner, bool, error) {
 	if facts.OS == "darwin" {
 		owner, err := m.resolveDarwinOwnerWithMode(ctx, host, facts, report, true)
 		if err == nil {
-			return owner, nil
+			return owner, true, nil
 		}
 		if ctx.Err() != nil {
-			return selectedOwner{}, ctx.Err()
+			return selectedOwner{}, false, ctx.Err()
 		}
-		if !errors.Is(err, errNoDarwinOwner) {
-			return selectedOwner{}, err
+		if errors.Is(err, errNoDarwinOwner) {
+			return selectedOwner{}, false, nil
 		}
-		return m.resolveStoppedOwner(ctx, host, facts, report)
+		return selectedOwner{}, false, err
 	}
 	if facts.OS == "linux" {
 		pid, lockErr := m.selectedLockPIDPreferring(ctx, host, report.HubStateRoot, "")
 		if lockErr == nil {
-			return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, true, true)
+			owner, err := m.resolveLinuxOwnerWithMode(ctx, host, report, pid, true, true)
+			return owner, err == nil, err
 		}
 		if ctx.Err() != nil {
-			return selectedOwner{}, ctx.Err()
+			return selectedOwner{}, false, ctx.Err()
 		}
 		pid, svcErr := m.selectedServicePID(ctx, host, report)
 		if svcErr == nil {
-			return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, false, true)
+			owner, err := m.resolveLinuxOwnerWithMode(ctx, host, report, pid, false, true)
+			return owner, err == nil, err
 		}
 		if ctx.Err() != nil {
-			return selectedOwner{}, ctx.Err()
+			return selectedOwner{}, false, ctx.Err()
 		}
 	}
-	return m.resolveStoppedOwner(ctx, host, facts, report)
+	return selectedOwner{}, false, nil
 }
 
 func (m *Manager) resolveLiveOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, allowLegacyPredecessor bool) (selectedOwner, error) {

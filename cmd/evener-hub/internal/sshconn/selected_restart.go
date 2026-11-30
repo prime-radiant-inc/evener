@@ -209,17 +209,13 @@ func (m *Manager) recoverSelectedRestartWithStart(ctx context.Context, host host
 	if stopped && prior.legacyPredecessor {
 		// A pre-endpoint predecessor holds a lock the new binary's hub endpoint
 		// query cannot observe, so report.State == "stopped" does not prove
-		// absence. Recheck ownership in legacy mode before taking the
+		// absence. Recheck live legacy ownership before taking the
 		// stopped-service path.
-		now, err := m.resolveOwnedEndpointWithMode(ctx, host, facts, m.resolveHostEndpoint, true)
+		now, live, err := m.resolveLiveLegacyOwner(ctx, host, facts, report)
 		if err != nil {
 			return started, err
 		}
-		if now.report.ConfigPath != prior.report.ConfigPath || now.report.HubStateRoot != prior.report.HubStateRoot {
-			return started, fmt.Errorf("%w: pending config/root changed", errOwnerEvidence)
-		}
-		report = now.report
-		if now.pid != "0" {
+		if live && now.pid != "0" {
 			stopped = false
 			legacyNow = &now
 		}

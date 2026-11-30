@@ -1844,3 +1844,192 @@ func TestInterruptedLegacySelectedRestartRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestInterruptedDarwinAdHocLegacyRestartRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		via            string // "restart-recovery" or "ensure-connect"
+		stateAfterDrop string // "predecessor-exited", "predecessor-still-live"
+		wantKillCalls  int
+		wantLaunchCmds int
+	}{
+		{
+			name:           "restart-recovery takes start-only path after cached ad-hoc Darwin PID exits",
+			via:            "restart-recovery",
+			stateAfterDrop: "predecessor-exited",
+			wantKillCalls:  1, // initial kill succeeded before SSH dropped
+			wantLaunchCmds: 1, // start-only recovery launches replacement
+		},
+		{
+			name:           "ensure-connect takes start-only path after cached ad-hoc Darwin PID exits",
+			via:            "ensure-connect",
+			stateAfterDrop: "predecessor-exited",
+			wantKillCalls:  1,
+			wantLaunchCmds: 1,
+		},
+		{
+			name:           "restart-recovery retries kill and relaunch when cached ad-hoc Darwin PID stays live",
+			via:            "restart-recovery",
+			stateAfterDrop: "predecessor-still-live",
+			wantKillCalls:  2, // initial dropped kill + retried kill
+			wantLaunchCmds: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const (
+				installedLink = "/Users/dev/.local/bin/evener"
+				sharedBacking = "/Users/dev/.local/share/evener/bin/evener"
+			)
+			host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: installedLink, ConfigPath: "/srv/selected.toml"}
+			phase := "before-drop" // "before-drop" -> "after-drop" -> "killed" -> "recovered"
+			killCalls := 0
+			launchCalls := 0
+
+			stoppedReport := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-old")
+			stoppedReport.HubStateRoot = "/srv/state"
+			stoppedReport.State, stoppedReport.Reason, stoppedReport.Running = "stopped", "", nil
+			runningReport := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-new")
+			runningReport.HubStateRoot = "/srv/state"
+			runningReport.Running.HubStateRoot = "/srv/state"
+			runningReport.Running.PID = 5151
+			runningReport.Running.Version = buildinfo.Version()
+			runningReport.Running.StartedAt = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+
+			isOldAlive := func() bool {
+				return phase == "before-drop" || (phase == "after-drop" && tc.stateAfterDrop == "predecessor-still-live")
+			}
+			isSuccessorLive := func() bool {
+				return phase == "recovered"
+			}
+
+			fr := &fakeRunner{
+				startFn: goodStartFn(t),
+				runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+					if stdin != nil {
+						_, _ = io.Copy(io.Discard, stdin)
+					}
+					remote := sshRemoteCommand(argv)
+					switch {
+					case strings.Contains(remote, "hub endpoint --json"):
+						if isSuccessorLive() {
+							return []byte(mustOwnerJSON(t, runningReport)), nil
+						}
+						return []byte(mustOwnerJSON(t, stoppedReport)), nil
+					case strings.Contains(remote, "launch-check"):
+						return launchContract(buildinfo.Version()), nil
+					case classifyRemote(argv) == opUnameKernel:
+						return []byte("Darwin\n"), nil
+					case classifyRemote(argv) == opUnameArch:
+						return []byte("arm64\n"), nil
+					case classifyRemote(argv) == opEnvironment:
+						return []byte("HOME=/Users/dev\nXDG_STATE_HOME=\nXDG_CONFIG_HOME=\n"), nil
+					case classifyRemote(argv) == opUserID:
+						return []byte("501\n"), nil
+					case remote == "launchctl list":
+						return []byte(""), nil
+					case remote == "ps -A -o pid=,user=,command=":
+						if isOldAlive() {
+							return []byte("4242 dev evener hub --config=/srv/selected.toml --addr=[::]:0\n"), nil
+						}
+						return []byte(""), nil
+					case remote == processAliveRemote("4242"):
+						if isOldAlive() {
+							return []byte(pidAliveMarker + "\n"), nil
+						}
+						return []byte(pidGoneMarker + "\n"), nil
+					case remote == "ps -p 4242 -o lstart=":
+						if !isOldAlive() {
+							return nil, errors.New("exit status 1")
+						}
+						return []byte("Fri Oct 16 10:00:00 2026\n"), nil
+					case remote == "ps -p 5151 -o lstart=":
+						return []byte("Fri Oct 16 12:00:00 2026\n"), nil
+					case remote == "ps -o user= -p 4242", remote == "ps -o user= -p 5151":
+						return []byte("dev\n"), nil
+					case remote == hubArgvRemote("4242"), remote == hubArgvRemote("5151"):
+						return []byte(""), nil
+					case remote == "ps -p 4242 -ww -o command=":
+						return []byte("evener hub --config=/srv/selected.toml --addr=[::]:0\n"), nil
+					case remote == "ps -p 5151 -ww -o command=":
+						return []byte(installedLink + " hub --config=/srv/selected.toml --addr=[::]:0\n"), nil
+					case remote == "lsof -a -p 4242 -d cwd -Fn":
+						return []byte("p4242\nfcwd\nn/srv\n"), nil
+					case remote == "lsof -a -p 5151 -d cwd -Fn":
+						return []byte("p5151\nfcwd\nn/srv\n"), nil
+					case remote == "lsof -a -p 4242 -d txt -F pftn":
+						return []byte("p4242\nftxt\ntREG\nn" + sharedBacking + "\nftxt\ntREG\nn/usr/lib/dyld\n"), nil
+					case remote == "lsof -p 4242 -a -d 1,2":
+						return []byte(""), nil
+					case remote == darwinEnvironmentRemote("4242"), remote == darwinEnvironmentRemote("5151"):
+						return []byte("HOME=/Users/dev\x00"), nil
+					case strings.Contains(remote, "stat -f '%d %i'") && strings.Contains(remote, "hub.lock"):
+						return []byte("16777234 777\n"), nil
+					case remote == "lsof -a -p 4242 -F pftDi":
+						return []byte("p4242\nf3\ntREG\nD0x1000012\ni777\n"), nil
+					case strings.Contains(remote, "evener_resolve"):
+						return []byte(sharedBacking + "\n"), nil
+					case strings.Contains(remote, "pwd -P"):
+						return []byte("/srv\n"), nil
+					case strings.Contains(remote, "kill -- 4242"), strings.Contains(remote, "kill -TERM -- 4242"):
+						killCalls++
+						if phase == "before-drop" {
+							phase = "after-drop"
+							return nil, errors.New("ssh dropped right after kill signal")
+						}
+						phase = "killed"
+						return nil, nil
+					case strings.Contains(remote, "nohup ") && strings.Contains(remote, installedLink):
+						launchCalls++
+						phase = "recovered"
+						return nil, nil
+					case strings.Contains(remote, "/api/health"):
+						return fmt.Appendf(nil, `{"version":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:19371","started_at":"2026-10-16T12:00:00Z"}`, buildinfo.Version()), nil
+					default:
+						return nil, fmt.Errorf("unexpected remote command: %s", remote)
+					}
+				},
+			}
+			reg := testRegistry(t, host)
+			host, _ = reg.Get(host.Name)
+			m := newTestManager(t, reg, fr, Options{
+				controllerVersionOverride: buildinfo.Version(),
+				OwnExecutable:             true,
+				sleep:                     func(context.Context, time.Duration) error { return nil },
+			})
+			recordConnectionOperations(t, m)
+
+			// Step 1: Ad-hoc Darwin legacy restart records witness pid 4242 and drops SSH at stop.
+			_, err := m.RestartLegacyWithResultForOperation(t.Context(), host, Preflight{OS: "darwin", Arch: "arm64", UID: "501", Home: "/Users/dev"}, nil)
+			if err == nil {
+				t.Fatal("expected dropped ad-hoc Darwin stop error")
+			}
+			pending := m.pendingRestart(host.Name)
+			if pending.selected == nil || !pending.selected.legacyPredecessor || pending.selected.supervisor.kind != supervisorNone || pending.deployment {
+				t.Fatalf("pending after dropped Darwin ad-hoc stop = %+v, want ad-hoc legacy predecessor", pending)
+			}
+
+			// Step 2: Recover via Restart or Connect.
+			if tc.via == "restart-recovery" {
+				holder := attachUnderGateCaller()
+				release, err := m.TryAcquire(host.Name, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				res, err := m.RecoverDeploymentForRestart(t.Context(), host, holder, nil)
+				if err != nil || res == nil {
+					t.Fatalf("RecoverDeploymentForRestart = (%+v, %v), want completed recovery", res, err)
+				}
+			} else {
+				ch, err := m.Ensure(t.Context(), host.Name)
+				if err != nil || ch == nil {
+					t.Fatalf("Ensure after dropped Darwin ad-hoc stop = (%v, %v), want completed recovery and attach", ch, err)
+				}
+				t.Cleanup(func() { _ = ch.Close() })
+			}
+			if killCalls != tc.wantKillCalls || launchCalls != tc.wantLaunchCmds {
+				t.Fatalf("ad-hoc Darwin recovery calls: kill=%d launch=%d, want kill=%d launch=%d", killCalls, launchCalls, tc.wantKillCalls, tc.wantLaunchCmds)
+			}
+		})
+	}
+}

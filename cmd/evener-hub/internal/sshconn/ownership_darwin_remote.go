@@ -223,10 +223,21 @@ func (m *Manager) resolveDarwinOwnerWithMode(ctx context.Context, host hostreg.H
 				}
 				return selectedOwner{}, errNoDarwinOwner
 			}
+			if allowLegacyPredecessor && report.State == "stopped" {
+				aliveOut, err := m.ownerRead(ctx, host, processAliveRemote(prior.pid))
+				if err != nil {
+					return selectedOwner{}, err
+				}
+				if strings.TrimSpace(string(aliveOut)) == pidGoneMarker {
+					return m.resolveAdHocLegacyDarwinOwner(ctx, host, facts, report, launchdPIDs)
+				}
+			}
 			pid = prior.pid
 		} else {
 			pid = strconv.Itoa(report.Running.PID)
 		}
+	} else if pid == "0" && allowLegacyPredecessor && report.State == "stopped" {
+		return selectedOwner{}, errNoDarwinOwner
 	}
 	owner, err := m.verifyDarwinOwnerPID(ctx, host, facts, report, sup, def, pid, allowLegacyPredecessor)
 	if err != nil {
