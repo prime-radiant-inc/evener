@@ -15,6 +15,12 @@ export default async function assert(desktop, { page }) {
   const toolsWrite = await toolRow("tools", "write_file");
   const expandedEdit = await toolRow("tools", "edit_file", true);
   const noInline = await toolRow("tools", "shell");
+  const failures = [];
+  const check = (condition, reason) => {
+    if (!condition) failures.push(reason);
+  };
+  const fileDivider = await checkActivity(page, check, "mouse");
+  check(fileDivider.fine === desktop.fine, `desktop pointer changed before file clicks: fine ${desktop.fine} -> ${fileDivider.fine}`);
   try {
     await applyViewport(page.send, phoneViewport);
     phone = await evaluate(page.send, "window.measure()");
@@ -24,10 +30,6 @@ export default async function assert(desktop, { page }) {
     await clearViewportOverride(page.send);
     await applyViewport(page.send, desktopViewport);
   }
-  const failures = [];
-  const check = (condition, reason) => {
-    if (!condition) failures.push(reason);
-  };
   // Linux headless Chrome may report pointer:none. Message spacing is the same
   // for fine and absent pointers; exercise desktop CSS with touch disabled.
   check(desktop.width === 1200 && !desktop.coarse && phone.width === 466 && phone.coarse, "incorrect viewport or pointer");
@@ -103,7 +105,7 @@ export default async function assert(desktop, { page }) {
   const after = await reducedMotion();
   check(before === after, `reduced motion changed across case navigation: ${before} -> ${after}`);
   const measurements = JSON.stringify({
-    desktop, phone, toolsRead, intentRead, toolsEdit, toolsWrite, expandedEdit, noInline, interval, staticLineGap, staticTextGap, interactions, reducedMotion: { before, after },
+    desktop, phone, toolsRead, intentRead, toolsEdit, toolsWrite, expandedEdit, noInline, interval, staticLineGap, staticTextGap, fileDivider, interactions, reducedMotion: { before, after },
   });
   return { pass: failures.length === 0, reason: [...failures, measurements].join("; ") };
 }
