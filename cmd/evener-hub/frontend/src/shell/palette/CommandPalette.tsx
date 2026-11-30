@@ -137,7 +137,7 @@ type PaletteItem =
   // recedes greyed — both stay ordinary activatable rows.
   | { kind: "live" | "past"; row: GroupedSearchRow }
   | { kind: "insession"; match: InSessionMatch }
-  | { kind: "findInSession"; query: string }
+  | { kind: "findInSession"; query: string; itemId?: string }
   | { kind: "searchOlder"; status: "idle" | "searching" | "unavailable" }
   | { kind: "command"; command: ScopedCommand }
   | { kind: "arg"; item: CommandArgsEnumItem }
@@ -188,36 +188,53 @@ function captureOlderSearchBoundary(
   return { query, boundaryPosition, boundaryItemId, initialOlderPageKey: olderPageKey };
 }
 
-function hasMatchBeforeBoundary(
+function firstItemIdIn(thread: ThreadModel, ids: ReadonlySet<string>): string | null {
+  if (ids.size === 0) return null;
+  for (const turn of thread.turns) {
+    for (const item of turn.items) {
+      if (ids.has(item.id)) return item.id;
+    }
+  }
+  return null;
+}
+
+function isItemBefore(thread: ThreadModel, candidateId: string, referenceId: string): boolean {
+  for (const turn of thread.turns) {
+    for (const item of turn.items) {
+      if (item.id === candidateId) return true;
+      if (item.id === referenceId) return false;
+    }
+  }
+  return false;
+}
+
+function findMatchBeforeBoundary(
   thread: ThreadModel,
-  matches: readonly InSessionMatch[],
-  findableIds: ReadonlySet<string>,
+  candidateIds: ReadonlySet<string>,
   boundary: OlderSearchBoundary,
   olderPageKey: string | null | undefined,
-): boolean {
-  if (matches.length === 0 && findableIds.size === 0) return false;
+): string | null {
+  if (candidateIds.size === 0) return null;
   if (boundary.boundaryPosition === null && boundary.boundaryItemId === null) {
-    return olderPageKey !== boundary.initialOlderPageKey;
+    return olderPageKey !== boundary.initialOlderPageKey ? firstItemIdIn(thread, candidateIds) : null;
   }
-  const matchedIds = new Set<string>(findableIds);
-  for (const match of matches) matchedIds.add(match.itemId);
   let sawBoundaryItem = false;
-  let matchedBeforeBoundaryItem = false;
+  let firstBeforeBoundaryItem: string | null = null;
   for (const turn of thread.turns) {
     for (const item of turn.items) {
       if (item.id === boundary.boundaryItemId) {
         sawBoundaryItem = true;
-        if (matchedBeforeBoundaryItem) return true;
+        if (firstBeforeBoundaryItem !== null) return firstBeforeBoundaryItem;
       }
-      if (!matchedIds.has(item.id)) continue;
+      if (!candidateIds.has(item.id)) continue;
       if (boundary.boundaryPosition !== null && item.position !== undefined) {
-        if (comparePositions(item.position, boundary.boundaryPosition) < 0) return true;
-      } else if (boundary.boundaryItemId !== null && !sawBoundaryItem) {
-        matchedBeforeBoundaryItem = true;
+        if (comparePositions(item.position, boundary.boundaryPosition) < 0) return item.id;
+      } else if (boundary.boundaryItemId !== null && !sawBoundaryItem && firstBeforeBoundaryItem === null) {
+        firstBeforeBoundaryItem = item.id;
       }
     }
   }
-  return false;
+  return null;
 }
 
 interface ResultsView {
@@ -457,6 +474,7 @@ function PaletteBody({
   const [enumStatus, setEnumStatus] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const [enumItems, setEnumItems] = useState<CommandArgsEnumItem[]>([]);
   const [olderSearch, setOlderSearch] = useState<OlderSearchBoundary | null>(null);
+  const [rawOlderMatch, setRawOlderMatch] = useState<{ query: string; itemId: string } | null>(null);
   const searchTokenRef = useRef(0);
   const requestedNeedsPages = useRef(new Set<string>());
 
@@ -620,13 +638,10 @@ function PaletteBody({
     if (mode !== "search" || !trimmedQuery || !activeThread) return EMPTY_IN_SESSION;
     return findInSessionMatches(activeThread, trimmedQuery, transcriptDisplayStore.getState().effective());
   }, [mode, trimmedQuery, activeThread]);
-  // Only scan findableItemIds when preview matching found nothing so clipped
-  // job-notification raw disclosures remain reachable from Find in session.
-  const findableOnlyIds = useMemo(() => {
-    if (mode !== "search" || !trimmedQuery || !activeThread || inSessionMatches.length > 0) return EMPTY_FINDABLE_IDS;
-    return findableItemIds(activeThread, transcriptDisplayStore.getState().effective(), trimmedQuery);
-  }, [mode, trimmedQuery, activeThread, inSessionMatches.length]);
-  const hasLoadedFindableOnlyMatch = findableOnlyIds.size > 0;
+  const inSessionItemIds = useMemo<ReadonlySet<string>>(
+    () => (inSessionMatches.length > 0 ? new Set(inSessionMatches.map((match) => match.itemId)) : EMPTY_FINDABLE_IDS),
+    [inSessionMatches],
+  );
 
   const handoffToFind = useCallback(
     (sessionRef: string, landing: { query?: string; itemId?: string }) => {
@@ -642,11 +657,56 @@ function PaletteBody({
   }, [ctx.sessionRef, trimmedQuery, handoffToFind]);
 
   const seekingOlder = paletteOpen && mode === "search" && olderSearch !== null && olderSearch.query === trimmedQuery;
-  const olderSearchMatched = useMemo(() => {
-    if (!seekingOlder || !activeThread) return false;
-    return hasMatchBeforeBoundary(activeThread, inSessionMatches, findableOnlyIds, olderSearch, olderPageKey);
-  }, [seekingOlder, activeThread, inSessionMatches, findableOnlyIds, olderSearch, olderPageKey]);
+  const olderPreviewMatchId = useMemo(() => {
+    if (!seekingOlder || !activeThread) return null;
+    return findMatchBeforeBoundary(activeThread, inSessionItemIds, olderSearch, olderPageKey);
+  }, [seekingOlder, activeThread, inSessionItemIds, olderSearch, olderPageKey]);
+  // Scan findableItemIds when preview matching found nothing, or while
+  // seekingOlder has not found an older preview match yet, so clipped
+  // job-notification raw disclosures stay reachable even when a newer reply
+  // already matches.
+  const findableOnlyIds = useMemo(() => {
+    if (mode !== "search" || !trimmedQuery || !activeThread) return EMPTY_FINDABLE_IDS;
+    if (inSessionMatches.length > 0 && !(seekingOlder && olderPreviewMatchId === null)) return EMPTY_FINDABLE_IDS;
+    const ids = findableItemIds(activeThread, transcriptDisplayStore.getState().effective(), trimmedQuery);
+    if (inSessionItemIds.size === 0 || ids.size === 0) return ids;
+    const rawOnly = new Set<string>();
+    for (const id of ids) {
+      if (!inSessionItemIds.has(id)) rawOnly.add(id);
+    }
+    return rawOnly;
+  }, [mode, trimmedQuery, activeThread, inSessionMatches.length, inSessionItemIds, seekingOlder, olderPreviewMatchId]);
+  const olderRawMatchId = useMemo(() => {
+    if (!seekingOlder || !activeThread || olderPreviewMatchId !== null) return null;
+    return findMatchBeforeBoundary(activeThread, findableOnlyIds, olderSearch, olderPageKey);
+  }, [seekingOlder, activeThread, olderPreviewMatchId, findableOnlyIds, olderSearch, olderPageKey]);
+  const olderSearchMatched = olderPreviewMatchId !== null || olderRawMatchId !== null;
   const olderSearchSettled = !seekingOlder || olderSearchMatched || historyEnded;
+
+  const findInSessionItemId = useMemo(() => {
+    if (mode !== "search" || !trimmedQuery || !activeThread) return null;
+    if (rawOlderMatch !== null && rawOlderMatch.query === trimmedQuery) {
+      const stillLoaded = activeThread.turns.some((turn) =>
+        turn.items.some((item) => item.id === rawOlderMatch.itemId),
+      );
+      if (stillLoaded && !inSessionItemIds.has(rawOlderMatch.itemId)) return rawOlderMatch.itemId;
+    }
+    if (inSessionMatches.length === 0 && findableOnlyIds.size > 0) {
+      return firstItemIdIn(activeThread, findableOnlyIds);
+    }
+    return null;
+  }, [mode, trimmedQuery, activeThread, rawOlderMatch, inSessionMatches.length, inSessionItemIds, findableOnlyIds]);
+  const findInSessionBeforePreviews = useMemo(() => {
+    const firstPreview = inSessionMatches[0];
+    if (findInSessionItemId === null || firstPreview === undefined || !activeThread) return false;
+    return isItemBefore(activeThread, findInSessionItemId, firstPreview.itemId);
+  }, [activeThread, findInSessionItemId, inSessionMatches]);
+
+  useEffect(() => {
+    if (rawOlderMatch !== null && (!paletteOpen || mode !== "search" || rawOlderMatch.query !== trimmedQuery)) {
+      setRawOlderMatch(null);
+    }
+  }, [rawOlderMatch, paletteOpen, mode, trimmedQuery]);
 
   useEffect(() => {
     if (olderSearch === null) return;
@@ -655,10 +715,11 @@ function PaletteBody({
       return;
     }
     if (olderSearchMatched) {
+      if (olderRawMatchId !== null) setRawOlderMatch({ query: trimmedQuery, itemId: olderRawMatchId });
       userMovedRef.current = false;
       setOlderSearch(null);
     }
-  }, [olderSearch, seekingOlder, olderSearchMatched, historyEnded]);
+  }, [olderSearch, seekingOlder, olderSearchMatched, olderRawMatchId, trimmedQuery, historyEnded]);
 
   useOlderSearchDemand({
     active: seekingOlder,
@@ -686,7 +747,8 @@ function PaletteBody({
         mode,
         query,
         inSessionMatches,
-        hasLoadedFindableOnlyMatch,
+        findInSessionItemId,
+        findInSessionBeforePreviews,
         hasOlder,
         seekingOlder,
         olderPermanent,
@@ -703,7 +765,8 @@ function PaletteBody({
       mode,
       query,
       inSessionMatches,
-      hasLoadedFindableOnlyMatch,
+      findInSessionItemId,
+      findInSessionBeforePreviews,
       hasOlder,
       seekingOlder,
       olderPermanent,
@@ -886,7 +949,7 @@ function PaletteBody({
     }
     if (item.kind === "findInSession") {
       const { sessionRef } = runContext();
-      if (sessionRef !== null) handoffToFind(sessionRef, { query: item.query });
+      if (sessionRef !== null) handoffToFind(sessionRef, { query: item.query, itemId: item.itemId });
       else closePalette();
       return;
     }
@@ -1144,7 +1207,7 @@ function paletteItemIdentity(item: PaletteItem): string {
     case "insession":
       return `insession:${item.match.itemId}`;
     case "findInSession":
-      return `findInSession:${item.query}`;
+      return item.itemId ? `findInSession:${item.itemId}` : `findInSession:${item.query}`;
     case "searchOlder":
       return "searchOlder";
     case "needsYou":
@@ -1236,7 +1299,8 @@ function buildView(args: {
   mode: ReturnType<typeof computeMode>;
   query: string;
   inSessionMatches: readonly InSessionMatch[];
-  hasLoadedFindableOnlyMatch: boolean;
+  findInSessionItemId: string | null;
+  findInSessionBeforePreviews: boolean;
   hasOlder: boolean;
   seekingOlder: boolean;
   olderPermanent: boolean;
@@ -1253,7 +1317,8 @@ function buildView(args: {
     mode,
     query,
     inSessionMatches,
-    hasLoadedFindableOnlyMatch,
+    findInSessionItemId,
+    findInSessionBeforePreviews,
     hasOlder,
     seekingOlder,
     olderPermanent,
@@ -1338,8 +1403,7 @@ function buildView(args: {
         push({ kind: "past", row });
       }
     }
-    const showFindInSessionRow = inSessionMatches.length === 0 && hasLoadedFindableOnlyMatch;
-    if (inSessionMatches.length || showFindInSessionRow || hasOlder) {
+    if (inSessionMatches.length || findInSessionItemId !== null || hasOlder) {
       const suffix = hasOlder ? "+" : "";
       const label = inSessionMatches.length > 0 ? `In session · ${inSessionMatches.length}${suffix}` : "In session";
       entries.push({
@@ -1350,8 +1414,13 @@ function buildView(args: {
           ? { label: "Find in session", testId: "palette-open-find", onClick: onOpenFindInSession }
           : undefined,
       });
+      if (findInSessionItemId !== null && findInSessionBeforePreviews) {
+        push({ kind: "findInSession", query: trimmed, itemId: findInSessionItemId });
+      }
       for (const match of inSessionMatches) push({ kind: "insession", match });
-      if (showFindInSessionRow) push({ kind: "findInSession", query: trimmed });
+      if (findInSessionItemId !== null && !findInSessionBeforePreviews) {
+        push({ kind: "findInSession", query: trimmed, itemId: findInSessionItemId });
+      }
       if (hasOlder) {
         let status: "idle" | "searching" | "unavailable" = "idle";
         if (olderPermanent) status = "unavailable";

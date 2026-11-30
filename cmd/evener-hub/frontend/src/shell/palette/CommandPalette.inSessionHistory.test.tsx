@@ -567,80 +567,103 @@ test("Search older messages stops when an older page adds a matching item inside
   expect(pageCalls).toBe(1);
 });
 
-test("Search older messages stops on an older clipped job notification and surfaces Open in session Find", async () => {
-  const user = userEvent.setup();
-  const client = connectReadyFakeClient();
-  let pageCalls = 0;
-  const recentTurn: Turn = {
-    id: "recent",
-    status: "completed",
-    itemsView: "full",
-    items: [
-      {
-        id: "recent-item",
-        turnId: "recent",
-        type: "agentMessage",
-        text: "recent summary without needle",
-        status: "completed",
-        position: { entry: 5, item: 0 },
-      },
-    ],
-  };
-  scriptPagedSession(client, [recentTurn], ["page-0", "page-1"]);
-  client.on("thread/turns/list", (params) => {
-    pageCalls += 1;
-    const cursor = String(params.cursor ?? "");
-    if (cursor === "page-0") {
-      return {
-        data: [
-          {
-            id: "old-job-turn",
-            status: "completed",
-            itemsView: "full",
-            items: [
-              {
-                id: "old-job-item",
-                turnId: "old-job-turn",
-                type: "steering",
-                text: [
-                  '<job-notification job_id="j1" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="900" exit_code="0">',
-                  "Job j1 completed.",
-                  "excerpt:",
-                  "older-clipped-needle-in-raw-disclosure",
-                  "tail-output-padding ".repeat(40),
-                  "</job-notification>",
-                ].join("\n"),
-                position: { entry: 2, item: 0 },
-              },
-            ],
-          },
-        ],
-        nextCursor: "page-1",
-      };
+test.each([
+  { hasLoadedPreview: false, label: "without a loaded preview match" },
+  { hasLoadedPreview: true, label: "even when a loaded reply already matches" },
+] as const)(
+  "Search older messages stops on an older clipped job notification $label and hands off its itemId",
+  async ({ hasLoadedPreview }) => {
+    const user = userEvent.setup();
+    const client = connectReadyFakeClient();
+    let pageCalls = 0;
+    const recentTurn: Turn = {
+      id: "recent",
+      status: "completed",
+      itemsView: "full",
+      items: [
+        {
+          id: "recent-item",
+          turnId: "recent",
+          type: "agentMessage",
+          text: hasLoadedPreview ? "recent reply mentioning older-clipped-needle" : "recent summary without needle",
+          status: "completed",
+          position: { entry: 5, item: 0 },
+        },
+      ],
+    };
+    scriptPagedSession(client, [recentTurn], ["page-0", "page-1"]);
+    client.on("thread/turns/list", (params) => {
+      pageCalls += 1;
+      const cursor = String(params.cursor ?? "");
+      if (cursor === "page-0") {
+        return {
+          data: [
+            {
+              id: "old-job-turn",
+              status: "completed",
+              itemsView: "full",
+              items: [
+                {
+                  id: "old-job-item",
+                  turnId: "old-job-turn",
+                  type: "steering",
+                  text: [
+                    '<job-notification job_id="j1" event="completed" job_type="shell" status="completed" reason="exit_zero" output_bytes="900" exit_code="0">',
+                    "Job j1 completed.",
+                    "excerpt:",
+                    "older-clipped-needle-in-raw-disclosure",
+                    "tail-output-padding ".repeat(40),
+                    "</job-notification>",
+                  ].join("\n"),
+                  position: { entry: 2, item: 0 },
+                },
+              ],
+            },
+          ],
+          nextCursor: "page-1",
+        };
+      }
+      return { data: [wireTurn("older-turn", "unrelated older turn")], nextCursor: undefined };
+    });
+    await hydrateFocusedSession();
+    const request = renderHook(() => useFindRequest(REF, PANE_ID));
+
+    render(
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>,
+    );
+
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), "older-clipped-needle");
+    expect(paletteRowsOfKind("insession")).toHaveLength(hasLoadedPreview ? 1 : 0);
+    expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
+    expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+
+    await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
+    await waitFor(() => expect(paletteRowsOfKind("findInSession")).toHaveLength(1));
+    await waitFor(() => expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-busy")).not.toBe("true"));
+    expect(pageCalls).toBe(1);
+    expect(paletteRowsOfKind("insession")).toHaveLength(hasLoadedPreview ? 1 : 0);
+
+    await user.click(paletteRowsOfKind("findInSession")[0] as HTMLElement);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(request.result.current).toMatchObject({
+      query: "older-clipped-needle",
+      target: PANE_ID,
+      itemId: "old-job-item",
+    });
+
+    if (hasLoadedPreview) {
+      act(() => openPalette());
+      await user.type(screen.getByRole("combobox"), "older-clipped-needle");
+      expect(paletteRowsOfKind("insession")).toHaveLength(1);
+      await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);
+      expect(request.result.current).toMatchObject({
+        query: "older-clipped-needle",
+        target: PANE_ID,
+        itemId: "recent-item",
+      });
     }
-    return { data: [wireTurn("older-turn", "unrelated older turn")], nextCursor: undefined };
-  });
-  await hydrateFocusedSession();
-  const request = renderHook(() => useFindRequest(REF, PANE_ID));
-
-  render(
-    <NeedsYouProvider>
-      <CommandPalette />
-    </NeedsYouProvider>,
-  );
-
-  act(() => openPalette());
-  await user.type(screen.getByRole("combobox"), "older-clipped-needle");
-  expect(paletteRowsOfKind("insession")).toHaveLength(0);
-  expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
-  expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
-
-  await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
-  await waitFor(() => expect(paletteRowsOfKind("findInSession")).toHaveLength(1));
-  await waitFor(() => expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-busy")).not.toBe("true"));
-  expect(pageCalls).toBe(1);
-
-  await user.click(paletteRowsOfKind("findInSession")[0] as HTMLElement);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(request.result.current).toMatchObject({ query: "older-clipped-needle", target: PANE_ID });
-});
+  },
+);
