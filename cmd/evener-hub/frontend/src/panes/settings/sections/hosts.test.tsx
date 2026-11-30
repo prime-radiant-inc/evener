@@ -3892,3 +3892,119 @@ test("DeployDialog offers Connect and plan alongside Plan legacy SSH upgrade for
   await waitFor(() => expect(attachCalls).toBe(1));
   await waitFor(() => expect(within(dialog).getByText("/Users/jesse/.local/bin/evener")).toBeTruthy());
 });
+
+test("update-controller heal uses the controller default channel even after selecting another channel in Updates", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const checkChannels: string[] = [];
+  const upgradeRequested: string[] = [];
+
+  // Simulate an operator inspecting Release in Settings -> Hub -> Updates on a snapshot controller.
+  hubUpdateStore.getState().setChannel("release");
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5max.ts.net",
+        attached: false,
+        lastAttachDiagnostic: {
+          code: "protocol-newer",
+          summary: 'host "m5max" speaks a newer AppWire protocol than this controller',
+          heal: { kind: "update-controller" },
+        },
+      }),
+    ],
+  }));
+  fake.on("evener/update/check", (params) => {
+    checkChannels.push(params.channel ?? "");
+    return {
+      channel: "snapshot",
+      buildChannel: "snapshot",
+      currentVersion: "0.3.34",
+      currentCommit: "aaa1111",
+      latestVersion: "0.3.35-dev",
+      latestCommit: "bbb2222",
+      updateAvailable: true,
+      installAvailable: true,
+      applicable: true,
+      restartPending: false,
+      restartSupported: true,
+      startedAt: "2026-11-30T00:00:00Z",
+      installTargetMatchesLaunch: true,
+    };
+  });
+  fake.on("evener/upgrade", (params) => {
+    upgradeRequested.push(params.requested ?? "");
+    return {
+      release: "v0.3.35-dev",
+      channel: "snapshot",
+      url: "https://example.test/evener.tar.gz",
+      archive: "evener.tar.gz",
+      prefix: "/usr/local",
+      binDir: "/usr/local/bin",
+      shareBinDir: "/usr/local/share/evener/bin",
+      installed: ["/usr/local/bin/evener"],
+      restartMessage: "installed",
+    };
+  });
+  fake.on("evener/hub/restart", () => ({
+    restarting: true,
+    incarnation: "inc-old",
+    currentVersion: "0.3.34",
+    targetVersion: "0.3.35-dev",
+  }));
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
+
+  await waitFor(() => expect(upgradeRequested).toEqual([""]));
+  expect(checkChannels).toEqual([""]);
+});
+
+test("removed host sheet keeps its historical failure summary visible without rendering heal buttons", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5max.ts.net",
+        attached: false,
+        removed: true,
+        generation: 4,
+        incarnationId: "inc-4",
+      }),
+    ],
+  }));
+  fake.on("evener/host/operations", () => ({
+    operations: [
+      {
+        id: "op-removed-mismatch",
+        clientOperationId: "client-removed-mismatch",
+        host: "m5max",
+        kind: "restart",
+        state: "failed",
+        generation: 4,
+        incarnationId: "inc-4",
+        hostRemoved: true,
+        createdAt: "2026-11-30T10:00:00Z",
+        updatedAt: "2026-11-30T10:01:00Z",
+        result: {
+          ok: false,
+          message: "path mismatch before removal",
+          diagnostic: {
+            code: "evener-path-mismatch",
+            summary: "path mismatch before removal",
+            heal: { kind: "adopt-running-path", targetPath: "/Users/jesse/.local/bin/evener" },
+          },
+        },
+      },
+    ],
+  }));
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await waitFor(() => expect(within(sheet).getByText("path mismatch before removal")).toBeTruthy());
+  expect(within(sheet).queryByRole("button", { name: "Adopt running path" })).toBeNull();
+});

@@ -2706,11 +2706,15 @@ func TestManagedDarwinOwnerResolvesBareArgvViaMappedTxt(t *testing.T) {
 		}
 	})
 
-	t.Run("mismatched Darwin mapped txt refuses without falling back to SSH PATH", func(t *testing.T) {
+	t.Run("mismatched Darwin mapped txt returns ExecutableMismatchError without falling back to SSH PATH", func(t *testing.T) {
 		m := newTestManager(t, testRegistry(t, host), buildRunner("/opt/other/evener"), Options{})
 		_, err := m.resolveDarwinOwner(context.Background(), host, Preflight{OS: "darwin", UID: "501"}, report)
-		if !errors.Is(err, errOwnerSelectionMismatch) {
-			t.Fatalf("resolveDarwinOwner(mismatched lsof txt) = %v, want errOwnerSelectionMismatch", err)
+		var mismatch *ExecutableMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("resolveDarwinOwner(mismatched lsof txt) = %v, want *ExecutableMismatchError", err)
+		}
+		if mismatch.RunningPath != "/opt/other/evener" || mismatch.ResolvedRunningPath != "/opt/other/evener" {
+			t.Fatalf("mismatch = (%q, %q), want (/opt/other/evener, /opt/other/evener)", mismatch.RunningPath, mismatch.ResolvedRunningPath)
 		}
 	})
 }

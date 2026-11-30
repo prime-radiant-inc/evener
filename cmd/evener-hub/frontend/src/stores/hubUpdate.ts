@@ -35,7 +35,7 @@ export const RESTART_POLL_MS = 1000;
 export const RESTART_TIMEOUT_MS = 30_000;
 
 export interface HubUpdateStoreState extends HubUpdateState {
-  setChannel(channel: UpdateChannel): void;
+  setChannel(channel: UpdateChannel | null): void;
   runCheck(): Promise<void>;
   install(): Promise<void>;
   installAndRestart(): Promise<void>;

@@ -309,7 +309,7 @@ func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, f
 	}
 	var verifiedBareLaunchArgv []string
 	if !path.IsAbs(argv[0]) && !strings.Contains(argv[0], "/") {
-		verifiedExe, procErr := m.verifyDarwinBareExecutable(ctx, host, pid)
+		verifiedExe, procErr := m.verifyDarwinBareExecutable(ctx, host, pid, argv[0])
 		switch {
 		case procErr == nil:
 			verifiedBareLaunchArgv = slices.Clone(argv)
@@ -502,7 +502,7 @@ func (m *Manager) darwinMappedExecutablePaths(ctx context.Context, host hostreg.
 // mapped executable vnode path even after atomic replacement. Prove a mapped
 // executable matches the confirmed install target and return the verified
 // absolute path for config inspection and relaunch.
-func (m *Manager) verifyDarwinBareExecutable(ctx context.Context, host hostreg.Host, pid string) (string, error) {
+func (m *Manager) verifyDarwinBareExecutable(ctx context.Context, host hostreg.Host, pid, argv0 string) (string, error) {
 	mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
 	if err != nil {
 		return "", err
@@ -513,6 +513,9 @@ func (m *Manager) verifyDarwinBareExecutable(ctx context.Context, host hostreg.H
 	}
 	matched := false
 	expectedBase := path.Base(expected)
+	argvBase := path.Base(argv0)
+	var uniqueCand string
+	ambiguous := false
 	for _, cand := range mapped {
 		if cand == expected {
 			matched = true
@@ -524,8 +527,36 @@ func (m *Manager) verifyDarwinBareExecutable(ctx context.Context, host hostreg.H
 				break
 			}
 		}
+		if path.Base(cand) == argvBase && cand != "/usr/lib/dyld" {
+			if uniqueCand != "" && uniqueCand != cand {
+				ambiguous = true
+			} else {
+				uniqueCand = cand
+			}
+		}
 	}
 	if !matched {
+		if uniqueCand != "" && !ambiguous {
+			actual := uniqueCand
+			if resolved, resolveErr := m.resolveRemotePath(ctx, host, uniqueCand); resolveErr == nil && path.IsAbs(resolved) {
+				actual = resolved
+			}
+			runningPath := m.discoverLaunchSymlinkForCanonical(ctx, host, argv0, actual)
+			if !path.IsAbs(runningPath) {
+				runningPath = actual
+			}
+			configuredPath := host.EvenerPath
+			if configuredPath == "" {
+				configuredPath = expected
+			}
+			return "", fmt.Errorf("%w: %w", ErrRestart, &ExecutableMismatchError{
+				Host:                   host.Name,
+				RunningPath:            runningPath,
+				ResolvedRunningPath:    actual,
+				ConfiguredPath:         configuredPath,
+				ResolvedConfiguredPath: expected,
+			})
+		}
 		return "", fmt.Errorf("%w: host %q running Darwin executable does not match configured target %q; refusing to restart it",
 			errOwnerSelectionMismatch, host.Name, expected)
 	}

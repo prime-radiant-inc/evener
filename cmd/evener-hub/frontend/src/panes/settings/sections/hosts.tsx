@@ -850,6 +850,10 @@ function HealActionButton({
     }
     setBusy(true);
     try {
+      // Always use the controller's default channel for host-initiated repairs
+      // so inspecting another channel in Settings -> Hub -> Updates cannot
+      // silently switch or downgrade the controller.
+      hubUpdateStore.getState().setChannel(null);
       await hubUpdateStore.getState().runCheck();
       const checked = hubUpdateStore.getState();
       if (checked.checkError !== null) {
@@ -1027,7 +1031,7 @@ function HostSheet({
   // toast: the person stays on the surface that can fix it.
   const [healError, setHealError] = useState<HostOpRefusal | null>(null);
   const renderHeal = (heal: HostHealAction | null): ReactNode =>
-    heal === null ? undefined : (
+    heal === null || row.removed ? undefined : (
       <HealActionButton
         row={row}
         heal={heal}
