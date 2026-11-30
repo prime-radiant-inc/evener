@@ -1491,3 +1491,172 @@ func TestOneShotLegacyUpgradeLeavesNoWedgedPendingState(t *testing.T) {
 		}
 	})
 }
+
+func TestLegacySystemdSpacedPrefixAndUnverifiableExecStart(t *testing.T) {
+	t.Run("linux systemd legacy hub under spaced prefix discovers, deploys, and restarts cleanly", func(t *testing.T) {
+		const spacedExe = "/opt/my prefix/bin/evener"
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", ConfigPath: "/srv/selected.toml"}
+		installed := false
+		restarted := false
+		stoppedReport := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-old")
+		stoppedReport.HubStateRoot = "/srv/state"
+		stoppedReport.State, stoppedReport.Reason, stoppedReport.Running = "stopped", "", nil
+		runningReport := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-new")
+		runningReport.HubStateRoot = "/srv/state"
+		runningReport.Running.HubStateRoot = "/srv/state"
+		runningReport.Running.PID = 5151
+		runningReport.Running.Version = buildinfo.Version()
+		runningReport.Running.StartedAt = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+
+		unitOld := fmt.Sprintf("Id=evener-hub.service\nMainPID=4242\nUser=dev\nExecStart={ path=%s ; argv[]=%s hub --config=/srv/selected.toml --addr=[::]:0 ; ignore_errors=no ; }\nWorkingDirectory=/srv\n", spacedExe, spacedExe)
+		unitNew := strings.ReplaceAll(unitOld, "MainPID=4242", "MainPID=5151")
+
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			if stdin != nil {
+				_, _ = io.Copy(io.Discard, stdin)
+			}
+			remote := sshRemoteCommand(argv)
+			switch {
+			case remote == serviceDefinitionRemote(supervisor{kind: supervisorSystemd, label: "evener-hub.service"}):
+				return []byte("1234 567\n"), nil
+			case strings.Contains(remote, "systemctl show --property=Environment --value"):
+				return nil, nil
+			case strings.Contains(remote, "systemctl show --property=User,EnvironmentFiles"):
+				return []byte("User=dev\nEnvironmentFiles=\nPassEnvironment=\nUnsetEnvironment=\nSetLoginEnvironment=yes\n"), nil
+			case strings.Contains(remote, "getent passwd"):
+				return []byte("/home/dev\n"), nil
+			case strings.Contains(remote, "hub endpoint --json"):
+				if restarted {
+					return []byte(mustOwnerJSON(t, runningReport)), nil
+				}
+				return []byte(mustOwnerJSON(t, stoppedReport)), nil
+			case strings.Contains(remote, "launch-check"):
+				if installed {
+					return launchContract(buildinfo.Version()), nil
+				}
+				return []byte(fmt.Sprintf(`{"protocol":%q,"version":"oldsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
+			case strings.Contains(remote, "test -d"), strings.Contains(remote, "if test -e"):
+				return nil, nil
+			case strings.Contains(remote, "cat >"):
+				installed = true
+				return nil, nil
+			case strings.Contains(remote, "/environ"):
+				return []byte("HOME=/home/dev\x00"), nil
+			case strings.Contains(remote, "systemctl restart"):
+				restarted = true
+				return nil, nil
+			case strings.Contains(remote, "/proc/locks"), strings.Contains(remote, "fdinfo"):
+				if restarted {
+					return []byte("5151"), nil
+				}
+				return []byte("4242"), nil
+			case strings.Contains(remote, "boot_id"):
+				if restarted {
+					return []byte("kernel-boot\n12600\n"), nil
+				}
+				return []byte("kernel-boot\n12500\n"), nil
+			case strings.Contains(remote, "ps -A -o pid=,user=,command="):
+				return []byte("4242 dev " + spacedExe + " hub --config=/srv/selected.toml --addr=[::]:0\n"), nil
+			case strings.Contains(remote, "ps -o user="):
+				return []byte("dev\n"), nil
+			case strings.Contains(remote, "/cmdline"):
+				return []byte(spacedExe + "\x00hub\x00--config=/srv/selected.toml\x00--addr=[::]:0\x00"), nil
+			case strings.Contains(remote, "/cwd"):
+				return []byte("/srv\n"), nil
+			case strings.Contains(remote, "evener_resolve"):
+				return []byte(spacedExe + "\n"), nil
+			case strings.Contains(remote, "systemctl list-units --type=service"):
+				return []byte("evener-hub.service loaded active running Evener Hub\n"), nil
+			case strings.Contains(remote, "systemctl --user list-units"):
+				return []byte(""), nil
+			case strings.Contains(remote, "systemctl show --property=Id,MainPID"):
+				if restarted {
+					return []byte(unitNew), nil
+				}
+				return []byte(unitOld), nil
+			case strings.Contains(remote, "pwd -P"):
+				return []byte("/srv\n"), nil
+			case strings.Contains(remote, "cat /proc/"):
+				return []byte("0::/system.slice/evener-hub.service\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		reg := testRegistry(t, host)
+		host, _ = reg.Get(host.Name)
+		m := newTestManager(t, reg, fr, Options{
+			controllerVersionOverride: buildinfo.Version(),
+			BuildBinary:               writeStageBinary,
+			sleep:                     func(context.Context, time.Duration) error { return nil },
+		})
+
+		discovered := m.DiscoverLegacyRunningTarget(t.Context(), host, Preflight{OS: "linux"})
+		if discovered != spacedExe {
+			t.Fatalf("DiscoverLegacyRunningTarget = %q, want %q", discovered, spacedExe)
+		}
+		_, afterFacts, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, true, nil, nil, DeployTargetSpec{
+			TargetPath:             discovered,
+			ExpectedVersion:        buildinfo.Version(),
+			SkipOwnerProbe:         true,
+			AllowLegacyPredecessor: true,
+		})
+		if err != nil || !installed {
+			t.Fatalf("DeployForOperationWithSpec spaced systemd = (err=%v, installed=%t), want nil and installed", err, installed)
+		}
+		res, err := m.RestartLegacyWithResultForOperation(t.Context(), host, afterFacts, nil)
+		if err != nil || !restarted || res.StartedAt.IsZero() {
+			t.Fatalf("RestartLegacyWithResultForOperation spaced systemd = (%+v, err=%v, restarted=%t), want completed restart", res, err, restarted)
+		}
+	})
+
+	t.Run("unverifiable systemd ExecStart refuses before replacing the binary on disk", func(t *testing.T) {
+		const target = "/opt/evener/bin/evener"
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: target, ConfigPath: "/srv/my config.toml"}
+		writes := 0
+		badUnit := "Id=evener-hub.service\nMainPID=4242\nUser=dev\nExecStart={ path=/opt/evener/bin/evener ; argv[]=/opt/evener/bin/evener hub --config=/srv/my config.toml ; ignore_errors=no ; }\nWorkingDirectory=/srv\n"
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			if stdin != nil {
+				_, _ = io.Copy(io.Discard, stdin)
+			}
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "launch-check"):
+				return []byte(fmt.Sprintf(`{"protocol":%q,"version":"oldsha","launch_flags":["api-log"]}`, appwire.ProtocolVersion)), nil
+			case strings.Contains(remote, "test -d"), strings.Contains(remote, "if test -e"):
+				return nil, nil
+			case strings.Contains(remote, "cat >"):
+				writes++
+				return nil, nil
+			case strings.Contains(remote, "systemctl list-units --type=service"):
+				return []byte("evener-hub.service loaded active running Evener Hub\n"), nil
+			case strings.Contains(remote, "systemctl --user list-units"):
+				return []byte(""), nil
+			case strings.Contains(remote, "systemctl show --property=Id,MainPID"):
+				return []byte(badUnit), nil
+			case strings.Contains(remote, "ps -o user="):
+				return []byte("dev\n"), nil
+			case strings.Contains(remote, "/cmdline"):
+				return []byte(target + "\x00hub\x00--config=/srv/my config.toml\x00"), nil
+			case strings.Contains(remote, "/cwd"):
+				return []byte("/srv\n"), nil
+			case strings.Contains(remote, "evener_resolve"):
+				return []byte(target + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{
+			controllerVersionOverride: "newsha",
+			BuildBinary:               writeStageBinary,
+		})
+		_, _, err := m.DeployForOperationWithSpec(t.Context(), host, Preflight{OS: "linux", Arch: "amd64", Home: "/home/dev"}, true, nil, nil, DeployTargetSpec{
+			TargetPath:             target,
+			ExpectedVersion:        "newsha",
+			SkipOwnerProbe:         true,
+			AllowLegacyPredecessor: true,
+		})
+		if !errors.Is(err, errOwnerEvidence) || writes != 0 {
+			t.Fatalf("unverifiable systemd ExecStart = (err=%v, writes=%d), want errOwnerEvidence and 0 writes", err, writes)
+		}
+	})
+}

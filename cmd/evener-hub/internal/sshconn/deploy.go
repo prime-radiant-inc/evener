@@ -423,6 +423,11 @@ func (m *Manager) deployWithSpec(ctx context.Context, host hostreg.Host, facts P
 		if err := m.refuseNewerInstalledProtocol(ctx, host, target); err != nil {
 			return err
 		}
+		if spec.AllowLegacyPredecessor && facts.OS == "linux" {
+			if err := m.checkLegacySystemdExecStart(ctx, host, target); err != nil {
+				return err
+			}
+		}
 		if beforeWrite != nil {
 			return beforeWrite(target)
 		}
@@ -471,6 +476,73 @@ func (m *Manager) refuseNewerInstalledProtocol(ctx context.Context, host hostreg
 	if err == nil && described.HubEndpointSchema > hubendpoint.SchemaVersion {
 		return fmt.Errorf("%w: host %q's installed executable reports hub endpoint schema %d, newer than this controller's schema %d; update the controller instead of downgrading the host",
 			ErrHostProtocolNewer, host.Name, described.HubEndpointSchema, hubendpoint.SchemaVersion)
+	}
+	return nil
+}
+
+// checkLegacySystemdExecStart checks before replacing a legacy binary on Linux
+// that any live systemd hub unit running target has an unambiguously verifiable
+// ExecStart definition, so an unverifiable unit refuses before overwriting disk.
+func (m *Manager) checkLegacySystemdExecStart(ctx context.Context, host hostreg.Host, target string) error {
+	if target == "" {
+		return nil
+	}
+	wantCanonical, err := m.resolveRemotePath(ctx, host, target)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil //nolint:nilerr // target absent or unresolved before install; let the deploy path handle it
+	}
+	for _, scope := range []struct {
+		kind    supervisorKind
+		command string
+	}{
+		{supervisorSystemd, systemctlListUnits},
+		{supervisorSystemdUser, systemctlListUnitsUser},
+	} {
+		listOut, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, scope.command), nil)
+		if err != nil {
+			continue
+		}
+		live, _ := parseSystemdHubs(listOut)
+		for _, label := range live {
+			showOut, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, supervisorShowRemote(supervisor{kind: scope.kind, label: label})), nil)
+			if err != nil {
+				continue
+			}
+			fields := map[string]string{}
+			for line := range strings.SplitSeq(strings.TrimSuffix(string(showOut), "\n"), "\n") {
+				if key, value, ok := strings.Cut(line, "="); ok {
+					fields[key] = value
+				}
+			}
+			pid := fields["MainPID"]
+			if !isNumericUID(pid) || pid == "0" {
+				continue
+			}
+			if err := m.checkHubOwner(ctx, host, pid); err != nil {
+				continue
+			}
+			argv, err := m.recoverHubArgvRaw(ctx, host, pid)
+			if err != nil {
+				continue
+			}
+			exe := argv[0]
+			if !path.IsAbs(exe) {
+				exe, err = m.procExePath(ctx, host, pid)
+				if err != nil {
+					continue
+				}
+			}
+			actualCanonical, err := m.resolveRemotePath(ctx, host, exe)
+			if err != nil || actualCanonical != wantCanonical {
+				continue
+			}
+			if _, err := corroborateSystemdExecStart(showOut, fields, argv); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

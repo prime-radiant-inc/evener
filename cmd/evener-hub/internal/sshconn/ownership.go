@@ -894,24 +894,9 @@ func (m *Manager) supervisorForOwner(ctx context.Context, host hostreg.Host, pid
 		if fields["MainPID"] != pid {
 			continue
 		}
-		if strings.Count(fields["ExecStart"], "{ path=") != 1 {
-			return supervisor{}, nil, fmt.Errorf("%w: service executable association is ambiguous", errOwnerEvidence)
-		}
-		// systemctl's formatted argv is not a general shell serialization. Accept
-		// only an exact corroboration of the independently recovered NUL argv with
-		// simple words. Refuse ambiguous formatting instead of inventing boundaries.
-		for _, arg := range argv {
-			if strings.ContainsAny(arg, " \t\r\n\\\"';$") {
-				return supervisor{}, nil, fmt.Errorf("%w: service argv formatting is ambiguous", errOwnerEvidence)
-			}
-		}
-		_, definitionArgv, err := serviceWords(out)
+		definitionArgv, err := corroborateSystemdExecStart(out, fields, argv)
 		if err != nil {
 			return supervisor{}, nil, err
-		}
-		definitionPrefix := "{ path=" + definitionArgv[0] + " ; argv[]=" + strings.Join(definitionArgv, " ") + " ; "
-		if !strings.HasPrefix(fields["ExecStart"], definitionPrefix) {
-			return supervisor{}, nil, fmt.Errorf("%w: service argv formatting is ambiguous", errOwnerEvidence)
 		}
 		argvMatches := m.supervisorArgvMatches(ctx, host, pid, argv, definitionArgv, report, env, false)
 		if pid == "0" && !argvMatches {
