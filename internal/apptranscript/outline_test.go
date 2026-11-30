@@ -278,12 +278,14 @@ func TestStripToOutlineCommandArgumentsAndOutput(t *testing.T) {
 
 func TestStripToOutlineAskUserKeepsLargerArguments(t *testing.T) {
 	questions := make([]map[string]any, 0, 2)
-	questions = append(questions, map[string]any{
-		"header":   "Deploy",
-		"question": "Ship it?",
-		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
-	})
-	questions = append(questions, map[string]any{"header": "Notify", "question": "Tell the team?"})
+	questions = append(questions,
+		map[string]any{
+			"header":   "Deploy",
+			"question": "Ship it?",
+			"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+		},
+		map[string]any{"header": "Notify", "question": "Tell the team?"},
+	)
 	encoded, err := json.Marshal(map[string]any{"questions": questions, "padding": strings.Repeat("p", 3<<10)})
 	if err != nil {
 		t.Fatal(err)

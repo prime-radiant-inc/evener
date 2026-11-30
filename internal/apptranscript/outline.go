@@ -62,7 +62,7 @@ func ExtractOutlineMeta(item appwire.ThreadItem) *appwire.ThreadItemOutlineMeta 
 		headers, routine := notificationHeaders(item.Text)
 		if len(headers) > 0 {
 			meta.NotificationHeaders = headers
-			meta.RoutineNotification = boolPointer(routine)
+			meta.RoutineNotification = new(routine)
 		}
 	case "commandExecution":
 		extractCommandOutlineMeta(meta, item)
@@ -155,7 +155,7 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 		}
 	case "task_list":
 		mutation := taskListMutates(args)
-		meta.TaskMutation = boolPointer(mutation)
+		meta.TaskMutation = new(mutation)
 		meta.TaskSummary = taskSummary(item, args)
 	case "delegate", "delegate_send":
 		meta.Delegate = outlineDelegate(item, args)
@@ -171,7 +171,7 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 		if len(records) > 0 {
 			meta.WatchRecords = records
 			meta.WatchSummary = summary
-			meta.WatchHasBody = boolPointer(hasBody)
+			meta.WatchHasBody = new(hasBody)
 		}
 	}
 	if len(meta.OutputImagePaths) == 0 {
@@ -280,7 +280,7 @@ func stripSteeringToOutline(item appwire.ThreadItem) appwire.ThreadItem {
 	headers, routine := notificationHeaders(original)
 	if len(headers) > 0 {
 		item.OutlineMeta = &appwire.ThreadItemOutlineMeta{
-			RoutineNotification: boolPointer(routine),
+			RoutineNotification: new(routine),
 			NotificationHeaders: headers,
 		}
 		item.Text = ""
@@ -313,9 +313,7 @@ func stripSystemMessageToOutline(item appwire.ThreadItem) appwire.ThreadItem {
 	}
 	item.BodyOmitted = true
 	item.BodyBytes = len(text)
-	if len(raw) > item.BodyBytes {
-		item.BodyBytes = len(raw)
-	}
+	item.BodyBytes = max(item.BodyBytes, len(raw))
 	if meta := ExtractOutlineMeta(appwire.ThreadItem{
 		Type:      item.Type,
 		EventKind: item.EventKind,
@@ -351,12 +349,7 @@ func stripCommandToOutline(item appwire.ThreadItem) appwire.ThreadItem {
 	if stripped {
 		item.BodyOmitted = true
 		item.BodyBytes = originalArgs
-		if originalOutput > item.BodyBytes {
-			item.BodyBytes = originalOutput
-		}
-		if originalRaw > item.BodyBytes {
-			item.BodyBytes = originalRaw
-		}
+		item.BodyBytes = max(item.BodyBytes, originalOutput, originalRaw)
 	}
 	if meta != nil {
 		item.OutlineMeta = meta
@@ -533,7 +526,7 @@ func patchTargets(args map[string]any) string {
 	var targets []string
 	for line := range strings.SplitSeq(patch, "\n") {
 		match := patchFileHeader.FindStringSubmatch(line)
-		if match == nil || seen[match[1]] {
+		if len(match) < 2 || seen[match[1]] {
 			continue
 		}
 		seen[match[1]] = true
@@ -984,17 +977,13 @@ func markdownPlain(line string) string {
 }
 
 func firstLine(text string) string {
-	if index := strings.IndexByte(text, '\n'); index >= 0 {
-		return text[:index]
-	}
-	return text
+	line, _, _ := strings.Cut(text, "\n")
+	return line
 }
 
 func lastLine(text string) string {
-	if index := strings.LastIndexByte(text, '\n'); index >= 0 {
-		return text[index+1:]
-	}
-	return text
+	_, line, _ := strings.CutLast(text, "\n")
+	return line
 }
 
 func joinDetail(target, detail string) string {
@@ -1052,5 +1041,3 @@ func clipRunes(text string, limit int) string {
 func clipBytes(text string, limit int) string {
 	return truncateUTF8(strings.TrimSpace(text), limit)
 }
-
-func boolPointer(value bool) *bool { return &value }
