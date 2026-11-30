@@ -3696,9 +3696,10 @@ func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
 				return &appwire.Client{}, true
 			},
 		})
-		m.cfg.planDeploySource = func(_, _ string) hostTargetSource {
-			return hostTargetSource{Channel: "snapshot", CanPush: false}
-		}
+		origChannel := buildinfo.Channel
+		t.Cleanup(func() { buildinfo.Channel = origChannel })
+		buildinfo.Channel = "snapshot"
+		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
 		m.cfg.checkChannelTip = func(_ context.Context, channel string) (string, error) {
 			if channel != "snapshot" {
 				return "", fmt.Errorf("unexpected channel %q", channel)
