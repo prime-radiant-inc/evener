@@ -138,7 +138,7 @@ type PaletteItem =
   | { kind: "live" | "past"; row: GroupedSearchRow }
   | { kind: "insession"; match: InSessionMatch }
   | { kind: "findInSession"; query: string }
-  | { kind: "searchOlder"; searching: boolean; disabled: boolean }
+  | { kind: "searchOlder"; status: "idle" | "searching" | "unavailable" }
   | { kind: "command"; command: ScopedCommand }
   | { kind: "arg"; item: CommandArgsEnumItem }
   // UX fix: the empty-query view's needs-you list (Mod+J's palette-visible
@@ -205,7 +205,10 @@ function hasMatchBeforeBoundary(
   let matchedBeforeBoundaryItem = false;
   for (const turn of thread.turns) {
     for (const item of turn.items) {
-      if (item.id === boundary.boundaryItemId) sawBoundaryItem = true;
+      if (item.id === boundary.boundaryItemId) {
+        sawBoundaryItem = true;
+        if (matchedBeforeBoundaryItem) return true;
+      }
       if (!matchedIds.has(item.id)) continue;
       if (boundary.boundaryPosition !== null && item.position !== undefined) {
         if (comparePositions(item.position, boundary.boundaryPosition) < 0) return true;
@@ -214,7 +217,7 @@ function hasMatchBeforeBoundary(
       }
     }
   }
-  return sawBoundaryItem && matchedBeforeBoundaryItem;
+  return false;
 }
 
 interface ResultsView {
@@ -646,22 +649,16 @@ function PaletteBody({
   const olderSearchSettled = !seekingOlder || olderSearchMatched || historyEnded;
 
   useEffect(() => {
-    if (olderSearch !== null && (!paletteOpen || mode !== "search" || olderSearch.query !== trimmedQuery)) {
-      setOlderSearch(null);
-    }
-  }, [olderSearch, paletteOpen, mode, trimmedQuery]);
-
-  useEffect(() => {
-    if (!seekingOlder) return;
-    if (olderSearchMatched) {
-      userMovedRef.current = false;
+    if (olderSearch === null) return;
+    if (!seekingOlder || historyEnded) {
       setOlderSearch(null);
       return;
     }
-    if (historyEnded) {
+    if (olderSearchMatched) {
+      userMovedRef.current = false;
       setOlderSearch(null);
     }
-  }, [seekingOlder, olderSearchMatched, historyEnded]);
+  }, [olderSearch, seekingOlder, olderSearchMatched, historyEnded]);
 
   useOlderSearchDemand({
     active: seekingOlder,
@@ -910,11 +907,11 @@ function PaletteBody({
       return;
     }
     if (item.kind === "searchOlder") {
-      if (item.disabled) {
+      if (item.status === "unavailable") {
         if (olderError) setError(olderError);
         return;
       }
-      if (item.searching || !hasOlder || !trimmedQuery) return;
+      if (item.status === "searching" || !hasOlder || !trimmedQuery) return;
       setError(null);
       setOlderSearch(captureOlderSearchBoundary(activeThread, trimmedQuery, olderPageKey));
       inputRef.current?.focus();
@@ -1050,6 +1047,7 @@ function PaletteBody({
     }
   }
 
+  const dangerNotice = error ?? (seekingOlder && olderPermanent ? olderError : null);
   const activeId = activeIndex >= 0 && activeIndex < view.items.length ? `palette-row-${activeIndex}` : undefined;
   const placeholder = selectedCommand?.args
     ? selectedCommand.args.placeholder
@@ -1094,10 +1092,7 @@ function PaletteBody({
         }}
         onKeyDown={onKeyDown}
       />
-      {error && <InlineNotice tone="danger">{error}</InlineNotice>}
-      {seekingOlder && olderPermanent && olderError && olderError !== error && (
-        <InlineNotice tone="danger">{olderError}</InlineNotice>
-      )}
+      {dangerNotice && <InlineNotice tone="danger">{dangerNotice}</InlineNotice>}
       <div className={CLASS.results} id="palette-results" role="listbox" aria-label="Palette results">
         {renderResults({
           mode,
@@ -1358,7 +1353,10 @@ function buildView(args: {
       for (const match of inSessionMatches) push({ kind: "insession", match });
       if (showFindInSessionRow) push({ kind: "findInSession", query: trimmed });
       if (hasOlder) {
-        push({ kind: "searchOlder", searching: seekingOlder && !olderPermanent, disabled: olderPermanent });
+        let status: "idle" | "searching" | "unavailable" = "idle";
+        if (olderPermanent) status = "unavailable";
+        else if (seekingOlder) status = "searching";
+        push({ kind: "searchOlder", status });
       }
     }
     return { entries, items };
@@ -1513,7 +1511,7 @@ function Row({
     (item.kind === "command" && item.command.unavailableReason !== undefined) ||
     (item.kind === "handoff" && !item.hasFocusedSession) ||
     (item.kind === "needsYou" && !item.choice.selectable) ||
-    (item.kind === "searchOlder" && item.disabled);
+    (item.kind === "searchOlder" && item.status === "unavailable");
   const nested = item.kind === "past" && item.row.nested;
   const indirect = item.kind === "past" && item.row.indirect;
   const className = [
@@ -1537,7 +1535,7 @@ function Row({
       data-indirect={indirect || undefined}
       aria-selected={active}
       aria-disabled={unavailable || undefined}
-      aria-busy={item.kind === "searchOlder" && item.searching ? "true" : undefined}
+      aria-busy={item.kind === "searchOlder" && item.status === "searching" ? "true" : undefined}
       onClick={() => onActivate(index)}
     >
       <RowContent item={item} query={query} />
@@ -1636,9 +1634,9 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
           ↑
         </span>
         <span className={CLASS.title}>
-          {item.searching ? "Searching older messages…" : "Search older messages in this session"}
+          {item.status === "searching" ? "Searching older messages…" : "Search older messages in this session"}
         </span>
-        {item.disabled && <span className={CLASS.unavailable}>unavailable</span>}
+        {item.status === "unavailable" && <span className={CLASS.unavailable}>unavailable</span>}
       </>
     );
   }
