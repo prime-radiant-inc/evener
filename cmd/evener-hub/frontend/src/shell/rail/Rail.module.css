@@ -63,7 +63,7 @@
   container: railheader / inline-size;
 }
 
-@media (any-pointer: coarse) {
+@media (max-width: 899px), (any-pointer: coarse) {
   .header {
     padding-top: var(--space-2);
   }

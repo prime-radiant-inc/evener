@@ -68,6 +68,7 @@ test("keeps the desktop shell full-bleed contract in AppShell.module.css", () =>
 test("anchors collapsed sidebar chips in top chrome without squeezing workspace bodies", () => {
   const dockedEdgeCss = readStrippedCss("../styles/dockedEdge.module.css");
   const railHostCss = readStrippedCss("./rail/RailHost.module.css");
+  const railCss = readStrippedCss("./rail/Rail.module.css");
   const activityBarCss = readStrippedCss("./activitybar/activitybar.module.css");
   const paneScaffoldCss = readStrippedCss("../widgets/panescaffold/panescaffold.module.css");
   const dockviewThemeCss = readStrippedCss("./dockview-theme.css");
@@ -82,6 +83,9 @@ test("anchors collapsed sidebar chips in top chrome without squeezing workspace 
   );
 
   expect(railHostCss).toMatch(/\.chipBar\s*\{[^}]*left:\s*0;/);
+  expect(railCss).toMatch(
+    /@media\s*\(max-width:\s*899px\),\s*\(any-pointer:\s*coarse\)\s*\{\s*\.header\s*\{[^}]*padding-top:\s*var\(--space-2\);/,
+  );
   expect(activityBarCss).toMatch(/\.chipBar\s*\{[^}]*right:\s*0;/);
 
   expect(appShellCss).toMatch(

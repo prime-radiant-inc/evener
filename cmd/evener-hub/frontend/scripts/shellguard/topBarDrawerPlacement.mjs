@@ -7,7 +7,15 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyViewport, closePage, connectPage, evaluate, navigateTo, openPage } from "../browserGuardCdp.mjs";
+import {
+  applyViewport,
+  clearViewportOverride,
+  closePage,
+  connectPage,
+  evaluate,
+  navigateTo,
+  openPage,
+} from "../browserGuardCdp.mjs";
 import { startBrowserGuard, waitForBrowserReady } from "../browserGuardProcess.mjs";
 
 const MOBILE_VIEWPORT = { width: 390, height: 844, mobile: true, touch: true };
@@ -238,6 +246,47 @@ export async function checkTopBarDrawerPlacement(endpoint, vitePort) {
       await settle(send);
     } catch (error) {
       failures.push(`session: ${error.message}`);
+    }
+    // Fine-pointer tablet-width window (820x800, no touch): controls use the
+    // 44px tap floor under max-width: 899px, so the expanded Board mark and
+    // collapsed topBar mark must keep the exact same (x=16, y=18) coordinates.
+    await clearViewportOverride(send);
+    await applyViewport(send, { width: 820, height: 800, mobile: false, touch: false });
+    await wait(send, `!!document.querySelector('[data-testid="board-split"][data-board="visible"] [data-testid="rail-mark"]')`);
+    await settle(send);
+    try {
+      const fineOpen = await evaluate(
+        send,
+        `(() => {
+          const r = document.querySelector('[data-testid="rail-mark"]')?.getBoundingClientRect();
+          return {
+            coarse: matchMedia('(any-pointer: coarse)').matches,
+            mark: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null,
+          };
+        })()`,
+      );
+      assert.equal(fineOpen.coarse, false, "820x800 desktop window must not match (any-pointer: coarse)");
+      await evaluate(send, `document.querySelector('[data-testid="board-column"] [data-testid="board-toggle"]').click()`);
+      await wait(send, `document.querySelector('[data-testid="board-split"]')?.getAttribute('data-board') === 'collapsed'`);
+      await settle(send);
+      const fineCollapsed = await evaluate(
+        send,
+        `(() => {
+          const r = document.querySelector('[data-testid="topbar-mark"]')?.getBoundingClientRect();
+          return r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null;
+        })()`,
+      );
+      console.log(`tablet split fine-pointer 820x800: ${JSON.stringify({ open: fineOpen.mark, collapsed: fineCollapsed })}`);
+      assert.ok(
+        fineOpen.mark &&
+          fineCollapsed &&
+          Math.abs(fineOpen.mark.left - MARK_ANCHOR_LEFT) <= 1 &&
+          Math.abs(fineCollapsed.left - fineOpen.mark.left) <= 1 &&
+          Math.abs(fineCollapsed.top - fineOpen.mark.top) <= 1,
+        `820x800 fine-pointer collapsed mark (${JSON.stringify(fineCollapsed)}) must match Board rail mark (${JSON.stringify(fineOpen.mark)})`,
+      );
+    } catch (error) {
+      failures.push(`fine-pointer tablet split: ${error.message}`);
     }
   } catch (error) {
     failures.push(`top bar placement: ${error.stack}`);
