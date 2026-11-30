@@ -13,7 +13,6 @@ import { paletteFor } from "../design/tokens";
 import { haptic } from "../haptics";
 import { workspaceSessionRef } from "../location";
 import { externalMarkdownLink } from "../markdownLinks";
-import { appGroupSharePort } from "../share/appGroupSharePort";
 import type { SharePort, WorkspaceShare } from "../share/sharePayload";
 import { Button } from "../sheet/Grouped";
 import { ErrorMessage, useColors } from "../ui";
@@ -97,8 +96,6 @@ export function HubWebView({
 	const { origin } = profile;
 	const { palette } = useColors();
 	const web = useRef<WebView<unknown>>(null);
-	const [defaultSharePort] = useState<SharePort>(() => appGroupSharePort());
-	const effectiveSharePort = sharePort ?? defaultSharePort;
 	const reportRoute = useRef(onPath);
 	reportRoute.current = onPath;
 	const [entryPath, setEntryPath] = useState(() => initialEntryPath(initialPath, origin, share));
@@ -195,10 +192,12 @@ export function HubWebView({
 			try {
 				deliveredShares.current.set(id, { hubId: share.hubId, path, hasFiles: true });
 				post({ type: "shareBegin", path, id, text, fileCount: files.length });
+				const port = sharePort ?? (await import("../share/appGroupSharePort")).appGroupSharePort();
+				if (cancelled || documentGenerationRef.current !== generation) return;
 				for (let index = 0; index < files.length; index += 1) {
 					const file = files[index];
 					if (!file) continue;
-					const prepared = await prepareSharedFile(file, effectiveSharePort, encodeSharedHeic);
+					const prepared = await prepareSharedFile(file, port, encodeSharedHeic);
 					// Cleanup cancelled this run and released its receipt already; a
 					// superseded prepare must post nothing into the live document.
 					if (cancelled || documentGenerationRef.current !== generation) return;
@@ -253,7 +252,7 @@ export function HubWebView({
 		shareTarget?.path,
 		initialPath,
 		profile.id,
-		effectiveSharePort,
+		sharePort,
 		encodeSharedHeic,
 	]);
 	useWorkspaceDocument(profile.id, readingDocument && bridgeReady && !error);
