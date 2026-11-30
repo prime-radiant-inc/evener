@@ -1054,6 +1054,49 @@ function assertMobileResult(result) {
 }
 
 const SIMULATED_KEYBOARD_INSET_PX = 300;
+const LANDSCAPE_KEYBOARD_INSET_PX = 200;
+
+async function measurePaletteWithKeyboardInset(send, dialogByTitleExpr, insetPx, { scrollOptionIntoView = false } = {}) {
+  return evaluate(
+    send,
+    `(async () => {
+      const dialogByTitle = ${dialogByTitleExpr};
+      const root = document.documentElement;
+      root.style.setProperty('--keyboard-inset', '${insetPx}px');
+      try {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const palette = dialogByTitle("Command palette");
+        const input = palette?.querySelector('[role="combobox"]');
+        const results = palette?.querySelector('#palette-results');
+        const option = palette?.querySelector('[role="option"]');
+        if (${Boolean(scrollOptionIntoView)}) {
+          option?.scrollIntoView({ block: 'nearest' });
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        }
+        const pr = palette?.getBoundingClientRect();
+        const ir = input?.getBoundingClientRect();
+        const rr = results?.getBoundingClientRect();
+        const or = option?.getBoundingClientRect();
+        const inputTarget = ir ? document.elementFromPoint(ir.left + ir.width / 2, ir.top + ir.height / 2) : null;
+        const optionTarget =
+          or && or.width > 0 && or.height > 0
+            ? document.elementFromPoint(or.left + or.width / 2, or.top + or.height / 2)
+            : null;
+        return {
+          viewportHeight: innerHeight,
+          palette: pr ? { top: pr.top, bottom: pr.bottom, left: pr.left, right: pr.right, height: pr.height } : null,
+          inputHit: Boolean(input && inputTarget && (inputTarget === input || input.contains(inputTarget))),
+          resultsHeight: rr ? rr.height : null,
+          optionHeight: or ? or.height : null,
+          optionHit: Boolean(option && optionTarget && (optionTarget === option || option.contains(optionTarget))),
+        };
+      } finally {
+        root.style.removeProperty('--keyboard-inset');
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }
+    })()`,
+  );
+}
 
 async function measurePhoneSearchPalette(page) {
   const { send } = page;
@@ -1105,33 +1148,7 @@ async function measurePhoneSearchPalette(page) {
     };
   })()`;
   const beforeToast = await evaluate(send, hitProbe);
-  const keyboardPalette = await evaluate(
-    send,
-    `(async () => {
-      const dialogByTitle = ${dialogByTitleExpr};
-      const root = document.documentElement;
-      root.style.setProperty('--keyboard-inset', '${SIMULATED_KEYBOARD_INSET_PX}px');
-      try {
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        const palette = dialogByTitle("Command palette");
-        const input = palette?.querySelector('[role="combobox"]');
-        const option = palette?.querySelector('[role="option"]');
-        const pr = palette?.getBoundingClientRect();
-        const ir = input?.getBoundingClientRect();
-        const or = option?.getBoundingClientRect();
-        const target = ir ? document.elementFromPoint(ir.left + ir.width / 2, ir.top + ir.height / 2) : null;
-        return {
-          viewportHeight: innerHeight,
-          palette: pr ? { top: pr.top, bottom: pr.bottom, left: pr.left, right: pr.right } : null,
-          inputHit: Boolean(input && target && (target === input || input.contains(target))),
-          optionHeight: or ? or.height : null,
-        };
-      } finally {
-        root.style.removeProperty('--keyboard-inset');
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      }
-    })()`,
-  );
+  const keyboardPalette = await measurePaletteWithKeyboardInset(send, dialogByTitleExpr, SIMULATED_KEYBOARD_INSET_PX);
   async function measureToast() {
     await evaluate(
       send,
@@ -1182,45 +1199,16 @@ async function measurePhoneSearchPalette(page) {
     "Command palette opened on 844x390 landscape phone",
   );
   await settleFiniteAnimations(send);
-  const landscapeKeyboardPalette = await evaluate(
+  const landscapeKeyboardPalette = await measurePaletteWithKeyboardInset(
     send,
-    `(async () => {
-      const dialogByTitle = ${dialogByTitleExpr};
-      const root = document.documentElement;
-      root.style.setProperty('--keyboard-inset', '200px');
-      try {
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        const palette = dialogByTitle("Command palette");
-        const results = palette?.querySelector('#palette-results');
-        const option = palette?.querySelector('[role="option"]');
-        option?.scrollIntoView({ block: 'nearest' });
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-        const pr = palette?.getBoundingClientRect();
-        const rr = results?.getBoundingClientRect();
-        const or = option?.getBoundingClientRect();
-        const hitTarget =
-          or && or.width > 0 && or.height > 0
-            ? document.elementFromPoint(or.left + or.width / 2, or.top + or.height / 2)
-            : null;
-        return {
-          viewportHeight: innerHeight,
-          palette: pr ? { top: pr.top, bottom: pr.bottom, height: pr.height } : null,
-          resultsHeight: rr ? rr.height : null,
-          optionHeight: or ? or.height : null,
-          optionTop: or ? or.top : null,
-          optionBottom: or ? or.bottom : null,
-          optionHit: Boolean(option && hitTarget && (hitTarget === option || option.contains(hitTarget))),
-        };
-      } finally {
-        root.style.removeProperty('--keyboard-inset');
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      }
-    })()`,
+    dialogByTitleExpr,
+    LANDSCAPE_KEYBOARD_INSET_PX,
+    { scrollOptionIntoView: true },
   );
   if (
     !landscapeKeyboardPalette?.palette ||
     landscapeKeyboardPalette.palette.top < -1 ||
-    landscapeKeyboardPalette.palette.bottom > landscapeKeyboardPalette.viewportHeight - 200 + 1 ||
+    landscapeKeyboardPalette.palette.bottom > landscapeKeyboardPalette.viewportHeight - LANDSCAPE_KEYBOARD_INSET_PX + 1 ||
     landscapeKeyboardPalette.resultsHeight === null ||
     landscapeKeyboardPalette.resultsHeight < 43 ||
     landscapeKeyboardPalette.optionHeight === null ||

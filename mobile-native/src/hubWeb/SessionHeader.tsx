@@ -94,12 +94,12 @@ interface HeaderProps {
 	onAction(id: string, action: HeaderAction): void;
 }
 
-const navTrailing: Record<string, readonly EdgeControl[]> = {
-	"false-false": emptyTrailing,
-	"false-true": searchTrailing,
-	"true-false": backTrailing,
-	"true-true": backSearchTrailing,
-};
+function navigationTrailing(back: boolean, search: boolean): readonly EdgeControl[] {
+	if (back && search) return backSearchTrailing;
+	if (back) return backTrailing;
+	if (search) return searchTrailing;
+	return emptyTrailing;
+}
 
 function edgeControls(
 	header: SessionHeaderState | null,
@@ -118,7 +118,7 @@ function edgeControls(
 		return { leading: "open", trailing: toolbar.search ? searchTrailing : emptyTrailing, needsYou: 0 };
 	return {
 		leading: toolbar.destination,
-		trailing: navTrailing[`${toolbar.back}-${toolbar.search === true}`] ?? emptyTrailing,
+		trailing: navigationTrailing(toolbar.back, toolbar.search === true),
 		needsYou: toolbar.needsYou,
 	};
 }
