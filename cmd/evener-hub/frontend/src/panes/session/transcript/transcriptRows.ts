@@ -33,9 +33,12 @@ import { asTurnError } from "./turnFailure";
 import "./tools";
 import { toolRendererFor } from "./toolRenderers";
 
-type ItemEntry = Extract<ProjectedEntry, { kind: "item" }>;
 type IntentEntry = Extract<ProjectedEntry, { kind: "intent" }>;
 type QuietWakeEntry = Extract<ProjectedEntry, { kind: "item" | "critical" | "thinking" }>;
+/** Every projected entry that carries an item, the shapes a system run or a
+ * tool run can absorb. A tool-repair notice is a `critical` entry, and the
+ * group renderer folds it into the run like any other notice. */
+type ItemBearingEntry = Exclude<ProjectedEntry, { kind: "intent" }>;
 
 /** Only the outer rows of adjacent tool calls leave space against prose. */
 export type ToolCardPosition = "only" | "first" | "middle" | "last";
@@ -66,7 +69,7 @@ export interface TranscriptToolRunRow extends RowTurnBase {
 export interface TranscriptSystemGroupRow extends RowTurnBase {
   readonly kind: "systemGroup";
   readonly items: readonly ItemModel[];
-  readonly entries: readonly ItemEntry[];
+  readonly entries: readonly ItemBearingEntry[];
   readonly disclosureKey: string;
 }
 
@@ -390,9 +393,9 @@ function planTurn(
   const laidOut = foldTurnEntries(turn);
   const positions = toolCardPositions(laidOut);
   const content: TranscriptBodyRow[] = [];
-  const entriesByItemId = new Map<string, ItemEntry>();
+  const entriesByItemId = new Map<string, ItemBearingEntry>();
   for (const entry of turn.entries) {
-    if (entry.kind === "item") entriesByItemId.set(entry.item.id, entry);
+    if (entry.kind !== "intent") entriesByItemId.set(entry.item.id, entry);
   }
 
   for (let index = 0; index < laidOut.length; index += 1) {
@@ -425,7 +428,7 @@ function planTurn(
       continue;
     }
     if (isSuppressedEntry(laid) || isZeroRenderEntry(laid, displayed.items)) continue;
-    if (laid.kind === "item" && laid.item.type === "systemMessage") {
+    if (laid.item.type === "systemMessage") {
       // SystemNoticeItem groups over the turn it is handed, and TurnBlock hands
       // it `shownTurn` (visibleItems only), so a hidden notice can neither join
       // nor break a visible notice's run.
@@ -472,13 +475,13 @@ function planTurn(
 }
 
 function systemGroupRow(
-  leader: ItemEntry,
+  leader: ItemBearingEntry,
   run: SystemRun,
   displayed: TurnModel,
   turnIndex: number,
-  entriesByItemId: ReadonlyMap<string, ItemEntry>,
+  entriesByItemId: ReadonlyMap<string, ItemBearingEntry>,
 ): TranscriptSystemGroupRow {
-  const entries: ItemEntry[] = [];
+  const entries: ItemBearingEntry[] = [];
   for (const item of run.items) {
     const entry = entriesByItemId.get(item.id);
     if (entry !== undefined) entries.push(entry);

@@ -844,7 +844,9 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
       await waitFor(() => expect(port.clientHeight).toBe(400));
       await act(async () => {
         fireEvent.wheel(port, { deltaY: 700 });
-        port.scrollTop = 1350;
+        // One row per turn: this reader's five turns form five 600px rows, so
+        // 750px of scroll puts entry-1 (top 600) 150px above the viewport top.
+        port.scrollTop = 750;
         fireEvent.scroll(port);
       });
       const anchorId = `${originRef}-entry-1`;
@@ -879,7 +881,7 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
         if (!bPane) throw new Error("attention B pane is missing");
         const bLifetime = conversationPaneLifetime(bPane);
         const bReadView = retainedTranscriptReadView(bLifetime, "local:B", "session");
-        const bAnchor = await scrollReaderToAnchor(bPaneId, "local:B", 2, 2500, -100);
+        const bAnchor = await scrollReaderToAnchor(bPaneId, "local:B", 2, 1300, -100);
         const bRegistryCapture = await mountedCapture(bReadView.id);
         expect(bRegistryCapture).toMatchObject({ anchorId: bAnchor.anchorId, anchorOffset: -100 });
         act(() => workspaceStore.getState().focusPane(x.id));
@@ -908,7 +910,7 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
         const xPort = await portFor(x.id);
         await act(async () => {
           fireEvent.wheel(xPort, { deltaY: 700 });
-          xPort.scrollTop = 1350;
+          xPort.scrollTop = 750;
           fireEvent.scroll(xPort);
         });
         const xAnchor = xPort.querySelector<HTMLElement>('[data-view-anchor-id="local:X-entry-1"]');
@@ -932,7 +934,7 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
         const cReadView = retainedTranscriptReadView(cLifetime, "local:C", "session");
         const cEditor = screen.getByRole("textbox", { name: "Message" });
         const cDisplayedDraft = cEditor.textContent;
-        const cAnchor = await scrollReaderToAnchor(attentionCPaneId, "local:C", 3, 3800, -200);
+        const cAnchor = await scrollReaderToAnchor(attentionCPaneId, "local:C", 3, 2000, -200);
         const cRegistryCapture = await mountedCapture(cReadView.id);
         expect(cRegistryCapture).toMatchObject({ anchorId: cAnchor.anchorId, anchorOffset: -200 });
         await awaitPopstate("back");
@@ -977,7 +979,7 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
         await waitFor(() =>
           expect(returnedCAnchor.getBoundingClientRect().top - returnedCPort.getBoundingClientRect().top).toBe(-200),
         );
-        expect(returnedCPort.scrollTop).toBe(3800);
+        expect(returnedCPort.scrollTop).toBe(2000);
         expect(await mountedCapture(cReadView.id)).toMatchObject(cRegistryCapture);
         expect(conversationPaneLifetime(cPane)).toBe(cLifetime);
         expect(returnedCEditor.textContent).toBe(cDisplayedDraft);
@@ -1003,7 +1005,7 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
       const destinationReadView = retainedTranscriptReadView(destinationLifetime, "local:destination", "session");
       const destinationEditor = screen.getByRole("textbox", { name: "Message" });
       const destinationDisplayedDraft = destinationEditor.textContent;
-      const destinationAnchor = await scrollReaderToAnchor(destinationPaneId, "local:destination", 3, 3700, -100);
+      const destinationAnchor = await scrollReaderToAnchor(destinationPaneId, "local:destination", 3, 1900, -100);
       const destinationRegistryCapture = await mountedCapture(destinationReadView.id);
       expect(destinationRegistryCapture).toMatchObject({ anchorId: destinationAnchor.anchorId, anchorOffset: -100 });
       await awaitPopstate("back");
@@ -1019,7 +1021,7 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
       await waitFor(() =>
         expect(returnedAnchor.getBoundingClientRect().top - returnedPort.getBoundingClientRect().top).toBe(-150),
       );
-      expect(returnedPort.scrollTop).toBe(1350);
+      expect(returnedPort.scrollTop).toBe(750);
       expect(originReadView.id).toBe(initialReadViewId);
       expect(originReadView.getCapture()).toMatchObject(initialCapture);
       expect(conversationPaneLifetime(originPane)).toBe(originLifetime);
@@ -1054,7 +1056,7 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
           returnedDestinationAnchor.getBoundingClientRect().top - returnedDestinationPort.getBoundingClientRect().top,
         ).toBe(-100),
       );
-      expect(returnedDestinationPort.scrollTop).toBe(3700);
+      expect(returnedDestinationPort.scrollTop).toBe(1900);
       expect(await mountedCapture(destinationReadView.id)).toMatchObject(destinationRegistryCapture);
       expect(conversationPaneLifetime(destinationPane)).toBe(destinationLifetime);
       expect(returnedDestinationEditor.textContent).toBe(destinationDisplayedDraft);

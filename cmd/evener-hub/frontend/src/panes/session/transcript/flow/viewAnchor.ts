@@ -218,6 +218,10 @@ function sourceIdentity(id: string): string {
   // still resolves to the run it folded into.
   if (id.startsWith("run:")) return id.slice("run:".length);
   if (id.startsWith("tools:")) return id.slice("tools:".length).split(":")[0] ?? id;
+  // A system notice group's mounted notices wear member ids under this prefix
+  // (TurnBlock's memberIdFor) so they stay distinct from the group's own
+  // anchor, which keeps the leader's key for Find.
+  if (id.startsWith("system-group-member:")) return id.slice("system-group-member:".length);
   return id;
 }
 

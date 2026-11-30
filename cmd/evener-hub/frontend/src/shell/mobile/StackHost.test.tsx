@@ -2788,6 +2788,42 @@ test("floating top bar compensates scroll, ignores content height shifts, and re
   }
 });
 
+test("a downward wheel that mounts a row below the viewport still collapses the top bar", async () => {
+  window.history.replaceState({}, "", "/");
+  const restoreSession = registerScrollablePaneForTests("session");
+  try {
+    const host = await act(async () => render(<StackHost routeDeferred />));
+    await act(async () => {
+      workspaceStore.getState().openPane("session", { ref: "local:mount" });
+    });
+    const bar = screen.getByTestId("topbar");
+    Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 56 });
+
+    const scroller = await screen.findByTestId("pane-scroll");
+    let currentHeight = 2400;
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => currentHeight });
+
+    // The opening frame records the extent without moving the reader.
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+
+    // The reader wheels 240px down while virtualization mounts a row below the
+    // viewport, shrinking the extent by 20px in the same frame. The opposite
+    // directions say the 240px is travel, not a measurement landing the reader.
+    currentHeight = 2380;
+    act(() => {
+      scroller.scrollTop = 240;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
+    expect(scroller.scrollTop).toBe(184);
+    host.unmount();
+  } finally {
+    restoreSession();
+  }
+});
+
 test("Duo PWA right gutter keeps Sessions drawer and Overview rails inside their modal FocusScopes without duplicate chrome", async () => {
   const user = userEvent.setup();
   const restoreViewport = installMobileViewport();

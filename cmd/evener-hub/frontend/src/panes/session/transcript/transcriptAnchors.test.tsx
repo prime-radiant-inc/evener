@@ -806,8 +806,10 @@ test("an expanded system notice group keeps the reading notice when an older pag
     viewportHeight: 400,
     rowHeights: [200, 640],
     entryBoxes: {
-      '[data-view-anchor-id="s3"]': { top: 40, height: 40 },
-      '[data-view-anchor-id="s4"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="s2"]': { top: -100, height: 40 },
+      '[data-view-anchor-id="system-group-member:s2"]': { top: -100, height: 40 },
+      '[data-view-anchor-id="system-group-member:s3"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 140, height: 40 },
     },
   };
   const external = installTranscriptGeometry(() => geometry);
@@ -853,21 +855,25 @@ test("an expanded system notice group keeps the reading notice when an older pag
     }
     const port = listRef.current?.getScrollElement();
     if (!port) throw new Error("the real body has no scroll port");
-    // An open group anchors each notice after its leader, so the reader's line
-    // can resolve to the notice rather than only the group's summary.
-    expect(port.querySelector('[data-view-anchor-id="s3"]')).not.toBeNull();
+    // An open group anchors every notice, so the reader's line can resolve to
+    // the notice rather than only the group's summary.
+    expect(port.querySelector('[data-view-anchor-id="system-group-member:s3"]')).not.toBeNull();
     await act(async () => {
       port.scrollTop = 260;
       fireEvent.scroll(port);
     });
-    const readingNotice = () => port.querySelector<HTMLElement>('[data-view-anchor-id="s3"]');
+    const readingNotice = () => port.querySelector<HTMLElement>('[data-view-anchor-id="system-group-member:s3"]');
     expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
-    expect(captureTranscriptView("notice-prepend")).toMatchObject({ anchorId: "s3", anchorOffset: -20 });
+    expect(captureTranscriptView("notice-prepend")).toMatchObject({
+      anchorId: "system-group-member:s3",
+      anchorOffset: -20,
+    });
 
     // The older page inserts a notice ahead of the group's leader.
     geometry.entryBoxes = {
-      '[data-view-anchor-id="s3"]': { top: 140, height: 40 },
-      '[data-view-anchor-id="s4"]': { top: 240, height: 40 },
+      '[data-view-anchor-id="system-group-member:s2"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s3"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 240, height: 40 },
     };
     geometry.rowHeights = [200, 740];
     mounted.rerender(body(["s1", "s2", "s3", "s4"]));
@@ -876,6 +882,103 @@ test("an expanded system notice group keeps the reading notice when an older pag
     expect((screen.getByTestId("system-notice-group") as HTMLDetailsElement).open).toBe(true);
     expect(readingNotice()).not.toBeNull();
     expect(port.scrollTop).toBe(360);
+    expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("an expanded system notice group keeps the first notice when an older page prepends into it", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [200, 640],
+    entryBoxes: {
+      // The summary anchor wraps the whole group. Before the first notice has
+      // an anchor of its own it wears the notice's id, so the members-qualified
+      // selector measures it at the group's top in both shapes.
+      '[data-view-anchor-id="s2"][data-view-anchor-members]': { top: 0, height: 640 },
+      '[data-view-anchor-id="system-group-member:s2"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s3"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 240, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const notice = (id: string): ItemModel => ({
+    id,
+    turnId: "t1",
+    type: "systemMessage",
+    text: `notice ${id}`,
+    status: "completed",
+  });
+  const turnWith = (ids: readonly string[]): TurnModel => ({
+    id: "t1",
+    status: "completed",
+    items: ids.map(notice),
+  });
+  const head: TurnModel = {
+    id: "head",
+    status: "completed",
+    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
+  };
+  const base = { ...makeTranscriptPreviewModel(), turns: [head, turnWith(["s2", "s3", "s4"])] };
+  const body = (ids: readonly string[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [head, turnWith(ids)] }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" }, { systemEvents: true })}
+      surface="readOnly"
+      disclosureScope="notice-first-prepend"
+      viewId="notice-first-prepend"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(["s2", "s3", "s4"]));
+    await act(async () => external.notify());
+    const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    if (!group.open) {
+      const summary = group.querySelector(":scope > summary");
+      if (summary === null) throw new Error("the notice group rendered no summary");
+      fireEvent.click(summary);
+      await act(async () => external.notify());
+    }
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = 260;
+      fireEvent.scroll(port);
+    });
+
+    // The older page inserts a notice ahead of the group's leader, growing the
+    // group. Keeping the first notice at its own reading point must scroll by
+    // exactly the inserted notice's height, never also by the summary above it.
+    geometry.entryBoxes = {
+      // The plain ids measure the pre-fix DOM, where only notices after the
+      // leader carry an anchor; the prefixed ids measure the fixed DOM.
+      '[data-view-anchor-id="s2"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="system-group-member:s2"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="s3"]': { top: 240, height: 40 },
+      '[data-view-anchor-id="system-group-member:s3"]': { top: 240, height: 40 },
+      '[data-view-anchor-id="s4"]': { top: 340, height: 40 },
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 340, height: 40 },
+    };
+    geometry.rowHeights = [200, 740];
+    mounted.rerender(body(["s1", "s2", "s3", "s4"]));
+    await act(async () => external.notify());
+    expect(port.querySelector('[data-view-anchor-id="s1"]')).not.toBeNull();
+    expect((screen.getByTestId("system-notice-group") as HTMLDetailsElement).open).toBe(true);
+    expect(port.scrollTop).toBe(360);
+    const readingNotice = () => port.querySelector<HTMLElement>('[data-view-anchor-id="system-group-member:s2"]');
+    expect(readingNotice()).not.toBeNull();
     expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
   } finally {
     mounted?.unmount();

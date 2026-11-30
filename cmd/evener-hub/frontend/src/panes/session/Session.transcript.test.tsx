@@ -490,6 +490,16 @@ test("a pending ask counts the dock row in the scroll coordinator's rendered row
     );
     await waitFor(() => expect(screen.queryByText(/loading/i)).toBeNull());
 
+    const item = {
+      type: "commandExecution",
+      id: "item_1",
+      turnId: "turn_1",
+      toolName: "ask_user",
+      callId: "call_1",
+      argumentsJson: JSON.stringify({
+        questions: [{ header: "Deploy?", question: "Ship now?", options: [{ label: "Yes", detail: "" }] }],
+      }),
+    };
     act(() => {
       fake.emitNotification({
         method: "history/updated",
@@ -502,16 +512,6 @@ test("a pending ask counts the dock row in the scroll coordinator's rendered row
           turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
         },
       });
-      const item = {
-        type: "commandExecution",
-        id: "item_1",
-        turnId: "turn_1",
-        toolName: "ask_user",
-        callId: "call_1",
-        argumentsJson: JSON.stringify({
-          questions: [{ header: "Deploy?", question: "Ship now?", options: [{ label: "Yes", detail: "" }] }],
-        }),
-      };
       fake.emitNotification({
         method: "history/updated",
         params: {
@@ -534,15 +534,20 @@ test("a pending ask counts the dock row in the scroll coordinator's rendered row
           items: [{ ...{ ...item, status: "completed" }, turnId: "turn_1" }],
         },
       });
+    });
+    // Without a pending ask the turn contributes its one item row plus the end
+    // inset row, and nothing else.
+    await waitFor(() => expect(capturedCounts.at(-1)).toBe(2));
+
+    act(() => {
       fake.emitNotification(askPendingStatusChanged("ref_a"));
     });
 
     // The dock row is on screen (placement contract), and the last options
-    // the coordinator saw count it: the turn's item and footer rows + the
-    // synthetic dock row + the end inset row (the floating-composer reserve,
-    // always last).
+    // the coordinator saw count it: the turn's item row + the synthetic dock
+    // row + the end inset row (the floating-composer reserve, always last).
     await waitFor(() => expect(document.querySelector("[data-ask-response-dock]")).not.toBeNull());
-    expect(capturedCounts.at(-1)).toBe(4);
+    expect(capturedCounts.at(-1)).toBe(3);
   } finally {
     spy.mockRestore();
   }

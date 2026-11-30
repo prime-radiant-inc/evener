@@ -77,6 +77,9 @@ interface PendingStream {
   readonly roundId: string;
   readonly attempt: number;
   readonly itemType: string;
+  /** The turn the streamed item belonged to, so an interruption notice can
+   * retire the slot when the round ends without recording it. */
+  readonly turnId: string;
 }
 
 /** Every projected entry that carries an item: the shapes a stream settles
@@ -85,13 +88,29 @@ interface PendingStream {
  * miss the row the reader expanded while it streamed. */
 type ItemBearingEntry = Exclude<ProjectedEntry, { kind: "intent" }>;
 
+// Overlay endRound collapses a round whose streamed content was never recorded
+// into this notice (internal/appoverlay's interruptedAnnouncement). Seeing it
+// for a slot's own turn means no record of that round can ever bind the slot.
+const INTERRUPTED_EVENT_KIND = "interrupted";
+
+function interruptedTurnIds(entries: readonly ProjectedEntry[]): Set<string> {
+  const turns = new Set<string>();
+  for (const entry of entries) {
+    if (entry.kind === "intent") continue;
+    if (entry.item.type === "systemMessage" && entry.item.eventKind === INTERRUPTED_EVENT_KIND) {
+      turns.add(entry.item.turnId);
+    }
+  }
+  return turns;
+}
+
 function streamSlots(entries: readonly ProjectedEntry[]): Map<string, PendingStream> {
   const slots = new Map<string, PendingStream>();
   for (const entry of entries) {
     if (entry.kind === "intent") continue;
     const parts = parseStreamId(entry.item.id);
     if (parts === undefined) continue;
-    slots.set(entry.item.id, { streamId: entry.item.id, ...parts });
+    slots.set(entry.item.id, { streamId: entry.item.id, ...parts, turnId: entry.item.turnId });
   }
   return slots;
 }
@@ -178,6 +197,14 @@ export function createStreamSettlementMap(): StreamSettlementMap {
         reverse.set(stableKey, slot.streamId);
         pending.delete(slot.streamId);
         migrations.push({ from: slot.streamId, to: stableKey });
+      }
+      // A round that ended unrecorded will never produce a record to bind, and
+      // its interrupted notice is the definitive signal. Drop those slots so
+      // every later reconcile stops scanning the transcript for them. Binding
+      // runs first, so a round that did record still hands off.
+      const interrupted = interruptedTurnIds(entries);
+      for (const [streamId, waiting] of pending) {
+        if (interrupted.has(waiting.turnId)) pending.delete(streamId);
       }
       lastEntries = entries;
       lastResult = { migratedDisclosures: migrations };

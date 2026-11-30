@@ -348,7 +348,9 @@ test("survives unmount/remount mid-stream: durable state lives in the store, not
       <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
     </ClientProvider>,
   );
-  await waitFor(() => expect(within(paneA.container).getAllByTestId("transcript-row").length).toBeGreaterThan(0));
+  // turn_1 has no items yet, and an empty turn's footer row is pruned, so the
+  // loaded transcript renders as an empty virtual list rather than a row.
+  await waitFor(() => expect(within(paneA.container).getByTestId("transcript-virtual-list")).toBeTruthy());
 
   // Streaming text lives in the overlay (overlay/upserted + overlay/delta),
   // never in history/updated - a recorded item only ever arrives complete,

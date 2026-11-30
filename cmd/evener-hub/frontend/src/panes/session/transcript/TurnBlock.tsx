@@ -413,21 +413,35 @@ export function TranscriptSystemGroupRowView({
   sessionRef,
 }: TranscriptRowViewProps & { row: TranscriptSystemGroupRow }) {
   const leader = row.entries[0];
+  // The group's own anchor keeps the leader's key (its Find identity and the
+  // summary's place on the page). Every notice below it wears a member id of
+  // its own under a stable prefix, so a reading point on one never measures
+  // the summary's box, and the notice keeps the same member id when a prepend
+  // ahead of the leader turns it into an ordinary member.
   const anchor = leader ? projectedEntryAnchor(leader, index, row.disclosureKey) : undefined;
   const entriesById = new Map(row.entries.map((entry) => [entry.item.id, entry] as const));
+  const memberIdFor = (entry: Exclude<(typeof row.entries)[number], { kind: "intent" }>) =>
+    `system-group-member:${stableEntryKey(entry)}`;
   return (
-    <div {...anchor} data-view-anchor-members={row.entries.map((entry) => stableEntryKey(entry)).join(",")}>
+    <div
+      {...anchor}
+      data-view-anchor-members={[
+        ...row.entries.map(memberIdFor),
+        ...row.entries.map((entry) => stableEntryKey(entry)),
+      ].join(",")}
+    >
       <SystemNoticeGroup
         items={row.items}
         turn={row.turn}
         sessionRef={sessionRef}
-        // The group's own anchor covers the closed summary and the first
-        // notice. Every later notice is anchored too, so a prepend that
-        // changes the leader can resolve the line the reader was on.
+        // Every mounted notice is anchored, including the first, so a prepend
+        // that changes the leader resolves the line the reader was on instead
+        // of comparing the group's summary box with a notice's. While the
+        // group is closed the summary's member aliases stand in for all of
+        // them.
         memberAnchorFor={(item) => {
           const entry = entriesById.get(item.id);
-          if (entry === undefined || entry === leader) return undefined;
-          return projectedEntryAnchor(entry, index);
+          return entry === undefined ? undefined : projectedEntryAnchor(entry, index, memberIdFor(entry));
         }}
       />
     </div>

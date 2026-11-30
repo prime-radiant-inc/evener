@@ -224,6 +224,23 @@ describe("transcriptRowsForProjection system groups", () => {
       secondNotice.id,
     ]);
   });
+
+  test("absorbs a critical tool-repair notice into the run's group row", () => {
+    const notice = (id: string, transcriptKey: string, eventKind: string, text: string) =>
+      item(id, "systemMessage", { turnId: "turn_1", transcriptKey, text, eventKind });
+    const first = notice(rowId("system"), "key-repair-1", "environment", "first environment");
+    const repair = notice(rowId("system"), "key-repair-2", "tool_repair", "repaired a call");
+    const third = notice(rowId("system"), "key-repair-3", "environment", "third environment");
+    const projection = projectThread(threadWith([turn("turn_1", [first, repair, third])]), preset("full"));
+    const rows = transcriptRowsForProjection(projection);
+
+    // SystemNoticeItem absorbs the repair notice into the group and renders
+    // nothing on a row of its own, so the row list must not reserve one.
+    expect(rows.map((row) => row.kind)).toEqual(["systemGroup"]);
+    const group = rows[0];
+    if (group?.kind !== "systemGroup") throw new Error("expected a system group");
+    expect(group.entries.map((entry) => entry.item.id)).toEqual([first.id, repair.id, third.id]);
+  });
 });
 
 describe("transcriptRowsForProjection turn footers", () => {

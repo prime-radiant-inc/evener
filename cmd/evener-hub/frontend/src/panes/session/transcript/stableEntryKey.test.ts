@@ -53,6 +53,19 @@ function recordedThought(id: string, transcriptKey: string): ProjectedEntry {
   return reasoningEntry({ id, transcriptKey, roundId: "r1" }, { id, sourceIndex: 2 });
 }
 
+function interruptedNotice(turnId: string): ProjectedEntry {
+  return itemEntry(
+    {
+      id: "item_interrupted_1",
+      turnId,
+      type: "systemMessage",
+      eventKind: "interrupted",
+      text: "The model round ended before its output was recorded.",
+    },
+    { id: "item_interrupted_1", sourceIndex: 1 },
+  );
+}
+
 const STREAM_REPLY = "stream:r1/0:agentMessage";
 const STREAM_THOUGHT = "stream:r1/0:reasoning";
 
@@ -177,6 +190,35 @@ describe("createStreamSettlementMap", () => {
     expect(settled.migratedDisclosures).toEqual([]);
     expect(map.reactKeyFor(preview)).toBe("key-preview");
     expect(map.resolveAnchorId(STREAM_REPLY)).toBe(STREAM_REPLY);
+  });
+
+  test("prunes a departed stream whose round ended without recording it", () => {
+    const map = createStreamSettlementMap();
+    map.reconcile([streamEntry("agentMessage")]);
+
+    // The overlay ends the unrecorded round with its interrupted notice, in
+    // the same turn the stream belonged to.
+    map.reconcile([interruptedNotice("turn_1")]);
+
+    // Nothing of that round can record the stream any more, so a later reply
+    // of the round must not inherit the retired slot's stream alias.
+    const late = recordedReply("recorded-late", "key-late");
+    expect(map.reconcile([late]).migratedDisclosures).toEqual([]);
+    expect(map.reactKeyFor(late)).toBe("key-late");
+    expect(map.resolveAnchorId(STREAM_REPLY)).toBe(STREAM_REPLY);
+  });
+
+  test("keeps a pending handoff when the interrupted notice is another turn's", () => {
+    const map = createStreamSettlementMap();
+    map.reconcile([streamEntry("agentMessage")]);
+
+    // Another turn's interruption says nothing about this stream's round.
+    map.reconcile([interruptedNotice("turn_2")]);
+
+    const reply = recordedReply("recorded-rep1", "key-rep1");
+    map.reconcile([reply]);
+    expect(map.reactKeyFor(reply)).toBe(STREAM_REPLY);
+    expect(map.resolveAnchorId(STREAM_REPLY)).toBe("key-rep1");
   });
 
   test("historical prepends never bind a stream alias, before or after settlement", () => {
