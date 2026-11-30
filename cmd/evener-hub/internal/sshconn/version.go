@@ -678,6 +678,24 @@ func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Hos
 			launch = path.Clean(candidate)
 		}
 	default:
+		// Bare argv[0] (e.g. `evener hub`): prefer authoritative per-PID
+		// executable evidence (/proc/<pid>/exe on Linux, lsof txt on Darwin)
+		// over the SSH login PATH so a divergent non-interactive PATH never
+		// picks a stale binary. If `command -v` agrees on the canonical file,
+		// keep its symlink spelling as launchPath.
+		if procExe, procErr := m.processExecutablePath(ctx, host, facts.OS, pid, rawExe); procErr == nil {
+			resolved, resErr := m.resolveRemotePath(ctx, host, procExe)
+			if resErr != nil {
+				return "", "", resErr
+			}
+			launch = procExe
+			if fromPATH, pathErr := m.resolveExecutableName(ctx, host, rawExe); pathErr == nil && path.IsAbs(fromPATH) {
+				if pathCanon, canonErr := m.resolveRemotePath(ctx, host, fromPATH); canonErr == nil && pathCanon == resolved {
+					launch = fromPATH
+				}
+			}
+			return launch, resolved, nil
+		}
 		resolvedName, nameErr := m.resolveExecutableName(ctx, host, rawExe)
 		if nameErr != nil {
 			return "", "", nameErr
@@ -695,6 +713,42 @@ func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Hos
 		launch = resolved
 	}
 	return launch, resolved, nil
+}
+
+// processExecutablePath reads the authoritative running executable path for
+// pid using Linux /proc/<pid>/exe or Darwin lsof txt mappings matching base.
+func (m *Manager) processExecutablePath(ctx context.Context, host hostreg.Host, goos, pid, base string) (string, error) {
+	readDarwin := func() (string, error) {
+		mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
+		if err != nil {
+			return "", err
+		}
+		var match string
+		for _, p := range mapped {
+			if path.Base(p) != base {
+				continue
+			}
+			if match != "" && match != p {
+				return "", errors.New("multiple mapped executables match argv[0]")
+			}
+			match = p
+		}
+		if !path.IsAbs(match) {
+			return "", errors.New("no mapped executable matches argv[0]")
+		}
+		return match, nil
+	}
+	switch goos {
+	case "linux":
+		return m.procExePath(ctx, host, pid)
+	case "darwin":
+		return readDarwin()
+	default:
+		if exe, err := m.procExePath(ctx, host, pid); err == nil {
+			return exe, nil
+		}
+		return readDarwin()
+	}
 }
 
 // processWorkingDir reads the working directory of pid using the same OS-native

@@ -434,7 +434,7 @@ it("loads the newest failed operation via latest: true and offers adopt-running-
 	};
 	const page = await mount(fleet, "m5max", { operations: [op] });
 
-	expect(page.operationCalls).toEqual([{ name: "m5max", latest: true, limit: 50 }]);
+	expect(page.operationCalls).toEqual([{ name: "m5max", latest: true, limit: 200 }]);
 	expect(page.byTestID("host-last-operation")?.props.children).toBe("Configured evener_path differs from running hub.");
 	expect(page.byTestID("host-operation-detail")).toBeNull();
 	await act(async () => page.byTestID("host-operation-details")?.props.onPress());

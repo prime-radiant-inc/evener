@@ -761,6 +761,11 @@ function HealActionButton({
   }
 
   async function restartController(): Promise<void> {
+    const current = hubUpdateStore.getState();
+    if (current.installing || current.restarting || current.applying) {
+      onRefused({ kind: "unknown", message: "A controller hub update or restart is already in progress." });
+      return;
+    }
     setBusy(true);
     try {
       await hubUpdateStore.getState().restart();
@@ -782,6 +787,11 @@ function HealActionButton({
   }
 
   async function updateController(): Promise<void> {
+    const current = hubUpdateStore.getState();
+    if (current.installing || current.restarting || current.applying) {
+      onRefused({ kind: "unknown", message: "A controller hub update or restart is already in progress." });
+      return;
+    }
     setBusy(true);
     try {
       await hubUpdateStore.getState().runCheck();

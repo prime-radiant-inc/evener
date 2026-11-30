@@ -2675,6 +2675,67 @@ func TestResolveRunningExecutable(t *testing.T) {
 		}
 	})
 
+	t.Run("linux bare argv prefers /proc/<pid>/exe over divergent SSH login PATH", func(t *testing.T) {
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			command := strings.Join(argv, " ")
+			remote := argv[len(argv)-1]
+			switch {
+			case strings.Contains(command, "endpoint --json"):
+				return endpointJSON(t, 55), nil
+			case strings.Contains(remote, "/proc/55/cmdline"):
+				return []byte("evener\x00hub\x00"), nil
+			case remote == "readlink /proc/55/exe":
+				return []byte("/home/jesse/.local/share/evener/bin/evener\n"), nil
+			case strings.Contains(remote, "command -v"):
+				// Divergent non-interactive SSH PATH points at a stale binary.
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/usr/local/bin/evener"):
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/home/jesse/.local/share/evener/bin/evener"):
+				return []byte("/home/jesse/.local/share/evener/bin/evener\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", command)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		launch, resolved, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{Host: host.Name, OS: "linux"})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable(linux bare): %v", err)
+		}
+		if launch != "/home/jesse/.local/share/evener/bin/evener" || resolved != "/home/jesse/.local/share/evener/bin/evener" {
+			t.Fatalf("got (%q, %q), want authoritative /proc/55/exe path", launch, resolved)
+		}
+	})
+
+	t.Run("linux bare argv preserves matching symlink from command -v when canonical paths agree", func(t *testing.T) {
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			command := strings.Join(argv, " ")
+			remote := argv[len(argv)-1]
+			switch {
+			case strings.Contains(command, "endpoint --json"):
+				return endpointJSON(t, 56), nil
+			case strings.Contains(remote, "/proc/56/cmdline"):
+				return []byte("evener\x00hub\x00"), nil
+			case remote == "readlink /proc/56/exe":
+				return []byte("/home/jesse/.local/share/evener/bin/evener\n"), nil
+			case strings.Contains(remote, "command -v"):
+				return []byte("/home/jesse/.local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve"):
+				return []byte("/home/jesse/.local/share/evener/bin/evener\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", command)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		launch, resolved, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{Host: host.Name, OS: "linux"})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable(linux bare symlink): %v", err)
+		}
+		if launch != "/home/jesse/.local/bin/evener" || resolved != "/home/jesse/.local/share/evener/bin/evener" {
+			t.Fatalf("got (%q, %q), want symlink launch and canonical target", launch, resolved)
+		}
+	})
+
 	t.Run("WillPush honors fixed DeployTargetOS and DeployTargetArch", func(t *testing.T) {
 		m := newTestManager(t, testRegistry(t, host), &fakeRunner{}, Options{
 			BuildBinary:      func(context.Context, string, string, string) error { return nil },

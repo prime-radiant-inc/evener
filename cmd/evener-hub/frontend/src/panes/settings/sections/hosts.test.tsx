@@ -14,7 +14,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { hostOpsStore } from "../../../stores/hostOps";
 import { hostsStore } from "../../../stores/hosts";
-import { resetHubUpdateStoreForTests } from "../../../stores/hubUpdate";
+import { hubUpdateStore, resetHubUpdateStoreForTests } from "../../../stores/hubUpdate";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { enterText } from "../../../textEntryTestUtils";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
@@ -3413,4 +3413,30 @@ test("restart-controller heal invokes evener/hub/restart and surfaces restart re
 
   await waitFor(() => expect(rpcOrder).toEqual(["check"]));
   await waitFor(() => expect(refusalReasons(dialog)).toContain("unknown"));
+});
+
+test("restart-controller heal surfaces inline refusal when another hub update or restart is already in flight", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5max.ts.net",
+        attached: false,
+        lastAttachDiagnostic: {
+          code: "controller-restart-required",
+          summary: "Controller binary drifted on disk.",
+          heal: { kind: "restart-controller" },
+        },
+      }),
+    ],
+  }));
+  hubUpdateStore.setState({ restarting: true });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(await within(sheet).findByRole("button", { name: "Restart this hub" }));
+
+  await waitFor(() => expect(refusalReasons(sheet)).toContain("unknown"));
 });

@@ -108,7 +108,7 @@ export function HostDetailPage({ navigation, route }: NativeStackScreenProps<Hub
 		let cancelled = false;
 		void (async () => {
 			try {
-				const response = await client.request("evener/host/operations", { name, latest: true, limit: 50 });
+				const response = await client.request("evener/host/operations", { name, latest: true, limit: 200 });
 				if (cancelled) return;
 				setLastOperation(
 					latestOperationFromPage(

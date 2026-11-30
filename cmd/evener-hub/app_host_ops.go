@@ -475,7 +475,7 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 	}
 	if adopt, mismatch := m.runningPathMismatch(ctx, in.entry, runningLaunchPath(probe), probe.ResolvedLaunchPath); mismatch {
 		var heal *appwire.HostHealAction
-		message := fmt.Sprintf("host %q is running a hub from %q, but its configured evener_path is %q; adopt the running path or reinstall over the configured one",
+		message := fmt.Sprintf("host %q is running a hub from %q, but its configured evener_path is %q; adopt the running path or stop the running hub before deploying to the configured path",
 			name, runningLaunchPath(probe), in.entry.EvenerPath)
 		if isAdoptableRunningPath(name, adopt) {
 			heal = &appwire.HostHealAction{Kind: appwire.HostHealKindAdoptRunningPath, TargetPath: adopt}
