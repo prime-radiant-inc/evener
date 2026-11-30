@@ -808,7 +808,12 @@ function PaletteBody({
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (isIMECompositionKeydown(e.nativeEvent)) return;
+    if (isIMECompositionKeydown(e.nativeEvent)) {
+      // Keep a composing Escape from bubbling to OverlayPanel's Escape-to-close
+      // handler without preventing the browser's own IME cancellation default.
+      if (e.key === "Escape") e.stopPropagation();
+      return;
+    }
     if (e.key === "ArrowDown") {
       e.preventDefault();
       move(1);
@@ -924,7 +929,8 @@ function PaletteBody({
 
 // Default active row for a rebuilt list (§2.3/§2.4): an empty query highlights
 // row 0; under searchFirst (mobile Search magnifier) plain-text search prefers
-// an in-session match, then another search result, before exact commands;
+// a loaded transcript match, then another matching session, then an exact
+// command, and only selects the older-history fallback when those are absent;
 // ordinary Cmd-K keeps exact-command priority ahead of non-command rows.
 function pickDefaultActiveIndex(
   items: readonly PaletteItem[],
@@ -935,11 +941,12 @@ function pickDefaultActiveIndex(
   const trimmed = query.trim();
   const q = query.replace(/^\/+/, "").trim().toLowerCase();
   if (trimmed === "" || (mode === "command-filter" && q === "")) return items.length > 0 ? 0 : -1;
-  const firstResult = items.findIndex((item) => item.kind !== "command");
+  const firstDirectResult = items.findIndex((item) => item.kind !== "command" && item.kind !== "findInSession");
+  const firstFallback = items.findIndex((item) => item.kind === "findInSession");
   if (mode === "search" && searchFirst) {
-    const firstInSession = items.findIndex((item) => item.kind === "insession" || item.kind === "findInSession");
+    const firstInSession = items.findIndex((item) => item.kind === "insession");
     if (firstInSession >= 0) return firstInSession;
-    if (firstResult >= 0) return firstResult;
+    if (firstDirectResult >= 0) return firstDirectResult;
   }
   const exactCommand =
     q === ""
@@ -949,7 +956,7 @@ function pickDefaultActiveIndex(
             item.kind === "command" && (item.command.id.toLowerCase() === q || item.command.title.toLowerCase() === q),
         );
   if (exactCommand >= 0) return exactCommand;
-  return firstResult;
+  return firstDirectResult >= 0 ? firstDirectResult : firstFallback;
 }
 
 // buildView computes the ordered rows for the current mode plus the parallel

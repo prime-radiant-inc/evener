@@ -2387,7 +2387,7 @@ test("openSearchPalette prioritizes transcript matches ahead of Live rows and ex
   await waitFor(() => expect(window.location.pathname).toBe("/settings"));
 });
 
-test("ignores IME composition Enter (isComposing and keyCode 229) before activating the highlighted result on plain Enter", async () => {
+test("ignores IME composition Enter and Escape (isComposing and keyCode 229) without submitting or closing the palette", async () => {
   const user = userEvent.setup();
   scriptSearch({ live: [], past: [] });
   focusSession("ref_a", {
@@ -2402,7 +2402,7 @@ test("ignores IME composition Enter (isComposing and keyCode 229) before activat
   );
 
   act(() => openSearchPalette());
-  const input = screen.getByRole("combobox");
+  const input = screen.getByRole("combobox") as HTMLInputElement;
   await user.type(input, "設定");
   expect(paletteRowsOfKind("insession")).toHaveLength(1);
   expect(paletteRowsOfKind("insession")[0]?.getAttribute("aria-selected")).toBe("true");
@@ -2417,15 +2417,39 @@ test("ignores IME composition Enter (isComposing and keyCode 229) before activat
   expect(screen.getByRole("dialog")).toBeTruthy();
   expect(request.result.current).toBeUndefined();
 
-  // 3. Subsequent plain Enter activates the highlighted transcript match.
+  // 3. IME composition Escape (isComposing or keyCode 229) must not bubble to OverlayPanel
+  //    to close the palette, and must leave defaultPrevented false for the browser IME.
+  const composingEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  Object.defineProperty(composingEsc, "isComposing", { value: true });
+  expect(fireEvent(input, composingEsc)).toBe(true);
+  expect(composingEsc.defaultPrevented).toBe(false);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(input.value).toBe("設定");
+
+  const legacyEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  Object.defineProperty(legacyEsc, "keyCode", { value: 229 });
+  expect(fireEvent(input, legacyEsc)).toBe(true);
+  expect(legacyEsc.defaultPrevented).toBe(false);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(input.value).toBe("設定");
+
+  // 4. Subsequent plain Enter activates the highlighted transcript match.
   await user.keyboard("{Enter}");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(request.result.current).toMatchObject({ query: "設定", target: "p1", itemId: "i-jp" });
+
+  // 5. Plain Escape after composition ends still closes the palette normally.
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "設定");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("openSearchPalette offers a Find-in-session handoff when a paged session has older history and no loaded transcript match", async () => {
   const user = userEvent.setup();
-  scriptSearch({ live: [], past: [] });
+  const fake = new FakeClient("ready");
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  connectionStore.getState().connect(fake);
   focusSession("ref_a", {
     olderCursor: "page-0",
     turns: [turn([item("i-recent", "recent turn without the older needle")])],
@@ -2438,7 +2462,7 @@ test("openSearchPalette offers a Find-in-session handoff when a paged session ha
     </NeedsYouProvider>,
   );
 
-  // 1. Mobile Search in a paged session offers Find in session when no loaded turn matches.
+  // 1. Mobile Search in a paged session selects Find in session when no loaded turn, session, or exact command matches.
   act(() => openSearchPalette());
   await user.type(screen.getByRole("combobox"), "archived-needle");
   expect(paletteRowsOfKind("insession")).toHaveLength(0);
@@ -2450,7 +2474,51 @@ test("openSearchPalette offers a Find-in-session handoff when a paged session ha
   expect(request.result.current).toMatchObject({ query: "archived-needle", target: "p1" });
   expect(request.result.current?.itemId).toBeUndefined();
 
-  // 2. When a loaded turn matches, keep direct item landing without showing the fallback row.
+  // 2. When another Live session matches, default selection picks the matching session on Enter
+  //    while keeping the older-history shortcut visible to tap.
+  fake.on("evener/search", () => ({
+    live: [{ id: "ref_b", ref: "ref_b", title: "Release checklist", project: "proj", state: "active", age: "now" }],
+    past: [],
+  }));
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "Release checklist");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
+  expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("true");
+  expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(window.location.pathname).toBe("/s/ref_b");
+
+  // Re-open in ref_a and tap the older-history row explicitly even while the Live session matches.
+  focusSession("ref_a", {
+    olderCursor: "page-0",
+    turns: [turn([item("i-recent", "recent turn without the older needle")])],
+  });
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "Release checklist");
+  await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+  await user.click(paletteRowsOfKind("findInSession")[0] as HTMLElement);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(request.result.current).toMatchObject({ query: "Release checklist", target: "p1" });
+  expect(request.result.current?.itemId).toBeUndefined();
+
+  // 3. When an exact command matches and no loaded turn or session matches, default selection picks
+  //    the exact command while keeping the older-history row available to tap.
+  fake.on("evener/search", () => ({ live: [], past: [] }));
+  window.history.replaceState({}, "", "/s/ref_a");
+  act(() => openSearchPalette());
+  await user.type(screen.getByRole("combobox"), "settings");
+  expect(paletteRowsOfKind("command").length).toBeGreaterThan(0);
+  expect(paletteRowsOfKind("findInSession")).toHaveLength(1);
+  expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
+  expect(paletteRowsOfKind("findInSession")[0]?.getAttribute("aria-selected")).toBe("false");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+
+  // 4. When a loaded turn matches, keep direct item landing without showing the fallback row.
+  window.history.replaceState({}, "", "/s/ref_a");
   act(() => openSearchPalette());
   await user.type(screen.getByRole("combobox"), "recent");
   expect(paletteRowsOfKind("insession")).toHaveLength(1);
@@ -2458,7 +2526,7 @@ test("openSearchPalette offers a Find-in-session handoff when a paged session ha
   await user.keyboard("{Enter}");
   expect(request.result.current).toMatchObject({ query: "recent", target: "p1", itemId: "i-recent" });
 
-  // 3. Ordinary desktop Cmd-K does not inject the touch fallback row.
+  // 5. Ordinary desktop Cmd-K does not inject the touch fallback row.
   act(() => openPalette());
   await user.type(screen.getByRole("combobox"), "archived-needle");
   expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
