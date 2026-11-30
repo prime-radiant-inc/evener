@@ -7,9 +7,15 @@ const phoneViewport = { width: 466, height: 678, mobile: true, touch: true, devi
 
 export default async function assert(desktop, { page }) {
   let phone;
+  let intentRead;
+  const readAnchored = (level) =>
+    evaluate(page.send, `import('/src/dev/transcript-spacing-guard.tsx').then(m => m.measureAnchoredRead('${level}'))`);
+  const toolsRead = await readAnchored("tools");
   try {
     await applyViewport(page.send, phoneViewport);
     phone = await evaluate(page.send, "window.measure()");
+    await applyViewport(page.send, { ...phoneViewport, width: 382 });
+    intentRead = await readAnchored("intent");
   } finally {
     await clearViewportOverride(page.send);
     await applyViewport(page.send, desktopViewport);
@@ -21,6 +27,22 @@ export default async function assert(desktop, { page }) {
   // Linux headless Chrome may report pointer:none. Message spacing is the same
   // for fine and absent pointers; exercise desktop CSS with touch disabled.
   check(desktop.width === 1200 && !desktop.coarse && phone.width === 466 && phone.coarse, "incorrect viewport or pointer");
+  check(
+    toolsRead.width === 1200 && !toolsRead.coarse && toolsRead.intent && toolsRead.callHeight <= 50,
+    `anchored Tools read exceeded the 50px baseline: ${JSON.stringify(toolsRead)}`,
+  );
+  check(
+    intentRead.width === 382 && intentRead.coarse && !intentRead.intent &&
+      Math.abs(intentRead.firstTextCenter - intentRead.iconCenter) <= 1,
+    `anchored Intent read lost first-line icon alignment: ${JSON.stringify(intentRead)}`,
+  );
+  for (const [sample, min] of [[toolsRead, 28], [intentRead, 44]]) {
+    check(
+      sample.bodyClosed && sample.anchored && sample.textLines === 1 && sample.openSize.every((size) => size >= min) &&
+        sample.openInsets.every((inset) => inset >= 0) && sample.openHits.every(Boolean),
+      `anchored Open lost its independent ${min}px target: ${JSON.stringify(sample)}`,
+    );
+  }
   for (const [surface, { conversation, specimen, fontsLoaded }] of Object.entries({ desktop, phone })) {
     check(fontsLoaded, `${surface}: local font did not load`);
     check(specimen.map(({ theme }) => theme).join("/") === "dark/light", `${surface}: expected both specimen themes`);
@@ -65,7 +87,7 @@ export default async function assert(desktop, { page }) {
   const after = await reducedMotion();
   check(before === after, `reduced motion changed across case navigation: ${before} -> ${after}`);
   const measurements = JSON.stringify({
-    desktop, phone, interval, staticLineGap, staticTextGap, interactions, reducedMotion: { before, after },
+    desktop, phone, toolsRead, intentRead, interval, staticLineGap, staticTextGap, interactions, reducedMotion: { before, after },
   });
   return { pass: failures.length === 0, reason: [...failures, measurements].join("; ") };
 }

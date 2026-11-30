@@ -967,6 +967,7 @@ export function ToolRow({
       className={CLASS.row}
       data-testid="tool-row"
       data-intent={hasIntent ? "true" : undefined}
+      data-summary-anchored={anchor === undefined ? undefined : "true"}
       data-intent-trailing={showIntentTrailing || bodyTriggerOnIntentLine ? "true" : undefined}
       data-body-trigger-intent={bodyTriggerOnIntentLine ? "true" : undefined}
       data-intent-suppressed={intentControlSuppressed ? "true" : undefined}
