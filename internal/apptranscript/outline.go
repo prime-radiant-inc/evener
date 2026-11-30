@@ -36,13 +36,15 @@ const (
 
 var (
 	legacyExitFooter = regexp.MustCompile(`\[exit (-?\d+)(?:[^\]\n]*)\]\s*$`)
-	outputImagePath  = regexp.MustCompile(`(?i)[A-Za-z0-9_./~+@%=-]+\.(?:png|jpe?g|gif|webp)\b`)
-	notificationOpen = regexp.MustCompile(`<(job|delegate|watch|watch-send)-notification\s+([^>]*)>`)
-	notificationAttr = regexp.MustCompile(`([A-Za-z0-9_:-]+)="([^"]*)"`)
-	notificationBody = regexp.MustCompile(`(?s)<(?:job|delegate|watch|watch-send)-notification\s+[^>]*>.*?</(?:job|delegate|watch|watch-send)-notification>`)
-	patchFileHeader  = regexp.MustCompile(`^\*\*\* (?:Add|Update|Delete) File: (.+)$`)
-	numberedRow      = regexp.MustCompile(`^(\d+)\t`)
-	jobStopFooter    = regexp.MustCompile(`^\[([^\]\n]*)\]`)
+	// outputImageCandidate matches a quoted path with spaces or an unquoted
+	// path. It is the parser shared with the hub's full-history scan.
+	outputImageCandidate = regexp.MustCompile(`(?i)(?:"([^"]+\.(?:png|jpe?g|gif|webp))"|'([^']+\.(?:png|jpe?g|gif|webp))'|([^\s"']+\.(?:png|jpe?g|gif|webp)))`)
+	notificationOpen     = regexp.MustCompile(`<(job|delegate|watch|watch-send)-notification\s+([^>]*)>`)
+	notificationAttr     = regexp.MustCompile(`([A-Za-z0-9_:-]+)="([^"]*)"`)
+	notificationBody     = regexp.MustCompile(`(?s)<(?:job|delegate|watch|watch-send)-notification\s+[^>]*>.*?</(?:job|delegate|watch|watch-send)-notification>`)
+	patchFileHeader      = regexp.MustCompile(`^\*\*\* (?:Add|Update|Delete) File: (.+)$`)
+	numberedRow          = regexp.MustCompile(`^(\d+)\t`)
+	jobStopFooter        = regexp.MustCompile(`^\[([^\]\n]*)\]`)
 )
 
 // ExtractOutlineMeta pre-extracts the collapsed-row display metadata of a
@@ -183,7 +185,7 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 		}
 	}
 	if len(meta.OutputImagePaths) == 0 {
-		meta.OutputImagePaths = outputImagePaths(item.Output)
+		meta.OutputImagePaths = ScanOutputImagePaths(item.Output, outlineOutputImagePathLimit)
 	}
 	if meta.SummaryTarget == "" {
 		meta.SummaryTarget = item.ToolName
@@ -1223,19 +1225,32 @@ func joinDetail(target, detail string) string {
 	return target + " · " + detail
 }
 
-func outputImagePaths(output string) []string {
-	matches := outputImagePath.FindAllString(output, outlineOutputImagePathLimit)
-	if len(matches) == 0 {
+// ScanOutputImagePaths returns up to limit unique image paths named in tool
+// output, in order of first appearance. It is the parser shared by full
+// history and outline extraction.
+func ScanOutputImagePaths(output string, limit int) []string {
+	matches := outputImageCandidate.FindAllStringSubmatch(output, -1)
+	if len(matches) == 0 || limit <= 0 {
 		return nil
 	}
-	seen := make(map[string]bool)
-	paths := make([]string, 0, len(matches))
+	seen := make(map[string]bool, len(matches))
+	paths := make([]string, 0, min(len(matches), limit))
 	for _, match := range matches {
-		if seen[match] {
+		candidate := ""
+		for i := 1; i < len(match); i++ {
+			if match[i] != "" {
+				candidate = strings.TrimSpace(match[i])
+				break
+			}
+		}
+		if candidate == "" || strings.Contains(candidate, "://") || seen[candidate] {
 			continue
 		}
-		seen[match] = true
-		paths = append(paths, match)
+		seen[candidate] = true
+		paths = append(paths, candidate)
+		if len(paths) >= limit {
+			break
+		}
 	}
 	return paths
 }

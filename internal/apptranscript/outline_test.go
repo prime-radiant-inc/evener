@@ -2,6 +2,7 @@ package apptranscript
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -355,6 +356,17 @@ func TestStripToOutlineBinaryAndImages(t *testing.T) {
 	if got.OutlineMeta.OutputImagePaths[0] != "/tmp/a.png" || got.OutlineMeta.OutputImagePaths[1] != "/tmp/b.JPEG" {
 		t.Fatalf("OutputImagePaths = %v", got.OutlineMeta.OutputImagePaths)
 	}
+
+	quoted := appwire.ThreadItem{
+		Type:     "commandExecution",
+		ToolName: "shell",
+		Output:   "wrote \"reports/build chart.png\"\n",
+	}
+	got = StripToOutline(quoted)
+	if got.OutlineMeta == nil || len(got.OutlineMeta.OutputImagePaths) != 1 ||
+		got.OutlineMeta.OutputImagePaths[0] != "reports/build chart.png" {
+		t.Fatalf("quoted OutputImagePaths = %+v", got.OutlineMeta)
+	}
 }
 
 func TestExtractOutlineMetaTaskMutationAndWatch(t *testing.T) {
@@ -643,5 +655,36 @@ func TestStripToOutlineDoesNotPromoteReadFileExitFooter(t *testing.T) {
 	got := StripToOutline(shell)
 	if got.ExitCode == nil || *got.ExitCode != 3 {
 		t.Fatalf("shell ExitCode = %v, want 3", got.ExitCode)
+	}
+}
+
+func TestScanOutputImagePaths(t *testing.T) {
+	output := strings.Join([]string{
+		`wrote "reports/build chart.png"`,
+		`and 'shots/one two.jpg'`,
+		`plain ./out.webp`,
+		`ignore https://example.com/nope.png`,
+		`again "reports/build chart.png"`,
+	}, "\n")
+	got := ScanOutputImagePaths(output, 8)
+	want := []string{"reports/build chart.png", "shots/one two.jpg", "./out.webp"}
+	if len(got) != len(want) {
+		t.Fatalf("paths=%v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("paths=%v, want %v", got, want)
+		}
+	}
+
+	var many strings.Builder
+	for i := range 10 {
+		many.WriteString("img")
+		many.WriteString(strconv.Itoa(i))
+		many.WriteString(".png\n")
+	}
+	capped := ScanOutputImagePaths(many.String(), 8)
+	if len(capped) != 8 {
+		t.Fatalf("capped paths=%v, want 8", capped)
 	}
 }

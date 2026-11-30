@@ -14,47 +14,6 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func TestShellOutputImageCandidatesConservative(t *testing.T) {
-	out := `wrote ./out.png
-saved "screens/shot one.webp"
-ignore https://example.com/nope.png
-ignore notes.txt
-absolute /tmp/project/chart.jpg
-`
-	got := shellOutputImageCandidates(out)
-	want := []string{"./out.png", "screens/shot one.webp", "/tmp/project/chart.jpg"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("candidates=%#v, want %#v", got, want)
-	}
-}
-
-func TestShellOutputImageCandidatesRejectsEmbeddedURLs(t *testing.T) {
-	out := `local before ./before.png
-html src=https://example.com/from-attr.png
-paren (https://example.com/from-paren.png)
-markdown ![alt](https://example.com/from-markdown.png)
-local after ./after.webp
-`
-	got := shellOutputImageCandidates(out)
-	want := []string{"./before.png", "./after.webp"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("candidates=%#v, want %#v", got, want)
-	}
-}
-
-func TestShellOutputImageCandidatesCapsResults(t *testing.T) {
-	var out strings.Builder
-	for i := range 40 {
-		out.WriteString("img")
-		out.WriteString(strconv.Itoa(i))
-		out.WriteString(".png\n")
-	}
-	got := shellOutputImageCandidates(out.String())
-	if len(got) != 20 {
-		t.Fatalf("candidate count=%d, want cap 20", len(got))
-	}
-}
-
 func TestSupportedOutputImageMediaAcceptsV1FormatsAndRejectsSVG(t *testing.T) {
 	tests := []struct {
 		name string

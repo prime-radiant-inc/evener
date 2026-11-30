@@ -7,12 +7,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"primeradiant.com/evener/agent/argrepair"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
+	"primeradiant.com/evener/internal/apptranscript"
 )
 
 var outputImageMarshal = json.Marshal
@@ -25,8 +25,6 @@ var outputImageRel = filepath.Rel
 const outputImageMaxCandidates = 20
 const outputImageMaxRendered = 8
 const outputImageMaxBytes = 8 * 1024 * 1024
-
-var outputImageExtRegexp = regexp.MustCompile(`(?i)(?:"([^"]+\.(?:png|jpe?g|gif|webp))"|'([^']+\.(?:png|jpe?g|gif|webp))'|([^\s"']+\.(?:png|jpe?g|gif|webp)))`)
 
 func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output string) []appwire.OutputImage {
 	type candidate struct {
@@ -64,11 +62,11 @@ func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output str
 		addArgPath("file_path", "read-file")
 		addArgPath("path", "read-file")
 	case "apply_patch":
-		for _, p := range shellOutputImageCandidates(output) {
+		for _, p := range apptranscript.ScanOutputImagePaths(output, outputImageMaxCandidates) {
 			candidates = append(candidates, candidate{path: p, source: "written-file"})
 		}
 	case "shell", "exec_command":
-		for _, p := range shellOutputImageCandidates(output) {
+		for _, p := range apptranscript.ScanOutputImagePaths(output, outputImageMaxCandidates) {
 			candidates = append(candidates, candidate{path: p, source: "shell-path"})
 		}
 	}
@@ -269,35 +267,6 @@ func stampThreadImageURLs(thread appwire.Thread) appwire.Thread {
 
 func sessionImageURL(sessionID, sha string) string {
 	return "/s/" + url.PathEscape(sessionID) + "/images/" + sha
-}
-
-func shellOutputImageCandidates(output string) []string {
-	matches := outputImageExtRegexp.FindAllStringSubmatch(output, -1)
-	capHint := min(len(matches), outputImageMaxCandidates)
-	out := make([]string, 0, capHint)
-	seen := map[string]struct{}{}
-	for _, m := range matches {
-		cand := ""
-		for i := 1; i < len(m); i++ {
-			if m[i] != "" {
-				cand = strings.TrimSpace(m[i])
-				break
-			}
-		}
-		lower := strings.ToLower(cand)
-		if cand == "" || strings.Contains(lower, "://") {
-			continue
-		}
-		if _, ok := seen[cand]; ok {
-			continue
-		}
-		seen[cand] = struct{}{}
-		out = append(out, cand)
-		if len(out) >= outputImageMaxCandidates {
-			break
-		}
-	}
-	return out
 }
 
 func supportedOutputImageMedia(data []byte, _ string) (string, bool) {

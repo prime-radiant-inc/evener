@@ -1383,6 +1383,11 @@ func (x *Index) CandidatesAt(positions []appwire.ThreadItemPosition) ([]appitemp
 // nearest the requested boundary. At least one candidate is always served.
 func (x *Index) outlineWindow(r *reader, end uint64, limit, byteBudget int, flush []appitempaging.TranscriptItemCandidate) (Window, error) {
 	window := Window{Incarnation: x.meta.Incarnation, Length: x.meta.Length}
+	var err error
+	window.LatestExecutionTurnID, err = x.latestExecutionTurnID()
+	if err != nil {
+		return Window{}, err
+	}
 	if end == 0 {
 		return window, nil
 	}

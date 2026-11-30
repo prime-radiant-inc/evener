@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/llm"
 )
 
@@ -79,6 +80,82 @@ func TestLatestExecutionTurnIDUsesExecutionSpansNotLatestItems(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOutlineWindowsCarryLatestExecutionTurnID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.jsonl")
+	dir := filepath.Join(t.TempDir(), "index")
+	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "outline-anchor-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []schema.Turn{
+		{TurnID: "A", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("A")},
+		{TurnID: "B", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnUserInput, Message: llm.User("B")},
+	} {
+		entry.Format = schema.TurnFormatIdentity
+		if _, err := writer.Record(entry, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	index, err := Open(path, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.Close()
+
+	latest, err := index.Latest(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.LatestExecutionTurnID != "B" {
+		t.Fatalf("Latest frontier=%q, want B", latest.LatestExecutionTurnID)
+	}
+	if len(latest.Candidates) < 2 {
+		t.Fatalf("Latest candidates=%d, want at least 2", len(latest.Candidates))
+	}
+	first, second := latest.Candidates[0], latest.Candidates[1]
+
+	outline, err := index.Outline(10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outline.LatestExecutionTurnID != "B" {
+		t.Fatalf("Outline frontier=%q, want B", outline.LatestExecutionTurnID)
+	}
+
+	older, err := index.OutlineBefore(second.Position, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(older.Candidates) != 1 || older.Candidates[0].TurnID != "A" {
+		t.Fatalf("older page turns=%v, want only A", candidateTurnIDs(older.Candidates))
+	}
+	if older.LatestExecutionTurnID != "B" {
+		t.Fatalf("older page frontier=%q, want snapshot newest B", older.LatestExecutionTurnID)
+	}
+
+	empty, err := index.OutlineBefore(first.Position, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(empty.Candidates) != 0 {
+		t.Fatalf("empty page candidates=%v, want none", candidateTurnIDs(empty.Candidates))
+	}
+	if empty.LatestExecutionTurnID != "B" {
+		t.Fatalf("empty page frontier=%q, want snapshot newest B", empty.LatestExecutionTurnID)
+	}
+}
+
+func candidateTurnIDs(candidates []appitempaging.TranscriptItemCandidate) []string {
+	ids := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		ids = append(ids, candidate.TurnID)
+	}
+	return ids
 }
 
 func TestLatestExecutionRecordReadsOneSummaryRegardlessOfTrailingHistory(t *testing.T) {
