@@ -6,7 +6,7 @@ import {
   pushSelectionRefusal,
   selectionRefusal,
   spelledImageMarkers,
-  unbackedImageMarkersIn,
+  unbackedAttachmentRangesIn,
 } from "./submitProtocol";
 
 describe("selectionRefusal", () => {
@@ -23,6 +23,18 @@ describe("selectionRefusal", () => {
     expect(selectionRefusal({ skillNames: [], commandNames: [] }, undefined)).toBe(undefined);
     expect(selectionRefusal({}, undefined)).toBe(undefined);
   });
+
+  it("refuses files the target never advertised, and keeps images separate", () => {
+    expect(selectionRefusal({ hasFiles: true }, undefined)).toBe("file-unsupported");
+    expect(selectionRefusal({ hasFiles: true }, { fileInput: false })).toBe("file-unsupported");
+    expect(selectionRefusal({ hasFiles: true }, { fileInput: true })).toBe(undefined);
+    // Images are not files: a target with no file capability still takes an
+    // image-only draft.
+    expect(selectionRefusal({ hasFiles: false }, undefined)).toBe(undefined);
+    // A skill refusal outranks a file refusal: neither would be sendable, and
+    // the selection is the more specific thing the person can act on.
+    expect(selectionRefusal({ skillNames: ["a"], hasFiles: true }, undefined)).toBe("skill-unsupported");
+  });
 });
 
 describe("refusal toasts", () => {
@@ -30,6 +42,7 @@ describe("refusal toasts", () => {
     const before = getToasts().length;
     pushSelectionRefusal("skill-unsupported");
     pushSelectionRefusal("command-unsupported");
+    pushSelectionRefusal("file-unsupported");
     pushRecoveryRefusal("changed");
     pushRecoveryRefusal("consumed");
     expect(
@@ -39,6 +52,7 @@ describe("refusal toasts", () => {
     ).toEqual([
       ["error", "skill-unsupported"],
       ["error", "command-unsupported"],
+      ["error", "file-unsupported"],
       ["info", "changed"],
       ["info", "consumed"],
     ]);
@@ -54,14 +68,39 @@ describe("unbacked image markers", () => {
   });
 
   it("reports adopted markers the outgoing text still spells, and nothing else", () => {
-    expect(unbackedImageMarkersIn("Cascade reader draft[image 1]", [1])).toEqual([1]);
+    expect(unbackedAttachmentRangesIn("Cascade reader draft[image 1]", [], [1])).toEqual([
+      { marker: 1, start: 20, end: 29 },
+    ]);
     // Typed prose is never adopted, so it is never refused.
-    expect(unbackedImageMarkersIn("look at [image 1]", [])).toEqual([]);
+    expect(unbackedAttachmentRangesIn("look at [image 1]", [], [])).toEqual([]);
     // The person deleted the adopted reference: the anchor is gone with it.
-    expect(unbackedImageMarkersIn("Cascade reader draft", [1])).toEqual([]);
+    expect(unbackedAttachmentRangesIn("Cascade reader draft", [], [1])).toEqual([]);
     // An adopted marker that no longer appears is not reported, while one that
     // still does is - the pair is read as it stands.
-    expect(unbackedImageMarkersIn("[image 2][image 3]", [1, 3])).toEqual([3]);
+    expect(unbackedAttachmentRangesIn("[image 2][image 3]", [], [1, 3])).toEqual([{ marker: 3, start: 9, end: 18 }]);
+  });
+});
+
+describe("unbacked attachment ranges", () => {
+  it("reports an adopted file anchor the same way as an adopted image anchor", () => {
+    const fileRange = { kind: "file", marker: 1, start: 8, end: 16 } as const;
+    expect(unbackedAttachmentRangesIn("look at [file 1]", [], [])).toEqual([]);
+    expect(unbackedAttachmentRangesIn("look at [file 1]", [fileRange])).toEqual([fileRange]);
+    // The person deleted the adopted anchor: nothing is reported.
+    expect(unbackedAttachmentRangesIn("look at", [fileRange])).toEqual([]);
+  });
+
+  it("never conflates a file anchor with an image anchor of the same number", () => {
+    const fileRange = { kind: "file", marker: 1, start: 0, end: 8 } as const;
+    const imageRange = { kind: "image", marker: 1, start: 14, end: 23 } as const;
+    const text = "[file 1] plus [image 1]";
+    // Only the file occurrence was staged by a writer; the typed image literal
+    // beside it is prose and stays sendable.
+    expect(unbackedAttachmentRangesIn(text, [fileRange])).toEqual([fileRange]);
+    // A legacy bare number names images only, so it can never adopt "[file 1]".
+    expect(unbackedAttachmentRangesIn("[file 1][image 1]", [], [1])).toEqual([{ marker: 1, start: 8, end: 17 }]);
+    // Both adopted occurrences are reported, in document order.
+    expect(unbackedAttachmentRangesIn(text, [fileRange, imageRange])).toEqual([fileRange, imageRange]);
   });
 });
 

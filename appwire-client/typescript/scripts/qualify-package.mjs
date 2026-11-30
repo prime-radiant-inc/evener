@@ -113,7 +113,7 @@ assert.equal(client.translateAttachmentMarkers("[image 1]go", [{ marker: 1, name
 assert.deepEqual(client.buildInput("hi"), [{ type: "text", text: "hi" }]);
 assert.deepEqual(client.buildComposerInput("[image 1]go", [{ marker: 1, mediaType: "image/png", data: "AA", name: "shot.png" }]), [
   { type: "text", text: "(attached image 1: shot.png)go" },
-  { type: "image", mediaType: "image/png", data: "AA", name: "shot.png" },
+  { type: "image", mediaType: "image/png", data: "AA", name: "shot.png", metadata: { marker: "1" } },
 ]);
 assert.equal(new client.WireError("nope", -32000).code, -32000);
 assert.equal(client.errorText(new Error("boom")), "boom");
@@ -824,7 +824,7 @@ const storage: ClientIdentityStorage = { getItem: () => null, setItem: () => und
 const pendingMethod: PendingMethod = "send";
 const pendingVerb: ComposerVerb = pendingMethod;
 const pendingState: PendingTurnState = "submitting";
-const pendingEntry: PendingTurnEntry = { id: "cmid", ref: "ref", method: pendingMethod, text: "hi", imageCount: 0, skillNames: [], state: pendingState, source: "outbox", fromThisClient: true };
+const pendingEntry: PendingTurnEntry = { id: "cmid", ref: "ref", method: pendingMethod, text: "hi", imageCount: 0, fileCount: 0, skillNames: [], state: pendingState, source: "outbox", fromThisClient: true };
 const secureRandomSource: SecureRandomSource = { getRandomValues: (array) => array };
 const identity: ClientIdentity = createClientIdentity(storage, secureRandomSource);
 const threadsPort: PendingTurnsThreadsPort = { getThreadModel: () => undefined };
@@ -869,7 +869,7 @@ const dispatcher: MutationDispatcher = new MutationDispatcher(outboxStorage, dis
 void intent; void record; void optimisticRecord; void recoveryRecord; void outboxState; void recoveryKind; void storage;
 void pendingVerb; void pendingEntry; void identity; void pendingTurnsState; void submittedDraft; void secureRandomSource; void outbox; void reason; void dispatcher; void requiredRefDispatcherOptions; void readyClient;`,
       cjsTypeUses: `const storage: client.ClientIdentityStorage = { getItem: () => null, setItem: () => undefined }; void storage;
-const pendingEntry: client.PendingTurnEntry = { id: "cmid", ref: "ref", method: "send", text: "hi", imageCount: 0, skillNames: [], state: "submitting", source: "outbox", fromThisClient: true }; void pendingEntry;
+const pendingEntry: client.PendingTurnEntry = { id: "cmid", ref: "ref", method: "send", text: "hi", imageCount: 0, fileCount: 0, skillNames: [], state: "submitting", source: "outbox", fromThisClient: true }; void pendingEntry;
 const secureRandomSource: client.SecureRandomSource = { getRandomValues: (array) => array }; void secureRandomSource;
 const identity: client.ClientIdentity = client.createClientIdentity(storage, secureRandomSource); void identity;
 const pendingTurnsState: client.PendingTurnsState = client.createPendingTurnsStore({

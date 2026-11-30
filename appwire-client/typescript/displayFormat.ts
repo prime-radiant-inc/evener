@@ -171,6 +171,27 @@ export function formatCharCount(n: number): string {
   return `${(clamped / 1000).toFixed(1).replace(/\.0$/, "")}K chars`;
 }
 
+const BYTE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB"] as const;
+
+// Attachment sizes in binary units: one decimal below ten of a unit, whole
+// units above it, and a value that would round to 1024 promoted to the next
+// unit. Negative and non-finite input reads as no bytes.
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  let unit = 0;
+  let scaled = bytes;
+  while (unit < BYTE_UNITS.length - 1 && scaled >= 1024) {
+    scaled /= 1024;
+    unit++;
+  }
+  if (unit < BYTE_UNITS.length - 1 && Math.round(scaled) >= 1024) {
+    scaled /= 1024;
+    unit++;
+  }
+  const text = scaled < 10 ? scaled.toFixed(1).replace(/\.0$/, "") : String(Math.round(scaled));
+  return `${text} ${BYTE_UNITS[unit]}`;
+}
+
 // Local 24-hour time; missing or invalid timestamps stay absent.
 export function formatClockTime(iso: string | undefined): string | undefined {
   if (iso === undefined) return undefined;
@@ -211,4 +232,13 @@ export function plainQuoteLine(text: string): string {
     return line.replace(/\*\*|__|[`*]/g, "").trim();
   }
   return "";
+}
+
+// Uppercased filename extension (excluding leading-dot dotfiles and trailing dots),
+// optionally truncated to maxLength characters.
+export function fileExtensionLabel(name: string, maxLength?: number): string | undefined {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot === name.length - 1) return undefined;
+  const ext = name.slice(dot + 1).toUpperCase();
+  return maxLength === undefined ? ext : ext.slice(0, maxLength);
 }

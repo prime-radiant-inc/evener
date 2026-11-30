@@ -433,8 +433,8 @@ export function routedDiscoveryDefault(method: string): HostForwardedResult {
     case "evener/harnesses/list":
       return {
         data: [
-          { id: "evener", label: "evener", kind: "evener" },
-          { id: "external", label: "external", kind: "external" },
+          { id: "evener", label: "evener", kind: "evener", fileInput: true },
+          { id: "external", label: "external", kind: "external", fileInput: true },
         ],
       };
     case "evener/launch/schema":
@@ -468,6 +468,13 @@ export function routedDiscoveryDefault(method: string): HostForwardedResult {
 
 export function readyClient(configure?: (fake: FakeClient) => void): FakeClient {
   const fake = new FakeClient("ready");
+  // The default target takes files: a staged file must not hold Start in the
+  // tests that do not care about file gating. Tests that pin the gate script
+  // their own handshake or harness catalog.
+  const initialize = fake.initializeResult;
+  if (initialize !== null) {
+    fake.scriptHandshake({ ...initialize, features: { ...initialize.features, fileInput: true } });
+  }
   fake.on("evener/instance/list", () => ({
     instances: [
       {
@@ -486,8 +493,8 @@ export function readyClient(configure?: (fake: FakeClient) => void): FakeClient 
   }));
   fake.on("evener/harnesses/list", () => ({
     data: [
-      { id: "evener", label: "evener", kind: "evener" },
-      { id: "external", label: "external", kind: "external" },
+      { id: "evener", label: "evener", kind: "evener", fileInput: true },
+      { id: "external", label: "external", kind: "external", fileInput: true },
     ],
   }));
   fake.on("evener/launch/schema", () => ({ options: [] }));

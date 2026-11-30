@@ -1,5 +1,6 @@
-// The composer anchors each staged image to a positional "[image N]" marker
-// in the textarea (textareaMarkers.ts) - that marker is an EDITING affordance:
+// The composer anchors each staged attachment to a positional "[image N]" or
+// "[file N]" marker in the textarea (textareaMarkers.ts) - that marker is an
+// EDITING affordance:
 // it is what a tile removes, what a decode failure strips, and what a draft
 // round-trips. It is not something to say to a model. A raw marker on the wire
 // misleads small models: measured 2026-07-31, haiku received
@@ -22,10 +23,13 @@
 // identity also survives edits no positional rule can follow - a marker the
 // user hand-deleted while leaving its attachment staged, one they moved ahead
 // of its siblings, one they copied.
-import { markerPattern } from "./textareaMarkers";
+import type { AttachmentKind } from "./attachmentLimits";
+import { attachmentMarkerPattern } from "./textareaMarkers";
 
 export interface MarkerAttachment {
   marker: number;
+  /** Omitted means "image", matching pre-file drafts and attachments. */
+  kind?: AttachmentKind;
   name?: string;
 }
 
@@ -38,11 +42,13 @@ export interface MarkerAttachment {
 // fabricate an attachment reference, which is worse than the literal the
 // model can at least see is a leftover.
 export function translateAttachmentMarkers(text: string, attachments?: readonly MarkerAttachment[]): string {
-  const staged = new Map((attachments ?? []).map((attachment) => [attachment.marker, attachment]));
-  return text.replace(markerPattern(), (literal, digits: string) => {
+  const staged = new Map(
+    (attachments ?? []).map((attachment) => [`${attachment.kind ?? "image"}:${attachment.marker}`, attachment]),
+  );
+  return text.replace(attachmentMarkerPattern(), (literal, kind: string, digits: string) => {
     const marker = Number(digits);
-    const attachment = staged.get(marker);
+    const attachment = staged.get(`${kind}:${marker}`);
     if (!attachment) return literal;
-    return attachment.name ? `(attached image ${marker}: ${attachment.name})` : `(attached image ${marker})`;
+    return attachment.name ? `(attached ${kind} ${marker}: ${attachment.name})` : `(attached ${kind} ${marker})`;
   });
 }

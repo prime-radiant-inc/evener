@@ -70,7 +70,7 @@ export const SteeringItem = memo(function SteeringItem({ item, sessionRef }: Ite
   // opensExchange={false}: a steer the human typed lands MID-turn, interrupting
   // work already under way rather than starting a new exchange, so it renders
   // like a prompt without claiming the boundary a prompt marks.
-  if (item.source === "user") return <UserMessageView item={item} opensExchange={false} />;
+  if (item.source === "user") return <UserMessageView item={item} opensExchange={false} sessionRef={sessionRef} />;
   if (!item.text) return null; // no text, no images path here - nothing to show
   if (isSuppressedSteeringKind(item.steeringKind)) return null;
 

@@ -9,6 +9,7 @@ import {
   draftStorageKey,
   readComposerDraft,
   readComposerDraftRevisionId,
+  readComposerDraftSnapshot,
   readDraft,
   readDraftRevision,
   writeComposerDraft,
@@ -428,4 +429,23 @@ test("writeComposerDraft never throws when localStorage throws", () => {
     throw new Error("quota exceeded");
   });
   expect(() => writeComposerDraft("local:01AAA", { text: "some text", skillNames: ["pkg:probe"] })).not.toThrow();
+});
+
+test("round-trips [image 1] and [file 1] without conflating their kinds", () => {
+  const ref = "local:01AAA";
+  writeComposerDraft(ref, {
+    text: "[image 1] then [file 1]",
+    skillNames: [],
+    stagedImageRanges: [
+      { marker: 1, start: 0, end: 9 },
+      { kind: "file", marker: 1, start: 15, end: 23 },
+    ],
+  });
+
+  const snapshot = readComposerDraftSnapshot(ref);
+  expect(snapshot.text).toBe("[image 1] then [file 1]");
+  expect(snapshot.stagedImageRanges).toEqual([
+    { marker: 1, start: 0, end: 9 },
+    { kind: "file", marker: 1, start: 15, end: 23 },
+  ]);
 });

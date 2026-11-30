@@ -41,7 +41,7 @@ export interface MarkdownFileRender {
  * copied path or a review naming only `report.md` would point at the wrong one. */
 export function namedFileTarget(reference: {
 	readonly path: string;
-	readonly root?: "artifacts" | "scratch";
+	readonly root?: "artifacts" | "scratch" | "attached";
 	readonly readTarget?: string;
 }): string {
 	return reference.root !== undefined && reference.readTarget ? reference.readTarget : reference.path;

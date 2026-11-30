@@ -3,7 +3,9 @@ import { buildComposerInput, type InputAttachment } from "./composerInput";
 import {
   type ComposerComposition,
   mergeComposerCompositions,
+  nextComposerAttachmentMarker,
   nextComposerImageMarker,
+  type RecoveredComposition,
   recoverMutationComposition,
 } from "./composerRecovery";
 import type { MutationAttachmentRef, MutationRecord } from "./state/mutation/records";
@@ -90,7 +92,7 @@ test("compositionRoundTripPreservesAssociations", () => {
       },
     ),
   );
-  const current: ComposerComposition<typeof currentAttachment> = {
+  const current: ComposerComposition<InputAttachment> = {
     text: currentText,
     attachments: [currentAttachment],
     skillNames: ["pkg:current"],
@@ -175,7 +177,7 @@ test("legacyLiteralNeverCapturesATile", () => {
     data: currentImageData,
     name: "current.png",
   };
-  const current: ComposerComposition<typeof currentAttachment> = {
+  const current: ComposerComposition<InputAttachment> = {
     text: currentText,
     attachments: [currentAttachment],
     skillNames: [],
@@ -588,4 +590,266 @@ test("a second rename locates its adopted occurrence after the first rewrite mov
   expect(merged.text.slice(adopted.start, adopted.end)).toBe("[image 3]");
   // The refusal names that occurrence and not the tile that moved.
   expect(merged.adoptedImageMarkers).not.toContain(2);
+});
+
+// A file staged inline still travels with its bytes, so recovery reads it from
+// the wire item. A file whose bytes live in the outbox carries only identity,
+// which the ref and the item's client metadata together supply.
+test("recoverMutationComposition lifts an inline file and a dehydrated file", () => {
+  const record = mutationRecord(
+    [
+      { type: "text", text: "see [file 1] and [file 3]" },
+      { type: "file", mediaType: "text/csv", name: "a.csv", data: "FILE_BYTES" },
+      { type: "file", mediaType: "application/pdf", name: "b.pdf" },
+    ],
+    {
+      composerText: "see [file 1] and [file 3]",
+      attachments: [
+        { presentationId: "presentation-a.csv", marker: 1, name: "a.csv", mediaType: "text/csv", kind: "file" },
+        {
+          presentationId: "presentation-b.pdf",
+          marker: 3,
+          name: "b.pdf",
+          mediaType: "application/pdf",
+          kind: "file",
+          size: 2048,
+          contentSha: "sha-b",
+        },
+      ],
+    },
+  );
+
+  expect(recoverMutationComposition(record).attachments).toEqual([
+    { marker: 1, kind: "file", mediaType: "text/csv", data: "FILE_BYTES", name: "a.csv" },
+    {
+      marker: 3,
+      kind: "file",
+      mediaType: "application/pdf",
+      name: "b.pdf",
+      size: 2048,
+      contentSha: "sha-b",
+      attachmentRefId: "presentation-b.pdf",
+    },
+  ]);
+});
+
+// A dehydrated image has no bytes on the wire at all. Its staged identity
+// rides the item's client metadata, which recovery must read rather than
+// dropping the tile.
+test("recoverMutationComposition lifts a dehydrated image from item metadata", () => {
+  const text = "see [image 2]";
+  const record = mutationRecord(
+    [
+      { type: "text", text },
+      {
+        type: "image",
+        mediaType: "image/png",
+        metadata: { marker: "2", attachmentRefId: "ref-image", contentSha: "sha-image", size: "1234" },
+      },
+    ],
+    { composerText: text },
+  );
+
+  expect(recoverMutationComposition(record).attachments).toEqual([
+    { marker: 2, mediaType: "image/png", size: 1234, contentSha: "sha-image", attachmentRefId: "ref-image" },
+  ]);
+});
+
+// Bytes that came back back the marker of their OWN kind. A file at marker 1
+// is no evidence for an image at marker 1, so the image anchor stays missing
+// and is restored as adopted.
+test("recoverMutationComposition keeps an adopted [image 1] when only [file 1] is backed", () => {
+  const text = "adopted [image 1] and [file 1]";
+  const record = mutationRecord(
+    [
+      { type: "text", text },
+      { type: "file", mediaType: "text/csv", name: "a.csv", data: "FILE_BYTES" },
+    ],
+    {
+      composerText: text,
+      attachments: [
+        { presentationId: "presentation-a.csv", marker: 1, name: "a.csv", mediaType: "text/csv", kind: "file" },
+      ],
+      adoptedImageMarkers: [1],
+    },
+  );
+
+  expect(recoverMutationComposition(record).adoptedImageMarkers).toEqual([1]);
+});
+
+// Renumbering is kind-qualified: the incoming image literal detaches the
+// current image tile, and the file tile at the same number is a different
+// attachment that no occurrence of "[image N]" names.
+test("merge renumbers a colliding [image 1] without moving a [file 1] tile", () => {
+  const current: ComposerComposition<InputAttachment> = {
+    text: "[image 1] and [file 1]",
+    attachments: [
+      { marker: 1, mediaType: "image/png", data: "IMAGE", name: "a.png" },
+      { marker: 1, kind: "file", mediaType: "text/csv", data: "FILE", name: "a.csv" },
+    ],
+    skillNames: [],
+    commandNames: [],
+  };
+  const recovered = recoverMutationComposition(
+    mutationRecord([{ type: "text", text: "queued [image 1] only" }], { composerText: "queued [image 1] only" }),
+  );
+
+  const merged = mergeComposerCompositions(current, recovered);
+
+  expect(merged.attachments.map((item) => [item.kind ?? "image", item.marker])).toEqual([
+    ["image", 2],
+    ["file", 1],
+  ]);
+  expect(merged.text).toBe("[image 2] and [file 1]\n\nqueued [image 1] only");
+});
+
+// A recovered adoption may name a FILE anchor. Its provenance survives even
+// though no image marker is adopted, and it moves off the number this side
+// already spells.
+test("merge keeps a recovered adopted [file 2] and renumbers it off a current literal", () => {
+  const currentText = "mine [file 2]";
+  const queuedText = "see [file 2]";
+  const current: ComposerComposition<InputAttachment> = {
+    text: currentText,
+    attachments: [],
+    skillNames: [],
+    commandNames: [],
+  };
+  const queuedStart = queuedText.indexOf("[file 2]");
+  const recovered = recoverMutationComposition(
+    mutationRecord([{ type: "text", text: queuedText }], {
+      composerText: queuedText,
+      adoptedImageRanges: [{ kind: "file", marker: 2, start: queuedStart, end: queuedStart + "[file 2]".length }],
+    }),
+  );
+
+  const merged = mergeComposerCompositions(current, recovered);
+
+  expect(merged.text).toBe("mine [file 2]\n\nsee [file 1]");
+  expect(merged.adoptedImageMarkers).toBeUndefined();
+  const range = merged.adoptedImageRanges?.[0];
+  if (range === undefined) throw new Error("expected the adopted file to keep its provenance");
+  const start = merged.text.indexOf("[file 1]");
+  expect(range).toEqual({ kind: "file", marker: 1, start, end: start + "[file 1]".length });
+});
+
+test("nextComposerAttachmentMarker scans both marker kinds", () => {
+  expect(nextComposerAttachmentMarker("a [image 1] [file 2]", [])).toBe(3);
+  expect(nextComposerAttachmentMarker).toBe(nextComposerImageMarker);
+});
+
+// The recovered side's file tile collides with a CURRENT file tile at the same
+// number. The recovered file takes a free file number and its text occurrence
+// follows; the current file tile and the image tile beside it keep marker 1.
+test("a colliding recovered [file 1] renumbers without detaching the current [file 1] or [image 1]", () => {
+  const currentText = "[file 1] and [image 1]";
+  const current: ComposerComposition<InputAttachment> = {
+    text: currentText,
+    attachments: [
+      { marker: 1, kind: "file", mediaType: "text/csv", data: "CURRENT_FILE", name: "a.csv" },
+      { marker: 1, mediaType: "image/png", data: "CURRENT_IMAGE", name: "a.png" },
+    ],
+    skillNames: [],
+    commandNames: [],
+  };
+  const queuedText = "queued [file 1]";
+  const recovered = recoverMutationComposition(
+    mutationRecord(
+      [
+        { type: "text", text: queuedText },
+        { type: "file", mediaType: "application/pdf", name: "b.pdf", data: "QUEUED_FILE" },
+      ],
+      {
+        composerText: queuedText,
+        attachments: [
+          {
+            presentationId: "presentation-b.pdf",
+            marker: 1,
+            name: "b.pdf",
+            mediaType: "application/pdf",
+            kind: "file",
+          },
+        ],
+      },
+    ),
+  );
+
+  const merged = mergeComposerCompositions(current, recovered);
+
+  expect(merged.attachments.map((item) => [item.kind ?? "image", item.marker])).toEqual([
+    ["file", 1],
+    ["image", 1],
+    ["file", 2],
+  ]);
+  expect(merged.text).toBe("[file 1] and [image 1]\n\nqueued [file 2]");
+  expect(merged.adoptedImageMarkers).toBeUndefined();
+});
+
+// A recovered file tile colliding only with a current IMAGE tile still moves to
+// a globally unused number: a staged marker is unique across kinds, so the web
+// UI's kind-qualified keys never see two tiles at the same number.
+test("a recovered [file 1] moves off a current [image 1] so staged markers stay unique across kinds", () => {
+  const currentText = "[image 1]";
+  const current: ComposerComposition<InputAttachment> = {
+    text: currentText,
+    attachments: [{ marker: 1, mediaType: "image/png", data: "CURRENT_IMAGE", name: "a.png" }],
+    skillNames: [],
+    commandNames: [],
+  };
+  const queuedText = "queued [file 1]";
+  const recovered = recoverMutationComposition(
+    mutationRecord(
+      [
+        { type: "text", text: queuedText },
+        { type: "file", mediaType: "application/pdf", name: "b.pdf", data: "QUEUED_FILE" },
+      ],
+      {
+        composerText: queuedText,
+        attachments: [
+          {
+            presentationId: "presentation-b.pdf",
+            marker: 1,
+            name: "b.pdf",
+            mediaType: "application/pdf",
+            kind: "file",
+          },
+        ],
+      },
+    ),
+  );
+
+  const merged = mergeComposerCompositions(current, recovered);
+
+  expect(merged.attachments.map((item) => [item.kind ?? "image", item.marker])).toEqual([
+    ["image", 1],
+    ["file", 2],
+  ]);
+  expect(merged.text).toBe("[image 1]\n\nqueued [file 2]");
+});
+
+test("detaching a current [image 1] for an incoming literal skips a sibling current [file 2] number", () => {
+  const current: ComposerComposition<InputAttachment> = {
+    text: "[image 1] and [file 2]",
+    attachments: [
+      { marker: 1, kind: "image", mediaType: "image/png", data: "CURRENT_IMAGE", name: "a.png" },
+      { marker: 2, kind: "file", mediaType: "application/pdf", data: "CURRENT_FILE", name: "b.pdf" },
+    ],
+    skillNames: [],
+    commandNames: [],
+  };
+  const recovered: RecoveredComposition<InputAttachment> = {
+    text: "unrecorded [image 1]",
+    attachments: [],
+    skillNames: [],
+    commandNames: [],
+    imageReferences: "unavailable",
+  };
+
+  const merged = mergeComposerCompositions(current, recovered);
+
+  expect(merged.attachments.map((item) => [item.kind ?? "image", item.marker])).toEqual([
+    ["image", 3],
+    ["file", 2],
+  ]);
+  expect(merged.text).toBe("[image 3] and [file 2]\n\nunrecorded [image 1]");
 });

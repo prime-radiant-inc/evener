@@ -1013,6 +1013,7 @@ describe("ghosts as the transcript's last rows", () => {
 		method: "send",
 		text: id,
 		imageCount: 0,
+		fileCount: 0,
 		skillNames: [],
 		state: "submitting",
 		source: "outbox",

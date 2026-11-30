@@ -28,8 +28,7 @@ import {
   SHUT_DOWN_STATUSES,
   sessionActionError,
   slashCommandInvocation,
-  stripMarker,
-  validMarkerRanges,
+  stripMarkerAt,
 } from "@evener/appwire-client";
 import {
   type FormEvent,
@@ -82,8 +81,8 @@ import { requireClass } from "../../../widgets/internal/requireClass";
 import { SessionChrome, type SessionChromeProps } from "../chrome/SessionChrome";
 import { AttachmentTile } from "./AttachmentTile";
 import { useAskDockPending } from "./askDockPending";
-import { AttachImageControl } from "./attachments/AttachImageControl";
-import { imageFilesFromClipboard } from "./attachments/clipboard";
+import { AttachControl } from "./attachments/AttachControl";
+import { filesFromClipboard } from "./attachments/clipboard";
 import { ImagePickerInput } from "./attachments/ImagePickerInput";
 import { type TextEditor, useAttachments } from "./attachments/useAttachments";
 import { CurrentWork } from "./CurrentWork";
@@ -117,7 +116,7 @@ import { StopIcon } from "./StopIcon";
 import { maskSkillAtoms, type SkillEditorValue } from "./skillDocument";
 import type { ComposerSourceState } from "./sourceState";
 import { recordStoplessComposer } from "./stoplessComposer";
-import { pushRecoveryRefusal, unbackedImageMarkersIn } from "./submitProtocol";
+import { pushRecoveryRefusal, unbackedAttachmentRangesIn } from "./submitProtocol";
 import { type ComposerSubmission, useBuiltinSubmission } from "./useBuiltinSubmission";
 import { resolveCompletionTokens, useFileCompletion } from "./useFileCompletion";
 import { useInlineStopReady } from "./useInlineStopReady";
@@ -322,8 +321,8 @@ function ComposerWithSubmission({
   // back with bytes: the source's adoption record intersected with the text as
   // it stands. Read once here so the refusal, the reason beside the draft, and
   // Send's own disabled state all describe the same draft.
-  const unbackedImageMarkers = unbackedImageMarkersIn(text, adoptedImageMarkers);
-  const hasUnbackedImage = unbackedImageMarkers.length > 0;
+  const unbackedReferences = unbackedAttachmentRangesIn(text, adoptedImageRanges, adoptedImageMarkers);
+  const hasUnbackedReference = unbackedReferences.length > 0;
   const restoredRecoveryRef = useRef(activeRecoveryId);
   useLayoutEffect(() => {
     if (restoredRecoveryRef.current === activeRecoveryId) return;
@@ -987,11 +986,11 @@ function ComposerWithSubmission({
         onSelect: () => steerClickRef.current(),
         // A refused draft cannot be steered either. The press names its reason
         // through the notice beside the draft because menu items have no tooltip.
-        disabled: actionPending || hasUnbackedImage,
+        disabled: actionPending || hasUnbackedReference,
       };
     }
     return items;
-  }, [menuSteer, model, actionPending, hasUnbackedImage]);
+  }, [menuSteer, model, actionPending, hasUnbackedReference]);
   const inlineStop = !!model && controlsFor(model).stop && !hasContent;
   const inlineStopReady = useInlineStopReady(ref, !model || askPending ? null : inlineStop ? "stop" : "send");
   const alignRailAction = appleComposer && !isMobile && focused && !askPending ? alignCreateWithComposer : undefined;
@@ -1147,34 +1146,29 @@ function ComposerWithSubmission({
   // the same occurrences one splice at a time - the path used before the mark
   // carried a position.
   function handleRemoveUnbackedMarkers(): void {
-    if (!hasUnbackedImage) return;
+    if (!hasUnbackedReference) return;
     const editor = editorRef.current;
     if (editor) {
-      // The marks name exactly the occurrences to delete; `unbackedImageMarkers`
+      // The marks name exactly the occurrences to delete; `unbackedReferences`
       // is only the render's "is any occurrence of this number unbacked" view.
       editor.removeStagedAnchors();
       return;
     }
-    // No editor: derive the exact occurrences from the value the source holds.
-    // Only the ranges the text still spells are removed, and each splice is
-    // applied to the text as it stands after the previous one.
+    // No editor: derive the exact occurrences from the value the source holds,
+    // re-reading them after each splice so the next range's offsets describe
+    // the text as it now stands. Both kinds are eligible, and a literal of the
+    // same number that no adoption names is never touched.
     let { text, cursor } = textEditor.read();
     let changed = false;
-    for (const range of validMarkerRanges(text, adoptedImageRanges).reverse()) {
-      text = `${text.slice(0, range.start)}${text.slice(range.end)}`;
-      if (cursor > range.start) cursor = Math.max(range.start, cursor - (range.end - range.start));
+    for (;;) {
+      const ranges = unbackedAttachmentRangesIn(text, adoptedImageRanges, adoptedImageMarkers);
+      const range = ranges[ranges.length - 1];
+      if (range === undefined) break;
+      const stripped = stripMarkerAt(text, cursor, range);
+      if (stripped.value === text) break;
+      text = stripped.value;
+      cursor = stripped.cursor ?? cursor;
       changed = true;
-    }
-    if (!changed) {
-      // A source value that carries no ranges at all (a legacy record) falls
-      // back to the number list, exactly as before.
-      for (const marker of unbackedImageMarkers) {
-        const stripped = stripMarker(text, cursor, marker);
-        if (stripped.value === text) continue;
-        text = stripped.value;
-        cursor = stripped.cursor ?? cursor;
-        changed = true;
-      }
     }
     if (!changed) return;
     textEditor.write(text, cursor);
@@ -1206,7 +1200,7 @@ function ComposerWithSubmission({
     // request would carry the anchor as literal text and no image item, telling
     // the model about an image it cannot see. Refuse, keep the draft, and let
     // the notice beside it name the repair.
-    if (hasUnbackedImage) return;
+    if (hasUnbackedReference) return;
     if (submitBuiltin()) return;
     // Hand off before Send becomes disabled. Never refocus on completion:
     // the user may have moved to another control or session while submitting.
@@ -1243,7 +1237,7 @@ function ComposerWithSubmission({
     // at the press for the chords, which reach here with no control to
     // disable - and it names its reason, because a press that returns in
     // silence is what made the enabled-and-inert control a bug.
-    if (hasUnbackedImage) {
+    if (hasUnbackedReference) {
       toasts.push("error", STEER_UNBACKED_IMAGE_REASON);
       return;
     }
@@ -1316,7 +1310,7 @@ function ComposerWithSubmission({
   }
 
   function handlePaste(event: { clipboardData: DataTransfer | null }): void {
-    const files = imageFilesFromClipboard(event.clipboardData);
+    const files = filesFromClipboard(event.clipboardData);
     if (files.length === 0) return; // text-only paste: never preventDefault, let the browser insert it
     attachments.ingestFiles(files, (message) => toasts.push("error", message));
     // Never preventDefault, even for an image+text paste: the text portion
@@ -1395,7 +1389,7 @@ function ComposerWithSubmission({
   );
   const attachControl = (
     <div className={CLASS.attachSlot}>
-      <AttachImageControl inputRef={fileInputRef} testId="composer-attach" tooltip="Attach an image" />
+      <AttachControl inputRef={fileInputRef} testId="composer-attach" tooltip="Attach files" />
     </div>
   );
 
@@ -1476,7 +1470,11 @@ function ComposerWithSubmission({
       {hasAttachments && (
         <div className={CLASS.attachments} hidden={askPending} inert={askPending}>
           {attachments.items.map((item) => (
-            <AttachmentTile key={item.marker} item={item} onRemove={() => attachments.removeItem(item.marker)} />
+            <AttachmentTile
+              key={item.marker}
+              item={item}
+              onRemove={() => attachments.removeItem(item.marker, item.kind)}
+            />
           ))}
         </div>
       )}
@@ -1559,7 +1557,7 @@ function ComposerWithSubmission({
                 question is pending that card is hidden and inert, so a repair
                 here would change a draft the person cannot see or reach. One
                 condition, not a second parallel check that could drift. */}
-            {!askPending && hasUnbackedImage && (
+            {!askPending && hasUnbackedReference && (
               <InlineNotice
                 tone="danger"
                 live="off"
@@ -1570,8 +1568,8 @@ function ComposerWithSubmission({
                   </Button>
                 }
               >
-                {`The image ${unbackedImageMarkers
-                  .map((marker) => markerText(marker))
+                {`The attachment reference ${unbackedReferences
+                  .map((range) => markerText(range.marker, range.kind))
                   .join(
                     ", ",
                   )} referred to here is not attached in this composer. Attach the replacement beside it first, then use Remove the reference once the preview appears, before sending.`}
@@ -1640,7 +1638,7 @@ function ComposerWithSubmission({
                       <Tooltip
                         label={steerTooltipLabel({
                           recoveryFenced: steerRecoveryFenced,
-                          unbackedImage: hasUnbackedImage,
+                          unbackedImage: hasUnbackedReference,
                           enterToSend,
                         })}
                       >
@@ -1661,7 +1659,7 @@ function ComposerWithSubmission({
                           // an aria-disabled refusal, not the native attribute, so
                           // the button keeps focus and hover and that reason
                           // stays reachable.
-                          aria-disabled={steerRecoveryFenced || hasUnbackedImage || undefined}
+                          aria-disabled={steerRecoveryFenced || hasUnbackedReference || undefined}
                           disabled={actionPending}
                         >
                           <span className={CLASS.wordLabel}>Steer</span>
@@ -1728,7 +1726,7 @@ function ComposerWithSubmission({
                             // anyway - so do not offer a control that can only
                             // fail. The notice above the field says why and
                             // carries the repair.
-                            hasUnbackedImage ||
+                            hasUnbackedReference ||
                             !hasContent ||
                             !(ended
                               ? (canSendWhenEnded || fence.sendDriven) && canCompose && !fence.stillFenced

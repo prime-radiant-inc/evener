@@ -236,12 +236,12 @@ function syncImageMarks(tr: EditorState["tr"], value: SkillEditorValue): void {
   for (const range of adoptedMarkerRanges(text, value.adoptedImageMarkers, value.adoptedImageRanges)) {
     const from = textOffsetToDocumentPosition(tr.doc, range.start, 1);
     const to = textOffsetToDocumentPosition(tr.doc, range.end, -1);
-    if (from < to) tr.addMark(from, to, stagedAnchorMark(range.marker));
+    if (from < to) tr.addMark(from, to, stagedAnchorMark(range.marker, range.kind));
   }
   for (const range of validMarkerRanges(text, value.stagedImageRanges)) {
     const from = textOffsetToDocumentPosition(tr.doc, range.start, 1);
     const to = textOffsetToDocumentPosition(tr.doc, range.end, -1);
-    if (from < to) tr.addMark(from, to, stagedImageMark(range.marker));
+    if (from < to) tr.addMark(from, to, stagedImageMark(range.marker, range.kind));
   }
 }
 

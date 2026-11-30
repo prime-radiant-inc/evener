@@ -1,4 +1,5 @@
-import type { ThreadReadResponse } from "@evener/appwire-client";
+import "../../testing/cloneableBlob";
+import { MAX_FILE_BYTES, type ThreadReadResponse } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -252,9 +253,11 @@ test("the real Session consumer retains its structured editor and pending images
   fireEvent.change(picker, {
     target: { files: [new File([new Uint8Array([9, 8, 7])], "success.png", { type: "image/png" })] },
   });
-  fireEvent.change(picker, {
-    target: { files: [new File([new Uint8Array([6, 5, 4])], "failure.png", { type: "image/png" })] },
-  });
+  // Past the file cap an image cannot fall back to a file, so its decode
+  // failure stays a refusal (a smaller one would settle as a file).
+  const undecodable = new File([new Uint8Array([6, 5, 4])], "failure.png", { type: "image/png" });
+  Object.defineProperty(undecodable, "size", { value: MAX_FILE_BYTES + 1 });
+  fireEvent.change(picker, { target: { files: [undecodable] } });
   const source = conversationPaneLifetime(origin).composer;
   if (!source) throw new Error("Session has no retained composer source");
   const originLifetime = conversationPaneLifetime(origin);
@@ -288,9 +291,10 @@ test("the real Session consumer retains its structured editor and pending images
   await act(async () => encoding.resolve(0));
   await act(async () => encoding.reject(1));
   expect(getToasts().map(({ kind }) => kind)).toEqual(["error"]);
-  expect(source.attachments.getState().items).toEqual([
-    expect.objectContaining({ marker: 1, name: "success.png", data: "AQID", pending: false }),
-  ]);
+  const settledSuccess = source.attachments.getState().items[0];
+  expect(settledSuccess).toMatchObject({ marker: 1, name: "success.png", kind: "image", pending: false });
+  if (!settledSuccess?.blob) throw new Error("settled image lost its bytes");
+  expect(new Uint8Array(await settledSuccess.blob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
   expect(vi.mocked(ImageEncoding.encodeImage)).toHaveBeenCalledTimes(2);
 
   const back = new Promise<void>((resolve) => window.addEventListener("popstate", () => resolve(), { once: true }));
@@ -312,9 +316,16 @@ test("the real Session consumer retains its structured editor and pending images
     mentions: retainedMentions,
   });
   expect(returnedEditor.textContent).toBe(retainedText);
-  expect(source.attachments.getState().items).toEqual([
-    expect.objectContaining({ marker: 1, name: "success.png", mediaType: "image/png", data: "AQID", pending: false }),
-  ]);
+  const returnedSuccess = source.attachments.getState().items[0];
+  expect(returnedSuccess).toMatchObject({
+    marker: 1,
+    name: "success.png",
+    mediaType: "image/png",
+    kind: "image",
+    pending: false,
+  });
+  if (!returnedSuccess?.blob) throw new Error("returned image lost its bytes");
+  expect(new Uint8Array(await returnedSuccess.blob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
   expect(vi.mocked(ImageEncoding.encodeImage)).toHaveBeenCalledTimes(2);
   expect(document.activeElement).not.toBe(returnedEditor);
   await userEvent.click(returnedEditor);
@@ -398,15 +409,19 @@ test("the real Session consumer retains its structured editor and pending images
     mentions: secondaryMentions.map((mention) => ({ ...mention, offset: mention.offset + 9 })),
   });
   expect(restoredSecondaryEditor.textContent).toBe(`[image 1]${secondaryText}`);
-  expect(secondarySource.attachments.getState().items).toEqual([
-    expect.objectContaining({
-      marker: 1,
-      name: "secondary.png",
-      mediaType: "image/png",
-      data: "AQID",
-      pending: false,
-    }),
-  ]);
+  // A restored composer holds the encoded bytes as a Blob (the same shape a
+  // fresh encode settles with), not the wire's base64.
+  const restoredItems = secondarySource.attachments.getState().items;
+  expect(restoredItems).toHaveLength(1);
+  expect(restoredItems[0]).toMatchObject({
+    marker: 1,
+    name: "secondary.png",
+    mediaType: "image/png",
+    pending: false,
+  });
+  const restoredBlob = restoredItems[0]?.blob;
+  if (!restoredBlob) throw new Error("restored attachment lost its bytes");
+  expect(new Uint8Array(await restoredBlob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
   expect(focusedPaneMounts.filter((id) => id === secondary.id)).toHaveLength(2);
   expect(vi.mocked(ImageEncoding.encodeImage)).toHaveBeenCalledTimes(3);
   const thirdForward = new Promise<void>((resolve) =>
@@ -540,8 +555,11 @@ test("real same-URL readers preserve the exact owning reader through attention B
   expect(cascadeSource.attachments.getState().items).toMatchObject([{ name: "cascade.png", pending: true }]);
   await act(async () => encoding.resolve(0));
   await waitFor(() =>
-    expect(cascadeSource.attachments.getState().items[0]).toMatchObject({ data: "AQID", pending: false }),
+    expect(cascadeSource.attachments.getState().items[0]).toMatchObject({ kind: "image", pending: false }),
   );
+  const cascadeItem = cascadeSource.attachments.getState().items[0];
+  if (!cascadeItem?.blob) throw new Error("cascade image lost its bytes");
+  expect(new Uint8Array(await cascadeItem.blob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
   act(() => openAttentionSession("local:same"));
   const sessionEditorAtArrival = await screen.findByRole("textbox", { name: "Message" });
   const sessionSourceTextAtArrival = sessionSource.getSnapshot().text;
@@ -573,7 +591,7 @@ test("real same-URL readers preserve the exact owning reader through attention B
   expect(cascadeSource.getSnapshot().text).toBe(stagedCascadeText);
   expect(cascadeEditor.textContent).toBe(stagedCascadeText);
   expect(cascadeSource.attachments.getState().items).toMatchObject([
-    { name: "cascade.png", data: "AQID", pending: false },
+    { name: "cascade.png", kind: "image", blob: expect.any(Blob), pending: false },
   ]);
   expect(document.activeElement).not.toBe(cascadeEditor);
   expect(mounts.filter((id) => id === cascade.id)).toHaveLength(2);
@@ -590,7 +608,7 @@ test("real same-URL readers preserve the exact owning reader through attention B
   expect(sessionEditor.textContent).toBe(sessionEditorTextAtArrival);
   expect(cascadeSource.getSnapshot().text).toBe(stagedCascadeText);
   expect(cascadeSource.attachments.getState().items).toMatchObject([
-    { name: "cascade.png", data: "AQID", pending: false },
+    { name: "cascade.png", kind: "image", blob: expect.any(Blob), pending: false },
   ]);
   expect(mounts.filter((id) => id === session.id)).toHaveLength(3);
   expect(vi.mocked(ImageEncoding.encodeImage)).toHaveBeenCalledTimes(1);
@@ -609,7 +627,7 @@ test("real same-URL readers preserve the exact owning reader through attention B
   expect(cascadeSource.getSnapshot().text).toBe(stagedCascadeText);
   expect(returnedCascadeEditor.textContent).toBe(stagedCascadeText);
   expect(cascadeSource.attachments.getState().items).toMatchObject([
-    { name: "cascade.png", data: "AQID", pending: false },
+    { name: "cascade.png", kind: "image", blob: expect.any(Blob), pending: false },
   ]);
   expect(document.activeElement).not.toBe(returnedCascadeEditor);
   expect(mounts.filter((id) => id === cascade.id)).toHaveLength(3);

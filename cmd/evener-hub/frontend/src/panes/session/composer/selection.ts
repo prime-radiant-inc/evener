@@ -8,7 +8,7 @@ export function sameStrings(left: readonly string[], right: readonly string[]): 
 /** Whether two range lists name the same occurrences: same marker and position,
  * with order and repeats carrying no meaning. */
 export function sameImageRanges(left: readonly ImageMarkerRange[], right: readonly ImageMarkerRange[]): boolean {
-  const key = (range: ImageMarkerRange) => `${range.marker}:${range.start}:${range.end}`;
+  const key = (range: ImageMarkerRange) => `${range.kind ?? "image"}:${range.marker}:${range.start}:${range.end}`;
   return sameStrings(sortedKeys(left, key), sortedKeys(right, key));
 }
 

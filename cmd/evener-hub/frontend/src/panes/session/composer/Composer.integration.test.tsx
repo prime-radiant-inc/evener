@@ -8,7 +8,14 @@
 // - not re-deriving QueueStrip's or
 // AskDock's own already-covered internal behavior.
 
-import { type MethodTypes, type Thread, type ThreadReadResponse, WireError } from "@evener/appwire-client";
+import "../../../testing/cloneableBlob";
+import {
+  MAX_FILE_BYTES,
+  type MethodTypes,
+  type Thread,
+  type ThreadReadResponse,
+  WireError,
+} from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -636,17 +643,31 @@ test.each([
       skillNames: ["skill-2"],
       activeRecoveryId: replacementRecoveryId,
     });
-    expect(replacementSource.attachments.getState().items).toEqual([
-      { marker: 1, name: "replacement.png", mediaType: "image/png", pending: false, data: "AQID", width: 8, height: 4 },
+    const replacementItems = replacementSource.attachments.getState().items;
+    expect(replacementItems).toMatchObject([
+      {
+        marker: 1,
+        kind: "image",
+        name: "replacement.png",
+        mediaType: "image/png",
+        pending: false,
+        size: 3,
+        width: 8,
+        height: 4,
+        contentSha: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+      },
     ]);
+    // The staged tile holds bytes, not an inline base64 copy.
+    expect(replacementItems[0]?.blob).toBeInstanceOf(Blob);
+    expect(replacementItems[0]?.data).toBeUndefined();
     if (pending === "recovery edit") {
       expect(await storage.getRecovery(original.clientMutationId)).toMatchObject({
         clientMutationId: original.clientMutationId,
         targetRef: "root",
         payload: {
           input: [
-            { type: "text", text: "Run /skill-2 [image 1]" },
-            { type: "image", mediaType: "image/png", data: "AQID", name: "replacement.png" },
+            { type: "text", text: "Run /skill-2 (attached image 1: replacement.png)" },
+            { type: "image", mediaType: "image/png", name: "replacement.png", metadata: { marker: "1" } },
             { type: "skill", name: "skill-2" },
           ],
         },
@@ -691,6 +712,9 @@ test("a source encode failure after remount keeps text typed in its current view
   await mountComposer("root", idleFocusThread("root"), source);
   await settleActivityDiscovery("root");
   const file = new File([new Uint8Array([1, 2, 3])], "bad.png", { type: "image/png" });
+  // Too large to fall back to a file attachment, so the decode failure is the
+  // only outcome this test can exercise.
+  Object.defineProperty(file, "size", { value: MAX_FILE_BYTES + 1 });
   selectImageFile(file);
   cleanup();
   render(<Composer ref="root" source={source} focused={false} />);
@@ -707,6 +731,7 @@ test("an old source encode failure cannot overwrite a newer pane's same-ref draf
   await mountComposer("root", idleFocusThread("root"));
   await settleActivityDiscovery("root");
   const file = new File([new Uint8Array([1, 2, 3])], "bad.png", { type: "image/png" });
+  Object.defineProperty(file, "size", { value: MAX_FILE_BYTES + 1 });
   selectImageFile(file);
   cleanup();
   render(<Composer ref="root" source={createTestComposerSource("root")} focused={false} />);
@@ -760,11 +785,26 @@ test.each([
     expect.soft(source.getSnapshot().text).toBe(text);
     expect.soft(otherEditor.textContent).toBe("foreign [image 1] draft");
     expect.soft(readComposerDraft("root")).toEqual({ text: persistedText, skillNames: [] });
-    expect(source.attachments.getState().items).toEqual(
-      action === "paste"
-        ? [{ marker: 1, name: "source.png", mediaType: "image/png", pending: false, data: "AQID", width: 8, height: 4 }]
-        : [],
-    );
+    if (action === "paste") {
+      const items = source.attachments.getState().items;
+      expect(items).toMatchObject([
+        {
+          marker: 1,
+          kind: "image",
+          name: "source.png",
+          mediaType: "image/png",
+          pending: false,
+          size: 3,
+          width: 8,
+          height: 4,
+          contentSha: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+        },
+      ]);
+      expect(items[0]?.blob).toBeInstanceOf(Blob);
+      expect(items[0]?.data).toBeUndefined();
+    } else {
+      expect(source.attachments.getState().items).toEqual([]);
+    }
     expect(fake.calls.filter((call) => call.method === "turn/start" || call.method === "turn/steer")).toEqual([]);
     expect(getToasts()).toEqual([]);
   },
@@ -778,7 +818,7 @@ test("mounted encode failure cleans its own marker without claiming a newer same
   const editor = screen.getByRole("textbox", { name: "Message" });
   replaceEditorText(editor, "source draft ");
   selectEditorText(editor, "source draft ".length);
-  pastePngInto(editor, "bad.png");
+  pastePngInto(editor, "bad.png", "", MAX_FILE_BYTES + 1);
   expect(editor.textContent).toBe("source draft [image 1]");
   const otherSource = createTestComposerSource("root");
   const other = render(<Composer ref="root" source={otherSource} focused={false} />);
@@ -825,6 +865,7 @@ test.each(["success", "failure"] as const)(
     await settleActivityDiscovery("root");
     selectEditorText(screen.getByRole("textbox", { name: "Message" }), "Run /skill-1 ".length);
     const file = new File([new Uint8Array([1, 2, 3])], "source.png", { type: "image/png" });
+    Object.defineProperty(file, "size", { value: MAX_FILE_BYTES + 1 });
     selectImageFile(file);
     expect(source.getSnapshot().activeRecoveryId).toBe(original.clientMutationId);
     cleanup();
@@ -839,11 +880,21 @@ test.each(["success", "failure"] as const)(
     expect(recovered?.clientMutationId).toBe(original.clientMutationId);
     expect(recovered?.targetRef).toBe("root");
     expect(source.getSnapshot().activeRecoveryId).toBe(original.clientMutationId);
-    expect(recovered?.payload.input).toEqual(
+    expect(recovered?.payload.input).toMatchObject(
       outcome === "success"
         ? [
-            { type: "text", text: "Run /skill-1 [image 1]" },
-            { type: "image", mediaType: "image/png", data: "AQID", name: "source.png" },
+            { type: "text", text: "Run /skill-1 (attached image 1: source.png)" },
+            {
+              type: "image",
+              mediaType: expect.any(String),
+              name: "source.png",
+              metadata: expect.objectContaining({
+                marker: "1",
+                size: "3",
+                contentSha: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+                attachmentRefId: expect.any(String),
+              }),
+            },
             { type: "skill", name: "skill-1" },
           ]
         : input,

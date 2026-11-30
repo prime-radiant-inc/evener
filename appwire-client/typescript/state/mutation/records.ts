@@ -1,3 +1,4 @@
+import type { AttachmentKind } from "../../attachmentLimits";
 import type { ComposerMention } from "../../composerInput";
 import type { ImageMarkerRange } from "../../textareaMarkers";
 import type { SecureRandomSource } from "./secureUUID";
@@ -33,6 +34,15 @@ export interface MutationAttachmentRef {
   marker: number;
   name: string;
   mediaType: string;
+  /** Which kind of attachment this ref stages. Absent on rows written before
+   * file attachments existed, and read as "image". */
+  kind?: AttachmentKind;
+  /** The staged bytes' length, when the host knows it. A dehydrated record
+   * carries it so a restore can render and cap the tile without the bytes. */
+  size?: number;
+  /** The staged bytes' content hash, when the host knows it. Lets a restore
+   * pair a tile with bytes it already holds. */
+  contentSha?: string;
 }
 
 // The wire id a composition travels under: the payload's clientMutationId

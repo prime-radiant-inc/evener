@@ -7,6 +7,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../../mutationReceiptTestUtils";
+import "../../../../testing/cloneableBlob";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { setMutationClientIdentityForTests } from "../../../../stores/mutationClientIdentity";
 import type { MutationOutboxRecord } from "../../../../stores/mutationOutbox";
@@ -1559,4 +1560,72 @@ test("usePendingMessages keeps one snapshot while a carried row exists", async (
   const first = pending.result.current;
   expect(pending.result.current).toBe(first);
   expect(consumedQueueEntriesFor("ref_a")).toBe(consumedQueueEntriesFor("ref_a"));
+});
+
+test("usePendingMessages shows a staged Blob preview URL until the row leaves the projection", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  // Hold the dispatch: the row must stay in the outbox while its preview shows.
+  const fake = await connect();
+  fake.on("turn/start", () => new Promise<never>(() => undefined));
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  const createObjectURL = vi.fn(() => "blob:preview-1");
+  const revokeObjectURL = vi.fn();
+  URL.createObjectURL = createObjectURL as typeof URL.createObjectURL;
+  URL.revokeObjectURL = revokeObjectURL as typeof URL.revokeObjectURL;
+  try {
+    const record = await storage.enqueueIntent({
+      targetRef: "ref_a",
+      method: "turn/start",
+      payload: {
+        ref: "ref_a",
+        input: [
+          { type: "text", text: "look at this" },
+          {
+            type: "image",
+            mediaType: "image/png",
+            name: "pic.png",
+            metadata: { marker: "1", attachmentRefId: "image-1", contentSha: "sha-image", size: "3" },
+          },
+        ],
+      },
+      attachments: [
+        {
+          presentationId: "image-1",
+          marker: 1,
+          name: "pic.png",
+          mediaType: "image/png",
+          size: 3,
+          contentSha: "sha-image",
+          blob: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+        },
+      ],
+      optimisticDisplay: {
+        method: "turn/start",
+        input: [
+          { type: "text", text: "look at this" },
+          { type: "image", mediaType: "image/png", name: "pic.png", metadata: { marker: "1" } },
+        ],
+      },
+    });
+    const pending = renderHook(() => usePendingMessages("ref_a"));
+    await act(async () => {
+      await refreshPendingTurnsProjection("ref_a");
+    });
+
+    expect(pending.result.current.map((row) => row.images)).toEqual([[{ src: "blob:preview-1", name: "pic.png" }]]);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await storage.settleReceipt(record.clientMutationId, "reflected");
+      await refreshPendingTurnsProjection("ref_a");
+    });
+    expect(pending.result.current).toEqual([]);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:preview-1");
+  } finally {
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+  }
 });

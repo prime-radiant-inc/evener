@@ -1,10 +1,11 @@
-import type { ComposerMention, ImageMarkerRange, InputItem } from "@evener/appwire-client";
+import { base64ByteLength, type ComposerMention, type ImageMarkerRange, type InputItem } from "@evener/appwire-client";
 import {
   canEditQueuedMessage,
   canRemoveQueuedMessage,
   matchesQueuedMessageSnapshot,
   type WebQueuedMessageStorage,
 } from "@evener/appwire-client/state/mutation";
+import { computeBase64Sha256 } from "./attachmentHydration";
 import { IDBConnection, requestResult, transactionCompletion, tryAbortTransaction } from "./idbConnection";
 import { ownClientId } from "./mutationClientIdentity";
 import type {
@@ -48,6 +49,40 @@ type MutationOutboxOperation =
   | "removeQueuedMessage"
   | "retargetOutbox";
 
+// One attachment's composition identity, whichever shape its payload item
+// carries. A dehydrated v6 item names the bytes through its metadata (size and
+// contentSha), while a legacy row still carries them inline as base64; both
+// answer the same (type, name, mediaType, marker, size, contentSha) tuple, so a
+// frozen v5 wire payload and a restaged v6 resend of the same bytes compare
+// equal. The staging's attachmentRefId is ephemeral and deliberately absent.
+function canonicalInputItem(item: unknown): unknown {
+  if (typeof item !== "object" || item === null || Array.isArray(item)) return canonicalJson(item);
+  const entry = item as Record<string, unknown>;
+  if (entry.type !== "image" && entry.type !== "file") return canonicalJson(item);
+  const metadata =
+    typeof entry.metadata === "object" && entry.metadata !== null && !Array.isArray(entry.metadata)
+      ? (entry.metadata as Record<string, unknown>)
+      : {};
+  const data = typeof entry.data === "string" ? entry.data : undefined;
+  const marker = typeof metadata.marker === "string" ? metadata.marker : undefined;
+  const size =
+    typeof metadata.size === "string" ? metadata.size : data === undefined ? undefined : String(base64ByteLength(data));
+  const contentSha =
+    typeof metadata.contentSha === "string" && metadata.contentSha !== ""
+      ? metadata.contentSha
+      : data === undefined
+        ? undefined
+        : computeBase64Sha256(data);
+  return {
+    type: entry.type,
+    ...(typeof entry.name === "string" ? { name: entry.name } : {}),
+    ...(typeof entry.mediaType === "string" ? { mediaType: entry.mediaType } : {}),
+    ...(marker === undefined ? {} : { marker }),
+    ...(size === undefined ? {} : { size }),
+    ...(contentSha === undefined ? {} : { contentSha }),
+  };
+}
+
 // A canonical deep-equal for JSON-shaped mutation payloads: object key
 // order is not part of a payload's meaning (the daemon hashes a canonical
 // serialization), so the comparison sorts keys at every depth.
@@ -56,7 +91,32 @@ function canonicalJson(value: unknown): unknown {
   if (typeof value === "object" && value !== null) {
     const record = value as Record<string, unknown>;
     const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(record).sort()) sorted[key] = canonicalJson(record[key]);
+    for (const key of Object.keys(record).sort()) {
+      const entry = record[key];
+      // The composer input is compared through its attachments' composition
+      // identity, not their staging or wire encoding.
+      if (key === "input" && Array.isArray(entry)) {
+        sorted[key] = entry.map(canonicalInputItem);
+        continue;
+      }
+      // A payload's attachmentRefId names one local staging of the bytes; a
+      // resend restages the same bytes under a fresh presentation id without
+      // changing the composition the daemon journaled. The contentSha beside
+      // it DOES change when the bytes do, and comparing the rest of the
+      // metadata (the editing marker) keeps the identity judgement on the
+      // composition.
+      if (key === "metadata" && typeof entry === "object" && entry !== null && !Array.isArray(entry)) {
+        const metadata = entry as Record<string, unknown>;
+        const stripped: Record<string, unknown> = {};
+        for (const metaKey of Object.keys(metadata).sort()) {
+          if (metaKey === "attachmentRefId") continue;
+          stripped[metaKey] = canonicalJson(metadata[metaKey]);
+        }
+        sorted[key] = stripped;
+        continue;
+      }
+      sorted[key] = canonicalJson(entry);
+    }
     return sorted;
   }
   return value;
@@ -83,6 +143,12 @@ type VersionedMutationRecoveryRecord = MutationRecoveryRecord & {
   // and on legacy marked rows written before this field existed, which fail
   // closed to a fresh id.
   originalWirePayload?: Record<string, unknown>;
+  // The staged bytes behind originalWirePayload, frozen in the same breath.
+  // The payload's attachmentRefId names one of these presentation ids, and an
+  // edit that replaces the record's own attachments must not take the bytes
+  // the uncertain wire may still need away from the resend or the retained
+  // accepted copy.
+  originalWireAttachments?: MutationAttachment[];
 };
 
 function retainedDisplaySource(subject: MutationRecord): MutationRecord | undefined {
@@ -94,6 +160,9 @@ function retainedDisplaySource(subject: MutationRecord): MutationRecord | undefi
   return {
     ...subject,
     payload: original,
+    // The frozen payload's attachmentRefIds name these stagings; the record's
+    // own attachments may since have been replaced by an edit.
+    attachments: recovery.originalWireAttachments ?? [],
     optimisticDisplay: { method: subject.method, input: original.input },
   };
 }
@@ -112,7 +181,11 @@ function sameRecoveryComposition(
 ): boolean {
   return (
     record.composerText === composerText &&
-    JSON.stringify(record.payload.input ?? []) === JSON.stringify(input) &&
+    // Wrapped as a payload so canonicalJson takes its `input` branch, where
+    // each attachment item is reduced to its composition identity. Passing
+    // the arrays directly would take the array branch and never normalize a
+    // legacy inline item against a dehydrated one.
+    sameJsonShape({ input: record.payload.input ?? [] }, { input }) &&
     JSON.stringify(record.composerMentions ?? []) === JSON.stringify(composerMentions ?? []) &&
     // Adoption is part of the composition: an identical text whose adoption a
     // later repair retired is NOT the same work, and reusing that row would
@@ -122,13 +195,24 @@ function sameRecoveryComposition(
     // are different work, and reusing the row would let a repair delete the
     // other occurrence.
     JSON.stringify(record.adoptedImageRanges ?? []) === JSON.stringify(adoptedImageRanges ?? []) &&
-    // Markers pair an image with its "[image N]" anchor, so two rows with the
-    // same bytes and text but different associations are not the same
+    // Markers pair an attachment with its composer anchor, so two rows with
+    // the same bytes and text but different associations are not the same
     // composition. Presentation IDs name a staging of those bytes, not the
-    // composition, and are deliberately excluded.
-    JSON.stringify(record.attachments.map(({ marker, name, mediaType }) => ({ marker, name, mediaType }))) ===
-      JSON.stringify(attachments.map(({ marker, name, mediaType }) => ({ marker, name, mediaType })))
+    // composition, and are deliberately excluded; the bytes' own size and
+    // hash are what tell a changed attachment from a restaged one.
+    JSON.stringify(record.attachments.map(attachmentIdentity)) === JSON.stringify(attachments.map(attachmentIdentity))
   );
+}
+
+function attachmentIdentity({
+  kind,
+  marker,
+  name,
+  mediaType,
+  size,
+  contentSha,
+}: MutationAttachment): Record<string, unknown> {
+  return { kind: kind ?? "image", marker, name, mediaType, size, contentSha };
 }
 
 export type MutationRecoveryResendResult =
@@ -171,24 +255,28 @@ export interface MutationOutboxIndexedDBOptions {
 export type DisplayedRecoveryStopCapture = MutationStopCapture & { displayedRef: string };
 
 const DATABASE_NAME = "evener-mutation-outbox";
-// Version 5 is a compatibility fence, not a schema migration: the upgrade
-// handler below is unchanged and purely additive. The deployed version-4 code
+// Version 6 is a compatibility fence, not a schema migration: the upgrade
+// handler below is unchanged and purely additive. This build persists
+// dehydrated records: the payload names each attachment by its marker and
+// attachmentRefId while the bytes live in the record's Blob attachments. A
+// version-5 tab reading such a row finds no inline `data` and dispatches a
+// request with no attachment bytes at all. A version-4 tab is worse still: it
 // fences only at the seams around dispatch, so a mixed-version share would
-// let the older tab's markAttempted commit attempt evidence on - and then
-// redispatch - a row a newer Stop crossed, while its cancel scan misses
-// displayed-ref rows entirely (the original #5182 High again,
-// mixed-version); it also re-enables parked rows in place, so it could
-// reopen a "superseded" row this build settles terminal at a mint, and its
-// markUnknown would reclassify one back to blockedUnknown - reopening a path
-// around the explicit-Retry mint entirely. The older eras' hazards (uncounted
-// attempt evidence, a canceled row stalling an old tab's FIFO) sit below it
-// and stay fenced by the same bump. A version-4 open against this database
-// fails with VersionError, and the old tab fails closed (storage-unavailable
-// errors) instead of silently misfencing: the safe mixed-version state is a
-// reload, never a silent share (docs/design/stop-cancellation-outbox.md §8).
+// let it commit attempt evidence on - and then redispatch - a row a newer Stop
+// crossed, while its cancel scan misses displayed-ref rows entirely (the
+// original #5182 High again, mixed-version); it also re-enables parked rows in
+// place, so it could reopen a "superseded" row this build settles terminal at
+// a mint, and its markUnknown would reclassify one back to blockedUnknown -
+// reopening a path around the explicit-Retry mint entirely. The older eras'
+// hazards (uncounted attempt evidence, a canceled row stalling an old tab's
+// FIFO) sit below that and stay fenced by the same bump. An older open against
+// this database fails with VersionError, and the old tab fails closed
+// (storage-unavailable errors) instead of silently misfencing: the safe
+// mixed-version state is a reload, never a silent share
+// (docs/design/stop-cancellation-outbox.md §8).
 // The schema-fence version, exported so tests assert against the production
 // constant rather than a literal a future bump strands.
-export const DATABASE_VERSION = 5;
+export const DATABASE_VERSION = 6;
 const OUTBOX_STORE = "outbox";
 const OPTIMISTIC_STORE = "optimistic";
 const RECOVERY_STORE = "recovery";
@@ -1721,7 +1809,11 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         recoveryReason,
         compositionRevision: 0,
         ...(options?.wireDeliveryUncertain
-          ? { wireDeliveryUncertain: true, originalWirePayload: { ...record.payload } }
+          ? {
+              wireDeliveryUncertain: true,
+              originalWirePayload: { ...record.payload },
+              originalWireAttachments: record.attachments,
+            }
           : {}),
       };
       await requestResult(transaction.objectStore(RECOVERY_STORE).put(recovery));
@@ -1781,7 +1873,13 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         ...record,
         recoveryKind: "editing",
         compositionRevision: 0,
-        ...(uncertainEdit ? { wireDeliveryUncertain: true, originalWirePayload: { ...record.payload } } : {}),
+        ...(uncertainEdit
+          ? {
+              wireDeliveryUncertain: true,
+              originalWirePayload: { ...record.payload },
+              originalWireAttachments: record.attachments,
+            }
+          : {}),
       };
       await requestResult(transaction.objectStore(RECOVERY_STORE).put(recovery));
       await requestResult(outbox.delete(record.clientMutationId));
@@ -2221,10 +2319,28 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
             displayedBarrier.displayedRef === intent.targetRef
             ? stopEpoch
             : await this.#stopEpochOf(transaction, displayedBarrier.displayedRef);
-      const attachments = intent.attachments.map((attachment) => ({
-        ...attachment,
-        presentationId: this.#createPresentationId(),
-      }));
+      // The resent row stages fresh presentation ids, so every payload
+      // metadata.attachmentRefId must follow its bytes to the new id: an id
+      // left naming the old staging would hydrate to a missing attachment.
+      const presentationRemap = new Map<string, string>();
+      const attachments = intent.attachments.map((attachment) => {
+        const presentationId = this.#createPresentationId();
+        if (attachment.presentationId !== undefined) presentationRemap.set(attachment.presentationId, presentationId);
+        return { ...attachment, presentationId };
+      });
+      const remapInputAttachmentRefs = (value: unknown): InputItem[] | undefined => {
+        if (!Array.isArray(value)) return undefined;
+        let changed = false;
+        const input = (value as InputItem[]).map((item) => {
+          const refId = item.metadata?.attachmentRefId;
+          if (refId === undefined) return item;
+          const mapped = presentationRemap.get(refId);
+          if (mapped === undefined) return item;
+          changed = true;
+          return { ...item, metadata: { ...item.metadata, attachmentRefId: mapped } };
+        });
+        return changed ? input : undefined;
+      };
       // The wire-inheritance rule, one home with the mint's (#mintFreshRow):
       // a consumed recovery whose refusal never reached the daemon leaves
       // the wire delivery-uncertain - an outstanding attempt of the same wire
@@ -2283,10 +2399,21 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
       const replayMethod = uncertainReplay && firstOriginal !== undefined ? firstOriginal.method : undefined;
       const resendIntent = replayMethod === undefined ? intent : { ...intent, method: replayMethod };
       const inheritedWireId = uncertainReplay ? soleConsumedWireId : undefined;
+      const resendInput = remapInputAttachmentRefs(resendIntent.payload.input);
+      const resendPayload =
+        resendInput === undefined ? resendIntent.payload : { ...resendIntent.payload, input: resendInput };
+      const displayInput = resendIntent.optimisticDisplay
+        ? remapInputAttachmentRefs((resendIntent.optimisticDisplay as { input?: unknown }).input)
+        : undefined;
+      const optimisticDisplay =
+        resendIntent.optimisticDisplay && displayInput !== undefined
+          ? { ...resendIntent.optimisticDisplay, input: displayInput }
+          : resendIntent.optimisticDisplay;
       const record: MutationOutboxRecord = {
         ...resendIntent,
-        payload: { ...resendIntent.payload, clientMutationId: inheritedWireId ?? nextMutationId },
+        payload: { ...resendPayload, clientMutationId: inheritedWireId ?? nextMutationId },
         attachments,
+        ...(optimisticDisplay === undefined ? {} : { optimisticDisplay }),
         version: 1,
         clientMutationId: nextMutationId,
         // The resend is a fresh submission by whichever client performed it -

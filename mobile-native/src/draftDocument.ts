@@ -375,7 +375,13 @@ export class DraftDocument {
 			return "already-restored";
 		const recovered = recoverMutationComposition(source);
 		if ((record.images?.length ?? 0) + recovered.attachments.length > MAX_ATTACHMENTS) return "blocked";
-		const additions = recovered.attachments.map((image) => ({ ...image, id: this.createImageId() }));
+		// A composition read back from the shared client may describe a
+		// dehydrated attachment (identity and size only). Mobile has no store to
+		// hydrate those bytes from, so only attachments that still carry bytes
+		// can be restored here.
+		const additions = recovered.attachments
+			.filter((image): image is typeof image & { data: string } => image.data !== undefined)
+			.map((image) => ({ ...image, id: this.createImageId() }));
 		const merged = mergeComposerCompositions(composition(record.draft, record.images, record.composer), {
 			...recovered,
 			attachments: additions.map(({ data: _data, ...image }) => image),
@@ -533,6 +539,7 @@ export class DraftDocument {
 		const draftCaptureToken = this.createCaptureToken();
 		if (reissued) {
 			for (const attachment of reissued) {
+				if (attachment.data === undefined) continue;
 				const data: DraftImageData = {
 					id: this.createImageId(),
 					marker: attachment.marker,

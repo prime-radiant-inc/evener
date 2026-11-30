@@ -43,6 +43,18 @@ export interface ItemImage {
   source?: string;
 }
 
+/** A file the user attached to a turn (wire ThreadItem.files). The hub owns no
+ * served URL for these bytes, so the model carries the wire's metadata as it
+ * arrived; `marker` is the composer marker the user's text named. */
+export interface ItemFile {
+  name: string;
+  mediaType?: string;
+  size: number;
+  sha?: string;
+  path?: string;
+  marker?: number;
+}
+
 export interface ItemModel {
   authorship?: TranscriptAuthorship;
   id: string;
@@ -177,6 +189,7 @@ export interface ItemModel {
   exitCode?: number;
   images?: ItemImage[];
   outputImages?: ItemImage[];
+  files?: ItemFile[];
   status?: string;
   source?: string;
   reasoningSummaries?: string[][]; // per summaryIndex chunk lists

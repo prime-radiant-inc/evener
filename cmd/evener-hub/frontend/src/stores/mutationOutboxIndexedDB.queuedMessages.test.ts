@@ -599,6 +599,49 @@ test("legacy reopen preserves unknown attempts and editing image bytes", async (
   expect(new Uint8Array(await blob.arrayBuffer())).toEqual(new Uint8Array([0, 255, 7]));
 });
 
+test("editing a delivery-uncertain queued row freezes its original wire attachments", async () => {
+  const f = fixture();
+  const bytes = new Blob([new Uint8Array([9, 8, 7])], { type: "image/png" });
+  const row = await f.storage.enqueueIntent({
+    ...queuedIntent(),
+    payload: {
+      ...queuedIntent().payload,
+      input: [
+        {
+          type: "image",
+          mediaType: "image/png",
+          metadata: { marker: "4", attachmentRefId: "image-a", contentSha: "sha-image-a", size: "3" },
+        },
+      ],
+    },
+    attachments: [
+      {
+        presentationId: "image-a",
+        marker: 4,
+        kind: "image",
+        name: "a.png",
+        mediaType: "image/png",
+        size: 3,
+        contentSha: "sha-image-a",
+        blob: bytes,
+      },
+    ],
+  });
+  await f.storage.markAttempted(row.clientMutationId);
+  await f.storage.markUnknown(row.clientMutationId, "blockedUnknown");
+  const current = await f.storage.getOutbox(row.clientMutationId);
+  if (!current) throw new Error("missing blocked row");
+
+  const recovery = (await f.storage.editQueuedMessage(current, { stopEpoch: 0 })) as unknown as {
+    originalWireAttachments?: { presentationId: string; contentSha?: string; blob: Blob }[];
+  };
+  expect(recovery.originalWireAttachments?.map((item) => item.presentationId)).toEqual(["image-a"]);
+  expect(recovery.originalWireAttachments?.[0]?.contentSha).toBe("sha-image-a");
+  const frozen = recovery.originalWireAttachments?.[0]?.blob;
+  if (!frozen) throw new Error("missing frozen bytes");
+  expect(new Uint8Array(await frozen.arrayBuffer())).toEqual(new Uint8Array([9, 8, 7]));
+});
+
 test("preserveRecoveryComposition writes a fresh owner with image bytes", async () => {
   const f = fixture();
   const outbox = await f.storage.enqueueIntent(queuedIntent());

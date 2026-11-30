@@ -1,7 +1,7 @@
 // The one document opener used by file/image producers. It binds the reference
 // to the source session, retains the exact source pane for Back, and routes the
 // deduplicated document through the real openBeside action.
-import { bindFilePath, type FileReference, isImagePath } from "@evener/appwire-client/docContent";
+import { bindAttachedFilePath, bindFilePath, type FileReference, isImagePath } from "@evener/appwire-client/docContent";
 import * as paneActions from "../../shell/paneActions";
 import {
   documentPaneState,
@@ -26,7 +26,7 @@ export interface DocParams {
    * params outlive the pane's in-memory reference (a restored workspace
    * rebuilds it from params alone), so `path` and `root` together are what
    * let the pane read the same file again after a reload. */
-  root?: "artifacts" | "scratch";
+  root?: "artifacts" | "scratch" | "attached";
   /** The exact retained file this pane opened, as an absolute path, under the
    * root that names it (`artifactTarget` for artifacts, `scratchTarget` for
    * scratch). `path` is relative to `root`, and a stable session ref can
@@ -37,6 +37,13 @@ export interface DocParams {
    * inside the directory the ref now names. */
   artifactTarget?: string;
   scratchTarget?: string;
+  /** The absolute stage target of a composer upload. An upload lives outside
+   * every served root, so `path` is its display name and this target is what
+   * the pane reads; restoring rebinds this target directly. */
+  attachedTarget?: string;
+  /** The upload is shown as a file even when its name could render inline
+   * (an image over the inline byte cap). */
+  forceFile?: boolean;
   kind: "file" | "image";
 }
 
@@ -67,20 +74,32 @@ function isRequestedDocument(pane: OpenPaneRecord, params: DocParams): boolean {
     // with the same name in different sessions are different documents, and
     // matching them would let one pane overwrite the other's saved target.
     (candidate.artifactTarget ?? undefined) === (params.artifactTarget ?? undefined) &&
-    (candidate.scratchTarget ?? undefined) === (params.scratchTarget ?? undefined)
+    (candidate.scratchTarget ?? undefined) === (params.scratchTarget ?? undefined) &&
+    (candidate.attachedTarget ?? undefined) === (params.attachedTarget ?? undefined) &&
+    (candidate.forceFile ?? undefined) === (params.forceFile ?? undefined)
   );
 }
 
 export function openDocBeside(request: DocumentOpenRequest): void {
-  const path = request.reference.provenance === "absolute" ? request.reference.readTarget : request.reference.path;
-  const bound = bindFilePath(path, request.reference.cwd);
-  // The recorded reference must keep saying which root it came from. DocPane
-  // rebinds against the session cwd once the thread's cwd differs from a
-  // retained root's directory, so a reference that lost the marker would be
-  // re-recorded pointing into the working tree.
-  const reference = bound && request.reference.root !== undefined ? { ...bound, root: request.reference.root } : bound;
-  if (!reference) return;
   const root = request.reference.root;
+  let reference: FileReference | undefined;
+  if (root === "attached") {
+    // A composer upload's target is already absolute and outside every served
+    // root, so it is rebound from that target rather than from a working
+    // directory it never had (`bindFilePath` refuses an empty cwd).
+    reference = bindAttachedFilePath(request.reference.readTarget, request.reference.path, {
+      forceFile: request.reference.forceFile,
+    });
+  } else {
+    const path = request.reference.provenance === "absolute" ? request.reference.readTarget : request.reference.path;
+    const bound = bindFilePath(path, request.reference.cwd);
+    // The recorded reference must keep saying which root it came from. DocPane
+    // rebinds against the session cwd once the thread's cwd differs from a
+    // retained root's directory, so a reference that lost the marker would be
+    // re-recorded pointing into the working tree.
+    reference = bound && root !== undefined ? { ...bound, root } : bound;
+  }
+  if (!reference) return;
   const params: DocParams = {
     session: request.session,
     // Both roots store the path relative to their own root, so a document
@@ -89,7 +108,9 @@ export function openDocBeside(request: DocumentOpenRequest): void {
     path: reference.path,
     ...(root === "artifacts" ? { root, artifactTarget: reference.readTarget } : {}),
     ...(root === "scratch" ? { root, scratchTarget: reference.readTarget } : {}),
-    kind: isImagePath(reference.path) ? "image" : "file",
+    ...(root === "attached" ? { root, attachedTarget: reference.readTarget } : {}),
+    ...(root === "attached" && reference.forceFile === true ? { forceFile: true } : {}),
+    kind: reference.forceFile === true ? "file" : isImagePath(reference.path) ? "image" : "file",
   };
   const workspace = workspaceStore.getState();
   const presented = presentedPanes(workspace.panes);

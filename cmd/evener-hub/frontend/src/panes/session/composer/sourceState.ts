@@ -1,7 +1,9 @@
 import {
   adoptedMarkerRanges,
+  attachmentMarkerKey,
   type ComposerMention,
   type ImageMarkerRange,
+  imageMarkerNumbersOf,
   markerNumbersOf,
   mergeDraftText,
   type TextSplice,
@@ -17,6 +19,7 @@ import {
   createAttachmentOperations,
   createAttachmentStore,
   type PendingAttachment,
+  pendingToWebInputAttachments,
   type TextEditor,
   type TextEditSource,
 } from "./attachments/useAttachments";
@@ -38,7 +41,12 @@ import {
   subscribeComposerSubmissionCommitted,
   updateRecoveryPendingTurn,
 } from "./queue/pendingTurnsStore";
-import { compositionIsEmpty, mergeRecoveryComposerDraft, recoveryComposerDraft } from "./recovery/recoveryDraft";
+import {
+  compositionIsEmpty,
+  mergeRecoveryComposerDraft,
+  recoveredAttachmentsCapRejection,
+  recoveryComposerDraft,
+} from "./recovery/recoveryDraft";
 import { sameImageRanges, sameStrings } from "./selection";
 import {
   extractMentionsInRange,
@@ -53,9 +61,10 @@ import { pushRecoveryRefusal, spelledImageMarkers } from "./submitProtocol";
 
 type RevisionRef<T> = { current: T };
 export type RecoveryOwnerLease = { clientMutationId: string; compositionRevision: number };
+type RecoveryAttachment = InputAttachment & { blob?: Blob };
 type RecoveryComposition = {
   text: string;
-  attachments: readonly InputAttachment[];
+  attachments: readonly RecoveryAttachment[];
   skillNames: readonly string[];
   commandNames: readonly string[];
   mentions: readonly ComposerMention[] | undefined;
@@ -64,7 +73,17 @@ type RecoveryComposition = {
 function recoveryCompositionFingerprint(composition: RecoveryComposition): string {
   return JSON.stringify({
     text: composition.text,
-    attachments: composition.attachments.map((item) => [item.marker, item.name, item.mediaType, item.data]),
+    // A dehydrated item carries no base64, so its kind, size and hash are what
+    // tell two compositions apart; a Blob itself is not JSON data.
+    attachments: composition.attachments.map((item) => [
+      item.kind ?? "image",
+      item.marker,
+      item.name,
+      item.mediaType,
+      item.data,
+      item.size ?? item.blob?.size,
+      item.contentSha,
+    ]),
     skillNames: composition.skillNames,
     commandNames: composition.commandNames,
     mentions: composition.mentions ?? [],
@@ -229,7 +248,12 @@ function adoptedAnchorsIn(draft: {
   stagedImageRanges?: ImageMarkerRange[];
 }): { markers: number[]; ranges: ImageMarkerRange[] } {
   const ranges = adoptedMarkerRanges(draft.text, draft.stagedImageMarkers, draft.stagedImageRanges);
-  return { markers: markerNumbersOf(ranges), ranges };
+  // The marker list predates kinds and names images only: a file occurrence
+  // lives in the ranges alone, so it can never be read back as an image.
+  return {
+    markers: imageMarkerNumbersOf(ranges),
+    ranges,
+  };
 }
 
 function recoveryCompositionRevision(record: MutationRecoveryRecord): number {
@@ -344,7 +368,7 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
   // restores settled attachments without a gesture to describe) keeps the
   // legacy number-only reading, because for it a number really is all the
   // provenance there is.
-  const positionedStagedMarkers = new Set<number>();
+  const positionedStagedMarkers = new Set<string>();
   let recoveryWrites: Promise<void> = Promise.resolve();
   let recoveryOperations: Promise<void> = Promise.resolve();
   let recoveryOperationHeld = false;
@@ -507,13 +531,19 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
     const ownStagedRanges = state.getState().stagedImageRanges;
     // This composer's own tiles back the occurrences of their numbers, so a
     // range is only a fact about an ADOPTED occurrence when no tile holds
-    // those bytes.
-    const held = new Set(operations.items.map((item) => item.marker));
+    // those bytes. The identity is kind-qualified: a file tile at 1 does not
+    // back an adopted "[image 1]", and the reverse is true too.
+    const held = new Set(operations.items.map((item) => attachmentMarkerKey(item.kind, item.marker)));
+    // The bare number list is images only, so the number-wide fallback reads
+    // the image tiles alone.
+    const heldImageMarkers = new Set(
+      operations.items.filter((item) => (item.kind ?? "image") === "image").map((item) => item.marker),
+    );
     // Nothing staged lies behind this text, so no provenance can exist: skip
     // spelling the text to filter an empty set.
     let staged: number[] = [];
     let stagedRanges: ImageMarkerRange[] = [];
-    if (held.size > 0 || adopted.length > 0) {
+    if (held.size > 0 || adopted.length > 0 || adoptedRanges.length > 0) {
       // The exact occurrences to persist. The record has to name WHICH spelling
       // was staged: with a literal "[image 1]" and a staged one, a number alone
       // makes a reloading reader mark both, and one repair press then deletes
@@ -521,22 +551,26 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
       // names the occurrence its own gesture wrote or adopted.
       const adoptedValid = validMarkerRanges(text, adoptedRanges);
       stagedRanges = validMarkerRanges(text, [
-        ...adoptedValid.filter((range) => !held.has(range.marker)),
+        ...adoptedValid.filter((range) => !held.has(attachmentMarkerKey(range.kind, range.marker))),
         ...validMarkerRanges(
           text,
-          ownStagedRanges.filter((range) => held.has(range.marker)),
+          ownStagedRanges.filter((range) => held.has(attachmentMarkerKey(range.kind, range.marker))),
         ),
       ]);
       // A marker the text does not spell is not in the draft: the person
       // removed it, or a removal's own write took it away, so it has no
       // provenance to travel with.
       const spelled = new Set(spelledImageMarkers(text));
-      const located = new Set(stagedRanges.map((range) => range.marker));
+      // The bare number list names images only; a file occurrence travels in
+      // the ranges, never in this list.
+      const located = new Set(imageMarkerNumbersOf(stagedRanges));
       // Only a number no range locates falls back to the number-wide reading:
       // a writer that never recorded a position knew nothing but the number,
       // while a vanished range means the person deleted that anchor.
-      const adoptedInText = new Set(markerNumbersOf(adoptedValid));
-      const unpositioned = [...held].filter((marker) => !positionedStagedMarkers.has(marker));
+      const adoptedInText = new Set(imageMarkerNumbersOf(adoptedValid));
+      const unpositioned = [...heldImageMarkers].filter(
+        (marker) => !positionedStagedMarkers.has(attachmentMarkerKey("image", marker)),
+      );
       const unlocated = [...unpositioned, ...adopted].filter(
         (marker) => spelled.has(marker) && !located.has(marker) && !adoptedInText.has(marker),
       );
@@ -570,14 +604,18 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
   function setAdoptedImageRanges(ranges: readonly ImageMarkerRange[], markers?: readonly number[]): void {
     if (disposed) return;
     const exact = ranges.map((range) => ({ ...range })).sort((left, right) => left.start - right.start);
-    const next = [...new Set(markers ?? markerNumbersOf(exact))].sort((left, right) => left - right);
+    const next = [...new Set(markers ?? imageMarkerNumbersOf(exact))].sort((left, right) => left - right);
     const currentMarkers = state.getState().adoptedImageMarkers;
     const currentRanges = state.getState().adoptedImageRanges;
     const sameMarkers =
       next.length === currentMarkers.length && next.every((marker, index) => marker === currentMarkers[index]);
     if (sameMarkers && sameImageRanges(exact, currentRanges)) return;
     state.setState({ adoptedImageMarkers: next, adoptedImageRanges: exact });
-    publishReservedMarkers([...new Set([...attachments.getState().reservedMarkersRef.current, ...next])]);
+    // Reserve every adopted occurrence's number, files included: a restored
+    // "[file N]" must never collide with a tile staged after it.
+    publishReservedMarkers([
+      ...new Set([...attachments.getState().reservedMarkersRef.current, ...next, ...markerNumbersOf(exact)]),
+    ]);
   }
   function clearAdoptedImageMarkers(): void {
     if (disposed) return;
@@ -587,7 +625,7 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
   function setStagedImageRanges(ranges: readonly ImageMarkerRange[]): void {
     if (disposed) return;
     const exact = ranges.map((range) => ({ ...range })).sort((left, right) => left.start - right.start);
-    for (const range of exact) positionedStagedMarkers.add(range.marker);
+    for (const range of exact) positionedStagedMarkers.add(attachmentMarkerKey(range.kind, range.marker));
     if (sameImageRanges(exact, state.getState().stagedImageRanges)) return;
     state.setState({ stagedImageRanges: exact });
   }
@@ -707,9 +745,16 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
         start,
         end,
       ),
-    stagedRangeFor: (marker) => ({
-      range: state.getState().stagedImageRanges.find((item) => item.marker === marker),
-      positioned: positionedStagedMarkers.has(marker),
+    stagedRangeFor: (marker, kind) => ({
+      range: state
+        .getState()
+        .stagedImageRanges.find(
+          (item) => item.marker === marker && (kind === undefined || (item.kind ?? "image") === kind),
+        ),
+      positioned:
+        kind === undefined
+          ? positionedStagedMarkers.has(`image:${marker}`) || positionedStagedMarkers.has(`file:${marker}`)
+          : positionedStagedMarkers.has(`${kind}:${marker}`),
     }),
   };
   const operations = createAttachmentOperations(editor, attachments);
@@ -970,6 +1015,15 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
             );
           };
           const merged = merge();
+          const capRejection = recoveredAttachmentsCapRejection(merged.attachments);
+          if (capRejection !== undefined) {
+            pushToast(
+              "error",
+              "Couldn't open this recovered message: its attachments would exceed the limits. Your draft and the message are kept.",
+              "recovery-attachments-too-large",
+            );
+            return false;
+          }
           const ownerId = currentRecoveryId() ?? record.clientMutationId;
           const ownerLease = recoveryOwnerLeaseRef.current;
           const ownerRecord = ownerId === record.clientMutationId ? record : undefined;
@@ -983,11 +1037,7 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
             ownerId,
             ref,
             merged.text,
-            merged.attachments.flatMap((item) =>
-              item.data === undefined
-                ? []
-                : [{ marker: item.marker, name: item.name, mediaType: item.mediaType, data: item.data }],
-            ),
+            pendingToWebInputAttachments(merged.attachments),
             restoredSkillNames(merged),
             merged.commandNames,
             merged.mentions,
@@ -1038,11 +1088,7 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
           markRestore();
           committedRecoveryComposition = recoveryCompositionFingerprint({
             text: merged.text,
-            attachments: merged.attachments.flatMap((item) =>
-              item.data === undefined
-                ? []
-                : [{ marker: item.marker, name: item.name, mediaType: item.mediaType, data: item.data }],
-            ),
+            attachments: pendingToWebInputAttachments(merged.attachments),
             skillNames: restoredSkillNames(merged),
             commandNames: merged.commandNames ?? [],
             mentions: merged.mentions,
@@ -1126,20 +1172,19 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
     ) {
       clearComposition();
     }
-    const markers = new Set(
-      operations.items
-        .filter((item) =>
-          submittedAttachments.some(
-            (submitted) =>
-              submitted.marker === item.marker &&
-              submitted.data === item.data &&
-              submitted.name === item.name &&
-              submitted.mediaType === item.mediaType,
-          ),
-        )
-        .map((item) => item.marker),
+    // The submitted snapshot may be dehydrated (a restored row carries bytes
+    // as a blob, not base64) while this composer's tile is not, or the other
+    // way round. Staged identity is the kind-qualified marker the tile was
+    // created with, which no in-flight tile can take.
+    const submittedKeys = new Set(
+      submittedAttachments.map((submitted) => attachmentMarkerKey(submitted.kind, submitted.marker)),
     );
-    operations.clearSubmitted(markers);
+    const remainingKeys = new Set(
+      operations.items
+        .map((item) => attachmentMarkerKey(item.kind, item.marker))
+        .filter((key) => submittedKeys.has(key)),
+    );
+    if (remainingKeys.size > 0) operations.clearSubmitted(remainingKeys);
     if (owns) persistDraft(textRef.current);
   }
 
@@ -1302,8 +1347,15 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
     },
     clearSubmittedAttachments(items) {
       if (disposed) return;
-      const markers = new Set(operations.items.filter((item) => items.includes(item)).map((item) => item.marker));
-      operations.clearSubmitted(markers);
+      // Object identity, not a re-derived marker: a tile staged after the
+      // press may reuse a submitted marker (a replacement draft empties the
+      // composer), and it must survive the submitted set's retirement.
+      const keys = new Set(
+        operations.items
+          .filter((item) => items.includes(item))
+          .map((item) => attachmentMarkerKey(item.kind, item.marker)),
+      );
+      operations.clearSubmitted(keys);
     },
     dispose() {
       if (disposed) return;

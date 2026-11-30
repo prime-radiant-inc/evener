@@ -5,6 +5,7 @@ import {
   durationParts,
   effectiveContextStatus,
   firstLine,
+  formatBytes,
   formatCharCount,
   formatClockTime,
   formatDurationMs,
@@ -274,4 +275,28 @@ test("parseTimestampMs answers undefined for a missing or malformed timestamp", 
   expect(parseTimestampMs(undefined)).toBeUndefined();
   expect(parseTimestampMs("")).toBeUndefined();
   expect(parseTimestampMs("not a time")).toBeUndefined();
+});
+
+// --- formatBytes ------------------------------------------------------------
+// Attachment sizes print in binary units, one decimal below ten of a unit,
+// with non-finite and negative input clamping to zero bytes.
+
+test.each([
+  [0, "0 B"],
+  [1, "1 B"],
+  [512, "512 B"],
+  [1023, "1023 B"],
+  [1024, "1 KiB"],
+  [1536, "1.5 KiB"],
+  [10 * 1024, "10 KiB"],
+  [1024 * 1024, "1 MiB"],
+  [20 * 1024 * 1024, "20 MiB"],
+  [1024 * 1024 * 1024, "1 GiB"],
+  [1.5 * 1024 * 1024 * 1024, "1.5 GiB"],
+  [1024 * 1024 - 1, "1 MiB"],
+  [-1, "0 B"],
+  [Number.NaN, "0 B"],
+  [Number.POSITIVE_INFINITY, "0 B"],
+])("formatBytes(%d) reads %s", (bytes, text) => {
+  expect(formatBytes(bytes)).toBe(text);
 });

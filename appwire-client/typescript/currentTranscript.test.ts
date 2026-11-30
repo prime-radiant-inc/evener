@@ -1240,6 +1240,49 @@ describe("current transcript checkpoints", () => {
     expect(decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)))).toBeDefined();
   });
 
+  it("keeps cached item files metadata", () => {
+    const encoded = currentTranscriptState(hydrateThread(currentRead("local:cached-files"), "local:cached-files", 10));
+    if (!encoded) throw new Error("versioned fixture history did not encode");
+    encoded.history.turns = [
+      {
+        id: "turn_cached",
+        status: "completed",
+        items: [
+          {
+            id: "item_cached",
+            turnId: "turn_cached",
+            type: "user",
+            text: "see [file 1]",
+            files: [{ name: "a.csv", mediaType: "text/csv", size: 3, sha: "abc", path: "/tmp/a.csv", marker: 1 }],
+          },
+        ],
+      },
+    ];
+
+    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
+    if (!decoded) throw new Error("cached item files should decode");
+    expect(threadModelFromCurrentState(decoded).history?.turns[0]?.items[0]?.files).toEqual([
+      { name: "a.csv", mediaType: "text/csv", size: 3, sha: "abc", path: "/tmp/a.csv", marker: 1 },
+    ]);
+  });
+
+  it("rejects a cached item file without a size or with an unknown field", () => {
+    const encoded = currentTranscriptState(
+      hydrateThread(currentRead("local:cached-bad-files"), "local:cached-bad-files", 10),
+    );
+    if (!encoded) throw new Error("versioned fixture history did not encode");
+    const cachedTurn = (files: unknown) =>
+      ({
+        id: "turn_cached",
+        status: "completed",
+        items: [{ id: "item_cached", turnId: "turn_cached", type: "user", text: "see [file 1]", files }],
+      }) as never;
+    encoded.history.turns = [cachedTurn([{ name: "a.csv" }])];
+    expect(decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)))).toBeUndefined();
+    encoded.history.turns = [cachedTurn([{ name: "a.csv", size: 3, unexpected: true }])];
+    expect(decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)))).toBeUndefined();
+  });
+
   it("round-trips valid optional and empty schemas without restricting opaque payloads", () => {
     const original = hydrateThread(currentRead("local:valid-schema"), "local:valid-schema", 10);
     original.diagnostics = { commands: [], plugins: [] };

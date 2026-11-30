@@ -211,3 +211,22 @@ test("imageSessionRouteForSession escapes the session id and rejects what cannot
   expect(imageSessionRouteForSession("")).toBeUndefined();
   expect(imageSessionRouteForSession("proj/one")).toBeUndefined();
 });
+
+test("wireItemToModel preserves every wire field of an attached file", () => {
+  const files = [{ name: "a.csv", mediaType: "text/csv", size: 3, sha: "abc", path: "/tmp/a.csv", marker: 1 }];
+  const model = wireItemToModel({
+    id: "item_file",
+    turnId: "turn_1",
+    type: "user",
+    text: "see [file 1]",
+    files,
+  });
+
+  expect(model.files).toEqual(files);
+});
+
+test("wireItemToModel omits an empty files array instead of erasing a cached one", () => {
+  const model = wireItemToModel({ id: "item_no_files", turnId: "turn_1", type: "user", text: "", files: [] });
+
+  expect(model.files).toBeUndefined();
+});

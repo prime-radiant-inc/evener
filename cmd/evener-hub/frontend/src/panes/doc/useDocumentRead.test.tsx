@@ -1,7 +1,12 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Thread } from "@evener/appwire-client";
-import { bindFilePath, type DocPort, type FileReference } from "@evener/appwire-client/docContent";
+import {
+  bindAttachedFilePath,
+  bindFilePath,
+  type DocPort,
+  type FileReference,
+} from "@evener/appwire-client/docContent";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -491,4 +496,23 @@ test("returning to A while B is in flight does not revive retired A content", as
   releaseB?.();
   await readSettled(3);
   expect(view.result.current.content?.text).toBe("recovered bytes");
+});
+
+// An uploaded image larger than the inline cap is opened as a file: its bytes
+// come through the raw file route so the pane can show the binary notice and
+// offer a whole-file download, never the image element route.
+test("a file-forced image reads file bytes instead of requesting the image route", async () => {
+  const reference = bindAttachedFilePath("/scratch/uploads/huge.png", "huge.png", { forceFile: true });
+  if (!reference) throw new Error("expected attached reference");
+  const view = renderRead(reference);
+
+  await readSettled(1);
+
+  expect(images).toHaveLength(0);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.pathname).toBe("/doc/file");
+  expect(requests[0]?.searchParams.get("format")).toBe("raw");
+  expect(requests[0]?.searchParams.get("path")).toBe("/scratch/uploads/huge.png");
+  expect(view.result.current.content?.text).toBe("healthy bytes");
+  expect(view.result.current.imageGeneration).toBeUndefined();
 });

@@ -1,3 +1,4 @@
+import type { AttachmentKind } from "./attachmentLimits";
 import { translateAttachmentMarkers } from "./attachmentMarkers";
 import type { InputItem } from "./types.gen";
 
@@ -78,13 +79,25 @@ export function reconcileComposerMentions(
   });
 }
 
-/** Staged image bytes; marker identifies its editing anchor, never a wire field. */
+/**
+ * A staged attachment. Marker identifies its editing anchor in `metadata`;
+ * kind distinguishes a vision image from a file carried as bytes. In a
+ * dehydrated copy `data` is absent and the client-only identity keys travel in
+ * metadata until the wire hydration boundary strips them.
+ */
 export interface InputAttachment {
   marker: number;
+  kind?: AttachmentKind;
   mediaType: string;
-  data: string;
+  data?: string;
   name?: string;
+  size?: number;
+  contentSha?: string;
+  attachmentRefId?: string;
 }
+
+/** Metadata keys that are local outbox identity, never wire fields. */
+export const CLIENT_ATTACHMENT_METADATA_KEYS = ["attachmentRefId", "contentSha", "size"] as const;
 
 /**
  * Canonicalize skill names: trimmed, empty entries dropped, and duplicates
@@ -126,9 +139,61 @@ export function buildInput(
       ...(mentions?.length ? { mentions: mentions.map((item) => ({ ...item })) } : {}),
     });
   for (const attachment of attachments ?? []) {
-    const image: InputItem = { type: "image", mediaType: attachment.mediaType, data: attachment.data };
-    if (attachment.name !== undefined) image.name = attachment.name;
-    input.push(image);
+    input.push(buildAttachmentItem(attachment, false));
+  }
+  for (const name of canonicalSkillNames(skillNames)) {
+    input.push({ type: "skill", name });
+  }
+  for (const name of canonicalSkillNames(commandNames)) {
+    input.push({ type: "command", name });
+  }
+  return input;
+}
+
+function attachmentMetadata(attachment: InputAttachment, dehydrated: boolean): Record<string, string> {
+  const metadata: Record<string, string> = { marker: String(attachment.marker) };
+  if (!dehydrated) return metadata;
+  if (attachment.attachmentRefId !== undefined) metadata.attachmentRefId = attachment.attachmentRefId;
+  if (attachment.contentSha !== undefined) metadata.contentSha = attachment.contentSha;
+  if (attachment.size !== undefined) metadata.size = String(attachment.size);
+  return metadata;
+}
+
+function buildAttachmentItem(attachment: InputAttachment, dehydrated: boolean): InputItem {
+  const kind = attachment.kind ?? "image";
+  const item: InputItem = { type: kind, mediaType: attachment.mediaType };
+  if (!dehydrated && attachment.data !== undefined) item.data = attachment.data;
+  if (kind === "file") {
+    const name = attachment.name?.trim();
+    item.name = name ? name : "file";
+  } else if (attachment.name !== undefined) {
+    item.name = attachment.name;
+  }
+  item.metadata = attachmentMetadata(attachment, dehydrated);
+  return item;
+}
+
+/**
+ * The payload persisted to a dehydrated outbox: the same items as buildInput
+ * with attachment bytes omitted and the client-only identity
+ * (`attachmentRefId`, `contentSha`, `size`) carried in metadata.
+ */
+export function buildDehydratedInput(
+  text: string,
+  attachments?: readonly InputAttachment[],
+  skillNames?: readonly string[],
+  commandNames?: readonly string[],
+  mentions?: readonly ComposerMention[],
+): InputItem[] {
+  const input: InputItem[] = [];
+  if (text.trim())
+    input.push({
+      type: "text",
+      text,
+      ...(mentions?.length ? { mentions: mentions.map((item) => ({ ...item })) } : {}),
+    });
+  for (const attachment of attachments ?? []) {
+    input.push(buildAttachmentItem(attachment, true));
   }
   for (const name of canonicalSkillNames(skillNames)) {
     input.push({ type: "skill", name });
@@ -153,6 +218,75 @@ export function buildComposerInput(
     offset: translateAttachmentMarkers(text.slice(0, mention.offset), attachments).length,
   }));
   return buildInput(translated, attachments, skillNames, commandNames, translatedMentions);
+}
+
+/** The dehydrated form of buildComposerInput: markers translated, bytes omitted. */
+export function buildDehydratedComposerInput(
+  text: string,
+  attachments?: readonly InputAttachment[],
+  skillNames?: readonly string[],
+  commandNames?: readonly string[],
+  mentions?: readonly ComposerMention[],
+): InputItem[] {
+  const translated = translateAttachmentMarkers(text, attachments);
+  const translatedMentions = mentions?.map((mention) => ({
+    ...mention,
+    offset: translateAttachmentMarkers(text.slice(0, mention.offset), attachments).length,
+  }));
+  return buildDehydratedInput(translated, attachments, skillNames, commandNames, translatedMentions);
+}
+
+/**
+ * The wire boundary: drop the local outbox identity keys from attachment
+ * metadata while keeping the editing marker the daemon pairs with its scratch
+ * manifest. Metadata left empty is omitted entirely.
+ */
+export function stripClientAttachmentMetadata(input: readonly InputItem[]): InputItem[] {
+  return input.map((item) => {
+    if (item.metadata === undefined) return { ...item };
+    const metadata = { ...item.metadata };
+    for (const key of CLIENT_ATTACHMENT_METADATA_KEYS) delete metadata[key];
+    const next: InputItem = { ...item };
+    if (Object.keys(metadata).length === 0) delete next.metadata;
+    else next.metadata = metadata;
+    return next;
+  });
+}
+
+/** Whether a request carries any file attachment. */
+export function inputHasFileItems(input: readonly InputItem[] | undefined): boolean {
+  return (input ?? []).some((item) => item.type === "file");
+}
+
+/** Whether a request carries any image attachment. */
+export function inputHasImageItems(input: readonly InputItem[] | undefined): boolean {
+  return (input ?? []).some((item) => item.type === "image");
+}
+
+/** Exact decoded byte length of an unpadded or padded base64 string. */
+export function base64ByteLength(data: string): number {
+  if (data === "") return 0;
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((data.length * 3) / 4) - padding);
+}
+
+/**
+ * The attachment payload size a request will carry, for upload-timeout
+ * routing and fail-closed caps. A dehydrated item declares its size in
+ * metadata; a hydrated one is measured from its base64 bytes.
+ */
+export function estimatedInputAttachmentBytes(input: readonly InputItem[] | undefined): number {
+  let total = 0;
+  for (const item of input ?? []) {
+    if (item.type !== "image" && item.type !== "file") continue;
+    const declaredSize = item.metadata?.size === undefined ? undefined : Number(item.metadata.size);
+    if (declaredSize !== undefined && Number.isFinite(declaredSize) && declaredSize >= 0) {
+      total += declaredSize;
+    } else if (item.data !== undefined) {
+      total += base64ByteLength(item.data);
+    }
+  }
+  return total;
 }
 
 // Text going back into a draft: after exactly one blank line (the draft's

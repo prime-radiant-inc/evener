@@ -1,4 +1,5 @@
-import type { InputItem } from "@evener/appwire-client";
+import "../../../testing/cloneableBlob";
+import { checkAttachmentCaps, type InputItem, MAX_FILE_BYTES } from "@evener/appwire-client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -22,8 +23,16 @@ import {
   readDraftRevision,
   writeComposerDraft,
 } from "./draft";
-import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
-import { unbackedImageMarkersIn } from "./submitProtocol";
+import { resetPendingTurnsStoreForTests, submitWithPendingTracking } from "./queue/pendingTurnsStore";
+import { unbackedAttachmentRangesIn } from "./submitProtocol";
+
+// The pre-kind reading, from the bare marker list these tests build records
+// with: every image occurrence of an adopted number is unbacked.
+function unbackedImageMarkersIn(text: string, markers: readonly number[]): number[] {
+  return [...new Set(unbackedAttachmentRangesIn(text, [], markers).map((range) => range.marker))].sort(
+    (left, right) => left - right,
+  );
+}
 
 beforeEach(() => {
   installLocalStorage(new MemoryStorage());
@@ -38,8 +47,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function image(name = "source.png") {
-  return new File([new Uint8Array([1, 2, 3])], name, { type: "image/png" });
+function image(name = "source.png", oversized = false) {
+  const file = new File([new Uint8Array([1, 2, 3])], name, { type: "image/png" });
+  // A file too large to fall back to a file attachment keeps an undecodable
+  // image on the decode-failure path.
+  if (oversized) Object.defineProperty(file, "size", { value: MAX_FILE_BYTES + 1 });
+  return file;
 }
 
 test("source restoration retains mixed atom identity and inert prose", () => {
@@ -353,12 +366,15 @@ test("a stale recovery refusal preserves image-bearing work under a fresh owner"
       composerText: localText,
       payload: {
         input: [
-          { type: "text", text: localText },
-          { type: "image", mediaType: "image/png", data: "AQID", name: "recovered.png" },
+          { type: "text", text: "keep this (attached image 1: recovered.png) /cleanup local" },
+          { type: "image", mediaType: "image/png", name: "recovered.png", metadata: { marker: "1" } },
           { type: "skill", name: "cleanup" },
         ],
       },
     });
+    // The staged bytes are dehydrated onto the record's attachments, not
+    // duplicated into its payload.
+    expect(JSON.stringify(preserved?.payload)).not.toContain('"data"');
     expect(preserved?.attachments).toEqual([
       expect.objectContaining({ marker: 1, name: "recovered.png", mediaType: "image/png" }),
     ]);
@@ -377,9 +393,9 @@ test("a stale recovery refusal preserves image-bearing work under a fresh owner"
     if (!reloadedRow) throw new Error("missing preserved recovery fixture");
     await expect(reloaded.activateRecovery(reloadedRow)).resolves.toBe(true);
     expect(reloaded.getSnapshot()).toMatchObject({ text: localText, skillNames: ["cleanup"] });
-    expect(reloaded.attachments.getState().items).toEqual([
-      expect.objectContaining({ marker: 1, name: "recovered.png", mediaType: "image/png", data: "AQID" }),
-    ]);
+    const reloadedItems = reloaded.attachments.getState().items;
+    expect(reloadedItems).toMatchObject([{ marker: 1, name: "recovered.png", mediaType: "image/png", size: 3 }]);
+    expect(reloadedItems[0]?.blob).toBeInstanceOf(Blob);
   } finally {
     source.dispose();
     reloaded?.dispose();
@@ -509,6 +525,56 @@ test("a fresh source adopts an anchor the record says its writer staged", () => 
   }
 });
 
+// A file occurrence is provenance the image-only marker list cannot name, so
+// it must live in the ranges alone - and it must survive both a keystroke
+// elsewhere in the draft and a reload, or the next reader sends the anchor as
+// literal text with no bytes behind it.
+test("a file-only adopted anchor survives keystrokes and a reload", () => {
+  const fileRange = { kind: "file" as const, marker: 1, start: 8, end: 16 };
+  writeComposerDraft("root", { text: "look at [file 1]", skillNames: [], stagedImageRanges: [fileRange] });
+  const source = createTestComposerSource("root");
+  try {
+    expect(source.getSnapshot().adoptedImageRanges).toEqual([fileRange]);
+    expect(source.getSnapshot().adoptedImageMarkers).toEqual([]);
+    source.persistDraft("look at [file 1] now");
+    const persisted = readComposerDraftSnapshot("root");
+    expect(persisted.stagedImageRanges).toEqual([fileRange]);
+    expect(persisted.stagedImageMarkers).toBeUndefined();
+  } finally {
+    source.dispose();
+  }
+  const reloaded = createTestComposerSource("root");
+  try {
+    expect(reloaded.getSnapshot().adoptedImageRanges).toEqual([fileRange]);
+    expect(reloaded.getSnapshot().adoptedImageMarkers).toEqual([]);
+  } finally {
+    reloaded.dispose();
+  }
+});
+
+// The literal "[image 1]" beside an adopted "[file 1]" is prose the person
+// typed. Only the file occurrence is refused, even though both spell the same
+// number.
+test("an adopted file anchor leaves the typed image literal of its number alone", () => {
+  const text = "[file 1] plus [image 1]";
+  const fileRange = { kind: "file" as const, marker: 1, start: 0, end: 8 };
+  writeComposerDraft("root", { text, skillNames: [], stagedImageRanges: [fileRange] });
+  const source = createTestComposerSource("root");
+  try {
+    expect(source.getSnapshot().adoptedImageRanges).toEqual([fileRange]);
+    expect(source.getSnapshot().adoptedImageMarkers).toEqual([]);
+    expect(
+      unbackedAttachmentRangesIn(
+        source.getSnapshot().text,
+        source.getSnapshot().adoptedImageRanges,
+        source.getSnapshot().adoptedImageMarkers,
+      ).map((range) => [range.kind, range.marker]),
+    ).toEqual([["file", 1]]);
+  } finally {
+    source.dispose();
+  }
+});
+
 // A legacy record carries no provenance: nothing there can say a marker was
 // staged, so its markers stay prose and keep sending.
 test("a draft written before provenance existed adopts nothing", () => {
@@ -540,12 +606,20 @@ test("adoption survives an edit so undo can restore the refusal", () => {
   writeComposerDraft("root", { text: "kept [image 1]", skillNames: [], stagedImageMarkers: [1] });
   const source = createTestComposerSource("root");
   try {
-    expect(unbackedImageMarkersIn(source.getSnapshot().text, source.getSnapshot().adoptedImageMarkers)).toEqual([1]);
+    expect(
+      unbackedAttachmentRangesIn(source.getSnapshot().text, source.getSnapshot().adoptedImageRanges).map(
+        (range) => range.marker,
+      ),
+    ).toEqual([1]);
     source.editText("kept ");
-    expect(unbackedImageMarkersIn(source.getSnapshot().text, source.getSnapshot().adoptedImageMarkers)).toEqual([]);
+    expect(unbackedAttachmentRangesIn(source.getSnapshot().text, source.getSnapshot().adoptedImageRanges)).toEqual([]);
     expect(source.getSnapshot().adoptedImageMarkers).toEqual([1]);
     source.editText("kept [image 1]");
-    expect(unbackedImageMarkersIn(source.getSnapshot().text, source.getSnapshot().adoptedImageMarkers)).toEqual([1]);
+    expect(
+      unbackedAttachmentRangesIn(source.getSnapshot().text, source.getSnapshot().adoptedImageRanges).map(
+        (range) => range.marker,
+      ),
+    ).toEqual([1]);
   } finally {
     source.dispose();
   }
@@ -560,7 +634,7 @@ test("an owning reader never adopts its own staged anchor", () => {
   try {
     source.persistDraft("mine [image 1]");
     expect(source.getSnapshot().adoptedImageMarkers).toEqual([]);
-    expect(unbackedImageMarkersIn(source.getSnapshot().text, source.getSnapshot().adoptedImageMarkers)).toEqual([]);
+    expect(unbackedAttachmentRangesIn(source.getSnapshot().text, source.getSnapshot().adoptedImageRanges)).toEqual([]);
   } finally {
     source.dispose();
   }
@@ -627,7 +701,11 @@ test.each(["success", "failure"] as const)("detached mixed atoms survive image d
   const source = createTestComposerSource("root");
   const encoding = installControlledImageEncoding();
   const view = renderHook(() => useAttachments(source.editor, source.attachments));
-  act(() => view.result.current.ingestFiles([image()], (message) => pushToast("error", message)));
+  act(() =>
+    view.result.current.ingestFiles([image("source.png", outcome === "failure")], (message) =>
+      pushToast("error", message),
+    ),
+  );
   view.unmount();
   source.editor.write("🙂 /same /same /same[image 1] newer", 33);
   await act(async () => {
@@ -649,7 +727,11 @@ test.each(["success", "failure"] as const)(
     const source = createTestComposerSource("root");
     source.editor.write("original ", 9);
     const view = renderHook(() => useAttachments(source.editor, source.attachments));
-    act(() => view.result.current.ingestFiles([image()], (message) => pushToast("error", message)));
+    act(() =>
+      view.result.current.ingestFiles([image("source.png", outcome === "failure")], (message) =>
+        pushToast("error", message),
+      ),
+    );
     const child = createTestComposerSource("child");
     child.editor.write("child draft", 11);
     view.unmount();
@@ -660,9 +742,21 @@ test.each(["success", "failure"] as const)(
     await waitFor(() => expect(source.attachments.getState().items.some((item) => item.pending)).toBe(false));
     expect(readComposerDraft("child")).toEqual({ text: "child draft", skillNames: [] });
     if (outcome === "success") {
-      expect(source.attachments.getState().items).toEqual([
-        { marker: 1, name: "source.png", mediaType: "image/png", pending: false, data: "AQID", width: 8, height: 4 },
+      const items = source.attachments.getState().items;
+      expect(items).toMatchObject([
+        {
+          marker: 1,
+          kind: "image",
+          name: "source.png",
+          mediaType: "image/png",
+          pending: false,
+          size: 3,
+          width: 8,
+          height: 4,
+          contentSha: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+        },
       ]);
+      expect(items[0]?.blob).toBeInstanceOf(Blob);
       expect(readComposerDraft("root")).toEqual({ text: "original [image 1]", skillNames: [] });
       expect(getToasts()).toEqual([]);
     } else {
@@ -738,7 +832,11 @@ test.each(["success", "failure"] as const)(
     const encoding = installControlledImageEncoding();
     const source = createTestComposerSource("root");
     const view = renderHook(() => useAttachments(source.editor, source.attachments));
-    act(() => view.result.current.ingestFiles([image()], (message) => pushToast("error", message)));
+    act(() =>
+      view.result.current.ingestFiles([image("source.png", outcome === "failure")], (message) =>
+        pushToast("error", message),
+      ),
+    );
     view.unmount();
     const newer = createTestComposerSource("root");
     newer.editor.write("foreign [image 1] /cleanup", 27);
@@ -792,9 +890,21 @@ test("a successful encode leaves the persisted draft untouched", async () => {
       await encoding.resolve();
     });
     expect(readComposerDraftRevisionId("root")).toBe(revisionId);
-    expect(source.attachments.getState().items).toEqual([
-      { marker: 1, name: "source.png", mediaType: "image/png", pending: false, data: "AQID", width: 8, height: 4 },
+    const items = source.attachments.getState().items;
+    expect(items).toMatchObject([
+      {
+        marker: 1,
+        kind: "image",
+        name: "source.png",
+        mediaType: "image/png",
+        pending: false,
+        size: 3,
+        width: 8,
+        height: 4,
+        contentSha: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
+      },
     ]);
+    expect(items[0]?.blob).toBeInstanceOf(Blob);
     expect(readComposerDraftSnapshot("root").stagedImageMarkers).toEqual([1]);
   } finally {
     view.unmount();
@@ -1181,8 +1291,8 @@ test("a rebind moves a retained tile off a literal the incoming draft spells", (
       ]);
       // The moved tile's bytes are the ones this composer staged, not a
       // re-encode: identity survives the renumber.
-      expect(source.attachments.getState().items).toEqual([
-        { marker: 3, name: "source.png", mediaType: "image/png", pending: true },
+      expect(source.attachments.getState().items).toMatchObject([
+        { marker: 3, kind: "image", name: "source.png", mediaType: "image/png", pending: true, size: 3 },
       ]);
     } finally {
       unbind();
@@ -1267,4 +1377,262 @@ test("the reserved set keeps a number after the active adoption stops spelling i
   } finally {
     source.dispose();
   }
+});
+
+// A recovered row whose bytes no longer fit this build's caps fails closed:
+// the draft stays exactly as the person left it and the row stays durable, so
+// nothing is lost and the recovery tray can still offer it.
+test.each([
+  {
+    label: "more than eight attachments",
+    rejection: "tooMany",
+    kinds: Array.from({ length: 9 }, () => "image" as const),
+    sizes: Array.from({ length: 9 }, () => 1024),
+    localSize: 3,
+  },
+  {
+    label: "more than twenty mebibytes of file bytes",
+    rejection: "totalFileTooLarge",
+    kinds: Array.from({ length: 2 }, () => "file" as const),
+    sizes: Array.from({ length: 2 }, () => 11 * 1024 * 1024),
+    localSize: 3,
+  },
+  {
+    label: "more than sixty-four mebibytes in total",
+    rejection: "totalTooLarge",
+    kinds: [...Array.from({ length: 6 }, () => "image" as const), "file" as const],
+    sizes: [...Array.from({ length: 6 }, () => 8 * 1024 * 1024), 17 * 1024 * 1024],
+    localSize: 8 * 1024 * 1024,
+  },
+])(
+  "opening a recovered message with $label is refused without disturbing the draft",
+  async ({ kinds, sizes, rejection, localSize }) => {
+    const storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    // The merge this activation measures is the recovered row plus the draft's
+    // own tile; this pins that the seeded set reaches the named cap branch and
+    // is not masked by an earlier one.
+    expect(
+      checkAttachmentCaps([
+        ...kinds.map((kind, index) => ({ kind, size: sizes[index] ?? 0 })),
+        { kind: "image", size: localSize },
+      ]),
+    ).toBe(rejection);
+    const mediaTypeFor = (kind: "image" | "file") => (kind === "file" ? "text/plain" : "image/png");
+    const input: InputItem[] = kinds.map((kind, index) => ({
+      type: kind,
+      mediaType: mediaTypeFor(kind),
+      name: `recovered-${index + 1}`,
+      data: "AQID",
+      metadata: { marker: String(index + 1) },
+    }));
+    const original = await storage.enqueueIntent({
+      targetRef: "root",
+      method: "turn/queue",
+      attachments: kinds.map((kind, index) => ({
+        presentationId: `recovered-presentation-${index + 1}`,
+        marker: index + 1,
+        kind,
+        name: `recovered-${index + 1}`,
+        mediaType: mediaTypeFor(kind),
+        size: sizes[index] ?? 0,
+        blob: new Blob([Uint8Array.of(1, 2, 3)], { type: mediaTypeFor(kind) }),
+      })),
+      composerText: "recovered work",
+      payload: { ref: "root", input },
+      optimisticDisplay: { method: "turn/queue", input },
+    });
+    await storage.transferToRecovery(original.clientMutationId, "rejected");
+    const recovery = await storage.getRecovery(original.clientMutationId);
+    if (!recovery) throw new Error("missing recovery fixture");
+
+    const source = createTestComposerSource("root");
+    const operations = createAttachmentOperations(source.editor, source.attachments);
+    try {
+      source.editText("keep my draft ");
+      operations.replaceWithSettled([
+        {
+          marker: 1,
+          kind: "image",
+          name: "mine.png",
+          mediaType: "image/png",
+          data: "AQID",
+          size: localSize,
+          pending: false,
+        },
+      ]);
+      source.persistDraft("keep my draft ");
+
+      await expect(source.activateRecovery(recovery)).resolves.toBe(false);
+
+      expect(getToasts().some((toast) => toast.reason === "recovery-attachments-too-large")).toBe(true);
+      expect(source.getSnapshot().text).toBe("keep my draft ");
+      expect(source.attachments.getState().items).toMatchObject([{ marker: 1, name: "mine.png" }]);
+      const kept = await storage.getRecovery(original.clientMutationId);
+      expect(kept?.composerText).toBe("recovered work");
+      expect(kept?.payload.input).toHaveLength(input.length);
+    } finally {
+      source.dispose();
+      storage.close();
+    }
+  },
+);
+
+// A recovery record's bytes live in its own attachment stagings, not in the
+// payload. Opening that record must carry them into the composer's durable
+// owner; dropping them here would erase every dehydrated file and image.
+test("activating a dehydrated recovery keeps its blobs and saves them once", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const input: InputItem[] = [
+    { type: "text", text: "keep [image 1] and [file 2]" },
+    {
+      type: "image",
+      mediaType: "image/png",
+      name: "photo.png",
+      metadata: { marker: "1", attachmentRefId: "img-stage", size: "3", contentSha: "sha-image" },
+    },
+    {
+      type: "file",
+      mediaType: "text/csv",
+      name: "rows.csv",
+      metadata: { marker: "2", attachmentRefId: "file-stage", size: "4", contentSha: "sha-file" },
+    },
+  ];
+  const original = await storage.enqueueIntent({
+    targetRef: "root",
+    method: "turn/start",
+    payload: { ref: "root", input },
+    attachments: [
+      {
+        presentationId: "img-stage",
+        marker: 1,
+        kind: "image",
+        name: "photo.png",
+        mediaType: "image/png",
+        size: 3,
+        contentSha: "sha-image",
+        blob: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+      },
+      {
+        presentationId: "file-stage",
+        marker: 2,
+        kind: "file",
+        name: "rows.csv",
+        mediaType: "text/csv",
+        size: 4,
+        contentSha: "sha-file",
+        blob: new Blob([new Uint8Array([4, 5, 6, 7])], { type: "text/csv" }),
+      },
+    ],
+    optimisticDisplay: { method: "turn/start", input },
+    composerText: "keep [image 1] and [file 2]",
+  });
+  await storage.transferToRecovery(original.clientMutationId, "rejected");
+  const before = await storage.getRecovery(original.clientMutationId);
+  if (!before) throw new Error("missing recovery fixture");
+  const source = createTestComposerSource("root");
+
+  await expect(source.activateRecovery(before)).resolves.toBe(true);
+  const after = await storage.getRecovery(original.clientMutationId);
+  if (!after) throw new Error("missing activated recovery");
+  expect(after.attachments.map((item) => [item.kind, item.marker, item.size, item.contentSha])).toEqual([
+    ["image", 1, 3, "sha-image"],
+    ["file", 2, 4, "sha-file"],
+  ]);
+  const activatedImage = after.attachments[0];
+  if (!activatedImage?.blob) throw new Error("activated image lost its bytes");
+  expect(new Uint8Array(await activatedImage.blob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+  // The activation's echo must equal what the detached persistence would
+  // write, so the unedited open bumps the revision exactly once.
+  expect(after.compositionRevision).toBe((before.compositionRevision ?? 0) + 1);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const settled = await storage.getRecovery(original.clientMutationId);
+  expect(settled?.compositionRevision).toBe(after.compositionRevision);
+});
+
+// The image-to-file fallback changes the tile's kind before it rewrites the
+// marker, so the draft that save writes names the occurrence as a file's.
+test("an image-to-file fallback persists a file-kind staged range", async () => {
+  const encoding = installControlledImageEncoding();
+  const source = createTestComposerSource("root");
+  const view = renderHook(() => useAttachments(source.editor, source.attachments));
+  act(() => view.result.current.ingestFiles([image("photo.png")], (message) => pushToast("error", message)));
+  await act(async () => {
+    await encoding.reject();
+  });
+  await waitFor(() => expect(view.result.current.items[0]?.pending).toBe(false));
+  view.unmount();
+  expect(readComposerDraftSnapshot("root").text).toBe("[file 1]");
+  expect(readComposerDraftSnapshot("root").stagedImageRanges).toEqual([
+    expect.objectContaining({ kind: "file", marker: 1 }),
+  ]);
+});
+
+test("settling a recovery resend does not strip typed literal prose when its tile was removed mid-flight", async () => {
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const payloadInput: InputItem[] = [
+    { type: "text", text: "keep [image 1]" },
+    {
+      type: "image",
+      mediaType: "image/png",
+      name: "shot.png",
+      metadata: { marker: "1", attachmentRefId: "pres-image", size: "3", contentSha: "sha-image" },
+    },
+  ];
+  const original = await storage.enqueueIntent({
+    targetRef: "root",
+    method: "turn/start",
+    payload: { ref: "root", input: payloadInput },
+    attachments: [
+      {
+        presentationId: "pres-image",
+        kind: "image",
+        marker: 1,
+        name: "shot.png",
+        mediaType: "image/png",
+        size: 3,
+        contentSha: "sha-image",
+        blob: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+      },
+    ],
+    optimisticDisplay: { method: "turn/start", input: payloadInput },
+    composerText: "keep [image 1]",
+  });
+  await storage.transferToRecovery(original.clientMutationId, "rejected");
+  const recovery = await storage.getRecovery(original.clientMutationId);
+  if (!recovery) throw new Error("missing recovery fixture");
+
+  const source = createTestComposerSource("root");
+  await expect(source.activateRecovery(recovery)).resolves.toBe(true);
+  const submittedAttachments = source.attachments.getState().items.map((item) => ({
+    marker: item.marker,
+    kind: item.kind,
+    mediaType: item.mediaType,
+    name: item.name,
+    size: item.size,
+    contentSha: item.contentSha,
+    blob: item.blob,
+  }));
+
+  // While the resend is in flight, the user removes the recovered tile and
+  // types literal prose mentioning "[image 1]".
+  await submitWithPendingTracking(
+    {
+      ref: "root",
+      text: "keep [image 1]",
+      attachments: submittedAttachments,
+      recoveryId: original.clientMutationId,
+      onFailure: () => {},
+    },
+    async () => {
+      source.attachments.setState({ items: [] });
+      source.editor.write("new note mentioning [image 1]", "new note mentioning [image 1]".length);
+    },
+  );
+
+  expect(source.getSnapshot().text).toBe("new note mentioning [image 1]");
 });

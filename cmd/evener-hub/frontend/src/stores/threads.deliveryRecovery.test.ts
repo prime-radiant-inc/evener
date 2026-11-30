@@ -2,6 +2,7 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import { connectFakeClient } from "../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../threadTestUtils";
 import "fake-indexeddb/auto";
+import "../testing/cloneableBlob";
 import { RequestTimeoutError, type ThreadReadResponse, WireError } from "@evener/appwire-client";
 import { cleanup, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -982,6 +983,46 @@ test("a send whose durable write the browser refuses for quota goes out directly
   const sent = fake.calls.filter((call) => call.method === "turn/start");
   expect(sent, "the send from a full origin never reached the daemon").toHaveLength(1);
   expect((sent[0]?.params as { clientMutationId?: string } | undefined)?.clientMutationId).toBeTruthy();
+  expect(await storage.listOutbox()).toEqual([]);
+  threadsStore.getState().releaseThread("ref_a");
+  await waitFor(() => expect(threadsStore.getState().threads.has("ref_a")).toBe(false));
+  await unsubscribed;
+});
+
+// The direct send has no durable row to hydrate from, so the payload it builds
+// in memory carries the dehydrated placeholders. Hydration has to put the bytes
+// back and strip the identity metadata, or the daemon receives an attachment it
+// cannot materialize.
+test("a quota-refused send dispatches hydrated image and file attachments without client identity", async () => {
+  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "quota-hydration" });
+  setMutationStorageForTests(storage);
+  const fake = connectMutationClient();
+  fake.on("thread/read", (params) =>
+    readResponse(params.ref ?? "ref_a", {
+      evener: { ref: params.ref ?? "ref_a", capabilities: { ...CAPABILITIES, fileInput: true }, queue: {} },
+    }),
+  );
+  await threadsStore.getState().ensureThread("ref_a");
+  onTurnStart(fake);
+  const unsubscribed = nextHandledRequest(fake, "thread/unsubscribe", () => ({}));
+  const add = vi.spyOn(IDBObjectStore.prototype, "add").mockImplementationOnce(() => {
+    throw new DOMException("storage full", "QuotaExceededError");
+  });
+  await threadsStore.getState().send("ref_a", "sending two attachments", [
+    { marker: 1, mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" },
+    { marker: 2, kind: "file", mediaType: "application/pdf", data: "JVBERi0=", name: "doc.pdf" },
+  ]);
+  expect(add).toHaveBeenCalledTimes(1);
+  const sent = fake.calls.filter((call) => call.method === "turn/start");
+  expect(sent, "the attachment send never reached the daemon").toHaveLength(1);
+  const input = (sent[0]?.params as { input?: Array<Record<string, unknown>> } | undefined)?.input ?? [];
+  expect(input).toEqual([
+    { type: "text", text: "sending two attachments" },
+    { type: "image", mediaType: "image/png", name: "pic.png", data: "aGVsbG8=", metadata: { marker: "1" } },
+    { type: "file", mediaType: "application/pdf", name: "doc.pdf", data: "JVBERi0=", metadata: { marker: "2" } },
+  ]);
+  expect(JSON.stringify(input)).not.toContain("attachmentRefId");
+  expect(JSON.stringify(input)).not.toContain("contentSha");
   expect(await storage.listOutbox()).toEqual([]);
   threadsStore.getState().releaseThread("ref_a");
   await waitFor(() => expect(threadsStore.getState().threads.has("ref_a")).toBe(false));

@@ -36,6 +36,102 @@ import {
 
 installSpawnTestHooks();
 
+function stageFile(name = "notes.pdf"): void {
+  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+  fireEvent.change(input, {
+    target: { files: [new File([new Uint8Array([1, 2, 3])], name, { type: "application/pdf" })] },
+  });
+}
+
+// Files are opt-in: a controller that never advertised file input holds Start,
+// keeps the staged file, and says why - the chord included.
+test("a staged file holds Start when the controller does not advertise file input", async () => {
+  const fake = readyClient((f) => {
+    const initialize = f.initializeResult;
+    if (initialize !== null) {
+      f.scriptHandshake({ ...initialize, features: { ...initialize.features, fileInput: false } });
+    }
+  });
+  renderSpawn(fake);
+  await settled();
+  stageFile();
+  await screen.findByTestId("spawn-file-unsupported");
+  expect(screen.getByTestId("spawn-attachments")).toBeTruthy();
+  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+  await settled();
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
+test("a staged file holds Start when the selected harness does not take files", async () => {
+  const fake = readyClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", label: "evener", kind: "evener" }],
+    }));
+  });
+  renderSpawn(fake);
+  await settled();
+  stageFile();
+  await screen.findByTestId("spawn-file-unsupported");
+  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
+
+test("a staged file starts on a target that accepts it and rides thread/start", async () => {
+  const fake = readyClient();
+  renderSpawn(fake);
+  await settled();
+  stageFile();
+  await screen.findByTestId("spawn-attachments");
+  expect(screen.queryByTestId("spawn-file-unsupported")).toBeNull();
+  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+  const call = fake.calls.find((candidate) => candidate.method === "thread/start");
+  const input = (call?.params as ThreadStartParams | undefined)?.input ?? [];
+  expect(input).toContainEqual(
+    expect.objectContaining({
+      type: "file",
+      name: "notes.pdf",
+      mediaType: "application/pdf",
+      data: "AQID",
+      metadata: { marker: "1" },
+    }),
+  );
+});
+
+// The gate has three inputs and the temporal one is its own: until the host's
+// harness catalog says which harnesses take files, a staged file holds Start
+// even on a controller that advertised file input.
+test("a staged file holds Start until the harness list says it takes files", async () => {
+  const harnesses = deferred<{ data: { id: string; label: string; kind: string; fileInput: boolean }[] }>();
+  const fake = readyClient((f) => {
+    f.on("evener/harnesses/list", () => harnesses.promise);
+  });
+  renderSpawn(fake);
+  await settled();
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/harnesses/list")).toBe(true));
+
+  stageFile();
+  await screen.findByTestId("spawn-file-unsupported");
+  expect(screen.getByTestId("spawn-attachments")).toBeTruthy();
+  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+  await settled();
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+
+  await act(async () =>
+    harnesses.resolve({ data: [{ id: "evener", label: "evener", kind: "evener", fileInput: true }] }),
+  );
+  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+  const start = fake.calls.find((call) => call.method === "thread/start");
+  expect((start?.params as ThreadStartParams | undefined)?.input ?? []).toContainEqual(
+    expect.objectContaining({ type: "file", name: "notes.pdf", metadata: { marker: "1" } }),
+  );
+});
+
 test("failed creation retains images and advanced/plugin settings through remount", async () => {
   installCanvasStubs();
   const user = setupUser();
@@ -260,8 +356,10 @@ test.each([
       await screen.findByRole("button", { name: "View a.png" });
       expect(promptField().textContent).toBe("draft-a-sentinel[image 1]-newer");
     } else {
-      expect(screen.queryByTestId("attachment-tile")).toBeNull();
-      expect(promptField().textContent).toBe("draft-a-sentinel-newer");
+      // A failed decode settles as a file when it is within the file cap, so
+      // the tile and its kind-qualified marker survive in project A.
+      await screen.findByTestId("attachment-tile");
+      expect(promptField().textContent).toBe("draft-a-sentinel[file 1]-newer");
     }
     expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
     await act(async () => images[1]?.onload?.());
@@ -568,7 +666,7 @@ test("a settled attachment renders as a thumbnail tile, not a text chip (kata kb
   // The whole thumbnail is the control that opens the lightbox, named for the
   // file it shows - the composer's tile exactly.
   const openButton = await screen.findByRole("button", { name: "View shot.png" });
-  expect((openButton.querySelector("img") as HTMLImageElement).src).toMatch(/^data:image\/png;base64,/);
+  expect((openButton.querySelector("img") as HTMLImageElement).src).toMatch(/^blob:/);
   // The filename is the tile's accessible name now, not chip text on the page.
   expect(screen.queryByText("shot.png")).toBeNull();
 });
@@ -1161,4 +1259,18 @@ test("a pre-dispatch directory creation error does not clear an earlier pendingS
   const starts = fake.calls.filter((c) => c.method === "thread/start").map((c) => c.params as ThreadStartParams);
   expect(starts).toHaveLength(2);
   expect(starts[1]?.clientMutationId).toBe(firstId);
+});
+
+test("a staged file's blocked reason renders once, as the file notice", async () => {
+  const fake = readyClient((f) => {
+    const initialize = f.initializeResult;
+    if (initialize !== null) {
+      f.scriptHandshake({ ...initialize, features: { ...initialize.features, fileInput: false } });
+    }
+  });
+  renderSpawn(fake);
+  await settled();
+  stageFile();
+  await screen.findByTestId("spawn-file-unsupported");
+  expect(screen.queryByTestId("spawn-start-reason")).toBeNull();
 });

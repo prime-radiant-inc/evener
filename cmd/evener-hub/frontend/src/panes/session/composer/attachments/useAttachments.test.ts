@@ -1,4 +1,4 @@
-import { MAX_ATTACHMENT_BYTES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS } from "@evener/appwire-client";
+import { MAX_ATTACHMENT_BYTES, MAX_FILE_BYTES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS } from "@evener/appwire-client";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as ImageEncoding from "./encodeImage";
@@ -203,12 +203,21 @@ function makeFile(name: string, type = "image/png", size = 1024): File {
   return new File([bytes], name, { type });
 }
 
+/** A small real File that reports a chosen byte size, so a budget test never
+ * allocates the megabytes it is only counting. */
+function makeSizedFile(name: string, type: string, size: number): File {
+  const file = makeFile(name, type, 16);
+  Object.defineProperty(file, "size", { value: size });
+  return file;
+}
+
 async function flush(): Promise<void> {
   await act(async () => {
     for (;;) {
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const settledDecodes = decodes.splice(0);
       const settledEncodes = pendingEncodes.splice(0);
       if (settledDecodes.length === 0 && settledEncodes.length === 0) break;
@@ -348,7 +357,7 @@ test("a rejected pending encode strips its remapped marker, not a literal marker
   const editor = makeFakeEditor();
   const onRejected = vi.fn();
   const { result } = renderHook(() => useAttachments(editor));
-  act(() => result.current.ingestFiles([makeFile("pending.png")], onRejected));
+  act(() => result.current.ingestFiles([makeSizedFile("pending.png", "image/png", MAX_FILE_BYTES + 1)], onRejected));
   const pending = result.current.items[0];
   if (!pending) throw new Error("missing pending image fixture");
   editor.write("[image 2]\n\n[image 1]", 20);
@@ -419,7 +428,7 @@ test("ingesting an image synchronously splices its marker into the editor text a
   await flush();
 });
 
-test("after the async re-encode resolves, the item flips to settled with data/width/height", async () => {
+test("after the async re-encode resolves, the item flips to settled with the encoded blob/width/height", async () => {
   const editor = makeFakeEditor("", 0);
   const { result } = renderHook(() => useAttachments(editor));
 
@@ -428,8 +437,17 @@ test("after the async re-encode resolves, the item flips to settled with data/wi
   });
   await flush();
 
-  expect(result.current.items[0]).toMatchObject({ marker: 1, pending: false, width: 8, height: 4 });
-  expect(typeof result.current.items[0]?.data).toBe("string");
+  expect(result.current.items[0]).toMatchObject({
+    marker: 1,
+    kind: "image",
+    pending: false,
+    width: 8,
+    height: 4,
+    size: 3,
+  });
+  expect(result.current.items[0]?.blob).toBeInstanceOf(Blob);
+  expect(result.current.items[0]?.data).toBeUndefined();
+  expect(typeof result.current.items[0]?.contentSha).toBe("string");
   expect(result.current.hasPending).toBe(false);
   expect(result.current.refusalReason()).toBeUndefined();
 });
@@ -448,19 +466,88 @@ test("two files in the same ingest call get sequential markers spliced side by s
   expect(result.current.items.every((i) => !i.pending)).toBe(true);
 });
 
-test("a non-image file is rejected: no item, no marker, and onRejected receives the reason", () => {
+test("stages a PDF as a file with a kind-qualified marker and raw bytes", async () => {
   const editor = makeFakeEditor("", 0);
   const { result } = renderHook(() => useAttachments(editor));
   const onRejected = vi.fn();
 
   act(() => {
-    result.current.ingestFiles([makeFile("notes.txt", "text/plain")], onRejected);
+    result.current.ingestFiles([makeFile("report.pdf", "application/pdf", 2048)], onRejected);
   });
 
-  expect(editor.getText()).toBe("");
-  expect(result.current.items).toHaveLength(0);
-  expect(onRejected).toHaveBeenCalledTimes(1);
-  expect(onRejected.mock.calls[0]?.[0]).toContain("notes.txt");
+  expect(editor.getText()).toBe("[file 1]");
+  expect(result.current.items).toHaveLength(1);
+  expect(result.current.items[0]).toMatchObject({
+    marker: 1,
+    kind: "file",
+    name: "report.pdf",
+    mediaType: "application/pdf",
+    size: 2048,
+    pending: true,
+  });
+  expect(result.current.items[0]?.blob).toBeInstanceOf(Blob);
+
+  await flush();
+
+  expect(onRejected).not.toHaveBeenCalled();
+  expect(result.current.items[0]).toMatchObject({ kind: "file", pending: false });
+  expect(result.current.items[0]?.data).toBeUndefined();
+  expect(typeof result.current.items[0]?.contentSha).toBe("string");
+  expect(result.current.toInputAttachments()).toEqual([
+    {
+      marker: 1,
+      kind: "file",
+      mediaType: "application/pdf",
+      blob: expect.any(Blob),
+      size: 2048,
+      contentSha: expect.any(String),
+      name: "report.pdf",
+    },
+  ]);
+});
+
+test("stages CSV, SVG and a zero-byte file through the same file door", async () => {
+  const editor = makeFakeEditor("", 0);
+  const { result } = renderHook(() => useAttachments(editor));
+  const onRejected = vi.fn();
+
+  act(() => {
+    result.current.ingestFiles(
+      [
+        makeFile("rows.csv", "text/csv", 10),
+        makeFile("icon.svg", "image/svg+xml", 20),
+        makeFile("empty.bin", "application/octet-stream", 0),
+      ],
+      onRejected,
+    );
+  });
+
+  expect(editor.getText()).toBe("[file 1][file 2][file 3]");
+  expect(result.current.items.map((item) => item.kind)).toEqual(["file", "file", "file"]);
+
+  await flush();
+
+  expect(onRejected).not.toHaveBeenCalled();
+  expect(result.current.items.map((item) => item.pending)).toEqual([false, false, false]);
+  expect(result.current.items.map((item) => typeof item.contentSha)).toEqual(["string", "string", "string"]);
+  expect(result.current.items[2]?.size).toBe(0);
+});
+
+test("a mixed image and PDF batch uses one monotonic counter", async () => {
+  const editor = makeFakeEditor("", 0);
+  const { result } = renderHook(() => useAttachments(editor));
+
+  act(() => {
+    result.current.ingestFiles([makeFile("shot.png"), makeFile("notes.pdf", "application/pdf", 512)], () => {});
+  });
+
+  expect(editor.getText()).toBe("[image 1][file 2]");
+  expect(result.current.items.map((item) => ({ marker: item.marker, kind: item.kind }))).toEqual([
+    { marker: 1, kind: "image" },
+    { marker: 2, kind: "file" },
+  ]);
+  await flush();
+  expect(result.current.items.every((item) => !item.pending)).toBe(true);
 });
 
 test("an oversized image is rejected before decode, naming the file", () => {
@@ -478,23 +565,27 @@ test("an oversized image is rejected before decode, naming the file", () => {
   expect(encodeSpy).not.toHaveBeenCalled();
 });
 
-test("a mixed accept+reject batch combines all rejections into one onRejected call while still accepting the good file", async () => {
+test("a mixed accept+reject batch combines all rejections into one onRejected call while still accepting the good files", async () => {
   const editor = makeFakeEditor("", 0);
   const { result } = renderHook(() => useAttachments(editor));
   const onRejected = vi.fn();
 
   act(() => {
     result.current.ingestFiles(
-      [makeFile("ok.png"), makeFile("a.txt", "text/plain"), makeFile("b.pdf", "application/pdf")],
+      [
+        makeFile("ok.png"),
+        makeSizedFile("a.txt", "text/plain", 1),
+        makeSizedFile("b.pdf", "application/pdf", MAX_FILE_BYTES + 1),
+      ],
       onRejected,
     );
   });
 
-  expect(result.current.items).toHaveLength(1);
+  expect(result.current.items).toHaveLength(2);
   expect(onRejected).toHaveBeenCalledTimes(1);
   const message = onRejected.mock.calls[0]?.[0] as string;
-  expect(message).toContain("a.txt");
   expect(message).toContain("b.pdf");
+  expect(message).not.toContain("a.txt");
   await flush();
 });
 
@@ -520,8 +611,8 @@ test("the 9th image in one session is rejected on the count cap, naming the file
   await flush();
 });
 
-test("a decode failure strips the marker from the editor text, drops the item, and reports via onRejected", async () => {
-  const editor = makeFakeEditor("", 0);
+test("a decode failure settles a raster image as a file and rewrites its marker without touching prose", async () => {
+  const editor = makeFakeEditor("keep ", 5);
   installDecodeErrorStub();
   const { result } = renderHook(() => useAttachments(editor));
   const onRejected = vi.fn();
@@ -529,12 +620,15 @@ test("a decode failure strips the marker from the editor text, drops the item, a
   act(() => {
     result.current.ingestFiles([makeFile("bad.png")], onRejected);
   });
-  expect(editor.getText()).toBe("[image 1]");
+  expect(editor.getText()).toBe("keep [image 1]");
   await flush();
 
-  expect(editor.getText()).toBe("");
-  expect(result.current.items).toHaveLength(0);
-  expect(onRejected).toHaveBeenCalledTimes(1);
+  expect(editor.getText()).toBe("keep [file 1]");
+  expect(result.current.items).toHaveLength(1);
+  expect(result.current.items[0]).toMatchObject({ marker: 1, kind: "file", name: "bad.png", pending: false });
+  expect(result.current.items[0]?.blob).toBeInstanceOf(Blob);
+  expect(onRejected).not.toHaveBeenCalled();
+  expect(result.current.hasPending).toBe(false);
 });
 
 // kata kt4j: removing a pending attachment must not toast its later decode
@@ -564,6 +658,94 @@ test("removing a pending attachment before its decode fails suppresses the later
   expect(editor.getText()).toBe(""); // the late rejection must not re-touch already-clean text
 });
 
+test("images fall back to files while the cumulative file budget has room, and are refused past it", async () => {
+  const editor = makeFakeEditor("", 0);
+  const { result } = renderHook(() => useAttachments(editor));
+  const onRejected = vi.fn();
+
+  act(() => {
+    result.current.ingestFiles([makeSizedFile("big.pdf", "application/pdf", 15 * 1024 * 1024)], onRejected);
+  });
+  await flush();
+  expect(editor.getText()).toBe("[file 1]");
+
+  encodeSpy.mockRejectedValueOnce(new ImageEncoding.ImageEncodeError("decodeFailed", "image decode failed"));
+  act(() => {
+    result.current.ingestFiles([makeSizedFile("broken.png", "image/png", 10 * 1024 * 1024)], onRejected);
+  });
+  expect(editor.getText()).toBe("[file 1][image 2]");
+
+  await flush();
+
+  expect(editor.getText()).toBe("[file 1]");
+  expect(result.current.items.map((item) => ({ marker: item.marker, kind: item.kind }))).toEqual([
+    { marker: 1, kind: "file" },
+  ]);
+  expect(onRejected).toHaveBeenCalledTimes(1);
+  expect(onRejected.mock.calls[0]?.[0]).toContain("broken.png");
+  expect(result.current.hasPending).toBe(false);
+});
+
+test("a failed decode settles as a file without rewriting the user's typed [image N] prose", async () => {
+  const editor = makeFakeEditor("", 0);
+  // The staged marker had positional provenance but is no longer in the text:
+  // the user deleted it and typed the same literal themselves.
+  editor.stagedRangeFor = () => ({ positioned: true, range: undefined });
+  const { result } = renderHook(() => useAttachments(editor));
+  const onRejected = vi.fn();
+
+  encodeSpy.mockRejectedValueOnce(new ImageEncoding.ImageEncodeError("decodeFailed", "image decode failed"));
+  act(() => {
+    result.current.ingestFiles([makeFile("broken.png")], onRejected);
+  });
+  act(() => {
+    editor.write("[image 1]", "[image 1]".length);
+  });
+
+  await flush();
+
+  expect(editor.getText()).toBe("[image 1]");
+  expect(result.current.items.map(({ marker, kind, pending }) => ({ marker, kind, pending }))).toEqual([
+    { marker: 1, kind: "file", pending: false },
+  ]);
+  expect(onRejected).not.toHaveBeenCalled();
+});
+
+test("enforces per-file, cumulative file, and cumulative total byte caps in one combined batch error", async () => {
+  const editor = makeFakeEditor("", 0);
+  const { result } = renderHook(() => useAttachments(editor));
+  const onRejected = vi.fn();
+
+  act(() => {
+    result.current.ingestFiles(
+      [
+        makeSizedFile("fifteen.pdf", "application/pdf", 15 * 1024 * 1024),
+        makeSizedFile("ten.pdf", "application/pdf", 10 * 1024 * 1024),
+        makeSizedFile("a.png", "image/png", 22 * 1024 * 1024),
+        makeSizedFile("b.png", "image/png", 22 * 1024 * 1024),
+        makeSizedFile("c.png", "image/png", 22 * 1024 * 1024),
+      ],
+      onRejected,
+    );
+  });
+
+  const message = onRejected.mock.calls[0]?.[0] as string;
+  expect(message).toBeDefined();
+  // Both rejected files are named; the accepted batch fills the file budget
+  // (15 MB) and the combined total with three images, refusing ten.pdf (over
+  // the 20 MB file total) and c.png (over the 64 MB combined total).
+  expect(message).toContain("ten.pdf");
+  expect(message).toContain("c.png");
+  expect(onRejected).toHaveBeenCalledTimes(1);
+  expect(result.current.items.map(({ marker, kind }) => ({ marker, kind }))).toEqual([
+    { marker: 1, kind: "file" },
+    { marker: 2, kind: "image" },
+    { marker: 3, kind: "image" },
+  ]);
+  expect(editor.getText()).toBe("[file 1][image 2][image 3]");
+  await flush();
+});
+
 test("removeItem strips the marker text and removes exactly that item", async () => {
   const editor = makeFakeEditor("", 0);
   const { result } = renderHook(() => useAttachments(editor));
@@ -579,6 +761,37 @@ test("removeItem strips the marker text and removes exactly that item", async ()
 
   expect(editor.getText()).toBe("[image 2]");
   expect(result.current.items.map((i) => i.marker)).toEqual([2]);
+});
+
+test("removeItem strips a file marker by its own kind, leaving an image marker untouched", async () => {
+  const editor = makeFakeEditor("", 0);
+  const { result } = renderHook(() => useAttachments(editor));
+
+  act(() => {
+    result.current.ingestFiles([makeFile("a.png"), makeFile("b.pdf", "application/pdf", 512)], () => {});
+  });
+  await flush();
+  expect(editor.getText()).toBe("[image 1][file 2]");
+
+  act(() => result.current.removeItem(2));
+
+  expect(editor.getText()).toBe("[image 1]");
+  expect(result.current.items.map((item) => item.marker)).toEqual([1]);
+});
+
+test("clearSubmitted strips a submitted file marker by its own kind", async () => {
+  const editor = makeFakeEditor("", 0);
+  const { result } = renderHook(() => useAttachments(editor));
+
+  act(() => {
+    result.current.ingestFiles([makeFile("a.png"), makeFile("b.pdf", "application/pdf", 512)], () => {});
+  });
+  await flush();
+
+  act(() => result.current.clearSubmitted(new Set(["image:1", "file:2"])));
+
+  expect(editor.getText()).toBe("");
+  expect(result.current.items).toEqual([]);
 });
 
 test("marker numbering never reuses a number removed via removeItem", async () => {
@@ -609,7 +822,7 @@ test("clearSubmitted removes exactly the submitted markers, leaving items added 
     result.current.ingestFiles([makeFile("a.png")], () => {});
   });
   await flush();
-  const submittedMarkers = new Set(result.current.items.map((i) => i.marker));
+  const submittedMarkers = new Set(result.current.items.map((i) => `${i.kind ?? "image"}:${i.marker}`));
 
   // Simulate a new attachment arriving while that submit is still in flight.
   act(() => {
@@ -641,7 +854,7 @@ test("clearSubmitted strips the submitted markers' own text from the editor too 
     result.current.ingestFiles([makeFile("a.png")], () => {});
   });
   await flush();
-  const submittedMarkers = new Set(result.current.items.map((i) => i.marker));
+  const submittedMarkers = new Set(result.current.items.map((i) => `${i.kind ?? "image"}:${i.marker}`));
 
   // A concurrent composer edit lands (via the SAME editor, bypassing this
   // hook) while the submission carrying marker 1 is still in flight -
@@ -669,7 +882,7 @@ test("clearSubmitted resets the marker counter to restart at 1 once the result i
     result.current.ingestFiles([makeFile("a.png")], () => {});
   });
   await flush();
-  const submittedMarkers = new Set(result.current.items.map((i) => i.marker));
+  const submittedMarkers = new Set(result.current.items.map((i) => `${i.kind ?? "image"}:${i.marker}`));
 
   act(() => {
     result.current.clearSubmitted(submittedMarkers);
@@ -691,7 +904,7 @@ test("clearSubmitted does NOT reset the counter when surviving (mid-flight) item
     result.current.ingestFiles([makeFile("a.png")], () => {});
   });
   await flush();
-  const submittedMarkers = new Set(result.current.items.map((i) => i.marker));
+  const submittedMarkers = new Set(result.current.items.map((i) => `${i.kind ?? "image"}:${i.marker}`));
 
   act(() => {
     result.current.ingestFiles([makeFile("b.png")], () => {});
@@ -711,7 +924,7 @@ test("clearSubmitted does NOT reset the counter when surviving (mid-flight) item
   await flush();
 });
 
-test("toInputAttachments maps settled items to the {marker, mediaType, data, name} shape only", async () => {
+test("toInputAttachments carries the encoded blob, size and hash instead of eager base64", async () => {
   const editor = makeFakeEditor("", 0);
   const { result } = renderHook(() => useAttachments(editor));
 
@@ -724,8 +937,11 @@ test("toInputAttachments maps settled items to the {marker, mediaType, data, nam
   expect(attachments).toHaveLength(1);
   expect(attachments[0]).toEqual({
     marker: 1,
+    kind: "image",
     mediaType: "image/png",
-    data: result.current.items[0]?.data,
+    blob: expect.any(Blob),
+    size: 3,
+    contentSha: expect.any(String),
     name: "a.png",
   });
 });
@@ -859,7 +1075,18 @@ test("renumberOff preserves an in-flight encode's identity across the move", asy
   });
 
   expect(result.current.items).toEqual([
-    { marker: 2, name: "pending.png", mediaType: "image/png", pending: false, data: "AQID", width: 8, height: 4 },
+    {
+      marker: 2,
+      kind: "image",
+      name: "pending.png",
+      mediaType: "image/png",
+      pending: false,
+      blob: expect.any(Blob),
+      size: 3,
+      contentSha: expect.any(String),
+      width: 8,
+      height: 4,
+    },
   ]);
   expect(result.current.hasPending).toBe(false);
 });
@@ -903,20 +1130,26 @@ test("a 10 MB JPEG passes pre-decode admission and settles with image/jpeg media
   expect(result.current.items).toEqual([
     {
       marker: 1,
+      kind: "image",
       name: "photo.jpg",
       mediaType: "image/jpeg",
       width: 2048,
       height: 1536,
-      data: "AQID",
+      blob: expect.any(Blob),
+      size: 3,
+      contentSha: expect.any(String),
       pending: false,
     },
   ]);
   expect(result.current.toInputAttachments()).toEqual([
     {
       marker: 1,
+      kind: "image",
       name: "photo.jpg",
       mediaType: "image/jpeg",
-      data: "AQID",
+      blob: expect.any(Blob),
+      size: 3,
+      contentSha: expect.any(String),
     },
   ]);
 });
@@ -960,7 +1193,7 @@ test("post-decode ImageEncodeError maps tooManyPixels, tooLarge, and decodeFaile
       const { result } = renderHook(() => useAttachments(editor));
 
       act(() => {
-        result.current.ingestFiles([makeFile("bad.jpg", "image/jpeg", 1024)], onRejected);
+        result.current.ingestFiles([makeSizedFile("bad.jpg", "image/jpeg", MAX_FILE_BYTES + 1)], onRejected);
       });
       expect(editor.getText()).toBe("keep [image 1]");
       expect(result.current.items).toHaveLength(1);
@@ -1122,7 +1355,18 @@ test("resetting while an encode is in flight still serializes a subsequent inges
   });
   expect(encodeSpy).toHaveBeenCalledTimes(2);
   expect(result.current.items).toEqual([
-    { marker: 1, name: "fresh.png", mediaType: "image/png", width: 8, height: 4, data: "AQID", pending: false },
+    {
+      marker: 1,
+      kind: "image",
+      name: "fresh.png",
+      mediaType: "image/png",
+      width: 8,
+      height: 4,
+      blob: expect.any(Blob),
+      size: 3,
+      contentSha: expect.any(String),
+      pending: false,
+    },
   ]);
   expect(editor.getText()).toBe("/goal [image 1]");
   expect(onRejected).not.toHaveBeenCalled();
@@ -1143,7 +1387,7 @@ test("restores replaced selection when a staged image fails pixel-limit encoding
   encodeSpy.mockReturnValueOnce(heldEncode);
 
   act(() => {
-    result.current.ingestFiles([makeFile("panorama.jpg", "image/jpeg", 12 * 1024 * 1024)], onRejected);
+    result.current.ingestFiles([makeSizedFile("panorama.jpg", "image/jpeg", MAX_FILE_BYTES + 1)], onRejected);
   });
   expect(editor.getText()).toBe("before [image 1] after");
 
@@ -1186,4 +1430,50 @@ test("keeps replaced selection removed when a staged image encodes successfully"
 
   expect(editor.getText()).toBe("before [image 1] after");
   expect(onRejected).not.toHaveBeenCalled();
+});
+
+test("removeItem and clearSubmitted qualify by kind so opposite-kind items sharing a marker are unaffected", () => {
+  const editor = makeFakeEditor("[image 1] and [file 1]", 0);
+  const { result } = renderHook(() => useAttachments(editor));
+
+  act(() => {
+    result.current.replaceWithSettled([
+      {
+        marker: 1,
+        kind: "image",
+        name: "a.png",
+        mediaType: "image/png",
+        size: 3,
+        blob: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+        pending: false,
+      },
+      {
+        marker: 1,
+        kind: "file",
+        name: "b.pdf",
+        mediaType: "application/pdf",
+        size: 4,
+        blob: new Blob([new Uint8Array([4, 5, 6, 7])], { type: "application/pdf" }),
+        pending: false,
+      },
+    ]);
+  });
+
+  act(() => {
+    result.current.removeItem(1, "image");
+  });
+  expect(result.current.items.map((i) => [i.kind, i.marker])).toEqual([["file", 1]]);
+  expect(editor.getText()).toBe(" and [file 1]");
+
+  act(() => {
+    result.current.clearSubmitted(new Set(["image:1"]));
+  });
+  expect(result.current.items.map((i) => [i.kind, i.marker])).toEqual([["file", 1]]);
+  expect(editor.getText()).toBe(" and [file 1]");
+
+  act(() => {
+    result.current.clearSubmitted(new Set(["file:1"]));
+  });
+  expect(result.current.items).toEqual([]);
+  expect(editor.getText()).toBe(" and ");
 });

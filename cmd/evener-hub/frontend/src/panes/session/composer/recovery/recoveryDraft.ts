@@ -1,6 +1,12 @@
 import type { ComposerMention, ImageMarkerRange } from "@evener/appwire-client";
-import { mergeComposerCompositions, recoverMutationComposition } from "@evener/appwire-client";
-import type { MutationRecoveryRecord } from "../../../../stores/mutationOutbox";
+import {
+  type AttachmentRejection,
+  checkAttachmentCaps,
+  mergeComposerCompositions,
+  recoverMutationComposition,
+} from "@evener/appwire-client";
+import { webAttachmentByteSize } from "../../../../stores/attachmentHydration";
+import type { MutationAttachment, MutationRecoveryRecord } from "../../../../stores/mutationOutbox";
 import type { PendingAttachment } from "../attachments/useAttachments";
 import { parseSkillDocument, skillAtomMentions } from "../skillDocument";
 
@@ -28,17 +34,19 @@ export interface RecoveredComposerDraft {
 const unavailableImageReferences = new WeakSet<RecoveredComposerDraft>();
 
 // The shared recovery owns portable record decoding: composer text and marker
-// metadata identify associations, while payload input owns image bytes. This
-// browser wrapper converts those images to settled PendingAttachment tiles and
-// keeps the browser's optional command-list shape.
+// metadata identify associations, while the durable record's attachments hold
+// the staged bytes as Blobs. This browser wrapper converts each association to
+// a settled PendingAttachment tile - either kind - and keeps the browser's
+// optional command-list shape.
 export function recoveryComposerDraft(record: MutationRecoveryRecord): RecoveredComposerDraft {
   const recovered = recoverMutationComposition(record);
   const draft: RecoveredComposerDraft = {
     text: recovered.text,
-    attachments: recovered.attachments.map((attachment) => ({
+    attachments: recovered.attachments.map((attachment, index) => ({
       ...attachment,
       name: attachment.name ?? "image",
       pending: false,
+      ...stagedBytes(record.attachments, attachment.attachmentRefId, attachment.marker, attachment.kind, index),
     })),
     skillNames: recovered.skillNames,
     ...(recovered.commandNames.length ? { commandNames: recovered.commandNames } : {}),
@@ -54,6 +62,47 @@ export function recoveryComposerDraft(record: MutationRecoveryRecord): Recovered
   };
   if (recovered.imageReferences === "unavailable") unavailableImageReferences.add(draft);
   return draft;
+}
+
+/** Why a recovered draft's attachments cannot be loaded into a composer, or
+ * undefined when they fit. Checked before the tiles are built so an oversized
+ * record fails closed without degrading the messages around it. */
+export function recoveredAttachmentsCapRejection(
+  attachments: readonly PendingAttachment[],
+): AttachmentRejection | undefined {
+  return checkAttachmentCaps(
+    attachments.map((attachment) => ({
+      kind: attachment.kind ?? "image",
+      size: webAttachmentByteSize(attachment),
+    })),
+  );
+}
+
+// The record's staged bytes for one recovered attachment. The payload names its
+// staging by the presentation id in metadata; a record written before the
+// payload was dehydrated names nothing, so kind and marker (then ordinal) pair
+// it with the same attachment the shared decoder paired it with.
+function stagedBytes(
+  staged: readonly MutationAttachment[] | undefined,
+  attachmentRefId: string | undefined,
+  marker: number,
+  kind: "image" | "file" | undefined,
+  ordinal: number,
+): Pick<PendingAttachment, "blob" | "size" | "contentSha" | "attachmentRefId"> {
+  const attachmentKind = kind ?? "image";
+  const match =
+    (attachmentRefId === undefined
+      ? undefined
+      : staged?.find((candidate) => candidate.presentationId === attachmentRefId)) ??
+    staged?.find((candidate) => candidate.marker === marker && (candidate.kind ?? "image") === attachmentKind) ??
+    staged?.[ordinal];
+  if (match === undefined) return {};
+  return {
+    ...(match.blob === undefined ? {} : { blob: match.blob }),
+    ...(match.size === undefined ? {} : { size: match.size }),
+    ...(match.contentSha === undefined ? {} : { contentSha: match.contentSha }),
+    attachmentRefId: match.presentationId,
+  };
 }
 
 // compositionIsEmpty reports whether a composition carries nothing the

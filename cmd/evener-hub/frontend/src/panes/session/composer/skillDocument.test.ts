@@ -5,6 +5,7 @@ import {
   parseSkillDocument,
   patchSelectionText,
   serializeSkillDocument,
+  stagedImageRangesAddedBy,
   textOffsetToDocumentPosition,
 } from "./skillDocument";
 
@@ -306,5 +307,99 @@ describe("skill document", () => {
       adoptedImageMarkers: [1],
       adoptedImageRanges: [{ marker: 1, start: 9, end: 18 }],
     });
+  });
+});
+
+describe("kind-qualified staged marks", () => {
+  it("keeps [image 1] and [file 1] distinct on their marks and through serialization", () => {
+    const value = {
+      text: "[image 1] and [file 1]",
+      skillNames: [],
+      stagedImageRanges: [
+        { kind: "image" as const, marker: 1, start: 0, end: 9 },
+        { kind: "file" as const, marker: 1, start: 14, end: 22 },
+      ],
+    };
+
+    const doc = parseSkillDocument(value);
+    const marks: { name: string; marker: number; kind: string }[] = [];
+    doc.forEach((node) => {
+      for (const mark of node.marks) {
+        marks.push({ name: mark.type.name, marker: mark.attrs.marker, kind: mark.attrs.kind });
+      }
+    });
+    expect(marks).toEqual([
+      { name: "stagedImage", marker: 1, kind: "image" },
+      { name: "stagedImage", marker: 1, kind: "file" },
+    ]);
+
+    expect(serializeSkillDocument(doc)).toEqual({
+      text: "[image 1] and [file 1]",
+      skillNames: [],
+      stagedImageRanges: [
+        { marker: 1, start: 0, end: 9 },
+        { kind: "file", marker: 1, start: 14, end: 22 },
+      ],
+    });
+  });
+
+  it("carries a file kind through an adopted anchor mark", () => {
+    const doc = parseSkillDocument({
+      text: "[file 1]",
+      skillNames: [],
+      adoptedImageRanges: [{ kind: "file", marker: 1, start: 0, end: 8 }],
+    });
+
+    const mark = doc.firstChild?.marks[0];
+    expect(mark?.type.name).toBe("stagedAnchor");
+    expect(mark?.attrs).toEqual({ marker: 1, kind: "file" });
+    expect(serializeSkillDocument(doc).adoptedImageRanges).toEqual([{ kind: "file", marker: 1, start: 0, end: 8 }]);
+  });
+
+  it("names a spliced file marker as a file when it discovers the inserted span", () => {
+    expect(stagedImageRangesAddedBy("[file 1]", { start: 0, end: 0, insertedLength: 8 })).toEqual([
+      { marker: 1, kind: "file", start: 0, end: 8 },
+    ]);
+  });
+
+  it("does not adopt typed [image N] prose from an adopted file anchor's number", () => {
+    const doc = parseSkillDocument({
+      text: "[file 1] then [image 1]",
+      skillNames: [],
+      adoptedImageRanges: [{ kind: "file", marker: 1, start: 0, end: 8 }],
+    });
+
+    const value = serializeSkillDocument(doc);
+    expect(value.adoptedImageRanges).toEqual([{ kind: "file", marker: 1, start: 0, end: 8 }]);
+    // The legacy number list means "adopt every occurrence as an image". A file
+    // number must not enter it, or re-parsing would adopt the typed prose.
+    expect(value.adoptedImageMarkers).toBeUndefined();
+
+    const anchored: { text: string; kind: string }[] = [];
+    parseSkillDocument(value).forEach((node) => {
+      const anchor = node.marks.find((mark) => mark.type.name === "stagedAnchor");
+      if (anchor) anchored.push({ text: node.text ?? "", kind: anchor.attrs.kind });
+    });
+    expect(anchored).toEqual([{ text: "[file 1]", kind: "file" }]);
+  });
+
+  it("patchSelectionText keeps a file anchor's number out of the legacy image markers", () => {
+    const value = {
+      text: "[file 1] then [image 1]",
+      skillNames: [],
+      adoptedImageRanges: [{ kind: "file" as const, marker: 1, start: 0, end: 8 }],
+    };
+
+    const patched = patchSelectionText(value, value.text);
+
+    expect(patched.adoptedImageRanges).toEqual([{ kind: "file", marker: 1, start: 0, end: 8 }]);
+    expect(patched.adoptedImageMarkers).toBeUndefined();
+
+    const anchored: { text: string; kind: string }[] = [];
+    parseSkillDocument(patched).forEach((node) => {
+      const anchor = node.marks.find((mark) => mark.type.name === "stagedAnchor");
+      if (anchor) anchored.push({ text: node.text ?? "", kind: anchor.attrs.kind });
+    });
+    expect(anchored).toEqual([{ text: "[file 1]", kind: "file" }]);
   });
 });

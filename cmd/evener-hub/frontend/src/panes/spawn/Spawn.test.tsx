@@ -393,7 +393,7 @@ test("on Android, the prompt card's attach offers the picker and the camera", as
     if (index > 0) fireEvent.click(trigger);
     fireEvent.click(screen.getAllByRole("menuitem")[index] as HTMLElement);
   }
-  expect(captures).toHaveLength(2);
+  expect(captures).toHaveLength(3);
   expect(captures.filter((capture) => capture !== null)).toHaveLength(1);
 });
 
@@ -491,7 +491,7 @@ test("the attach control draws an SVG glyph, not a literal text character", asyn
   renderSpawn(readyClient());
   await settled();
 
-  const attach = screen.getByRole("button", { name: "Attach image" });
+  const attach = screen.getByRole("button", { name: "Attach files" });
   expect(attach.querySelector("svg")).toBeTruthy();
   expect(attach.textContent).toBe("");
 });

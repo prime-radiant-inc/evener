@@ -5,6 +5,8 @@ import {
   type AnyNotification,
   APPWIRE_PROTOCOL_VERSION,
   AppwireClient,
+  ATTACHMENT_UPLOAD_THRESHOLD_BYTES,
+  ATTACHMENT_UPLOAD_TIMEOUT_MS,
   type ConnectionState,
   decodeInitializeResponse,
   HEARTBEAT_INTERVAL_MS,
@@ -137,6 +139,25 @@ describe("decodeInitializeResponse", () => {
       decodeInitializeResponse({
         ...FAKE_INITIALIZE_RESULT,
         features: { ...FAKE_INITIALIZE_RESULT.features, threadStartIdempotency: "yes" },
+      }),
+    ).toThrow("invalid initialize response");
+  });
+
+  test.each(["fileInput", "mutationStatusV1"] as const)("accepts the %s capability as a boolean", (key) => {
+    for (const value of [true, false]) {
+      const response = {
+        ...FAKE_INITIALIZE_RESULT,
+        features: { ...FAKE_INITIALIZE_RESULT.features, [key]: value },
+      };
+      expect(decodeInitializeResponse(response)).toEqual(response);
+    }
+  });
+
+  test.each(["fileInput", "mutationStatusV1"] as const)("rejects a malformed %s capability", (key) => {
+    expect(() =>
+      decodeInitializeResponse({
+        ...FAKE_INITIALIZE_RESULT,
+        features: { ...FAKE_INITIALIZE_RESULT.features, [key]: "yes" },
       }),
     ).toThrow("invalid initialize response");
   });
@@ -1744,6 +1765,164 @@ test("thread/start eventually times out after its extended budget without retiri
     const listFrame = sentFrames(socket).find((frame) => frame.method === "thread/list");
     socket.receive({ id: listFrame?.id as number, result: { data: [] } });
     expect(await followUp).toEqual({ data: [] });
+  } finally {
+    client.close();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+function trackSettled(promise: Promise<unknown>): () => boolean {
+  let settled = false;
+  void promise.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  return () => settled;
+}
+
+test("a request carrying a file uses the attachment upload budget", async () => {
+  const socket = new FakeSocket({ autoInitialize: true });
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });
+  try {
+    await connectReady(socket, client);
+    const started = client.request("turn/start", {
+      clientMutationId: "mutation-upload",
+      expectedInstanceId: "instance-upload",
+      input: [{ type: "file", mediaType: "text/csv", name: "a.csv", data: "AAAA" }],
+    });
+    const rejected = expect(started).rejects.toBeInstanceOf(RequestTimeoutError);
+    const settled = trackSettled(started);
+
+    // The ordinary 30s transport budget must not fail an upload in flight.
+    await vi.advanceTimersByTimeAsync(ATTACHMENT_UPLOAD_TIMEOUT_MS - 1);
+    expect(settled()).toBe(false);
+    expect(client.state).toBe("ready");
+
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(client.state).toBe("ready");
+    expect(socket.closeRequests).toEqual([]);
+  } finally {
+    client.close();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a request carrying more than the upload threshold uses the attachment upload budget", async () => {
+  const socket = new FakeSocket({ autoInitialize: true });
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });
+  try {
+    await connectReady(socket, client);
+    const started = client.request("turn/start", {
+      clientMutationId: "mutation-large",
+      expectedInstanceId: "instance-large",
+      input: [
+        {
+          type: "image",
+          mediaType: "image/png",
+          data: "AAAA",
+          metadata: { size: String(ATTACHMENT_UPLOAD_THRESHOLD_BYTES + 1) },
+        },
+      ],
+    });
+    const rejected = expect(started).rejects.toBeInstanceOf(RequestTimeoutError);
+    const settled = trackSettled(started);
+
+    await vi.advanceTimersByTimeAsync(ATTACHMENT_UPLOAD_TIMEOUT_MS - 1);
+    expect(settled()).toBe(false);
+    expect(client.state).toBe("ready");
+
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(client.state).toBe("ready");
+  } finally {
+    client.close();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("thread/start keeps its extended start budget when it carries an attachment", async () => {
+  const socket = new FakeSocket({ autoInitialize: true });
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });
+  try {
+    await connectReady(socket, client);
+    const started = client.request("thread/start", {
+      cwd: "/tmp/upload-start",
+      input: [{ type: "file", mediaType: "text/csv", name: "a.csv", data: "AAAA" }],
+    });
+    const rejected = expect(started).rejects.toBeInstanceOf(RequestTimeoutError);
+    const settled = trackSettled(started);
+
+    // The upload budget is shorter than the start policy, so Math.max keeps
+    // the 180 s start deadline rather than shrinking it to 60 s.
+    await vi.advanceTimersByTimeAsync(ATTACHMENT_UPLOAD_TIMEOUT_MS);
+    expect(settled()).toBe(false);
+    await vi.advanceTimersByTimeAsync(START_REQUEST_TIMEOUT_MS - ATTACHMENT_UPLOAD_TIMEOUT_MS - 1);
+    expect(settled()).toBe(false);
+    expect(client.state).toBe("ready");
+
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(client.state).toBe("ready");
+    expect(socket.closeRequests).toEqual([]);
+  } finally {
+    client.close();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("an explicit deadline still wins over the attachment upload budget", async () => {
+  const socket = new FakeSocket({ autoInitialize: true });
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });
+  try {
+    await connectReady(socket, client);
+    const started = client.request(
+      "turn/start",
+      {
+        clientMutationId: "mutation-deadline",
+        expectedInstanceId: "instance-deadline",
+        input: [{ type: "file", mediaType: "text/csv", name: "a.csv", data: "AAAA" }],
+      },
+      { timeoutMs: 37 },
+    );
+    const rejected = expect(started).rejects.toBeInstanceOf(RequestTimeoutError);
+    await vi.advanceTimersByTimeAsync(37);
+    await rejected;
+    expect(client.state).toBe("ready");
+  } finally {
+    client.close();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a small image-only request keeps the ordinary deadline", async () => {
+  const socket = new FakeSocket({ autoInitialize: true });
+  const client = new AppwireClient({ url: "ws://hub/rpc", socketFactory: () => socket });
+  let settled = false;
+  try {
+    await connectReady(socket, client);
+    const started = client.request("turn/start", {
+      clientMutationId: "mutation-small",
+      expectedInstanceId: "instance-small",
+      input: [{ type: "image", mediaType: "image/png", data: "AAAA", name: "a.png" }],
+    });
+    const rejected = expect(started).rejects.toBeInstanceOf(RequestTimeoutError);
+    void started.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await rejected;
+    expect(settled).toBe(true);
+    expect(client.state).toBe("ready");
   } finally {
     client.close();
   }

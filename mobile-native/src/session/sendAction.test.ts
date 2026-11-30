@@ -30,6 +30,7 @@ const pendingSend = (over: Partial<PendingTurnEntry> = {}): PendingTurnEntry => 
 	method: "send",
 	text: "first",
 	imageCount: 0,
+	fileCount: 0,
 	skillNames: [],
 	state: "submitting",
 	source: "outbox",

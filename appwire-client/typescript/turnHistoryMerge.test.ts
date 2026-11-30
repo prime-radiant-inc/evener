@@ -3653,3 +3653,25 @@ test("prependOlderTurns keeps an unmatched item in the turn", () => {
   });
   expect(result.turns[1]).toBe(currentTurn);
 });
+
+// A page that omits files says nothing about them; the held attachment
+// metadata stays on the merged row.
+test("mergeTurnHistory preserves files a newer page omits", () => {
+  const files = [{ name: "a.csv", mediaType: "text/csv", size: 3, marker: 1 }];
+  const older: TurnModel[] = [
+    {
+      id: "turn_1",
+      status: "completed",
+      items: [{ id: "item_1", turnId: "turn_1", type: "user", text: "see [file 1]", files }],
+    },
+  ];
+  const newer: TurnModel[] = [
+    {
+      id: "turn_1",
+      status: "completed",
+      items: [{ id: "item_1", turnId: "turn_1", type: "user", text: "see [file 1]" }],
+    },
+  ];
+
+  expect(mergeTurnHistory(older, newer).turns[0]?.items[0]?.files).toEqual(files);
+});

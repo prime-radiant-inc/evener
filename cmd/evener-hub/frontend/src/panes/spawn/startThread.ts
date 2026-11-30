@@ -10,13 +10,16 @@ import {
   RequestTimeoutError,
   WireError,
 } from "@evener/appwire-client";
+import { hydrateInputAttachmentsForWire, type WebInputAttachment } from "../../stores/attachmentHydration";
 import type { InputAttachment } from "../../stores/threads";
 import { mergeAccessModeSandbox } from "./accessMode";
 
 export interface SpawnRequest {
   cwd: string; // required (ThreadStartParams.cwd)
   prompt: string; // RAW, untrimmed - floor §1.12 (bar the marker translation startThread applies)
-  attachments?: InputAttachment[];
+  // Staged bytes may still be Blobs here; startThread hydrates them into the
+  // wire's base64 at the boundary, after the caps have been checked.
+  attachments?: (InputAttachment | WebInputAttachment)[];
   skillNames?: readonly string[];
   commandNames?: readonly string[];
   mentions?: readonly ComposerMention[];
@@ -79,9 +82,14 @@ export function spawnRequestFingerprint(req: SpawnRequest): string {
     attachments: req.attachments?.length
       ? req.attachments.map((item) => ({
           marker: item.marker,
+          kind: item.kind ?? "image",
           mediaType: item.mediaType,
           ...(item.name !== undefined ? { name: item.name } : {}),
-          data: hashAttachmentData(item.data),
+          ...(item.size !== undefined ? { size: item.size } : {}),
+          // The content hash names the bytes without retaining them: a Blob has
+          // no hash until it is read, and re-reading the same bytes must not
+          // mint a second start.
+          contentSha: item.contentSha ?? (item.data === undefined ? undefined : hashAttachmentData(item.data)),
         }))
       : undefined,
     skillNames: req.skillNames?.length ? req.skillNames : undefined,
@@ -95,7 +103,13 @@ export function spawnRequestFingerprint(req: SpawnRequest): string {
 export function buildThreadStartParams(req: SpawnRequest): ThreadStartParams {
   return {
     ...threadStartMeta(req),
-    input: buildComposerInput(req.prompt, req.attachments, req.skillNames, req.commandNames, req.mentions),
+    input: buildComposerInput(
+      req.prompt,
+      req.attachments as InputAttachment[],
+      req.skillNames,
+      req.commandNames,
+      req.mentions,
+    ),
   };
 }
 
@@ -110,7 +124,13 @@ export function buildThreadStartParams(req: SpawnRequest): ThreadStartParams {
 // SessionActionsMenu.tsx resp.thread.evener.ref for fork children). Stripping
 // here would open a dead-on-arrival session pane.
 export async function startThread(client: AppwireClientLike, req: SpawnRequest): Promise<SpawnResult> {
-  const params = buildThreadStartParams(req);
+  // The staged bytes come back as Blobs on the web; the wire takes base64, and
+  // the caps are checked before any Blob is read.
+  const hydrated =
+    req.attachments === undefined || req.attachments.length === 0
+      ? undefined
+      : await hydrateInputAttachmentsForWire(req.attachments as WebInputAttachment[]);
+  const params = buildThreadStartParams({ ...req, ...(hydrated === undefined ? {} : { attachments: hydrated }) });
   if (req.clientMutationId) params.clientMutationId = req.clientMutationId;
   const resp = await client.request("thread/start", params);
   return { ref: resp.thread.evener.ref };

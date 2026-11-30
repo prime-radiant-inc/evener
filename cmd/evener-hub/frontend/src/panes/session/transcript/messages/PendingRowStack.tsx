@@ -8,6 +8,7 @@ import {
   type ComposerMention,
   errorText,
   formatElapsed,
+  type ItemFile,
   type ItemImage,
   type ItemModel,
   isTurnActive,
@@ -17,6 +18,7 @@ import type { PendingMessage } from "@evener/appwire-client/state/mutation";
 import {
   canEditQueuedMessage,
   canRemoveQueuedMessage,
+  type PendingMessageFile,
   type PendingMessageImage,
   queueEntryAt,
   reflectedMutationIds,
@@ -25,7 +27,11 @@ import type { JSX, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { copyToClipboard } from "../../../../shell/palette/commands";
 import { controlsFor, pressLocalRecoveryFenced, pressRefusal } from "../../../../stores/liveControls";
-import type { MutationOutboxRecord, MutationRecoveryRecord } from "../../../../stores/mutationOutbox";
+import type {
+  MutationAttachment,
+  MutationOutboxRecord,
+  MutationRecoveryRecord,
+} from "../../../../stores/mutationOutbox";
 import {
   threadsStore,
   useEditableQueuedMutationEntries,
@@ -219,14 +225,28 @@ const GLYPH_STEER = <span aria-hidden="true">⇧</span>;
 // The provisional bubble every pending family starts from; only the text and
 // the gallery bytes differ between a queue entry, a durable record and the
 // merged projection row that owns it.
-function pendingItem(id: string, text: string, images?: ItemImage[]): ItemModel {
+function pendingItem(id: string, text: string, images?: ItemImage[], files?: readonly PendingMessageFile[]): ItemModel {
+  const itemFiles = itemFilesOf(files);
   return {
     id,
     turnId: "",
     type: "userMessage",
     text,
     ...(images !== undefined && images.length > 0 ? { images } : {}),
+    ...(itemFiles.length > 0 ? { files: itemFiles } : {}),
   };
+}
+
+// The bubble's file chips: the pending projection's file record carries no
+// bytes and may predate the size it now records, so the display type's
+// required size floors at zero rather than dropping the chip.
+function itemFilesOf(files: readonly PendingMessageFile[] | undefined): ItemFile[] {
+  return (files ?? []).map((file) => ({
+    name: file.name,
+    size: file.size ?? 0,
+    ...(file.mediaType !== undefined ? { mediaType: file.mediaType } : {}),
+    ...(file.marker !== undefined ? { marker: file.marker } : {}),
+  }));
 }
 
 // One row shell for every pending family. The families differ in their item,
@@ -410,6 +430,8 @@ export function PendingRowStack({
     skillNames?: readonly string[],
     commandNames?: readonly string[],
     images?: readonly PendingMessageImage[],
+    files?: readonly PendingMessageFile[],
+    attachments?: readonly MutationAttachment[],
     sourceMutationId?: string,
   ): Promise<void> {
     if (guardSteerPress()) return;
@@ -424,6 +446,8 @@ export function PendingRowStack({
           skillNames,
           commandNames,
           ...(images && images.length > 0 ? { images } : {}),
+          ...(files && files.length > 0 ? { files } : {}),
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
         },
         sourceMutationId,
       );
@@ -667,7 +691,7 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(message.id, message.displayText || "[queued messages]", message.images)}
+        item={pendingItem(message.id, message.displayText || "[queued messages]", message.images, message.files)}
         provisional={pendingMessageCaption(message, turnActive, now, hubRefused)}
         busy={hubRefused}
       />
@@ -710,14 +734,14 @@ export function PendingRowStack({
     const actionsAvailable = hasIds && entryId !== undefined;
     // The restore seam is text-and-selections only: the queue projection
     // carries no image bytes, so an edit's cancel would destroy the row's
-    // images permanently. Any image-bearing row refuses Edit for that
+    // attachments permanently. Any attachment-bearing row refuses Edit for that
     // reason - not just a textless image-only row, which a selection
     // would otherwise make look editable. The wire's preview speaks the
     // image grammar only for a textless entry, so the row's own reading
     // joins the merged projection's: the durable family that owns this
-    // queue entry still knows the real image count the wire dropped.
+    // queue entry still knows the real counts the wire dropped.
     const carriesImages = queueEntry.imageCount > 0 || mergedRow.imageCount > 0;
-    const carriesFiles = queueEntry.fileCount > 0 || (mergedRow.fileCount ?? 0) > 0;
+    const carriesFiles = queueEntry.fileCount > 0 || mergedRow.fileCount > 0;
     const carriesAttachments = carriesImages || carriesFiles;
     const imageOnly =
       hasTexts &&
@@ -758,6 +782,10 @@ export function PendingRowStack({
                 entrySkillNames,
                 entryCommandNames,
                 mergedRow?.images,
+                mergedRow?.files,
+                (mergedRow.outbox?.attachments?.length
+                  ? mergedRow.outbox.attachments
+                  : mergedRow.optimistic?.attachments) as readonly MutationAttachment[] | undefined,
                 mutationId,
               );
             }
@@ -811,6 +839,7 @@ export function PendingRowStack({
                 .filter(Boolean)
                 .join(" "),
           mergedRow.images,
+          mergedRow.files,
         )}
         provisional={pendingMessageCaption(mergedRow, turnActive, now)}
         footer={actions}
@@ -837,7 +866,12 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(record.clientMutationId, recordPreview(record) || "[queued messages]", message.images)}
+        item={pendingItem(
+          record.clientMutationId,
+          recordPreview(record) || "[queued messages]",
+          message.images,
+          message.files,
+        )}
         provisional={hubRefused ? "Waiting for the hub" : "Waiting to send"}
         footer={actions}
         kind="waiting"
@@ -873,7 +907,7 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(record.clientMutationId, recordPreview(record), message.images)}
+        item={pendingItem(record.clientMutationId, recordPreview(record), message.images, message.files)}
         provisional={label}
         footer={
           <>
@@ -900,7 +934,7 @@ export function PendingRowStack({
       renderById.set(message.id, () => (
         <PendingRow
           key={message.displayId ?? message.id}
-          item={pendingItem(record.clientMutationId, recordPreview(record), message.images)}
+          item={pendingItem(record.clientMutationId, recordPreview(record), message.images, message.files)}
           provisional="Destination deleted"
           footer={
             <Button size="sm" variant="quiet" disabled={rowBusy} onClick={() => void handleCopy(record)}>
@@ -919,7 +953,7 @@ export function PendingRowStack({
     renderById.set(message.id, () => (
       <PendingRow
         key={message.displayId ?? message.id}
-        item={pendingItem(record.clientMutationId, recoveryPreview(record), message.images)}
+        item={pendingItem(record.clientMutationId, recoveryPreview(record), message.images, message.files)}
         provisional={reason ? `Not delivered · ${reason}` : "Not delivered"}
         footer={
           isControlFailure ? (
@@ -966,7 +1000,7 @@ export function PendingRowStack({
         ) : (
           <PendingRow
             key={displayId}
-            item={pendingItem(message.id, message.displayText, message.images)}
+            item={pendingItem(message.id, message.displayText, message.images, message.files)}
             provisional={pendingMessageCaption(
               message,
               turnActive,

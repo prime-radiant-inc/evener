@@ -1,35 +1,30 @@
-// AttachmentTile: one staged attachment, from the moment it is pasted to the
+// AttachmentTile: one staged attachment, from the moment it is picked to the
 // moment it is sent.
 //
 // TWO SURFACES, ONE TILE (kata kbg7). The session composer and the spawn
-// pane both stage images through attachments/useAttachments, so both render
-// this - staging an image is one act and looks like one thing either way.
-// It stays here, next to the pipeline it draws, rather than moving to
-// widgets/: it is typed on PendingAttachment, a composer-domain shape, and a
-// widget that imported a pane's type would point the dependency backwards.
-// panes/spawn already reaches into this directory for AttachIcon, the
-// clipboard reader and the hook itself; this is the fourth of the same kind.
+// pane both stage attachments through attachments/useAttachments, so both
+// render this - staging an attachment is one act and looks like one thing
+// either way. It stays here, next to the pipeline it draws, rather than moving
+// to widgets/: it is typed on PendingAttachment, a composer-domain shape, and
+// a widget that imported a pane's type would point the dependency backwards.
 //
-// ONE SHAPE FOR BOTH STATES (kata 39xe). A staged attachment is a tile
-// whether or not its PNG re-encode has landed: an empty slot while it is
-// encoding, the decoded thumbnail once it settles. That is a visual call
-// (Jesse, 2026-07-30) and it is also what makes the remove button safe.
-// Pending used to render a text <Chip> and settled a raw <div> at the same
-// list position; React reconciles by element TYPE at a position, so it
-// unmounted the chip's remove button rather than updating it, and a user
-// holding tab-focus on that button when the decode landed had focus fall to
-// <body> - reproduced, and pinned by Composer.test.tsx's own regression
-// test. Here the outer element and the remove button never change type or
-// position, so React updates them across the transition and focus stays put.
-// Keep it that way: any future state must vary what FILLS the tile, never
-// what the tile or its controls ARE.
-//
-// EVERY ITEM IS AN IMAGE, so there is exactly one branch and no
-// "attachment that isn't an image" fallback to drift out of sync with this
-// one. Both doors enforce it: the package's attachmentLimits rejectionReason
-// refuses any file whose type is not image/*, and recovery/recoveryDraft.ts
-// only lifts input items of type "image" out of a recovered mutation.
-import { useState } from "react";
+// ONE SHAPE FOR EVERY STATE (kata 39xe). A staged attachment is a tile whether
+// it is still being prepared, a settled image, or an ordinary file: an empty
+// slot while it is processing, the decoded thumbnail once it settles, or the
+// file's own name and size. That is a visual call (Jesse, 2026-07-30) and it
+// is also what makes the remove button safe. Pending used to render a text
+// <Chip> and settled a raw <div> at the same list position; React reconciles
+// by element TYPE at a position, so it unmounted the chip's remove button
+// rather than updating it, and a user holding tab-focus on that button when
+// the decode landed had focus fall to <body> - reproduced, and pinned by
+// Composer.test.tsx's own regression test. Here the outer element and the
+// remove button never change type or position, so React updates them across
+// the transition and focus stays put. The same holds for the image-to-file
+// fallback: only what fills the frame changes. Keep it that way: any future
+// state must vary what FILLS the tile, never what the tile or its controls ARE.
+
+import { fileExtensionLabel, formatBytes } from "@evener/appwire-client";
+import { type ReactNode, useEffect, useState } from "react";
 import { CloseIcon, IconButton, ImageThumbnail, MediaLightbox } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import type { PendingAttachment } from "./attachments/useAttachments";
@@ -46,16 +41,54 @@ const CLASS = {
   imageThumbnail: requireClass(styles.imageThumbnail, "composer.module.css", "imageThumbnail"),
   dimensionsOverlay: requireClass(styles.dimensionsOverlay, "composer.module.css", "dimensionsOverlay"),
   removeSlot: requireClass(styles.removeSlot, "composer.module.css", "removeSlot"),
+  fileTileBody: requireClass(styles.fileTileBody, "composer.module.css", "fileTileBody"),
+  fileExt: requireClass(styles.fileExt, "composer.module.css", "fileExt"),
+  fileName: requireClass(styles.fileName, "composer.module.css", "fileName"),
+  fileSize: requireClass(styles.fileSize, "composer.module.css", "fileSize"),
+  filePending: requireClass(styles.filePending, "composer.module.css", "filePending"),
 };
+
+const FILE_EXTENSION_MAX_LENGTH = 4;
 
 export function AttachmentTile({ item, onRemove }: AttachmentTileProps) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
-  // `data` is the one thing that decides whether there is a picture to draw.
-  // A recovered attachment (recovery/recoveryDraft.ts) arrives with data and
-  // pending:false but no dimensions, so `pending` and "has dimensions" are
-  // both the wrong question here - and each answers its own smaller one
-  // below.
-  const source = item.data === undefined ? undefined : `data:${item.mediaType};base64,${item.data}`;
+  const [blobUrl, setBlobUrl] = useState<string>();
+  const isFile = item.kind === "file";
+
+  // The encoded bytes settle into a Blob, not into a base64 string. One object
+  // URL owns that Blob for as long as the tile (or those bytes) exists: revoke
+  // it on blob change and on unmount so a removed attachment does not leak.
+  // Legacy recovered records still carry inline base64 and skip this entirely.
+  useEffect(() => {
+    if (isFile || item.blob === undefined) {
+      setBlobUrl(undefined);
+      return;
+    }
+    const url = URL.createObjectURL(item.blob);
+    setBlobUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [isFile, item.blob]);
+
+  const source = item.data === undefined ? blobUrl : `data:${item.mediaType};base64,${item.data}`;
+
+  let placeholder: ReactNode;
+  if (isFile) {
+    placeholder = (
+      <div className={CLASS.fileTileBody} data-testid="attachment-file">
+        <span className={CLASS.fileExt}>{fileExtensionLabel(item.name, FILE_EXTENSION_MAX_LENGTH) ?? "FILE"}</span>
+        <span className={CLASS.fileName} title={item.name}>
+          {item.name}
+        </span>
+        {item.size !== undefined && <span className={CLASS.fileSize}>{formatBytes(item.size)}</span>}
+        {item.pending && <span className={CLASS.filePending} aria-hidden="true" />}
+      </div>
+    );
+  } else if (source === undefined) {
+    // Named, so a screen reader hears which attachment is holding things up.
+    // Not a live region: eight of those announcing at once is noise, and the
+    // state resolves on its own in a few frames.
+    placeholder = <div className={CLASS.imagePending} role="img" aria-label={`${item.name} (still processing)`} />;
+  }
 
   return (
     <>
@@ -66,12 +99,12 @@ export function AttachmentTile({ item, onRemove }: AttachmentTileProps) {
       <ImageThumbnail
         frameClassName={CLASS.imageTile}
         frameTestId="attachment-tile"
-        src={source}
+        src={isFile ? undefined : source}
         // Decorative: the trigger's label already carries the name, and a
         // second announcement of the same filename is just noise.
         alt=""
         label={`View ${item.name}`}
-        onOpen={() => setLightboxOpen(true)}
+        onOpen={isFile ? undefined : () => setLightboxOpen(true)}
         imageClassName={CLASS.imageThumbnail}
         // The tile is a fixed 80x80 box (.imageTile in composer.module.css).
         // A fixed size keeps this base64 payload out of the shared intrinsic
@@ -79,18 +112,11 @@ export function AttachmentTile({ item, onRemove }: AttachmentTileProps) {
         width={80}
         height={80}
         radius="inherit"
-        placeholder={
-          source === undefined ? (
-            // Named, so a screen reader hears which attachment is holding
-            // things up. Not a live region: eight of those announcing at once
-            // is noise, and the state resolves on its own in a few frames.
-            <div className={CLASS.imagePending} role="img" aria-label={`${item.name} (still processing)`} />
-          ) : undefined
-        }
-        // Last, always, in both states - see this file's header comment.
+        placeholder={placeholder}
+        // Last, always, in every state - see this file's header comment.
         overlay={
           <>
-            {item.width !== undefined && item.height !== undefined && (
+            {!isFile && item.width !== undefined && item.height !== undefined && (
               <div className={CLASS.dimensionsOverlay}>
                 {item.width}×{item.height}
               </div>
@@ -107,7 +133,7 @@ export function AttachmentTile({ item, onRemove }: AttachmentTileProps) {
           </>
         }
       />
-      {source !== undefined && lightboxOpen && (
+      {!isFile && source !== undefined && lightboxOpen && (
         <MediaLightbox open onClose={() => setLightboxOpen(false)} title={item.name} src={source} alt={item.name} />
       )}
     </>

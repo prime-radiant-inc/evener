@@ -63,7 +63,10 @@ export function useDocumentRead(
           ...next,
         }));
       };
-      if (isImagePath(captured.reference.path)) {
+      // A file-forced image (an upload over the inline byte cap) must come
+      // through the raw file route: the pane shows its binary notice and
+      // whole-file download rather than handing the image tag excess bytes.
+      if (isImagePath(captured.reference.path) && captured.reference.forceFile !== true) {
         return new Promise((resolve) => {
           const image = new Image();
           let settled = false;

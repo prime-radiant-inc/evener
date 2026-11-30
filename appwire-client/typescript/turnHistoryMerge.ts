@@ -450,6 +450,7 @@ function mergePageItem(older: ItemModel, newer: ItemModel): ItemModel {
       exitCode: newer.exitCode ?? older.exitCode,
       images: newer.images ?? older.images,
       outputImages: newer.outputImages ?? older.outputImages,
+      files: newer.files ?? older.files,
       source: newer.source ?? older.source,
       reasoningSummaries: newer.reasoningSummaries ?? older.reasoningSummaries,
       startedAt: newer.startedAt ?? older.startedAt,

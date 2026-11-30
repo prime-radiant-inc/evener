@@ -494,6 +494,27 @@ describe("MutationOutboxIndexedDB cancellation", () => {
     expect((failure as DOMException).name).toBe("VersionError");
   });
 
+  test("an old tab's version-5 open against the version-6 database fails closed", async () => {
+    const storage = store();
+    await storage.enqueueIntent(intent("a row whose original attachments the old code cannot freeze"));
+    storage.close();
+
+    // The version-5 code has no `originalWireAttachments`. A delivery-uncertain
+    // row's wire identity would therefore follow the edited attachments in the
+    // old tab, so a resend could name bytes no delivery ever carried - the
+    // mismatch version 6 fences off. Failing the open is the safe direction:
+    // every outbox read and write in the old tab reports a storage error and
+    // projections degrade to "storage unavailable", never a silent share.
+    const openRequest = indexedDB.open(databaseName, 5);
+    const failure = await new Promise<unknown>((resolve, reject) => {
+      openRequest.addEventListener("success", () => reject(new Error("the version-5 open unexpectedly succeeded")), {
+        once: true,
+      });
+      openRequest.addEventListener("error", () => resolve(openRequest.error), { once: true });
+    });
+    expect((failure as DOMException).name).toBe("VersionError");
+  });
+
   // #4342 (round-5 review), under the mint: an explicit Retry is the user
   // deliberately sending after a Stop (§4's exemption), so it re-queues the
   // row's work past the Stop its fence held: the fresh row's birth baselines

@@ -1,11 +1,12 @@
 import {
+  type AttachmentKind,
   adoptedMarkerRanges,
+  attachmentMarkerRanges,
   type ComposerMention,
   canonicalSkillNames,
   completeSkillReferenceAt,
   type ImageMarkerRange,
-  markerNumbersOf,
-  markerRanges,
+  imageMarkerNumbersOf,
   markerText,
   reconcileComposerMentions,
   reconcileMarkerRanges,
@@ -103,7 +104,7 @@ export const skillSchema = new Schema({
     // unmarked node that sends as the literal prose it is. inclusive: false so
     // typing against the boundary never adopts the person's own keystrokes.
     stagedAnchor: {
-      attrs: { marker: {} },
+      attrs: { marker: {}, kind: { default: "image" } },
       inclusive: false,
       toDOM: () => ["span", 0],
     },
@@ -112,19 +113,19 @@ export const skillSchema = new Schema({
     // marker and pressing Undo restores its provenance with the text, while
     // separately typed literals remain unmarked prose.
     stagedImage: {
-      attrs: { marker: {} },
+      attrs: { marker: {}, kind: { default: "image" } },
       inclusive: false,
       toDOM: () => ["span", 0],
     },
   },
 });
 
-export function stagedAnchorMark(marker: number): Mark {
-  return skillSchema.marks.stagedAnchor.create({ marker });
+export function stagedAnchorMark(marker: number, kind: AttachmentKind = "image"): Mark {
+  return skillSchema.marks.stagedAnchor.create({ marker, kind });
 }
 
-export function stagedImageMark(marker: number): Mark {
-  return skillSchema.marks.stagedImage.create({ marker });
+export function stagedImageMark(marker: number, kind: AttachmentKind = "image"): Mark {
+  return skillSchema.marks.stagedImage.create({ marker, kind });
 }
 
 /** One stagedAnchor-marked run of text that still IS the literal it names. */
@@ -148,8 +149,10 @@ function noteMarkSpans(
   const run = node.text ?? "";
   for (const mark of node.marks) {
     if (mark.type.name !== markName) continue;
+    const kind = mark.attrs.kind === "file" ? "file" : undefined;
     spans.push({
       marker: Number(mark.attrs.marker),
+      ...(kind === undefined ? {} : { kind }),
       from: position,
       to: position + node.nodeSize,
       start,
@@ -171,18 +174,25 @@ function intactStagedAnchors(
   const seen = new Set<string>();
   for (const span of spans) {
     if (span.end <= span.start) continue;
-    const needle = markerText(span.marker);
+    const needle = markerText(span.marker, span.kind);
     const minStart = Math.max(0, span.end - needle.length);
     const maxStart = Math.min(span.start, text.length - needle.length);
     for (let start = minStart; start <= maxStart; start++) {
       const end = start + needle.length;
       if (text.slice(start, end) !== needle) continue;
-      const key = `${span.marker}:${start}:${end}`;
+      const key = `${span.kind ?? "image"}:${span.marker}:${start}:${end}`;
       if (seen.has(key)) break;
       seen.add(key);
       const from = start === span.start ? span.from : textOffsetToDocumentPosition(doc, start, 1);
       const to = end === span.end ? span.to : textOffsetToDocumentPosition(doc, end, -1);
-      kept.push({ marker: span.marker, start, end, from, to });
+      kept.push({
+        marker: span.marker,
+        ...(span.kind === undefined ? {} : { kind: span.kind }),
+        start,
+        end,
+        from,
+        to,
+      });
       break;
     }
   }
@@ -231,10 +241,10 @@ function textNodes(
   const here = [
     ...adopted
       .filter((range) => range.start >= base && range.end <= end)
-      .map((range) => ({ ...range, mark: stagedAnchorMark(range.marker) })),
+      .map((range) => ({ ...range, mark: stagedAnchorMark(range.marker, range.kind) })),
     ...staged
       .filter((range) => range.start >= base && range.end <= end)
-      .map((range) => ({ ...range, mark: stagedImageMark(range.marker) })),
+      .map((range) => ({ ...range, mark: stagedImageMark(range.marker, range.kind) })),
   ].sort((left, right) => left.start - right.start);
   if (here.length === 0) return [skillSchema.text(text)];
   const nodes: ProseMirrorNode[] = [];
@@ -313,21 +323,24 @@ export function serializeSkillDocument(doc: ProseMirrorNode): SkillEditorValue {
   // no longer exists. stagedAnchorSpans is that same judgement, shared with
   // the repair so a fragment the person edited is never called an anchor by
   // one and deleted by the other.
-  const adoptedImageRanges = intactStagedAnchors(doc, text, anchorSpans).map(({ marker, start, end }) => ({
+  const adoptedImageRanges = intactStagedAnchors(doc, text, anchorSpans).map(({ marker, kind, start, end }) => ({
     marker,
+    ...(kind === undefined ? {} : { kind }),
     start,
     end,
   }));
-  const adoptedImageMarkers = markerNumbersOf(adoptedImageRanges);
-  const stagedImageRanges = intactStagedAnchors(doc, text, stagedSpans).map(({ marker, start, end }) => ({
+  const adoptedImageMarkers = imageMarkerNumbersOf(adoptedImageRanges);
+  const stagedImageRanges = intactStagedAnchors(doc, text, stagedSpans).map(({ marker, kind, start, end }) => ({
     marker,
+    ...(kind === undefined ? {} : { kind }),
     start,
     end,
   }));
   const value = {
     text,
     skillNames: canonicalSkillNames(names),
-    ...(adoptedImageRanges.length ? { adoptedImageMarkers, adoptedImageRanges } : {}),
+    ...(adoptedImageMarkers.length ? { adoptedImageMarkers } : {}),
+    ...(adoptedImageRanges.length ? { adoptedImageRanges } : {}),
     ...(stagedImageRanges.length ? { stagedImageRanges } : {}),
   };
   // Names alone suffice only when every matching reference is an actual skill
@@ -397,11 +410,12 @@ export function patchSelectionText(
     ),
     ...(stagedAdded ?? []),
   ]);
-  const adopted: SkillEditorValue = {
-    ...value,
-    adoptedImageMarkers: markerNumbersOf(ranges),
-    adoptedImageRanges: ranges,
-  };
+  const imageMarkers = imageMarkerNumbersOf(ranges);
+  const adopted: SkillEditorValue = { ...value, adoptedImageRanges: ranges };
+  // Omit the legacy list when this value carries no image anchor, including a
+  // stale list inherited through the spread above.
+  if (imageMarkers.length > 0) adopted.adoptedImageMarkers = imageMarkers;
+  else delete adopted.adoptedImageMarkers;
   // Re-attach the reconciled staged ranges onto the serialized value so
   // `SkillEditor` syncs the updated `stagedImage` marks in place.
   const keep = (patched: SkillEditorValue): SkillEditorValue =>
@@ -441,8 +455,9 @@ export function stagedImageRangesAddedBy(after: string, splice?: TextSplice): Im
   if (splice === undefined || splice.insertedLength <= 0) return [];
   // Scan only the span this call wrote: a literal the person typed outside it
   // is not this call's, so there is nothing to filter.
-  return markerRanges(after.slice(splice.start, splice.start + splice.insertedLength)).map((range) => ({
+  return attachmentMarkerRanges(after.slice(splice.start, splice.start + splice.insertedLength)).map((range) => ({
     marker: range.marker,
+    ...(range.kind === "file" ? { kind: range.kind } : {}),
     start: range.start + splice.start,
     end: range.end + splice.start,
   }));

@@ -76,6 +76,8 @@ const REFUSED: Record<ImageRefusalReason, string> = {
 	notImage: "This isn't an image. Choose an image to attach.",
 	tooMany: `You can attach up to ${MAX_ATTACHMENTS} images. Remove one to add another.`,
 	tooLarge: "This image is too large to attach. Try a smaller image or a screenshot.",
+	totalTooLarge: "These attachments are too large to send together. Remove one or more.",
+	totalFileTooLarge: "These files are too large to send together. Remove one or more.",
 	sizeUnread: "This image's size couldn't be read. Try another image.",
 	notPrepared: "This image couldn't be prepared to attach. Try another image.",
 	cameraDenied: CAMERA_OFF,
