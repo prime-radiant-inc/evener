@@ -295,7 +295,7 @@ func (s *Server) finishAppThreadRead(params appwire.ThreadReadParams, cut appThr
 				turns, snapshot, latestExecutionTurnID, transfer, overlay, err = cut.history.turnWindow(cut.capture, cut.history.ref, *params.TurnWindow, params.WindowTransfer)
 				response.Window = transfer
 			} else {
-				turns, olderCursor, snapshot, latestExecutionTurnID, overlay, err = cut.history.latest(cut.capture, cut.history.ref, params.ItemLimit)
+				turns, olderCursor, snapshot, latestExecutionTurnID, overlay, err = cut.history.latest(cut.capture, cut.history.ref, params.ItemLimit, params.ItemsView)
 			}
 			if err != nil {
 				return appwire.ThreadReadResponse{}, appwire.WithHistoryReadIdentity(appserver.WireError(err), response.BootGeneration, response.Epoch)

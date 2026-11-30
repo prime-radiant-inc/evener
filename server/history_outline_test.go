@@ -83,8 +83,8 @@ func TestOutlineReadStripsBodiesAndCarriesOutlineMetadata(t *testing.T) {
 	st.settle(t)
 	client := dialServerAppWire(t, st.srv)
 	response := historyRead(t, client, outlineReadParams("local:th_outline"))
-	if response.HistoryServingFacts.ServedFrom != "live-daemon" {
-		t.Fatalf("outline read served from %q, want live-daemon", response.HistoryServingFacts.ServedFrom)
+	if response.ServedFrom != "live-daemon" {
+		t.Fatalf("outline read served from %q, want live-daemon", response.ServedFrom)
 	}
 	requireFragmentTurns(t, response.Thread.Turns)
 	items := outlineItems(response.Thread.Turns)
@@ -232,7 +232,7 @@ func TestOutlineReadReplacesHeldHistoryWhileCommunicateIsPending(t *testing.T) {
 
 func TestOutlineTurnsListPagesBackward(t *testing.T) {
 	var turns []schema.Turn
-	for i := 0; i < 60; i++ {
+	for i := range 60 {
 		turns = append(turns, schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("message %d", i))))
 	}
 	st := newServedTranscript(t, NewServer(ServerConfig{}), "th_list", turns...)
@@ -367,5 +367,43 @@ func TestHistoryItemsFetchIsAReadForRetirementAdmission(t *testing.T) {
 	}
 	if got != "read" {
 		t.Fatalf("retirement admission classified items/fetch as %q, want read", got)
+	}
+}
+
+// A full view accepts up to TranscriptItemPageMax, and the daemon's indexed
+// window must serve that limit instead of re-clamping to the legacy 40.
+func TestFullViewReadHonorsViewPageLimit(t *testing.T) {
+	const older = 20
+	turns := make([]schema.Turn, 0, appwire.TranscriptItemPageMax+older)
+	for i := range appwire.TranscriptItemPageMax + older {
+		turns = append(turns, schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("m%d", i))))
+	}
+	st := newServedTranscript(t, NewServer(ServerConfig{}), "th_full", turns...)
+	st.settle(t)
+	client := dialServerAppWire(t, st.srv)
+	response := historyRead(t, client, appwire.ThreadReadParams{
+		Ref:          "local:th_full",
+		IncludeTurns: true,
+		ItemsView:    string(appwire.TurnItemsViewFull),
+		ItemLimit:    appwire.TranscriptItemPageMax,
+	})
+	items := outlineItems(response.Thread.Turns)
+	if len(items) != appwire.TranscriptItemPageMax {
+		t.Fatalf("full read served %d items, want %d", len(items), appwire.TranscriptItemPageMax)
+	}
+	if response.OlderCursor == "" {
+		t.Fatal("full read with older items returned no older cursor")
+	}
+	page, err := client.ThreadHistoryTurnsList(t.Context(), appwire.ThreadTurnsListParams{
+		Ref:       "local:th_full",
+		ItemsView: string(appwire.TurnItemsViewFull),
+		ItemLimit: appwire.TranscriptItemPageMax,
+		Before:    items[0].Position,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(outlineItems(page.Data)); got != older {
+		t.Fatalf("continuation served %d items, want %d", got, older)
 	}
 }

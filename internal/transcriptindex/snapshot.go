@@ -12,8 +12,14 @@ import (
 type Snapshot struct{ index *Index }
 
 func (s *Snapshot) Latest(limit int) (Window, error) { return s.index.Latest(limit) }
+func (s *Snapshot) LatestForView(limit int, itemsView string) (Window, error) {
+	return s.index.LatestForView(limit, itemsView)
+}
 func (s *Snapshot) Before(before appwire.ThreadItemPosition, limit int) (Window, error) {
 	return s.index.Before(before, limit)
+}
+func (s *Snapshot) BeforeForView(before appwire.ThreadItemPosition, limit int, itemsView string) (Window, error) {
+	return s.index.BeforeForView(before, limit, itemsView)
 }
 func (s *Snapshot) CandidateAt(position appwire.ThreadItemPosition) (appitempaging.TranscriptItemCandidate, error) {
 	return s.index.CandidateAt(position)

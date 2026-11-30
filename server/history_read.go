@@ -117,19 +117,20 @@ func (h *threadHistory) capture() historyCapture {
 	return historyCapture{epoch: h.Epoch(), overlay: h.overlay.Snapshot()}
 }
 
-// latest projects the newest limit items after the cut, up to the recorded
-// length, and returns the captured overlay minus the items the overlay no
-// longer holds: a stream, preview or tool state an entry recorded since the
-// cut covered is history in this response. The read applies every queued
-// entry within the projected length to the overlay first, so nothing within
-// it is left in both, except while the overlay gap is open (a dropped queue
-// not yet replayed, or a failed thread): then the overlay may still hold
-// state the returned history covers, and the client drops it by key and
-// version as it does for a notification that races a read.
-func (h *threadHistory) latest(c historyCapture, threadRef string, limit int) (turns []appwire.Turn, olderCursor string, snapshot appwire.SnapshotIdentity, latestExecutionTurnID string, overlay []appwire.OverlayItem, err error) {
+// latest projects the newest limit items for the request's items view after
+// the cut, up to the recorded length, and returns the captured overlay minus
+// the items the overlay no longer holds: a stream, preview or tool state an
+// entry recorded since the cut covered is history in this response. The read
+// applies every queued entry within the projected length to the overlay
+// first, so nothing within it is left in both, except while the overlay gap
+// is open (a dropped queue not yet replayed, or a failed thread): then the
+// overlay may still hold state the returned history covers, and the client
+// drops it by key and version as it does for a notification that races a
+// read.
+func (h *threadHistory) latest(c historyCapture, threadRef string, limit int, itemsView string) (turns []appwire.Turn, olderCursor string, snapshot appwire.SnapshotIdentity, latestExecutionTurnID string, overlay []appwire.OverlayItem, err error) {
 	var window transcriptindex.Window
 	err = h.read(func(idx *transcriptindex.Snapshot) (err error) {
-		window, err = idx.Latest(limit)
+		window, err = idx.LatestForView(limit, itemsView)
 		return err
 	})
 	if err != nil {
@@ -496,7 +497,7 @@ func (h *threadHistory) beforeWithFrontier(threadRef string, params appwire.Thre
 		if err != nil {
 			return err
 		}
-		window, err = idx.Before(position, params.ItemLimit)
+		window, err = idx.BeforeForView(position, params.ItemLimit, params.ItemsView)
 		if err != nil {
 			return err
 		}
