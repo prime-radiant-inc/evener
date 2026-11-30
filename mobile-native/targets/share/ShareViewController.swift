@@ -425,9 +425,15 @@ func loadItem(_ provider: NSItemProvider, _ type: String) async -> (Any?, Error?
 func loadURL(_ provider: NSItemProvider, _ type: String) async throws -> URL {
 	let (value, error) = await loadItem(provider, type)
 	if let url = value as? URL { return url }
-	// Some providers hand the URL over as its serialized bytes.
-	if let data = value as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
-		return url
+	// Providers hand URLs over either as NSItemProviderReading wire data
+	// (public.url uses a binary plist array) or raw UTF-8 URL bytes.
+	if let data = value as? Data {
+		if let url = try? NSURL.object(withItemProviderData: data, typeIdentifier: type) as URL {
+			return url
+		}
+		if let url = URL(dataRepresentation: data, relativeTo: nil), url.scheme != nil {
+			return url
+		}
 	}
 	throw error ?? ShareFailure.unreadable
 }
