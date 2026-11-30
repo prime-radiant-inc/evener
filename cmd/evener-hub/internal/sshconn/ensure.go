@@ -1022,10 +1022,10 @@ func (m *Manager) reReadLaunchContract(ctx context.Context, host hostreg.Host, f
 // leave the supervisor pushing and restarting forever without converging. A
 // deploy with no restart leg planned is over, so its pending intent is cleared.
 func (m *Manager) completeDeployLeg(ctx context.Context, host *hostreg.Host, facts Preflight, target, expectedVersion string, restart bool) (Preflight, error) {
-	return m.completeDeployLegWithSpec(ctx, host, facts, target, expectedVersion, restart, nil)
+	return m.completeDeployLegWithSpec(ctx, host, facts, target, expectedVersion, restart, nil, "")
 }
 
-func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.Host, facts Preflight, target, expectedVersion string, restart bool, spec *DeployTargetSpec) (Preflight, error) {
+func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.Host, facts Preflight, target, expectedVersion string, restart bool, spec *DeployTargetSpec, acceptedTip string) (Preflight, error) {
 	m.acknowledgeDeployment(host.Name)
 	if target != "" {
 		// The installer fallback with an empty evener_path installed to its own
@@ -1046,10 +1046,9 @@ func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.H
 	// the plan named a commit or channel, and the installed commit is verified
 	// against it rather than against this controller's own build.
 	expected := expectedVersion
-	buildDiffers := hostBuildDiffers(after, expected)
 	tipAccepted := false
-	if buildDiffers {
-		tipAccepted = m.channelTipMatches(ctx, spec, after.Version, "")
+	if hostBuildDiffers(after, expected) {
+		tipAccepted = m.channelTipMatches(ctx, spec, after.Version, acceptedTip)
 		if !tipAccepted {
 			return facts, m.deployedBuildNotStamped(host.Name, after, expected)
 		}
@@ -1060,7 +1059,7 @@ func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.H
 	}
 	// Only a build the plan did not already name supersedes the pin: an exact
 	// match keeps the snapshot commit the intent was minted with.
-	if tipAccepted && buildDiffers {
+	if tipAccepted {
 		m.stampPendingRestartVersion(host.Name, after.Version)
 	}
 	if !restart {
@@ -1070,21 +1069,17 @@ func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.H
 }
 
 // channelTipMatches reports whether an installed build is a commit a confirmed
-// channel plan accepted: a commit already accepted by the installer step, the
-// planned commit itself, the pre-install tip captured immediately before
-// install.sh ran, or the channel's current tip resolved by the plan's checker.
-func (m *Manager) channelTipMatches(ctx context.Context, spec *DeployTargetSpec, installed, preInstallTip string) bool {
+// channel plan accepted: a commit already accepted by the installer step (or
+// captured immediately before install.sh ran), the planned commit itself, or
+// the channel's current tip resolved by the plan's checker.
+func (m *Manager) channelTipMatches(ctx context.Context, spec *DeployTargetSpec, installed, knownTip string) bool {
 	if spec == nil || !spec.AllowChannelTip || installed == "" {
 		return false
 	}
-	if spec.acceptedChannelTip != "" && selfupdate.CommitIsCurrent(spec.acceptedChannelTip, installed) {
-		return true
-	}
-	if spec.ExpectedVersion != "" && selfupdate.CommitIsCurrent(spec.ExpectedVersion, installed) {
-		return true
-	}
-	if preInstallTip != "" && selfupdate.CommitIsCurrent(preInstallTip, installed) {
-		return true
+	for _, candidate := range []string{knownTip, spec.ExpectedVersion} {
+		if candidate != "" && selfupdate.CommitIsCurrent(candidate, installed) {
+			return true
+		}
 	}
 	if spec.CheckChannelTip == nil {
 		return false

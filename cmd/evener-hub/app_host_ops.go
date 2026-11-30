@@ -549,57 +549,56 @@ func shortCommit(revision string) string {
 	return revision[:7]
 }
 
+func pushPlanStrategy(probe hubcore.HostRuntimeProbe) *planStrategy {
+	return &planStrategy{
+		strategy:          appwire.HostDeployStrategyPush,
+		targetRevision:    buildinfo.Version(),
+		runningLaunchPath: runningLaunchPath(probe),
+		restartFollows:    planRestartFollows(probe, buildinfo.Version()),
+	}
+}
+
+func attachedPlanRefusal(reason, msg string) (*planStrategy, *appwire.HostPlanResult, error) {
+	refusal, err := planNoToken(reason, msg, true, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, &refusal, nil
+}
+
 // chooseAttachedStrategy picks the deploy path for an attached, probed host.
 // A controller build that serves the host's platform is always the push path;
 // otherwise a published channel installs through the remote installer and
 // restarts in place via evener/hub/restart (with SSH fallback).
 func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMintInputs) (*planStrategy, *appwire.HostPlanResult, error) {
-	launch := runningLaunchPath(in.probe)
 	if in.source.CanPush {
-		return &planStrategy{
-			strategy:          appwire.HostDeployStrategyPush,
-			targetRevision:    buildinfo.Version(),
-			runningLaunchPath: launch,
-			restartFollows:    planRestartFollows(in.probe, buildinfo.Version()),
-		}, nil, nil
+		return pushPlanStrategy(in.probe), nil, nil
 	}
 	if !publishedChannel(in.source.Channel) {
-		refusal, err := planNoToken(appwire.HostPlanReasonCrossPlatformNoSource,
-			noCrossPlatformSourceMessage(in.entry.Name, in.facts.OS, in.facts.Arch),
-			true, "")
-		if err != nil {
-			return nil, nil, err
-		}
-		return nil, &refusal, nil
+		return attachedPlanRefusal(appwire.HostPlanReasonCrossPlatformNoSource,
+			noCrossPlatformSourceMessage(in.entry.Name, in.facts.OS, in.facts.Arch))
 	}
 	revision, err := m.installerRevision(ctx, in.source.Channel)
 	if err != nil {
-		refusal, perr := planNoToken(appwire.HostPlanReasonRefreshFailed,
-			fmt.Sprintf("resolving host %q's %s channel tip failed: %v", in.entry.Name, in.source.Channel, err), true, "")
-		if perr != nil {
-			return nil, nil, perr
-		}
-		return nil, &refusal, nil
+		return attachedPlanRefusal(appwire.HostPlanReasonRefreshFailed,
+			fmt.Sprintf("resolving host %q's %s channel tip failed: %v", in.entry.Name, in.source.Channel, err))
 	}
 	if revision == "" {
-		refusal, err := planNoToken(appwire.HostPlanReasonCrossPlatformNoSource,
-			fmt.Sprintf("host %q's %s channel cannot name the build to install", in.entry.Name, in.source.Channel), true, "")
-		if err != nil {
-			return nil, nil, err
-		}
-		return nil, &refusal, nil
+		return attachedPlanRefusal(appwire.HostPlanReasonCrossPlatformNoSource,
+			fmt.Sprintf("host %q's %s channel cannot name the build to install", in.entry.Name, in.source.Channel))
 	}
 	restartFollows := true
-	if in.source.Channel == "release" {
-		// Release artifacts are pinned to an immutable tag, so a host already
-		// running that exact healthy build needs no restart after confirming.
+	if !channelAllowsTipMove(in.source.Channel) {
+		// Immutable channel artifacts (release tags) cannot move between Plan
+		// and install, so a host already running that exact healthy build needs
+		// no restart after confirming.
 		restartFollows = planRestartFollows(in.probe, revision)
 	}
 	return &planStrategy{
 		strategy:          appwire.HostDeployStrategyRemoteInstaller,
 		channel:           in.source.Channel,
 		targetRevision:    revision,
-		runningLaunchPath: launch,
+		runningLaunchPath: runningLaunchPath(in.probe),
 		restartFollows:    restartFollows,
 	}, nil, nil
 }
@@ -750,12 +749,7 @@ func (m *hubHostManager) mintPlannedToken(name string, in planMintInputs) (appwi
 	now := time.Now().UTC()
 	strategy := in.strategy
 	if strategy == nil {
-		strategy = &planStrategy{
-			strategy:          appwire.HostDeployStrategyPush,
-			targetRevision:    buildinfo.Version(),
-			runningLaunchPath: runningLaunchPath(in.probe),
-			restartFollows:    planRestartFollows(in.probe, buildinfo.Version()),
-		}
+		strategy = pushPlanStrategy(in.probe)
 	}
 	// The terminal-operation guard rides the mint's own locked read
 	// (MintTokenIfQuiescent): a scan run here could not see a terminal transition

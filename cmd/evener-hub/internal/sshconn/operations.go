@@ -190,20 +190,20 @@ func (m *Manager) deployForOperationWithSpec(ctx context.Context, host hostreg.H
 		return m.deploymentRecorderWithSpec(host.Name, intent, spec.SkipOwnerProbe)(target)
 	}
 	retained := m.pendingRestart(host.Name)
-	target, err := m.deploySelected(deployCtx, host, facts, deployOpts{
+	outcome, err := m.deploySelectedWithOutcome(deployCtx, host, facts, deployOpts{
 		realEndpointAuthority: supersede == nil && !spec.SkipOwnerProbe && retained.deployment && retained.selected != nil,
 		supersede:             supersede,
 		record:                beforeWrite,
-		spec:                  &spec,
+		spec:                  spec,
 	})
 	if err != nil {
 		return "", facts, err
 	}
-	after, err := m.completeDeployLegWithSpec(deployCtx, &host, facts, target, intent.expectedVersion, intent.restart, &spec)
+	after, err := m.completeDeployLegWithSpec(deployCtx, &host, facts, outcome.target, intent.expectedVersion, intent.restart, &spec, outcome.acceptedTip)
 	if err != nil {
 		return "", facts, err
 	}
-	return target, after, nil
+	return outcome.target, after, nil
 }
 
 // RestartResult preserves the selected build and original predecessor across
