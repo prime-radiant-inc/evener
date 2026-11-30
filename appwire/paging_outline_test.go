@@ -92,13 +92,18 @@ func TestValidateThreadReadParamsOutlineExclusivity(t *testing.T) {
 			AnswerContinuation: &AnswerContinuationQuery{AncestorTurnID: "turn_a", CandidateTurnID: "turn_b"},
 		}},
 		{"pending ask page", ThreadReadParams{
-			Ref: "local:thread", ItemsView: ItemsViewOutline, ExpectedAskRevision: &rev,
+			Ref: "local:thread", ItemsView: ItemsViewOutline, ExpectedAskRevision: &rev, ExpectedAskBootGeneration: "boot",
 		}},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := ValidateThreadReadParams(tc.params); err == nil {
 				t.Fatalf("outline read with %s accepted, want error", tc.name)
+			}
+			legacy := tc.params
+			legacy.ItemsView = ""
+			if err := ValidateThreadReadParams(legacy); err != nil {
+				t.Fatalf("legacy read with %s: %v", tc.name, err)
 			}
 		})
 	}
@@ -153,6 +158,36 @@ func TestValidateThreadTurnsListParamsViewLimits(t *testing.T) {
 			}
 			if !tc.wantErr && err != nil {
 				t.Fatalf("view %q limit %d: %v", tc.view, tc.limit, err)
+			}
+		})
+	}
+}
+
+func TestValidateThreadTurnsListParamsOutlineExclusivity(t *testing.T) {
+	excludeConversation := false
+	tests := []struct {
+		name          string
+		contentParams ThreadContentParams
+		windowParams  ThreadWindowParams
+	}{
+		{"content selection", ThreadContentParams{IncludeConversation: &excludeConversation}, ThreadWindowParams{}},
+		{"turn window", ThreadContentParams{}, ThreadWindowParams{TurnWindow: &ThreadTurnWindow{Latest: 1}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			params := ThreadTurnsListParams{
+				ThreadID:            "thread",
+				Cursor:              "opaque",
+				ThreadContentParams: tc.contentParams,
+				ThreadWindowParams:  tc.windowParams,
+				ItemsView:           ItemsViewOutline,
+			}
+			if err := ValidateThreadTurnsListParams(params); err == nil {
+				t.Fatalf("outline list with %s accepted, want error", tc.name)
+			}
+			params.ItemsView = ""
+			if err := ValidateThreadTurnsListParams(params); err != nil {
+				t.Fatalf("legacy list with %s: %v", tc.name, err)
 			}
 		})
 	}
