@@ -1112,5 +1112,61 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 		if !ok || tok.RunningLaunchPath != runningLaunch {
 			t.Fatalf("token RunningLaunchPath = (%+v, %v), want %q", tok, ok, runningLaunch)
 		}
+
+		// Case C: reported LaunchPath is a deleted configured symlink (ResolvedLaunchPath empty,
+		// resolveRemotePath returns ErrRemotePathMissing) while surviving backing binary runs ->
+		// Plan falls back to planRunningExecutable and offers adopt-running-path for surviving link.
+		hostDeletedLink := planTestHost()
+		hostDeletedLink.EvenerPath = "/opt/alias/bin/evener"
+		mDeletedLink, _ := newPlanManager(t, hostDeletedLink, planSeams{
+			facts: func(_ context.Context, h hostreg.Host) (hubcore.HostPlanFacts, error) {
+				f := planTestFacts(h)
+				f.EvenerPath = runningLaunch
+				return f, nil
+			},
+			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				p := planTestProbe()
+				p.LaunchPath = "/opt/alias/bin/evener"
+				p.ResolvedLaunchPath = ""
+				return p, nil
+			},
+		})
+		mDeletedLink.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == "/opt/alias/bin/evener" {
+				return "", fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrRemotePathMissing)
+			}
+			return runningReal, nil
+		}
+		mDeletedLink.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, goos, probed string) (string, string, error) {
+			if goos != "linux" || probed != runningLaunch {
+				t.Fatalf("planRunningExecutable got (%q, %q), want (linux, %q)", goos, probed, runningLaunch)
+			}
+			return runningLaunch, runningReal, nil
+		}
+		deletedRes, err := mDeletedLink.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || deletedRes.HostPlanNoToken == nil ||
+			deletedRes.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch ||
+			deletedRes.Diagnostic == nil || deletedRes.Diagnostic.Heal == nil ||
+			deletedRes.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
+			deletedRes.Diagnostic.Heal.TargetPath != runningLaunch {
+			t.Fatalf("deleted launch symlink Plan = (%+v, %v), want target-path-mismatch + adopt(%q)", deletedRes, err, runningLaunch)
+		}
+
+		// Transport/parse error resolving LaunchPath stays inconclusive (never triggers PID fallback or mismatch).
+		pidFallbackCalled := false
+		mDeletedLink.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, _ string) (string, error) {
+			return "", fmt.Errorf("%w: ssh exit 255", sshconn.ErrRestart)
+		}
+		mDeletedLink.cfg.planRunningExecutable = func(context.Context, hostreg.Host, string, string) (string, string, error) {
+			pidFallbackCalled = true
+			return runningLaunch, runningReal, nil
+		}
+		inconclusiveRes, err := mDeletedLink.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || inconclusiveRes.HostPlanPlanned == nil {
+			t.Fatalf("transport error Plan = (%+v, %v), want planned (inconclusive)", inconclusiveRes, err)
+		}
+		if pidFallbackCalled {
+			t.Fatal("Plan invoked planRunningExecutable on a non-missing transport error")
+		}
 	})
 }

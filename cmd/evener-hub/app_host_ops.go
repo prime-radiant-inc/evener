@@ -470,8 +470,23 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
 		resolved, canonicalErr := m.cfg.resolveRemotePath(resolveCtx, in.entry, probe.LaunchPath)
 		cancel()
-		if canonicalErr == nil && strings.TrimSpace(resolved) != "" {
+		switch {
+		case canonicalErr == nil && strings.TrimSpace(resolved) != "":
 			probe.ResolvedLaunchPath = strings.TrimSpace(resolved)
+		case errors.Is(canonicalErr, sshconn.ErrRemotePathMissing) && m.cfg.planRunningExecutable != nil:
+			// The hub's recorded launch symlink was removed while its backing
+			// executable may still survive on disk: inspect the running PID so
+			// Plan can offer to adopt the surviving installation instead of
+			// minting a token for the deleted symlink.
+			pidCtx, pidCancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+			launch, backing, pidErr := m.cfg.planRunningExecutable(pidCtx, in.entry, in.facts.OS, in.facts.EvenerPath)
+			pidCancel()
+			if pidErr == nil && strings.TrimSpace(backing) != "" {
+				if strings.TrimSpace(launch) != "" {
+					probe.LaunchPath = strings.TrimSpace(launch)
+				}
+				probe.ResolvedLaunchPath = strings.TrimSpace(backing)
+			}
 		}
 	}
 	if adopt, mismatch := m.runningPathMismatch(ctx, in.entry, runningLaunchPath(probe), probe.ResolvedLaunchPath); mismatch {

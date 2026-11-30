@@ -710,6 +710,17 @@ func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Hos
 	}
 	resolved, err := m.resolveRemotePath(ctx, host, candidate)
 	if err != nil {
+		if errors.Is(err, ErrRemotePathMissing) {
+			// The launch path itself (for example a removed configured symlink)
+			// is gone, while the backing executable may still survive on disk.
+			// Fall back to per-PID executable inspection and prefer a surviving
+			// installable symlink when one still points at the backing file.
+			if procExe, procErr := m.processExecutablePath(ctx, host, facts.OS, pid, path.Base(rawExe)); procErr == nil {
+				if backing, backingErr := m.resolveRemotePath(ctx, host, procExe); backingErr == nil {
+					return m.discoverLaunchSymlinkForCanonical(ctx, host, path.Base(rawExe), backing), backing, nil
+				}
+			}
+		}
 		return "", "", err
 	}
 	if !path.IsAbs(launch) {

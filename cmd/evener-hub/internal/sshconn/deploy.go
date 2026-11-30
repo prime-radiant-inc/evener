@@ -1354,7 +1354,7 @@ func (m *Manager) deploySelectedWithOutcome(ctx context.Context, host hostreg.Ho
 			if !hostreg.SameRegistrationAndPresence(now.host, prior.host) || now.report.ConfigPath != prior.report.ConfigPath || now.report.HubStateRoot != prior.report.HubStateRoot {
 				return errOwnerSelectionMismatch
 			}
-			if err := m.checkOwnerConfig(ctx, host, prior.argv, prior.cwd, prior.env, now.report); err != nil {
+			if err := m.checkOwnerConfig(ctx, host, prior.launchArguments(), prior.cwd, prior.env, now.report); err != nil {
 				return err
 			}
 			if prior.supervisor.kind != supervisorNone {
@@ -1591,7 +1591,7 @@ func (m *Manager) reinstallRetainedTarget(ctx context.Context, host hostreg.Host
 		if prior.supervisor.kind != supervisorNone {
 			return m.revalidateStoppedService(ctx, host, facts, prior)
 		}
-		sup, _, err := m.supervisorForOwner(ctx, host, "0", prior.argv, prior.cwd, prior.env, prior.report)
+		sup, _, err := m.supervisorForOwner(ctx, host, "0", prior.launchArguments(), prior.cwd, prior.env, prior.report)
 		if err != nil || sup.kind != supervisorNone {
 			return errOwnerSelectionMismatch
 		}
@@ -1619,7 +1619,7 @@ func (m *Manager) reinstallRetainedTarget(ctx context.Context, host hostreg.Host
 	if err := m.deployedBuildNotStamped(host.Name, after, pending.expectedVersion); err != nil {
 		return "", err
 	}
-	if err := m.checkOwnerConfig(ctx, host, prior.argv, prior.cwd, prior.env, prior.report); err != nil {
+	if err := m.checkOwnerConfig(ctx, host, prior.launchArguments(), prior.cwd, prior.env, prior.report); err != nil {
 		return "", fmt.Errorf("%w: %w", endpointMigration(host), err)
 	}
 	return prior.host.EvenerPath, nil

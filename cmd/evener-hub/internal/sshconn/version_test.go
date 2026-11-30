@@ -2778,6 +2778,51 @@ func TestResolveRunningExecutable(t *testing.T) {
 		}
 	})
 
+	t.Run("deleted launch symlink recovers surviving backing executable and installer symlink via per-PID evidence", func(t *testing.T) {
+		deletedSymlinkHost := hostreg.Host{
+			Name:       "m5max",
+			SSH:        "m5max.example",
+			EvenerPath: "/opt/alias/bin/evener",
+		}
+		const (
+			survivingLink = "/home/jesse/.local/bin/evener"
+			survivingReal = "/home/jesse/.local/share/evener/bin/evener"
+		)
+		missingExit := exec.Command("sh", "-c", "exit 42").Run()
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			command := strings.Join(argv, " ")
+			remote := argv[len(argv)-1]
+			switch {
+			case strings.Contains(command, "endpoint --json"):
+				return endpointJSON(t, 4242), nil
+			case strings.Contains(remote, "/proc/4242/cmdline"):
+				return []byte("/opt/alias/bin/evener\x00hub\x00"), nil
+			case remote == "readlink /proc/4242/exe":
+				return []byte(survivingReal + "\n"), nil
+			case strings.Contains(remote, "command -v evener"):
+				return nil, errors.New("not on PATH")
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/opt/alias/bin/evener"):
+				return nil, &RunError{Err: missingExit}
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, survivingReal) || strings.Contains(remote, survivingLink)):
+				return []byte(survivingReal + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", command)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, deletedSymlinkHost), fr, Options{})
+		launch, resolved, err := m.ResolveRunningExecutable(context.Background(), deletedSymlinkHost, Preflight{
+			Host:       deletedSymlinkHost.Name,
+			OS:         "linux",
+			EvenerPath: survivingLink,
+		})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable(deleted launch symlink): %v", err)
+		}
+		if launch != survivingLink || resolved != survivingReal {
+			t.Fatalf("got (%q, %q), want (%q, %q)", launch, resolved, survivingLink, survivingReal)
+		}
+	})
+
 	t.Run("CanPushTarget honors fixed DeployTargetOS and DeployTargetArch while deploy still refuses wrong-platform explicit binary instead of falling back to installer", func(t *testing.T) {
 		buildCalled := false
 		installerCalled := false
@@ -2903,7 +2948,16 @@ func TestManagedLinuxOwnerResolvesBareArgvViaProcExe(t *testing.T) {
 	}
 
 	t.Run("matching /proc/<pid>/exe verifies managed bare argv even when SSH login PATH diverges", func(t *testing.T) {
-		m := newTestManager(t, testRegistry(t, host), buildRunner(realTarget), Options{})
+		fr := buildRunner(realTarget)
+		baseRun := fr.runFn
+		fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			remote := argv[len(argv)-1]
+			if !strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "pwd -P") {
+				return []byte("/home/jesse\n"), nil
+			}
+			return baseRun(ctx, argv, stdin)
+		}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
 		owner, err := m.resolveLinuxOwner(context.Background(), host, report, pid, true)
 		if err != nil {
 			t.Fatalf("resolveLinuxOwner(bare argv matching /proc/<pid>/exe) = %v, want nil", err)
@@ -2913,6 +2967,34 @@ func TestManagedLinuxOwnerResolvesBareArgvViaProcExe(t *testing.T) {
 		}
 		if got := owner.launchArguments(); len(got) == 0 || got[0] != confirmedTarget {
 			t.Fatalf("owner.launchArguments() = %v, want verified launch path %q", got, confirmedTarget)
+		}
+		// Ad-hoc relaunch command, target resolution, and replacement config check must
+		// use the verified absolute launch path instead of bare argv[0] on SSH's PATH.
+		relaunchCmd := selectedRelaunch(owner)
+		if !strings.Contains(relaunchCmd, confirmedTarget) {
+			t.Fatalf("selectedRelaunch(owner) = %q, want verified launch path %q", relaunchCmd, confirmedTarget)
+		}
+		relaunchTarget, err := m.selectedRelaunchTarget(context.Background(), host, owner)
+		if err != nil || relaunchTarget != realTarget {
+			t.Fatalf("selectedRelaunchTarget = (%q, %v), want (%q, nil)", relaunchTarget, err, realTarget)
+		}
+		if _, err := m.checkSelectedReplacement(context.Background(), host, Preflight{OS: "linux"}, owner, false, nil); err != nil {
+			t.Fatalf("checkSelectedReplacement(stopped ad-hoc bare argv) = %v, want nil", err)
+		}
+		// Successor relaunched with the verified absolute launch path must verify
+		// against prior while live predecessor verification keeps raw argv equality.
+		successor := owner.clone()
+		successor.pid = "5555"
+		successor.generation = "kernel-boot:12600"
+		successor.argv = []string{confirmedTarget, "hub"}
+		successor.launchArgv = nil
+		if !sameLaunchWithEnv(successor, owner, owner.env) {
+			t.Fatalf("sameLaunchWithEnv(relaunched absolute successor, bare predecessor) = false, want true")
+		}
+		mutatedLive := owner.clone()
+		mutatedLive.argv = []string{confirmedTarget, "hub"}
+		if sameLaunchWithEnv(mutatedLive, owner, owner.env) {
+			t.Fatalf("sameLaunchWithEnv(same live PID with mutated raw argv) = true, want false")
 		}
 	})
 

@@ -401,10 +401,19 @@ func sameLaunch(now, prior selectedOwner) bool {
 
 func sameLaunchWithEnv(now, prior selectedOwner, env []string) bool {
 	argvMatches := slices.Equal(now.argv, prior.argv)
-	if !sameProcess(now, prior) && now.supervisor.kind != supervisorNone && now.launchArgv != nil && prior.launchArgv != nil {
-		// Each live argv has independently matched this supervisor definition.
-		// A new process starts its original intent, not an in-place bound-port argv.
-		argvMatches = slices.Equal(now.launchArgv, prior.launchArgv)
+	if !sameProcess(now, prior) && prior.launchArgv != nil {
+		if now.supervisor.kind != supervisorNone && now.launchArgv != nil {
+			// Each live argv has independently matched this supervisor definition.
+			// A new process starts its original intent, not an in-place bound-port argv.
+			argvMatches = slices.Equal(now.launchArgv, prior.launchArgv)
+		} else if now.supervisor.kind == supervisorNone && prior.supervisor.kind == supervisorNone &&
+			len(prior.argv) > 0 && len(prior.argv) == len(prior.launchArgv) &&
+			!path.IsAbs(prior.argv[0]) && !strings.Contains(prior.argv[0], "/") &&
+			slices.Equal(prior.argv[1:], prior.launchArgv[1:]) {
+			// An ad-hoc bare-argv predecessor relaunched via its verified absolute
+			// launch path keeps every argument identical except argv[0].
+			argvMatches = slices.Equal(now.launchArguments(), prior.launchArgv)
+		}
 	}
 	return now.supervisor == prior.supervisor && now.domainUID == prior.domainUID && now.cwdIdentity == prior.cwdIdentity && argvMatches && slices.Equal(now.env, env) && now.definition == prior.definition && now.report.ConfigPath == prior.report.ConfigPath && now.report.HubStateRoot == prior.report.HubStateRoot
 }
