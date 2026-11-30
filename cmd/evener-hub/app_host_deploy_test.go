@@ -2689,6 +2689,55 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 			t.Fatalf("hub/restart called=%t sshRestarts=%d, want false and 1 (no in-place restart without a positively matched deploy target)", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
 		}
 	})
+
+	t.Run("cross-platform installer fallback keeps implicit SSH target instead of binding share/evener/bin launch path", func(t *testing.T) {
+		entry := deployTestHost()
+		entry.EvenerPath = ""
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		after := before.Add(time.Minute)
+		const managedShareLaunch = "/home/ops/.local/share/evener/bin/evener"
+		var gotSpec sshconn.DeployTargetSpec
+		var probes atomic.Int32
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				if probes.Add(1) <= 2 {
+					return hubcore.HostRuntimeProbe{
+						Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before,
+						LaunchPath: managedShareLaunch, RestartSupported: true,
+					}, nil
+				}
+				return hubcore.HostRuntimeProbe{
+					Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after,
+					LaunchPath: managedShareLaunch, RestartSupported: true,
+				}, nil
+			},
+			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
+		})
+		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
+		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+			gotSpec = spec
+			facts.Version = buildinfo.Version()
+			return "/home/ops/.local/bin/evener", facts, nil
+		}
+		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || planned.HostPlanPlanned == nil {
+			t.Fatalf("Plan = %+v/%v, want planned", planned, err)
+		}
+		if planned.Plan.TargetPath == managedShareLaunch {
+			t.Fatalf("installer fallback Plan bound managed share launch path %q instead of standard installer target", managedShareLaunch)
+		}
+		response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planned.Token, OperationID: "op-installer-implicit-target",
+		})
+		if err != nil {
+			t.Fatalf("Deploy: %v", err)
+		}
+		waitOperationState(t, store, response.ID, hostops.StateComplete)
+		if gotSpec.TargetPath != "" || gotSpec.SkipOwnerProbe {
+			t.Fatalf("installer fallback deploy spec = (TargetPath=%q, SkipOwnerProbe=%t), want empty TargetPath and SkipOwnerProbe=false", gotSpec.TargetPath, gotSpec.SkipOwnerProbe)
+		}
+	})
 }
 
 func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testing.T) {
@@ -3001,6 +3050,43 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		}
 		if record.Result == nil || record.Result.OK {
 			t.Fatalf("record.Result = %+v, want failed result reporting config parse error", record.Result)
+		}
+	})
+
+	t.Run("remote restart-config-invalid refusal fails without SSH fallback and keeps hub attached", func(t *testing.T) {
+		entry := deployTestHost()
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		script := &hubRPCScript{
+			lost: make(chan struct{}),
+			respond: func(string, json.RawMessage) (any, error) {
+				return nil, appwire.RestartConfigInvalid("restart config validation: toml syntax error")
+			},
+		}
+		client := newScriptedHubClient(t, script)
+		counters := &deployCounters{}
+		m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: "v1.0.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: entry.EvenerPath, RestartSupported: true},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+			counters:       counters,
+		})
+		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+		m.cfg.restartHub = hubRestartWireRequest
+		live, _ := registry.Get(entry.Name)
+		response, err := m.Restart(context.Background(), appwire.HostRestartParams{
+			Name: entry.Name, OperationID: "op-remote-bad-symlink", Generation: live.Generation, IncarnationID: live.IncarnationID,
+		})
+		if err != nil {
+			t.Fatalf("Restart: %v", err)
+		}
+		record := waitOperationState(t, store, response.ID, hostops.StateFailed)
+		if !script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 0 {
+			t.Fatalf("hub/restart called=%t sshRestarts=%d, want true and 0 on remote restart-config-invalid", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
+		}
+		if record.Result == nil || record.Result.OK {
+			t.Fatalf("record.Result = %+v, want failed result reporting remote config validation refusal", record.Result)
 		}
 	})
 }

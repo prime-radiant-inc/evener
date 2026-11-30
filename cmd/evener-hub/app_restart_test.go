@@ -68,6 +68,80 @@ func TestHubRestartRefusesNonEvenerTarget(t *testing.T) {
 	}
 }
 
+func TestHubRestartRefusesRepointedMalformedConfigSymlink(t *testing.T) {
+	setBuild(t, "abc1234", "release")
+	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })
+
+	previousSupported := hubRestartSupported
+	hubRestartSupported = func() bool { return true }
+	t.Cleanup(func() { hubRestartSupported = previousSupported })
+
+	dir := t.TempDir()
+	goodCfg := filepath.Join(dir, "good.toml")
+	badCfg := filepath.Join(dir, "bad.toml")
+	linkCfg := filepath.Join(dir, "hub.toml")
+	if err := os.WriteFile(goodCfg, []byte("addr = \"127.0.0.1:9180\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badCfg, []byte("addr = [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(badCfg, linkCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a real evener binary once per test binary (shared liveStackBinaries
+	// cache) so hubRestart executes the actual production `hub endpoint --json`
+	// TOML parser in the process's own cwd and environment.
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("abs repo root: %v", err)
+	}
+	bin := filepath.Join(liveStackBinaries(t, repoRoot), "evener")
+	previousPath := hubLaunchEntrypoint
+	hubLaunchEntrypoint = bin
+	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	previousLaunchErr := errHubLaunchEntrypoint
+	errHubLaunchEntrypoint = nil
+	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
+
+	// Launch through the relative config symlink from dir to prove cwd + symlink
+	// + env resolution match what syscall.Exec inherits.
+	t.Chdir(dir)
+	previousArgs := hubProcessArgs
+	hubProcessArgs = func() []string { return []string{bin, "hub", "--config", "./hub.toml"} }
+	t.Cleanup(func() { hubProcessArgs = previousArgs })
+
+	scheduled := 0
+	previousSchedule := scheduleHubRestartOnly
+	scheduleHubRestartOnly = func(context.Context, restartPin, string, []string) { scheduled++ }
+	t.Cleanup(func() { scheduleHubRestartOnly = previousSchedule })
+
+	_, err = hubRestart(context.Background(), appwire.HubRestartParams{})
+	if err == nil {
+		t.Fatal("hubRestart scheduled an exec despite repointed malformed hub.toml symlink")
+	}
+	assertEvenerErrorInfo(t, err, appwire.ErrorRestartConfigInvalid)
+	if scheduled != 0 {
+		t.Fatalf("scheduled = %d, want 0 on malformed config symlink", scheduled)
+	}
+
+	// Repoint the symlink back to the valid config: hubRestart now succeeds.
+	if err := os.Remove(linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(goodCfg, linkCfg); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := hubRestart(context.Background(), appwire.HubRestartParams{})
+	if err != nil {
+		t.Fatalf("hubRestart with valid config symlink: %v", err)
+	}
+	if !resp.Restarting || scheduled != 1 {
+		t.Fatalf("resp=%+v scheduled=%d, want restarting=true scheduled=1", resp, scheduled)
+	}
+}
+
 func TestHubRestartRefusesHangingTarget(t *testing.T) {
 	previousSupported := hubRestartSupported
 	hubRestartSupported = func() bool { return true }
@@ -643,7 +717,14 @@ func TestHubRestartRPCIsRegistered(t *testing.T) {
 func writeProbeScript(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "evener")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+	endpointStub := ""
+	if strings.Contains(body, "evener ") && !strings.Contains(body, "sleep") {
+		endpointStub = "if [ \"$1\" = \"endpoint\" ] || [ \"$2\" = \"endpoint\" ]; then\n" +
+			"printf '%s\\n' '{\"schema_version\":1,\"state\":\"stopped\",\"config_path\":\"/tmp/hub.toml\",\"hub_state_root\":\"/tmp/state\",\"configured_listen_addr\":\"127.0.0.1:9180\",\"listen_source\":\"default\"}'\n" +
+			"exit 0\n" +
+			"fi\n"
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+endpointStub+body+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path

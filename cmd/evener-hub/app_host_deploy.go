@@ -537,7 +537,11 @@ func (m *hubHostManager) revalidateUnderGate(entry hostreg.Host, req operationRe
 		}); err != nil {
 			return staleEntryWire(entry.Name, err)
 		}
-		target, err := resolvedDeployTarget(entry, facts.Home, probe.LaunchPath)
+		launchForTarget := ""
+		if m.willPushTarget(facts.OS, facts.Arch) {
+			launchForTarget = probe.LaunchPath
+		}
+		target, err := resolvedDeployTarget(entry, facts.Home, launchForTarget)
 		if err != nil {
 			return appwire.StaleEntry(appwire.StaleEntryBindingTarget, fmt.Sprintf(
 				"host %q: the deploy target this operation resolved no longer resolves: %v", entry.Name, err))
@@ -856,12 +860,14 @@ func (r *opRun) fail(err error) {
 	r.m.failOperation(r.ctx, r.id, r.work.entry.Name, err)
 }
 
-func (r *opRun) resolvedSpecTargetPath(plan *opPlan) string {
+func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) string {
 	if strings.TrimSpace(r.work.entry.EvenerPath) != "" {
 		return r.work.token.TargetPath
 	}
-	if lp := strings.TrimSpace(plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
-		return r.work.token.TargetPath
+	if canUseInPlacePush {
+		if lp := strings.TrimSpace(plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
+			return r.work.token.TargetPath
+		}
 	}
 	return ""
 }
@@ -884,8 +890,8 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if !ok {
 		return hostDetachedRefusal(entry.Name)
 	}
-	targetPath := r.resolvedSpecTargetPath(plan)
-	canUseInPlacePush := m.cfg.willPush == nil || m.cfg.willPush(facts)
+	canUseInPlacePush := m.willPushTarget(facts.OS, facts.Arch)
+	targetPath := r.resolvedSpecTargetPath(plan, canUseInPlacePush)
 	skipOwnerProbe := canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
 	m.recordProgress(id, "pushing the controller's build")
 	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, facts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), sshconn.DeployTargetSpec{
@@ -1074,6 +1080,8 @@ func (m *hubHostManager) hubAssistedRestart(ctx context.Context, id string, work
 		switch data.EvenerErrorInfo {
 		case appwire.ErrorUpdateInProgress:
 			return false, fmt.Errorf("%w: host %q is already updating, so its in-place restart was not attempted: %w", sshconn.ErrRestart, entry.Name, err)
+		case appwire.ErrorRestartConfigInvalid:
+			return false, fmt.Errorf("%w: host %q's config failed validation before in-place restart: %w", sshconn.ErrRestart, entry.Name, err)
 		default:
 			return false, nil
 		}

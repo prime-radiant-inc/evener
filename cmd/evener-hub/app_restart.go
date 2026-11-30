@@ -16,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
+	"primeradiant.com/evener/internal/hubendpoint"
 )
 
 // hubLaunchEntrypoint is the path the process was started through, resolved
@@ -46,6 +47,10 @@ var scheduleHubRestartOnly = scheduleHubRestartOnlyAfterResponse
 // probeHubBinaryFn is the version-probe seam. Tests replace it to model a
 // target changing between the pin and the probe.
 var probeHubBinaryFn = probeHubBinary
+
+// validateHubRestartConfigFn validates the staged binary against the config
+// selector, working directory, and environment the in-place exec will inherit.
+var validateHubRestartConfigFn = validateHubRestartConfig
 
 func scheduleHubRestartOnlyAfterResponse(ctx context.Context, pin restartPin, binary string, args []string) {
 	scheduleRestartAfterResponse(ctx, pin, binary, args, "restart", pin.shareBinDir != "")
@@ -80,6 +85,10 @@ func hubRestart(ctx context.Context, _ appwire.HubRestartParams) (appwire.HubRes
 	if err != nil {
 		return appwire.HubRestartResponse{}, err
 	}
+	restartArgs := hubRestartArgsForOrigin(ctx, hubProcessArgs())
+	if err := validateHubRestartConfigFn(ctx, hubLaunchEntrypoint, restartArgs); err != nil {
+		return appwire.HubRestartResponse{}, wireRefusal(appwire.RestartConfigInvalid, err)
+	}
 	// The probe runs the file, so a concurrent build can replace it between
 	// the pin and the probe. The response must name the bytes the scheduler
 	// will later exec.
@@ -90,7 +99,7 @@ func hubRestart(ctx context.Context, _ appwire.HubRestartParams) (appwire.HubRes
 	if err := tryLockHubUpdate(); err != nil {
 		return appwire.HubRestartResponse{}, wireRefusal(appwire.UpdateInProgress, err)
 	}
-	scheduleHubRestartOnly(ctx, pin, hubLaunchEntrypoint, hubRestartArgsForOrigin(ctx, hubProcessArgs()))
+	scheduleHubRestartOnly(ctx, pin, hubLaunchEntrypoint, restartArgs)
 	return appwire.HubRestartResponse{
 		Restarting:     true,
 		Incarnation:    hubProcessStartedAt,
@@ -185,6 +194,80 @@ func launchBinaryDigest(path string) (string, error) {
 	sum := sha256.Sum256(data)
 	launchDigestInfo, launchDigest = info, hex.EncodeToString(sum[:])
 	return launchDigest, nil
+}
+
+func hubEndpointCommandArgs(restartArgs []string) []string {
+	var endpointArgs []string
+	flagArgs := restartArgs
+	if len(restartArgs) > 0 && restartArgs[0] == "hub" {
+		endpointArgs = []string{"hub", "endpoint", "--json"}
+		flagArgs = restartArgs[1:]
+	} else {
+		endpointArgs = []string{"endpoint", "--json"}
+	}
+	var configSelector string
+	configSet := false
+	for i := 0; i < len(flagArgs); i++ {
+		arg := flagArgs[i]
+		if arg == "--" {
+			break
+		}
+		if arg == "-config" || arg == "--config" {
+			if i+1 < len(flagArgs) {
+				configSelector = flagArgs[i+1]
+				configSet = true
+				i++
+			}
+			continue
+		}
+		if v, ok := strings.CutPrefix(arg, "-config="); ok {
+			configSelector = v
+			configSet = true
+			continue
+		}
+		if v, ok := strings.CutPrefix(arg, "--config="); ok {
+			configSelector = v
+			configSet = true
+		}
+	}
+	if configSet {
+		endpointArgs = append(endpointArgs, "--config", configSelector)
+	}
+	return endpointArgs
+}
+
+// validateHubRestartConfig invokes the staged binary's read-only `endpoint
+// --json` subcommand in this process's own working directory and environment
+// with the exact --config selector that syscall.Exec will inherit, so a
+// malformed or repointed config refuses while the running hub stays attached.
+func validateHubRestartConfig(ctx context.Context, binary string, restartArgs []string) error {
+	probeCtx, cancel := context.WithTimeout(ctx, hubProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, binary, hubEndpointCommandArgs(restartArgs)...)
+	cmd.Stdin = nil
+	cmd.WaitDelay = 250 * time.Millisecond
+	stdout := &cappedBuffer{limit: hubProbeOutputLimit}
+	stderr := &cappedBuffer{limit: hubProbeOutputLimit}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	if probeCtx.Err() != nil && ctx.Err() == nil {
+		return errHubProbeTimeout
+	}
+	if err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = strings.TrimSpace(stdout.String())
+		}
+		if detail != "" {
+			return fmt.Errorf("restart config validation: %w: %s", err, detail)
+		}
+		return fmt.Errorf("restart config validation: %w", err)
+	}
+	if _, err := hubendpoint.DecodeReport(strings.NewReader(stdout.String())); err != nil {
+		return fmt.Errorf("restart config validation: invalid endpoint report: %w", err)
+	}
+	return nil
 }
 
 // probeHubBinary runs the target's --version with a deadline, a closed stdin,

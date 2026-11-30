@@ -384,10 +384,19 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 			fmt.Sprintf("probing host %q's running state failed: %v", name, err), in.attached, "")
 	}
 	in.probe = probe
-	if target, err := resolvedDeployTarget(in.entry, in.facts.Home, probe.LaunchPath); err == nil {
-		in.target = target
+	if m.willPushTarget(in.facts.OS, in.facts.Arch) {
+		if target, err := resolvedDeployTarget(in.entry, in.facts.Home, probe.LaunchPath); err == nil {
+			in.target = target
+		}
 	}
 	return m.mintPlannedToken(name, in)
+}
+
+func (m *hubHostManager) willPushTarget(goos, goarch string) bool {
+	if m.cfg.willPush == nil {
+		return true
+	}
+	return m.cfg.willPush(sshconn.Preflight{OS: goos, Arch: goarch})
 }
 
 // runningLaunchPath is the remote hub's observed invocation path, preferring
