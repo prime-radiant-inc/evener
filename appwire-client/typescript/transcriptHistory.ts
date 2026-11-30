@@ -141,6 +141,7 @@ function identityVersions(items: readonly ItemModel[]): ReadonlyArray<readonly [
 export const ITEM_OMISSION_TOLERANT_FIELDS = [
   "images",
   "outputImages",
+  "files",
   "output",
   "error",
   "raw",

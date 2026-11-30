@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { InputItem, PendingMutation } from "../../types.gen";
 import { type PendingMessagesInput, projectPendingMessages } from "./pendingMessages";
 import type { MutationOptimisticRecord, MutationOutboxRecord, MutationRecoveryRecord } from "./records";
@@ -1490,6 +1490,167 @@ test("authoritative pending input replaces the local preview for the same identi
   const rows = project({ outbox: [local("m1", "turn/steer", "old")], model });
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ id: "m1", text: "new", state: "steering" });
+});
+
+function dehydratedImageRecord(id = "m1"): MutationOutboxRecord {
+  const input: InputItem[] = [
+    { type: "image", mediaType: "image/png", name: "shot.png", metadata: { marker: "1", size: "4" } },
+  ];
+  return outboxRecord({
+    clientMutationId: id,
+    targetRef: "ref_a",
+    method: "turn/queue",
+    payload: { ref: "ref_a", input, clientMutationId: id },
+    optimisticDisplay: { method: "turn/queue", input },
+    attachments: [
+      { presentationId: "p1", marker: 1, name: "shot.png", mediaType: "image/png", kind: "image", size: 4 },
+    ],
+  });
+}
+
+test("dehydrated image previews resolve through the injected resolver without DOM globals", () => {
+  const createObjectURL = vi.spyOn(URL, "createObjectURL");
+  try {
+    const rows = project({
+      outbox: [dehydratedImageRecord()],
+      resolveAttachmentPreviewUrl: (attachment) => `blob:${attachment.presentationId}`,
+    });
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(rows[0]).toMatchObject({
+      images: [{ src: "blob:p1", name: "shot.png" }],
+      imageCount: 1,
+    });
+  } finally {
+    createObjectURL.mockRestore();
+  }
+});
+
+test("a projection without a resolver is never poisoned by an earlier preview URL", () => {
+  // The same record object (and so the same input array reference) reaches all
+  // three calls: only a per-call cache recomputes the preview instead of
+  // replaying the first call's resolved URL.
+  const record = dehydratedImageRecord();
+  const resolved = project({ outbox: [record], resolveAttachmentPreviewUrl: () => "blob:first" });
+  const unresolved = project({ outbox: [record] });
+  const rotated = project({ outbox: [record], resolveAttachmentPreviewUrl: () => "blob:rotated" });
+  expect(resolved[0]?.images.map((image) => image.src)).toEqual(["blob:first"]);
+  expect(unresolved[0]?.images).toEqual([]);
+  expect(unresolved[0]?.imageCount).toBe(1);
+  expect(rotated[0]?.images.map((image) => image.src)).toEqual(["blob:rotated"]);
+});
+
+function fileAndImageRecord(): MutationOutboxRecord {
+  const input: InputItem[] = [
+    { type: "file", name: "report.pdf", mediaType: "application/pdf", metadata: { marker: "1", size: "2048" } },
+    { type: "image", mediaType: "image/png", name: "shot.png", metadata: { marker: "2", size: "4" } },
+  ];
+  return outboxRecord({
+    clientMutationId: "m1",
+    targetRef: "ref_a",
+    method: "turn/queue",
+    payload: { ref: "ref_a", input, clientMutationId: "m1" },
+    optimisticDisplay: { method: "turn/queue", input },
+    attachments: [
+      { presentationId: "f1", marker: 1, name: "report.pdf", mediaType: "application/pdf", kind: "file", size: 2048 },
+      { presentationId: "i2", marker: 2, name: "shot.png", mediaType: "image/png", kind: "image", size: 4 },
+    ],
+  });
+}
+
+test("a daemon pending input is enriched from the local record's attachments by marker", () => {
+  const daemonInput: InputItem[] = [
+    { type: "file", name: "report.pdf", mediaType: "application/pdf", metadata: { marker: "1" } },
+    { type: "image", mediaType: "image/png", name: "shot.png", metadata: { marker: "2" } },
+  ];
+  const model = threadModel({ pendingMutations: [pending("m1", "turn/queue", "", { input: daemonInput })] });
+  const rows = project({
+    outbox: [fileAndImageRecord()],
+    model,
+    resolveAttachmentPreviewUrl: (attachment) => `blob:${attachment.presentationId}`,
+  });
+  expect(rows[0]).toMatchObject({
+    files: [{ name: "report.pdf", mediaType: "application/pdf", size: 2048, marker: 1 }],
+    fileCount: 1,
+    imageCount: 1,
+    images: [{ src: "blob:i2", name: "shot.png" }],
+  });
+});
+
+test("a daemon pending input without markers falls back to attachment order", () => {
+  const daemonInput: InputItem[] = [
+    { type: "file", name: "report.pdf", mediaType: "application/pdf" },
+    { type: "image", mediaType: "image/png", name: "shot.png" },
+  ];
+  const model = threadModel({ pendingMutations: [pending("m1", "turn/queue", "", { input: daemonInput })] });
+  const rows = project({
+    outbox: [fileAndImageRecord()],
+    model,
+    resolveAttachmentPreviewUrl: (attachment) => `blob:${attachment.presentationId}`,
+  });
+  expect(rows[0]).toMatchObject({
+    files: [{ name: "report.pdf", size: 2048, marker: 1 }],
+    fileCount: 1,
+    images: [{ src: "blob:i2" }],
+  });
+});
+
+test("a file-only pending row renders a file placeholder and carries its files", () => {
+  const input: InputItem[] = [
+    { type: "file", name: "notes.txt", mediaType: "text/plain", metadata: { marker: "1", size: "12" } },
+  ];
+  const record = outboxRecord({
+    clientMutationId: "m1",
+    targetRef: "ref_a",
+    method: "turn/queue",
+    payload: { ref: "ref_a", input, clientMutationId: "m1" },
+    optimisticDisplay: { method: "turn/queue", input },
+    attachments: [
+      { presentationId: "f1", marker: 1, name: "notes.txt", mediaType: "text/plain", kind: "file", size: 12 },
+    ],
+  });
+  const rows = project({ outbox: [record] });
+  expect(rows[0]).toMatchObject({
+    text: "",
+    displayText: "[file]",
+    files: [{ name: "notes.txt", mediaType: "text/plain", size: 12, marker: 1 }],
+    fileCount: 1,
+  });
+});
+
+test("a queue row carries the wire's FIFO-aligned file count", () => {
+  const model = threadModel({
+    queue: {
+      depth: 1,
+      revision: 1,
+      ids: ["q1"],
+      clientMutationIds: ["m1"],
+      texts: [""],
+      preview: ["[file]"],
+      fileCounts: [2],
+    },
+  });
+  const rows = project({ model });
+  expect(rows[0]).toMatchObject({ id: "m1", fileCount: 2, displayText: "[2 files]" });
+});
+
+test("a carried consumed row keeps its file count and placeholder", () => {
+  const model = threadModel({ queue: { depth: 0, revision: 6, ids: [] }, pendingMutations: [] });
+  const rows = project({
+    model,
+    consumedQueueEntries: [
+      {
+        entryId: "q1",
+        clientMutationId: "m9",
+        text: "",
+        textComplete: true,
+        imageCount: 0,
+        fileCount: 2,
+        skillNames: [],
+        commandNames: [],
+      },
+    ],
+  });
+  expect(rows[0]).toMatchObject({ fileCount: 2, displayText: "[2 files]" });
 });
 
 test("known submission times order first, unknown times after them", () => {

@@ -2,6 +2,7 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import { connectFakeClient } from "../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES, testThread } from "../threadTestUtils";
 import "fake-indexeddb/auto";
+import "../testing/cloneableBlob";
 import { hydrateThread, type ThreadCapabilities, type ThreadReadResponse, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { cleanup } from "@testing-library/react";
@@ -12,6 +13,7 @@ import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/q
 import { recoveryComposerDraft } from "../panes/session/composer/recovery/recoveryDraft";
 import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
 import { resetWorkspaceStoreForTests } from "../shell/workspace";
+import type { WebInputAttachment } from "./attachmentHydration";
 import { connectionStore } from "./connection";
 import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
@@ -806,6 +808,40 @@ describe("Stop cancellation as durable outbox state", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // §4's click-time capture: the composer's intent hashes the staged Blobs
+  // before it enqueues, so a Stop pressed inside that hashing window must
+  // still land inside the enqueue's cancel comparison. The epoch the click
+  // read is the baseline, so the row commits born-canceled even though the
+  // Stop's own durable write ran while the hash was still in flight.
+  test("a Stop pressed while a Blob send is hashing still cancels the send before it dispatches", async () => {
+    const storage = new MutationOutboxIndexedDB();
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    fake.on("turn/interrupt", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+    fake.on("turn/start", (params) => ({
+      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+      receipt: mutationReceipt(params.clientMutationId),
+    }));
+
+    // A Blob whose read the test holds open, standing in for the hashing
+    // window: the send cannot reach its enqueue until this resolves.
+    const pendingRead = deferred<ArrayBuffer>();
+    const blob = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+    blob.arrayBuffer = () => pendingRead.promise;
+    const attachment: WebInputAttachment = { marker: 1, mediaType: "image/png", name: "pic.png", blob };
+
+    const sending = threadsStore.getState().send("ref_a", "[image 1]look", [attachment]);
+    // Stop lands while the send is parked on the Blob read.
+    await threadsStore.getState().interrupt("ref_a");
+    pendingRead.resolve(new Uint8Array([1, 2, 3]).buffer);
+    await sending;
+
+    const row = (await storage.listOutbox("ref_a")).find((record) => record.method === "turn/start");
+    expect(row?.state).toBe("canceled");
+    expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
   });
 
   // §9.5: the cancellation write is the cancel moment, so its failure aborts

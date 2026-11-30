@@ -4,12 +4,15 @@ import { expect, test } from "vitest";
 import type { InputItem, PendingMutation } from "../../types.gen";
 import type { PendingTurnEntry } from "./pendingEntries";
 import {
+  filePlaceholder,
   imagePlaceholder,
   normalizeText,
+  outboxRecordPreview,
   ownPendingSend,
   ownPendingTurnInput,
   parseImagePlaceholder,
   pendingEntryPreview,
+  queueEntryAt,
   queueEntryPreviewText,
   reconcilePendingEntries,
   truncateForDisplay,
@@ -28,6 +31,31 @@ test("imagePlaceholder names the image count", () => {
   expect(imagePlaceholder(1)).toBe("[image]");
   expect(imagePlaceholder(2)).toBe("[2 images]");
   expect(imagePlaceholder(8)).toBe("[8 images]");
+});
+
+test("filePlaceholder names the file count", () => {
+  expect(filePlaceholder(0)).toBe("");
+  expect(filePlaceholder(1)).toBe("[file]");
+  expect(filePlaceholder(2)).toBe("[2 files]");
+  expect(filePlaceholder(9)).toBe("[9 files]");
+});
+
+test("pendingEntryPreview falls back to a file placeholder only when text is empty", () => {
+  const base = { text: "", imageCount: 0, skillNames: [] as string[], commandNames: [] as string[] };
+  expect(pendingEntryPreview({ ...base, fileCount: 1 })).toBe("[file]");
+  expect(pendingEntryPreview({ ...base, fileCount: 2 })).toBe("[2 files]");
+  // The daemon's own preview prefers the image placeholder when a row carries
+  // both kinds (agent/session_queue.go's queuedEntryPreviewLine), so the
+  // projection keeps that one grammar instead of inventing a second.
+  expect(pendingEntryPreview({ ...base, imageCount: 1, fileCount: 2 })).toBe("[image]");
+  expect(pendingEntryPreview({ ...base, text: "look", fileCount: 2 })).toBe("look");
+  expect(pendingEntryPreview({ ...base, fileCount: 0 })).toBe("");
+});
+
+test("queueEntryAt reads the wire's FIFO-aligned file counts, defaulting to zero", () => {
+  expect(queueEntryAt({ preview: ["a", "b"], fileCounts: [2] }, 0).fileCount).toBe(2);
+  expect(queueEntryAt({ preview: ["a", "b"], fileCounts: [2] }, 1).fileCount).toBe(0);
+  expect(queueEntryAt({ preview: ["a"] }, 0).fileCount).toBe(0);
 });
 
 test("parseImagePlaceholder reads the same grammar", () => {
@@ -473,6 +501,45 @@ test("a drain names the queue revision it steers with", () => {
   expect(entry?.queueRevision).toBe(7);
 });
 
+test("an outbox record's file items give its pending entry a file count", () => {
+  const input: InputItem[] = [
+    { type: "text", text: "send this" },
+    { type: "file", name: "report.pdf", mediaType: "application/pdf", metadata: { marker: "1", size: "2048" } },
+  ];
+  const record: MutationOutboxRecord = {
+    ...outbox("mutation_1", "turn/queue", ""),
+    payload: { ref: "ref_a", input, clientMutationId: "mutation_1" },
+    optimisticDisplay: { method: "turn/queue", input },
+  };
+  expect(reconcilePendingEntries("ref_a", [record], model(), NOTHING_SUBMITTED_HERE, UNATTRIBUTED_ONLY)).toEqual([
+    expect.objectContaining({ id: "mutation_1", text: "send this", imageCount: 0, fileCount: 1 }),
+  ]);
+  expect(outboxRecordPreview(record)).toMatchObject({ text: "send this", imageCount: 0, fileCount: 1 });
+});
+
+test("a carried consumed queue row keeps its file count", () => {
+  const [entry] = reconcilePendingEntries(
+    "ref_a",
+    [],
+    model({ queue: { revision: 1, depth: 0, ids: [] } }),
+    NOTHING_SUBMITTED_HERE,
+    UNATTRIBUTED_ONLY,
+    [
+      {
+        entryId: "q1",
+        clientMutationId: "m9",
+        text: "",
+        textComplete: true,
+        imageCount: 0,
+        fileCount: 2,
+        skillNames: [],
+        commandNames: [],
+      },
+    ],
+  );
+  expect(entry).toMatchObject({ id: "q1", fileCount: 2 });
+});
+
 test("sorts known-createdAt entries first, ascending, with unknown-createdAt after them", () => {
   const late = { ...outbox("mutation_30", "turn/steer", "late"), createdAt: 30 };
   const early = { ...outbox("mutation_10", "turn/steer", "early"), createdAt: 10 };
@@ -520,6 +587,7 @@ function entry(over: Partial<PendingTurnEntry> = {}): PendingTurnEntry {
     method: "send",
     text: "hello",
     imageCount: 0,
+    fileCount: 0,
     skillNames: [],
     state: "submitting",
     source: "outbox",

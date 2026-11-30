@@ -495,7 +495,7 @@ test("an empty exited follow-up supports keyboard focus through its controls and
   fake.on("model/list", () => ({ data: [{ provider: "openai", model: "gpt-5.5" }] }));
   await user.click(textarea());
   await user.tab();
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Attach image" }));
+  expect(document.activeElement).toBe(screen.getByTestId("composer-attach"));
   await user.tab();
   expect(document.activeElement).toBe(screen.getByTestId("model-switch-trigger"));
   await user.keyboard("{Enter}");
@@ -1318,7 +1318,7 @@ test("each control's spoken name is its bare verb - no chord glyphs in the name 
   act(() => replaceEditorText(textarea(), "draft"));
   expect(screen.getByRole("button", { name: "Send" })).toBe(submitButton());
   expect(screen.getByRole("button", { name: "Steer" })).toBe(steerButton());
-  expect(screen.getByRole("button", { name: "Attach image" })).toBe(screen.getByTestId("composer-attach"));
+  expect(screen.getByRole("button", { name: "Attach files" })).toBe(screen.getByTestId("composer-attach"));
 });
 
 // The boxed <kbd> runs are gone from inside the buttons - three nested boxes

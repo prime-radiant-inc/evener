@@ -4,6 +4,7 @@
 // reconnect with backoff. Unlike the legacy client's fixed 250ms retry, it
 // backs off exponentially up to a cap.
 
+import { estimatedInputAttachmentBytes, inputHasFileItems } from "./composerInput";
 import {
   CODE_INVALID_REQUEST,
   ConnectionClosedError,
@@ -14,8 +15,9 @@ import {
 } from "./errors";
 import { decodeHistoryServingResponse } from "./historyServing";
 import { isPlainObject } from "./plainObject";
+import { COMPOSER_METHODS } from "./state/mutation/composerMethods";
 import type { WebSocketLike } from "./transport";
-import type { AnyNotification, InitializeResponse, MethodName, MethodTypes } from "./types.gen";
+import type { AnyNotification, InitializeResponse, InputItem, MethodName, MethodTypes } from "./types.gen";
 
 export type { AnyNotification };
 
@@ -157,6 +159,32 @@ const METHOD_TIMEOUT_POLICIES: Partial<Record<MethodName, MethodTimeoutPolicy>> 
   "thread/start": { timeoutMs: START_REQUEST_TIMEOUT_MS, retireSocketOnDefaultTimeout: false },
 };
 
+// Uploading staged bytes takes longer than an ordinary RPC. A request that
+// carries a file, or more than this many attachment bytes in total, gets the
+// upload budget; a small image-only send keeps the ordinary one.
+export const ATTACHMENT_UPLOAD_TIMEOUT_MS = 60_000;
+export const ATTACHMENT_UPLOAD_THRESHOLD_BYTES = 4 * 1024 * 1024;
+
+const ATTACHMENT_UPLOAD_METHODS: ReadonlySet<MethodName> = new Set<MethodName>([
+  "thread/start",
+  COMPOSER_METHODS.send,
+  COMPOSER_METHODS.steer,
+  COMPOSER_METHODS.queue,
+  COMPOSER_METHODS.drain,
+]);
+
+/** The deadline an attachment-bearing request needs beyond its method policy,
+ * or undefined when the request carries no upload. */
+export function attachmentUploadTimeoutMs(method: MethodName, params: unknown): number | undefined {
+  if (!ATTACHMENT_UPLOAD_METHODS.has(method)) return undefined;
+  const input = isPlainObject(params) && Array.isArray(params.input) ? (params.input as InputItem[]) : undefined;
+  if (input === undefined) return undefined;
+  if (inputHasFileItems(input) || estimatedInputAttachmentBytes(input) > ATTACHMENT_UPLOAD_THRESHOLD_BYTES) {
+    return ATTACHMENT_UPLOAD_TIMEOUT_MS;
+  }
+  return undefined;
+}
+
 function defaultSocketFactory(url: string): WebSocketLike {
   // The DOM WebSocket type is structurally richer than WebSocketLike (its
   // event objects carry many more fields), so TS can't verify the assignment
@@ -183,6 +211,9 @@ interface PendingRequest {
   resolve: (result: unknown) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  /** Absolute clock deadline while this request carries staged attachment bytes,
+   * so the application heartbeat waits for a ping queued behind a large upload. */
+  uploadDeadlineAt?: number;
 }
 
 const INITIALIZE_RESPONSE_KEYS = ["serverInfo", "protocolVersion", "sourceId", "features"] as const;
@@ -202,7 +233,13 @@ const FEATURE_KEYS = [
   "directoryComplete",
   "auth",
 ] as const;
-const FEATURE_OPTIONAL_KEYS = ["transcriptDisplaySettings", "keybindingsSettings", "threadStartIdempotency"] as const;
+const FEATURE_OPTIONAL_KEYS = [
+  "transcriptDisplaySettings",
+  "keybindingsSettings",
+  "threadStartIdempotency",
+  "fileInput",
+  "mutationStatusV1",
+] as const;
 
 function hasExactKeys(
   value: Record<string, unknown>,
@@ -281,10 +318,7 @@ export function decodeInitializeResponse(value: unknown): InitializeResponse {
 export class AppwireClient {
   private readonly url: string;
   private readonly socketFactory: (url: string) => WebSocketLike;
-  // Heartbeat/reconnect scheduling here is timer-based (setTimeout), not
-  // timestamp-based, so `now` is unused; kept for callers that want a
-  // controllable clock for other purposes (e.g. future timestamp-stamped
-  // telemetry) without changing this constructor's shape.
+  // Clock used to bound heartbeat waits behind in-flight attachment uploads.
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly clientInfo: { name: string; version: string };
@@ -538,9 +572,16 @@ export class AppwireClient {
     if (!socket) {
       return Promise.reject(new Error(`AppwireClient: cannot call "${method}"; not connected`));
     }
-    // Explicit caller timeoutMs overrides any per-method policy in METHOD_TIMEOUT_POLICIES.
+    // Explicit caller timeoutMs overrides any per-method policy in
+    // METHOD_TIMEOUT_POLICIES. The attachment budget raises a policy deadline
+    // (never lowers it) for a request that carries staged bytes.
     const timeoutPolicy = METHOD_TIMEOUT_POLICIES[method];
-    const timeoutMs = opts?.timeoutMs ?? timeoutPolicy?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const configuredTimeoutMs = timeoutPolicy?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const uploadTimeoutMs = attachmentUploadTimeoutMs(method, params);
+    const timeoutMs =
+      opts?.timeoutMs ??
+      (uploadTimeoutMs === undefined ? configuredTimeoutMs : Math.max(configuredTimeoutMs, uploadTimeoutMs));
+    const uploadDeadlineAt = uploadTimeoutMs === undefined ? undefined : this.now() + timeoutMs;
     const id = this.nextId++;
     return new Promise<MethodTypes[M]["result"]>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -561,7 +602,12 @@ export class AppwireClient {
         }
         reject(new RequestTimeoutError(`AppwireClient: "${method}" timed out after ${timeoutMs}ms`));
       }, timeoutMs);
-      this.pending.set(id, { resolve: resolve as (result: unknown) => void, reject, timer });
+      this.pending.set(id, {
+        resolve: resolve as (result: unknown) => void,
+        reject,
+        timer,
+        ...(uploadDeadlineAt !== undefined ? { uploadDeadlineAt } : {}),
+      });
       try {
         socket.send(JSON.stringify({ id, method, params }));
       } catch (err) {
@@ -867,11 +913,22 @@ export class AppwireClient {
   // Request timeouts are not a liveness signal either: they measure a
   // handler's latency, and a silent drop is already caught within
   // HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS of the last frame received.
+  private heartbeatTimeoutMs(): number {
+    const now = this.now();
+    let timeoutMs = HEARTBEAT_TIMEOUT_MS;
+    for (const entry of this.pending.values()) {
+      if (entry.uploadDeadlineAt !== undefined) {
+        timeoutMs = Math.max(timeoutMs, entry.uploadDeadlineAt - now);
+      }
+    }
+    return timeoutMs;
+  }
+
   private sendHeartbeat(): void {
     if (this.connectionState !== "ready") return;
     const socket = this.socket;
     if (!socket) return;
-    this.request("ping", {}, { timeoutMs: HEARTBEAT_TIMEOUT_MS }).catch(() => {
+    this.request("ping", {}, { timeoutMs: this.heartbeatTimeoutMs() }).catch(() => {
       // Ignore rejections caused by an unrelated disconnect that already
       // moved the socket on: only retire it if this ping's own socket is still
       // the live one.

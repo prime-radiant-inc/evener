@@ -224,7 +224,7 @@ test("raw HTML is neutralized", async () => {
 test("binary file preserves filename and human size notice", async () => {
   respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
   renderDoc("out/blob.bin");
-  expect(await screen.findByText("Binary file not shown")).toBeTruthy();
+  expect(await screen.findByTestId("empty-state")).toBeTruthy();
   expect(screen.getByText(/blob\.bin \(2 KiB\)/)).toBeTruthy();
 });
 test("truncated file preserves the 512 KiB cap, true total and partial content", async () => {
@@ -234,7 +234,7 @@ test("truncated file preserves the 512 KiB cap, true total and partial content",
   });
   renderDoc("logs/huge.log");
   expect(await screen.findByText("partial head")).toBeTruthy();
-  expect(screen.getByText("Truncated")).toBeTruthy();
+  expect(screen.getByTestId("doc-truncated-notice")).toBeTruthy();
   expect(screen.getByText("Showing the first 512 KiB of 2 MiB.")).toBeTruthy();
 });
 test("untruncated file shows no truncation notice", async () => {
@@ -781,3 +781,110 @@ function hydrateThreadForTest(at: string): ThreadModel {
     cwd: at,
   } as ThreadModel;
 }
+
+// A composer upload lives outside every served root and carries its own
+// absolute stage target. Restoring it must bind that target directly, even on
+// a remote session whose snapshot advertises no scratch directory at all.
+test("a restored attached document reads its staged target on a remote session without a scratch root", async () => {
+  respond("staged upload bytes");
+  workspaceStore.getState().openPane("doc", {
+    session: ref,
+    path: "upload.bin",
+    root: "attached",
+    attachedTarget: "/scratch/uploads/upload.bin",
+    kind: "file",
+  });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected a document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  expect(await screen.findByText("staged upload bytes")).toBeTruthy();
+  expect(screen.queryByTestId("empty-state")).toBeNull();
+  expect(requests.map((url) => url.searchParams.get("path"))).toEqual(["/scratch/uploads/upload.bin"]);
+});
+
+// A restored attached document whose upload target did not survive (an older
+// persisted pane, a cleared scratch directory) has no bytes to ask for. It
+// reports the file unavailable instead of waiting on a fetch forever.
+test("a restored attached document with no target reports the file unavailable", async () => {
+  workspaceStore.getState().openPane("doc", { session: ref, path: "gone.bin", root: "attached", kind: "file" });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected a document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  expect(await screen.findByTestId("empty-state")).toBeTruthy();
+  expect(requests).toEqual([]);
+});
+
+function captureDownloadAnchors() {
+  const anchors: HTMLAnchorElement[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    anchors.push(this);
+  });
+  return anchors;
+}
+
+function expectDownloadAnchor(anchor: HTMLAnchorElement, path: string, name: string) {
+  const url = new URL(anchor.getAttribute("href") ?? "", "http://fixture");
+  expect(url.pathname).toBe("/doc/file");
+  expect(url.searchParams.get("format")).toBe("download");
+  expect(url.searchParams.get("session")).toBe(ref);
+  expect(url.searchParams.get("path")).toBe(path);
+  expect(anchor.getAttribute("download")).toBe(name);
+}
+
+test("a local binary file offers whole-file downloads from the body and the header", async () => {
+  ref = "local:document";
+  respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
+  renderDoc("out/blob.bin");
+  expect(await screen.findByTestId("doc-download-inline")).toBeTruthy();
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(screen.getByTestId("doc-download-inline"));
+  fireEvent.click(screen.getByTestId("doc-download-header"));
+
+  expect(anchors).toHaveLength(2);
+  for (const anchor of anchors) expectDownloadAnchor(anchor, "/work/a/out/blob.bin", "blob.bin");
+});
+
+test("a local truncated file offers the whole-file download beside its preview", async () => {
+  ref = "local:document";
+  respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
+    "X-Doc-Truncated": "true",
+    "X-Doc-Total-Size": `${2 * 1024 * 1024}`,
+  });
+  renderDoc("logs/huge.log");
+  expect(await screen.findByTestId("doc-truncated-notice")).toBeTruthy();
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(screen.getByTestId("doc-download-inline"));
+
+  expect(anchors).toHaveLength(1);
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/logs/huge.log", "huge.log");
+});
+
+test("a remote binary preview never offers the local-only download", async () => {
+  respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
+  renderDoc("out/blob.bin");
+  expect(await screen.findByTestId("empty-state")).toBeTruthy();
+  expect(screen.queryByTestId("doc-download-inline")).toBeNull();
+  expect(screen.queryByTestId("doc-download-header")).toBeNull();
+});
+
+test("a local image's header downloads its original whole-file bytes", async () => {
+  ref = "local:document";
+  renderDoc("out/pic.png", "image");
+  await loadImage();
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(screen.getByTestId("doc-download-header"));
+
+  expect(anchors).toHaveLength(1);
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/pic.png", "pic.png");
+});

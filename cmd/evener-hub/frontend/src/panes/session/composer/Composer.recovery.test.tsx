@@ -1,3 +1,4 @@
+import "../../../testing/cloneableBlob";
 import type { InputItem } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -237,8 +238,19 @@ test.each(["automatic", "Edit message"] as const)(
       const persisted = await storage.getRecovery(recovered.clientMutationId);
       expect(persisted?.composerText).toBe(expectedComposerText);
       const expectedPersistedInput = [
-        { type: "text", text: expectedComposerText },
-        { type: "image", mediaType: "image/png", data: "AQID", name: "proof.png" },
+        { type: "text", text: expectedComposerText.replace("[image 1]", "(attached image 1: proof.png)") },
+        {
+          type: "image",
+          mediaType: "image/png",
+          name: "proof.png",
+          metadata: expect.objectContaining({
+            marker: "1",
+            size: "3",
+            contentSha:
+              "27864cc5219a951a7a6e52b8c8dddf6981d098da1658d96258c870b2c88dfbcb51841aea172a28bafa6a79731165584677066045c959ed0f9929688d04defc29",
+            attachmentRefId: expect.any(String),
+          }),
+        },
         { type: "skill", name: "plugin:visible" },
       ];
       const expectedSubmittedInput = [
@@ -249,13 +261,15 @@ test.each(["automatic", "Edit message"] as const)(
               ? "Use /plugin:visible, then /plugin:visible; /unselected (attached image 1: proof.png)"
               : "Current work\n\nUse /plugin:visible, then /plugin:visible; /unselected (attached image 1: proof.png)",
         },
-        { type: "image", mediaType: "image/png", data: "AQID", name: "proof.png" },
+        { type: "image", mediaType: "image/png", data: "AQID", name: "proof.png", metadata: { marker: "1" } },
         { type: "skill", name: "plugin:visible" },
       ];
       // Recovery edits keep marker anchors; only composerMutationIntent translates
       // them to attachment prose at submission (threads.ts's boundary contract).
-      expect(persisted?.payload.input).toEqual(expectedPersistedInput);
-      expect(persisted?.optimisticDisplay).toEqual({ method: "turn/start", input: expectedPersistedInput });
+      expect(persisted?.payload.input).toMatchObject(expectedPersistedInput);
+      // Staged bytes live on the record's attachments, not inline in the payload.
+      expect(JSON.stringify(persisted?.payload)).not.toContain('"data"');
+      expect(persisted?.optimisticDisplay).toMatchObject({ method: "turn/start", input: expectedPersistedInput });
       expect(persisted?.attachments).toHaveLength(1);
       expect(persisted?.attachments[0]).toMatchObject({ marker: 1, name: "proof.png", mediaType: "image/png" });
       expect(await persisted?.attachments[0]?.blob.arrayBuffer()).toEqual(new Uint8Array([1, 2, 3]).buffer);
@@ -446,9 +460,9 @@ test("a losing cross-tab recovered send does not issue a second request", async 
     (record) => record.clientMutationId !== peerResend?.clientMutationId,
   );
   expect(composed?.clientMutationId).not.toBe(recovered.clientMutationId);
-  expect(composed?.payload.input).toEqual([
+  expect(composed?.payload.input).toMatchObject([
     { type: "text", text: "edit me (attached image 1: proof.png)" },
-    { type: "image", mediaType: "image/png", data: "AQID", name: "proof.png" },
+    { type: "image", name: "proof.png", metadata: expect.objectContaining({ marker: "1" }) },
   ]);
   expect(await storage.listRecovery("ref_a")).toHaveLength(0);
   otherTab.close();

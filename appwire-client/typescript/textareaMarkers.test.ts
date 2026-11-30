@@ -1,6 +1,18 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import { insertMarker, markerPattern, markerText, reconcileMarkerRanges, stripMarker } from "./textareaMarkers";
+import {
+  adoptedMarkerRanges,
+  attachmentMarkerPattern,
+  attachmentMarkerRanges,
+  insertMarker,
+  markerPattern,
+  markerRemovalSplice,
+  markerText,
+  reconcileMarkerRanges,
+  stripMarker,
+  stripMarkerAt,
+  validMarkerRanges,
+} from "./textareaMarkers";
 
 test("markerText renders the literal [image N] placeholder", () => {
   expect(markerText(1)).toBe("[image 1]");
@@ -116,5 +128,103 @@ test("an exact splice shifts an untouched marker past text inserted at its own s
   // before the marker, so the marker survives, shifted by the insertion.
   expect(reconcileMarkerRanges(before, after, ranges, 7, 2, { start: 0, end: 0, insertedLength: 9 })).toEqual([
     { marker: 1, start: 9, end: 18 },
+  ]);
+});
+
+// --- kind-qualified markers -------------------------------------------------
+// A file marker is a distinct literal from an image marker with the same
+// number, so every scan, removal, validation and adoption decision carries
+// the kind.
+
+test("markerText renders [file N] for kind file and keeps image as the default", () => {
+  expect(markerText(1, "file")).toBe("[file 1]");
+  expect(markerText(2, "image")).toBe("[image 2]");
+  expect(markerText(3)).toBe("[image 3]");
+});
+
+test("markerPattern keeps matching only [image N]", () => {
+  expect("[file 2]".match(markerPattern())).toBeNull();
+  const found = Array.from("[image 1][file 2][image 3]".matchAll(markerPattern()), (match) => Number(match[1]));
+  expect(found).toEqual([1, 3]);
+});
+
+test("attachmentMarkerPattern captures kind and digits for both markers", () => {
+  const matches = Array.from("[image 1][file 2]".matchAll(attachmentMarkerPattern()), (match) => [match[1], match[2]]);
+  expect(matches).toEqual([
+    ["image", "1"],
+    ["file", "2"],
+  ]);
+});
+
+test("attachmentMarkerRanges parses mixed kinds with their exact spans", () => {
+  expect(attachmentMarkerRanges("[image 1][file 2]")).toEqual([
+    { kind: "image", marker: 1, start: 0, end: 9 },
+    { kind: "file", marker: 2, start: 9, end: 17 },
+  ]);
+  expect(attachmentMarkerRanges("[image] [file 2] [File 3]")).toEqual([{ kind: "file", marker: 2, start: 8, end: 16 }]);
+});
+
+test("stripMarker removes the literal of the requested kind only", () => {
+  expect(stripMarker("[image 1][file 1]", 0, 1).value).toBe("[file 1]");
+  expect(stripMarker("[image 1][file 1]", 0, 1, "file").value).toBe("[image 1]");
+  expect(stripMarker("[image 1][file 1]", 0, 1, "image").value).toBe("[file 1]");
+});
+
+test("markerRemovalSplice finds the requested kind's literal", () => {
+  expect(markerRemovalSplice("[image 1][file 1]", 1, "file")).toEqual({ start: 9, end: 17, insertedLength: 0 });
+  expect(markerRemovalSplice("[file 1]", 1)).toBeUndefined();
+});
+
+test("stripMarkerAt removes only the exact kind-and-number occurrence", () => {
+  const text = "[image 1][file 1]";
+  expect(stripMarkerAt(text, 0, { kind: "file", marker: 1, start: 9, end: 17 }).value).toBe("[image 1]");
+  // The same span spelled as an image marker is not this range's literal.
+  expect(stripMarkerAt(text, 0, { kind: "image", marker: 1, start: 9, end: 17 }).value).toBe(text);
+});
+
+test("validMarkerRanges keeps a range only where its own kind's literal sits", () => {
+  const text = "[image 1][file 1]";
+  expect(
+    validMarkerRanges(text, [
+      { kind: "image", marker: 1, start: 0, end: 9 },
+      { kind: "file", marker: 1, start: 9, end: 17 },
+    ]),
+  ).toEqual([
+    { kind: "image", marker: 1, start: 0, end: 9 },
+    { kind: "file", marker: 1, start: 9, end: 17 },
+  ]);
+  expect(validMarkerRanges(text, [{ kind: "file", marker: 1, start: 0, end: 9 }])).toEqual([]);
+  // An omitted kind means image, and this span spells a file marker.
+  expect(validMarkerRanges(text, [{ marker: 1, start: 9, end: 17 }])).toEqual([]);
+});
+
+test("reconcileMarkerRanges shifts a file range and preserves its kind", () => {
+  const before = "[file 1]";
+  const after = "x[file 1]";
+  expect(
+    reconcileMarkerRanges(before, after, [{ kind: "file", marker: 1, start: 0, end: 8 }], 0, 8, {
+      start: 0,
+      end: 0,
+      insertedLength: 1,
+    }),
+  ).toEqual([{ kind: "file", marker: 1, start: 1, end: 9 }]);
+});
+
+test("adoptedMarkerRanges reads a legacy bare number as an image marker only", () => {
+  expect(adoptedMarkerRanges("[image 1][file 1]", [1], undefined)).toEqual([{ marker: 1, start: 0, end: 9 }]);
+  expect(adoptedMarkerRanges("[file 1]", [1], undefined)).toEqual([]);
+});
+
+test("adoptedMarkerRanges preserves explicit kind-qualified ranges alongside the legacy list", () => {
+  const fileRange = { kind: "file" as const, marker: 1, start: 9, end: 17 };
+  expect(adoptedMarkerRanges("[image 1][file 1]", [], [fileRange])).toEqual([fileRange]);
+  // The bare number names the image at 0-9; the explicit range names the file.
+  expect(adoptedMarkerRanges("[image 1][file 1]", [1], [fileRange])).toEqual([
+    { marker: 1, start: 0, end: 9 },
+    fileRange,
+  ]);
+  // An explicit image range already locates the legacy number.
+  expect(adoptedMarkerRanges("[image 1]", [1], [{ kind: "image", marker: 1, start: 0, end: 9 }])).toEqual([
+    { kind: "image", marker: 1, start: 0, end: 9 },
   ]);
 });

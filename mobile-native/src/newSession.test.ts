@@ -1425,6 +1425,84 @@ describe("idempotent thread/start with clientMutationId", () => {
 		}
 	});
 
+	it("retries a saved pre-upgrade markerless photo launch under its original mutation ID and returns the existing session", async () => {
+		const { database, storage } = sqliteStorage();
+		try {
+			const originalId = "saved-photo-launch-mutation-id";
+			storage().write("hub-a", {
+				source: "local",
+				cwd: "/project",
+				prompt: "Look: [image 1]",
+				harness: "",
+				model: null,
+				reasoning: "",
+				manager: false,
+				launchOverrides: {},
+				images: [{ id: "image-a", marker: 1, name: "sample.png", mediaType: "image/png", data: "AQID" }],
+				unconfirmed: true,
+				clientMutationId: originalId,
+			});
+
+			// Simulate a hub that already accepted the pre-upgrade markerless
+			// photo thread/start under originalId and hashes the canonical input.
+			const canonical = (value: unknown): string =>
+				JSON.stringify(value, (_key, v) =>
+					v && typeof v === "object" && !Array.isArray(v)
+						? Object.fromEntries(
+								Object.keys(v as Record<string, unknown>)
+									.sort()
+									.map((k) => [k, (v as Record<string, unknown>)[k]]),
+							)
+						: v,
+				);
+			const preUpgradeInput = [
+				{ type: "text", text: "Look: (attached image 1: sample.png)" },
+				{ type: "image", name: "sample.png", mediaType: "image/png", data: "AQID" },
+			];
+			const sentStarts: Array<{ clientMutationId?: string; input?: unknown }> = [];
+			const retryService = createNewSessionService(
+				capableClient(async (method, params) => {
+					if (method === "thread/start") {
+						const startParams = params as { clientMutationId?: string; input?: unknown };
+						sentStarts.push(startParams);
+						if (
+							startParams.clientMutationId === originalId &&
+							canonical(startParams.input) === canonical(preUpgradeInput)
+						) {
+							return {
+								thread: { id: "t-existing", evener: { ref: "local:t-existing" } },
+								turn: { id: "turn_1", status: "inProgress" },
+							};
+						}
+						throw new WireError("mutation ID already used for another payload", -32600, {
+							clientMutationId: startParams.clientMutationId,
+							mutationOutcome: "notAccepted",
+							retryDisposition: "none",
+						});
+					}
+					return { data: [] };
+				}),
+			);
+
+			const reopened = createNewSessionStore("hub-a", storage);
+			reopened.getState().bind(retryService);
+			expect(reopened.getState().unconfirmedCreation).toBe(true);
+			expect(reopened.getState().startMayRepeat()).toBe(false);
+
+			const outcome = await reopened.getState().submit();
+			expect(outcome).toMatchObject({ status: "created", thread: { evener: { ref: "local:t-existing" } } });
+			expect(sentStarts).toEqual([
+				expect.objectContaining({
+					clientMutationId: originalId,
+					input: preUpgradeInput,
+				}),
+			]);
+			expect(storage().read("hub-a")).toBeNull();
+		} finally {
+			database.close();
+		}
+	});
+
 	it("clears clientMutationId on draft edits, model-list changes, host switches, notAccepted, and blocked errors", async () => {
 		const { database, storage } = sqliteStorage();
 		try {

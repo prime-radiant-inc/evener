@@ -3,11 +3,18 @@
 import { expect, test } from "vitest";
 import {
   buildComposerInput,
+  buildDehydratedComposerInput,
+  buildDehydratedInput,
   buildInput,
+  CLIENT_ATTACHMENT_METADATA_KEYS,
+  estimatedInputAttachmentBytes,
   formatQuoteBlock,
+  inputHasFileItems,
   mergeDraftText,
   reconcileComposerMentions,
+  stripClientAttachmentMetadata,
 } from "./composerInput";
+import type { InputItem } from "./types.gen";
 
 // Skill names reach buildInput from drafts, recovery records and queue
 // projections. Any of those can carry a stray space, an empty string or a
@@ -164,4 +171,149 @@ test("preserves complete repeated labels at shifted nonBMP UTF-16 offsets", () =
   expect(reconcileComposerMentions(before, "😀 /skillExtra /skill", mentions)).toEqual([
     { kind: "skill", name: "skill", offset: "😀 /skillExtra ".length },
   ]);
+});
+
+// --- unified attachment input builders -------------------------------------
+// Every attachment item carries its editing marker in `metadata.marker`; a
+// dehydrated item omits the bytes and carries the client-only identity keys
+// in metadata until the wire hydration boundary strips them.
+
+test("buildInput emits images and files with their marker metadata", () => {
+  const input = buildInput("see", [
+    { marker: 1, kind: "image", mediaType: "image/png", data: "AQID", name: "one.png" },
+    { marker: 2, kind: "file", mediaType: "text/csv", data: "YSxi", name: "old.csv" },
+  ]);
+
+  expect(input).toEqual([
+    { type: "text", text: "see" },
+    { type: "image", mediaType: "image/png", data: "AQID", name: "one.png", metadata: { marker: "1" } },
+    { type: "file", mediaType: "text/csv", data: "YSxi", name: "old.csv", metadata: { marker: "2" } },
+  ]);
+});
+
+test("buildInput trims a file name and falls back to 'file' when it is blank", () => {
+  const input = buildInput("", [
+    { marker: 1, kind: "file", mediaType: "text/csv", data: "AQID", name: "  old.csv  " },
+    { marker: 2, kind: "file", mediaType: "application/octet-stream", data: "", name: "   " },
+  ]);
+
+  expect(input.map((item) => item.name)).toEqual(["old.csv", "file"]);
+  expect(input.map((item) => item.type)).toEqual(["file", "file"]);
+});
+
+test("buildInput treats an omitted kind as an image and defaults nothing else", () => {
+  const input = buildInput("", [{ marker: 3, mediaType: "image/png", data: "AQID" }]);
+
+  expect(input).toEqual([{ type: "image", mediaType: "image/png", data: "AQID", metadata: { marker: "3" } }]);
+});
+
+test("buildComposerInput translates both marker kinds before building the wire input", () => {
+  const input = buildComposerInput("[file 1] and [image 2]", [
+    { marker: 1, kind: "file", mediaType: "text/csv", data: "AQID", name: "old.csv" },
+    { marker: 2, kind: "image", mediaType: "image/png", data: "AQID", name: "chart.png" },
+  ]);
+
+  expect(input[0]).toEqual({ type: "text", text: "(attached file 1: old.csv) and (attached image 2: chart.png)" });
+  expect(input.filter((item) => item.type === "file")).toEqual([
+    { type: "file", mediaType: "text/csv", data: "AQID", name: "old.csv", metadata: { marker: "1" } },
+  ]);
+  expect(input.filter((item) => item.type === "image")).toEqual([
+    { type: "image", mediaType: "image/png", data: "AQID", name: "chart.png", metadata: { marker: "2" } },
+  ]);
+});
+
+test("buildDehydratedInput omits data and writes the client identity into metadata", () => {
+  const input = buildDehydratedInput("[image 1]", [
+    {
+      marker: 1,
+      kind: "image",
+      mediaType: "image/png",
+      data: "AQID",
+      name: "one.png",
+      size: 3,
+      contentSha: "abc",
+      attachmentRefId: "ref-1",
+    },
+    { marker: 2, kind: "file", mediaType: "text/csv", data: "YSxi", name: "old.csv", size: 3 },
+  ]);
+
+  expect(input).toEqual([
+    { type: "text", text: "[image 1]" },
+    {
+      type: "image",
+      mediaType: "image/png",
+      name: "one.png",
+      metadata: { marker: "1", attachmentRefId: "ref-1", contentSha: "abc", size: "3" },
+    },
+    { type: "file", mediaType: "text/csv", name: "old.csv", metadata: { marker: "2", size: "3" } },
+  ]);
+  for (const item of input) expect("data" in item).toBe(false);
+});
+
+test("buildDehydratedComposerInput translates markers and still omits bytes", () => {
+  const input = buildDehydratedComposerInput("[file 1]", [
+    { marker: 1, kind: "file", mediaType: "text/csv", data: "AQID", name: "old.csv", size: 3 },
+  ]);
+
+  expect(input).toEqual([
+    { type: "text", text: "(attached file 1: old.csv)" },
+    { type: "file", mediaType: "text/csv", name: "old.csv", metadata: { marker: "1", size: "3" } },
+  ]);
+});
+
+test("CLIENT_ATTACHMENT_METADATA_KEYS names the three client-only keys", () => {
+  expect([...CLIENT_ATTACHMENT_METADATA_KEYS]).toEqual(["attachmentRefId", "contentSha", "size"]);
+});
+
+test("stripClientAttachmentMetadata removes client-only keys, preserves marker, and drops empty metadata", () => {
+  const input: InputItem[] = [
+    { type: "text", text: "hi" },
+    {
+      type: "image",
+      mediaType: "image/png",
+      data: "AQID",
+      metadata: { marker: "1", attachmentRefId: "r", contentSha: "c", size: "3" },
+    },
+    { type: "file", mediaType: "text/csv", data: "", name: "x", metadata: { marker: "2" } },
+    { type: "file", name: "y" },
+    { type: "image", metadata: { attachmentRefId: "r2" } },
+  ];
+
+  expect(stripClientAttachmentMetadata(input)).toEqual([
+    { type: "text", text: "hi" },
+    { type: "image", mediaType: "image/png", data: "AQID", metadata: { marker: "1" } },
+    { type: "file", mediaType: "text/csv", data: "", name: "x", metadata: { marker: "2" } },
+    { type: "file", name: "y" },
+    { type: "image" },
+  ]);
+  // The caller's own record is not mutated.
+  expect(input[1]?.metadata).toEqual({ marker: "1", attachmentRefId: "r", contentSha: "c", size: "3" });
+});
+
+test("inputHasFileItems reports whether the input carries a file item", () => {
+  expect(inputHasFileItems(undefined)).toBe(false);
+  expect(inputHasFileItems([{ type: "image", mediaType: "image/png", data: "AQID" }])).toBe(false);
+  expect(
+    inputHasFileItems([
+      { type: "text", text: "hi" },
+      { type: "file", name: "x" },
+    ]),
+  ).toBe(true);
+});
+
+test("estimatedInputAttachmentBytes counts attachment bytes, preferring metadata size", () => {
+  expect(estimatedInputAttachmentBytes(undefined)).toBe(0);
+  expect(
+    estimatedInputAttachmentBytes([
+      { type: "text", text: "not counted" },
+      { type: "image", mediaType: "image/png", data: "AQID" },
+      { type: "file", mediaType: "text/csv", data: "YQ==" },
+    ]),
+  ).toBe(4);
+  expect(
+    estimatedInputAttachmentBytes([
+      { type: "file", mediaType: "text/csv", metadata: { marker: "1", size: "1048576" } },
+      { type: "image", mediaType: "image/png", metadata: { marker: "2", size: "not a number" } },
+    ]),
+  ).toBe(1048576);
 });

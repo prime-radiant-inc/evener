@@ -153,6 +153,7 @@ const ITEM_MODEL_KEYS = new Set([
   "exitCode",
   "images",
   "outputImages",
+  "files",
   "status",
   "source",
   "reasoningSummaries",
@@ -252,6 +253,18 @@ export function validItem(value: unknown): value is CachedSessionItem {
     );
   if (value.images !== undefined && !validImages(value.images)) return false;
   if (value.outputImages !== undefined && !validImages(value.outputImages)) return false;
+  const validFiles = (files: unknown): boolean =>
+    Array.isArray(files) &&
+    files.every(
+      (file) =>
+        isRecord(file) &&
+        hasOnlyKeys(file, WIRE_FIELD_KEYS.AttachedFile) &&
+        typeof file.name === "string" &&
+        ["mediaType", "sha", "path"].every((key) => file[key] === undefined || typeof file[key] === "string") &&
+        isNonNegativeInteger(file.size) &&
+        (file.marker === undefined || isNonNegativeInteger(file.marker)),
+    );
+  if (value.files !== undefined && !validFiles(value.files)) return false;
   if (
     value.pendingText !== undefined &&
     (!Array.isArray(value.pendingText) || !value.pendingText.every((part) => typeof part === "string"))

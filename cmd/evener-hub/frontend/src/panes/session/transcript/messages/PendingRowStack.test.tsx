@@ -6,6 +6,7 @@
 // a blank composed body. The durable families' Session-level journeys are
 // pinned in Session.transcript.test.tsx and the Composer suites; this file
 // pins the component's own pure rendering rules.
+import "../../../../testing/cloneableBlob";
 import { formatElapsed, WireError } from "@evener/appwire-client";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
@@ -48,6 +49,7 @@ const ENTRY = (state: PendingTurnEntry["state"], createdAt?: number): PendingTur
   method: "steer",
   text: "hi",
   imageCount: 0,
+  fileCount: 0,
   skillNames: [],
   state,
   source: "optimistic",
@@ -1079,4 +1081,108 @@ test("a busy retry refuses through aria-disabled and never drops focus", async (
   );
   void rerender;
   void fake;
+});
+
+// A foreign text+file queue row: the wire's FileCounts (FIFO-aligned with
+// Texts) is the only thing that says this row carries files - this client
+// holds no family record for another client's entry. The restore seam carries
+// text only, so Edit's cancel half would destroy a file no local copy can
+// restore; the row must refuse it exactly as an image-bearing row does.
+test("a foreign text+file queued row refuses its Edit through the wire's file counts", async () => {
+  const fake = connectFakeClient();
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      evener: {
+        ref: "ref_a",
+        mutationStateAuthoritative: true,
+        capabilities: CAPABILITIES,
+        queue: {
+          revision: 1,
+          depth: 1,
+          ids: ["q_txt_file"],
+          texts: ["review the draft"],
+          preview: ["review the draft"],
+          fileCounts: [1],
+        },
+      },
+    }),
+  );
+  await threadsStore.getState().ensureThread("ref_a");
+  render(<PendingRowStack ref="ref_a" />);
+  const rows = screen.getAllByTestId("user-message-item");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.textContent?.includes("review the draft")).toBe(true);
+  const edit = screen.getByRole("button", { name: "Edit message" });
+  expect(edit.getAttribute("aria-disabled")).toBe("true");
+});
+
+// A promotion's optimistic input is the promoted row's display composition,
+// and the projection's steering arm reads it while the promotion is in
+// flight. A file-bearing row whose input drops its file would zero the merged
+// row's file count for exactly the window in which Edit must stay refused.
+// The promotion carries the merged row's file through the wire payload, so
+// the row it becomes still describes the attachment it owns.
+test("a text-and-file queued row carries its file through promotion", async () => {
+  const fake = connectFakeClient();
+  const storage = new MutationOutboxIndexedDB();
+  const queued = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    threadId: "thr_ref_a",
+    method: "turn/queue",
+    payload: { ref: "ref_a", input: [{ type: "text", text: "review the draft" }] },
+    attachments: [],
+    optimisticDisplay: {
+      method: "turn/queue",
+      input: [
+        { type: "text", text: "review the draft" },
+        { type: "file", mediaType: "application/pdf", name: "notes.pdf", data: "AQID" },
+      ],
+    },
+  });
+  await storage.markAttempted(queued.clientMutationId);
+  storage.close();
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      evener: {
+        ref: "ref_a",
+        mutationStateAuthoritative: true,
+        capabilities: CAPABILITIES,
+        queue: {
+          revision: 1,
+          depth: 1,
+          ids: ["q1"],
+          clientMutationIds: [queued.clientMutationId],
+          texts: ["review the draft"],
+          preview: ["review the draft"],
+        },
+      },
+    }),
+  );
+  let promoted = false;
+  fake.on("turn/promoteQueuedAsSteer", () => {
+    promoted = true;
+    throw new Error("daemon never answers this press: the durable intent is what this test reads");
+  });
+  await refreshPendingTurnsProjection("ref_a");
+  await flushPendingTurnsProjectionForTests();
+  await threadsStore.getState().ensureThread("ref_a");
+  render(<PendingRowStack ref="ref_a" />);
+  // The row's own file count refuses Edit even though the queue wire says
+  // nothing about files: the merged projection still holds the composition.
+  expect(screen.getByRole("button", { name: "Edit message" }).getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Steer now" }));
+  await waitFor(() => expect(promoted).toBe(true));
+  const persisted = new MutationOutboxIndexedDB();
+  const promoteRecord = (await persisted.listOutbox("ref_a")).find(
+    (record) => record.method === "turn/promoteQueuedAsSteer",
+  );
+  persisted.close();
+  expect(promoteRecord).toBeDefined();
+  const display = promoteRecord?.optimisticDisplay as { input: readonly unknown[] } | undefined;
+  expect(display?.input).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "text", text: "review the draft" }),
+      expect.objectContaining({ type: "file", mediaType: "application/pdf", name: "notes.pdf" }),
+    ]),
+  );
 });

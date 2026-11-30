@@ -17,7 +17,7 @@ export interface DocumentKey {
 	/** Which of the session's two served roots holds it. Absent means the
 	 * session's working directory, the only root this store knew before
 	 * agents filed reports in the retained artifacts directory. */
-	root?: "artifacts" | "scratch";
+	root?: "artifacts" | "scratch" | "attached";
 }
 
 export interface ReadingPosition {

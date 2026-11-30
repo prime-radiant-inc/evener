@@ -93,3 +93,32 @@ test("leaves near-miss marker syntax alone", () => {
 
   expect(translateAttachmentMarkers(original, [{ marker: 1, name: "a.png" }])).toBe(original);
 });
+
+// --- unified image and file markers -----------------------------------------
+// A file marker names a file attachment and an image marker names an image
+// attachment; a literal whose kind does not match stays verbatim.
+
+test("translates mixed file and image markers to their own kind and name", () => {
+  const text = "[file 1] and [image 2]";
+
+  expect(
+    translateAttachmentMarkers(text, [
+      { marker: 1, kind: "file", name: "old.csv" },
+      { marker: 2, kind: "image", name: "chart.png" },
+    ]),
+  ).toBe("(attached file 1: old.csv) and (attached image 2: chart.png)");
+});
+
+test("leaves a marker verbatim when the staged attachment has a different kind", () => {
+  expect(translateAttachmentMarkers("[file 2]", [{ marker: 2, kind: "image", name: "chart.png" }])).toBe("[file 2]");
+  expect(translateAttachmentMarkers("[image 1]", [{ marker: 1, kind: "file", name: "old.csv" }])).toBe("[image 1]");
+});
+
+test("keeps an omitted kind on a staged attachment as an image", () => {
+  expect(translateAttachmentMarkers("[image 1]", [{ marker: 1, name: "a.png" }])).toBe("(attached image 1: a.png)");
+  expect(translateAttachmentMarkers("[file 1]", [{ marker: 1, name: "a.png" }])).toBe("[file 1]");
+});
+
+test("omits the name clause for an unnamed file marker", () => {
+  expect(translateAttachmentMarkers("[file 1]", [{ marker: 1, kind: "file" }])).toBe("(attached file 1)");
+});

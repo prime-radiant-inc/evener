@@ -1,23 +1,34 @@
-// useAttachments orchestrates the composer's staged-image pipeline (parity-
-// m5-composer.md §G, contracts §Attachments): validate against the package's
-// attachmentLimits, reserve a marker + splice it into the composer text
-// synchronously (before any async work - test-composer-image-markers.js's
-// own "pending: true" contract), decode + encode one at a time via
-// encodeImage.ts, then settle the item in place with its authoritative
-// mediaType. By default the bag belongs to the mounted composer. A caller can
-// supply an in-memory store to retain the bag and its encode continuations
-// across remounts. Image bytes never go through localStorage.
+// useAttachments orchestrates the composer's staged-attachment pipeline
+// (parity-m5-composer.md §G, contracts §Attachments): validate against the
+// package's attachmentLimits, classify each pick as an image or an ordinary
+// file, reserve a marker + splice it into the composer text synchronously
+// (before any async work - test-composer-image-markers.js's own "pending: true"
+// contract), then settle one at a time. Images decode + encode via
+// encodeImage.ts and keep the encoded bytes; files keep their raw File bytes
+// and are hashed. An image the decoder refuses settles as a file when its
+// source fits the file caps. By default the bag belongs to the mounted
+// composer. A caller can supply an in-memory store to retain the bag and its
+// continuations across remounts. Bytes never go through localStorage.
 import {
+  type AttachmentKind,
+  admissionRejection,
+  attachmentMarkerKey,
+  attachmentMarkerRanges,
   type ComposerMention,
+  classifyAttachmentKind,
   type ImageMarkerRange,
   insertMarker,
+  isRasterImageMediaType,
   MAX_ATTACHMENT_BYTES,
-  MAX_SOURCE_BYTES,
+  MAX_ATTACHMENTS,
+  MAX_FILE_BYTES,
+  MAX_IMAGE_SOURCE_BYTES,
   MAX_SOURCE_PIXELS,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+  MAX_TOTAL_FILE_BYTES,
   markerText,
   nextComposerImageMarker,
-  type RejectableFile,
-  rejectionReason,
+  parseAttachmentMarkerKey,
   stripMarker,
   stripMarkerAt,
   type TextSplice,
@@ -25,19 +36,87 @@ import {
 import { type SetStateAction, useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import type { InputAttachment } from "../../../../stores/threads";
-import { spelledImageMarkers } from "../submitProtocol";
+import { snapshotBlob, type WebInputAttachment } from "../../../../stores/attachmentHydration";
 import { encodeImage, ImageEncodeError } from "./encodeImage";
 
-const MAX_SOURCE_MB = Math.round(MAX_SOURCE_BYTES / (1024 * 1024));
 const MAX_SOURCE_MEGAPIXELS = Math.floor(MAX_SOURCE_PIXELS / 1_000_000);
 const MAX_ATTACHMENT_MB = Math.round(MAX_ATTACHMENT_BYTES / (1024 * 1024));
+const MAX_FILE_MB = Math.round(MAX_FILE_BYTES / (1024 * 1024));
+const MAX_IMAGE_SOURCE_MB = Math.round(MAX_IMAGE_SOURCE_BYTES / (1024 * 1024));
+const MAX_TOTAL_FILE_MB = Math.round(MAX_TOTAL_FILE_BYTES / (1024 * 1024));
+const MAX_TOTAL_ATTACHMENT_MB = Math.round(MAX_TOTAL_ATTACHMENT_BYTES / (1024 * 1024));
 
-function preDecodeRejection(file: RejectableFile, reservedCount: number): string | undefined {
-  const admission = rejectionReason({ name: file.name, type: file.type, size: 0 }, reservedCount);
-  if (admission) return admission;
-  if (file.size > MAX_SOURCE_BYTES) return `${file.name || "unknown"} (maximum ${MAX_SOURCE_MB} MB)`;
+interface StagingBudget {
+  fileBytes: number;
+  totalBytes: number;
+}
+
+function budgetOf(items: readonly PendingAttachment[]): StagingBudget {
+  let fileBytes = 0;
+  let totalBytes = 0;
+  for (const item of items) {
+    // Pending inline images still carry raw source bytes until encodeImage
+    // produces their wire-sized bytes, so only settled attachments and raw
+    // files count against the combined send budget.
+    if (item.pending && (item.kind ?? "image") === "image") continue;
+    const size = item.size ?? 0;
+    totalBytes += size;
+    if (item.kind === "file") fileBytes += size;
+  }
+  return { fileBytes, totalBytes };
+}
+
+function fileBudgetError(fileName: string, size: number, otherBudget: StagingBudget): string | undefined {
+  const name = fileName || "unknown";
+  if (size > MAX_FILE_BYTES) return `${name} (maximum ${MAX_FILE_MB} MB)`;
+  if (otherBudget.fileBytes + size > MAX_TOTAL_FILE_BYTES) return `${name} (maximum ${MAX_TOTAL_FILE_MB} MB of files)`;
+  if (otherBudget.totalBytes + size > MAX_TOTAL_ATTACHMENT_BYTES) {
+    return `${name} (maximum ${MAX_TOTAL_ATTACHMENT_MB} MB total)`;
+  }
   return undefined;
+}
+
+/** The kind a pick is staged as and, when it cannot be staged, the reason in
+ * the composer's words. Admission runs before any decode: a raster image is
+ * bounded by its source bytes (a camera photo may exceed the inline limit and
+ * still encode smaller), while a file is bounded by the file cap and the
+ * cumulative file budget. */
+function admissionFor(
+  file: File,
+  reservedCount: number,
+  budget: StagingBudget,
+): { kind: AttachmentKind; reason?: string } {
+  const kind = classifyAttachmentKind(file);
+  const name = file.name || "unknown";
+  switch (admissionRejection(file, reservedCount, budget)) {
+    case undefined:
+      break;
+    case "tooMany":
+      return { kind, reason: `${name} (maximum ${MAX_ATTACHMENTS} attachments)` };
+    case "tooLarge":
+      if (isRasterImageMediaType(file.type) && file.size > MAX_IMAGE_SOURCE_BYTES) {
+        return { kind, reason: `${name} (maximum ${MAX_IMAGE_SOURCE_MB} MB)` };
+      }
+      return { kind, reason: `${name} (maximum ${MAX_FILE_MB} MB)` };
+    case "totalFileTooLarge":
+      return { kind, reason: `${name} (maximum ${MAX_TOTAL_FILE_MB} MB total for files)` };
+    case "totalTooLarge":
+      return { kind, reason: `${name} (maximum ${MAX_TOTAL_ATTACHMENT_MB} MB total)` };
+    case "notImage":
+      return { kind, reason: name };
+  }
+  return { kind };
+}
+
+function mediaTypeForFile(file: File): string {
+  return file.type || "application/octet-stream";
+}
+
+function isFallbackEncodeFailure(error: unknown): error is ImageEncodeError {
+  return (
+    error instanceof ImageEncodeError &&
+    (error.code === "decodeFailed" || error.code === "tooManyPixels" || error.code === "tooLarge")
+  );
 }
 
 function encodeFailureMessage(fileName: string, error: unknown): string {
@@ -57,9 +136,21 @@ export interface PendingAttachment {
   marker: number;
   name: string;
   mediaType: string;
+  /** Omitted means "image", for recovered records written before files shared
+   * this pipeline. Every newly staged item names its kind. */
+  kind?: "image" | "file";
   width?: number;
   height?: number;
-  data?: string; // base64; undefined while pending === true
+  // Legacy inline bytes recovered from older records. Newly staged images
+  // keep `blob` (the encoded PNG/JPEG) and leave `data` undefined.
+  data?: string; // base64
+  // A recovered attachment's bytes come back as the durable record's Blob,
+  // not as base64: the record is the only holder of them, and the submit
+  // boundary stages that same Blob again rather than re-encoding it.
+  blob?: Blob;
+  size?: number;
+  contentSha?: string;
+  attachmentRefId?: string;
   pending: boolean;
 }
 
@@ -134,7 +225,7 @@ export interface TextEditor {
   /** Returns the tracked staged occurrence range for `marker` (if still in
    * text) and whether `marker` ever had positional provenance. Used so tile
    * removal and cleanup delete only the staged occurrence, preserving literals. */
-  stagedRangeFor?(marker: number): { range?: ImageMarkerRange; positioned: boolean };
+  stagedRangeFor?(marker: number, kind?: AttachmentKind): { range?: ImageMarkerRange; positioned: boolean };
 }
 
 export interface UseAttachmentsResult {
@@ -174,7 +265,7 @@ export interface UseAttachmentsResult {
    * composer. Never resets the marker counter - only clearSubmitted does,
    * and only when the result is empty (parity: removing the highest
    * marker still never reuses it). */
-  removeItem(marker: number): void;
+  removeItem(marker: number, kind?: AttachmentKind): void;
   /** Maps settled items to the InputAttachment shape stores/threads.ts
    * expects - marker/mediaType/data/name, dropping the UI-only width/height/
    * pending fields. The marker travels so the store can pair text and
@@ -182,7 +273,7 @@ export interface UseAttachmentsResult {
    * never sees it. Callers should only invoke this once hasPending is false
    * (nothing here defends against an in-flight item; the composer's own
    * submit-gating on hasPending is what prevents that). */
-  toInputAttachments(): InputAttachment[];
+  toInputAttachments(): WebInputAttachment[];
   /** Removes exactly the items whose marker is in `submittedMarkers` -
    * called after a successful send/steer/queue/drain with the marker set
    * from the snapshot taken at submit time, so anything staged WHILE that
@@ -196,7 +287,7 @@ export interface UseAttachmentsResult {
    * restart at 1 only when the result is empty (mirrors composer-
    * attachments.js's resetMarkerCounter, called only when
    * clearSubmittedComposerItems empties the list). */
-  clearSubmitted(submittedMarkers: Set<number>): void;
+  clearSubmitted(submittedKeys: ReadonlySet<string>): void;
 }
 
 export interface QueuedImageEncode {
@@ -224,17 +315,56 @@ export function createAttachmentStore() {
 
 export type AttachmentStore = ReturnType<typeof createAttachmentStore>;
 
+/** The attachments a composition persists, with whichever bytes it holds: a
+ * live tile carries a Blob, a legacy record may carry base64. A dataless item
+ * is not staged and never travels as one. */
+export function pendingToWebInputAttachments(
+  items: readonly {
+    marker: number;
+    kind?: AttachmentKind;
+    mediaType: string;
+    data?: string;
+    blob?: Blob;
+    size?: number;
+    contentSha?: string;
+    attachmentRefId?: string;
+    name?: string;
+  }[],
+): WebInputAttachment[] {
+  return items
+    .filter(
+      (item): item is (typeof items)[number] & ({ data: string } | { blob: Blob }) =>
+        item.data !== undefined || item.blob !== undefined,
+    )
+    .map((item) => ({
+      marker: item.marker,
+      ...(item.kind === undefined ? {} : { kind: item.kind }),
+      mediaType: item.mediaType,
+      ...(item.data === undefined ? {} : { data: item.data }),
+      ...(item.blob === undefined ? {} : { blob: item.blob }),
+      ...(item.size === undefined ? {} : { size: item.size }),
+      ...(item.contentSha === undefined ? {} : { contentSha: item.contentSha }),
+      ...(item.attachmentRefId === undefined ? {} : { attachmentRefId: item.attachmentRefId }),
+      ...(item.name === undefined ? {} : { name: item.name }),
+    }));
+}
+
 export function createAttachmentOperations(editor: TextEditor, store: AttachmentStore): UseAttachmentsResult {
   const setItems = (next: SetStateAction<PendingAttachment[]>) => {
     store.setState((state) => ({ items: typeof next === "function" ? next(state.items) : next }));
   };
-  const stripTrackedMarker = (text: string, cursor: number | undefined, marker: number) => {
+  const stripTrackedMarker = (
+    text: string,
+    cursor: number | undefined,
+    marker: number,
+    kind: AttachmentKind = "image",
+  ) => {
     if (editor.stagedRangeFor) {
-      const tracked = editor.stagedRangeFor(marker);
-      if (tracked.range) return stripMarkerAt(text, cursor, tracked.range);
+      const tracked = editor.stagedRangeFor(marker, kind);
+      if (tracked.range && (tracked.range.kind ?? "image") === kind) return stripMarkerAt(text, cursor, tracked.range);
       if (tracked.positioned) return { value: text, cursor };
     }
-    return stripMarker(text, cursor, marker);
+    return stripMarker(text, cursor, marker, kind);
   };
   // The marker high-water mark is deliberately NOT derived from items.length
   // (which shrinks on removal) - a plain ref persists across renders without
@@ -322,7 +452,7 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
   const renumberOff = (text: string, reserved: readonly number[] = []) => {
     // A marker the text spells is that text's own occurrence - whoever wrote
     // it, it is not an anchor this composer staged for this text.
-    const spelled = new Set(spelledImageMarkers(text));
+    const spelled = new Set(attachmentMarkerRanges(text).map((range) => range.marker));
     if (spelled.size === 0) return;
     const blocked = [...new Set([...reserved, ...reservedMarkersRef.current])];
     const items = store.getState().items;
@@ -353,36 +483,113 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
     nextMarkerRef.current = highWater;
   };
 
+  interface AcceptedStaging {
+    file: File;
+    marker: number;
+    token: symbol;
+    kind: AttachmentKind;
+  }
+
+  /** Removes one staged tile and its marker after its bytes could not be
+   * staged. When the gesture replaced a selection and every attachment in the
+   * batch failed, the replaced prose (and its atoms) comes back too. */
+  const discardStaged = (
+    token: symbol,
+    selectionBatch: {
+      text: string;
+      mentions: readonly ComposerMention[];
+      pending: number;
+      keepReplaced: boolean;
+    } | null,
+    message: string,
+    onRejected: (message: string) => void,
+  ) => {
+    if (selectionBatch) selectionBatch.pending -= 1;
+    const restoreBatch =
+      selectionBatch !== null && !selectionBatch.keepReplaced && selectionBatch.pending === 0 ? selectionBatch : null;
+    const currentItem = store.getState().items.find((item) => operationToken(item) === token);
+    if (currentItem) {
+      // The tile leaves the store before the strip's own write, so the save that
+      // write performs never names this marker as staged (see removeItem).
+      setItems((prev) => prev.filter((item) => operationToken(item) !== token));
+      const current = editor.read();
+      const stripped = stripTrackedMarker(
+        current.text,
+        current.cursor,
+        currentItem.marker,
+        currentItem.kind ?? "image",
+      );
+      const stripSplice = stripped.splice;
+      if (restoreBatch !== null && stripSplice) {
+        const restoredText =
+          stripped.value.slice(0, stripSplice.start) + restoreBatch.text + stripped.value.slice(stripSplice.start);
+        const baseCursor = stripped.cursor ?? current.cursor;
+        const restoredCursor = baseCursor >= stripSplice.start ? baseCursor + restoreBatch.text.length : baseCursor;
+        const restoredMentions =
+          restoreBatch.mentions.length > 0
+            ? restoreBatch.mentions.map((mention) => ({
+                ...mention,
+                offset: mention.offset + stripSplice.start,
+              }))
+            : undefined;
+        editor.write(
+          restoredText,
+          restoredCursor,
+          "cleanup",
+          {
+            start: stripSplice.start,
+            end: stripSplice.end,
+            insertedLength: restoreBatch.text.length,
+          },
+          restoredMentions,
+        );
+      } else {
+        editor.write(stripped.value, stripped.cursor ?? current.cursor, "cleanup", stripSplice);
+      }
+    }
+    onRejected(message);
+  };
+
   const ingestFiles = (files: File[], onRejected: (message: string) => void) => {
     const generation = generationRef.current;
     const rejections: string[] = [];
-    const accepted: { file: File; marker: number; token: symbol }[] = [];
-    // Reserved count starts at the CURRENT pending total and increments
-    // per accepted file within this same batch (matching
-    // reserveAttachmentItems's own running `reserved` counter) - a drop
-    // of 8 files at once must reject the 9th within that single batch,
-    // not just across separate gestures.
+    const accepted: AcceptedStaging[] = [];
+    // Reserved count starts at the CURRENT pending total and increments per
+    // accepted file within this same batch, so a drop of 8 files at once
+    // rejects the 9th within that single batch. The byte budget runs the same
+    // way: each accepted file's size counts against the batch's own cap before
+    // the next file is considered.
     let reservedCount = store.getState().items.length;
+    const budget = budgetOf(store.getState().items);
     for (const file of files) {
-      const reason = preDecodeRejection(file, reservedCount);
-      if (reason) {
-        rejections.push(reason);
+      const admission = admissionFor(file, reservedCount, budget);
+      if (admission.reason) {
+        rejections.push(admission.reason);
         continue;
       }
       reservedCount++;
+      if (admission.kind === "file") {
+        budget.fileBytes += file.size;
+        budget.totalBytes += file.size;
+      }
       nextMarkerRef.current = nextComposerImageMarker(
         editor.read().text,
         store.getState().items,
         nextMarkerRef.current,
         reservedMarkersRef.current,
       );
-      accepted.push({ file, marker: nextMarkerRef.current, token: Symbol("pending attachment") });
+      accepted.push({
+        file,
+        marker: nextMarkerRef.current,
+        token: Symbol("pending attachment"),
+        kind: admission.kind,
+      });
     }
 
     if (accepted.length > 0) {
-      // Spliced synchronously, in order, before any async decode - each
-      // sibling marker in the SAME batch chains off the cursor position
-      // the previous insertMarker call already advanced to.
+      // Spliced synchronously, in order, before any async work - each sibling
+      // marker in the SAME batch chains off the cursor position the previous
+      // insertMarker call already advanced to.
       let {
         text,
         selection: { start, end },
@@ -399,93 +606,192 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
       // an insertion directly before an adopted marker shares "[image " with
       // it, and the inference would retire that marker.
       const splice: TextSplice = { start, end, insertedLength: 0 };
-      const newItems: PendingAttachment[] = accepted.map(({ file, marker, token }) => {
-        const literal = markerText(marker);
+      const newItems: PendingAttachment[] = accepted.map(({ file, marker, token, kind }) => {
+        const literal = markerText(marker, kind);
         const edit = insertMarker(text, start, end, literal);
         text = edit.value;
         start = end = edit.cursor;
         splice.insertedLength += literal.length;
-        const item = { marker, name: file.name, mediaType: "image/png", pending: true };
+        const item: PendingAttachment = {
+          marker,
+          kind,
+          name: file.name,
+          mediaType: kind === "image" ? "image/png" : mediaTypeForFile(file),
+          size: file.size,
+          ...(kind === "file" ? { blob: file } : {}),
+          pending: true,
+        };
         operationTokens.set(item, token);
         return item;
       });
       setItems((prev) => [...prev, ...newItems]);
       // The text and the tile that backs its marker are one gesture, so the
       // persisted record is written once, AFTER the tile exists: the write
-      // carries the marker in stagedImageMarkers because the bytes are in the
+      // carries the marker in stagedImageRanges because the bytes are in the
       // store by then. Writing the text first would persist an anchor with no
       // provenance, and the store's own change notification would then depend
       // on a second write to repair it - which is the window a reload, or an
       // encode settling late, could read the wrong draft through.
       editor.write(text, start, undefined, splice);
 
-      for (const { file, token } of accepted) {
+      /** Whether this continuation was discarded (reset) or removed by the
+       * user while its bytes were being prepared. Consumes a pending removal. */
+      const discarded = (token: symbol): boolean => {
+        if (generationRef.current !== generation) return true;
+        return removedWhilePendingRef.current.delete(token);
+      };
+
+      const settle = (token: symbol, patch: Partial<PendingAttachment>): void => {
+        if (selectionBatch) selectionBatch.keepReplaced = true;
+        setItems((prev) =>
+          prev.map((item) => (operationToken(item) === token ? { ...item, ...patch, pending: false } : item)),
+        );
+      };
+
+      /** Rewrites one exact "[image N]" occurrence to "[file N]", preserving
+       * the prose on either side. The tracked range is preferred; an untracked
+       * literal is found by its own spelling. A user who deleted the marker
+       * leaves nothing to rewrite, which is not a failure. */
+      const rewriteImageMarkerAsFile = (marker: number): void => {
+        const oldLiteral = markerText(marker, "image");
+        const newLiteral = markerText(marker, "file");
+        const current = editor.read();
+        const tracked = editor.stagedRangeFor?.(marker, "image");
+        const trackedRange = tracked?.range;
+        const trackedIsImage =
+          trackedRange !== undefined &&
+          (trackedRange.kind ?? "image") === "image" &&
+          current.text.slice(trackedRange.start, trackedRange.end) === oldLiteral;
+        let start: number;
+        if (trackedIsImage) {
+          start = trackedRange.start;
+        } else if (tracked?.positioned) {
+          // Positional provenance without an intact image literal means the
+          // staged marker was edited or deleted; any "[image N]" left in the
+          // text is the user's own prose and must not be rewritten.
+          return;
+        } else {
+          start = current.text.indexOf(oldLiteral);
+        }
+        if (start < 0) return;
+        const end = start + oldLiteral.length;
+        const nextText = current.text.slice(0, start) + newLiteral + current.text.slice(end);
+        const nextCursor =
+          current.cursor >= end
+            ? current.cursor - oldLiteral.length + newLiteral.length
+            : current.cursor >= start
+              ? start + newLiteral.length
+              : current.cursor;
+        editor.write(nextText, nextCursor, undefined, { start, end, insertedLength: newLiteral.length });
+      };
+
+      for (const { file, kind, token } of accepted) {
         encodeQueueRef.current.push({
           generation,
           token,
           start: async () => {
+            if (kind === "file") {
+              // A file's read is its own failure class: snapshot the bytes once
+              // into an in-memory Blob while hashing so moving the disk-backed
+              // File later cannot break send-time hydration.
+              try {
+                const mediaType = mediaTypeForFile(file);
+                const { blob, contentSha } = await snapshotBlob(file, mediaType);
+                if (discarded(token)) return;
+                const size = Math.max(file.size, blob.size);
+                const liveOtherBudget = budgetOf(
+                  store.getState().items.filter((item) => operationToken(item) !== token),
+                );
+                const budgetFailure = fileBudgetError(file.name, size, liveOtherBudget);
+                if (budgetFailure !== undefined) {
+                  discardStaged(token, selectionBatch, budgetFailure, onRejected);
+                  return;
+                }
+                settle(token, {
+                  kind: "file",
+                  blob,
+                  mediaType,
+                  size,
+                  contentSha,
+                });
+              } catch {
+                if (discarded(token)) return;
+                discardStaged(token, selectionBatch, `${file.name || "unknown"} (could not read the file)`, onRejected);
+              }
+              return;
+            }
             try {
-              const { data, mediaType, width, height } = await encodeImage(file);
-              if (generationRef.current !== generation) return;
-              // Discarded before it settled (kata kt4j) - nothing left to update.
-              if (removedWhilePendingRef.current.delete(token)) return;
-              if (selectionBatch) selectionBatch.keepReplaced = true;
-              setItems((prev) =>
-                prev.map((item) =>
-                  operationToken(item) === token ? { ...item, data, mediaType, width, height, pending: false } : item,
-                ),
-              );
+              const { blob, contentSha, mediaType, width, height } = await encodeImage(file);
+              if (discarded(token)) return;
+              const otherBudget = budgetOf(store.getState().items.filter((item) => operationToken(item) !== token));
+              if (otherBudget.totalBytes + blob.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+                discardStaged(
+                  token,
+                  selectionBatch,
+                  `${file.name || "unknown"} (maximum ${MAX_TOTAL_ATTACHMENT_MB} MB total)`,
+                  onRejected,
+                );
+                return;
+              }
+              settle(token, {
+                kind: "image",
+                blob,
+                mediaType,
+                width,
+                height,
+                size: blob.size,
+                contentSha,
+              });
             } catch (error) {
-              if (generationRef.current !== generation) return;
-              // Same discard check as above - the user already removed this
-              // attachment, so its eventual decode failure is nothing to
-              // strip from the editor or tell them about.
-              if (removedWhilePendingRef.current.delete(token)) return;
-              if (selectionBatch) selectionBatch.pending -= 1;
-              const restoreBatch =
-                selectionBatch !== null && !selectionBatch.keepReplaced && selectionBatch.pending === 0
-                  ? selectionBatch
-                  : null;
+              if (discarded(token)) return;
+              // A raster image the decoder cannot handle can still travel as an
+              // ordinary file while it fits the file caps: the tile stays where
+              // it is and only its marker literal changes kind.
               const currentItem = store.getState().items.find((item) => operationToken(item) === token);
-              if (currentItem) {
-                // The tile leaves the store before the strip's own write, so the
-                // save that write performs never names this marker as staged
-                // (see removeItem).
-                setItems((prev) => prev.filter((item) => operationToken(item) !== token));
-                const current = editor.read();
-                const stripped = stripTrackedMarker(current.text, current.cursor, currentItem.marker);
-                const stripSplice = stripped.splice;
-                if (restoreBatch !== null && stripSplice) {
-                  const restoredText =
-                    stripped.value.slice(0, stripSplice.start) +
-                    restoreBatch.text +
-                    stripped.value.slice(stripSplice.start);
-                  const baseCursor = stripped.cursor ?? current.cursor;
-                  const restoredCursor =
-                    baseCursor >= stripSplice.start ? baseCursor + restoreBatch.text.length : baseCursor;
-                  const restoredMentions =
-                    restoreBatch.mentions.length > 0
-                      ? restoreBatch.mentions.map((mention) => ({
-                          ...mention,
-                          offset: mention.offset + stripSplice.start,
-                        }))
-                      : undefined;
-                  editor.write(
-                    restoredText,
-                    restoredCursor,
-                    "cleanup",
-                    {
-                      start: stripSplice.start,
-                      end: stripSplice.end,
-                      insertedLength: restoreBatch.text.length,
-                    },
-                    restoredMentions,
+              const otherBudget = budgetOf(store.getState().items.filter((item) => operationToken(item) !== token));
+              const fallback =
+                isFallbackEncodeFailure(error) &&
+                (currentItem?.kind ?? "image") === "image" &&
+                file.size <= MAX_FILE_BYTES &&
+                otherBudget.fileBytes + file.size <= MAX_TOTAL_FILE_BYTES &&
+                otherBudget.totalBytes + file.size <= MAX_TOTAL_ATTACHMENT_BYTES;
+              if (fallback && currentItem) {
+                try {
+                  const mediaType = mediaTypeForFile(file);
+                  const { blob, contentSha } = await snapshotBlob(file, mediaType);
+                  if (discarded(token)) return;
+                  const settledItem = store.getState().items.find((item) => operationToken(item) === token);
+                  if (!settledItem) return;
+                  // Recheck live budgets after snapshotting: a concurrent file,
+                  // settled image, or file growth on disk can exhaust a cap
+                  // before settlement.
+                  const size = Math.max(file.size, blob.size);
+                  const liveOtherBudget = budgetOf(
+                    store.getState().items.filter((item) => operationToken(item) !== token),
                   );
-                } else {
-                  editor.write(stripped.value, stripped.cursor ?? current.cursor, "cleanup", stripSplice);
+                  const budgetFailure = fileBudgetError(file.name, size, liveOtherBudget);
+                  if (budgetFailure !== undefined) {
+                    discardStaged(token, selectionBatch, budgetFailure, onRejected);
+                    return;
+                  }
+                  // The tile becomes a file BEFORE its marker is rewritten, so
+                  // the draft save the rewrite triggers names the occurrence as
+                  // a file's, not an image's.
+                  settle(token, {
+                    kind: "file",
+                    blob,
+                    mediaType,
+                    size,
+                    contentSha,
+                  });
+                  rewriteImageMarkerAsFile(settledItem.marker);
+                  return;
+                } catch {
+                  // Reading the source back failed too; fall through to the
+                  // ordinary failure path with the decode's own reason.
                 }
               }
-              onRejected(encodeFailureMessage(file.name, error));
+              discardStaged(token, selectionBatch, encodeFailureMessage(file.name, error), onRejected);
             }
           },
         });
@@ -502,13 +808,16 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
     }
   };
 
-  const removeItem = (marker: number) => {
+  const removeItem = (marker: number, kind?: AttachmentKind) => {
     // Recorded unconditionally, whether or not this item is still pending
     // (kata kt4j) - cheap and self-cleaning either way: a pending item's
     // own decode drains this entry the instant it settles (see
     // ingestFiles' .then/.catch above), and an already-settled item's
     // removal adds an entry no in-flight decode will ever consult again.
-    const removed = store.getState().items.find((item) => item.marker === marker);
+    const removed = store
+      .getState()
+      .items.find((item) => item.marker === marker && (kind === undefined || (item.kind ?? "image") === kind));
+    const removedKind = removed?.kind ?? kind ?? "image";
     if (removed) removedWhilePendingRef.current.add(operationToken(removed));
     // The tile leaves the store BEFORE the text write, so whichever save that
     // write performs already sees a composition without it. A save taken while
@@ -516,19 +825,19 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
     // the literal this strip leaves behind - a separate spelling the person
     // typed - would come back after a reload as a missing reference: a draft
     // needing no repair at all, refused.
-    setItems((prev) => prev.filter((item) => item.marker !== marker));
+    setItems((prev) => (removed === undefined ? prev : prev.filter((item) => item !== removed)));
     const current = editor.read();
-    const stripped = stripTrackedMarker(current.text, current.cursor, marker);
+    const stripped = stripTrackedMarker(current.text, current.cursor, marker, removedKind);
     editor.write(stripped.value, stripped.cursor ?? current.cursor, undefined, stripped.splice);
   };
 
-  const clearSubmitted = (submittedMarkers: Set<number>) => {
+  const clearSubmitted = (submittedKeys: ReadonlySet<string>) => {
     // Same ordering rule as removeItem: the items leave the store first, so the
     // writes below persist a composition that no longer carries them. A save
     // that still saw them would name their numbers as staged even though the
     // text it records no longer holds those occurrences.
     setItems((prev) => {
-      const next = prev.filter((item) => !submittedMarkers.has(item.marker));
+      const next = prev.filter((item) => !submittedKeys.has(attachmentMarkerKey(item.kind, item.marker)));
       if (next.length === 0) {
         // Restarting numbering at 1 lets a later attachment reuse marker 1.
         // Any retired marker still recorded in removedWhilePendingRef must not
@@ -544,13 +853,14 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
       }
       return next;
     });
-    if (submittedMarkers.size > 0) {
+    if (submittedKeys.size > 0) {
       // Each write describes one exact splice, so atoms between removed
       // markers retain their identities. Live editor refs update synchronously.
       // A marker already removed by a concurrent edit remains a safe no-op.
       let { text, cursor } = editor.read();
-      for (const marker of submittedMarkers) {
-        const stripped = stripTrackedMarker(text, cursor, marker);
+      for (const key of submittedKeys) {
+        const { kind, marker } = parseAttachmentMarkerKey(key);
+        const stripped = stripTrackedMarker(text, cursor, marker, kind);
         text = stripped.value;
         cursor = stripped.cursor ?? cursor;
         editor.write(text, cursor, "submission", stripped.splice);
@@ -558,12 +868,7 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
     }
   };
 
-  const toInputAttachments = (): InputAttachment[] => {
-    return store
-      .getState()
-      .items.filter((item): item is PendingAttachment & { data: string } => item.data !== undefined)
-      .map((item) => ({ marker: item.marker, mediaType: item.mediaType, data: item.data, name: item.name }));
-  };
+  const toInputAttachments = (): WebInputAttachment[] => pendingToWebInputAttachments(store.getState().items);
 
   const refusalReason = (): string | undefined =>
     store.getState().items.some((item) => item.pending) ? PENDING_ATTACHMENT_REFUSAL : undefined;

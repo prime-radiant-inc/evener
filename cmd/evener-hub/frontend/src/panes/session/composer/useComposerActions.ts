@@ -1,7 +1,8 @@
-import { type ComposerMention, NO_ACTIVE_TURN, sessionActionError } from "@evener/appwire-client";
+import { type ComposerMention, checkAttachmentCaps, NO_ACTIVE_TURN, sessionActionError } from "@evener/appwire-client";
 import { ownPendingSend } from "@evener/appwire-client/state/mutation";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { tellIPhoneHost } from "../../../shell/iPhoneHost";
+import { webAttachmentByteSize } from "../../../stores/attachmentHydration";
 import { controlsFor, liveThreadModel, pressLocalRecoveryFenced, pressRefusal } from "../../../stores/liveControls";
 import type { MutationRecoveryRecord } from "../../../stores/mutationOutbox";
 import {
@@ -50,7 +51,7 @@ import {
   pushUnbackedImageRefusal,
   selectionRefusal,
   submitDraftToStore,
-  unbackedImageMarkersIn,
+  unbackedAttachmentRangesIn,
   withRecoveryDestinationClaim,
 } from "./submitProtocol";
 
@@ -459,12 +460,31 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
     const submittedRevision = draftEditRevisionRef.current;
     const submittedDraftRevision = readDraftRevision(ref);
     const payload = attachments.toInputAttachments();
+    // The whole payload is measured before anything durable is written: a
+    // staged set that grew past a cap (several batches, a restore) must not
+    // ride a request the wire would refuse. The tiles stay so the person can
+    // remove one.
+    const capRejection = checkAttachmentCaps(
+      payload.map((item) => ({
+        kind: item.kind ?? "image",
+        size: webAttachmentByteSize(item),
+      })),
+    );
+    if (capRejection !== undefined) {
+      toasts.push("error", `Attachments can't be sent: ${capRejection}. Remove some and try again.`, "attachment-caps");
+      releaseRecoveryOperation();
+      return;
+    }
     // Every route passes here - Send and Queue from the composer, Steer and
     // drain from its own control, and a typed /queue or /steer which supplies
     // its own text - so the refusal lives at this one seam. An adopted anchor
     // with no image behind it would reach the model as literal text (#4826),
     // and the draft is kept because nothing below this point runs.
-    const unbacked = unbackedImageMarkersIn(submittedText, source.getSnapshot().adoptedImageMarkers);
+    const unbacked = unbackedAttachmentRangesIn(
+      submittedText,
+      submittedAdoptedImageRanges,
+      submittedAdoptedImageMarkers,
+    );
     if (unbacked.length > 0) {
       pushUnbackedImageRefusal("unbacked-image");
       releaseRecoveryOperation();
@@ -494,7 +514,11 @@ export function useComposerActions(source: ComposerSourceState, externalBusy = f
     // target that never advertised the capability keeps the draft and hears
     // why, instead of minting durable intent the wire would refuse.
     const refusal = selectionRefusal(
-      { skillNames: submittedSkillNames, commandNames: submittedCommandNames },
+      {
+        skillNames: submittedSkillNames,
+        commandNames: submittedCommandNames,
+        hasFiles: payload.some((item) => (item.kind ?? "image") === "file"),
+      },
       model.capabilities,
     );
     if (refusal) {

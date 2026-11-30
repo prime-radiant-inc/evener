@@ -1,3 +1,5 @@
+import "../../../testing/cloneableBlob";
+import { MAX_FILE_BYTES } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory } from "fake-indexeddb";
@@ -171,7 +173,9 @@ test("rejected oversized panorama over a selected inline slash command restores 
 
     selectEditorText(editor, before.length, (before + selected).length);
     const panorama = new File([new Uint8Array(16)], "panorama.jpg", { type: "image/jpeg" });
-    Object.defineProperty(panorama, "size", { value: 12 * 1024 * 1024 });
+    // Over the file cap but within the image source cap: a panoramic image
+    // still stages, and its decode failure cannot fall back to a file.
+    Object.defineProperty(panorama, "size", { value: MAX_FILE_BYTES + 1 });
     const dropzone = editor.closest("[data-dropzone]") ?? editor.parentElement!;
     fireEvent.drop(dropzone, { dataTransfer: { files: [panorama], items: [] } });
 
@@ -535,7 +539,7 @@ test("pasted image renders as a thumbnail tile with dimensions, remove button, a
   // named for the file it shows.
   const openButton = await screen.findByRole("button", { name: "View screenshot.png" });
   const thumbnail = openButton.querySelector("img") as HTMLImageElement;
-  expect(thumbnail.src).toMatch(/^data:image\/png;base64,/);
+  expect(thumbnail.src).toMatch(/^blob:/);
   // The trigger owns the tile's rounding: on touch the tile stops clipping so
   // the remove control can straddle its corner, so the button rounds and
   // clips itself through the widget API, not a tag selector in the tile CSS.
@@ -547,7 +551,7 @@ test("pasted image renders as a thumbnail tile with dimensions, remove button, a
   // Assert clicking the thumbnail opens the lightbox (before removing)
   await user.click(openButton);
   const lightboxImg = screen.getByRole("img", { name: "screenshot.png" }) as HTMLImageElement;
-  expect(lightboxImg.src).toMatch(/^data:image\/png;base64,/);
+  expect(lightboxImg.src).toMatch(/^blob:/);
 
   // Close the lightbox by clicking outside (Esc or backdrop)
   const dialogBackdrop = lightboxImg.parentElement?.parentElement;
@@ -635,6 +639,33 @@ test("focus on an attachment's remove button survives its decode settling (kata 
   expect(document.activeElement).toBe(removeButton);
 });
 
+test("focus on an attachment's remove button survives image-to-file fallback inside Composer", async () => {
+  let rejectEncode!: (error: Error) => void;
+  vi.spyOn(ImageEncoding, "encodeImage").mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectEncode = reject;
+      }),
+  );
+  await mountComposer("ref_a");
+
+  act(() => {
+    pastePngInto(textarea(), "shot.png");
+  });
+  const removeButton = screen.getByRole("button", { name: "Remove shot.png" });
+  act(() => removeButton.focus());
+  expect(document.activeElement).toBe(removeButton);
+
+  await act(async () => {
+    rejectEncode(new ImageEncoding.ImageEncodeError("tooLarge", "encoded image exceeds 8 MB limit"));
+    await Promise.resolve();
+  });
+
+  await waitFor(() => expect(textarea().textContent).toBe("[file 1]"));
+  expect(removeButton.isConnected).toBe(true);
+  expect(document.activeElement).toBe(removeButton);
+});
+
 // installFailingDecodeStub mirrors installCanvasStubs but rejects (via
 // Image.onerror) on a microtask, instead of resolving - so a test gets a
 // window between the synchronous marker-insertion and the decode's
@@ -679,7 +710,9 @@ test("a failed decode strips its marker while a selection is held, caret at that
   await user.click(editor);
 
   act(() => {
-    pastePngInto(editor);
+    // A decoded image over the file cap still stages (its source is within the
+    // image cap) but cannot fall back to a file, so the marker is stripped.
+    pastePngInto(editor, "shot.png", "", MAX_FILE_BYTES + 1);
     insertEditorTextAt(editor, 0, "keep ");
     insertEditorTextAt(editor, "keep [image 1]".length, " tail");
   });
@@ -707,7 +740,9 @@ test("typing synchronously after a paste whose decode later fails survives - the
   // synchronous JS, so this runs before the decode's microtask-deferred
   // rejection has any chance to fire.
   act(() => {
-    pastePngInto(textarea());
+    // As above: forcing the file fallback to be refused keeps this test on the
+    // marker-strip path.
+    pastePngInto(textarea(), "shot.png", "", MAX_FILE_BYTES + 1);
   });
   expect(textarea().textContent).toBe("[image 1]");
 
@@ -838,7 +873,7 @@ test("on Android, attach offers the picker and the camera, and only the camera c
   act(() => textarea().focus());
 
   const captures = await captureRequestedByEachChoice();
-  expect(captures).toHaveLength(2);
+  expect(captures).toHaveLength(3);
   expect(captures.filter((capture) => capture !== null)).toHaveLength(1);
 });
 
@@ -1527,6 +1562,69 @@ test("removing a staged tile leaves a surviving literal of the same number senda
   const call = second.fake.calls.find((candidate) => candidate.method === "turn/start");
   if (call === undefined) throw new Error("expected the literal to send");
   expect(call.params).toMatchObject({ input: [{ type: "text", text: " typed [image 1]" }] });
+});
+
+// A file anchor whose bytes did not come with the draft is refused exactly like
+// an image anchor: the request would name a file the model cannot read.
+test("an adopted file reference blocks Send until it is removed", async () => {
+  const user = userEvent.setup();
+  const ref = "ref_unbacked_file";
+  writeComposerDraft(ref, {
+    text: "read [file 1]",
+    skillNames: [],
+    stagedImageRanges: [{ kind: "file", marker: 1, start: 5, end: 13 }],
+  });
+  const fake = await mountComposer(ref);
+  fake.on("turn/start", (params) => ({
+    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
+    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+  }));
+  expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
+  await waitFor(() => expect(submitButton().disabled).toBe(true));
+
+  await user.click(screen.getByRole("button", { name: "Remove the reference" }));
+
+  await waitFor(() => expect(textarea().textContent).toBe("read "));
+  expect(screen.queryByTestId("composer-unbacked-image")).toBeNull();
+  await waitFor(() => expect(submitButton().disabled).toBe(false));
+
+  await user.click(submitButton());
+  await flushPendingTurnsProjectionForTests();
+  const call = fake.calls.find((candidate) => candidate.method === "turn/start");
+  if (call === undefined) throw new Error("expected the repaired draft to send");
+  expect(call.params).toMatchObject({ input: [{ type: "text", text: "read " }] });
+});
+
+// The same number, two kinds: only the file occurrence was staged by the
+// writer, so the typed "[image 1]" beside it is prose and must survive the
+// repair without ever being refused.
+test("an adopted file reference leaves the typed image literal of its number sendable", async () => {
+  const user = userEvent.setup();
+  const ref = "ref_unbacked_file_beside_image";
+  writeComposerDraft(ref, {
+    text: "[file 1] plus [image 1]",
+    skillNames: [],
+    stagedImageRanges: [{ kind: "file", marker: 1, start: 0, end: 8 }],
+  });
+  const fake = await mountComposer(ref);
+  fake.on("turn/start", (params) => ({
+    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
+    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+  }));
+  expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
+  await waitFor(() => expect(submitButton().disabled).toBe(true));
+
+  await user.click(screen.getByRole("button", { name: "Remove the reference" }));
+
+  await waitFor(() => expect(textarea().textContent).toBe(" plus [image 1]"));
+  expect(screen.queryByTestId("composer-unbacked-image")).toBeNull();
+  await waitFor(() => expect(submitButton().disabled).toBe(false));
+
+  await user.click(submitButton());
+  await flushPendingTurnsProjectionForTests();
+  const call = fake.calls.find((candidate) => candidate.method === "turn/start");
+  if (call === undefined) throw new Error("expected the repaired draft to send");
+  expect(call.params).toMatchObject({ input: [{ type: "text", text: " plus [image 1]" }] });
 });
 
 test("removing a staged tile when an identical literal sits before its marker preserves the literal", async () => {

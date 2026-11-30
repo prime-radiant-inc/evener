@@ -1,11 +1,11 @@
 import type { MutationReceipt, ThreadClearResponse, TurnQueueResponse } from "@evener/appwire-client";
 import { RequestTimeoutError, WireError } from "@evener/appwire-client";
-import { MutationDispatcher } from "@evener/appwire-client/state/mutation";
+import { HydrationError, MutationDispatcher } from "@evener/appwire-client/state/mutation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, test, vi } from "vitest";
-import type { MutationIntent, MutationOutboxRecord } from "./mutationOutbox";
+import type { MutationIntent, MutationOutboxRecord, MutationRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 
 function receipt(clientMutationId: string, disposition = "applied", projectionState = "reflected"): MutationReceipt {
@@ -28,6 +28,17 @@ function queueIntent(targetRef = "ref-a", text = "hello"): MutationIntent {
       expectedTurnId: "turn-a",
       input,
     },
+    attachments: [],
+    optimisticDisplay: { method: "turn/queue", input },
+  };
+}
+
+function queueIntentWithInput(input: Record<string, unknown>[], targetRef = "ref-a"): MutationIntent {
+  return {
+    targetRef,
+    threadId: "thread-a",
+    method: "turn/queue",
+    payload: { ref: targetRef, expectedTurnId: "turn-a", input },
     attachments: [],
     optimisticDisplay: { method: "turn/queue", input },
   };
@@ -1393,6 +1404,290 @@ describe("MutationDispatcher", () => {
 
     expect(await outbox.getOptimistic(record.clientMutationId)).toBeDefined();
     outbox.close();
+  });
+
+  describe("pre-attempt hydration", () => {
+    test("a permanent hydration failure on a fresh row rejects it and advances the FIFO", async () => {
+      const outbox = storage(new IDBFactory(), "hydrate-permanent-fresh", ["first", "second"]);
+      const first = await outbox.enqueueIntent(queueIntent("ref-a", "first"));
+      const second = await outbox.enqueueIntent(queueIntent("ref-a", "second"));
+      const events: string[] = [];
+      const originalMark = outbox.markAttempted.bind(outbox);
+      const markAttempted = vi.spyOn(outbox, "markAttempted");
+      const transferToRecovery = vi.spyOn(outbox, "transferToRecovery");
+      const client = new FakeClient();
+      client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId) }));
+      const dispatcher = new MutationDispatcher(outbox, {
+        getClient: () => client,
+        hydratePayload: async (record) => {
+          events.push(`hydrate:${record.clientMutationId}`);
+          if (record.clientMutationId === first.clientMutationId) {
+            throw new HydrationError("permanent", "attachment bytes missing");
+          }
+          return record.payload;
+        },
+      });
+      markAttempted.mockImplementation(async (id) => {
+        events.push(`mark:${id}`);
+        return originalMark(id);
+      });
+
+      await dispatcher.dispatchTargets(["ref-a"]);
+
+      // Hydration is the first thing that touches the row: the permanent
+      // failure is judged before any attempt evidence is written, and the
+      // second record still dispatches (the FIFO never deadlocks).
+      expect(events[0]).toBe(`hydrate:${first.clientMutationId}`);
+      expect(markAttempted.mock.calls.map(([id]) => id)).toEqual([second.clientMutationId]);
+      expect(transferToRecovery).toHaveBeenCalledWith(first.clientMutationId, "rejected", "attachment bytes missing", {
+        wireDeliveryUncertain: false,
+      });
+      expect(await outbox.getOutbox(first.clientMutationId)).toBeUndefined();
+      expect(await outbox.getRecovery(first.clientMutationId)).toMatchObject({
+        recoveryKind: "rejected",
+        recoveryReason: "attachment bytes missing",
+      });
+      expect(queueCalls(client).map((params) => params.clientMutationId)).toEqual([second.clientMutationId]);
+      outbox.close();
+    });
+
+    test("a permanent hydration failure on an already-attempted row leaves the wire uncertain", async () => {
+      const outbox = storage(new IDBFactory(), "hydrate-permanent-attempted", ["attempted"]);
+      const record = await outbox.enqueueIntent(queueIntent());
+      await outbox.markAttempted(record.clientMutationId);
+      const client = new FakeClient();
+      const dispatcher = new MutationDispatcher(outbox, {
+        getClient: () => client,
+        hydratePayload: async () => {
+          throw new HydrationError("permanent", "attachment bytes missing");
+        },
+      });
+
+      await dispatcher.dispatchTargets(["ref-a"]);
+
+      expect(client.calls).toEqual([]);
+      const recovery = await outbox.getRecovery(record.clientMutationId);
+      expect(recovery).toMatchObject({ recoveryKind: "rejected" });
+      expect((recovery as { wireDeliveryUncertain?: boolean })?.wireDeliveryUncertain).toBe(true);
+      outbox.close();
+    });
+
+    test("a permanent hydration failure on a wire-inherited row leaves the wire uncertain", async () => {
+      const outbox = storage(new IDBFactory(), "hydrate-permanent-inherited", ["original", "fresh"]);
+      const original = await outbox.enqueueIntent(queueIntent());
+      await outbox.markAttempted(original.clientMutationId);
+      await outbox.markUnknown(original.clientMutationId, "blockedUnknown");
+      const capture = await outbox.getOutboxWithStopEpoch(original.clientMutationId);
+      const minted = await outbox.mintRetryFromRow(original.clientMutationId, capture);
+      if (!minted) throw new Error("mint refused");
+      expect(minted.attempted).toBe(false);
+      expect(minted.payload.clientMutationId).toBe(original.clientMutationId);
+      const client = new FakeClient();
+      const dispatcher = new MutationDispatcher(outbox, {
+        getClient: () => client,
+        hydratePayload: async () => {
+          throw new HydrationError("permanent", "attachment bytes missing");
+        },
+      });
+
+      await dispatcher.dispatchTargets(["ref-a"]);
+
+      expect(client.calls).toEqual([]);
+      const recovery = await outbox.getRecovery(minted.clientMutationId);
+      expect((recovery as { wireDeliveryUncertain?: boolean })?.wireDeliveryUncertain).toBe(true);
+      outbox.close();
+    });
+
+    test("a transient hydration failure marks no attempt and stops the FIFO", async () => {
+      const outbox = storage(new IDBFactory(), "hydrate-transient", ["first", "second"]);
+      const first = await outbox.enqueueIntent(queueIntent("ref-a", "first"));
+      const second = await outbox.enqueueIntent(queueIntent("ref-a", "second"));
+      const markAttempted = vi.spyOn(outbox, "markAttempted");
+      const client = new FakeClient();
+      client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId) }));
+      const dispatcher = new MutationDispatcher(outbox, {
+        getClient: () => client,
+        hydratePayload: async () => {
+          throw new HydrationError("transient", "blob storage unavailable");
+        },
+      });
+
+      await dispatcher.dispatchTargets(["ref-a"]);
+
+      expect(markAttempted).not.toHaveBeenCalled();
+      expect(client.calls).toEqual([]);
+      expect(await outbox.getRecovery(first.clientMutationId)).toBeUndefined();
+      expect(await outbox.getOutbox(first.clientMutationId)).toMatchObject({ state: "submitting", attempted: false });
+      expect(await outbox.getOutbox(second.clientMutationId)).toMatchObject({ attempted: false });
+      outbox.close();
+    });
+  });
+
+  describe("evener/mutation/status reconnect settlement", () => {
+    function withMutationStatus(client: FakeClient): FakeClient {
+      const initialize = client.initializeResult;
+      if (!initialize) throw new Error("FakeClient has no initialize result");
+      client.scriptHandshake({ ...initialize, features: { ...initialize.features, mutationStatusV1: true } });
+      return client;
+    }
+
+    function acceptedImageRecord(): MutationIntent {
+      return queueIntentWithInput([
+        { type: "image", mediaType: "image/png", name: "shot.png", data: "AAAA", metadata: { marker: "1" } },
+      ]);
+    }
+
+    test("settles accepted copies by id when mutationStatusV1 is advertised", async () => {
+      const outbox = storage(new IDBFactory(), "status-ids", ["removed", "reflected", "pending"]);
+      const removed = await outbox.enqueueIntent(acceptedImageRecord());
+      const reflected = await outbox.enqueueIntent(acceptedImageRecord());
+      const pendingCopy = await outbox.enqueueIntent(acceptedImageRecord());
+      for (const record of [removed, reflected, pendingCopy]) {
+        await outbox.settleApplied(record.clientMutationId, { retainDisplayCopy: true });
+      }
+      const client = withMutationStatus(new FakeClient());
+      client.on("evener/mutation/status", (params) => ({
+        receipts: params.clientMutationIds.map((id) => ({
+          ...receipt(id, "replayed"),
+          projectionState:
+            id === removed.clientMutationId ? "removed" : id === reflected.clientMutationId ? "reflected" : "pending",
+        })),
+      }));
+      const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
+
+      await dispatcher.reconcileAcceptedCopies("ref-a", new Set());
+
+      expect(await outbox.getOptimistic(removed.clientMutationId)).toBeUndefined();
+      expect(await outbox.getOptimistic(reflected.clientMutationId)).toBeUndefined();
+      expect(await outbox.getOptimistic(pendingCopy.clientMutationId)).toBeDefined();
+      const statusCalls = client.calls.filter((call) => call.method === "evener/mutation/status");
+      expect(statusCalls).toHaveLength(1);
+      expect(statusCalls[0]?.params).toEqual({
+        ref: "ref-a",
+        clientMutationIds: [removed.clientMutationId, reflected.clientMutationId, pendingCopy.clientMutationId],
+      });
+      // No attachment bytes ride the status question, and no legacy replay
+      // ever reaches the turn verb.
+      expect(JSON.stringify(statusCalls[0]?.params)).not.toContain("AAAA");
+      expect(client.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
+      outbox.close();
+    });
+
+    test("batches status ids in chunks of at most 64", async () => {
+      const ids = Array.from({ length: 65 }, (_, index) => `m-${index}`);
+      const outbox = storage(new IDBFactory(), "status-chunks", ids);
+      for (const id of ids) {
+        const record = await outbox.enqueueIntent(queueIntentWithInput([{ type: "text", text: id }]));
+        expect(record.clientMutationId).toBe(id);
+        await outbox.settleApplied(record.clientMutationId, { retainDisplayCopy: true });
+      }
+      const client = withMutationStatus(new FakeClient());
+      client.on("evener/mutation/status", (params) => ({
+        receipts: params.clientMutationIds.map((id) => ({ ...receipt(id, "replayed"), projectionState: "pending" })),
+      }));
+      const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
+
+      await dispatcher.reconcileAcceptedCopies("ref-a", new Set());
+
+      const sizes = client.calls
+        .filter((call) => call.method === "evener/mutation/status")
+        .map((call) => (call.params as { clientMutationIds: string[] }).clientMutationIds.length);
+      expect(sizes).toEqual([64, 1]);
+      outbox.close();
+    });
+
+    test("without mutationStatusV1 it skips file records and hydrates image records before replay", async () => {
+      const outbox = storage(new IDBFactory(), "status-legacy", ["file", "image"]);
+      const fileRecord = await outbox.enqueueIntent(
+        queueIntentWithInput([
+          { type: "text", text: "send report" },
+          { type: "file", name: "report.pdf", mediaType: "application/pdf", metadata: { marker: "1" } },
+        ]),
+      );
+      const imageRecord = await outbox.enqueueIntent(
+        queueIntentWithInput([{ type: "image", mediaType: "image/png", name: "shot.png", metadata: { marker: "2" } }]),
+      );
+      for (const record of [fileRecord, imageRecord]) {
+        await outbox.settleApplied(record.clientMutationId, { retainDisplayCopy: true });
+      }
+      const hydrated = {
+        ref: "ref-a",
+        expectedTurnId: "turn-a",
+        clientMutationId: imageRecord.clientMutationId,
+        input: [{ type: "image", mediaType: "image/png", name: "shot.png", data: "AAAA", metadata: { marker: "2" } }],
+      };
+      const hydratePayload = vi.fn(async (_record: MutationRecord) => hydrated);
+      const client = new FakeClient();
+      client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId, "replayed") }));
+      const dispatcher = new MutationDispatcher(outbox, { getClient: () => client, hydratePayload });
+
+      await dispatcher.reconcileAcceptedCopies("ref-a", new Set());
+
+      expect(client.calls.filter((call) => call.method === "evener/mutation/status")).toEqual([]);
+      expect(hydratePayload).toHaveBeenCalledTimes(1);
+      expect(hydratePayload.mock.calls[0]?.[0]).toMatchObject({ clientMutationId: imageRecord.clientMutationId });
+      const replay = queueCalls(client);
+      expect(replay).toEqual([hydrated]);
+      expect(await outbox.getOptimistic(fileRecord.clientMutationId)).toBeDefined();
+      expect(await outbox.getOptimistic(imageRecord.clientMutationId)).toBeUndefined();
+      outbox.close();
+    });
+
+    test("a method-not-found status reply falls back to legacy hydration and replay", async () => {
+      const outbox = storage(new IDBFactory(), "status-method-not-found", ["image"]);
+      const imageRecord = await outbox.enqueueIntent(
+        queueIntentWithInput([{ type: "image", mediaType: "image/png", name: "shot.png", metadata: { marker: "2" } }]),
+      );
+      await outbox.settleApplied(imageRecord.clientMutationId, { retainDisplayCopy: true });
+      const hydrated = {
+        ref: "ref-a",
+        expectedTurnId: "turn-a",
+        clientMutationId: imageRecord.clientMutationId,
+        input: [{ type: "image", mediaType: "image/png", name: "shot.png", data: "AAAA", metadata: { marker: "2" } }],
+      };
+      const hydratePayload = vi.fn(async (_record: MutationRecord) => hydrated);
+      const client = withMutationStatus(new FakeClient());
+      client.on("evener/mutation/status", () => {
+        throw new WireError("method not found", -32601, { evenerErrorInfo: "methodNotFound" });
+      });
+      client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId, "replayed", "removed") }));
+      const dispatcher = new MutationDispatcher(outbox, { getClient: () => client, hydratePayload });
+
+      await dispatcher.reconcileAcceptedCopies("ref-a", new Set());
+
+      expect(client.calls.filter((call) => call.method === "evener/mutation/status")).toHaveLength(1);
+      expect(hydratePayload).toHaveBeenCalledTimes(1);
+      expect(queueCalls(client)).toEqual([hydrated]);
+      expect(await outbox.getOptimistic(imageRecord.clientMutationId)).toBeUndefined();
+      outbox.close();
+    });
+
+    test("a later chunk's method-not-found keeps the earlier chunk's failure", async () => {
+      const ids = Array.from({ length: 65 }, (_, index) => `m-${index}`);
+      const outbox = storage(new IDBFactory(), "status-late-method-not-found", ids);
+      for (const id of ids) {
+        const record = await outbox.enqueueIntent(queueIntentWithInput([{ type: "text", text: id }]));
+        await outbox.settleApplied(record.clientMutationId, { retainDisplayCopy: true });
+      }
+      let calls = 0;
+      const client = withMutationStatus(new FakeClient());
+      client.on("evener/mutation/status", () => {
+        calls += 1;
+        if (calls === 1) throw new WireError("journal unavailable", -32603);
+        throw new WireError("method not found", -32601, { evenerErrorInfo: "methodNotFound" });
+      });
+      const hydratePayload = vi.fn(async (_record: MutationRecord) => ({ ref: "ref-a", input: [] }));
+      const dispatcher = new MutationDispatcher(outbox, { getClient: () => client, hydratePayload });
+
+      await expect(dispatcher.reconcileAcceptedCopies("ref-a", new Set())).rejects.toThrow(
+        "accepted-copy replay failed",
+      );
+
+      // The failed first chunk must not fall back to the legacy replay path.
+      expect(hydratePayload).not.toHaveBeenCalled();
+      expect(queueCalls(client)).toEqual([]);
+      outbox.close();
+    });
   });
 
   // A queue intent submitted WHILE the drain is in flight lands on the

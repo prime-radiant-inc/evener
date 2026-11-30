@@ -39,6 +39,7 @@ function entry(overrides: Partial<PendingTurnEntry> = {}): PendingTurnEntry {
     method: "send",
     text: "continue",
     imageCount: 0,
+    fileCount: 0,
     skillNames: [],
     state: "submitting",
     source: "outbox",

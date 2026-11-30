@@ -10,10 +10,10 @@ import { chordLabel } from "../../../widgets";
 export const STEER_RECOVERY_FENCED_REASON = "Steer isn't available until this session is resumed";
 
 // Why a Steer press is refused while the draft names an adopted anchor this
-// composer holds no image for: Send refuses the same draft, so steering it
+// composer holds no bytes for: Send refuses the same draft, so steering it
 // would carry the anchor to the model as literal text by a second route. Both
 // Steer surfaces state this rather than accepting a press that goes nowhere.
-export const STEER_UNBACKED_IMAGE_REASON = "Remove the missing image reference before steering";
+export const STEER_UNBACKED_IMAGE_REASON = "Remove the missing attachment reference before steering";
 
 // The same fence in the pending rows' vocabulary: their daemon-queue actions
 // (Steer now, Edit, Remove) refuse as a family, so the reason names the

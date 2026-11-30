@@ -116,6 +116,55 @@
   background: var(--surface-1);
 }
 
+/* The file tile's contents fill the same box the thumbnail would, so a staged
+ * file looks like a staged attachment rather than a separate control group. */
+.fileTileBody {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-half);
+  width: 100%;
+  height: 100%;
+  padding: var(--space-1);
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--surface-1);
+  color: var(--ink-mid);
+  text-align: center;
+}
+
+.fileExt {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-ui);
+  color: var(--ink-hi);
+}
+
+.fileName {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fileSize {
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-ui);
+  color: var(--ink-low);
+}
+
+.filePending {
+  width: var(--space-1);
+  height: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--ink-low);
+}
+
 .dimensionsOverlay {
   position: absolute;
   bottom: 0;

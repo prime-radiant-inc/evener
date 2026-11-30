@@ -311,7 +311,7 @@ export type Routes = {
 		path: string;
 		/** Set for a document the session filed in a retained root
 		 * (artifacts, scratch). */
-		root?: "artifacts" | "scratch";
+		root?: "artifacts" | "scratch" | "attached";
 		blockIndex: number;
 		blockHash: string;
 		/** The words the comment is on: a selection, or its block's words. */
@@ -342,7 +342,7 @@ type ReviewSheetParams = {
 	messageSessionRef?: string;
 	path: string;
 	sessionTitle: string;
-	root?: "artifacts" | "scratch";
+	root?: "artifacts" | "scratch" | "attached";
 	readTarget?: string;
 };
 

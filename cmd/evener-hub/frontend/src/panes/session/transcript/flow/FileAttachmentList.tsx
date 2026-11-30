@@ -1,0 +1,82 @@
+// The transcript's attached-file row: the files a user attached to a turn
+// (wire ItemFile), rendered beside the message text and image gallery.
+//
+// A delivered item carries the staged absolute path of each file. Clicking it
+// opens the document pane at that exact target through `openDocBeside`: the
+// upload lives outside every served root, so its reference is bound by
+// `bindAttachedFilePath` rather than against the working directory. A file over
+// the inline image cap is forced to the file representation, because the image
+// route would hand the pane more bytes than it should decode inline.
+//
+// A provisional or pending row carries only the name and size it was composed
+// with and no path at all. Those render as an inert Chip marker: there is
+// nothing on disk to open yet, so an inert label is the honest affordance.
+
+import { fileExtensionLabel, formatBytes, type ItemFile, MAX_IMAGE_BYTES } from "@evener/appwire-client";
+import { bindAttachedFilePath } from "@evener/appwire-client/docContent";
+import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
+import { Button, Chip } from "../../../../widgets";
+import { requireClass } from "../../../../widgets/internal/requireClass";
+import { openDocBeside } from "../../../doc/openDoc";
+import styles from "./FileAttachmentList.module.css";
+
+export interface FileAttachmentListProps {
+  files: readonly ItemFile[] | undefined;
+  /** The transcript's session; the render context supplies the source pane. */
+  sessionRef?: string;
+}
+
+const CLASS = {
+  list: requireClass(styles.list, "FileAttachmentList.module.css", "list"),
+  item: requireClass(styles.item, "FileAttachmentList.module.css", "item"),
+  ext: requireClass(styles.ext, "FileAttachmentList.module.css", "ext"),
+  name: requireClass(styles.name, "FileAttachmentList.module.css", "name"),
+  size: requireClass(styles.size, "FileAttachmentList.module.css", "size"),
+};
+
+function FileLabel({ file }: { file: ItemFile }) {
+  const extension = fileExtensionLabel(file.name);
+  return (
+    <>
+      {extension !== undefined && <span className={CLASS.ext}>{extension}</span>}
+      <span className={CLASS.name}>{file.name}</span>
+      <span className={CLASS.size}>{formatBytes(file.size)}</span>
+    </>
+  );
+}
+
+export function FileAttachmentList({ files, sessionRef }: FileAttachmentListProps) {
+  const { thread: renderThread, sourcePaneId } = useTranscriptRenderContext();
+  if (files === undefined || files.length === 0) return null;
+  const session = sessionRef ?? renderThread?.ref;
+  const canOpen = session !== undefined && sourcePaneId !== undefined;
+
+  function open(file: ItemFile) {
+    if (session === undefined || sourcePaneId === undefined || file.path === undefined) return;
+    const reference = bindAttachedFilePath(file.path, file.name, { forceFile: file.size > MAX_IMAGE_BYTES });
+    if (reference === undefined) return;
+    openDocBeside({ session, reference, sourcePaneId });
+  }
+
+  return (
+    <ul className={CLASS.list}>
+      {files.map((file, index) => (
+        <li
+          // biome-ignore lint/suspicious/noArrayIndexKey: the wire carries no stable per-file id; the row is a display list
+          key={`${file.name}:${file.path ?? "pending"}:${index}`}
+          className={CLASS.item}
+        >
+          {canOpen && file.path !== undefined ? (
+            <Button variant="secondary" size="sm" data-testid="file-attachment-button" onClick={() => open(file)}>
+              <FileLabel file={file} />
+            </Button>
+          ) : (
+            <Chip tone="neutral" variant="solid" data-testid="file-attachment-chip">
+              <FileLabel file={file} />
+            </Chip>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}

@@ -1,3 +1,4 @@
+import "../../../testing/cloneableBlob";
 import type { InputItem } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -21,6 +22,7 @@ import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
 import { editorCursor, pastePngInto, replaceEditorText, selectEditorText } from "../testing/editor";
+import { installControlledImageEncoding } from "../testing/imageEncoding";
 import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {
@@ -1258,6 +1260,7 @@ test("a plugin catalog command still sends as text - only BUILT-INS are intercep
 
 test("a message carrying an attachment is never read as a command invocation, even if the text looks like one", async () => {
   installCanvasStubs();
+  const encoding = installControlledImageEncoding();
   const user = userEvent.setup();
   const fake = await mountComposer("ref_builtin_attachment", { status: { type: "idle" } });
   fake.on("turn/start", (params) => ({
@@ -1269,6 +1272,8 @@ test("a message carrying an attachment is never read as a command invocation, ev
   await user.type(editor, "/goal fix it ");
   pastePngInto(editor);
   await waitFor(() => expect(editor.textContent).toBe("/goal fix it [image 1]"));
+  await act(async () => encoding.resolve());
+  await screen.findByRole("button", { name: "View shot.png" });
 
   await user.click(submitButton());
 

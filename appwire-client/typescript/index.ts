@@ -94,16 +94,24 @@ export type {
 export { createAskDockStore, nextUnansweredKey } from "./askDock";
 export type { AskUserOption, AskUserQuestion } from "./askShared";
 export { answeredAskUserReply, answeredAskUserSuffix, parseAskUserQuestions } from "./askShared";
-export type { AttachmentRejection, RejectableFile } from "./attachmentLimits";
+export type { AttachmentBudget, AttachmentKind, AttachmentRejection, RejectableFile } from "./attachmentLimits";
 export {
   admissionRejection,
+  checkAttachmentCaps,
+  classifyAttachmentKind,
   fitImageDimensions,
   IMAGE_JPEG_QUALITY,
+  isRasterImageMediaType,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS,
+  MAX_FILE_BYTES,
+  MAX_IMAGE_BYTES,
   MAX_IMAGE_LONG_EDGE,
+  MAX_IMAGE_SOURCE_BYTES,
   MAX_SOURCE_BYTES,
   MAX_SOURCE_PIXELS,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+  MAX_TOTAL_FILE_BYTES,
   rejectionReason,
   sizeRejection,
 } from "./attachmentLimits";
@@ -142,7 +150,13 @@ export type {
   SubscriberErrorPhase,
   TerminalReason,
 } from "./client";
-export { APPWIRE_PROTOCOL_VERSION, AppwireClient } from "./client";
+export {
+  APPWIRE_PROTOCOL_VERSION,
+  AppwireClient,
+  ATTACHMENT_UPLOAD_THRESHOLD_BYTES,
+  ATTACHMENT_UPLOAD_TIMEOUT_MS,
+  attachmentUploadTimeoutMs,
+} from "./client";
 export type { AppwireClientLike, RequestPort } from "./clientLike";
 export type {
   CommandCatalog,
@@ -154,16 +168,24 @@ export type {
 export { createCommandCatalog, createSessionCommandCatalog, sessionPluginNames } from "./commandCatalog";
 export type { ComposerMention, InputAttachment } from "./composerInput";
 export {
+  base64ByteLength,
   buildComposerInput,
+  buildDehydratedComposerInput,
+  buildDehydratedInput,
   buildInput,
+  CLIENT_ATTACHMENT_METADATA_KEYS,
   canonicalSkillNames,
   completeSkillReferenceAt,
+  estimatedInputAttachmentBytes,
   formatQuoteBlock,
+  inputHasFileItems,
+  inputHasImageItems,
   isSkillTokenCharacter,
   mergeDraftText,
   reconcileComposerMentions,
   sharedPrefixLength,
   sharedSuffixLength,
+  stripClientAttachmentMetadata,
 } from "./composerInput";
 export type { ComposerComposition, RecoveredComposition } from "./composerRecovery";
 export {
@@ -238,7 +260,9 @@ export {
   durationParts,
   type EffectiveContextStatus,
   effectiveContextStatus,
+  fileExtensionLabel,
   firstLine,
+  formatBytes,
   formatCharCount,
   formatClockTime,
   formatDurationMs,
@@ -568,6 +592,7 @@ export { MERMAID_FORBID_TAGS, MERMAID_SANITIZE_CONFIG } from "./mermaidSecurity"
 export type {
   CapabilitySource,
   HistoryState,
+  ItemFile,
   ItemImage,
   ItemModel,
   ModelRetryState,
@@ -791,15 +816,26 @@ export {
   EMPTY_TASKS_PANEL_ENTRY,
   panelLoadFailure,
 } from "./taskPanelState";
-export type { ImageMarkerRange, TextEdit, TextEditWithUnknownCursor, TextSplice } from "./textareaMarkers";
+export type {
+  AttachmentMarkerRange,
+  ImageMarkerRange,
+  TextEdit,
+  TextEditWithUnknownCursor,
+  TextSplice,
+} from "./textareaMarkers";
 export {
   adoptedMarkerRanges,
+  attachmentMarkerKey,
+  attachmentMarkerPattern,
+  attachmentMarkerRanges,
+  imageMarkerNumbersOf,
   insertMarker,
   markerNumbersOf,
   markerPattern,
   markerRanges,
   markerRemovalSplice,
   markerText,
+  parseAttachmentMarkerKey,
   reconcileMarkerRanges,
   stripMarker,
   stripMarkerAt,

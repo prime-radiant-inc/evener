@@ -3,6 +3,7 @@ import { appliedReceipt } from "../mutationReceiptTestUtils";
 import { connectFakeClient } from "../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES, testThread } from "../threadTestUtils";
 import "fake-indexeddb/auto";
+import "../testing/cloneableBlob";
 import {
   type AnyNotification,
   ErrorTranscriptHistoryFailed,
@@ -1724,7 +1725,7 @@ describe("useThreadsStore.send", () => {
       clientMutationId: expect.any(String),
       input: [
         { type: "text", text: "hello" },
-        { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" },
+        { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png", metadata: { marker: "1" } },
       ],
     });
   });
@@ -1769,24 +1770,32 @@ describe("useThreadsStore.send", () => {
       clientMutationId: expect.any(String),
       input: [
         { type: "text", text: "(attached image 1: pic.png)Describe the attached image" },
-        { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" },
+        { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png", metadata: { marker: "1" } },
       ],
     });
   });
 
-  // kata 1gm2: the marker number rides InputAttachment so the composer, the
-  // durable record and the recovery draft can pair text to attachment by
-  // identity. It is client-side state and the daemon must never see it.
-  test("the attachment's marker number never reaches the wire (kata 1gm2)", async () => {
+  // Spec §3.1: the marker rides InputItem.metadata so the daemon can pair
+  // "[image N]" with the scratch path it materializes. The outbox's own
+  // identity keys (attachmentRefId/contentSha/size) stay client-side.
+  test("emits the marker in attachment metadata for daemon pairing but never the client-only identity (spec §3.1)", async () => {
     const fake = connectMutationClient();
     const dispatched = nextHandledRequest(fake, "turn/start", (params) => ({
       turn: { id: "turn_1", status: "inProgress", itemsView: "" },
       receipt: mutationReceipt(params.clientMutationId),
     }));
 
-    await threadsStore
-      .getState()
-      .send("ref_a", "[image 7]look", [{ marker: 7, mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" }]);
+    await threadsStore.getState().send("ref_a", "[image 7]look", [
+      {
+        marker: 7,
+        mediaType: "image/png",
+        data: "aGVsbG8=",
+        name: "pic.png",
+        size: 5,
+        contentSha: "sha256:abc",
+        attachmentRefId: "ref-7",
+      },
+    ]);
     const params = await dispatched;
 
     expect(params).toEqual({
@@ -1794,10 +1803,13 @@ describe("useThreadsStore.send", () => {
       clientMutationId: expect.any(String),
       input: [
         { type: "text", text: "(attached image 7: pic.png)look" },
-        { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" },
+        { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png", metadata: { marker: "7" } },
       ],
     });
-    expect(JSON.stringify(params)).not.toContain("marker");
+    const wire = JSON.stringify(params);
+    expect(wire).not.toContain("attachmentRefId");
+    expect(wire).not.toContain("contentSha");
+    expect(wire).not.toContain('"size"');
   });
 
   test("an unnamed attachment's marker translates without a dangling name separator (kata 6nmz)", async () => {
@@ -1817,7 +1829,7 @@ describe("useThreadsStore.send", () => {
       clientMutationId: expect.any(String),
       input: [
         { type: "text", text: "look: (attached image 1)" },
-        { type: "image", mediaType: "image/png", data: "aGVsbG8=" },
+        { type: "image", mediaType: "image/png", data: "aGVsbG8=", metadata: { marker: "1" } },
       ],
     });
   });
@@ -1841,7 +1853,7 @@ describe("useThreadsStore.send", () => {
       clientMutationId: expect.any(String),
       input: [
         { type: "text", text: "  keep\n  every\n  byte  " },
-        { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png" },
+        { type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "pic.png", metadata: { marker: "1" } },
       ],
     });
   });
@@ -1917,7 +1929,7 @@ describe("useThreadsStore.steer / queue / interrupt", () => {
       expectedInstanceId: "thr_ref_a",
       input: [
         { type: "text", text: "steer text" },
-        { type: "image", mediaType: "image/png", data: "aGVsbG8=" },
+        { type: "image", mediaType: "image/png", data: "aGVsbG8=", metadata: { marker: "1" } },
       ],
     });
   });
@@ -2023,7 +2035,7 @@ describe("useThreadsStore.steer / queue / interrupt", () => {
     expect(call?.params).toEqual({
       ref: "ref_a",
       clientMutationId: expect.any(String),
-      input: [{ type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "x.png" }],
+      input: [{ type: "image", mediaType: "image/png", data: "aGVsbG8=", name: "x.png", metadata: { marker: "1" } }],
     });
   });
 });
@@ -2063,7 +2075,7 @@ describe("useThreadsStore.drainAsSteer", () => {
       expectedQueueRevision: 7,
       input: [
         { type: "text", text: "drain text" },
-        { type: "image", mediaType: "image/png", data: "aGVsbG8=" },
+        { type: "image", mediaType: "image/png", data: "aGVsbG8=", metadata: { marker: "1" } },
       ],
     });
   });
@@ -2301,6 +2313,87 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
     });
   });
 
+  test("promoteQueuedAsSteer keeps file attachments and local Blobs in the durable row", async () => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-attachments" });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    // Hold the dispatch so the promoted row stays readable in the outbox.
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+    const imageBlob = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+    const fileBlob = new Blob([new Uint8Array([4, 5, 6])], { type: "application/pdf" });
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+      text: "queued message",
+      files: [{ name: "doc.pdf", mediaType: "application/pdf" }],
+      attachments: [
+        {
+          presentationId: "image-1",
+          marker: 1,
+          name: "pic.png",
+          mediaType: "image/png",
+          size: 3,
+          contentSha: "sha-image",
+          blob: imageBlob,
+        },
+        {
+          presentationId: "file-2",
+          marker: 2,
+          kind: "file",
+          name: "doc.pdf",
+          mediaType: "application/pdf",
+          size: 3,
+          contentSha: "sha-file",
+          blob: fileBlob,
+        },
+      ],
+    });
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    const [record] = await storage.listOutbox("ref_a");
+    expect(record?.attachments.map(({ blob: _blob, ...attachment }) => attachment)).toEqual([
+      {
+        presentationId: "image-1",
+        marker: 1,
+        kind: "image",
+        name: "pic.png",
+        mediaType: "image/png",
+        size: 3,
+        contentSha: "sha-image",
+      },
+      {
+        presentationId: "file-2",
+        marker: 2,
+        kind: "file",
+        name: "doc.pdf",
+        mediaType: "application/pdf",
+        size: 3,
+        contentSha: "sha-file",
+      },
+    ]);
+    const imageBytes = record?.attachments[0]?.blob;
+    const fileBytes = record?.attachments[1]?.blob;
+    if (!imageBytes || !fileBytes) throw new Error("promoted row lost its Blobs");
+    expect(new Uint8Array(await imageBytes.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+    expect(new Uint8Array(await fileBytes.arrayBuffer())).toEqual(new Uint8Array([4, 5, 6]));
+    expect((record?.optimisticDisplay as { input?: unknown } | undefined)?.input).toEqual([
+      { type: "text", text: "queued message" },
+      {
+        type: "image",
+        mediaType: "image/png",
+        name: "pic.png",
+        metadata: { marker: "1", attachmentRefId: "image-1", contentSha: "sha-image", size: "3" },
+      },
+      {
+        type: "file",
+        mediaType: "application/pdf",
+        name: "doc.pdf",
+        metadata: { marker: "2", attachmentRefId: "file-2", contentSha: "sha-file", size: "3" },
+      },
+    ]);
+    expect(JSON.stringify(record?.optimisticDisplay)).not.toContain("base64");
+  });
+
   test("cancelQueued durably enqueues turn/cancelQueued with {ref, index, expectedEntryId}", async () => {
     const fake = connectMutationClient();
     fake.on("turn/cancelQueued", (params) => ({
@@ -2320,4 +2413,33 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
       expectedEntryId: "entry_1",
     });
   });
+});
+
+test("promoteQueuedAsSteer keeps an already-translated marker literal in its optimistic input", async () => {
+  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-literal" });
+  setMutationStorageForTests(storage);
+  const fake = connectMutationClient();
+  await ensureActiveMutationTarget(fake, "ref_a");
+  fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+  const text = "keep [image 1] as the text it is";
+
+  await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+    text,
+    attachments: [
+      {
+        presentationId: "image-1",
+        marker: 1,
+        name: "pic.png",
+        mediaType: "image/png",
+        size: 3,
+        blob: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+      },
+    ],
+  });
+  await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+  const [record] = await storage.listOutbox("ref_a");
+  const input = (record?.optimisticDisplay as { input?: { type: string; text?: string }[] } | undefined)?.input;
+  expect(input?.[0]).toEqual({ type: "text", text });
+  expect(input?.[1]).toMatchObject({ type: "image", metadata: { marker: "1", attachmentRefId: "image-1" } });
 });

@@ -117,7 +117,13 @@ test("attention substitution retains the source lifetime", async () => {
   complete(new Blob([new Uint8Array([9, 8, 7])], { type: "image/png" }));
   await settled;
   expect(rejected).toEqual([]);
-  expect(composer.attachments.getState().items[0]).toMatchObject({ data: "CQgH", width: 2, height: 3, pending: false });
+  const settledItem = composer.attachments.getState().items[0];
+  expect(settledItem).toMatchObject({ width: 2, height: 3, pending: false });
+  expect(settledItem?.data).toBeUndefined();
+  expect(settledItem?.blob).toBeInstanceOf(Blob);
+  if (!settledItem?.blob) throw new Error("settled attachment lost its bytes");
+  const settledBytes = new Uint8Array(await settledItem.blob.arrayBuffer());
+  expect(settledBytes).toEqual(new Uint8Array([9, 8, 7]));
   expect(composer.getSnapshot()).toEqual(draft);
   expect(restoreAttentionPlacement(origin)).toBe(true);
   expect(conversationPaneLifetime(origin.pane)).toBe(source);

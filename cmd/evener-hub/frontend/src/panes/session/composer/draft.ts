@@ -54,10 +54,12 @@ export interface ComposerDraft extends SkillEditorValue {
   stagedImageMarkers?: number[];
   // WHERE those staged anchors are. With two identical spellings of one
   // number - a literal the person typed before an anchor the writer staged -
-  // the number list cannot say which occurrence has no image behind it, and a
+  // the number list cannot say which occurrence has no bytes behind it, and a
   // reloading reader would mark both. Each range must still name exactly
-  // markerText(marker) when the record is read, or it is discarded: a range
-  // that no longer matches its text would delete the wrong bytes.
+  // markerText(marker, kind) when the record is read, or it is discarded: a
+  // range that no longer matches its text would delete the wrong bytes. A
+  // range's kind rides through the record unchanged, so "[image 1]" and
+  // "[file 1]" stay distinct.
   stagedImageRanges?: ImageMarkerRange[];
 }
 

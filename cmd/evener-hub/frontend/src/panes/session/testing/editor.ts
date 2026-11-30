@@ -2,9 +2,14 @@ import { act, fireEvent } from "@testing-library/react";
 import { flushSync } from "react-dom";
 import "./editorGeometry";
 
-/** Paste an image through the composer's real clipboard handlers. */
-export function pastePngInto(el: HTMLElement, name = "shot.png", text = ""): void {
+/**
+ * Paste an image through the composer's real clipboard handlers. `sizeBytes`
+ * overrides the declared file size without changing the encoded bytes, so a
+ * test can place a decoded image over a size cap.
+ */
+export function pastePngInto(el: HTMLElement, name = "shot.png", text = "", sizeBytes?: number): void {
   const file = new File([new Uint8Array([1, 2, 3])], name, { type: "image/png" });
+  if (sizeBytes !== undefined) Object.defineProperty(file, "size", { value: sizeBytes });
   const event = new Event("paste", { bubbles: true, cancelable: true });
   Object.defineProperty(event, "clipboardData", {
     value: {

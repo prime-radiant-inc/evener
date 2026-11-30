@@ -1,3 +1,4 @@
+import "../../../testing/cloneableBlob";
 import type { InputItem, Thread } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -24,6 +25,7 @@ import { pastePngInto, selectEditorText } from "../testing/editor";
 import { installControlledImageEncoding } from "../testing/imageEncoding";
 import { HeldSteerAnnouncements } from "../transcript/messages/HeldSteerAnnouncements";
 import { PendingRowStack } from "../transcript/messages/PendingRowStack";
+import { arrayBufferToBase64 } from "./attachments/encodeImage";
 import { createAttachmentOperations } from "./attachments/useAttachments";
 import { Composer } from "./Composer";
 import { readComposerDraftRevisionId, readDraft, writeComposerDraft } from "./draft";
@@ -343,8 +345,8 @@ test("image encoding survives a literal-marker recovery merge while storage is p
     storage.releaseContinuation();
     await storage.continued;
     await activation;
-    expect(source.attachments.getState().items).toEqual([
-      { marker: 2, name: "new.png", mediaType: "image/png", pending: true },
+    expect(source.attachments.getState().items).toMatchObject([
+      { marker: 2, kind: "image", name: "new.png", mediaType: "image/png", pending: true, size: 3 },
     ]);
     expect(rejections).toEqual([]);
     expect(source.getSnapshot().activeRecoveryId).toBe(queuedRecord.clientMutationId);
@@ -382,7 +384,7 @@ test("image encoding survives a literal-marker recovery merge while storage is p
     expect(deliveredInputs).toHaveLength(1);
     expect(deliveredInputs[0]).toEqual([
       { type: "text", text: "(attached image 2: new.png)\n\nliteral [image 1]" },
-      { type: "image", mediaType: "image/png", data: "AQID", name: "new.png" },
+      { type: "image", mediaType: "image/png", data: "AQID", name: "new.png", metadata: { marker: "2" } },
     ]);
   } finally {
     storage.releaseContinuation();
@@ -673,11 +675,17 @@ test.each([false, true])("queuedEditsPreserveDraftAndSendOnce, Stop=%s", async (
   expect(await reopened.getOutbox(first.clientMutationId)).toBeUndefined();
   expect(source.getSnapshot().text).toBe("current [image 1] /draft\n\noriginal [image 2] /review");
   expect(source.getSnapshot().skillNames).toEqual(["draft", "review"]);
-  const savedImageBytes = (
-    (await reopened.getRecovery(first.clientMutationId))?.payload.input as InputItem[] | undefined
-  )
-    ?.filter((item) => item.type === "image")
-    .map((image) => image.data);
+  const savedRecovery = await reopened.getRecovery(first.clientMutationId);
+  const savedImageItems = (savedRecovery?.payload.input as InputItem[] | undefined)?.filter(
+    (item) => item.type === "image",
+  );
+  // The saved recovery is dehydrated: the payload names each staging, and the
+  // bytes live only in the record's own attachments.
+  expect(savedImageItems?.map((image) => image.data)).toEqual([undefined, undefined]);
+  const savedImageBytes: string[] = [];
+  for (const attachment of savedRecovery?.attachments ?? []) {
+    savedImageBytes.push(arrayBufferToBase64(await attachment.blob.arrayBuffer()));
+  }
   expect(savedImageBytes).toEqual(["BAUG", "AQID"]);
   const row = screen.getByRole("button", { name: "Remove from queue" }).closest("li");
   if (!row) throw new Error("missing local queue row");
@@ -744,8 +752,8 @@ test.each([false, true])("queuedEditsPreserveDraftAndSendOnce, Stop=%s", async (
         type: "text",
         text: "current (attached image 1: current.png) /draft\n\noriginal (attached image 2: original.png) revised ",
       },
-      { type: "image", mediaType: "image/png", data: "BAUG", name: "current.png" },
-      { type: "image", mediaType: "image/png", data: "AQID", name: "original.png" },
+      { type: "image", mediaType: "image/png", data: "BAUG", name: "current.png", metadata: { marker: "1" } },
+      { type: "image", mediaType: "image/png", data: "AQID", name: "original.png", metadata: { marker: "2" } },
       { type: "skill", name: "draft" },
     ],
   ]);
@@ -980,7 +988,7 @@ test("recorded literal survives Edit beside a current image and Send", async () 
   expect(deliveredInputs).toEqual([
     [
       { type: "text", text: "current (attached image 2: current.png)\n\nliteral [image 1]" },
-      { type: "image", mediaType: "image/png", data: "AQID", name: "current.png" },
+      { type: "image", mediaType: "image/png", data: "AQID", name: "current.png", metadata: { marker: "2" } },
     ],
   ]);
   expect(await storage.getRecovery(record.clientMutationId)).toBeUndefined();
@@ -1161,12 +1169,16 @@ test("recovery activation during a paused resend preserves the secondary image r
     const recoveryB = await storage.getRecovery(second.clientMutationId);
     if (!recoveryB) throw new Error("missing image recovery while resend is paused");
     expect(recoveryB.attachments[0]).toMatchObject({ marker: 1, name: "secondary.png" });
-    expect(recoveryB.payload.input).toContainEqual({
-      type: "image",
+    // The image survives with its bytes, and the record still holds the staging
+    // a rehydrated resend reads them from.
+    const preservedImage = (recoveryB.payload.input as InputItem[]).find((item) => item.type === "image");
+    expect(preservedImage).toMatchObject({
       mediaType: "image/png",
       data: "AQID",
       name: "secondary.png",
+      type: "image",
     });
+    expect(recoveryB.attachments[0]).toMatchObject({ presentationId: "secondary-image", marker: 1 });
     expect(editRecovery.getAttribute("aria-disabled")).toBe("true");
     let activationSettled = false;
     await act(async () => {
@@ -1186,12 +1198,11 @@ test("recovery activation during a paused resend preserves the secondary image r
       const recovery = await reopened.getRecovery(second.clientMutationId);
       expect(recovery).toBeDefined();
       expect(recovery?.attachments[0]).toMatchObject({ marker: 1, name: "secondary.png" });
-      expect(recovery?.payload.input).toContainEqual({
-        type: "image",
-        mediaType: "image/png",
-        data: "AQID",
-        name: "secondary.png",
-      });
+      const reactivatedImage = ((recovery?.payload.input ?? []) as InputItem[]).find((item) => item.type === "image");
+      expect(reactivatedImage).toMatchObject({ type: "image", mediaType: "image/png", name: "secondary.png" });
+      // The re-saved composition is dehydrated; the bytes live in the record.
+      expect(reactivatedImage?.data).toBeUndefined();
+      expect(recovery?.attachments[0]?.blob).toBeDefined();
     } finally {
       reopened.close();
     }
@@ -1306,16 +1317,18 @@ test("stale recovery persistence refusal preserves the unsent composition under 
     expect(readDraft("root") ?? "").toBe("");
     // Enabled Send does not mean the recovery projection has finished publishing.
     await flushPendingTurnsProjectionForTests();
-    expect(await peer.getRecovery(preserved?.clientMutationId ?? "")).toMatchObject({
+    const preservedRecord = await peer.getRecovery(preserved?.clientMutationId ?? "");
+    // The fresh owner keeps the local composition as its composer text, and
+    // stages the bytes in its own attachments rather than in the payload.
+    expect(preservedRecord).toMatchObject({
       composerText: submittedText,
-      payload: {
-        input: [
-          { type: "text", text: submittedText },
-          { type: "image", mediaType: "image/png", data: "AQID", name: "recovered.png" },
-        ],
-      },
       attachments: [expect.objectContaining({ marker: 1, name: "recovered.png" })],
     });
+    const preservedInput = preservedRecord?.payload.input as InputItem[];
+    const preservedImageItem = preservedInput.find((item) => item.type === "image");
+    expect(preservedImageItem).toMatchObject({ mediaType: "image/png", name: "recovered.png", type: "image" });
+    expect(preservedImageItem?.data).toBeUndefined();
+    expect(preservedImageItem?.metadata?.attachmentRefId).toBe(preservedRecord?.attachments[0]?.presentationId);
     expect(await peer.getRecovery(queuedRecord.clientMutationId)).toMatchObject({
       composerText: "newer composition in another tab",
       payload: { input: [{ type: "text", text: "newer composition in another tab" }] },
@@ -1330,9 +1343,12 @@ test("stale recovery persistence refusal preserves the unsent composition under 
       await waitFor(() => expect(replacement.getSnapshot().freshRecoveryRef).toBe("root"));
       await waitFor(() => expect(replacement.getSnapshot().activeRecoveryId).toBe(preserved?.clientMutationId));
       expect(replacement.getSnapshot().text).toBe(submittedText);
-      expect(replacement.attachments.getState().items).toEqual([
-        expect.objectContaining({ marker: 1, name: "recovered.png", mediaType: "image/png", data: "AQID" }),
+      const restoredItems = replacement.attachments.getState().items;
+      expect(restoredItems).toEqual([
+        expect.objectContaining({ marker: 1, name: "recovered.png", mediaType: "image/png" }),
       ]);
+      expect(restoredItems[0]?.data).toBeUndefined();
+      expect(restoredItems[0]?.blob).toBeDefined();
     } finally {
       act(() => replacement.dispose());
     }

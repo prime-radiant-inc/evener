@@ -9,6 +9,7 @@ import {
   buildThreadStartParams,
   classifyStartFailure,
   formatStartFailureToast,
+  type SpawnRequest,
   spawnRequestFingerprint,
   startThread,
 } from "./startThread";
@@ -123,7 +124,7 @@ test("a whitespace-only prompt with an attachment sends an image-only input (no 
 
   expect(fake.calls[0]?.params).toEqual({
     cwd: "/tmp/p",
-    input: [{ type: "image", mediaType: "image/png", data: "QkFTRTY0", name: "shot.png" }],
+    input: [{ type: "image", mediaType: "image/png", data: "QkFTRTY0", name: "shot.png", metadata: { marker: "1" } }],
   });
 });
 
@@ -145,7 +146,7 @@ test("translates the prompt's [image N] markers to prose at send (kata 6nmz)", a
     cwd: "/tmp/p",
     input: [
       { type: "text", text: "(attached image 1: shot.png)Describe the attached image" },
-      { type: "image", mediaType: "image/png", data: "QkFTRTY0", name: "shot.png" },
+      { type: "image", mediaType: "image/png", data: "QkFTRTY0", name: "shot.png", metadata: { marker: "1" } },
     ],
   });
 });
@@ -164,7 +165,7 @@ test("an unnamed attachment's marker translates without a dangling name separato
     cwd: "/tmp/p",
     input: [
       { type: "text", text: "look: (attached image 1)" },
-      { type: "image", mediaType: "image/png", data: "QkFTRTY0" },
+      { type: "image", mediaType: "image/png", data: "QkFTRTY0", metadata: { marker: "1" } },
     ],
   });
 });
@@ -183,7 +184,7 @@ test("a marker-less prompt reaches the wire byte-identical, untrimmed (kata 6nmz
     cwd: "/tmp/p",
     input: [
       { type: "text", text: "  keep\n  every\n  byte  " },
-      { type: "image", mediaType: "image/png", data: "QkFTRTY0", name: "shot.png" },
+      { type: "image", mediaType: "image/png", data: "QkFTRTY0", name: "shot.png", metadata: { marker: "1" } },
     ],
   });
 });
@@ -322,6 +323,99 @@ test("spawnRequestFingerprint omits clientMutationId and raw attachment bytes wh
   });
   expect(fpA).not.toContain(imageA);
   expect(fpA).not.toBe(fpB);
+});
+
+// A staged file holds its bytes as a Blob until the wire boundary: the launch
+// must hydrate them, or the daemon receives a file item with no data.
+test("a Blob-only file attachment reaches the wire as base64", async () => {
+  const fake = new FakeClient("ready");
+  fake.on("thread/start", () => startResponse("local:started"));
+  await startThread(fake, {
+    cwd: "/tmp/project",
+    prompt: "[file 1]",
+    attachments: [
+      {
+        marker: 1,
+        kind: "file",
+        mediaType: "application/pdf",
+        name: "notes.pdf",
+        size: 3,
+        blob: new Blob([new Uint8Array([1, 2, 3])], { type: "application/pdf" }),
+      },
+    ],
+  });
+  expect(fake.calls[0]?.params).toMatchObject({
+    input: [
+      { type: "text", text: "(attached file 1: notes.pdf)" },
+      { type: "file", mediaType: "application/pdf", data: "AQID", name: "notes.pdf" },
+    ],
+  });
+});
+
+test("a launch whose attachments break a cap never reaches thread/start", async () => {
+  const fake = new FakeClient("ready");
+  fake.on("thread/start", () => startResponse("local:started"));
+  await expect(
+    startThread(fake, {
+      cwd: "/tmp/project",
+      prompt: "",
+      attachments: Array.from({ length: 9 }, (_, index) => ({
+        marker: index + 1,
+        mediaType: "image/png",
+        data: "AQID",
+        size: 3,
+      })),
+    }),
+  ).rejects.toThrow();
+  expect(fake.calls).toEqual([]);
+});
+
+// The durable start key is the bytes' content hash: re-reading the same Blob
+// into a new object must not mint a second start, while different bytes must.
+test("spawnRequestFingerprint keys hydrated attachments on their content hash", () => {
+  const sha = "a".repeat(64);
+  const original = {
+    marker: 1,
+    kind: "file" as const,
+    mediaType: "application/pdf",
+    name: "notes.pdf",
+    contentSha: sha,
+    blob: new Blob(["one"]),
+  };
+  const base: SpawnRequest = {
+    cwd: "/tmp/p",
+    prompt: "read [file 1]",
+    attachments: [original],
+  };
+  const same = spawnRequestFingerprint({
+    ...base,
+    attachments: [{ ...original, blob: new Blob(["two"]) }],
+  });
+  expect(spawnRequestFingerprint(base)).toBe(same);
+  const changed = spawnRequestFingerprint({
+    ...base,
+    attachments: [{ ...original, contentSha: "b".repeat(64) }],
+  });
+  expect(changed).not.toBe(same);
+  expect(JSON.parse(spawnRequestFingerprint(base)).attachments[0]).not.toHaveProperty("blob");
+});
+
+// The kind is wire-visible (an image item versus a file item), so two picks of
+// the same bytes under different kinds are different starts.
+test("spawnRequestFingerprint distinguishes attachments that differ only in kind", () => {
+  const sha = "a".repeat(64);
+  const attachment = { marker: 1, mediaType: "application/octet-stream", name: "same.bin", contentSha: sha };
+  const image = spawnRequestFingerprint({
+    cwd: "/tmp/p",
+    prompt: "send",
+    attachments: [{ ...attachment, kind: "image" }],
+  });
+  const file = spawnRequestFingerprint({
+    cwd: "/tmp/p",
+    prompt: "send",
+    attachments: [{ ...attachment, kind: "file" }],
+  });
+  expect(file).not.toBe(image);
 });
 
 const START_FAILURE_TIMEOUT = new RequestTimeoutError('AppwireClient: "thread/start" timed out after 180000ms');

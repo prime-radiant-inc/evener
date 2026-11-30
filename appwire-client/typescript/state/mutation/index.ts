@@ -15,8 +15,13 @@ export type { MutationCommit, MutationCommitFeed } from "./commitFeed";
 export { wireMutationCommitFeed } from "./commitFeed";
 export type { ComposerVerb } from "./composerMethods";
 export { COMPOSER_METHODS, composerVerb, DIRECT_FALLBACK_METHODS, PENDING_TURN_METHODS } from "./composerMethods";
-export type { MutationDispatchClientLookup, MutationDispatcherOptions } from "./dispatcher";
-export { MutationDispatcher, RETRY_SAFE_MUTATION_METHODS, validConsumedClientMutationIds } from "./dispatcher";
+export type { HydrationErrorKind, MutationDispatchClientLookup, MutationDispatcherOptions } from "./dispatcher";
+export {
+  HydrationError,
+  MutationDispatcher,
+  RETRY_SAFE_MUTATION_METHODS,
+  validConsumedClientMutationIds,
+} from "./dispatcher";
 export type {
   MutationClientLookup,
   MutationDiscoveryReason,
@@ -33,6 +38,7 @@ export type { PendingMethod, PendingTurnEntry, PendingTurnState } from "./pendin
 export {
   commandMarkers,
   deliveredSourceIds,
+  filePlaceholder,
   imagePlaceholder,
   normalizeText,
   outboxRecordPreview,
@@ -52,6 +58,7 @@ export {
 export type {
   ConsumedQueueEntry,
   PendingMessage,
+  PendingMessageFile,
   PendingMessageImage,
   PendingMessageState,
   PendingMessagesInput,

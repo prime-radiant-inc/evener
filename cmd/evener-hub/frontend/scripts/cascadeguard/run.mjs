@@ -840,6 +840,23 @@ async function upload(name) {
   await driver.send("DOM.setFileInputFiles", { nodeId: node.result.nodeId, files: [path.join(fixture.artifactDir, name)] });
 }
 
+const stagedImageReady = (selector) => `(() => {
+  const img = document.querySelector(${q(selector)});
+  return !!img?.src && (img.src.startsWith('blob:') || img.src.startsWith('data:image/')) && img.complete && img.naturalWidth > 0;
+})()`;
+
+const readImageDataUrl = (selector) => read(`(async () => {
+  const src = document.querySelector(${q(selector)})?.src;
+  if (!src) return null;
+  if (src.startsWith('data:')) return src;
+  const blob = window.__cascadeBlobUrls?.get(src);
+  if (!blob) throw new Error('missing tracked blob URL: ' + src);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return 'data:' + blob.type + ';base64,' + btoa(bin);
+})()`);
+
 async function holdCanvasCompletion() {
   await read(`(() => {
     const native = HTMLCanvasElement.prototype.toBlob;
@@ -848,7 +865,19 @@ async function holdCanvasCompletion() {
       HTMLCanvasElement.prototype.toBlob = native;
       return native.call(this, blob => {
         window.__cascadeEncode.encoded = blob !== null;
-        window.__cascadeEncode.release = success => callback(success ? blob : null);
+        window.__cascadeEncode.release = success => {
+          if (!success) {
+            // Also fail the file-fallback source read once so this simulated
+            // total encode failure exercises failed-tile removal rather than
+            // falling back to attaching the raw file bytes.
+            const nativeArrayBuffer = Blob.prototype.arrayBuffer;
+            Blob.prototype.arrayBuffer = function() {
+              Blob.prototype.arrayBuffer = nativeArrayBuffer;
+              return Promise.reject(new Error('simulated unreadable source'));
+            };
+          }
+          callback(success ? blob : null);
+        };
       }, ...args);
     };
   })()`);
@@ -985,7 +1014,9 @@ async function pendingImage(name, success) {
   await read('window.__cascadeTraceSource("after-release")');
   await returnToSource();
   if (success) {
-    await wait(`document.querySelector('button[aria-label=${q(`View ${name}`)}] img')?.src.startsWith('data:image/png;base64,')`, "late real PNG completion in original source");
+    const sel = `button[aria-label=${q(`View ${name}`)}] img`;
+    await wait(stagedImageReady(sel), "late real PNG completion in original source");
+    assert.ok((await readImageDataUrl(sel))?.startsWith("data:image/png;base64,"), "late real PNG bytes in original source");
   } else {
     await wait(`${driver.toastExpr()}.includes(${q(`${name} (image decode failed)` )})`, "explicit native canvas failure toast");
     assert.equal(await read(`document.querySelector('button[aria-label=${q(`Remove ${name}`)}]') !== null`), false, "failed original tile removed");
@@ -1373,7 +1404,9 @@ async function assertOverlap(ref, text, label) {
 async function verifyExifRotatedJpegStaging(ref) {
   await driver.clearComposerDraft(ref);
   await upload('exif-rotated.jpg');
-  await wait("document.querySelector('button[aria-label=\"View exif-rotated.jpg\"] img')?.src.startsWith('data:image/jpeg;base64,')", 'EXIF-rotated JPEG encoded to JPEG thumbnail');
+  const exifSel = 'button[aria-label="View exif-rotated.jpg"] img';
+  await wait(stagedImageReady(exifSel), 'EXIF-rotated JPEG encoded to JPEG thumbnail');
+  assert.ok((await readImageDataUrl(exifSel))?.startsWith('data:image/jpeg;base64,'), 'EXIF-rotated JPEG encoded as image/jpeg');
   const decoded = await read(`(async () => {
     const src = document.querySelector('button[aria-label="View exif-rotated.jpg"] img')?.src;
     if (!src) throw new Error('missing exif-rotated.jpg thumbnail');
@@ -1406,7 +1439,9 @@ async function mixedSourceJourney() {
   await driver.focusComposer(ref);
   await driver.typeText(ref, '🙂 CASCADE_ROLE_0_SENTINEL CASCADE_MIXED_INPUT ');
   await upload('mixed-first.png');
-  await wait("document.querySelector('button[aria-label=\"View mixed-first.png\"] img')?.src.startsWith('data:image/png;base64,')", 'first real overlap image');
+  const firstSel = 'button[aria-label="View mixed-first.png"] img';
+  await wait(stagedImageReady(firstSel), 'first real overlap image');
+  assert.ok((await readImageDataUrl(firstSel))?.startsWith('data:image/png;base64,'), 'first real overlap image is PNG');
   await driver.focusComposer(ref);
   await driver.typeText(ref, ' /cascade-overlap');
   await completeOverlap(ref, 'command');
@@ -1427,18 +1462,19 @@ async function mixedSourceJourney() {
   assert.equal(new Set(markers).size, 3, 'retained source allocates unique image markers');
   const [firstMarker, failedMarker, lastMarker] = markers;
   await assertOverlap(ref, before.text, 'before mounted image settlement');
-  const firstImageBytes = await read("document.querySelector('button[aria-label=\"View mixed-first.png\"] img').src");
+  const firstImageBytes = await readImageDataUrl(firstSel);
   await driver.click(sourceAgents);
   await drill(fixture.edges[0], 1);
   await read('window.__cascadeEncode.release(false)');
   await wait(`${driver.toastExpr()}.includes('mixed-failure.png (image decode failed)')`, 'actual failed decode settles while source editor stays mounted');
   await returnToSource();
-  await wait("document.querySelector('button[aria-label=\"View mixed-last.png\"] img')?.src.startsWith('data:image/png;base64,')", 'last real overlap image settles after middle decode fails');
+  const lastSel = 'button[aria-label="View mixed-last.png"] img';
+  await wait(stagedImageReady(lastSel), 'last real overlap image settles after middle decode fails');
   const settledText = before.text.replace(failedMarker, '');
   await assertOverlap(ref, settledText, 'after mounted image settlement and Return');
   assert.equal((await driver.composerState(ref)).tiles, 2, 'only failed middle image is removed');
-  assert.equal(await read("document.querySelector('button[aria-label=\"View mixed-first.png\"] img').src"), firstImageBytes, 'exact retained first PNG bytes');
-  assert.ok(await read("document.querySelector('button[aria-label=\"View mixed-last.png\"] img')?.src.startsWith('data:image/png;base64,')"), 'last real overlap image settled as PNG');
+  assert.equal(await readImageDataUrl(firstSel), firstImageBytes, 'exact retained first PNG bytes');
+  assert.ok((await readImageDataUrl(lastSel))?.startsWith('data:image/png;base64,'), 'last real overlap image settled as PNG');
   driver.milestone('mixed-mounted-image-return', { recipient:ref, mentions:overlapMentions(settledText) });
 
   await holdStorageAcknowledgement(ref, settledText);
@@ -2052,6 +2088,19 @@ try {
   });
   await driver.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
     const Native = window.WebSocket;
+    const blobUrls = new Map();
+    window.__cascadeBlobUrls = blobUrls;
+    const nativeCreateObjectURL = URL.createObjectURL.bind(URL);
+    const nativeRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = function(obj) {
+      const url = nativeCreateObjectURL(obj);
+      if (obj instanceof Blob) blobUrls.set(url, obj);
+      return url;
+    };
+    URL.revokeObjectURL = function(url) {
+      blobUrls.delete(url);
+      return nativeRevokeObjectURL(url);
+    };
     window.__cascadeSockets = [];
     window.__cascadeNativeHits = [];
     window.__cascadeStartupTrace = [];
@@ -2217,8 +2266,9 @@ try {
   await driver.typeText(fixture.rootRef, " /cascade-source");
   await driver.completeSkill(fixture.rootRef, "cascade-source");
   await upload("staged.png");
-  await wait(`document.querySelector(${q(stagedPNG)})?.src.startsWith("data:image/png;base64,")`, "staged real PNG bytes");
-  const sourcePNG = await read(`document.querySelector(${q(stagedPNG)}).src`);
+  await wait(stagedImageReady(stagedPNG), "staged real PNG bytes");
+  const sourcePNG = await readImageDataUrl(stagedPNG);
+  assert.ok(sourcePNG?.startsWith("data:image/png;base64,"), "staged real PNG bytes are image/png");
   const sourceDraft = await driver.composerState(fixture.rootRef);
   assert.deepEqual(sourceDraft.chips, ["/cascade-source"], "skill comes from real daemon catalog");
   await pinSourceDom();
@@ -2466,7 +2516,7 @@ try {
   const removedInspectorId = await returnToSource();
   assert.equal((await driver.composerState(fixture.rootRef)).text, sourceDraft.text);
   assert.deepEqual((await driver.composerState(fixture.rootRef)).chips, sourceDraft.chips);
-  assert.equal(await read(`document.querySelector(${q(stagedPNG)}).src`), sourcePNG, "exact processed PNG bytes survive inspection");
+  assert.equal(await readImageDataUrl(stagedPNG), sourcePNG, "exact processed PNG bytes survive inspection");
   assert.equal(await read(`document.querySelector(${q(`${sourceFooter} [data-pane-id]`)})?.dataset.paneId`), fixture.sourcePaneId);
   assert.equal(await read("document.querySelectorAll('.dv-tab').length"), fixture.sourceTabCount);
   assert.deepEqual(sent(inspectionAfter).filter(frame => frame.method?.startsWith("turn/") || frame.method === "thread/clear"), [], "inspection sends no input or control RPC");
@@ -2487,7 +2537,7 @@ try {
   // control and its hops own the browser.
   await attentionJourney({
     driver, fixture, read, wait, capture, key, frames, sent, answered, reconnect,
-    drill, upload, holdCanvasCompletion, sourcePortExpr, settledReadingPoint, assertReadingContinuity,
+    drill, upload, holdCanvasCompletion, readImageDataUrl, sourcePortExpr, settledReadingPoint, assertReadingContinuity,
   });
   assert.deepEqual(errors, [], "unexpected browser errors or warnings");
 } catch (error) {

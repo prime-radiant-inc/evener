@@ -1,11 +1,13 @@
 import { hostIdOf, LOCAL_HOST } from "@evener/appwire-client";
 import {
   bindArtifactPath,
+  bindAttachedFilePath,
   bindFilePath,
   bindScratchPath,
   DOC_FILE_MAX_BYTES,
   type DocFileContent,
   type DocFileErrorKind,
+  docDownloadURL,
   docImageReadURL,
   type FileReference,
   rebindFileReference,
@@ -55,16 +57,48 @@ const ERROR_COPY: Record<DocFileErrorKind, { title: string; hint: string }> = {
   error: { title: "Couldn't load file", hint: "The hub returned an unexpected error." },
 };
 
-function DocFileView({ content, path }: { content: DocFileContent; path: string }) {
+function downloadDocument(url: string, filename: string): void {
+  // A transient anchor is the browser's own whole-file download: it keeps the
+  // response out of the page (no navigation) and needs no blob round-trip.
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+}
+
+function DownloadButton({ url, filename, testId }: { url: string; filename: string; testId: string }) {
+  return (
+    <Button variant="secondary" size="sm" data-testid={testId} onClick={() => downloadDocument(url, filename)}>
+      Download
+    </Button>
+  );
+}
+
+function DocFileView({ content, path, downloadURL }: { content: DocFileContent; path: string; downloadURL?: string }) {
+  // The whole-file download beside the preview belongs to the two views that
+  // cannot show the file: a binary body, or the capped head of a larger file.
+  const inlineDownload =
+    downloadURL !== undefined && (content.binary || content.truncated) ? (
+      <div className={CLASS.notice}>
+        <DownloadButton url={downloadURL} filename={filenameOf(path)} testId="doc-download-inline" />
+      </div>
+    ) : undefined;
   if (content.binary) {
     return (
-      <EmptyState title="Binary file not shown" hint={`${filenameOf(path)} (${formatDocBytes(content.sizeBytes)})`} />
+      <>
+        <EmptyState title="Binary file not shown" hint={`${filenameOf(path)} (${formatDocBytes(content.sizeBytes)})`} />
+        {inlineDownload}
+      </>
     );
   }
   return (
     <>
       {content.truncated && (
-        <div className={CLASS.notice}>
+        <div className={CLASS.notice} data-testid="doc-truncated-notice">
           <Chip tone="attention">Truncated</Chip>
           <span className={CLASS.noticeText}>
             {content.totalBytes !== undefined
@@ -73,6 +107,7 @@ function DocFileView({ content, path }: { content: DocFileContent; path: string 
           </span>
         </div>
       )}
+      {inlineDownload}
       {isMarkdownPath(path) ? (
         <div className={CLASS.markdown}>
           <Markdown source={content.text} />
@@ -113,7 +148,12 @@ function BoundDocument({
   const hasContent = read.content !== undefined || read.imageGeneration !== undefined;
   // Cross-host file reads provide a capped preview. The image route delivers
   // its complete bytes, and the hub can download any local file in full.
-  const canShare = hasContent && (hostIdOf(params.session) === LOCAL_HOST || read.imageGeneration !== undefined);
+  const local = hostIdOf(params.session) === LOCAL_HOST;
+  const canShare = hasContent && (local || read.imageGeneration !== undefined);
+  // A remote hub serves only a capped preview, so a whole-file download would
+  // quietly hand back a truncated body under a download name. Offer it only
+  // where the hub runs the file's own host.
+  const downloadURL = local ? docDownloadURL(browserDocPort.origin, params.session, reference.readTarget) : undefined;
   let body: ReactNode;
   if (params.kind === "image" && read.imageGeneration) {
     body = (
@@ -123,7 +163,8 @@ function BoundDocument({
         src={docImageReadURL(browserDocPort.origin, params.session, reference.readTarget, read.imageGeneration)}
       />
     );
-  } else if (read.content) body = <DocFileView content={read.content} path={reference.path} />;
+  } else if (read.content)
+    body = <DocFileView content={read.content} path={reference.path} downloadURL={downloadURL} />;
   else if (read.errorKind) {
     const copy = ERROR_COPY[read.errorKind];
     body =
@@ -171,9 +212,14 @@ function BoundDocument({
         ) : undefined
       }
       actions={
-        <Button size="sm" variant="quiet" onClick={read.reload}>
-          Reload
-        </Button>
+        <>
+          {downloadURL !== undefined && hasContent && (
+            <DownloadButton url={downloadURL} filename={filenameOf(reference.path)} testId="doc-download-header" />
+          )}
+          <Button size="sm" variant="quiet" onClick={read.reload}>
+            Reload
+          </Button>
+        </>
       }
     >
       {hasContent && read.notice && <InlineNotice>{read.notice}</InlineNotice>}
@@ -223,6 +269,13 @@ export default function DocPane({ params, paneId, focused }: PaneProps<DocParams
       scratchDir === undefined || params.scratchTarget === undefined
         ? undefined
         : bindScratchPath(params.scratchTarget, scratchDir);
+  } else if (params.root === "attached") {
+    // A restored upload binds its own absolute stage target, which no session
+    // root advertises; it never depends on the working or scratch directory.
+    reference =
+      params.attachedTarget === undefined
+        ? undefined
+        : bindAttachedFilePath(params.attachedTarget, params.path, { forceFile: params.forceFile });
   } else if (cwd) reference = bindFilePath(params.path, cwd);
   useLayoutEffect(() => {
     if (!pane || !reference || retained?.reference === reference) return;
@@ -235,12 +288,18 @@ export default function DocPane({ params, paneId, focused }: PaneProps<DocParams
   // arrived and does not contain it. A snapshot that advertises no such root
   // at all counts the same way, which is a supported answer rather than a
   // missing field.
+  // Only retained-root documents can be rejected by a replacement snapshot:
+  // an attached upload's target is outside every served root, so the absence of
+  // a scratch directory (every remote session) says nothing about it.
   const targetRejected =
     !retained &&
     !shellOnly &&
-    params.root !== undefined &&
-    thread !== undefined &&
-    (params.root === "artifacts" ? params.artifactTarget !== undefined : params.scratchTarget !== undefined);
+    // An attached upload names its own absolute target; a missing or invalid
+    // one can never bind, so it is unavailable now, not still loading.
+    ((params.root === "attached" && !reference) ||
+      (thread !== undefined &&
+        ((params.root === "artifacts" && params.artifactTarget !== undefined) ||
+          (params.root === "scratch" && params.scratchTarget !== undefined))));
   if (targetRejected && !reference)
     return (
       <PaneScaffold title={filenameOf(params.path)} paneId={paneId} focused={focused}>

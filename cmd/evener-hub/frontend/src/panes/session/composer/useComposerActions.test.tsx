@@ -1,6 +1,7 @@
+import "../../../testing/cloneableBlob";
 import { type Thread, type ThreadCapabilities, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
@@ -8,7 +9,9 @@ import { connectionStore, resetConnectionStoreForTests } from "../../../stores/c
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
 import { holdNextWriteTransaction } from "../../../stores/testing/stalledIndexedDB";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../../stores/threads";
+import { getToasts } from "../../../widgets/toast/store";
 import { createTestComposerSource } from "../testing/composerSource";
+import { createAttachmentOperations } from "./attachments/useAttachments";
 import { readDraft } from "./draft";
 import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
@@ -456,4 +459,78 @@ test("Stop in flight and queue drain share the synchronous action gate", async (
   }
   expect((await storage.listOutbox(ref)).map((row) => row.method)).toEqual(["turn/interrupt", "turn/drainAsSteer"]);
   expect(result.current.busy).toBe(false);
+});
+
+function pdf(name = "notes.pdf"): File {
+  return new File([new Uint8Array([1, 2, 3])], name, { type: "application/pdf" });
+}
+
+// A daemon that never advertised file input would refuse or drop the
+// {type:"file"} items, so the press keeps the draft and writes nothing.
+test("a target without file input keeps the staged files and writes no mutation", async () => {
+  const { source, result } = await setup();
+  const operations = createAttachmentOperations(source.editor, source.attachments);
+  const rejections: string[] = [];
+  act(() => {
+    operations.ingestFiles([pdf()], (message) => rejections.push(message));
+  });
+  await waitFor(() => expect(source.attachments.getState().items.map((item) => item.pending)).toEqual([false]));
+  await act(async () => {
+    await result.current.submitFromLiveState();
+  });
+  await flushPendingTurnsProjectionForTests();
+  expect(rejections).toEqual([]);
+  expect(source.attachments.getState().items.map((item) => item.kind)).toEqual(["file"]);
+  expect(await storage.listOutbox(ref)).toEqual([]);
+  expect(getToasts().at(-1)?.reason).toBe("file-unsupported");
+});
+
+test("a target advertising file input sends the file item and its kind", async () => {
+  const { source, result } = await setup("idle", { capabilities: { ...capabilities, fileInput: true } });
+  const operations = createAttachmentOperations(source.editor, source.attachments);
+  act(() => {
+    operations.ingestFiles([pdf()], () => {});
+  });
+  await waitFor(() => expect(source.attachments.getState().items.map((item) => item.pending)).toEqual([false]));
+  connectionStore.setState({ state: "idle" });
+  await act(async () => {
+    await result.current.submitFromLiveState();
+  });
+  await flushPendingTurnsProjectionForTests();
+  const rows = await storage.listOutbox(ref);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    payload: {
+      input: [
+        { type: "text", text: "(attached file 1: notes.pdf)" },
+        { type: "file", name: "notes.pdf", mediaType: "application/pdf" },
+      ],
+    },
+  });
+});
+
+// The payload is measured as a whole before anything durable is written: a
+// staged set that grew past the count cap must not ride the wire, and the
+// tiles stay so one can be removed.
+test("a payload past an attachment cap writes no mutation and keeps its tiles", async () => {
+  const { source, result } = await setup("idle", { capabilities: { ...capabilities, fileInput: true } });
+  act(() => {
+    source.attachments.setState({
+      items: Array.from({ length: 9 }, (_, index) => ({
+        marker: index + 1,
+        name: `file-${index + 1}.pdf`,
+        mediaType: "application/pdf",
+        kind: "file" as const,
+        size: 3,
+        data: "AQID",
+        pending: false,
+      })),
+    });
+  });
+  await act(async () => {
+    await result.current.submitFromLiveState();
+  });
+  await flushPendingTurnsProjectionForTests();
+  expect(source.attachments.getState().items).toHaveLength(9);
+  expect(await storage.listOutbox(ref)).toEqual([]);
 });

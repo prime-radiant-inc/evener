@@ -2740,3 +2740,14 @@ test("a read carries scratchDir into the model and a withdrawn root clears it", 
   );
   expect(withdrawn.scratchDir).toBeUndefined();
 });
+
+// A bounded replacement read omits files the same way it omits images: the
+// row says nothing about them, so the held metadata stays rather than
+// disappearing from a turn the user already sent.
+test("a bounded item replacement preserves the files the held row recorded", () => {
+  const files = [{ name: "a.csv", mediaType: "text/csv", size: 3, sha: "abc", path: "/tmp/a.csv", marker: 1 }];
+  const held: ItemModel = { id: "item_user", turnId: "turn_1", type: "user", text: "see [file 1]", files };
+  const incoming: ItemModel = { id: "item_user", turnId: "turn_1", type: "user", text: "see [file 1]" };
+
+  expect(mergeTranscriptItemVersioned(held, 1, incoming, 2).files).toEqual(files);
+});

@@ -20,6 +20,7 @@ import { threadsStore } from "../../../../stores/threads";
 import { IconButton, SpeakerAvatar, type SpeakerAvatarSpeaker, Tooltip, useToasts } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { writeDraft } from "../../composer/draft";
+import { FileAttachmentList } from "../flow/FileAttachmentList";
 import { ImageGallery } from "../flow/ImageGallery";
 import { type ItemRenderProps, ignoringTurn, registerItemRenderer } from "../types";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -106,6 +107,7 @@ export function UserMessageView({
   markdown = true,
   provisional,
   footer,
+  sessionRef,
 }: {
   item: ItemModel;
   actions?: ReactNode;
@@ -123,6 +125,8 @@ export function UserMessageView({
   provisional?: string;
   /** Pending-row actions, rendered under the bubble in the same content column. */
   footer?: ReactNode;
+  /** The session the item belongs to; file controls need it to open uploads. */
+  sessionRef?: string;
 }) {
   // Missing or invalid server timestamps stay absent rather than showing a guess.
   const time = Date.parse(timeIso ?? item.startedAt ?? "");
@@ -154,6 +158,7 @@ export function UserMessageView({
           {body}
           {provisional !== undefined && <span className={CLASS.railmark} aria-hidden="true" />}
           <ImageGallery images={item.images} />
+          <FileAttachmentList files={item.files} sessionRef={sessionRef} />
         </div>
         {footer !== undefined && <div className={CLASS.footer}>{footer}</div>}
       </div>
@@ -181,7 +186,7 @@ export const UserMessageItem = memo(function UserMessageItem({ item, sessionRef 
     sessionRef && transcriptKey ? (
       <ForkFromHereButton sessionRef={sessionRef} transcriptKey={transcriptKey} />
     ) : undefined;
-  return <UserMessageView item={item} actions={actions} />;
+  return <UserMessageView item={item} actions={actions} sessionRef={sessionRef} />;
 }, ignoringTurn);
 
 registerItemRenderer("userMessage", UserMessageItem);

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+  bindAttachedFilePath as exportedBindAttachedFilePath,
   bindFilePath as exportedBindFilePath,
   findFileReferences as exportedFindFileReferences,
   parseFileReference as exportedParseFileReference,
@@ -9,6 +10,7 @@ import {
 } from "./docContent";
 import {
   bindArtifactPath,
+  bindAttachedFilePath,
   bindFilePath,
   bindScratchPath,
   bindServedPath,
@@ -496,6 +498,7 @@ describe("findFileReferences", () => {
 
 describe("docContent exports", () => {
   it("publishes the file-reference contract through the existing docContent subpath", () => {
+    expect(exportedBindAttachedFilePath).toBe(bindAttachedFilePath);
     expect(exportedBindFilePath).toBe(bindFilePath);
     expect(exportedParseFileReference).toBe(parseFileReference);
     expect(exportedFindFileReferences).toBe(findFileReferences);
@@ -661,5 +664,43 @@ describe("resolveFileLink", () => {
     }
     // A scratch destination binds only when the thread advertises the root.
     expect(resolveFileLink(`file://${scratchDir}/shot.png`, cwd, { artifactsDir })).toBeUndefined();
+  });
+});
+
+describe("attached-root references", () => {
+  const upload = "/tmp/evener-scratch-a/s1/uploads/big.png";
+
+  it("binds a staged upload's absolute path with its attachment display name", () => {
+    expect(bindAttachedFilePath(upload, "big.png", { forceFile: true })).toEqual({
+      path: "big.png",
+      cwd: "",
+      readTarget: upload,
+      provenance: "absolute",
+      root: "attached",
+      forceFile: true,
+    });
+  });
+
+  it("derives the display name from the path when the caller names none", () => {
+    expect(bindAttachedFilePath(upload)).toEqual({
+      path: "big.png",
+      cwd: "",
+      readTarget: upload,
+      provenance: "absolute",
+      root: "attached",
+    });
+  });
+
+  it("refuses a relative path, a traversal, and a name with no basename", () => {
+    for (const value of ["big.png", "uploads/../big.png", "..", "", "/tmp/x/", "//tmp/x.png"]) {
+      expect(bindAttachedFilePath(value, "big.png")).toBeUndefined();
+    }
+    expect(bindAttachedFilePath("/", "root")).toBeUndefined();
+  });
+
+  it("keeps an attached reference unchanged when the working directory changes", () => {
+    const reference = bindAttachedFilePath(upload, "big.png", { forceFile: true });
+    if (reference === undefined) throw new Error("expected the upload to bind");
+    expect(rebindFileReference(reference, "/work/b")).toBe(reference);
   });
 });

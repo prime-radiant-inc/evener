@@ -17,9 +17,11 @@
 // (toasts, a clear's response, a shared note's authority) are callbacks the
 // app supplies. No clock, no timer, no DOM.
 import type { AppwireClientLike } from "../../clientLike";
-import { mutationErrorData, refusedBeforeRunning, WireError } from "../../errors";
+import { inputHasFileItems, inputHasImageItems } from "../../composerInput";
+import { isMethodNotFound, mutationErrorData, refusedBeforeRunning, WireError } from "../../errors";
 import {
   RETRY_SAFE_MUTATION_METHODS as GENERATED_RETRY_SAFE_MUTATION_METHODS,
+  type InputItem,
   type MethodName,
   type MutationReceipt,
   type NotesHumanSetResponse,
@@ -28,6 +30,25 @@ import {
 import { PENDING_TURN_METHODS } from "./composerMethods";
 import { isClientReady, type MutationOutboxStorage } from "./outbox";
 import { effectiveWireId, type MutationAttachmentRef, type MutationOutboxRecord, type MutationRecord } from "./records";
+
+// A hydrator's failure, classified by whether the same record can ever be
+// hydrated. The dispatcher must not mark a permanent failure as an attempt:
+// nothing was sent, and no later retry of the same record can succeed.
+export type HydrationErrorKind = "permanent" | "transient";
+
+export class HydrationError extends Error {
+  readonly kind: HydrationErrorKind;
+
+  constructor(kind: HydrationErrorKind, message: string) {
+    super(message);
+    this.name = "HydrationError";
+    this.kind = kind;
+  }
+}
+
+// The daemon caps one status request at 64 ids; a larger reconnect splits into
+// several asks rather than being refused whole.
+const MUTATION_STATUS_BATCH_SIZE = 64;
 
 // The wire id this row dispatches under: the payload's clientMutationId when
 // it carries one, the record's own otherwise. They are the same id for every
@@ -94,6 +115,11 @@ export interface MutationDispatcherOptions<A extends MutationAttachmentRef = Mut
   // after any reconnect hydration, rather than once at durable enqueue.
   prepareHumanNoteResponse?: (record: MutationOutboxRecord<A>) => (response: NotesHumanSetResponse) => void;
   onHumanNoteReconciled?: (record: MutationRecord<A>) => void;
+  // Turns a dehydrated record into the payload a dispatch or replay would
+  // send. Runs before any attempt evidence is written, so a record whose bytes
+  // cannot be hydrated is judged on its own merits instead of looking like a
+  // send that might have reached the daemon.
+  hydratePayload?: (record: MutationRecord<A>) => Promise<Record<string, unknown>>;
 }
 
 export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttachmentRef> {
@@ -106,6 +132,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
   readonly #onClearResponse: NonNullable<MutationDispatcherOptions<A>["onClearResponse"]>;
   readonly #prepareHumanNoteResponse: NonNullable<MutationDispatcherOptions<A>["prepareHumanNoteResponse"]>;
   readonly #onHumanNoteReconciled: NonNullable<MutationDispatcherOptions<A>["onHumanNoteReconciled"]>;
+  readonly #hydratePayload: MutationDispatcherOptions<A>["hydratePayload"];
   readonly #dispatching = new Map<string, Promise<void>>();
   readonly #requestedRuns = new Map<string, number>();
   readonly #acceptedCopyReplays = new Map<string, Promise<void>>();
@@ -121,6 +148,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
     this.#onClearResponse = options.onClearResponse ?? (() => undefined);
     this.#prepareHumanNoteResponse = options.prepareHumanNoteResponse ?? (() => () => undefined);
     this.#onHumanNoteReconciled = options.onHumanNoteReconciled ?? (() => undefined);
+    this.#hydratePayload = options.hydratePayload;
   }
 
   async dispatchTargets(targetRefs: Iterable<string>): Promise<void> {
@@ -242,31 +270,111 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
       return true;
     }
     if (!accepted) return false;
+    const candidates = accepted.filter(
+      (record) => !authoritativeIds.has(record.clientMutationId) && PENDING_TURN_METHODS.includes(record.method),
+    );
+    if (candidates.length === 0) return false;
+    // Group by the client that will answer, so one connection's status call
+    // carries every copy it can settle.
+    const groups = new Map<AppwireClientLike, MutationRecord<A>[]>();
+    for (const record of candidates) {
+      const client = this.#getReplayClient(targetRef, record.method);
+      if (!client || !isClientReady(client)) continue;
+      const group = groups.get(client) ?? [];
+      group.push(record);
+      groups.set(client, group);
+    }
     let failed = false;
     await Promise.all(
-      accepted
-        .filter(
-          (record) => !authoritativeIds.has(record.clientMutationId) && PENDING_TURN_METHODS.includes(record.method),
-        )
-        .map(async (record) => {
-          const client = this.#getReplayClient(targetRef, record.method);
-          if (!client || !isClientReady(client)) return;
-          try {
-            const method = mutationMethod(record.method);
-            const request = client.request as unknown as (
-              requestMethod: MethodName,
-              params: Record<string, unknown>,
-            ) => Promise<unknown>;
-            const result = await request.call(client, method, record.payload);
-            const receipt = mutationReceipt(result);
-            if (!receipt || receipt.clientMutationId !== wireMutationId(record)) return;
-            if (receipt.projectionState !== "removed" && receipt.projectionState !== "reflected") return;
-            await this.reconcileIdentities([record.clientMutationId]);
-          } catch {
-            // No terminal evidence: keep the display copy for the next read.
+      [...groups].map(async ([client, records]) => {
+        if (client.initializeResult?.features?.mutationStatusV1 === true) {
+          const outcome = await this.#settleAcceptedCopiesFromStatus(client, targetRef, records);
+          if (outcome.kind === "settled") return;
+          if (outcome.kind === "failed") {
+            // No terminal evidence: keep the display copies for the next read.
             failed = true;
+            return;
           }
-        }),
+          // An older hub never learned the status verb: replay what the status
+          // call did not already settle.
+          if (outcome.remaining.length === 0) return;
+          records = outcome.remaining;
+        }
+        // A legacy hub's journal replay is the only settlement. Skip records
+        // carrying a file: no older daemon accepted `type: "file"`, so a
+        // replay could never settle one and might refuse the request instead.
+        if (await this.#replayAcceptedCopies(client, records)) failed = true;
+      }),
+    );
+    return failed;
+  }
+
+  // Asks a status-capable hub by id. No payload bytes travel, so a record
+  // whose attachments this client can no longer hydrate can still settle.
+  async #settleAcceptedCopiesFromStatus(
+    client: AppwireClientLike,
+    targetRef: string,
+    records: readonly MutationRecord<A>[],
+  ): Promise<{ kind: "settled" } | { kind: "failed" } | { kind: "methodNotFound"; remaining: MutationRecord<A>[] }> {
+    const request = client.request as unknown as (
+      requestMethod: MethodName,
+      params: Record<string, unknown>,
+    ) => Promise<unknown>;
+    let failed = false;
+    for (let offset = 0; offset < records.length; offset += MUTATION_STATUS_BATCH_SIZE) {
+      const batch = records.slice(offset, offset + MUTATION_STATUS_BATCH_SIZE);
+      try {
+        const result = await request.call(client, "evener/mutation/status", {
+          ref: targetRef,
+          clientMutationIds: batch.map((record) => wireMutationId(record)),
+        });
+        const receipts = mutationStatusReceipts(result);
+        const settled = batch
+          .filter((record) => {
+            const receipt = receipts.get(wireMutationId(record));
+            return (
+              receipt !== undefined &&
+              (receipt.projectionState === "removed" || receipt.projectionState === "reflected")
+            );
+          })
+          .map((record) => record.clientMutationId);
+        if (settled.length > 0) await this.reconcileIdentities(settled);
+      } catch (error) {
+        // A chunk that failed before this one already told the caller to retry,
+        // so the missing method must not hide that failure.
+        if (isMethodNotFound(error)) {
+          return failed ? { kind: "failed" } : { kind: "methodNotFound", remaining: records.slice(offset) };
+        }
+        failed = true;
+      }
+    }
+    return failed ? { kind: "failed" } : { kind: "settled" };
+  }
+
+  async #replayAcceptedCopies(client: AppwireClientLike, records: readonly MutationRecord<A>[]): Promise<boolean> {
+    const request = client.request as unknown as (
+      requestMethod: MethodName,
+      params: Record<string, unknown>,
+    ) => Promise<unknown>;
+    let failed = false;
+    await Promise.all(
+      records.map(async (record) => {
+        const input = mutationInput(record);
+        if (inputHasFileItems(input)) return;
+        try {
+          const method = mutationMethod(record.method);
+          const payload =
+            this.#hydratePayload && inputHasImageItems(input) ? await this.#hydratePayload(record) : record.payload;
+          const result = await request.call(client, method, payload);
+          const receipt = mutationReceipt(result);
+          if (!receipt || receipt.clientMutationId !== wireMutationId(record)) return;
+          if (receipt.projectionState !== "removed" && receipt.projectionState !== "reflected") return;
+          await this.reconcileIdentities([record.clientMutationId]);
+        } catch {
+          // No terminal evidence: keep the display copy for the next read.
+          failed = true;
+        }
+      }),
     );
     return failed;
   }
@@ -319,17 +427,51 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
       // fences one queued verb must still be able to park THIS record here.
       if (this.#getClient(targetRef, current.method) !== client) return true;
 
+      // Hydration precedes attempt evidence. A record whose bytes cannot be
+      // loaded was never sent, and a permanent failure can never become a send
+      // later, so it moves to recovery with the wire uncertainty computed from
+      // what this client actually knows about earlier attempts.
+      let payload: Record<string, unknown> | undefined;
+      if (this.#hydratePayload) {
+        try {
+          payload = await this.#hydratePayload(current);
+        } catch (error) {
+          if (!(error instanceof HydrationError) || error.kind === "transient") {
+            // Transient (or unrecognized): leave the row untouched, mark no
+            // attempt, and let a later ready/discovery event try again.
+            return false;
+          }
+          const wireDeliveryUncertain =
+            current.attempted !== false || effectiveWireId(current) !== current.clientMutationId;
+          const message = error.message.trim();
+          await this.#storage.transferToRecovery(
+            current.clientMutationId,
+            "rejected",
+            message === "" ? undefined : message,
+            { wireDeliveryUncertain },
+          );
+          this.#onStorageChange([targetRef]);
+          // The record is terminal for this client; the FIFO moves on rather
+          // than deadlocking on a row that can never dispatch.
+          continue;
+        }
+      }
+
       if (!(await this.#storage.markAttempted(current.clientMutationId))) continue;
       // Keep the committed attempt evidence if this client was retired: another
       // tab may have dispatched the same record, so absence of this send is not
       // proof of non-delivery. Live recovery retries the original payload.
       if (this.#getClient(targetRef, current.method) !== client) return true;
-      const outcome = await this.#attempt(client, current);
+      const outcome = await this.#attempt(client, current, payload);
       if (outcome === "stop") return false;
     }
   }
 
-  async #attempt(client: AppwireClientLike, record: MutationOutboxRecord<A>): Promise<"advance" | "stop"> {
+  async #attempt(
+    client: AppwireClientLike,
+    record: MutationOutboxRecord<A>,
+    payload: Record<string, unknown> | undefined,
+  ): Promise<"advance" | "stop"> {
     try {
       const method = mutationMethod(record.method);
       const request = client.request as unknown as (
@@ -337,7 +479,7 @@ export class MutationDispatcher<A extends MutationAttachmentRef = MutationAttach
         params: Record<string, unknown>,
       ) => Promise<unknown>;
       const applyHumanNoteResponse = method === "notes/human/set" ? this.#prepareHumanNoteResponse(record) : undefined;
-      const result = await request.call(client, method, record.payload);
+      const result = await request.call(client, method, payload ?? record.payload);
       const receipt = mutationReceipt(result);
       if (
         !receipt ||
@@ -533,18 +675,48 @@ export function validConsumedClientMutationIds(value: unknown): string[] {
 
 function mutationReceipt(result: unknown): MutationReceipt | undefined {
   if (!result || typeof result !== "object" || !("receipt" in result)) return undefined;
-  const receipt = (result as { receipt?: unknown }).receipt;
-  if (!receipt || typeof receipt !== "object") return undefined;
-  const candidate = receipt as Partial<MutationReceipt>;
+  return validMutationReceipt((result as { receipt?: unknown }).receipt);
+}
+
+// A status response carries receipt-shaped objects per id rather than one
+// nested receipt. The same field checks apply, and an entry that fails them
+// settles nothing rather than guessing.
+function validMutationReceipt(value: unknown): MutationReceipt | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const receipt = value as unknown as Partial<MutationReceipt>;
   if (
-    typeof candidate.clientMutationId !== "string" ||
-    typeof candidate.disposition !== "string" ||
-    typeof candidate.threadId !== "string" ||
-    typeof candidate.projectionState !== "string"
+    typeof receipt.clientMutationId !== "string" ||
+    typeof receipt.disposition !== "string" ||
+    typeof receipt.threadId !== "string" ||
+    typeof receipt.projectionState !== "string"
   ) {
     return undefined;
   }
-  return candidate as MutationReceipt;
+  return receipt as MutationReceipt;
+}
+
+function mutationStatusReceipts(result: unknown): Map<string, MutationReceipt> {
+  const receipts = new Map<string, MutationReceipt>();
+  if (!result || typeof result !== "object" || !("receipts" in result)) return receipts;
+  const values = (result as { receipts?: unknown }).receipts;
+  if (!Array.isArray(values)) return receipts;
+  for (const value of values) {
+    const receipt = validMutationReceipt(value);
+    if (receipt) receipts.set(receipt.clientMutationId, receipt);
+  }
+  return receipts;
+}
+
+// The composition a record carries for display, then its wire payload. A legacy
+// replay needs the input to decide whether the daemon can accept it, and no
+// typed field names it: optimisticDisplay is the host's opaque projection.
+function mutationInput(record: MutationRecord): readonly InputItem[] | undefined {
+  const display = record.optimisticDisplay;
+  if (display !== null && typeof display === "object" && "input" in display && Array.isArray(display.input)) {
+    return display.input as InputItem[];
+  }
+  const input = record.payload.input;
+  return Array.isArray(input) ? (input as InputItem[]) : undefined;
 }
 
 function clearResponse(result: unknown, targetRef: string): ThreadClearResponse | undefined {

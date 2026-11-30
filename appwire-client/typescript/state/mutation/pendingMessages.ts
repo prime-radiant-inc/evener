@@ -56,6 +56,13 @@ export interface PendingMessageImage {
   name?: string;
 }
 
+export interface PendingMessageFile {
+  name: string;
+  mediaType?: string;
+  size?: number;
+  marker?: number;
+}
+
 export interface PendingMessage<A extends MutationAttachmentRef = MutationAttachmentRef> {
   // The wire identity (`clientMutationId`) every owner shares. A legacy queue
   // row with no mutation id is keyed `queue:<entryId>` so it still renders
@@ -77,7 +84,8 @@ export interface PendingMessage<A extends MutationAttachmentRef = MutationAttach
   textComplete: boolean;
   images: PendingMessageImage[];
   imageCount: number;
-  fileCount?: number;
+  files: PendingMessageFile[];
+  fileCount: number;
   skillNames: string[];
   commandNames: string[];
   mentions?: readonly ComposerMention[];
@@ -133,6 +141,10 @@ export interface PendingMessagesInput<A extends MutationAttachmentRef = Mutation
   mutationSnapshotCurrent?: boolean;
   submittedHere?: ReadonlyMap<string, number>;
   isOwnMutationRecord: (record: { originClientId?: string }) => boolean;
+  // Turns a dehydrated attachment into a display URL. The package names no
+  // browser global, so the host's preview cache supplies this; an unresolved
+  // attachment keeps its count but has no `images` entry.
+  resolveAttachmentPreviewUrl?: (attachment: A) => string | undefined;
 }
 
 export interface ConsumedQueueEntry {
@@ -144,6 +156,9 @@ export interface ConsumedQueueEntry {
   // False when the content came from the daemon's truncated preview.
   textComplete: boolean;
   imageCount: number;
+  // File count is separate from `imageCount` because older daemons omit the
+  // field entirely; a missing value reads as zero.
+  fileCount?: number;
   skillNames: readonly string[];
   commandNames: readonly string[];
 }
@@ -154,6 +169,7 @@ interface InputContent {
   text: string;
   images: PendingMessageImage[];
   imageCount: number;
+  files: PendingMessageFile[];
   fileCount: number;
   skillNames: string[];
   commandNames: string[];
@@ -161,25 +177,88 @@ interface InputContent {
 }
 
 // The same input array is read by the base row and again when a queue row
-// merges into it. Cache the decoded content so image data URIs are built once.
+// merges into it. The cache is per projection call - a WeakMap here once kept
+// one caller's resolved preview URLs and leaked them into the next call - and
+// each entry carries the attachment table its own family supplied.
 const NO_INPUT: readonly InputItem[] = [];
-const inputContentCache = new WeakMap<readonly InputItem[], InputContent>();
 
-function inputContent(input: readonly InputItem[]): InputContent {
-  const cached = inputContentCache.get(input);
+interface InputContentContext<A extends MutationAttachmentRef> {
+  attachments: readonly A[] | undefined;
+  resolveAttachmentPreviewUrl: ((attachment: A) => string | undefined) | undefined;
+  cache: Map<readonly InputItem[], InputContent>;
+}
+
+function metadataNumber(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+// A dehydrated wire or outbox item carries no bytes. Its marker (from
+// metadata) names the local attachment it was built from; when the daemon
+// strips metadata, the item's order among attachments of the same kind is the
+// fallback, matching the input builder's push order.
+function attachmentForItem<A extends MutationAttachmentRef>(
+  item: InputItem,
+  kind: "image" | "file",
+  ordinal: number,
+  attachments: readonly A[] | undefined,
+): A | undefined {
+  const marker = metadataNumber(item.metadata?.marker);
+  if (marker !== undefined && attachments) {
+    const matched = attachments.find(
+      (attachment) => attachment.marker === marker && (attachment.kind ?? "image") === kind,
+    );
+    if (matched) return matched;
+  }
+  return attachments?.filter((attachment) => (attachment.kind ?? "image") === kind)[ordinal];
+}
+
+function pendingMessageFile<A extends MutationAttachmentRef>(
+  item: InputItem,
+  attachment: A | undefined,
+): PendingMessageFile {
+  const mediaType = item.mediaType ?? attachment?.mediaType;
+  const size = metadataNumber(item.metadata?.size) ?? attachment?.size;
+  const marker = metadataNumber(item.metadata?.marker) ?? attachment?.marker;
+  const name = item.name?.trim() || attachment?.name?.trim() || "file";
+  return {
+    name,
+    ...(mediaType !== undefined ? { mediaType } : {}),
+    ...(size !== undefined ? { size } : {}),
+    ...(marker !== undefined ? { marker } : {}),
+  };
+}
+
+function inputContent<A extends MutationAttachmentRef>(
+  input: readonly InputItem[],
+  context: InputContentContext<A>,
+): InputContent {
+  const cached = context.cache.get(input);
   if (cached) return cached;
   const content = textualInput(input);
   const images: PendingMessageImage[] = [];
+  const files: PendingMessageFile[] = [];
   const mentions: ComposerMention[] = [];
-  let fileCount = 0;
+  let imageIndex = 0;
+  let fileIndex = 0;
   for (const item of input) {
-    if (item.type === "image" && typeof item.data === "string") {
-      images.push({
-        src: `data:${item.mediaType ?? "image/png"};base64,${item.data}`,
-        ...(item.name ? { name: item.name } : {}),
-      });
+    if (item.type === "image") {
+      const attachment = attachmentForItem(item, "image", imageIndex, context.attachments);
+      imageIndex += 1;
+      const name = item.name?.trim() || attachment?.name;
+      if (typeof item.data === "string") {
+        images.push({
+          src: `data:${item.mediaType ?? attachment?.mediaType ?? "image/png"};base64,${item.data}`,
+          ...(name ? { name } : {}),
+        });
+      } else {
+        const src = attachment ? context.resolveAttachmentPreviewUrl?.(attachment) : undefined;
+        if (src) images.push({ src, ...(name ? { name } : {}) });
+      }
     } else if (item.type === "file") {
-      fileCount += 1;
+      files.push(pendingMessageFile(item, attachmentForItem(item, "file", fileIndex, context.attachments)));
+      fileIndex += 1;
     }
     for (const mention of item.mentions ?? []) {
       if (mention.kind === "skill" || mention.kind === "command") {
@@ -190,11 +269,12 @@ function inputContent(input: readonly InputItem[]): InputContent {
   const result = {
     ...content,
     images,
-    imageCount: images.length,
-    fileCount,
+    imageCount: imageIndex,
+    files,
+    fileCount: files.length,
     mentions,
   };
-  inputContentCache.set(input, result);
+  context.cache.set(input, result);
   return result;
 }
 
@@ -207,10 +287,12 @@ function composeDisplayText(
   imageCount: number,
   skillNames: readonly string[],
   commandNames: readonly string[],
+  fileCount: number,
 ): string {
   return pendingEntryPreview({
     text,
     imageCount: images.length > 0 ? 0 : imageCount,
+    fileCount,
     skillNames,
     commandNames,
   });
@@ -262,6 +344,16 @@ function familyInput<A extends MutationAttachmentRef>(family: LocalFamily<A> | u
   if (!record) return undefined;
   const input = outboxInput(record) ?? [];
   return input.length > 0 ? input : undefined;
+}
+
+// The durable attachments a dehydrated input item is enriched from. A wire
+// projection that strips bytes (and, for files, size) still names enough to
+// pair the item back to the record the client stored.
+function familyAttachments<A extends MutationAttachmentRef>(
+  family: LocalFamily<A> | undefined,
+): readonly A[] | undefined {
+  const record = familyRecord(family);
+  return record && record.attachments.length > 0 ? record.attachments : undefined;
 }
 
 function withoutEditedRecovery<A extends MutationAttachmentRef>(
@@ -341,6 +433,7 @@ function rowFromBase<A extends MutationAttachmentRef>(
     method: PendingMethod;
     text: string;
     imageCount: number;
+    fileCount?: number;
     skillNames: string[];
     commandNames?: string[];
     createdAt?: number;
@@ -351,15 +444,25 @@ function rowFromBase<A extends MutationAttachmentRef>(
   },
   families: Map<string, LocalFamily<A>>,
   pendingById: Map<string, PendingMutation>,
+  inputCache: Map<readonly InputItem[], InputContent>,
+  resolveAttachmentPreviewUrl: ((attachment: A) => string | undefined) | undefined,
 ): PendingMessage<A> {
   const family = families.get(entry.id);
   const baseFamily = withoutEditedRecovery(family);
   const pending = pendingById.get(entry.id);
   const input = pending?.input && pending.input.length > 0 ? pending.input : familyInput(baseFamily);
-  const content = input ? inputContent(input) : undefined;
+  const content = input
+    ? inputContent(input, {
+        attachments: familyAttachments(baseFamily),
+        resolveAttachmentPreviewUrl,
+        cache: inputCache,
+      })
+    : undefined;
   const text = content?.text ?? entry.text;
   const images = content?.images ?? [];
   const imageCount = content?.imageCount ?? entry.imageCount;
+  const files = content?.files ?? [];
+  const fileCount = content?.fileCount ?? entry.fileCount ?? 0;
   const skillNames = content?.skillNames ?? entry.skillNames;
   const commandNames = content?.commandNames ?? entry.commandNames ?? [];
   const familyEntry = familyRecord(baseFamily);
@@ -377,11 +480,12 @@ function rowFromBase<A extends MutationAttachmentRef>(
     method,
     state,
     text,
-    displayText: composeDisplayText(text, images, imageCount, skillNames, commandNames),
+    displayText: composeDisplayText(text, images, imageCount, skillNames, commandNames, fileCount),
     textComplete: true,
     images,
     imageCount,
-    ...(content && content.fileCount > 0 ? { fileCount: content.fileCount } : {}),
+    files,
+    fileCount,
     skillNames,
     commandNames,
     ...(content && content.mentions.length > 0 ? { mentions: content.mentions } : {}),
@@ -407,10 +511,17 @@ function mergeQueueContent<A extends MutationAttachmentRef>(
   row: PendingMessage<A>,
   family: LocalFamily<A> | undefined,
   pending: PendingMutation | undefined,
+  inputCache: Map<readonly InputItem[], InputContent>,
+  resolveAttachmentPreviewUrl: ((attachment: A) => string | undefined) | undefined,
 ): PendingMessage<A> {
-  const input = pending?.input ?? familyInput(withoutEditedRecovery(family));
+  const baseFamily = withoutEditedRecovery(family);
+  const input = pending?.input ?? familyInput(baseFamily);
   if (input && input.length > 0) {
-    const content = inputContent(input);
+    const content = inputContent(input, {
+      attachments: familyAttachments(baseFamily),
+      resolveAttachmentPreviewUrl,
+      cache: inputCache,
+    });
     return {
       ...row,
       text: content.text,
@@ -420,13 +531,13 @@ function mergeQueueContent<A extends MutationAttachmentRef>(
         content.imageCount,
         content.skillNames,
         content.commandNames,
+        content.fileCount,
       ),
       textComplete: true,
       images: content.images,
       imageCount: content.imageCount,
-      ...(Math.max(row.fileCount ?? 0, content.fileCount) > 0
-        ? { fileCount: Math.max(row.fileCount ?? 0, content.fileCount) }
-        : {}),
+      files: content.files,
+      fileCount: content.fileCount,
       skillNames: content.skillNames,
       commandNames: content.commandNames,
       ...(content.mentions.length > 0 ? { mentions: content.mentions } : {}),
@@ -489,6 +600,8 @@ function mergePendingRows<A extends MutationAttachmentRef>(
           textComplete: row.textComplete,
           images: row.images,
           imageCount: row.imageCount,
+          files: row.files,
+          fileCount: row.fileCount,
           skillNames: row.skillNames,
           commandNames: row.commandNames,
           ...(row.mentions !== undefined ? { mentions: row.mentions } : {}),
@@ -595,6 +708,10 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   input: PendingMessagesInput<A>,
 ): PendingMessage<A>[] {
   const { ref, model } = input;
+  // Preview URLs live only for this call. Nothing beyond the returned rows may
+  // outlive the caller's own preview lifetime.
+  const inputCache = new Map<readonly InputItem[], InputContent>();
+  const resolveAttachmentPreviewUrl = input.resolveAttachmentPreviewUrl;
   const transcriptIds = input.transcriptIds ?? transcriptMutationIds(model);
   const isDelivered = (id: string): boolean => transcriptIds.has(id) || input.deliveredHere?.has(id) === true;
   const queuedEntryIds = new Set(model?.queue?.ids ?? []);
@@ -711,7 +828,10 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
   const rows = new Map<string, PendingMessage<A>>();
   for (const entry of base) {
     const wireId = wireByStorageKey.get(entry.id) ?? entry.id;
-    rows.set(wireId, rowFromBase({ ...entry, id: wireId }, families, pendingById));
+    rows.set(
+      wireId,
+      rowFromBase({ ...entry, id: wireId }, families, pendingById, inputCache, resolveAttachmentPreviewUrl),
+    );
   }
 
   // Recovery and blocked/canceled control rows have no transport entry, but
@@ -766,7 +886,11 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     const method = composerVerb(record.method);
     const interrupt = record.method === "turn/interrupt";
     if (!method && !interrupt && !cancelFailure && !clearFailure) continue;
-    const collected = inputContent(familyInput(family) ?? NO_INPUT);
+    const collected = inputContent(familyInput(family) ?? NO_INPUT, {
+      attachments: familyAttachments(family),
+      resolveAttachmentPreviewUrl,
+      cache: inputCache,
+    });
     rows.set(rowId, {
       id: rowId,
       ref,
@@ -785,11 +909,13 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
         collected.imageCount,
         collected.skillNames,
         collected.commandNames,
+        collected.fileCount,
       ),
       textComplete: true,
       images: collected.images,
       imageCount: collected.imageCount,
-      ...(collected.fileCount > 0 ? { fileCount: collected.fileCount } : {}),
+      files: collected.files,
+      fileCount: collected.fileCount,
       skillNames: collected.skillNames,
       commandNames: collected.commandNames,
       ...(record.createdAt !== undefined ? { createdAt: record.createdAt } : {}),
@@ -876,6 +1002,7 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
           ? pendingEntryPreview({
               text,
               imageCount,
+              fileCount,
               skillNames,
               commandNames,
             })
@@ -883,7 +1010,8 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
       textComplete: fullText !== undefined,
       images: [],
       imageCount,
-      ...(fileCount > 0 ? { fileCount } : {}),
+      files: [],
+      fileCount,
       skillNames,
       commandNames,
       ...(queueMentions
@@ -912,7 +1040,13 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     let owner = entryId ? ownerByEntryId.get(entryId) : undefined;
     if (!owner && mutationId) owner = rows.get(mutationId);
     if (owner) {
-      const withQueue = mergeQueueContent(owner, families.get(owner.id), pendingById.get(owner.id));
+      const withQueue = mergeQueueContent(
+        owner,
+        families.get(owner.id),
+        pendingById.get(owner.id),
+        inputCache,
+        resolveAttachmentPreviewUrl,
+      );
       // An unedited refused promote whose entry is STILL in the queue consumed
       // nothing - the index-shift refusal another client's removal causes.
       // The message sits in the daemon's queue, so the queue owns the
@@ -939,15 +1073,14 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
         queueEntryIds: [...new Set([...withQueue.queueEntryIds, ...(row.queueEntryId ? [row.queueEntryId] : [])])],
         displayText: withQueue.displayText !== "" ? withQueue.displayText : row.displayText,
         textComplete: withQueue.textComplete || row.textComplete,
-        ...(Math.max(withQueue.fileCount ?? 0, row.fileCount ?? 0) > 0
-          ? { fileCount: Math.max(withQueue.fileCount ?? 0, row.fileCount ?? 0) }
-          : {}),
+        files: withQueue.files,
+        fileCount: Math.max(withQueue.fileCount, row.fileCount),
         ...(row.mentions !== undefined ? { mentions: row.mentions } : {}),
       };
       rows.set(owner.id, next);
       if (entryId) ownerByEntryId.set(entryId, next);
     } else {
-      queueRows.push(mergeQueueContent(row, local, pending));
+      queueRows.push(mergeQueueContent(row, local, pending, inputCache, resolveAttachmentPreviewUrl));
     }
   }
 
@@ -971,7 +1104,6 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
         candidate.textComplete &&
         normalizedText.get(candidate.id) === rowText &&
         candidate.imageCount === row.imageCount &&
-        (candidate.fileCount ?? 0) === (row.fileCount ?? 0) &&
         sameStrings(candidate.skillNames, row.skillNames) &&
         sameStrings(candidate.commandNames, row.commandNames) &&
         candidate.queueEntryIds.length === 0
@@ -988,6 +1120,8 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
     row.textComplete = match.textComplete;
     row.images = match.images;
     row.imageCount = match.imageCount;
+    row.files = match.files;
+    row.fileCount = match.fileCount;
     row.skillNames = match.skillNames;
     row.commandNames = match.commandNames;
     if (row.mentions === undefined) row.mentions = match.mentions;
@@ -1037,6 +1171,7 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
         ? pendingEntryPreview({
             text: entry.text,
             imageCount: entry.imageCount,
+            fileCount: entry.fileCount ?? 0,
             skillNames: entry.skillNames,
             commandNames: entry.commandNames,
           })
@@ -1044,6 +1179,8 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
       textComplete: entry.textComplete,
       images: [],
       imageCount: entry.imageCount,
+      files: [],
+      fileCount: entry.fileCount ?? 0,
       skillNames: [...entry.skillNames],
       commandNames: [...entry.commandNames],
       fromThisClient: false,

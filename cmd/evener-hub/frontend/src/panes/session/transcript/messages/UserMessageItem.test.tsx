@@ -1,11 +1,16 @@
-import type { ItemModel, Thread, TurnModel } from "@evener/appwire-client";
+import { formatBytes, type ItemModel, type Thread, type TurnModel } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { lazy } from "react";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { registerPaneForTests } from "../../../../shell/paneRegistry";
-import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
+import {
+  documentPaneState,
+  type OpenPaneRecord,
+  resetWorkspaceStoreForTests,
+  workspaceStore,
+} from "../../../../shell/workspace";
 import { installLocalStorage, MemoryStorage } from "../../../../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetThreadsStoreForTests } from "../../../../stores/threads";
@@ -18,6 +23,7 @@ import { hoverForTooltip } from "../../../../widgets/tooltip/tooltipTestUtils";
 import { readDraft } from "../../composer/draft";
 import { SessionNowContext } from "../../liveness";
 import { ignoringTurn, itemRendererFor } from "../types";
+import { SteeringItem } from "./SteeringItem";
 import speakerStyles from "./speakerheader.module.css";
 import { UserMessageItem, UserMessageView } from "./UserMessageItem";
 import styles from "./usermessageitem.module.css";
@@ -695,4 +701,72 @@ test("absent provisional renders exactly today's output (regression pin)", () =>
   render(<UserMessageView item={item({ text: "delivered body", startedAt: "2026-09-21T16:00:00.000Z" })} />);
   expect(document.querySelector('[data-testid="user-message-item"][data-provisional]')).toBeNull();
   expect(screen.getByTestId("user-bubble").textContent).toContain("delivered body");
+});
+
+// --- attached files ---------------------------------------------------------
+// A delivered user item carries the wire's file metadata. The staged bytes are
+// named by `path`; a pathless pending record names no readable file yet.
+
+function sourcePaneFor(ref: string): void {
+  resetWorkspaceStoreForTests();
+  const source: OpenPaneRecord = { id: "source", type: "session", params: { ref }, slot: "main" };
+  workspaceStore.setState({ panes: [source], focusedPaneId: source.id });
+}
+
+test("a user message renders its files as openable controls beside the image gallery", async () => {
+  const user = userEvent.setup();
+  sourcePaneFor("local:sess_1");
+  const file = { name: "report.pdf", size: 2048, path: "/scratch/uploads/report.pdf" };
+  render(
+    <TranscriptRenderProvider sessionRef="local:sess_1" sourcePaneId="source">
+      <UserMessageItem
+        item={item({ text: "see attached", images: [{ src: "data:image/png;base64,x" }], files: [file] })}
+        turn={turn}
+        live={false}
+        sessionRef="local:sess_1"
+      />
+    </TranscriptRenderProvider>,
+  );
+
+  const control = screen.getByTestId("file-attachment-button");
+  expect(control.textContent).toContain(file.name);
+  expect(control.textContent).toContain(formatBytes(file.size));
+  expect(screen.getByTestId("image-gallery-thumb")).toBeTruthy();
+
+  await user.click(control);
+  const document = workspaceStore
+    .getState()
+    .panes.find((pane) => pane.type === "doc" && (pane.params as { root?: string }).root === "attached");
+  if (!document) throw new Error("clicking the file did not open an attached document");
+  expect(document.params).toEqual({
+    session: "local:sess_1",
+    path: file.name,
+    root: "attached",
+    attachedTarget: file.path,
+    kind: "file",
+  });
+});
+
+test("a user-sourced steering item renders the same file controls", () => {
+  sourcePaneFor("local:sess_1");
+  const file = { name: "notes.txt", size: 1024, path: "/scratch/uploads/notes.txt" };
+  render(
+    <TranscriptRenderProvider sessionRef="local:sess_1" sourcePaneId="source">
+      <SteeringItem
+        item={item({ type: "steering", source: "user", text: "steer", files: [file] })}
+        turn={turn}
+        live={false}
+        sessionRef="local:sess_1"
+      />
+    </TranscriptRenderProvider>,
+  );
+  expect(screen.getByTestId("file-attachment-button").textContent).toContain(file.name);
+});
+
+test("a pathless pending file renders a non-interactive marker, not a button", () => {
+  render(<UserMessageView item={item({ text: "", files: [{ name: "waiting.pdf", size: 512 }] })} />);
+  const marker = screen.getByTestId("file-attachment-chip");
+  expect(marker.textContent).toContain("waiting.pdf");
+  expect(marker.textContent).toContain(formatBytes(512));
+  expect(screen.queryByTestId("file-attachment-button")).toBeNull();
 });

@@ -2,7 +2,12 @@ import { buildComposerInput, type InputItem } from "@evener/appwire-client";
 import { expect, test } from "vitest";
 import type { MutationAttachment, MutationRecoveryRecord } from "../../../../stores/mutationOutbox";
 import type { PendingAttachment } from "../attachments/useAttachments";
-import { compositionIsEmpty, mergeRecoveryComposerDraft, recoveryComposerDraft } from "./recoveryDraft";
+import {
+  compositionIsEmpty,
+  mergeRecoveryComposerDraft,
+  recoveredAttachmentsCapRejection,
+  recoveryComposerDraft,
+} from "./recoveryDraft";
 
 function recoveryRecord(input: InputItem[], extra: Partial<MutationRecoveryRecord> = {}): MutationRecoveryRecord {
   return {
@@ -95,6 +100,10 @@ test("projects durable image input into settled Composer attachment state", () =
         mediaType: "image/png",
         data: "AQID",
         pending: false,
+        // The record's own staging rides along, so the submit boundary can
+        // stage the bytes again without re-encoding them.
+        blob: expect.any(Blob),
+        attachmentRefId: "presentation-3",
       },
     ],
     skillNames: [],
@@ -119,6 +128,78 @@ test("restores the composer's own marker anchors, not the prose the wire was giv
 
   expect(draft.text).toBe("[image 1]Describe the attached image");
   expect(draft.attachments.map((attachment) => attachment.marker)).toEqual([1]);
+});
+
+// A file attachment restores the same way an image does: the record's Blob is
+// the bytes, and the payload contributes identity and kind only.
+test("projects durable file input into a settled Composer attachment", () => {
+  const draft = recoveryComposerDraft(
+    recoveryRecord(
+      [
+        { type: "text", text: "read [file 1]" },
+        { type: "file", mediaType: "application/pdf", data: "AQID", name: "notes.pdf" },
+      ],
+      {
+        composerText: "read [file 1]",
+        attachments: [
+          {
+            presentationId: "presentation-1",
+            marker: 1,
+            name: "notes.pdf",
+            mediaType: "application/pdf",
+            kind: "file",
+            blob: new Blob(["pdf"], { type: "application/pdf" }),
+          },
+        ],
+      },
+    ),
+  );
+  expect(draft.attachments[0]).toMatchObject({
+    marker: 1,
+    kind: "file",
+    name: "notes.pdf",
+    mediaType: "application/pdf",
+    pending: false,
+    blob: expect.any(Blob),
+    attachmentRefId: "presentation-1",
+  });
+});
+
+test("a recovered draft whose attachments break a cap reports why", () => {
+  const image = (marker: number, size: number): PendingAttachment => ({
+    marker,
+    name: `image-${marker}.png`,
+    mediaType: "image/png",
+    size,
+    pending: false,
+  });
+  const file = (marker: number, size: number): PendingAttachment => ({
+    marker,
+    name: `file-${marker}.pdf`,
+    mediaType: "application/pdf",
+    kind: "file",
+    size,
+    pending: false,
+  });
+  const MiB = 1024 * 1024;
+  expect(recoveredAttachmentsCapRejection([image(1, 3)])).toBeUndefined();
+  expect(recoveredAttachmentsCapRejection(Array.from({ length: 9 }, (_, index) => image(index + 1, 3)))).toBe(
+    "tooMany",
+  );
+  // Each file fits its own limit; together they exceed the file budget.
+  expect(recoveredAttachmentsCapRejection([file(1, 11 * MiB), file(2, 11 * MiB)])).toBe("totalFileTooLarge");
+  // Seven images plus one full file fit every per-kind budget and still exceed
+  // the overall total.
+  expect(
+    recoveredAttachmentsCapRejection([
+      ...Array.from({ length: 7 }, (_, index) => image(index + 1, 8 * MiB)),
+      file(8, 20 * MiB),
+    ]),
+  ).toBe("totalTooLarge");
+  // A legacy base64-only record is measured by its decoded size.
+  expect(
+    recoveredAttachmentsCapRejection([{ ...settledAttachment(1, "legacy.png", "A".repeat(4)), size: 3 }]),
+  ).toBeUndefined();
 });
 
 test("recovers each attachment under the marker its durable record carries, not its order of appearance", () => {
@@ -174,7 +255,7 @@ test("a legacy literal remains unbound after pending-tile conversion and merge",
   const encoded = buildComposerInput(merged.text, settled);
 
   expect(merged.text).toBe(`current [image 2]\n\n${legacyText}`);
-  expect(merged.attachments.map((attachment) => attachment.marker)).toEqual([2, 3]);
+  expect(merged.attachments.map((attachment) => attachment.marker)).toEqual([2, 7]);
   expect(merged.attachments.every((attachment) => !attachment.pending)).toBe(true);
   expect(settled).toHaveLength(merged.attachments.length);
   expect(encoded.find((item) => item.type === "text")?.text).toContain(legacyText);
@@ -197,7 +278,15 @@ test("recovers canonical selections without converting them to prose", () => {
   expect(draft.text).toBe("REQUEST_818 [image 3]");
   expect(draft.skillNames).toEqual(["pkg:probe"]);
   expect(draft.attachments).toEqual([
-    { marker: 3, name: "proof.png", mediaType: "image/png", data: "AQID", pending: false },
+    {
+      marker: 3,
+      name: "proof.png",
+      mediaType: "image/png",
+      data: "AQID",
+      pending: false,
+      blob: expect.any(Blob),
+      attachmentRefId: "presentation-3",
+    },
   ]);
 });
 

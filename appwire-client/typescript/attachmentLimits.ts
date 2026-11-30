@@ -1,18 +1,25 @@
 // Attachment size/count/type limits shared by every composer that stages
-// images for a send (parity-m5-composer.md §G, contracts §Attachments):
-// max 8 attachments, max 8 MiB per file. The 8-count cap is CUMULATIVE
-// across the whole composer session (paste + drag + file-picker share one
-// running total) - callers pass the count already reserved so far, not a
-// fresh read of "how many are there right now", since a batch (e.g.
-// dropping several files at once) must count each prior file in the SAME
-// batch too.
+// images or files for a send (spec §1): max 8 attachments combined, max 8 MiB
+// per inline image, max 20 MiB per file and cumulatively across files, and max
+// 64 MiB across all attachments. The count cap is CUMULATIVE across the whole
+// composer session (paste + drag + file-picker share one running total) -
+// callers pass the count already reserved so far, not a fresh read of "how
+// many are there right now", since a batch (e.g. dropping several files at
+// once) must count each prior file in the SAME batch too.
+export type AttachmentKind = "image" | "file";
+
 export const MAX_ATTACHMENTS = 8;
-export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+export const MAX_ATTACHMENT_BYTES = MAX_IMAGE_BYTES;
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+export const MAX_TOTAL_FILE_BYTES = 20 * 1024 * 1024;
+export const MAX_TOTAL_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 
 // A composer that decodes an image before sending it bounds the decode with
 // the source's own bytes and pixels: far above a camera photo, and a ceiling
 // on the memory the decode takes.
-export const MAX_SOURCE_BYTES = 25 * 1024 * 1024;
+export const MAX_IMAGE_SOURCE_BYTES = 25 * 1024 * 1024;
+export const MAX_SOURCE_BYTES = MAX_IMAGE_SOURCE_BYTES;
 export const MAX_SOURCE_PIXELS = 8064 * 6048;
 
 // The decoded result is redrawn with its long edge at most this many pixels
@@ -28,37 +35,123 @@ export interface RejectableFile {
 }
 
 /** Why an attachment was refused, for each composer to put in its own words. */
-export type AttachmentRejection = "notImage" | "tooMany" | "tooLarge";
+export type AttachmentRejection = "notImage" | "tooMany" | "tooLarge" | "totalFileTooLarge" | "totalTooLarge";
+
+/** Bytes already staged, so an admission check sees one running budget. */
+export interface AttachmentBudget {
+  fileBytes: number;
+  totalBytes: number;
+}
+
+const RASTER_IMAGE_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"]);
+
+/**
+ * Whether a media type is a raster image the web composer can normalize and
+ * send inline.
+ */
+export function isRasterImageMediaType(mediaType: string): boolean {
+  return RASTER_IMAGE_MEDIA_TYPES.has(mediaType.trim().toLowerCase());
+}
+
+/**
+ * The kind a picked file starts as. A raster source within the decode bound is
+ * attempted as an image; everything else, including an oversized raster and a
+ * non-raster image such as SVG, goes straight to a file.
+ */
+export function classifyAttachmentKind(file: { type: string; size: number }): AttachmentKind {
+  if (isRasterImageMediaType(file.type) && file.size <= MAX_IMAGE_SOURCE_BYTES) return "image";
+  return "file";
+}
+
+function sizeLimit(kind: AttachmentKind): number {
+  return kind === "file" ? MAX_FILE_BYTES : MAX_IMAGE_BYTES;
+}
+
+function usableSize(size: number | undefined): number {
+  if (!Number.isFinite(size)) return 0;
+  return Math.max(0, size ?? 0);
+}
+
+/**
+ * The fail-closed batch check: a whole payload is sendable only when its count,
+ * each item's own limit, cumulative file bytes, and cumulative attachment bytes
+ * all fit. Used at submit and hydration boundaries.
+ */
+export function checkAttachmentCaps(
+  items: readonly { kind?: AttachmentKind; size: number }[],
+): AttachmentRejection | undefined {
+  if (items.length > MAX_ATTACHMENTS) return "tooMany";
+  let fileBytes = 0;
+  let totalBytes = 0;
+  for (const item of items) {
+    const kind = item.kind ?? "image";
+    const size = usableSize(item.size);
+    if (size > sizeLimit(kind)) return "tooLarge";
+    if (kind === "file") fileBytes += size;
+    totalBytes += size;
+  }
+  if (fileBytes > MAX_TOTAL_FILE_BYTES) return "totalFileTooLarge";
+  if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) return "totalTooLarge";
+  return undefined;
+}
 
 // admissionRejection is the check a file faces before it is staged at all:
-// only images, and no more than MAX_ATTACHMENTS counting those already
-// reserved. A non-image is refused first, whatever the count.
-export function admissionRejection(file: { type: string }, reservedCount: number): AttachmentRejection | undefined {
-  if (!file.type.startsWith("image/")) return "notImage";
+// the count cap counting those already reserved, and the running budgets. A
+// raster source within MAX_IMAGE_SOURCE_BYTES is decoded and scaled after
+// admission, so only a file is measured against the per-item and cumulative
+// file limits here; an oversized raster classifies as a file and fails those.
+// Any file type is admissible, so the legacy "notImage" rejection is no longer
+// produced.
+export function admissionRejection(
+  file: { type: string; size?: number },
+  reservedCount: number,
+  budget?: Partial<AttachmentBudget>,
+): AttachmentRejection | undefined {
   if (reservedCount >= MAX_ATTACHMENTS) return "tooMany";
+  const size = usableSize(file.size);
+  const kind = classifyAttachmentKind({ type: file.type, size });
+  if (kind === "file") {
+    if (size > sizeLimit(kind)) return "tooLarge";
+    if (usableSize(budget?.fileBytes) + size > MAX_TOTAL_FILE_BYTES) return "totalFileTooLarge";
+    if (usableSize(budget?.totalBytes) + size > MAX_TOTAL_ATTACHMENT_BYTES) return "totalTooLarge";
+  }
   return undefined;
 }
 
 // sizeRejection is the size check alone, for the bytes that will be sent: a
-// caller that scales an image first (the phone) measures the result.
-export function sizeRejection(bytes: number): AttachmentRejection | undefined {
-  return bytes > MAX_ATTACHMENT_BYTES ? "tooLarge" : undefined;
+// caller that scales an image first (the phone) measures the result. A file
+// measures against the file cap instead of the inline-image cap.
+export function sizeRejection(bytes: number, kind: AttachmentKind = "image"): AttachmentRejection | undefined {
+  return bytes > sizeLimit(kind) ? "tooLarge" : undefined;
 }
 
 // rejectionReason returns undefined when `file` is acceptable, or the web
 // composer's words for the limit it broke, which it shows after "Couldn't
-// attach": the bare filename for a non-image, else the filename and the limit.
+// attach": the bare filename for the legacy non-image refusal, else the
+// filename and the limit.
 // Admission comes first, so a file that breaks both count and size reports the
 // count.
-export function rejectionReason(file: RejectableFile, reservedCount: number): string | undefined {
+export function rejectionReason(
+  file: RejectableFile,
+  reservedCount: number,
+  budget?: Partial<AttachmentBudget>,
+): string | undefined {
   const name = file.name || "unknown";
-  switch (admissionRejection(file, reservedCount) ?? sizeRejection(file.size)) {
+  const kind = classifyAttachmentKind({ type: file.type, size: file.size });
+  // Admission exempts a raster that will be scaled, but a caller passing bytes
+  // it is about to send still measures them: keep the raw-size check.
+  switch (admissionRejection(file, reservedCount, budget) ?? sizeRejection(file.size, kind)) {
     case "notImage":
       return name;
     case "tooMany":
-      return `${name} (maximum ${MAX_ATTACHMENTS} images)`;
-    case "tooLarge":
-      return `${name} (maximum 8 MB)`;
+      return `${name} (maximum ${MAX_ATTACHMENTS} attachments)`;
+    case "tooLarge": {
+      return kind === "file" ? `${name} (maximum 20 MB)` : `${name} (maximum 8 MB)`;
+    }
+    case "totalFileTooLarge":
+      return `${name} (maximum 20 MB total for files)`;
+    case "totalTooLarge":
+      return `${name} (maximum 64 MB total)`;
     case undefined:
       return undefined;
   }

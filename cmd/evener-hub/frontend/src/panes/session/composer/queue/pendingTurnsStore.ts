@@ -22,6 +22,7 @@ import {
 } from "@evener/appwire-client/state/mutation";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
+import { AttachmentPreviewUrlCache } from "../../../../stores/attachmentHydration";
 import { isOwnMutationRecord } from "../../../../stores/mutationClientIdentity";
 import type {
   MutationAttachment,
@@ -94,6 +95,34 @@ const pendingTurnsStore = createPendingTurnsStore<MutationAttachment>({
   // replacement retires it, so the hydration window never vanishes the
   // message (consumedQueueEntriesFor's own registry contract).
   consumedQueueEntries: consumedQueueEntriesFor,
+});
+
+// One object URL per staged attachment, shared by every pending row that
+// renders it. The projection asks for a URL while it builds a row; the cache's
+// subscriber drops a URL the moment its presentation id leaves the outbox,
+// optimistic and recovery maps, so a delivered row's blob does not outlive it.
+const attachmentPreviewUrls = new AttachmentPreviewUrlCache();
+
+function liveAttachmentPresentationIds(): ReadonlySet<string> {
+  const ids = new Set<string>();
+  const { outbox, optimistic, recovery } = pendingTurnsStore.getState();
+  for (const records of [outbox, optimistic, recovery]) {
+    for (const record of records.values()) {
+      for (const attachment of record.attachments ?? []) ids.add(attachment.presentationId);
+      // A delivery-uncertain recovery displays its frozen wire attachments
+      // (retainedDisplaySource), not the edited ones in `attachments`. Those
+      // presentation ids stay live for as long as the row can be resent or
+      // dismissed, or their preview URL would be revoked under a rendered tile.
+      const frozen = (record as { originalWireAttachments?: readonly MutationAttachment[] }).originalWireAttachments;
+      for (const attachment of frozen ?? []) ids.add(attachment.presentationId);
+    }
+  }
+  return ids;
+}
+
+pendingTurnsStore.subscribe(() => {
+  if (attachmentPreviewUrls.size === 0) return;
+  attachmentPreviewUrls.retainOnly(liveAttachmentPresentationIds());
 });
 
 // The direct fallback's provenance seam: see pendingTurns' recordDirectSend.
@@ -396,7 +425,7 @@ export function submitWithPendingTracking(
 const NO_ENTRIES: PendingTurnEntry[] = [];
 const NO_RECOVERY: MutationRecoveryRecord[] = [];
 const NO_BLOCKED: MutationOutboxRecord[] = [];
-const NO_PENDING_MESSAGES: PendingMessage[] = [];
+const NO_PENDING_MESSAGES: PendingMessage<MutationAttachment>[] = [];
 const NO_TRANSCRIPT_IDS: ReadonlySet<string> = new Set();
 const transcriptIdsByModel = new WeakMap<object, Set<string>>();
 
@@ -535,7 +564,7 @@ export function usePendingMessages(ref: string): PendingMessage[] {
     mutationStateAuthoritative: boolean;
     mutationSnapshotCurrent: boolean;
     consumedQueueEntries: readonly ConsumedQueueEntry[];
-    rows: PendingMessage[];
+    rows: PendingMessage<MutationAttachment>[];
   } | null>(null);
   const getSnapshot = useCallback((): PendingMessage[] => {
     const { outbox, optimistic, recovery, submittedHere } = pendingTurnsStore.getState();
@@ -557,7 +586,7 @@ export function usePendingMessages(ref: string): PendingMessage[] {
       return cached.rows;
     }
     const transcriptIds = transcriptIdsFor(model);
-    const rows = projectPendingMessages({
+    const rows = projectPendingMessages<MutationAttachment>({
       ref,
       outbox: [...outbox.values()],
       optimistic: [...optimistic.values()],
@@ -571,6 +600,7 @@ export function usePendingMessages(ref: string): PendingMessage[] {
       mutationSnapshotCurrent,
       submittedHere,
       isOwnMutationRecord,
+      resolveAttachmentPreviewUrl: (attachment) => attachmentPreviewUrls.resolve(attachment),
     });
     const result = rows.length > 0 ? rows : NO_PENDING_MESSAGES;
     cacheRef.current = {
@@ -852,6 +882,7 @@ export function resendRecoveryPendingTurn(
 
 export function resetPendingTurnsStoreForTests(): void {
   projectionFence.reset();
+  attachmentPreviewUrls.clear();
   // The epoch bump already voids anything still running against the previous
   // test's storage, so it is not this test's projection work to wait for.
   clearProjectionWorkForTests();

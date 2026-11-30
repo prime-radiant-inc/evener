@@ -3,7 +3,12 @@
 // selections, how a draft reaches the threads store, and what the user hears
 // when a recovery row was changed or consumed elsewhere.
 
-import { type ComposerMention, markerPattern } from "@evener/appwire-client";
+import {
+  type AttachmentMarkerRange,
+  adoptedMarkerRanges,
+  type ComposerMention,
+  markerPattern,
+} from "@evener/appwire-client";
 import type { MutationRecoveryRecord } from "../../../stores/mutationOutbox";
 import type { DisplayedRecoveryStopCapture } from "../../../stores/mutationOutboxIndexedDB";
 import { type InputAttachment, readRecoveryWithStopEpoch, threadsStore } from "../../../stores/threads";
@@ -13,9 +18,11 @@ import { pushToast } from "../../../widgets/toast/store";
 export type DraftSelections = {
   skillNames?: readonly string[];
   commandNames?: readonly string[];
+  /** The request carries at least one {type:"file"} input item. */
+  hasFiles?: boolean;
 };
 
-export type SelectionRefusal = "skill-unsupported" | "command-unsupported";
+export type SelectionRefusal = "skill-unsupported" | "command-unsupported" | "file-unsupported";
 
 /** An adopted image anchor the request would carry with no image behind it.
  * The composer states this in place beside the draft; the toast exists for the
@@ -25,7 +32,7 @@ export type UnbackedImageRefusal = "unbacked-image";
 
 // What the target advertises. Absent capabilities (a thread model that has not
 // loaded) support nothing, matching the store's own composerMutationIntent gate.
-export type SelectionCapabilities = { skillInput?: boolean; commandInput?: boolean } | undefined;
+export type SelectionCapabilities = { skillInput?: boolean; commandInput?: boolean; fileInput?: boolean } | undefined;
 
 export function selectionRefusal(
   selections: DraftSelections,
@@ -33,6 +40,10 @@ export function selectionRefusal(
 ): SelectionRefusal | undefined {
   if ((selections.skillNames?.length ?? 0) > 0 && capabilities?.skillInput !== true) return "skill-unsupported";
   if ((selections.commandNames?.length ?? 0) > 0 && capabilities?.commandInput !== true) return "command-unsupported";
+  // Files are their own capability, in addition to whatever an image earns: a
+  // daemon that never advertised file input would reject the {type:"file"}
+  // items or quietly drop them, so the draft is kept and the person is told.
+  if (selections.hasFiles === true && capabilities?.fileInput !== true) return "file-unsupported";
   return undefined;
 }
 
@@ -41,13 +52,15 @@ export function selectionRefusal(
 export function pushSelectionRefusal(refusal: SelectionRefusal): void {
   if (refusal === "skill-unsupported")
     pushToast("error", "Skill selections aren't supported on this session yet; your draft is kept", refusal);
-  else pushToast("error", "Command selections are not supported on this session; your draft is kept", refusal);
+  else if (refusal === "command-unsupported")
+    pushToast("error", "Command selections are not supported on this session; your draft is kept", refusal);
+  else pushToast("error", "File attachments aren't supported on this session yet; your draft is kept", refusal);
 }
 
 export function pushUnbackedImageRefusal(refusal: UnbackedImageRefusal): void {
   pushToast(
     "error",
-    "This draft refers to an image this composer does not have. Remove the reference, or attach the image again, before sending.",
+    "This draft refers to an attachment this composer does not have. Remove the reference, or attach it again, before sending.",
     refusal,
   );
 }
@@ -70,13 +83,19 @@ export function spelledImageMarkers(text: string): number[] {
 }
 
 /**
- * The adopted image anchors a request would carry with no image behind them.
+ * The adopted attachment anchors a request would carry with no bytes behind
+ * them, of either kind.
  *
- * `adopted` is the set of markers a draft's WRITER staged whose bytes this
- * composer does not hold - the provenance a persisted draft carries with its
- * revision, read on mount and on rebind alike. It is the only thing that may
- * refuse a send. A marker the person typed is prose: it never enters
- * `adopted`, so it keeps sending as the literal text it is.
+ * `adoptedRanges` names the exact occurrences a draft's WRITER staged whose
+ * bytes this composer does not hold - the provenance a persisted draft carries
+ * with its revision, read on mount and on rebind alike. It is the only thing
+ * that may refuse a send. A marker the person typed is prose: it never enters
+ * that record, so it keeps sending as the literal text it is.
+ *
+ * `legacyMarkers` is the pre-kind provenance a record written before ranges
+ * carried: bare numbers, and every image occurrence of one is adopted. A bare
+ * number never adopts a "[file N]" - that literal is a different occurrence,
+ * and the builds that wrote those records knew no files at all.
  *
  * The test is a pair read at the moment of sending - the outgoing text and
  * that same adoption record - never a remembered backed/unbacked flag. What
@@ -86,20 +105,22 @@ export function spelledImageMarkers(text: string): number[] {
  * marker number alone could never do that job after a renumbering merge,
  * where the same number can name a different occurrence entirely.
  *
- * The attachment store deliberately has no say. Staging writes "[image N]"
- * into the text AND appends the tile in the same gesture, so a tile can only
- * belong to the text this source wrote. Text this source adopted is by
- * definition text another writer produced, and its bytes never travelled with
- * it (localStorage holds no bytes), so a tile already in the store at that
- * number is a different image - the composition this source replaced. Letting
- * it back the adopted marker would rewrite the adopted prose into a reference
- * carrying somebody else's bytes, which this issue forbids ("do not silently
- * substitute another image by numeric marker").
+ * The attachment store deliberately has no say. Staging writes "[image N]" or
+ * "[file N]" into the text AND appends the tile in the same gesture, so a tile
+ * can only belong to the text this source wrote. Text this source adopted is
+ * by definition text another writer produced, and its bytes never travelled
+ * with it (localStorage holds no bytes), so a tile already in the store at
+ * that number is a different attachment - the composition this source
+ * replaced. Letting it back the adopted marker would rewrite the adopted prose
+ * into a reference carrying somebody else's bytes, which this issue forbids
+ * ("do not silently substitute another image by numeric marker").
  */
-export function unbackedImageMarkersIn(text: string, adopted: readonly number[]): number[] {
-  if (adopted.length === 0) return [];
-  const spelled = new Set(spelledImageMarkers(text));
-  return [...new Set(adopted)].filter((marker) => spelled.has(marker)).sort((left, right) => left - right);
+export function unbackedAttachmentRangesIn(
+  text: string,
+  adoptedRanges: readonly AttachmentMarkerRange[] | undefined,
+  legacyMarkers: readonly number[] = [],
+): AttachmentMarkerRange[] {
+  return adoptedMarkerRanges(text, legacyMarkers, adoptedRanges);
 }
 
 export type DraftRoute = "send" | "queue" | "steer" | "drain";

@@ -15,7 +15,13 @@ export interface FileReference {
    * artifacts directory instead, so a caller holding both roots can tell
    * which one to rebind against. "scratch" names the session's scratch
    * directory the same way. */
-  readonly root?: "artifacts" | "scratch";
+  /** "attached" names a staged composer upload: its `readTarget` is outside
+   * every served root, so it stays as bound when the working directory
+   * changes. */
+  readonly root?: "artifacts" | "scratch" | "attached";
+  /** The reference names a file tile rather than a rendered image, even when
+   * its media type could be displayed inline. */
+  readonly forceFile?: boolean;
 }
 
 export interface FileReferenceSpan {
@@ -151,6 +157,31 @@ export function bindServedPath(path: string, cwd: string, served?: ServedRoots):
     bindArtifactPath(path, served?.artifactsDir ?? "") ??
     bindScratchPath(path, served?.scratchDir ?? "")
   );
+}
+
+/** bindAttachedFilePath binds the absolute path of a composer upload to the
+ * reference a transcript row shows for it. `path` is the hub-served absolute
+ * location of the staged bytes; `name` is the attachment's display name (the
+ * file's own name), falling back to the path's basename. A relative path names
+ * nothing this composer staged, and a traversal is refused rather than
+ * normalized, exactly as the served-root binders do. */
+export function bindAttachedFilePath(
+  path: string,
+  name?: string,
+  options?: { forceFile?: boolean },
+): FileReference | undefined {
+  const normalized = normalizedPath(path);
+  if (!normalized?.absolute) return undefined;
+  const display = name?.trim() || (normalized.value.split("/").at(-1) ?? "");
+  if (display === "") return undefined;
+  return {
+    path: display,
+    cwd: "",
+    readTarget: normalized.value,
+    provenance: "absolute",
+    root: "attached",
+    ...(options?.forceFile === true ? { forceFile: true } : {}),
+  };
 }
 
 interface LiteralSurface {
