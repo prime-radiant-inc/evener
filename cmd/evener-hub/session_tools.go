@@ -973,6 +973,20 @@ func savedFallbackReadParams(params appwire.ThreadReadParams) appwire.ThreadRead
 	return fallback
 }
 
+// needsOwnSavedReadShape reports whether the fallback request copy would change
+// the page the caller asked for. A request the copy already leaves equivalent
+// (full view, legacy item bound, no held snapshot) is a bounded additive page,
+// so a successful saved answer needs no ownership check to keep its shape.
+func needsOwnSavedReadShape(params appwire.ThreadReadParams) bool {
+	view := params.ItemsView
+	if view == "" {
+		view = string(appwire.TurnItemsViewFull)
+	}
+	return view != string(appwire.TurnItemsViewFull) ||
+		params.ItemLimit > appwire.TranscriptItemPageLimit ||
+		params.HeldSnapshot != nil
+}
+
 // withoutHeldHistoryFlags clears the outline delta markers a saved fallback
 // must never carry: a fallback page is a full-body window, so it neither
 // answers a held snapshot nor replaces one.
@@ -1525,7 +1539,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 			// archived session, not a live read that failed: serve its saved
 			// index with the request's own view, limits and held snapshot
 			// instead of answering with the live-failure full-body fallback.
-			archived := rosterEstablishesAbsence(ctx, cfg, params)
+			archived := needsOwnSavedReadShape(params) && rosterEstablishesAbsence(ctx, cfg, params)
 			savedParams := savedFallbackReadParams(params)
 			if archived {
 				savedParams = params
