@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -210,8 +211,9 @@ func TestSavedFallbackForOutlineReadIsAFullBoundedWindow(t *testing.T) {
 }
 
 func TestSavedOutlineItemsFetchHydratesPositions(t *testing.T) {
+	question := strings.Repeat("q", 17<<10)
 	cfg, entry, _ := seedIndexedPastSession(t,
-		execution("turn", schema.NewTurn(schema.TurnUserInput, llm.User("first question"))),
+		execution("turn", schema.NewTurn(schema.TurnUserInput, llm.User(question))),
 		execution("turn", schema.NewTurn(schema.TurnAssistant, llm.Assistant("first answer"))),
 		completedExecution("turn"),
 	)
@@ -229,6 +231,10 @@ func TestSavedOutlineItemsFetchHydratesPositions(t *testing.T) {
 	if len(positions) == 0 {
 		t.Fatal("outline read returned no positions")
 	}
+	omittedPosition, ok := outlineOmittedMessagePosition(t, read.Thread.Turns, question)
+	if !ok {
+		t.Fatalf("outline read of a %d-byte message carried no omitted body", len(question))
+	}
 
 	fetched, err := client.ThreadHistoryItemsFetch(t.Context(), appwire.ThreadHistoryItemsFetchParams{
 		Ref: ref, Incarnation: read.Snapshot.Incarnation, Positions: positions,
@@ -239,10 +245,22 @@ func TestSavedOutlineItemsFetchHydratesPositions(t *testing.T) {
 	if len(fetched.Items) != len(positions) {
 		t.Fatalf("items fetch returned %d items, want %d", len(fetched.Items), len(positions))
 	}
+	hydrated := false
 	for index, item := range fetched.Items {
 		if item.Position == nil || *item.Position != positions[index] {
 			t.Fatalf("item %d position=%+v, want %+v", index, item.Position, positions[index])
 		}
+		if *item.Position != omittedPosition {
+			continue
+		}
+		hydrated = true
+		if item.BodyOmitted || item.Text != question {
+			t.Fatalf("fetched message omitted=%v text=%d bytes, want the full %d-byte body",
+				item.BodyOmitted, len(item.Text), len(question))
+		}
+	}
+	if !hydrated {
+		t.Fatalf("items fetch returned no item at the omitted message position %+v", omittedPosition)
 	}
 	if fetched.Snapshot == nil || fetched.Snapshot.Incarnation != read.Snapshot.Incarnation {
 		t.Fatalf("items fetch snapshot=%+v, want incarnation %q", fetched.Snapshot, read.Snapshot.Incarnation)
@@ -262,6 +280,30 @@ func TestSavedOutlineItemsFetchHydratesPositions(t *testing.T) {
 	if !ok || data.EvenerErrorInfo != appwire.ErrorTranscriptItemCursorStale {
 		t.Fatalf("stale items fetch error data=%#v, want transcriptItemCursorStale", wireErr.Data)
 	}
+}
+
+// outlineOmittedMessagePosition finds the user message the outline stripped
+// for exceeding the inline body limit and checks its preview shape.
+func outlineOmittedMessagePosition(t *testing.T, turns []appwire.Turn, body string) (appwire.ThreadItemPosition, bool) {
+	t.Helper()
+	for _, turn := range turns {
+		for _, item := range turn.Items {
+			if item.Type != "userMessage" || !item.BodyOmitted {
+				continue
+			}
+			if item.Position == nil {
+				t.Fatal("omitted outline message carries no position")
+			}
+			if len(item.Text) >= len(body) || !strings.HasPrefix(body, item.Text) {
+				t.Fatalf("omitted outline message text=%d bytes, want a preview of the %d-byte body", len(item.Text), len(body))
+			}
+			if item.BodyBytes != len(body) {
+				t.Fatalf("omitted outline message bodyBytes=%d, want %d", item.BodyBytes, len(body))
+			}
+			return *item.Position, true
+		}
+	}
+	return appwire.ThreadItemPosition{}, false
 }
 
 // historyItemsLiveSource is a live local source that implements the outline
@@ -566,18 +608,20 @@ func TestSavedFullViewPackingReadsImageOnce(t *testing.T) {
 	ref := "local:" + entry.Meta.ID
 	writeOutputImageFixture(t, entry.Meta.EnvInfo.WorkingDir, "shot.png", []byte("\x89PNG\r\n\x1a\nfixture"))
 
-	reads := countingOutputImageRead(t)
+	reads := &imageReadLog{}
+	originalReadFile := outputImageReadFile
+	outputImageReadFile = reads.read
+	t.Cleanup(func() { outputImageReadFile = originalReadFile })
 	client := dialHubClientForConfig(t, cfg, appsource.NewRegistry())
 	if _, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
 		Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull), ItemLimit: 3,
 	}); err != nil {
 		t.Fatalf("small full-view read: %v", err)
 	}
-	imageReadsForOnePage := len(*reads)
+	imageReadsForOnePage := reads.take()
 	if imageReadsForOnePage == 0 {
 		t.Fatal("small full-view read resolved no file-backed image")
 	}
-	*reads = nil
 
 	large, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
 		Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull), ItemLimit: turns,
@@ -599,10 +643,33 @@ func TestSavedFullViewPackingReadsImageOnce(t *testing.T) {
 	}) {
 		t.Fatalf("large full-view read output images=%+v, want the file-backed route", images)
 	}
-	if len(*reads) != imageReadsForOnePage {
+	if got := reads.take(); got != imageReadsForOnePage {
 		t.Fatalf("large full-view read read the image %d times, want %d: the packer must resolve it once before probing",
-			len(*reads), imageReadsForOnePage)
+			got, imageReadsForOnePage)
 	}
+}
+
+// imageReadLog records outputImageReadFile calls from the test goroutine and
+// the hub's serving goroutines.
+type imageReadLog struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func (l *imageReadLog) read(name string) ([]byte, error) {
+	l.mu.Lock()
+	l.paths = append(l.paths, name)
+	l.mu.Unlock()
+	return os.ReadFile(name)
+}
+
+// take returns the number of reads recorded since the last take.
+func (l *imageReadLog) take() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	count := len(l.paths)
+	l.paths = nil
+	return count
 }
 
 // TestSavedFullViewTurnsListKeepsRaisedLimit proves a saved-index list page
