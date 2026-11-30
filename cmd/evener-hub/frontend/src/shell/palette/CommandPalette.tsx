@@ -10,6 +10,7 @@
 import type {
   CommandDescriptor,
   GroupedSearchRow,
+  ItemModel,
   SearchResponse,
   ThreadItemPosition,
   ThreadModel,
@@ -27,7 +28,7 @@ import { type KeyboardEvent, useCallback, useEffect, useId, useLayoutEffect, use
 import { isIMECompositionKeydown } from "../../keybindings/dispatcher";
 import { requestComposerFocus } from "../../panes/session/composer/composerFocus";
 import { requestQuoteInsert } from "../../panes/session/composer/quoteInsert";
-import { findableItemIds } from "../../panes/session/find/findHits";
+import { findableItemIds, isOverlay } from "../../panes/session/find/findHits";
 import { useOlderSearchDemand } from "../../panes/session/find/useOlderSearchDemand";
 import type { TranscriptReader } from "../../panes/session/transcript/transcriptPaging";
 import { type UseTranscriptResult, useTranscriptReader } from "../../panes/session/transcript/useTranscript";
@@ -168,6 +169,19 @@ interface OlderSearchBoundary {
   initialOlderPageKey: string | null | undefined;
 }
 
+// Distinguishes recorded history items from standalone overlay items (live
+// notices, streams, previews, and unrecorded tools) in `thread.turns`, across
+// both versioned v6 and unversioned older-page merges. Live notices and streams
+// stay visible in `inSessionMatches` without shifting the older-history seek
+// boundary or prematurely settling a seek.
+function isRecordedDisplayItem(thread: ThreadModel, item: ItemModel): boolean {
+  if (item.overlayKey !== undefined) {
+    const overlay = thread.overlay?.[item.overlayKey];
+    return overlay?.kind === "tool" && overlay.historyKey !== undefined && item.transcriptKey === overlay.historyKey;
+  }
+  return !isOverlay(item.id);
+}
+
 function captureOlderSearchBoundary(
   thread: ThreadModel | undefined,
   query: string,
@@ -178,6 +192,7 @@ function captureOlderSearchBoundary(
   if (thread) {
     for (const turn of thread.turns) {
       for (const item of turn.items) {
+        if (!isRecordedDisplayItem(thread, item)) continue;
         if (boundaryItemId === null) boundaryItemId = item.id;
         if (item.position && (boundaryPosition === null || comparePositions(item.position, boundaryPosition) < 0)) {
           boundaryPosition = item.position;
@@ -188,10 +203,11 @@ function captureOlderSearchBoundary(
   return { query, boundaryPosition, boundaryItemId, initialOlderPageKey: olderPageKey };
 }
 
-function firstItemIdIn(thread: ThreadModel, ids: ReadonlySet<string>): string | null {
+function firstItemIdIn(thread: ThreadModel, ids: ReadonlySet<string>, recordedOnly = false): string | null {
   if (ids.size === 0) return null;
   for (const turn of thread.turns) {
     for (const item of turn.items) {
+      if (recordedOnly && !isRecordedDisplayItem(thread, item)) continue;
       if (ids.has(item.id)) return item.id;
     }
   }
@@ -216,12 +232,13 @@ function findMatchBeforeBoundary(
 ): string | null {
   if (candidateIds.size === 0) return null;
   if (boundary.boundaryPosition === null && boundary.boundaryItemId === null) {
-    return olderPageKey !== boundary.initialOlderPageKey ? firstItemIdIn(thread, candidateIds) : null;
+    return olderPageKey !== boundary.initialOlderPageKey ? firstItemIdIn(thread, candidateIds, true) : null;
   }
   let sawBoundaryItem = false;
   let firstBeforeBoundaryItem: string | null = null;
   for (const turn of thread.turns) {
     for (const item of turn.items) {
+      if (!isRecordedDisplayItem(thread, item)) continue;
       if (item.id === boundary.boundaryItemId) {
         sawBoundaryItem = true;
         if (firstBeforeBoundaryItem !== null) return firstBeforeBoundaryItem;

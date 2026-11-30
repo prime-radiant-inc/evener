@@ -1,4 +1,11 @@
-import { makeTranscriptDisplayConfig, projectThread, type Thread, type Turn, WireError } from "@evener/appwire-client";
+import {
+  makeTranscriptDisplayConfig,
+  type OverlayItem,
+  projectThread,
+  type Thread,
+  type Turn,
+  WireError,
+} from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -48,7 +55,12 @@ interface PagedScript {
   cursors: string[];
 }
 
-function scriptPagedSession(client: FakeClient, recent: Turn[], olderPages: string[]): PagedScript {
+function scriptPagedSession(
+  client: FakeClient,
+  recent: Turn[],
+  olderPages: string[],
+  overlay?: OverlayItem[],
+): PagedScript {
   const script: PagedScript = { requests: 0, cursors: [] };
   client.on("evener/search", () => ({ live: [], past: [] }));
   client.on("thread/read", (params) => ({
@@ -57,6 +69,7 @@ function scriptPagedSession(client: FakeClient, recent: Turn[], olderPages: stri
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: recent.length },
     requestGeneration: params.requestGeneration,
+    ...(overlay ? { overlay } : {}),
     ...(olderPages.length > 0 ? { olderCursor: "page-0" } : {}),
   }));
   client.on("thread/turns/list", (params) => {
@@ -501,71 +514,110 @@ test("live streaming match in the current turn does not stop Search older messag
   expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
 });
 
-test("Search older messages stops when an older page adds a matching item inside the boundary turn", async () => {
-  const user = userEvent.setup();
-  const client = connectReadyFakeClient();
-  let pageCalls = 0;
-  const boundaryTurn: Turn = {
-    id: "long-turn",
-    status: "completed",
-    itemsView: "full",
-    items: [
-      {
-        id: "long-tail",
+test.each([
+  { withAnchoredNotice: false, label: "inside the boundary turn" },
+  {
+    withAnchoredNotice: true,
+    label: "inside the boundary turn even when a live notice is anchored earlier in the same turn",
+  },
+] as const)(
+  "Search older messages stops when an older page adds a matching item $label",
+  async ({ withAnchoredNotice }) => {
+    const user = userEvent.setup();
+    const client = connectReadyFakeClient();
+    let pageCalls = 0;
+    const boundaryTurn: Turn = {
+      id: "long-turn",
+      status: "completed",
+      itemsView: "full",
+      items: [
+        {
+          id: "long-tail",
+          turnId: "long-turn",
+          type: "agentMessage",
+          text: "tail of long turn",
+          status: "completed",
+          position: { entry: 5, item: 0 },
+        },
+      ],
+    };
+    const earlierNotice: OverlayItem = {
+      key: "notice:1",
+      kind: "notice",
+      turnId: "long-turn",
+      anchor: { entry: 1, item: 1 << 30, sub: 1 },
+      item: {
+        id: "notice:1",
         turnId: "long-turn",
-        type: "agentMessage",
-        text: "tail of long turn",
+        type: "warning",
+        text: "earlier live notice",
         status: "completed",
-        position: { entry: 5, item: 0 },
       },
-    ],
-  };
-  scriptPagedSession(client, [boundaryTurn], ["page-0", "page-1"]);
-  client.on("thread/turns/list", (params) => {
-    pageCalls += 1;
-    const cursor = String(params.cursor ?? "");
-    if (cursor === "page-0") {
-      return {
-        data: [
-          {
-            id: "long-turn",
-            status: "completed",
-            itemsView: "full",
-            items: [
-              {
-                id: "long-head",
-                turnId: "long-turn",
-                type: "agentMessage",
-                text: "frobnitz earlier in same turn",
-                status: "completed",
-                position: { entry: 2, item: 0 },
-              },
-            ],
-          },
-        ],
-        nextCursor: "page-1",
-      };
+    };
+    scriptPagedSession(client, [boundaryTurn], ["page-0", "page-1"], withAnchoredNotice ? [earlierNotice] : undefined);
+    client.on("thread/turns/list", (params) => {
+      pageCalls += 1;
+      const cursor = String(params.cursor ?? "");
+      if (cursor === "page-0") {
+        return {
+          data: [
+            {
+              id: "long-turn",
+              status: "completed",
+              itemsView: "full",
+              items: [
+                {
+                  id: "long-head",
+                  turnId: "long-turn",
+                  type: "agentMessage",
+                  text: "frobnitz earlier in same turn",
+                  status: "completed",
+                  position: { entry: 2, item: 0 },
+                },
+              ],
+            },
+          ],
+          nextCursor: "page-1",
+        };
+      }
+      return { data: [wireTurn("older-turn", "unrelated older turn")], nextCursor: undefined };
+    });
+    await hydrateFocusedSession();
+    if (withAnchoredNotice) {
+      expect(
+        threadsStore
+          .getState()
+          .threads.get(REF)
+          ?.turns[0]?.items.map((item) => item.id),
+      ).toEqual(["notice:1", "long-tail"]);
     }
-    return { data: [wireTurn("older-turn", "unrelated older turn")], nextCursor: undefined };
-  });
-  await hydrateFocusedSession();
 
-  render(
-    <NeedsYouProvider>
-      <CommandPalette />
-    </NeedsYouProvider>,
-  );
+    render(
+      <NeedsYouProvider>
+        <CommandPalette />
+      </NeedsYouProvider>,
+    );
 
-  act(() => openPalette());
-  await user.type(screen.getByRole("combobox"), "frobnitz");
-  expect(paletteRowsOfKind("insession")).toHaveLength(0);
-  expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+    if (withAnchoredNotice) {
+      // Live notices stay searchable in the preview list.
+      act(() => openPalette());
+      await user.type(screen.getByRole("combobox"), "earlier live notice");
+      expect(paletteRowsOfKind("insession")).toHaveLength(1);
+      act(() => closePalette());
+    }
 
-  await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
-  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
-  await waitFor(() => expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-busy")).not.toBe("true"));
-  expect(pageCalls).toBe(1);
-});
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), "frobnitz");
+    expect(paletteRowsOfKind("insession")).toHaveLength(0);
+    expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+
+    await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
+    await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+    await waitFor(() => expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-busy")).not.toBe("true"));
+    expect(pageCalls).toBe(1);
+    expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
+  },
+);
 
 test.each([
   { hasLoadedPreview: false, hasMorePages: true, label: "without a loaded preview match" },
