@@ -597,6 +597,7 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/subagentPreview":                  false,
 		"evener/tasks/list":                       false,
 		"evener/thread/activity/read":             false,
+		"evener/mutation/status":                  false, // ref-routed settlement read; forwarded over ref, never through evener/host/request
 		"evener/thread/metadata/read":             false,
 		"evener/thread/delegates/list":            false,
 		"evener/thread/forceStop":                 false,

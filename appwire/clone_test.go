@@ -310,14 +310,16 @@ func TestCloneQueueStateOwnsEveryMutableField(t *testing.T) {
 	source := QueueState{
 		Preview: []string{"p"}, IDs: []string{"i"}, ClientMutationIDs: []string{"c"}, Texts: []string{"t"},
 		SkillNames: [][]string{{"s"}}, CommandNames: [][]string{{"n"}},
-		Mentions: [][]InputMention{{{}}},
+		Mentions: [][]InputMention{{{}}}, FileCounts: []int{2},
 	}
 	clone := CloneQueueState(source)
 	clone.Preview[0], clone.IDs[0], clone.ClientMutationIDs[0], clone.Texts[0] = "x", "x", "x", "x"
 	clone.SkillNames[0][0], clone.CommandNames[0][0] = "x", "x"
 	clone.Mentions[0][0] = InputMention{Kind: "x"}
+	clone.FileCounts[0] = 9
 	if source.Preview[0] != "p" || source.IDs[0] != "i" || source.ClientMutationIDs[0] != "c" || source.Texts[0] != "t" ||
-		source.SkillNames[0][0] != "s" || source.CommandNames[0][0] != "n" || source.Mentions[0][0] != (InputMention{}) {
+		source.SkillNames[0][0] != "s" || source.CommandNames[0][0] != "n" || source.Mentions[0][0] != (InputMention{}) ||
+		source.FileCounts[0] != 2 {
 		t.Fatalf("mutating the clone changed the source: %+v", source)
 	}
 }
@@ -331,6 +333,22 @@ func TestClonePointerOwnsItsValue(t *testing.T) {
 	*clone = 2
 	if value != 1 {
 		t.Fatal("mutating the clone changed the source")
+	}
+}
+
+func TestCloneThreadItemOwnsFiles(t *testing.T) {
+	original := ThreadItem{Files: []AttachedFile{{
+		Name: "report.csv", MediaType: "text/csv", Size: 4, SHA: "abc", Path: "/scratch/uploads/report.csv", Marker: 1,
+	}}}
+	clone := CloneThreadItem(original)
+	if !reflect.DeepEqual(clone, original) {
+		t.Fatalf("clone = %+v, want a copy of %+v", clone, original)
+	}
+	clone.Files[0].Name = "changed.csv"
+	clone.Files[0].Path = "/changed"
+	clone.Files = append(clone.Files, AttachedFile{Name: "extra.csv"})
+	if original.Files[0].Name != "report.csv" || original.Files[0].Path != "/scratch/uploads/report.csv" || len(original.Files) != 1 {
+		t.Fatalf("file attachments changed through the clone: %+v", original.Files)
 	}
 }
 

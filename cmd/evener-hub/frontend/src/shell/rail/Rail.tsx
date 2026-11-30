@@ -39,7 +39,6 @@ import {
   Popover,
   RadioGroup,
   Skeleton,
-  ToolIcon,
   Tooltip,
   Tree,
   type TreeProps,
@@ -50,6 +49,7 @@ import { requireClass } from "../../widgets/internal/requireClass";
 import { activitySidebarStore } from "../activitybar/activitySidebarStore";
 import { useClient } from "../clientContext";
 import { closePanesForDeletedSessions } from "../deletedSessionPanes";
+import { EvenerMark } from "../EvenerMark";
 import { iPhoneHost } from "../iPhoneHost";
 import { useDismissNavigationChrome } from "../navigationChrome";
 import { navigate } from "../routing";
@@ -389,16 +389,6 @@ function RailTree(props: Omit<TreeProps<RailNode>, "releaseModifierKeys">) {
   const isMobile = useIsMobile();
   const flat = useContext(RailFlatContext);
   return <Tree {...props} appearance={flat ? "flat" : undefined} releaseModifierKeys={!isMobile} />;
-}
-
-// The evener mark on the rail's accent tile: the same ToolIcon glyph the
-// transcript's agent avatar wears, so the two are one mark.
-function EvenerMark() {
-  return (
-    <span className={CLASS.mark} aria-hidden="true" data-testid="rail-mark">
-      <ToolIcon kind="mark" />
-    </span>
-  );
 }
 
 function RailSection({ title, nodes, open, onToggleOpen, ...rest }: RailSectionProps) {
@@ -1158,7 +1148,7 @@ function NavigationRail({
         <div className={CLASS.header} data-testid="rail-header">
           {showBrand && (
             <div data-testid="rail-brand" className={CLASS.brand}>
-              <EvenerMark />
+              <EvenerMark className={CLASS.mark} testId="rail-mark" />
               {!iPhoneHost() && (
                 <span data-testid="rail-wordmark" className={CLASS.wordmark}>
                   evener
@@ -1183,6 +1173,7 @@ function NavigationRail({
           )}
           {isMobile && (
             <div className={CLASS.filterRow}>
+              {!showBrand && <EvenerMark testId="drawer-mark" />}
               <Input
                 ref={filterInputRef}
                 type="text"

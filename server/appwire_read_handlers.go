@@ -38,6 +38,7 @@ func (s *Server) registerAppWireHandlers() {
 	appserver.HandleTyped(router, appwire.MethodTurnDrainAsSteer, s.handleAppTurnDrainAsSteer)
 	appserver.HandleTyped(router, appwire.MethodTurnPromoteQueuedAsSteer, s.handleAppTurnPromoteQueuedAsSteer)
 	appserver.HandleTyped(router, appwire.MethodTurnCancelQueued, s.handleAppTurnCancelQueued)
+	appserver.HandleTyped(router, appwire.MethodEvenerMutationStatus, s.handleAppMutationStatus)
 	appserver.HandleTyped(router, appwire.MethodGoalSet, s.handleAppGoalSet)
 	appserver.HandleTyped(router, appwire.MethodNotesHumanSet, s.handleAppNotesHumanSet)
 	appserver.HandleTyped(router, appwire.MethodUrlsRemove, s.handleAppUrlsRemove)
@@ -56,6 +57,30 @@ func (s *Server) registerAppWireHandlers() {
 	appserver.HandleTyped(router, appwire.MethodEvenerJobsOutput, s.handleAppJobsOutput)
 	appserver.HandleTyped(router, appwire.MethodEvenerJobsGet, s.handleAppJobsGet)
 	appserver.HandleTyped(router, appwire.MethodModelList, s.handleAppModelList)
+}
+
+// handleAppMutationStatus answers evener/mutation/status from the session's
+// own durable journal: a reconnecting client settles the mutations it already
+// sent by id instead of resending their attachment payloads. Unknown ids are
+// omitted; the session's projection is authoritative for each one.
+func (s *Server) handleAppMutationStatus(_ context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+	if err := appwire.ValidateMutationStatusParams(params); err != nil {
+		return appwire.MutationStatusResponse{}, err
+	}
+	if err := s.requireRootMutationTarget(params.Ref, params.ThreadID); err != nil {
+		return appwire.MutationStatusResponse{}, err
+	}
+	s.mu.RLock()
+	fn := s.clientMutationStatusFn
+	s.mu.RUnlock()
+	if fn == nil {
+		return appwire.MutationStatusResponse{}, appwire.Unavailable("mutation status not available")
+	}
+	receipts := fn(params.ClientMutationIDs)
+	if receipts == nil {
+		receipts = []appwire.MutationReceipt{}
+	}
+	return appwire.MutationStatusResponse{Receipts: receipts}, nil
 }
 
 func (s *Server) handleAppThreadList(_ context.Context, params appwire.ThreadListParams) (appwire.ThreadListResponse, error) {

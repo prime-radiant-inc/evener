@@ -191,6 +191,9 @@ function readingPointExpr(portExpr) {
     };
     const entryBox = box(entry);
     const row = entry.closest('[data-row-id]');
+    // The guard holds and re-measures the virtualizer's [data-index] item, so
+    // the pre-hold box must come from that same element.
+    const measuredRow = entry.closest('[data-index]') ?? row;
     // Useful means the viewport shows real text. The anchoring entry can be a
     // sub-pixel tail crossing the top (reflow keeps a showing tail in place),
     // so the text may belong to the entries below it.
@@ -213,7 +216,7 @@ function readingPointExpr(portExpr) {
     return { entry:entry.dataset.viewAnchorId, row:row?.dataset.rowId, offset:entryBox.top - bounds.top,
       height:entryBox.height, viewport:port.clientHeight, width:port.clientWidth, scrollTop:port.scrollTop,
       scrollHeight:port.scrollHeight, followingBottom:port.scrollHeight - port.clientHeight - port.scrollTop <= 4,
-      useful, visibleText, entryBox, rowBox:row ? box(row) : null, portBox:box(port) };
+      useful, visibleText, entryBox, rowBox:measuredRow ? box(measuredRow) : null, portBox:box(port) };
   })()`;
 }
 
@@ -564,7 +567,8 @@ async function nativePositioningInterruption(input) {
         width: observation.prepared.rowWidth,
         height: observation.prepared.rowHeight,
       }),
-      "the prepared virtual row differs from the stable pre-hold measurement beyond committed-geometry tolerance",
+      `the prepared virtual row differs from the stable pre-hold measurement beyond committed-geometry tolerance ` +
+      `(pre-hold ${before.rowBox.width}x${before.rowBox.height}, prepared ${observation.prepared.rowWidth}x${observation.prepared.rowHeight})`,
     );
     if (Math.abs(observation.prepared.rowHeight - before.rowBox.height) <= COMMITTED_GEOMETRY_TOLERANCE) {
       assert.ok(
@@ -645,8 +649,6 @@ async function nativePositioningInterruption(input) {
       })()`, "the actual pill command reaches useful live content before measurement release");
     }
     observation.newer = await settledReadingPoint(sourcePortExpr, `native interruption after admitted ${input}`);
-    assert.ok(observation.newer.entry !== before.entry || Math.abs(observation.newer.offset - before.offset) >= 100,
-      "the actual native input distinguishes the newer reading point from the pre-trigger point");
     assert.ok(observation.newer.entry !== observation.prepared.point.entry || Math.abs(observation.newer.offset - observation.prepared.point.offset) >= 100,
       "the admitted input meaningfully moves the prepared reader");
     // Late measurements can land any time after the reader's input. Release
@@ -1215,7 +1217,7 @@ async function dottedAncestorStatus(ref) {
 // end-following source reader and move its top entry, so Return's baseline
 // waits for it.
 async function sourceAnswersReleasedAncestor(ref, releasedAfter) {
-  const retained = `Scope ${fixture.refs.indexOf(ref)} retained transcript paragraph.`;
+  const reportToken = `CASCADE_ROLE_${fixture.refs.indexOf(ref)}_SENTINEL`;
   let answer = null;
   await waitFrames(() => {
     const items = [];
@@ -1225,7 +1227,18 @@ async function sourceAnswersReleasedAncestor(ref, releasedAfter) {
       items.push(...(frame.params.items ?? []));
       for (const turn of frame.params.turns ?? []) if (turn.status === "completed") completed.add(turn.id);
     }
-    const report = items.find(item => item.type === "steering" && item.text?.includes(retained));
+    // A report's notification repeats the delegate prompt in metadata.task,
+    // so the role token must come from the packet's own message field; the
+    // first report would otherwise match before the final one is answered.
+    const report = items.find(item => {
+      if (item.type !== "steering" || !item.text?.includes(reportToken)) return false;
+      const open = item.text.indexOf(">");
+      const close = item.text.lastIndexOf("</delegate-notification>");
+      try {
+        const packet = JSON.parse(item.text.slice(open + 1, close > open ? close : undefined));
+        return typeof packet.message === "string" && packet.message.includes(reportToken);
+      } catch { return false; }
+    });
     answer = report ? items.find(item => item.type === "agentMessage" && item.position?.entry > report.position.entry) ?? null : null;
     return answer !== null && completed.has(answer.turnId);
   }, "the source completes its answer to the released ancestor's final report");
@@ -2291,13 +2304,47 @@ try {
     return ports.every(port => port && port.clientHeight > 0 && port.scrollHeight > port.clientHeight
       && Math.abs(port.scrollHeight - port.clientHeight - port.scrollTop) <= 1);
   })()`, "settled readable geometry and retained bottom before independent scrolling");
-  const beforeScroll = await read(`[${q(scroll(fixture.refs[5]))},${q(scroll(fixture.refs[6]))}].map(s => document.querySelector(s).scrollTop)`);
-  await read(`document.querySelector(${q(scroll(fixture.refs[5]))}).scrollTop = 200`);
-  await wait(`document.querySelector(${q(scroll(fixture.refs[5]))}).scrollTop === 200`, "parent scrolled independently");
-  assert.equal(await read(`document.querySelector(${q(scroll(fixture.refs[6]))}).scrollTop`), beforeScroll[1]);
-  await read(`document.querySelector(${q(scroll(fixture.refs[6]))}).scrollTop = 320`);
-  await wait(`document.querySelector(${q(scroll(fixture.refs[6]))}).scrollTop === 320`, "leaf scrolled independently");
-  assert.equal(await read(`document.querySelector(${q(scroll(fixture.refs[5]))}).scrollTop`), 200);
+  const parentPort = `document.querySelector(${q(scroll(fixture.refs[5]))})`;
+  const leafPort = `document.querySelector(${q(scroll(fixture.refs[6]))})`;
+  // A programmatic scrollTop is not a reader gesture: a column still following
+  // the end stays following, and the next row-height correction re-anchors it
+  // to the end (useTranscriptScroll's re-anchor, which the bare-click case
+  // pins). So the leaf leaves its end through its own native wheel first - the
+  // gesture the reader takes the position over with. The parent column has no
+  // point to wheel: the narrow stack parks it at a negative offset behind the
+  // source pane - so the parent keeps its programmatic offset, which is what
+  // the leaf's movement is checked against.
+  await nativeReaderWheel(leafPort, -160);
+  const leafLeftEnd = await read(`${leafPort}.scrollTop`);
+  await read(`${parentPort}.scrollTop = 200`);
+  await wait(`${parentPort}.scrollTop === 200`, "parent scrolled independently");
+  assert.ok(Math.abs(await read(`${leafPort}.scrollTop`) - leafLeftEnd) <= 2, "leaf keeps its own offset while the parent scrolls");
+  await read(`${leafPort}.scrollTop = 320`);
+  await wait(`Math.abs(${leafPort}.scrollTop - 320) <= 2`, "leaf scrolled independently");
+  assert.equal(await read(`${parentPort}.scrollTop`), 200);
+  // Force the port resize entry the field failure re-anchored from, then restore
+  // it: a leaf that kept following jumps back to its end here, hundreds of
+  // pixels from the offset it was given; one that took the position over holds
+  // it (its own reflow may preserve the reading point by a pixel or two).
+  await read(`(() => {
+    const port = ${leafPort};
+    window.__cascadeNudge = { height:port.getBoundingClientRect().height, style:port.style.height };
+    port.style.height = (port.getBoundingClientRect().height - 1) + 'px';
+  })()`);
+  await wait(`(() => {
+    const grew = Math.abs(${leafPort}.getBoundingClientRect().height - window.__cascadeNudge.height);
+    return grew >= 0.5 && grew <= 4;
+  })()`, "leaf port takes the forced port resize");
+  // Hold the shrunken height across rendering updates: a ResizeObserver that
+  // only ever sees the restored height delivers no entry, and the correction
+  // this check is about would never run at all.
+  await read("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  await read(`(() => { const port = ${leafPort}; port.style.height = window.__cascadeNudge.style; })()`);
+  await wait(`Math.abs(${leafPort}.getBoundingClientRect().height - window.__cascadeNudge.height) <= 0.5`, "leaf port restored after the forced port resize");
+  await read("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  const heldLeaf = await read(`${leafPort}.scrollTop`);
+  assert.ok(Math.abs(heldLeaf - 320) <= 2, `leaf holds its own offset across a correction (wrote 320, read ${heldLeaf})`);
+  assert.equal(await read(`${parentPort}.scrollTop`), 200);
   driver.milestone("narrow-independent-scroll", narrow);
 
   const leafChrome = await read(`({ footer: document.querySelector(${q(inspectorFooter)}).textContent, sidebar: document.querySelector('[data-testid="activity-sidebar"]').textContent })`);

@@ -122,6 +122,13 @@ func (m *hubHostManager) hostRow(ctx context.Context, host hostreg.Host) appwire
 			if hs, ok := m.cfg.handshake(host.Name, client); ok {
 				row.ServerName = hs.ServerInfo.Name
 				row.ServerVersion = hs.ServerInfo.Version
+				// File input is a live-only fact: the handshake's feature
+				// set is the only evidence this hub has, and offline rows
+				// leave the pointer nil so a client knows it is unknown
+				// rather than supported. recordKnown deliberately does not
+				// retain it.
+				fileInput := hs.Features.FileInput
+				row.FileInput = &fileInput
 				validity.handshake = true
 			}
 		}

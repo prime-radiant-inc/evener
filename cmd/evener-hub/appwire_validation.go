@@ -14,23 +14,58 @@ func validateAppWireInputItems(items []appwire.InputItem) error {
 }
 
 func validateAppWireInputItemsWithExisting(items []appwire.InputItem, imageCount int) error {
+	// Images the caller already holds count against the shared attachment cap;
+	// only their bytes are absent from this item list.
+	attachments, fileBytes, totalBytes := imageCount, 0, 0
 	for i, it := range items {
-		if !isImageInputItem(it) {
+		switch {
+		case isImageInputItem(it):
+			attachments++
+			imageCount++
+			totalBytes += len(it.Data)
+			if imageCount > hubcore.SendMaxImageItems {
+				return fmt.Errorf("items exceeds %d-image limit", hubcore.SendMaxImageItems)
+			}
+			if len(it.Data) > hubcore.SendMaxImageBytes {
+				return fmt.Errorf("items[%d] %q exceeds %d-byte limit", i, it.Name, hubcore.SendMaxImageBytes)
+			}
+		case it.Type == "file":
+			attachments++
+			fileBytes += len(it.Data)
+			totalBytes += len(it.Data)
+			if len(it.Data) > hubcore.SendMaxFileBytes {
+				return fmt.Errorf("items[%d] %q exceeds %d-byte file limit", i, it.Name, hubcore.SendMaxFileBytes)
+			}
+			if fileBytes > hubcore.SendMaxTotalFileBytes {
+				return fmt.Errorf("items exceed %d cumulative file bytes", hubcore.SendMaxTotalFileBytes)
+			}
+		default:
 			continue
 		}
-		imageCount++
-		if imageCount > hubcore.SendMaxImageItems {
-			return fmt.Errorf("items exceeds %d-image limit", hubcore.SendMaxImageItems)
+		if attachments > hubcore.SendMaxAttachments {
+			return fmt.Errorf("items exceeds %d-attachment limit", hubcore.SendMaxAttachments)
 		}
-		if len(it.Data) > hubcore.SendMaxImageBytes {
-			return fmt.Errorf("items[%d] %q exceeds %d-byte limit", i, it.Name, hubcore.SendMaxImageBytes)
-		}
+	}
+	if totalBytes > hubcore.SendMaxTotalAttachmentBytes {
+		return fmt.Errorf("items exceed %d total attachment bytes", hubcore.SendMaxTotalAttachmentBytes)
 	}
 	return nil
 }
 
 func isImageInputItem(it appwire.InputItem) bool {
 	return it.Type == "image" || it.Type == "input_image"
+}
+
+// containsFileInputItem reports whether an input carries a file attachment, the
+// condition under which the hub must prove the target's FileInput capability
+// before forwarding or spawning.
+func containsFileInputItem(items []appwire.InputItem) bool {
+	for _, item := range items {
+		if item.Type == "file" {
+			return true
+		}
+	}
+	return false
 }
 
 // containsSkillInputItem reports whether an input carries a canonical skill
@@ -63,7 +98,7 @@ func prepareInputMode(ctx context.Context, source appsource.Source, ref, threadI
 	if err := appwire.ValidateAskFence(revision, bootGeneration); err != nil {
 		return err
 	}
-	if revision == nil && !containsSkillInputItem(input) {
+	if revision == nil && !containsSkillInputItem(input) && !containsFileInputItem(input) {
 		return nil
 	}
 	if prepared == nil {
@@ -82,6 +117,9 @@ func prepareInputMode(ctx context.Context, source appsource.Source, ref, threadI
 		return appwire.InvalidParams(err.Error())
 	}
 	if err := appwire.ValidateCommandInputSupport(input, prepared.Evener.Capabilities.CommandInput); err != nil {
+		return appwire.InvalidParams(err.Error())
+	}
+	if err := appwire.ValidateFileInputSupport(input, prepared.Evener.Capabilities.FileInput); err != nil {
 		return appwire.InvalidParams(err.Error())
 	}
 	return nil

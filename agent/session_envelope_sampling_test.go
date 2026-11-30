@@ -99,6 +99,10 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.clientMutationsInitMu.Lock()
 		return s.clientMutationsInitMu.Unlock
 	}},
+	{owner: "Session", field: "uploadsInitMu", hold: func(s *Session) func() {
+		s.uploadsInitMu.Lock()
+		return s.uploadsInitMu.Unlock
+	}},
 	{owner: "Session", field: "pendingJobNotifsMu", hold: func(s *Session) func() {
 		s.pendingJobNotifsMu.Lock()
 		return s.pendingJobNotifsMu.Unlock

@@ -110,6 +110,14 @@ type DelegateStopSource interface {
 	StopDelegate(context.Context, appwire.DelegateStopParams) (appwire.DelegateStopResponse, error)
 }
 
+// MutationStatusSource forwards evener/mutation/status to the target that owns
+// the session: the live local daemon or the remote hub. A source without it has
+// no live journal to ask, so a caller falls back to the session's persisted
+// store for a local session and reports unavailability otherwise.
+type MutationStatusSource interface {
+	MutationStatus(context.Context, appwire.MutationStatusParams) (appwire.MutationStatusResponse, error)
+}
+
 // JobStopSource forwards the two typed human job_stop modes to their owner.
 type JobStopSource interface {
 	StopJob(context.Context, appwire.SessionStopRequest) (appwire.SessionStopResponse, error)

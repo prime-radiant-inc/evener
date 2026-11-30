@@ -79,19 +79,10 @@
   margin-right: calc(-1 * var(--space-2));
 }
 
-/* The mark: the accent tile holding the two level bars. Its glyph is
- * currentColor, so the tile's own ink colors it without a literal here. */
+/* Spacing beside the wordmark inside .brand; visual tile styling lives in
+ * shell/evenerMark.module.css. */
 .mark {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--speaker-avatar-size);
-  height: var(--speaker-avatar-size);
   margin-right: var(--space-2);
-  border-radius: var(--radius-control);
-  background: var(--accent);
-  color: var(--on-accent);
 }
 
 /* Near the rail's width floor the mark draws in toward the wordmark: at the
@@ -138,7 +129,7 @@
 .filterRow {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
 
 .body {

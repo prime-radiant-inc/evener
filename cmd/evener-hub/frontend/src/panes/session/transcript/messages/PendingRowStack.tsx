@@ -460,8 +460,19 @@ export function PendingRowStack({
     skillNames?: readonly string[],
     commandNames?: readonly string[],
     mentions?: readonly ComposerMention[],
+    knownAttachments = false,
   ): Promise<void> {
     if (guardQueuePress()) return;
+    // Recheck attachment counts against live queue state before restoring or
+    // canceling so a row carrying images or files can never lose its uploads.
+    if (knownAttachments) return;
+    const liveQueue = threadsStore.getState().threads.get(sessionRef)?.queue;
+    if (liveQueue) {
+      const byId = liveQueue.ids?.indexOf(entryId) ?? -1;
+      const liveIndex = byId >= 0 ? byId : index;
+      const liveEntry = queueEntryAt(liveQueue, liveIndex);
+      if (liveEntry.imageCount > 0 || liveEntry.fileCount > 0) return;
+    }
     setRowBusy(entryId, true);
     try {
       requestQueueRowRestore(
@@ -706,11 +717,21 @@ export function PendingRowStack({
     // joins the merged projection's: the durable family that owns this
     // queue entry still knows the real image count the wire dropped.
     const carriesImages = queueEntry.imageCount > 0 || mergedRow.imageCount > 0;
+    const carriesFiles = queueEntry.fileCount > 0 || (mergedRow.fileCount ?? 0) > 0;
+    const carriesAttachments = carriesImages || carriesFiles;
     const imageOnly =
       hasTexts &&
       (fullText ?? "").trim() === "" &&
       (entrySkillNames?.length ?? 0) === 0 &&
       (entryCommandNames?.length ?? 0) === 0;
+    const editDisabledReason =
+      carriesImages && carriesFiles
+        ? "Editing can't take the attachments back - remove the message and re-attach them instead"
+        : carriesFiles
+          ? "Editing can't take the file back - remove the message and re-attach it instead"
+          : carriesImages
+            ? "Editing can't take the image back - remove the message and re-attach it instead"
+            : "";
     const actions = actionsAvailable ? (
       <>
         <IconButton
@@ -746,13 +767,19 @@ export function PendingRowStack({
           label="Edit message"
           icon={GLYPH_EDIT}
           size="sm"
-          disabled={!hasTexts || imageOnly || carriesImages || busy}
-          disabledReason={
-            carriesImages ? "Editing can't take the image back - remove the message and re-attach it instead" : ""
-          }
+          disabled={!hasTexts || imageOnly || carriesAttachments || busy}
+          disabledReason={editDisabledReason}
           onClick={() => {
             if (entryId !== undefined && fullText !== undefined) {
-              handleEdit(index, entryId, fullText, entrySkillNames, entryCommandNames, entryMentions);
+              handleEdit(
+                index,
+                entryId,
+                fullText,
+                entrySkillNames,
+                entryCommandNames,
+                entryMentions,
+                carriesAttachments,
+              );
             }
           }}
         />

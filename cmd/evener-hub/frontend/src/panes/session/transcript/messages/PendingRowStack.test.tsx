@@ -17,6 +17,11 @@ import { connectFakeClient } from "../../../../testing/connectionTestUtils";
 import type { PendingTurnEntry } from "../../composer/queue/pendingReconcile";
 import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "../../composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "../../composer/queue/testing/flushPendingTurnsProjection";
+import {
+  consumeQueueRowRestore,
+  resetQueueRowRestoreStoreForTests,
+  useQueueRowRestoreRequest,
+} from "../../composer/queueRowInsert";
 import { SessionNowContext } from "../../liveness";
 import { heldCaption, heldCaptionParts, heldSteerEntries, PendingRowStack, useHeldSteerEpoch } from "./PendingRowStack";
 import { CAPABILITIES, hydrate, readResponse, seedHeld } from "./testing/heldSteerTestUtils";
@@ -32,6 +37,7 @@ beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
   resetPendingTurnsStoreForTests();
+  resetQueueRowRestoreStoreForTests();
 });
 
 // --- pure caption tests (spec §4's state table, send/queue arms included) ----
@@ -757,6 +763,98 @@ test("a foreign text+image queued row refuses its Edit through the wire's image 
   expect(rows[0]?.textContent?.includes("look at this")).toBe(true);
   const edit = screen.getByRole("button", { name: "Edit message" });
   expect(edit.getAttribute("aria-disabled")).toBe("true");
+});
+
+function RestoreConsumer({ refName, onRestore }: { refName: string; onRestore: () => void }) {
+  const req = useQueueRowRestoreRequest(refName);
+  if (req) {
+    onRestore();
+    consumeQueueRowRestore(refName);
+  }
+  return null;
+}
+
+test("a queued text+file row disables Edit while preserving promote and remove", async () => {
+  const fake = connectFakeClient();
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      evener: {
+        ref: "ref_a",
+        mutationStateAuthoritative: true,
+        capabilities: CAPABILITIES,
+        queue: {
+          revision: 1,
+          depth: 1,
+          ids: ["q_txt_file"],
+          texts: ["check this csv"],
+          preview: ["check this csv"],
+          imageCounts: [0],
+          fileCounts: [1],
+        },
+      },
+    }),
+  );
+  await threadsStore.getState().ensureThread("ref_a");
+  let restoreCalls = 0;
+  render(
+    <>
+      <RestoreConsumer refName="ref_a" onRestore={() => (restoreCalls += 1)} />
+      <PendingRowStack ref="ref_a" />
+    </>,
+  );
+  const edit = screen.getByRole("button", { name: "Edit message" });
+  expect(edit.getAttribute("aria-disabled")).toBe("true");
+  const promote = screen.getByRole("button", { name: "Steer now" });
+  expect(promote.getAttribute("aria-disabled")).not.toBe("true");
+  const remove = screen.getByRole("button", { name: "Remove from queue" });
+  expect(remove.getAttribute("aria-disabled")).not.toBe("true");
+  fireEvent.click(edit);
+  await Promise.resolve();
+  expect(restoreCalls).toBe(0);
+  expect(fake.calls.filter((call) => call.method === "turn/cancelQueued")).toEqual([]);
+});
+
+test("Edit rechecks live queue file counts before restore-and-cancel", async () => {
+  const fake = connectFakeClient();
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      evener: {
+        ref: "ref_a",
+        mutationStateAuthoritative: true,
+        capabilities: CAPABILITIES,
+        queue: {
+          revision: 1,
+          depth: 1,
+          ids: ["q_live_file"],
+          texts: ["edit me"],
+          preview: ["edit me"],
+          imageCounts: [0],
+        },
+      },
+    }),
+  );
+  await threadsStore.getState().ensureThread("ref_a");
+  let restoreCalls = 0;
+  render(
+    <>
+      <RestoreConsumer refName="ref_a" onRestore={() => (restoreCalls += 1)} />
+      <PendingRowStack ref="ref_a" />
+    </>,
+  );
+  const edit = screen.getByRole("button", { name: "Edit message" });
+  expect(edit.getAttribute("aria-disabled")).not.toBe("true");
+
+  // Simulate the live queue carrying a file count before the click runs.
+  const current = threadsStore.getState().threads.get("ref_a");
+  if (current?.queue) {
+    current.queue.fileCounts = [1];
+  }
+  await act(async () => {
+    fireEvent.click(edit);
+    await Promise.resolve();
+  });
+  expect(restoreCalls).toBe(0);
+  expect(fake.calls.filter((call) => call.method === "turn/cancelQueued")).toEqual([]);
 });
 
 // A refused recovery row keeps its gallery: the recovery record's own

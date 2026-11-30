@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1093,4 +1094,347 @@ func TestStreamTransportConcurrentSendsDoNotInterleave(t *testing.T) {
 	if len(seen) != senders {
 		t.Fatalf("saw %d distinct frame ids, want %d", len(seen), senders)
 	}
+}
+
+// sharedWriteStream blocks inside Write until released, and its Close
+// interrupts the blocked Write the way an os.Pipe does, so an internal write
+// timeout can unwind the write it timed out.
+type sharedWriteStream struct {
+	entered   chan struct{}
+	release   chan struct{}
+	closed    chan struct{}
+	closeOnce sync.Once
+	writes    atomic.Int32
+}
+
+func newSharedWriteStream() *sharedWriteStream {
+	return &sharedWriteStream{
+		entered: make(chan struct{}, 4),
+		release: make(chan struct{}, 4),
+		closed:  make(chan struct{}),
+	}
+}
+
+func (s *sharedWriteStream) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (s *sharedWriteStream) Write(p []byte) (int, error) {
+	s.writes.Add(1)
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-s.release:
+		return len(p), nil
+	case <-s.closed:
+		return 0, io.ErrClosedPipe
+	}
+}
+
+func (s *sharedWriteStream) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+func (s *sharedWriteStream) awaitWrite(t *testing.T) {
+	t.Helper()
+	select {
+	case <-s.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the write never started")
+	}
+}
+
+// A caller's cancellation must not end a stream every caller shares: one
+// browser tab closing mid-upload would otherwise poison the host-wide SSH
+// channel for every other request. Only the channel ending, or the internal
+// write timeout, may end it.
+func TestSharedStreamTransportCallerCancelDoesNotPoisonChannel(t *testing.T) {
+	stream := newSharedWriteStream()
+	channelCtx, cancelChannel := context.WithCancel(context.Background())
+	t.Cleanup(cancelChannel)
+	tr := NewSharedStreamTransport(channelCtx, stream, time.Minute)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	// A caller canceled before its write was admitted is refused without
+	// writing anything.
+	canceledCtx, cancelCaller := context.WithCancel(context.Background())
+	cancelCaller()
+	if err := tr.Send(canceledCtx, ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`))); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Send with an already-canceled caller = %v, want context.Canceled", err)
+	}
+	if got := stream.writes.Load(); got != 0 {
+		t.Fatalf("a Send refused before its write wrote %d frames", got)
+	}
+
+	first := make(chan error, 1)
+	firstCtx, cancelFirst := context.WithCancel(context.Background())
+	go func() {
+		first <- tr.Send(firstCtx, ResponseMessage(NewIntID(2), json.RawMessage(`{"ok":true}`)))
+	}()
+	stream.awaitWrite(t)
+
+	cancelFirst()
+	// The frame is already on its way to the shared stream: the cancellation
+	// must neither return early nor tear the stream down.
+	select {
+	case err := <-first:
+		t.Fatalf("Send returned after its caller canceled while the write was still blocked: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := tr.poisonErr(); err != nil {
+		t.Fatalf("a caller's cancellation poisoned the shared transport: %v", err)
+	}
+	stream.release <- struct{}{}
+	if err := <-first; err != nil {
+		t.Fatalf("Send after its caller canceled = %v, want the admitted frame written", err)
+	}
+
+	second := make(chan error, 1)
+	go func() {
+		second <- tr.Send(context.Background(), ResponseMessage(NewIntID(3), json.RawMessage(`{"ok":true}`)))
+	}()
+	stream.awaitWrite(t)
+	stream.release <- struct{}{}
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatalf("second Send after the first caller canceled: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second Send did not complete")
+	}
+}
+
+// requireNotContextErr asserts a transport failure is reported as its own
+// cause, not as the caller's context expiring: remote error mapping reads the
+// difference as host unavailability versus caller cancellation.
+func requireNotContextErr(t *testing.T, err error) {
+	t.Helper()
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		t.Fatalf("Send err = %v, want a non-context transport cause", err)
+	}
+}
+
+// An internal write timeout, or the channel ending, while the caller is still
+// waiting is transport loss: it must latch a non-context error so
+// RemoteHubSource maps it to host unavailability rather than caller
+// cancellation.
+func TestSharedStreamTransportInternalTimeoutLatchesNonContextError(t *testing.T) {
+	msg := ResponseMessage(NewIntID(1), json.RawMessage(`{"ok":true}`))
+
+	t.Run("write timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stream := newSharedWriteStream()
+			tr := NewSharedStreamTransport(context.Background(), stream, 30*time.Millisecond)
+			defer func() { _ = tr.Close() }()
+
+			done := make(chan error, 1)
+			go func() { done <- tr.Send(context.Background(), msg) }()
+			stream.awaitWrite(t)
+
+			select {
+			case err := <-done:
+				if !errors.Is(err, ErrStreamWriteTimeout) {
+					t.Fatalf("Send err = %v, want ErrStreamWriteTimeout", err)
+				}
+				requireNotContextErr(t, err)
+				if err := tr.Send(context.Background(), msg); !errors.Is(err, ErrStreamWriteTimeout) {
+					t.Fatalf("Send after the write timed out = %v, want the latched ErrStreamWriteTimeout", err)
+				}
+			case <-time.After(streamCloseTestBound):
+				t.Fatal("Send did not return after the internal write timeout")
+			}
+		})
+	})
+
+	t.Run("channel ended", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stream := newSharedWriteStream()
+			channelCtx, cancelChannel := context.WithCancel(context.Background())
+			defer cancelChannel()
+			tr := NewSharedStreamTransport(channelCtx, stream, time.Minute)
+			defer func() { _ = tr.Close() }()
+
+			done := make(chan error, 1)
+			go func() { done <- tr.Send(context.Background(), msg) }()
+			stream.awaitWrite(t)
+
+			cancelChannel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, ErrStreamClosed) {
+					t.Fatalf("Send err = %v, want ErrStreamClosed", err)
+				}
+				requireNotContextErr(t, err)
+			case <-time.After(streamCloseTestBound):
+				t.Fatal("Send did not return after the shared channel ended")
+			}
+		})
+	})
+}
+
+type blockingReadStream struct {
+	entered   chan struct{}
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func newBlockingReadStream() *blockingReadStream {
+	return &blockingReadStream{
+		entered: make(chan struct{}, 2),
+		closed:  make(chan struct{}),
+	}
+}
+
+func (s *blockingReadStream) Read([]byte) (int, error) {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	<-s.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (s *blockingReadStream) Write(p []byte) (int, error) { return len(p), nil }
+
+func (s *blockingReadStream) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+// On a shared transport, the read pump receives the channel context rather than
+// a per-request context. When that channel ends, Recv must latch ErrStreamClosed
+// rather than context.Canceled so in-flight remote mutations classify the event
+// as transport loss rather than caller cancellation.
+func TestSharedStreamTransportRecvChannelEndLatchesErrStreamClosed(t *testing.T) {
+	t.Run("mid-read channel end", func(t *testing.T) {
+		stream := newBlockingReadStream()
+		channelCtx, cancelChannel := context.WithCancel(context.Background())
+		tr := NewSharedStreamTransport(channelCtx, stream, time.Minute)
+		t.Cleanup(func() { _ = tr.Close() })
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := tr.Recv(channelCtx)
+			done <- err
+		}()
+		select {
+		case <-stream.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Recv never started reading")
+		}
+
+		cancelChannel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrStreamClosed) {
+				t.Fatalf("Recv err = %v, want ErrStreamClosed", err)
+			}
+			requireNotContextErr(t, err)
+			if _, err := tr.Recv(context.Background()); !errors.Is(err, ErrStreamClosed) {
+				t.Fatalf("Recv after channel end = %v, want latched ErrStreamClosed", err)
+			}
+		case <-time.After(streamCloseTestBound):
+			t.Fatal("Recv did not return after the shared channel ended")
+		}
+	})
+
+	t.Run("already-ended channel", func(t *testing.T) {
+		stream := newBlockingReadStream()
+		channelCtx, cancelChannel := context.WithCancel(context.Background())
+		cancelChannel()
+		tr := NewSharedStreamTransport(channelCtx, stream, time.Minute)
+		t.Cleanup(func() { _ = tr.Close() })
+
+		_, err := tr.Recv(channelCtx)
+		if !errors.Is(err, ErrStreamClosed) {
+			t.Fatalf("Recv err = %v, want ErrStreamClosed", err)
+		}
+		requireNotContextErr(t, err)
+	})
+}
+
+type pacedWriteStream struct {
+	bytesPerMs int
+	closed     chan struct{}
+	closeOnce  sync.Once
+	mu         sync.Mutex
+	buf        bytes.Buffer
+	writes     int
+}
+
+func newPacedWriteStream(bytesPerMs int) *pacedWriteStream {
+	return &pacedWriteStream{
+		bytesPerMs: bytesPerMs,
+		closed:     make(chan struct{}),
+	}
+}
+
+func (s *pacedWriteStream) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (s *pacedWriteStream) Write(p []byte) (int, error) {
+	ms := (len(p) + s.bytesPerMs - 1) / s.bytesPerMs
+	timer := time.NewTimer(time.Duration(ms) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-s.closed:
+		return 0, io.ErrClosedPipe
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writes++
+	return s.buf.Write(p)
+}
+
+func (s *pacedWriteStream) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+// A slow-but-progressing large frame on a shared SSH transport must complete
+// when each 256 KiB chunk makes progress within writeTimeout, even when the
+// cumulative frame duration exceeds writeTimeout.
+func TestSharedStreamTransportSlowProgressingLargeFrameCompletes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Rate-limited at 4 KiB/ms on the synctest fake clock: a single unchunked
+		// 600 KiB write takes ~150ms (> 100ms writeTimeout), whereas 256 KiB chunks
+		// take <= 64ms each and restart the idle write deadline on every chunk.
+		stream := newPacedWriteStream(4 * 1024)
+		tr := NewSharedStreamTransport(context.Background(), stream, 100*time.Millisecond)
+		defer func() { _ = tr.Close() }()
+
+		payload := string(bytes.Repeat([]byte{'a'}, 600*1024))
+		raw, err := json.Marshal(map[string]string{"payload": payload})
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		msg := ResponseMessage(NewIntID(7), json.RawMessage(raw))
+
+		if err := tr.Send(context.Background(), msg); err != nil {
+			t.Fatalf("Send slow-progressing large frame = %v, want nil", err)
+		}
+		stream.mu.Lock()
+		writes := stream.writes
+		written := append([]byte(nil), stream.buf.Bytes()...)
+		stream.mu.Unlock()
+		if writes < 3 {
+			t.Fatalf("Write call count = %d, want >= 3 chunked writes for 600 KiB frame", writes)
+		}
+		var got Message
+		if err := decodeFrame(&got, bytes.TrimSuffix(written, []byte{'\n'})); err != nil {
+			t.Fatalf("decodeFrame concatenated chunks: %v", err)
+		}
+		if got.Response == nil {
+			t.Fatalf("decoded message has nil Response")
+		}
+		gotResult, err := json.Marshal(got.Response.Result)
+		if err != nil {
+			t.Fatalf("marshal decoded result: %v", err)
+		}
+		if !bytes.Equal(gotResult, raw) {
+			t.Fatalf("decoded result length = %d, want %d", len(gotResult), len(raw))
+		}
+	})
 }

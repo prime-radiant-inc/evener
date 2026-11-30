@@ -154,7 +154,7 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 		case 14:
 			entries := s.drainSteering()
 			if len(entries) > 0 {
-				msg := steeringMessageToLLM(entries[0])
+				msg := (&Session{}).steeringMessageToLLM(entries[0])
 				fmt.Fprintf(&trace, "m:%s:%d;", msg.Role, len(msg.Content))
 			} else {
 				trace.WriteString("m::0;")
@@ -241,7 +241,7 @@ func qlifExerciseQueueHelpers(t *testing.T, s *Session) {
 	if got := wrapHookContext("hook context"); got != "<SYSTEM-REMINDER>hook context</SYSTEM-REMINDER>" {
 		t.Fatalf("wrapped hook context = %q", got)
 	}
-	if msg := steeringMessageToLLM(entries[0]); msg.Role != llm.RoleUser {
+	if msg := (&Session{}).steeringMessageToLLM(entries[0]); msg.Role != llm.RoleUser {
 		t.Fatalf("text steering role = %q, want user", msg.Role)
 	}
 	if s.hasPendingSteering() {

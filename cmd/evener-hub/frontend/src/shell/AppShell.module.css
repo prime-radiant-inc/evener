@@ -50,7 +50,7 @@
 }
 
 .content:has(> [data-rail-chip]) {
-  --collapsed-rail-inset: var(--collapsed-chip-inset);
+  --collapsed-rail-inset: calc(var(--collapsed-chip-inset) + var(--speaker-avatar-size) + var(--space-2));
 }
 
 .content:has(> [data-overview-chip]) {

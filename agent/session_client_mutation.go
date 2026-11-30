@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -147,6 +148,11 @@ type clientMutationRecord struct {
 	// AnswerToTurnIDs is private retry intent captured at carrier claim. Only
 	// a successful steering append publishes it as answer evidence.
 	AnswerToTurnIDs []string `json:"answer_to_turn_ids,omitempty"`
+	// Files are the attachments this mutation materialized into the session
+	// scratch. They live beside the canonical payload rather than inside it:
+	// the payload names each file by content hash only, so the journal stays
+	// small and a retry is recognised by the bytes the user sent.
+	Files []schema.AttachedFile `json:"files,omitempty"`
 }
 
 type clientMutationFailure struct {
@@ -154,10 +160,23 @@ type clientMutationFailure struct {
 }
 
 type clientMutationQueueEntry struct {
-	Actor            schema.SessionActor `json:"actor,omitzero"`
-	ID               string              `json:"id"`
-	ClientMutationID string              `json:"client_mutation_id"`
-	Input            []appwire.InputItem `json:"input"`
+	Actor            schema.SessionActor   `json:"actor,omitzero"`
+	ID               string                `json:"id"`
+	ClientMutationID string                `json:"client_mutation_id"`
+	Input            []appwire.InputItem   `json:"input"`
+	Files            []schema.AttachedFile `json:"files,omitempty"`
+}
+
+// clientMutationCanonicalFile is the journal's typed description of one file
+// attachment. The payload's own {type:"file"} item carries no Data, so this is
+// the only place the recorded bytes are described: enough to settle a replay,
+// never enough to carry the bytes.
+type clientMutationCanonicalFile struct {
+	Name      string `json:"name"`
+	MediaType string `json:"media_type,omitempty"`
+	Marker    int    `json:"marker,omitempty"`
+	SHA       string `json:"sha"`
+	Size      int64  `json:"size"`
 }
 
 type clientMutationBudgetReservation struct {
@@ -341,6 +360,44 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 	if err := s.ensureClientMutationStore(); err != nil {
 		return clientMutationLookup{}, err
 	}
+	// File bytes never enter the journal. They are staged here, OUTSIDE the
+	// store serializer, so a rejected mutation publishes no file and the lock
+	// is never held across a disk write; the canonical payload describes each
+	// file by name, media type, marker, size, and content hash.
+	var canonicalFiles []clientMutationCanonicalFile
+	var uploadsDir string
+	var staged []stagedAttachmentFile
+	if spec.input != nil && inputHasFileItems(*spec.input) {
+		// A settled record is answered by replay and will never run its
+		// effect, so staging for it would leave bytes nobody promotes.
+		settled := false
+		inFlight := false
+		s.clientMutations.read(func(snapshot *clientMutationSnapshot) {
+			record, ok := snapshot.Journal[spec.id]
+			if !ok {
+				return
+			}
+			inFlight = record.OperationState == clientMutationOperationInFlight
+			settled = !inFlight
+		})
+		if !settled {
+			uploadsDir, staged, err = s.stageClientMutationFiles(*spec.input)
+			if err != nil {
+				if inFlight {
+					return clientMutationLookup{}, err
+				}
+				return clientMutationLookup{}, appwire.InternalError("stage attached files: " + err.Error()).NotAccepted(spec.id)
+			}
+			defer removeStagedAttachmentFiles(staged)
+			canonicalFiles = canonicalFilesFromStaged(staged)
+		} else {
+			canonicalFiles = canonicalClientMutationFiles(*spec.input)
+		}
+		spec.payload, err = canonicalClientMutationPayload(spec.payload, spec.input, canonicalFiles)
+		if err != nil {
+			return clientMutationLookup{}, err
+		}
+	}
 	request, err := newClientMutationRequest(spec.method, spec.id, spec.payload)
 	if err != nil {
 		return clientMutationLookup{}, err
@@ -359,6 +416,27 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 	var askState *appwire.PendingAskState
 	if spec.preconditions.ExpectedAskRevision != nil || spec.preconditions.ExpectedAskBootGeneration != "" {
 		askQuestion, askState = s.PendingAskSnapshot()
+	}
+	effectWithFiles := effect
+	if len(canonicalFiles) > 0 {
+		effectWithFiles = func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
+			// Preconditions have passed, so this promotion is the mutation's
+			// durable effect. A crash takeover re-runs it, and promotion
+			// dedupes identical bytes. A known promotion failure rejects the
+			// record durably and releases phase-1 reservations so queued
+			// entries and turn budget never stay wedged in flight.
+			files, promoteErr := promoteClientMutationFiles(uploadsDir, staged)
+			if promoteErr != nil {
+				delete(snapshot.BudgetReservations, record.ClientMutationID)
+				rejectClientMutation(record, appwire.InternalError("materialize attached files: "+promoteErr.Error()))
+				return nil //nolint:nilerr // promotion failure is committed as a durable journaled rejection
+			}
+			record.Files = append(record.Files, files...)
+			if effect == nil {
+				return nil
+			}
+			return effect(snapshot, record)
+		}
 	}
 	lookup, err := s.clientMutations.executeAtomic(request, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		askCapture, askErr := captureAskFence(askQuestion, askState, spec.preconditions.ExpectedAskRevision, spec.preconditions.ExpectedAskBootGeneration)
@@ -391,7 +469,7 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 			record.ConversationInputIDs = slices.Compact(record.ConversationInputIDs)
 		}
 		return nil
-	}, effect)
+	}, effectWithFiles)
 	if err != nil {
 		return clientMutationLookup{}, err
 	}
@@ -399,6 +477,215 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		return clientMutationLookup{}, clientMutationRejectionError(lookup.Record)
 	}
 	return lookup, nil
+}
+
+func inputHasFileItems(input []appwire.InputItem) bool {
+	return slices.ContainsFunc(input, func(item appwire.InputItem) bool {
+		return item.Type == "file"
+	})
+}
+
+func attachmentMarker(metadata map[string]string) int {
+	marker, _ := strconv.Atoi(metadata["marker"])
+	return marker
+}
+
+// canonicalFilesFromStaged builds the journal's hash-matched file descriptors
+// from already-staged files so accepted mutations hash and sniff bytes once.
+func canonicalFilesFromStaged(staged []stagedAttachmentFile) []clientMutationCanonicalFile {
+	files := make([]clientMutationCanonicalFile, len(staged))
+	for i, file := range staged {
+		files[i] = clientMutationCanonicalFile{
+			Name:      file.OrigName,
+			MediaType: file.MediaType,
+			Marker:    file.Marker,
+			SHA:       file.SHA,
+			Size:      file.Size,
+		}
+	}
+	return files
+}
+
+// canonicalClientMutationFiles describes every file item in input without
+// carrying its bytes. Used for settled-record replays that skip staging.
+func canonicalClientMutationFiles(input []appwire.InputItem) []clientMutationCanonicalFile {
+	var files []clientMutationCanonicalFile
+	for _, item := range input {
+		if item.Type != "file" {
+			continue
+		}
+		sum := sha256.Sum256(item.Data)
+		files = append(files, clientMutationCanonicalFile{
+			Name:      item.Name,
+			MediaType: detectAttachmentMediaType(item.Name, item.MediaType, item.Data),
+			Marker:    attachmentMarker(item.Metadata),
+			SHA:       hex.EncodeToString(sum[:]),
+			Size:      int64(len(item.Data)),
+		})
+	}
+	return files
+}
+
+// stageClientMutationFiles writes every file item's bytes into the session
+// scratch and returns the staging descriptors. The caller owns the temps:
+// promotion removes them, and a mutation that never reaches its effect removes
+// them on return.
+func (s *Session) stageClientMutationFiles(input []appwire.InputItem) (string, []stagedAttachmentFile, error) {
+	uploadsDir, createdScratch, err := s.ensureUploadsDir()
+	if err != nil {
+		return "", nil, err
+	}
+	if createdScratch {
+		// The scratch is new, so the session metadata that names it must land
+		// before any turn can reference a path inside it. The store serializer
+		// is not held here, which is what lets this take the meta locks.
+		if err := s.saveMeta(); err != nil {
+			return "", nil, fmt.Errorf("persist session scratch: %w", err)
+		}
+	}
+	var staged []stagedAttachmentFile
+	for _, item := range input {
+		if item.Type != "file" {
+			continue
+		}
+		file, err := stageAttachmentBytes(uploadsDir, item.Data, item.Name, item.MediaType, attachmentMarker(item.Metadata))
+		if err != nil {
+			removeStagedAttachmentFiles(staged)
+			return "", nil, err
+		}
+		staged = append(staged, file)
+	}
+	return uploadsDir, staged, nil
+}
+
+// removeStagedAttachmentFiles drops staging temps a mutation never promoted.
+func removeStagedAttachmentFiles(staged []stagedAttachmentFile) {
+	for _, file := range staged {
+		_ = os.Remove(file.TempPath)
+	}
+}
+
+// promoteClientMutationFiles links the staged files into place and returns the
+// recorded attachments. Promotion dedupes identical bytes, so a crash takeover
+// that stages and promotes again lands on the same paths.
+func promoteClientMutationFiles(uploadsDir string, staged []stagedAttachmentFile) ([]schema.AttachedFile, error) {
+	if len(staged) == 0 {
+		return nil, nil
+	}
+	files := make([]schema.AttachedFile, 0, len(staged))
+	for _, file := range staged {
+		promoted, err := promoteStagedAttachment(uploadsDir, file)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, promoted)
+	}
+	return files, nil
+}
+
+// canonicalClientMutationPayload replaces each file item's bytes with a typed
+// canonical description under canonical_files. Every other mutation keeps the
+// exact payload bytes it has always hashed, so an older journal replays.
+func canonicalClientMutationPayload(payload any, input *[]appwire.InputItem, files []clientMutationCanonicalFile) (any, error) {
+	if len(files) == 0 || input == nil {
+		return payload, nil
+	}
+	for i := range *input {
+		if (*input)[i].Type == "file" {
+			(*input)[i].Data = nil
+		}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal client mutation payload: %w", err)
+	}
+	fields := make(map[string]json.RawMessage)
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, fmt.Errorf("canonicalize client mutation payload: %w", err)
+	}
+	encoded, err := json.Marshal(files)
+	if err != nil {
+		return nil, fmt.Errorf("marshal canonical files: %w", err)
+	}
+	fields["canonical_files"] = encoded
+	return fields, nil
+}
+
+// cloneAttachedFiles returns a copy that shares no mutable state with files.
+func cloneAttachedFiles(files []schema.AttachedFile) []schema.AttachedFile {
+	return slices.Clone(files)
+}
+
+// missingScratchAttachment reports the first recorded attachment whose
+// materialized file is gone or is no longer a regular file. A path is the
+// authority: the display name is the sanitized original and need not match the
+// on-disk entry after a name collision.
+func missingScratchAttachment(files []schema.AttachedFile) error {
+	for _, file := range files {
+		if file.Path == "" {
+			continue
+		}
+		info, err := os.Stat(file.Path)
+		if err != nil {
+			return fmt.Errorf("attachment %q is no longer available: %w", file.Name, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("attachment %q is no longer a regular file", file.Name)
+		}
+	}
+	return nil
+}
+
+// ClientMutationStatus reports the durable state of the named mutations, for a
+// reconnecting client that holds only their IDs. Unknown IDs are omitted.
+func (s *Session) ClientMutationStatus(ids []string) []appwire.MutationReceipt {
+	if s == nil || s.clientMutations == nil || len(ids) == 0 {
+		return []appwire.MutationReceipt{}
+	}
+	return clientMutationReceipts(s.ID(), s.clientMutations.snapshot(), ids)
+}
+
+// clientMutationReceipts projects the journal's answer for each named mutation.
+// A record's own projection state is authoritative: an accepted-but-unrecorded
+// mutation must not report itself reflected.
+//
+// Only a settled record is reported. An in-flight mutation may still be settled
+// by its retry, and a rejected one was never accepted: a client that never saw
+// its acceptance receipt must retry -- taking over the in-flight record or
+// receiving the journaled rejection -- rather than believe it landed.
+func clientMutationReceipts(threadID string, snapshot clientMutationSnapshot, ids []string) []appwire.MutationReceipt {
+	receipts := make([]appwire.MutationReceipt, 0, len(ids))
+	for _, id := range ids {
+		record, ok := snapshot.Journal[id]
+		if !ok {
+			continue
+		}
+		switch record.OperationState {
+		case clientMutationOperationApplied, clientMutationOperationTerminal:
+			receipt := mutationReceipt(threadID, record, appwire.MutationDispositionApplied, record.ProjectionState)
+			if consumed := consumedMutationIDsFromResult(record.Result); len(consumed) > 0 {
+				receipt.ConsumedClientMutationIDs = consumed
+			}
+			receipts = append(receipts, receipt)
+		}
+	}
+	return receipts
+}
+
+// consumedMutationIDsFromResult recovers receipt.consumedClientMutationIds from
+// a journaled drain, promote, or cancel response so ID-only reconnect status
+// checks preserve the evidence clients use to settle consumed queued entries.
+func consumedMutationIDsFromResult(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var envelope struct {
+		Receipt appwire.MutationReceipt `json:"receipt"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil || len(envelope.Receipt.ConsumedClientMutationIDs) == 0 {
+		return nil
+	}
+	return slices.Clone(envelope.Receipt.ConsumedClientMutationIDs)
 }
 
 // AcceptClientMutationStart durably owns a complete start intent before
@@ -749,6 +1036,7 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 				claimed = queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input})
 				claimed.ClientMutationID = id
 				claimed.StableTurnID = pending.TurnID
+				claimed.Files = cloneAttachedFiles(record.Files)
 				return nil
 			}
 		}
@@ -770,6 +1058,7 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 			}
 			claimed.ClientMutationID = id
 			claimed.StableTurnID = pending.TurnID
+			claimed.Files = cloneAttachedFiles(snapshot.Journal[id].Files)
 			return nil
 		}
 		if _, ok := snapshot.queueHeadTurnID(); !ok {
@@ -2288,6 +2577,7 @@ func cloneClientMutationSnapshot(src clientMutationSnapshot) clientMutationSnaps
 	for i, entry := range src.InputQueue {
 		dst.InputQueue[i] = entry
 		dst.InputQueue[i].Input = cloneClientMutationInput(entry.Input)
+		dst.InputQueue[i].Files = cloneAttachedFiles(entry.Files)
 	}
 	dst.BudgetReservations = make(map[string]clientMutationBudgetReservation, len(src.BudgetReservations))
 	maps.Copy(dst.BudgetReservations, src.BudgetReservations)
@@ -2313,6 +2603,7 @@ func cloneClientMutationRecord(src clientMutationRecord) clientMutationRecord {
 	dst.StableQueueEntryIDs = append([]string(nil), src.StableQueueEntryIDs...)
 	dst.ConversationInputIDs = slices.Clone(src.ConversationInputIDs)
 	dst.CommandPreparations = slices.Clone(src.CommandPreparations)
+	dst.Files = cloneAttachedFiles(src.Files)
 	dst.Result = append(json.RawMessage(nil), src.Result...)
 	if src.Rejection != nil {
 		rejection := *src.Rejection

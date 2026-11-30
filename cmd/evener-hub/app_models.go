@@ -732,5 +732,7 @@ func sanitizeModelDiagnostics(diagnostics []appwire.ModelListDiagnostic) []appwi
 }
 
 func launchHarnessDescriptors() []appwire.HarnessDescriptor {
-	return []appwire.HarnessDescriptor{{ID: "evener", Label: "evener", Kind: "evener"}}
+	// Harnesses without a descriptor field for it cannot take file input; only
+	// the hub's own backend consumes file attachments.
+	return []appwire.HarnessDescriptor{{ID: "evener", Label: "evener", Kind: "evener", FileInput: true}}
 }

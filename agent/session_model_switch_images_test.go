@@ -412,7 +412,7 @@ func userImageMessage(text string) llm.Message {
 	return buildUserInputMessage(text, []ImageAttachment{{
 		MediaType: "image/png",
 		Data:      []byte("png-bytes"),
-	}})
+	}}, nil)
 }
 
 // userMessageImages returns every image payload riding in user messages.
@@ -910,7 +910,7 @@ func TestImageBlindSkillRebuildKeepsSteeringImageAdmittedMidTurn(t *testing.T) {
 		withStateDir(t.TempDir()),
 	)
 	sess.appendTurn(schema.TurnUserInput, userImageMessage("what was in the old image?"))
-	sess.appendTurn(schema.TurnUserInput, buildUserInputMessage("start", nil))
+	sess.appendTurn(schema.TurnUserInput, buildUserInputMessage("start", nil, nil))
 	steeringImage := []byte("steering-png")
 	if got := sess.consumeSteeringMessage(steeringMessage{
 		Text:   "look at the new one",

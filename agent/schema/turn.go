@@ -546,6 +546,19 @@ type AskResolution struct {
 	LegacyCount int                      `json:"legacy_count"`
 }
 
+// AttachedFile describes one user attachment materialized into the session
+// scratch's uploads directory. It never carries raw bytes: Path names the
+// durable file and SHA/Size let a later reader verify it without opening it
+// on the transcript path.
+type AttachedFile struct {
+	Name      string `json:"name"`
+	MediaType string `json:"media_type,omitempty"`
+	Size      int64  `json:"size"`
+	SHA       string `json:"sha,omitempty"`
+	Path      string `json:"path,omitempty"`
+	Marker    int    `json:"marker,omitempty"`
+}
+
 // Turn is the Session's typed history item. Steering turns are kept distinct for observability,
 // but are converted to user-role messages when building the LLM request.
 // Fields MUST stay declared in alphabetical JSON-key order: the public
@@ -595,6 +608,9 @@ type Turn struct {
 	// Error carries the diagnostic of a terminally failed turn. Set only on
 	// TurnFailure turns; nil everywhere else.
 	Error *TurnFailureInfo `json:"error,omitempty"`
+	// Files describes the user attachments materialized for this input. It is
+	// metadata only; the bytes live in Path.
+	Files []AttachedFile `json:"files,omitempty"`
 	// Format is the entry's format: TurnFormatIdentity on every entry that
 	// carries persisted turn identity, zero on legacy entries. Readers branch
 	// on it rather than on which identity fields happen to be present.

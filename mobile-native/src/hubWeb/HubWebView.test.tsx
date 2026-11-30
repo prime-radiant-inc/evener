@@ -544,6 +544,9 @@ it("routes the active native session controls back to their pane and gives the h
 	postMessage.mockClear();
 	expect(tree.root.findAllByType("GlassView" as never)).toHaveLength(2);
 	expect(tree.root.findByProps({ accessibilityRole: "header" }).props.children).toBe(header.title);
+	const mark = tree.root.findByProps({ testID: "native-topbar-mark" });
+	expect(mark.props.accessibilityElementsHidden).toBe(true);
+	expect(mark.props.importantForAccessibility).toBe("no-hide-descendants");
 	const press = (label: string) => act(() => tree.root.findByProps({ accessibilityLabel: label }).props.onPress());
 	const sessions = tree.root
 		.findAllByType("Pressable" as never)
@@ -554,6 +557,7 @@ it("routes the active native session controls back to their pane and gives the h
 	press("Overview");
 	publish({ ...header, leading: "back", collapsed: true, id: "pane2" });
 	expect(tree.root.findAllByProps({ accessibilityRole: "header" })).toHaveLength(0);
+	expect(tree.root.findAllByProps({ testID: "native-topbar-mark" })).toHaveLength(0);
 	press("Back");
 	expect(postMessage.mock.calls.map(([message]) => JSON.parse(message))).toEqual([
 		...["sessions", "find", "overview"].map((action) => ({ type: "headerAction", id: header.id, action })),

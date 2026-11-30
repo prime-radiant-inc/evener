@@ -1,8 +1,14 @@
 package hubcore
 
-// Per-request limits for image attachments. Match the browser-side cap so
-// REST and AppWire accept the same image payload surface.
+// Per-request limits for attachments. Match the browser-side and wire caps so
+// every ingress accepts the same attachment payload surface: eight attachment
+// items, 8 MiB per image, 20 MiB per file and cumulatively across files, and
+// 64 MiB across all attachments.
 const (
-	SendMaxImageItems = 8
-	SendMaxImageBytes = 8 * 1024 * 1024 // per-image
+	SendMaxAttachments          = 8
+	SendMaxImageItems           = 8
+	SendMaxImageBytes           = 8 * 1024 * 1024  // per-image
+	SendMaxFileBytes            = 20 * 1024 * 1024 // per-file
+	SendMaxTotalFileBytes       = 20 * 1024 * 1024 // cumulative across files
+	SendMaxTotalAttachmentBytes = 64 * 1024 * 1024
 )

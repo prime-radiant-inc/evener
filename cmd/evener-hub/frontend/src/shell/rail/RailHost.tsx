@@ -24,6 +24,7 @@ import { IconButton } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { activitySidebarStore } from "../activitybar/activitySidebarStore";
 import { chromeStore, useChromeStore } from "../chromeStore";
+import { EvenerMark } from "../EvenerMark";
 import { installKeybindings } from "../installKeybindings";
 import { useDismissNavigationChrome } from "../navigationChrome";
 import { useIsMobile } from "../useIsMobile";
@@ -192,6 +193,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
       </AnimatePresence>
       {effectiveHidden ? (
         <div className={CLASS.chipBar} data-rail-chip="">
+          <EvenerMark testId="collapsed-rail-mark" />
           <IconButton
             data-rail-toggle=""
             label={label}

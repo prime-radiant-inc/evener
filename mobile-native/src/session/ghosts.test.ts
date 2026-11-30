@@ -429,6 +429,19 @@ describe("what can act right now", () => {
 		const [queued] = whatCanActNow(list(), { connected: true, composerLoaded: false });
 		expect(queued).toMatchObject({ buttons: ["sendNow", "cancel"], menu: ["cancel"] });
 	});
+
+	it("omits Edit from a queued message carrying attached files while keeping steer and cancel", () => {
+		const [queued] = ghosts(
+			session("active", ["check this csv"], {
+				queue: queue(["check this csv"], { imageCounts: [0], fileCounts: [1] }),
+			}),
+			[],
+			null,
+			[],
+			true,
+		);
+		expect(queued).toMatchObject({ buttons: ["steerNow"], menu: ["cancel"] });
+	});
 });
 
 describe("the phone's own outbox (phase 6)", () => {

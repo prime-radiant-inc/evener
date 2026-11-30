@@ -1500,6 +1500,9 @@ func transcriptWindowItemBodyBytes(item appwire.ThreadItem) int {
 	if encoded, err := json.Marshal(item.OutputImages); err == nil && len(item.OutputImages) > 0 {
 		size += len(encoded)
 	}
+	if encoded, err := json.Marshal(item.Files); err == nil && len(item.Files) > 0 {
+		size += len(encoded)
+	}
 	return size
 }
 
@@ -1523,7 +1526,7 @@ func boundTranscriptItemStamp(item appwire.ThreadItem, limit int) appwire.Thread
 }
 
 func transcriptWindowItemHasBody(item appwire.ThreadItem) bool {
-	return item.Text != "" || item.Delta != "" || len(item.Images) > 0 || item.ArgumentsJSON != "" || item.Description != "" || item.Output != "" || item.Error != "" || len(item.OutputImages) > 0 || len(item.Raw) > 0
+	return item.Text != "" || item.Delta != "" || len(item.Images) > 0 || len(item.Files) > 0 || item.ArgumentsJSON != "" || item.Description != "" || item.Output != "" || item.Error != "" || len(item.OutputImages) > 0 || len(item.Raw) > 0
 }
 
 // pageCarriesCallLists reports whether any item in the window still has a
@@ -1599,6 +1602,7 @@ func transcriptWindowBodylessItem(item appwire.ThreadItem, bodyBytes int) appwir
 	item.Text = ""
 	item.Delta = ""
 	item.Images = nil
+	item.Files = nil
 	item.ArgumentsJSON = ""
 	item.Description = ""
 	item.Output = ""

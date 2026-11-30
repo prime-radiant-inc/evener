@@ -2799,7 +2799,7 @@ func (rs replayScope) projectThinkingPart(p llm.ContentPart, provenanceKeeps boo
 // reply the person typed, including one no record stamped and a fork's
 // inherited unknown-authorship copy, is never rewritten.
 func (rs replayScope) projectTurnMessage(t schema.Turn, inFlight bool) llm.Message {
-	t.Message = escapeTurnFrames(t, projectVoicePresentation(t))
+	t.Message = escapeTurnFrames(t, projectFileOnlyUserInput(t, projectVoicePresentation(t)))
 	if !rs.active() {
 		return t.Message
 	}

@@ -95,6 +95,7 @@ const (
 	MethodUrlsAdd                     = "urls/add"
 	MethodUrlsRemove                  = "urls/remove"
 	MethodEvenerTasksList             = "evener/tasks/list"
+	MethodEvenerMutationStatus        = "evener/mutation/status"
 	MethodEvenerJobsList              = "evener/jobs/list"
 	MethodEvenerJobsOutput            = "evener/jobs/output"
 	MethodEvenerJobsGet               = "evener/jobs/get"

@@ -920,3 +920,33 @@ func notificationThreadStatus(t *testing.T, items []AppNotification, method stri
 	t.Fatalf("missing notification %q in %+v", method, items)
 	return appwire.ThreadStatus{}
 }
+
+// TestAppEventProjectorQueueFileCounts pins that a live queue_changed push
+// carries each entry's attachment count, and omits the field entirely when no
+// entry has one.
+func TestAppEventProjectorQueueFileCounts(t *testing.T) {
+	projector := NewAppEventProjector("th_1", "local:th_1")
+	out := projector.Project(events.SessionEvent{
+		Kind:      events.EventQueueChanged,
+		SessionID: "th_1",
+		Data: events.QueueChangedData{
+			Depth:      2,
+			Preview:    []string{"first", "second"},
+			FileCounts: []int{1, 0},
+		},
+	})
+	params := out[0].Params.(appwire.ThreadQueueChangedParams)
+	if !reflect.DeepEqual(params.Queue.FileCounts, []int{1, 0}) {
+		t.Fatalf("FileCounts = %v, want [1 0]", params.Queue.FileCounts)
+	}
+
+	out = projector.Project(events.SessionEvent{
+		Kind:      events.EventQueueChanged,
+		SessionID: "th_1",
+		Data:      events.QueueChangedData{Depth: 1, Preview: []string{"no files"}},
+	})
+	params = out[0].Params.(appwire.ThreadQueueChangedParams)
+	if params.Queue.FileCounts != nil {
+		t.Fatalf("FileCounts = %v when no entry carries one, want nil", params.Queue.FileCounts)
+	}
+}

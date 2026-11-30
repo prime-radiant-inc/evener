@@ -63,6 +63,7 @@ func CloneThreadItem(item ThreadItem) ThreadItem {
 	item.ConversationProvenance = ClonePointer(item.ConversationProvenance)
 	item.Authorship = ClonePointer(item.Authorship)
 	item.Images = cloneInputItems(item.Images)
+	item.Files = slices.Clone(item.Files)
 	item.OutputImages = CloneOutputImages(item.OutputImages)
 	item.Position = ClonePointer(item.Position)
 	item.StartedAt = ClonePointer(item.StartedAt)
@@ -350,6 +351,7 @@ func CloneQueueState(q QueueState) QueueState {
 	q.ClientMutationIDs = append([]string(nil), q.ClientMutationIDs...)
 	q.Texts = append([]string(nil), q.Texts...)
 	q.ImageCounts = append([]int(nil), q.ImageCounts...)
+	q.FileCounts = append([]int(nil), q.FileCounts...)
 	// SkillNames is per-entry, so both the outer slice and each entry's names
 	// must be independent: CloneThread feeds cached thread state, and a caller
 	// editing one entry's selections must never reach the original.

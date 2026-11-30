@@ -71,7 +71,7 @@ func TestSession_DrainAsSteer_CarriesImagesIntoSteeringMessage(t *testing.T) {
 	// The steering message converted to an LLM message must include a
 	// ContentImage part so the model receives the bytes when the steering
 	// is appended as a TurnSteering on the next round.
-	msg := steeringMessageToLLM(entry)
+	msg := (&Session{}).steeringMessageToLLM(entry)
 	var sawImage bool
 	for _, p := range msg.Content {
 		if p.Kind == llm.ContentImage && p.Image != nil && p.Image.MediaType == "image/png" && bytes.Equal(p.Image.Data, sessionPngSig) {

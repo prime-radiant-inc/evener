@@ -1462,6 +1462,7 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 		appwire.MethodEvenerHostTeardownRecover,
 		appwire.MethodEvenerDaemonList,
 		appwire.MethodEvenerDaemonRetire,
+		appwire.MethodEvenerMutationStatus,
 	}
 
 	// The list is a lock, not a sample: nothing may be registered that it does

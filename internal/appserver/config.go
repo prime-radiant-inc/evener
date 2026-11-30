@@ -59,8 +59,10 @@ type ServerConfig struct {
 	// retry: one beyond its full pool (concurrentRequestCap) is answered
 	// Unavailable without running. pool names what the request waits on (the
 	// hub names the remote host), and each pool has its own slots, so one
-	// slow pool cannot refuse another's requests. It runs on the serial
-	// worker, which has no panic barrier, so it must not panic. Nil adds none.
+	// slow pool cannot refuse another's requests. It runs on the receive loop
+	// once initialized (and on the serial worker for frames pipelined ahead of
+	// initialize completion), without a panic barrier, so it must be pure,
+	// concurrency-safe, and never panic. Nil adds none.
 	ConcurrentRequest func(method string, params json.RawMessage) (pool string, ok bool)
 }
 
