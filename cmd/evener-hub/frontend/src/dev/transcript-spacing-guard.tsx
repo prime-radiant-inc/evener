@@ -1,5 +1,5 @@
 import { hydrateThread, type ItemModel, makeTranscriptDisplayConfig } from "@evener/appwire-client";
-import { toolWireThread } from "@evener/appwire-client/testing/toolWireFixtures";
+import { toolWireStep, toolWireThread } from "@evener/appwire-client/testing/toolWireFixtures";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { TranscriptBody } from "../panes/session/transcript/TranscriptBody";
@@ -250,6 +250,78 @@ export async function mountActivity() {
     },
     unmount: () => root.unmount(),
   };
+}
+
+export async function measureAnchoredRead(level: "tools" | "intent") {
+  const model = makeTranscriptPreviewModel();
+  // The receipt tutorial's first read is short and carries a stated intent.
+  const item =
+    level === "tools"
+      ? fixtureItem("anchored", "receipt-read", "commandExecution", "", {
+          toolName: "read_file",
+          description: "Reading receipt fixture",
+          argumentsJSON: '{"file_path":"README.md","intent":"Reading receipt fixture"}',
+        })
+      : toolWireStep("call_read_file_range");
+  model.turns = [{ id: item.turnId, status: "completed", items: [item] }];
+  const root = createRoot(element("#root"));
+  try {
+    flushSync(() =>
+      root.render(
+        <TranscriptBody
+          model={model}
+          config={makeTranscriptDisplayConfig({ kind: "preset", level })}
+          surface="preview"
+          sessionRef={model.ref}
+          sourcePaneId="spacing"
+          disclosureScope={`spacing:anchor:${level}`}
+        />,
+      ),
+    );
+    await document.fonts.ready;
+    const call = element('[data-tool-name="read_file"]');
+    const row = element('[data-testid="tool-row"]', call);
+    const summary = element('[data-testid="tool-row-summary"]', row);
+    const icon = element('[data-testid="tool-row-icon-slot"] svg', row).getBoundingClientRect();
+    const open = element("[data-open-shell] button", summary);
+    const target = open.getBoundingClientRect();
+    const box = call.getBoundingClientRect();
+    const walker = document.createTreeWalker(summary, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const text: DOMRect[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue;
+      range.selectNodeContents(node);
+      text.push(...Array.from(range.getClientRects()));
+    }
+    const center = (rect: DOMRect) => rect.top + rect.height / 2;
+    const first = text.sort((a, b) => a.top - b.top)[0];
+    if (!first) throw new Error("Expected visible summary text in the anchored read");
+    return {
+      level,
+      width: innerWidth,
+      fine: matchMedia("(pointer: fine)").matches,
+      coarse: matchMedia("(pointer: coarse)").matches,
+      intent: row.dataset.intent === "true",
+      bodyClosed: !call.querySelector('[data-testid="tool-call-body"]'),
+      anchored: Boolean(open.closest('[data-testid="tool-row-trailing"]')),
+      callHeight: box.height,
+      callPadding: getComputedStyle(call).paddingBlock,
+      summaryPadding: getComputedStyle(summary).paddingBlock,
+      firstTextCenter: center(first) - box.top,
+      iconCenter: center(icon) - box.top,
+      firstTextLeft: first.left - box.left,
+      iconLeft: icon.left - box.left,
+      textLines: new Set(text.map(({ top }) => top)).size,
+      openSize: [target.width, target.height],
+      openInsets: [target.top - box.top, box.bottom - target.bottom],
+      openHits: [target.top + 1, target.bottom - 1].map((y) =>
+        open.contains(document.elementFromPoint(target.left + target.width / 2, y)),
+      ),
+    };
+  } finally {
+    root.unmount();
+  }
 }
 
 export async function measureTranscriptSpacing() {

@@ -9,6 +9,12 @@
   padding: var(--tool-card-row-pad) 0;
 }
 
+/* The padded summary already gives its anchored control vertical space.
+ * Keep the inset with expanded evidence and let the touch rule take precedence. */
+.call:where(:has(> .row[data-intent="true"][data-summary-anchored="true"] .summary .summaryTrailing):not(:has(> .body))) {
+  padding-block: var(--rhythm-line);
+}
+
 /* Keep a failed call visible even when its evidence is folded. The cross on
  * its kind icon supplies the status independently of this contrast. */
 .call[data-failed="true"] {
@@ -683,6 +689,16 @@
   .row[data-intent="true"] > .trigger:not(.intentOverlayTrigger),
   .summaryLine[data-body-trigger="true"] {
     min-height: var(--tap-min);
+  }
+
+  /* Seat the icon and summary together on the first line. Reserve Open's
+   * overhang at the row edge, not just around the text. */
+  .row[data-summary-anchored="true"]:not([data-intent="true"]):has(> .summaryLine > .summary .summaryTrailing) {
+    padding-block: max(0px, calc((var(--tap-min) - var(--font-size-ui) * var(--line-height-body)) / 2 + var(--rhythm-line)));
+  }
+
+  .row[data-summary-anchored="true"]:not([data-intent="true"]) > .summaryLine > .summary:has(.summaryTrailing) {
+    padding-block: 0;
   }
 
   /* The direct trailing slot centers the full target in flow and leaves
