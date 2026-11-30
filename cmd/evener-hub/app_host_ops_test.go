@@ -1169,4 +1169,55 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 			t.Fatal("Plan invoked planRunningExecutable on a non-missing transport error")
 		}
 	})
+
+	t.Run("dangling configured symlink on attached modern hub returns adopt-running-path instead of endpoint-migration", func(t *testing.T) {
+		const (
+			danglingAlias = "/opt/alias/bin/evener"
+			runningLaunch = "/Users/jesse/.local/bin/evener"
+			runningReal   = "/Users/jesse/.local/share/evener/bin/evener"
+		)
+		host := planTestHost()
+		host.EvenerPath = danglingAlias
+		probeAbsent := false
+		m, _ := newPlanManager(t, host, planSeams{
+			facts: func(context.Context, hostreg.Host) (hubcore.HostPlanFacts, error) {
+				return hubcore.HostPlanFacts{}, fmt.Errorf("%w: dangling symlink launch-check failed", sshconn.ErrEndpointMigration)
+			},
+			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				if probeAbsent {
+					return hubcore.HostRuntimeProbe{}, PlanHandlerAbsentError{}
+				}
+				p := planTestProbe()
+				p.LaunchPath = runningLaunch
+				p.ResolvedLaunchPath = runningReal
+				return p, nil
+			},
+		})
+		m.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == danglingAlias {
+				return "", fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrRemotePathMissing)
+			}
+			return runningReal, nil
+		}
+
+		// Modern attached hub running from installer link gets adopt-running-path.
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil ||
+			res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch ||
+			res.Diagnostic == nil || res.Diagnostic.Heal == nil ||
+			res.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
+			res.Diagnostic.Heal.TargetPath != runningLaunch {
+			t.Fatalf("dangling alias Plan = (%+v, %v), want target-path-mismatch + adopt(%q)", res, err, runningLaunch)
+		}
+
+		// Host genuinely lacking evener/host/running preserves endpoint-migration + upgrade-legacy-binary.
+		probeAbsent = true
+		legacyRes, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || legacyRes.HostPlanNoToken == nil ||
+			legacyRes.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration ||
+			legacyRes.Diagnostic == nil || legacyRes.Diagnostic.Heal == nil ||
+			legacyRes.Diagnostic.Heal.Kind != appwire.HostHealKindUpgradeLegacyBinary {
+			t.Fatalf("genuinely pre-probe Plan = (%+v, %v), want endpoint-migration + upgrade-legacy-binary", legacyRes, err)
+		}
+	})
 }
