@@ -17,7 +17,7 @@ export function SendIcon() {
       strokeLinejoin="round"
     >
       <path
-        transform="translate(-0.25 1.25) scale(1.15 0.92)"
+        transform="translate(-0.25 1.15) scale(1.15 0.92)"
         d="M12.8 1.2 8.8 12.8 6.4 7.6 1.2 5.2Z M12.8 1.2 6.4 7.6"
       />
     </svg>
