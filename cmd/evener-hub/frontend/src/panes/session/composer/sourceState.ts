@@ -387,8 +387,8 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
   // legacy number-only reading, because for it a number really is all the
   // provenance there is.
   const positionedStagedMarkers = new Set<string>();
-  const acceptedFileShareIds = new Set<string>();
-  let pendingFileShares: PendingFileShare[] = [];
+  // Every file-bearing share id this source ingested: its pending record, or null once settled.
+  const fileShares = new Map<string, PendingFileShare | null>();
   let recoveryWrites: Promise<void> = Promise.resolve();
   let recoveryOperations: Promise<void> = Promise.resolve();
   let recoveryOperationHeld = false;
@@ -1314,23 +1314,23 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
       return true;
     },
     hasAcceptedFileShare(id) {
-      return acceptedFileShareIds.has(id);
+      return fileShares.has(id);
     },
     acceptFileShare(id, path, keys) {
-      if (disposed) return;
-      acceptedFileShareIds.add(id);
-      if (keys.size === 0) return;
-      if (!pendingFileShares.some((share) => share.id === id))
-        pendingFileShares.push({ id, path, keys: new Set(keys) });
+      if (disposed || fileShares.has(id)) return;
+      fileShares.set(id, keys.size > 0 ? { id, path, keys: new Set(keys) } : null);
     },
     settleSubmittedFileShares(items) {
       const submittedMarkers = new Set(items.map((item) => item.marker));
-      const settled = pendingFileShares
-        .filter((share) => [...share.keys].some((key) => submittedMarkers.has(parseAttachmentMarkerKey(key).marker)))
-        .map((share) => ({ id: share.id, path: share.path }));
-      if (settled.length > 0) {
-        const retired = new Set(settled.map((share) => share.id));
-        pendingFileShares = pendingFileShares.filter((share) => !retired.has(share.id));
+      const settled: Array<{ id: string; path: string }> = [];
+      for (const [id, share] of fileShares) {
+        if (!share) continue;
+        if ([...share.keys].some((key) => submittedMarkers.has(parseAttachmentMarkerKey(key).marker))) {
+          settled.push({ id: share.id, path: share.path });
+          // Keep the id mapped to null so a redelivery of the settled share
+          // cannot re-stage its files in this document.
+          fileShares.set(id, null);
+        }
       }
       return settled;
     },
@@ -1401,8 +1401,7 @@ export function createComposerSourceState(ref: string, ownerId?: string): Compos
     dispose() {
       if (disposed) return;
       disposed = true;
-      acceptedFileShareIds.clear();
-      pendingFileShares = [];
+      fileShares.clear();
       cancelCleanupRetry();
       boundEditor = null;
       recoveryWriteVersionRef.current += 1;

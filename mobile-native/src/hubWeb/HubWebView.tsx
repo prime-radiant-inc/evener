@@ -54,6 +54,13 @@ interface HubCapabilities {
 	needsYouNavigation: boolean;
 }
 
+/** The action each update alert names, and whether its share is already saved on this iPhone. */
+const HUB_UPDATE_FEATURE_COPY: Record<keyof HubCapabilities, { action: string; shareSaved?: boolean }> = {
+	incomingShare: { action: "receive this share", shareSaved: true },
+	incomingShareFiles: { action: "receive shared files", shareSaved: true },
+	needsYouNavigation: { action: "open grouped Needs You alerts" },
+};
+
 function capabilitiesFrom(value: unknown): HubCapabilities {
 	const capabilities = Array.isArray(value) ? (value as unknown[]) : [];
 	return {
@@ -150,7 +157,8 @@ export function HubWebView({
 	}, [bridgeReady, material]);
 	const inFront = bridgeReady && focused && !error;
 	const shareHasFiles = Boolean(share?.files && share.files.length > 0);
-	const requiredShareCapability = shareHasFiles ? hubCapabilities?.incomingShareFiles : hubCapabilities?.incomingShare;
+	const requiredShareFeature: keyof HubCapabilities = shareHasFiles ? "incomingShareFiles" : "incomingShare";
+	const requiredShareCapability = hubCapabilities?.[requiredShareFeature];
 	const needsYouNavigationAvailable = hubCapabilities?.needsYouNavigation;
 	const post = (message: object) => web.current?.postMessage(JSON.stringify(message));
 	useEffect(() => {
@@ -360,11 +368,11 @@ export function HubWebView({
 		web.current?.postMessage(JSON.stringify({ type: "navigate", path: share.path }));
 	}, [bridgeReady, requiredShareCapability, share, profile.id, initialPath]);
 	const requestHubUpdate = useCallback(
-		(feature: keyof HubCapabilities, action: string) => {
-			const message =
-				feature === "incomingShare" || feature === "incomingShareFiles"
-					? `Update ${profile.name} in Settings → Hub → Updates to ${action}. The share is saved on this iPhone.`
-					: `Update ${profile.name} in Settings → Hub → Updates to ${action}.`;
+		(feature: keyof HubCapabilities) => {
+			const { action, shareSaved } = HUB_UPDATE_FEATURE_COPY[feature];
+			const message = `Update ${profile.name} in Settings → Hub → Updates to ${action}.${
+				shareSaved ? " The share is saved on this iPhone." : ""
+			}`;
 			Alert.alert("Hub update needed", message, [
 				{
 					text: "Not now",
@@ -381,15 +389,12 @@ export function HubWebView({
 	);
 	useEffect(() => {
 		if (share?.hubId === profile.id && share.path === initialPath && requiredShareCapability === false)
-			requestHubUpdate(
-				shareHasFiles ? "incomingShareFiles" : "incomingShare",
-				shareHasFiles ? "receive shared files" : "receive this share",
-			);
+			requestHubUpdate(requiredShareFeature);
 		if (isNeedsYouPath(initialPath, origin) && needsYouNavigationAvailable === false)
-			requestHubUpdate("needsYouNavigation", "open grouped Needs You alerts");
+			requestHubUpdate("needsYouNavigation");
 	}, [
 		requiredShareCapability,
-		shareHasFiles,
+		requiredShareFeature,
 		needsYouNavigationAvailable,
 		share?.id,
 		share?.hubId,

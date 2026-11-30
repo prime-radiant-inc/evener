@@ -88,6 +88,20 @@ export function isShareFileRelPath(id: string, relPath: string): boolean {
 	return !isUnsafePathSegment(relPath.slice(prefix.length));
 }
 
+/** Confined segments for a share's files dir or one file in it, or null when the path could escape. */
+export function confinedSharePathSegments(relPath: string, kind: "dir" | "file"): string[] | null {
+	if (relPath.includes("\\") || relPath.includes("\0")) return null;
+	const segments = relPath.split("/");
+	if (segments[0] !== "share-files") return null;
+	const id = segments[1] ?? "";
+	if (kind === "dir") {
+		if (segments.length !== 2 || !id.trim() || isUnsafeShareId(id)) return null;
+		return segments;
+	}
+	if (segments.length !== 3 || !isShareFileRelPath(id, relPath)) return null;
+	return segments;
+}
+
 /** Whether `value` is a file record the extension would have written. */
 function isSharedFile(value: unknown, id: string): value is SharedFile {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;

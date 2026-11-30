@@ -3,7 +3,7 @@
 // @bacons/apple-targets applies to the extension's entitlements, so the two
 // sides can't drift apart in configuration without this changing too.
 import { Directory, File, Paths } from "expo-file-system";
-import { isShareFileName, type SharePort } from "./sharePayload";
+import { confinedSharePathSegments, isShareFileName, type SharePort } from "./sharePayload";
 
 export const SHARE_APP_GROUP = "group.com.primeradiant.evener.native";
 
@@ -29,24 +29,11 @@ export interface ShareGroupDirectory {
 	 * directory. */
 	file(name: string): ShareGroupEntry | null;
 	/** The entry at `segments` below the container, or null when it is not a
-	 * file. Segments have already been confined by `parseConfinedRelPath`. */
+	 * file. Segments have already been confined by `confinedSharePathSegments`. */
 	nestedFile?(segments: string[]): ShareGroupEntry | null;
 	/** The directory at `segments` below the container, or null when it does
 	 * not exist. */
 	nestedDir?(segments: string[]): { exists: boolean; delete(): void } | null;
-}
-
-/** The path segments of a `share-files/<id>/<name>` relative path, or null
- * when the path could escape the share directory. The JSON shares live at the
- * container's root; shared files live only under the one `share-files` root. */
-function parseConfinedRelPath(relPath: string): string[] | null {
-	if (relPath.includes("\\") || relPath.includes("\0")) return null;
-	const segments = relPath.split("/");
-	if (segments.length < 2 || segments[0] !== "share-files") return null;
-	for (const segment of segments) {
-		if (!segment || segment === "." || segment === "..") return null;
-	}
-	return segments;
 }
 
 /** expo-file-system's Directory, narrowed to what this port reads. A file is
@@ -112,7 +99,7 @@ export function appGroupSharePort(directory: () => ShareGroupDirectory | null = 
 			find(name)?.delete();
 		},
 		async readFileBase64(relPath) {
-			const segments = parseConfinedRelPath(relPath);
+			const segments = confinedSharePathSegments(relPath, "file");
 			if (!segments) throw new Error(`Share file ${relPath} is outside the share directory.`);
 			const group = directory();
 			const entry = group?.exists ? group.nestedFile?.(segments) : null;
@@ -121,14 +108,14 @@ export function appGroupSharePort(directory: () => ShareGroupDirectory | null = 
 			return entry.base64();
 		},
 		fileUri(relPath) {
-			const segments = parseConfinedRelPath(relPath);
+			const segments = confinedSharePathSegments(relPath, "file");
 			if (!segments) return null;
 			const group = directory();
 			if (!group || !group.exists) return null;
 			return group.nestedFile?.(segments)?.uri ?? null;
 		},
 		async removeDir(relPath) {
-			const segments = parseConfinedRelPath(relPath);
+			const segments = confinedSharePathSegments(relPath, "dir");
 			if (!segments) return;
 			const group = directory();
 			if (!group || !group.exists) return;

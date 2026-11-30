@@ -183,6 +183,15 @@ export function iPhoneCommand(event: MessageEvent): {
   }
 }
 
+/** Decodes a share file's chunks: per chunk on native's 4-aligned split, else joined as one. */
+function decodeChunkedBase64(chunks: readonly string[]): Uint8Array<ArrayBuffer>[] {
+  const aligned = chunks.every(
+    (chunk, index) => index === chunks.length - 1 || (chunk.length % 4 === 0 && !chunk.includes("=")),
+  );
+  if (aligned) return chunks.map((chunk) => base64ToBytes(chunk));
+  return [base64ToBytes(chunks.join(""))];
+}
+
 /** Only the focused composer's document may accept a share addressed by the picker. */
 export function useIPhoneShare(path: string | null, place: (id: string, text: string, files: File[]) => void): void {
   const onShare = useEffectEvent(place);
@@ -272,7 +281,6 @@ export function useIPhoneShare(path: string | null, place: (id: string, text: st
       if (command.type === "shareCommit") {
         const pending = assembly;
         clear();
-        if (!pending) return;
         const files: File[] = [];
         try {
           for (const file of pending.files) {
@@ -282,8 +290,8 @@ export function useIPhoneShare(path: string | null, place: (id: string, text: st
               file.chunks.some((chunk) => chunk === undefined)
             )
               return;
-            const bytes = base64ToBytes(file.chunks.join(""));
-            files.push(new File([bytes], file.name || "file", { type: file.mediaType || "application/octet-stream" }));
+            const parts = decodeChunkedBase64(file.chunks as string[]);
+            files.push(new File(parts, file.name || "file", { type: file.mediaType || "application/octet-stream" }));
           }
         } catch {
           // Malformed base64 discards the buffer; a partial share must never

@@ -238,6 +238,17 @@ export function updateSpawnPrompt(
 
 export type ShareCarryOutcome = "moved" | "not-needed" | "pending" | "destination-full";
 
+/** The prompt with a pending share's caption cut out, or null when the caption
+ * it names no longer survives in that prompt. The blank line that separated
+ * the caption from the person's own text goes with it. */
+function exciseShareCaption(prompt: string, shareStart: number | null, shareText: string | null): string | null {
+  if (shareText === null || shareStart === null) return null;
+  if (prompt.slice(shareStart, shareStart + shareText.length) !== shareText) return null;
+  const removeStart =
+    shareStart >= 2 && prompt.slice(shareStart - 2, shareStart) === "\n\n" ? shareStart - 2 : shareStart;
+  return prompt.slice(0, removeStart) + prompt.slice(shareStart + shareText.length);
+}
+
 /** Moves an unstarted iPhone share with a user-selected launch project while
  * keeping each project's independent prompt selections. */
 export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): ShareCarryOutcome {
@@ -249,11 +260,10 @@ export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): ShareCarryO
   if (source.shareHasFiles) return carryFileShare(from, to, source, destination);
   if (!source.shareText || source.shareStart === null) return "not-needed";
 
-  const { shareStart, shareText } = source;
-  if (source.prompt.slice(shareStart, shareStart + shareText.length) !== shareText) return "not-needed";
-  const removeStart =
-    shareStart >= 2 && source.prompt.slice(shareStart - 2, shareStart) === "\n\n" ? shareStart - 2 : shareStart;
-  updateSpawnPrompt(from, source.prompt.slice(0, removeStart) + source.prompt.slice(shareStart + shareText.length));
+  const { shareText } = source;
+  const remaining = exciseShareCaption(source.prompt, source.shareStart, shareText);
+  if (remaining === null) return "not-needed";
+  updateSpawnPrompt(from, remaining);
   from.fields.setState(NO_SHARE);
   if (destination.shareId === source.shareId) return "moved";
 
@@ -303,20 +313,9 @@ function carryFileShare(
     nextMarker += 1;
     return { ...item, marker: nextMarker };
   });
-  const shareText =
-    source.shareText !== null &&
-    source.shareStart !== null &&
-    source.prompt.slice(source.shareStart, source.shareStart + source.shareText.length) === source.shareText
-      ? source.shareText
-      : null;
-  let prompt = source.prompt;
-  if (shareText !== null && source.shareStart !== null) {
-    const removeStart =
-      source.shareStart >= 2 && prompt.slice(source.shareStart - 2, source.shareStart) === "\n\n"
-        ? source.shareStart - 2
-        : source.shareStart;
-    prompt = prompt.slice(0, removeStart) + prompt.slice(source.shareStart + shareText.length);
-  }
+  const excised = exciseShareCaption(source.prompt, source.shareStart, source.shareText);
+  const shareText = excised === null ? null : source.shareText;
+  let prompt = excised ?? source.prompt;
   const oldLiterals = sharedItems.map((item) => markerText(item.marker, item.kind));
   for (const literal of oldLiterals) prompt = prompt.replace(literal, "");
   // Clear these before the prompt update so its own share-text tracking reads a
