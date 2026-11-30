@@ -677,7 +677,8 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   }, [isMobile, viewportReady]);
   // Keeps --keyboard-inset current for the mobile .shell rule; see
   // useKeyboardInset.ts's header for the why.
-  useKeyboardInset();
+  const shellRef = useRef<HTMLDivElement>(null);
+  useKeyboardInset(shellRef);
   const pendingSessionRef = useRef<string | null>(null);
   // Single-pane mode (the /thread/{ref} share link): the shell strips its own
   // chrome - the rail (which carries the search/settings entry points, floor
@@ -950,6 +951,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     <ClientProvider client={client}>
       <MotionProvider>
         <div
+          ref={shellRef}
           className={styles.shell}
           data-mobile={isMobile ? "" : undefined}
           data-desktop-workspace={isMobile ? undefined : ""}
