@@ -418,9 +418,11 @@ func resolvedDeployTarget(entry hostreg.Host, home, runningLaunchPath string) (s
 
 // inPlaceTargetMatches reports whether an in-place operation (or pre-write
 // owner-probe skip) acts on the same executable that targetPath selects. It
-// requires positive evidence from the serving hub's reported launch path:
-// when an older hub omits both LaunchPath and ResolvedLaunchPath, it returns
-// false so both deploy and restart keep the existing SSH ownership checks.
+// requires both a positively identified target and positive evidence from the
+// serving hub's reported launch path: when either is absent (for example an
+// older hub omitting launch paths, or an unset evener_path whose serving
+// launch basename is not installable), it returns false so deploy and restart
+// preserve SSH PATH discovery and ownership checks.
 func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg.Host, targetPath, launchPath, resolvedLaunchPath string) bool {
 	launch := strings.TrimSpace(launchPath)
 	resolved := strings.TrimSpace(resolvedLaunchPath)
@@ -432,7 +434,7 @@ func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg
 		want = strings.TrimSpace(entry.EvenerPath)
 	}
 	if want == "" {
-		return true
+		return false
 	}
 	if want == launch || want == resolved {
 		return true

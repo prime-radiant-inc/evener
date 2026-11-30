@@ -2637,6 +2637,14 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 		const nonInstallableLaunch = "/opt/evener/current/evener-hub"
 		var gotSpec sshconn.DeployTargetSpec
 		var probes atomic.Int32
+		counters := &deployCounters{}
+		script := &hubRPCScript{
+			lost: make(chan struct{}),
+			respond: func(string, json.RawMessage) (any, error) {
+				return appwire.HubRestartResponse{Restarting: true}, nil
+			},
+		}
+		client := newScriptedHubClient(t, script)
 		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
 				if probes.Add(1) <= 2 {
@@ -2650,8 +2658,11 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 					LaunchPath: nonInstallableLaunch, RestartSupported: true,
 				}, nil
 			},
-			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
+			clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+			counters:       counters,
 		})
+		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+		m.cfg.restartHub = hubRestartWireRequest
 		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
 			gotSpec = spec
 			facts.Version = buildinfo.Version()
@@ -2671,8 +2682,11 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 			t.Fatalf("Deploy: %v", err)
 		}
 		waitOperationState(t, store, response.ID, hostops.StateComplete)
-		if gotSpec.TargetPath != "" {
-			t.Fatalf("deploy spec.TargetPath = %q, want empty so SSH PATH lookup resolves the serving evener symlink", gotSpec.TargetPath)
+		if gotSpec.TargetPath != "" || gotSpec.SkipOwnerProbe {
+			t.Fatalf("deploy spec = (TargetPath=%q, SkipOwnerProbe=%t), want empty TargetPath and SkipOwnerProbe=false so SSH PATH lookup and ownership checks run", gotSpec.TargetPath, gotSpec.SkipOwnerProbe)
+		}
+		if script.called(appwire.MethodEvenerHubRestart) || counters.restarts.Load() != 1 {
+			t.Fatalf("hub/restart called=%t sshRestarts=%d, want false and 1 (no in-place restart without a positively matched deploy target)", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
 		}
 	})
 }

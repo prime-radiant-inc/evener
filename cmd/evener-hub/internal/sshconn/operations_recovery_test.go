@@ -395,6 +395,16 @@ func TestInPlaceRestartLifecycle(t *testing.T) {
 	if pending := m.pendingRestart(host.Name); !pending.inPlaceDispatched || !pending.active() || !pending.deployment {
 		t.Fatalf("after MarkInPlaceRestartDispatched: %+v, want the intent preserved and marked dispatched", pending)
 	}
+	stoppedAttempt := &ensureAttempt{
+		m:      m,
+		ctx:    t.Context(),
+		host:   host,
+		facts:  Preflight{OS: "linux", Arch: "amd64", Protocol: appwire.ProtocolVersion},
+		report: hubendpoint.Report{State: "stopped"},
+	}
+	if ch, err := stoppedAttempt.attachLive(); ch != nil || !errors.Is(err, ErrSSHStart) || isTerminal(err) {
+		t.Fatalf("attachLive while in-place restart endpoint is momentarily stopped = (%v, %v), want retryable ErrSSHStart so reattach stays read-only", ch, err)
+	}
 	ch, err := attempt.attachLive()
 	if err != nil || ch == nil {
 		t.Fatalf("attachLive after an in-place dispatch = (%v, %v), want a direct attach", ch, err)

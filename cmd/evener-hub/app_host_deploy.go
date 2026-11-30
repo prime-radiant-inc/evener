@@ -1155,7 +1155,11 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 		}
 		plan.beforeProbe = probe
 		inPlaceTarget := runningLaunchPath(probe)
-		if inPlaceTarget != "" && probe.RestartSupported && m.inPlaceTargetMatches(r.ctx, entry, entry.EvenerPath, probe.LaunchPath, probe.ResolvedLaunchPath) {
+		restartTarget := strings.TrimSpace(entry.EvenerPath)
+		if restartTarget == "" {
+			restartTarget = inPlaceTarget
+		}
+		if inPlaceTarget != "" && probe.RestartSupported && m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe.LaunchPath, probe.ResolvedLaunchPath) {
 			if m.cfg.checkInstalledProtocol != nil {
 				if facts, ok := m.attachedFactsFor(entry.Name); ok {
 					checkHost := entry

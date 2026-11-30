@@ -668,9 +668,16 @@ func (a *ensureAttempt) attachLive() (*Channel, error) {
 	// build labels and optional startup flags do not justify replacing it.
 	pending := m.pendingRestart(host.Name)
 	// An in-place restart already replaced the process over the live channel;
-	// reattaching is the verification step, so it must not be blocked as a
-	// duplicate effect. Every other active intent still settles first.
-	if (pending.active() && !pending.inPlaceDispatched) || facts.ExecutableMissing || a.report.State == "stopped" {
+	// reattaching is the read-only verification step. While inPlaceDispatched is
+	// set, never fall through to the mutating Ensure ladder: a momentarily
+	// stopped endpoint between exec lock release and successor startup stays
+	// retryable within the reattach window, and if that window expires verify
+	// converts the intent to startup recovery.
+	if pending.inPlaceDispatched {
+		if facts.ExecutableMissing || a.report.State == "stopped" {
+			return nil, fmt.Errorf("%w: host %q is restarting in place and has not published its replacement endpoint yet", ErrSSHStart, host.Name)
+		}
+	} else if pending.active() || facts.ExecutableMissing || a.report.State == "stopped" {
 		return nil, nil
 	}
 	m.stateEvent(host.Name, StateAttaching)
@@ -698,7 +705,7 @@ func (a *ensureAttempt) attachLive() (*Channel, error) {
 		return nil, fmt.Errorf("%w: host %q's running hub speaks an older protocol, but its installed executable speaks %q, newer than this controller's %q; update the controller or restart the host into its newer build instead of downgrading it",
 			ErrHostProtocolNewer, host.Name, facts.Protocol, appwire.ProtocolVersion)
 	}
-	if !m.canDeploy() {
+	if pending.inPlaceDispatched || !m.canDeploy() {
 		return nil, refuse(attachErr)
 	}
 	a.liveIncompatible = true
