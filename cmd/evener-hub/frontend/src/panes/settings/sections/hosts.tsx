@@ -1437,6 +1437,7 @@ function DeployDialog({ row, onClose, onEdit, initialAllowLegacyUpgrade = false 
 
   async function submit(action: "deploy" | "legacy-upgrade" | HostOpRecovery): Promise<void> {
     setBusy(true);
+    setHealError(null);
     try {
       if (action === "deploy" || action === "retry") {
         await hostOpsStore.getState().deploy(name);
@@ -1481,6 +1482,13 @@ function DeployDialog({ row, onClose, onEdit, initialAllowLegacyUpgrade = false 
   const noTokenDiagnostic =
     noToken === null ? null : planNoTokenDiagnostic(name, noToken.staleFacts, noToken.diagnostic);
   const noTokenHeal = noTokenDiagnostic?.heal ?? null;
+  const errorDiagnostic =
+    state?.phase !== "error"
+      ? null
+      : state.connectBaseline !== undefined && !liveRow.attached
+        ? resolveAttachDiagnostic(liveRow, state.refusal.message, state.connectBaseline)
+        : normalizeHostDiagnostic(state.refusal.message);
+  const errorHeal = errorDiagnostic?.heal ?? null;
   const legacyUpgradeEligible =
     noToken !== null &&
     noToken.remnantId === null &&
@@ -1488,6 +1496,21 @@ function DeployDialog({ row, onClose, onEdit, initialAllowLegacyUpgrade = false 
     (noToken.staleFacts.reason === "handler-absent" ||
       noToken.staleFacts.reason === "endpoint-migration" ||
       noToken.staleFacts.reason === "unattached");
+
+  function renderHealAction(heal: HostHealAction | null) {
+    if (heal === null) return undefined;
+    return (
+      <HealActionButton
+        row={liveRow}
+        heal={heal}
+        replan
+        onEdit={() => onEdit(liveRow)}
+        onLegacyUpgrade={() => void submit("legacy-upgrade")}
+        onAttemptStart={() => setHealError(null)}
+        onRefused={setHealError}
+      />
+    );
+  }
 
   return (
     <Dialog
@@ -1518,19 +1541,7 @@ function DeployDialog({ row, onClose, onEdit, initialAllowLegacyUpgrade = false 
           <HostDiagnosticNotice
             diagnostic={noTokenDiagnostic}
             disclosureId={`deploy-no-token-diagnostic:${name}`}
-            action={
-              noTokenHeal === null ? undefined : (
-                <HealActionButton
-                  row={liveRow}
-                  heal={noTokenHeal}
-                  replan
-                  onEdit={() => onEdit(liveRow)}
-                  onLegacyUpgrade={() => void submit("legacy-upgrade")}
-                  onAttemptStart={() => setHealError(null)}
-                  onRefused={setHealError}
-                />
-              )
-            }
+            action={renderHealAction(noTokenHeal)}
           />
           {healError !== null && (
             <InlineNotice tone="danger" data-reason={healError.kind}>
@@ -1602,14 +1613,16 @@ function DeployDialog({ row, onClose, onEdit, initialAllowLegacyUpgrade = false 
       ) : state.phase === "error" ? (
         <div className={CLASS.planFields}>
           <HostDiagnosticNotice
-            diagnostic={
-              state.connectBaseline !== undefined && !liveRow.attached
-                ? resolveAttachDiagnostic(liveRow, state.refusal.message, state.connectBaseline)
-                : normalizeHostDiagnostic(state.refusal.message)
-            }
+            diagnostic={errorDiagnostic}
             disclosureId={`deploy-error-diagnostic:${name}`}
             reason={state.refusal.kind}
+            action={renderHealAction(errorHeal)}
           />
+          {healError !== null && (
+            <InlineNotice tone="danger" data-reason={healError.kind}>
+              {healError.message}
+            </InlineNotice>
+          )}
           {state.recovery !== "none" && (
             <Button size="sm" variant="quiet" disabled={busy} onClick={() => void submit(state.recovery)}>
               {RECOVERY_LABEL[state.recovery]}

@@ -3762,3 +3762,69 @@ test("restart-controller heal surfaces inline refusal when another hub update or
 
   await waitFor(() => expect(refusalReasons(sheet)).toContain("unknown"));
 });
+
+test("DeployDialog surfaces the attach diagnostic heal action after Connect and plan fails with protocol-newer", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let attachFailed = false;
+  let updateCheckCalled = 0;
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5max.ts.net",
+        attached: false,
+        lastAttachDiagnostic: attachFailed
+          ? {
+              code: "protocol-newer",
+              summary: 'host "m5max" speaks a newer AppWire protocol than this controller',
+              detail: "sshconn: protocol newer",
+              heal: { kind: "update-controller" },
+            }
+          : undefined,
+      }),
+    ],
+  }));
+  fake.on("evener/host/plan", () => ({
+    outcome: "no-token",
+    terminal: false,
+    staleFacts: { reason: "unattached", attached: false, message: 'host "m5max" is not attached' },
+  }));
+  fake.on("evener/host/attach", () => {
+    attachFailed = true;
+    throw new WireError("sshconn: protocol newer", -32001);
+  });
+  fake.on("evener/update/check", () => {
+    updateCheckCalled += 1;
+    return {
+      channel: "release",
+      buildChannel: "release",
+      currentVersion: "0.3.34",
+      currentCommit: "aaa1111",
+      latestVersion: "0.3.34",
+      latestCommit: "aaa1111",
+      updateAvailable: false,
+      installAvailable: false,
+      applicable: true,
+      restartPending: false,
+      restartSupported: true,
+      startedAt: "2026-11-30T00:00:00Z",
+      installTargetMatchesLaunch: true,
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+
+  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
+
+  const updateBtn = await within(dialog).findByRole("button", { name: "Update this hub" });
+  expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
+
+  await user.click(updateBtn);
+  await waitFor(() => expect(updateCheckCalled).toBe(1));
+  await waitFor(() => expect(refusalReasons(dialog)).toContain("unknown"));
+});

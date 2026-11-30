@@ -26,7 +26,7 @@ import {
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { reloadPage } from "../shell/pageReload";
-import { connectedClientPort, connectionStore } from "./connection";
+import { connectedClientPort, connectionStore, readyConnectionTransition } from "./connection";
 
 export type { UpdateChannel } from "@evener/appwire-client";
 export { APPLY_TIMEOUT_MS } from "@evener/appwire-client";
@@ -130,24 +130,24 @@ controller = createController();
 // Reconcile a dropped `evener/upgrade` response once the connection becomes
 // ready (including a replaced client) or immediately if a ready socket sees
 // installReconcile rise, regardless of which settings section is mounted.
-let prevReadyClient: unknown = connectionStore.getState().state === "ready" ? connectionStore.getState().client : null;
-let prevInstallReconcile = false;
-
-function maybeReconcileInstall(): void {
-  const conn = connectionStore.getState();
-  const readyClient = conn.state === "ready" ? conn.client : null;
+function reconcileInstallIfReady(): void {
   const state = hubUpdateStore.getState();
-  const becameReady = readyClient !== null && readyClient !== prevReadyClient;
-  const needsReconcile = state.installReconcile && !prevInstallReconcile;
-  prevReadyClient = readyClient;
-  prevInstallReconcile = state.installReconcile;
-  if (readyClient !== null && state.installReconcile && !state.checking && (becameReady || needsReconcile)) {
-    void hubUpdateStore.getState().runCheck();
+  if (connectionStore.getState().state === "ready" && state.installReconcile && !state.checking) {
+    void state.runCheck();
   }
 }
 
-connectionStore.subscribe(maybeReconcileInstall);
-hubUpdateStore.subscribe(maybeReconcileInstall);
+connectionStore.subscribe((state, previous) => {
+  if (readyConnectionTransition(state, previous)) {
+    reconcileInstallIfReady();
+  }
+});
+
+hubUpdateStore.subscribe((state, previous) => {
+  if (state.installReconcile && !previous.installReconcile) {
+    reconcileInstallIfReady();
+  }
+});
 
 export function useHubUpdateStore(): HubUpdateStoreState;
 export function useHubUpdateStore<T>(selector: (state: HubUpdateStoreState) => T): T;
@@ -171,8 +171,5 @@ export function resetHubUpdateStoreForTests(overrides: Partial<Deps> = {}): void
   };
   controller.dispose();
   controller = createController();
-  const conn = connectionStore.getState();
-  prevReadyClient = conn.state === "ready" ? conn.client : null;
-  prevInstallReconcile = false;
   hubUpdateStore.setState({ ...INITIAL_HUB_UPDATE_STATE });
 }
