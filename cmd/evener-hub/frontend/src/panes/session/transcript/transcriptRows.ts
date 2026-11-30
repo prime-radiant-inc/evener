@@ -28,7 +28,7 @@ import {
 import { renderSystemRunFor, type SystemRun, shouldGroup } from "./messages/systemGrouping";
 import { isCurrentThought } from "./messages/thoughtState";
 import { hasVisibleTurnMeta } from "./messages/turnMeta";
-import { stableEntryKey } from "./stableEntryKey";
+import { sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
 import { foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
 import { asTurnError } from "./turnFailure";
 import "./tools";
@@ -72,10 +72,6 @@ export interface TranscriptSystemGroupRow extends RowTurnBase {
   readonly items: readonly ItemModel[];
   readonly entries: readonly ItemBearingEntry[];
   readonly disclosureKey: string;
-  /** Virtual row slot: the turn and the run's ordinal among that turn's
-   * system-notice runs. Entries growing at either end of a run leave it
-   * unchanged, so an appended notice does not remount the reader's row. */
-  readonly slot: string;
 }
 
 export interface TranscriptIntentGroupRow {
@@ -127,6 +123,9 @@ export interface TranscriptAnchorEntry {
   readonly sourceIndex: number;
   readonly index: number;
   readonly isMessage: boolean;
+  /** The source item this entry stands for, stable across views that name it
+   * by different ids. Focus restoration matches it to survive a detail change. */
+  readonly sourceItemId?: string;
   /** For a folded tool run: the entry ids it stands in for (toolRuns.ts). */
   readonly members?: readonly string[];
   /** Virtual row key of the row that owns this entry; see ViewAnchorPosition. */
@@ -394,7 +393,6 @@ function planTurn(
   const positions = toolCardPositions(laidOut);
   const content: TranscriptBodyRow[] = [];
   const entriesByItemId = new Map<string, ItemBearingEntry>();
-  let systemGroupOrdinal = 0;
   for (const entry of turn.entries) {
     if (entry.kind !== "intent") entriesByItemId.set(entry.item.id, entry);
   }
@@ -436,8 +434,7 @@ function planTurn(
       const run = renderSystemRunFor(displayed.items, laid.item.id, projection.metadata);
       if (run !== undefined && shouldGroup(run)) {
         if (!run.isFirst) continue;
-        content.push(systemGroupRow(laid, run, displayed, turnIndex, entriesByItemId, systemGroupOrdinal));
-        systemGroupOrdinal += 1;
+        content.push(systemGroupRow(laid, run, displayed, turnIndex, entriesByItemId));
         continue;
       }
     }
@@ -482,7 +479,6 @@ function systemGroupRow(
   displayed: TurnModel,
   turnIndex: number,
   entriesByItemId: ReadonlyMap<string, ItemBearingEntry>,
-  ordinal: number,
 ): TranscriptSystemGroupRow {
   const entries: ItemBearingEntry[] = [];
   for (const item of run.items) {
@@ -498,16 +494,7 @@ function systemGroupRow(
     items: run.items,
     entries,
     disclosureKey,
-    slot: `system-group-slot:${displayed.id}:${ordinal}`,
   };
-}
-
-/** The virtual row key of a system notice group. It names the group's slot in
- * its turn, not an entry at either end: a page prepending notices ahead of the
- * leader or a live notice appending behind the tail leaves the slot keyed to
- * the same mounted row. The row's id stays leader-based for anchors and Find. */
-export function systemGroupRowKey(row: TranscriptSystemGroupRow): string {
-  return row.slot;
 }
 
 // ---- quiet-yield coalescing ------------------------------------------------
@@ -719,6 +706,7 @@ export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[
             sourceIndex: row.entry.sourceIndex,
             index,
             isMessage: row.entry.kind === "item" && row.entry.isMessage,
+            sourceItemId: sourceItemIdFor(row.entry),
           },
         ];
       case "toolRun": {
@@ -730,6 +718,7 @@ export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[
             sourceIndex: first.sourceIndex,
             index,
             isMessage: false,
+            sourceItemId: sourceItemIdFor(first),
             members: toolRunMemberAliases(row.run),
           },
         ];
@@ -741,22 +730,40 @@ export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[
           sourceIndex: entry.sourceIndex,
           index,
           isMessage: false,
+          sourceItemId: sourceItemIdFor(entry),
           rowKey: row.id,
         }));
       case "systemGroup": {
-        // One row anchor for the group, exactly like a folded run: the
-        // rendered wrapper carries the leader's key, and the member list lets
-        // a capture on the old leader still resolve after a prepend changes it.
+        // The group's wrapper carries the leader's key, and every mounted
+        // notice carries its own member id. Registering both lets a capture on
+        // a notice follow the same member when a prepend changes the leader,
+        // while the row key names the group's leader for the virtual list.
         const leader = row.entries[0];
         if (leader === undefined) return [];
+        const group: TranscriptAnchorEntry = {
+          id: row.disclosureKey,
+          sourceIndex: leader.sourceIndex,
+          index,
+          isMessage: false,
+          sourceItemId: sourceItemIdFor(leader),
+          members: [
+            ...row.entries.map((entry) => `system-group-member:${stableEntryKey(entry)}`),
+            ...row.entries.map((entry) => stableEntryKey(entry)),
+          ],
+          rowKey: row.id,
+        };
         return [
-          {
-            id: row.disclosureKey,
-            sourceIndex: leader.sourceIndex,
-            index,
-            isMessage: false,
-            members: row.entries.map((entry) => stableEntryKey(entry)),
-          },
+          group,
+          ...row.entries.map(
+            (entry): TranscriptAnchorEntry => ({
+              id: `system-group-member:${stableEntryKey(entry)}`,
+              sourceIndex: entry.sourceIndex,
+              index,
+              isMessage: false,
+              sourceItemId: sourceItemIdFor(entry),
+              rowKey: row.id,
+            }),
+          ),
         ];
       }
       default:

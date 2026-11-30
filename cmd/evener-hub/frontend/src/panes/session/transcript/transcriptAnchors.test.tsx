@@ -550,7 +550,9 @@ test("a settled run of quiet tool calls registers one anchor under the run id", 
   const anchors = transcriptAnchorEntriesForRows(turnRows(items, "completed"));
   // members: the ids the run stands in for, so a focus or scroll position
   // captured on the second or third call still resolves to the run.
-  expect(anchors).toEqual([{ id: "run:a", sourceIndex: 0, index: 0, isMessage: false, members: ["a", "b", "c"] }]);
+  expect(anchors).toEqual([
+    { id: "run:a", sourceIndex: 0, index: 0, isMessage: false, sourceItemId: "a", members: ["a", "b", "c"] },
+  ]);
 });
 
 test("a capture on a later Intent action resolves to the run its calls fold into", () => {
@@ -568,6 +570,7 @@ test("a capture on a later Intent action resolves to the run its calls fold into
       sourceIndex: 0,
       index: 0,
       isMessage: false,
+      sourceItemId: "a",
       members: ["key-a", "a", "key-b", "b", "key-c", "c"],
     },
   ]);
@@ -878,6 +881,7 @@ test("an expanded system notice group keeps the reading notice when an older pag
     geometry.rowHeights = [200, 740];
     mounted.rerender(body(["s1", "s2", "s3", "s4"]));
     await act(async () => external.notify());
+    await act(async () => external.notify());
     expect(port.querySelector('[data-view-anchor-id="s1"]')).not.toBeNull();
     expect((screen.getByTestId("system-notice-group") as HTMLDetailsElement).open).toBe(true);
     expect(readingNotice()).not.toBeNull();
@@ -974,11 +978,118 @@ test("an expanded system notice group keeps the first notice when an older page 
     geometry.rowHeights = [200, 740];
     mounted.rerender(body(["s1", "s2", "s3", "s4"]));
     await act(async () => external.notify());
+    await act(async () => external.notify());
     expect(port.querySelector('[data-view-anchor-id="s1"]')).not.toBeNull();
     expect((screen.getByTestId("system-notice-group") as HTMLDetailsElement).open).toBe(true);
     expect(port.scrollTop).toBe(360);
     const readingNotice = () => port.querySelector<HTMLElement>('[data-view-anchor-id="system-group-member:s2"]');
     expect(readingNotice()).not.toBeNull();
+    expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
+test("a separate older system notice group keeps the reading group mounted and its notice in place", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [200, 640],
+    entryBoxes: {
+      '[data-view-anchor-id="system-group-member:s4"]': { top: -100, height: 40 },
+      '[data-view-anchor-id="system-group-member:s5"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s6"]': { top: 140, height: 40 },
+    },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const notice = (id: string): ItemModel => ({
+    id,
+    turnId: "t1",
+    type: "systemMessage",
+    text: `notice ${id}`,
+    status: "completed",
+  });
+  const bridge = (): ItemModel => ({
+    id: "bridge",
+    turnId: "t1",
+    type: "agentMessage",
+    text: "between the notice groups",
+    status: "completed",
+  });
+  const head: TurnModel = {
+    id: "head",
+    status: "completed",
+    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
+  };
+  const base = { ...makeTranscriptPreviewModel(), turns: [head] };
+  const body = (items: ItemModel[]) => (
+    <TranscriptBody
+      model={{ ...base, turns: [head, { id: "t1", status: "completed", items }] }}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" }, { systemEvents: true })}
+      surface="readOnly"
+      disclosureScope="notice-separate-prepend"
+      viewId="notice-separate-prepend"
+      listRef={listRef}
+    />
+  );
+  const readingGroup = () =>
+    screen
+      .getAllByTestId("system-notice-group")
+      .find(
+        (group) => group.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id") === "system-group:s4",
+      );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body([notice("s4"), notice("s5"), notice("s6")]));
+    await act(async () => external.notify());
+    const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    if (!group.open) {
+      const summary = group.querySelector(":scope > summary");
+      if (summary === null) throw new Error("the notice group rendered no summary");
+      fireEvent.click(summary);
+      await act(async () => external.notify());
+    }
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = 260;
+      fireEvent.scroll(port);
+    });
+    const readingNotice = () => port.querySelector<HTMLElement>('[data-view-anchor-id="system-group-member:s5"]');
+    expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
+    expect(captureTranscriptView("notice-separate-prepend")).toMatchObject({
+      anchorId: "system-group-member:s5",
+      anchorOffset: -20,
+    });
+    const row = group.closest('[data-testid="transcript-row"]');
+    expect(row?.getAttribute("data-row-id")).toBe("system-group:s4");
+
+    // The older page inserts a second, older notice group in the same turn,
+    // ahead of the group the reader is in. The inserted group shifts the
+    // reading group's ordinal without changing its own members.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s5"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="system-group-member:s6"]': { top: 240, height: 40 },
+    };
+    geometry.rowHeights = [200, 240, 40, 640];
+    mounted.rerender(
+      body([notice("s1"), notice("s2"), notice("s3"), bridge(), notice("s4"), notice("s5"), notice("s6")]),
+    );
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    expect(readingGroup()).toBeDefined();
+    expect((readingGroup() as HTMLDetailsElement).open).toBe(true);
+    expect(readingGroup()?.closest('[data-testid="transcript-row"]')).toBe(row);
+    expect(port.scrollTop).toBe(640);
     expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
   } finally {
     mounted?.unmount();

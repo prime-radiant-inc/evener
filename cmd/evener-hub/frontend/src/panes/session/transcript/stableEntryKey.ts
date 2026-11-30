@@ -24,6 +24,13 @@ export function stableEntryKey(entry: ProjectedEntry): string {
   return entry.kind === "intent" ? entry.id : stableItemKey(entry.item);
 }
 
+/** The source item an entry stands for. A recorded item's own id, or the
+ * intent entry's source item; stable across views that name it by different
+ * ids, so focus restoration can follow it through a detail change. */
+export function sourceItemIdFor(entry: ProjectedEntry): string {
+  return entry.kind === "intent" ? entry.sourceItemId : entry.item.id;
+}
+
 export interface StreamIdParts {
   readonly roundId: string;
   readonly attempt: number;

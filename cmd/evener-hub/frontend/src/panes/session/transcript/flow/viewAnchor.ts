@@ -8,6 +8,10 @@ export interface ViewAnchorPosition {
   id: string;
   /** Item position in the unfiltered transcript; shared across every representation. */
   sourceIndex: number;
+  /** The source item this anchor stands for, stable across views that name it
+   * by different ids (a recorded transcript key in Tools, `intent:<item id>`
+   * in Intent). Focus restoration matches it after a detail change. */
+  sourceItemId?: string;
   /** VirtualList row containing this entry. */
   index: number;
   /** Row top relative to the scroll viewport top. */
@@ -125,9 +129,11 @@ export function readAnchorPositions(el: HTMLElement): ViewAnchorPosition[] {
     const rect = (closedGroupSummary(row) ?? row).getBoundingClientRect();
     const sourceIndex = Number(row.dataset.viewAnchorSourceIndex ?? renderedIndex);
     const members = row.dataset.viewAnchorMembers;
+    const sourceItemId = row.dataset.viewAnchorSourceItem;
     return {
       id: row.dataset.viewAnchorId ?? "",
       sourceIndex,
+      ...(sourceItemId ? { sourceItemId } : {}),
       index: Number(row.dataset.viewAnchorIndex ?? sourceIndex),
       offset: rect.top - viewportTop,
       height: rect.height,
@@ -215,6 +221,7 @@ export function readingEntryPoint(
 interface CapturedFocusMetadata {
   readonly anchorId: string;
   readonly sourceIdentity: string;
+  readonly sourceItemId?: string;
   readonly sourceIndex?: number;
   readonly descendantPath: readonly number[];
   readonly element: HTMLElement;
@@ -280,9 +287,11 @@ function focusMetadataFor(el: HTMLElement): CapturedFocusMetadata | undefined {
   );
   const anchorId = anchor?.dataset.viewAnchorId;
   if (!anchor || !anchorId) return undefined;
+  const sourceItemId = anchor.dataset.viewAnchorSourceItem;
   return {
     anchorId,
     sourceIdentity: sourceIdentity(anchorId),
+    ...(sourceItemId ? { sourceItemId } : {}),
     sourceIndex: sourceIndexFromDataset(anchor),
     descendantPath: descendantPath(anchor, active),
     element: active,
@@ -389,6 +398,7 @@ function membersMatch(members: readonly string[] | undefined, metadata: Captured
 function focusCandidateMatches(candidate: ViewAnchorPosition, metadata: CapturedFocusMetadata): boolean {
   if (candidate.id === metadata.anchorId) return true;
   if (membersMatch(candidate.members, metadata)) return true;
+  if (metadata.sourceItemId !== undefined && candidate.sourceItemId === metadata.sourceItemId) return true;
   if (sourceIdentity(candidate.id) !== metadata.sourceIdentity) return false;
   return metadata.sourceIndex === undefined || candidate.sourceIndex === metadata.sourceIndex;
 }
@@ -396,6 +406,8 @@ function focusCandidateMatches(candidate: ViewAnchorPosition, metadata: Captured
 function focusNodeMatches(candidate: HTMLElement, metadata: CapturedFocusMetadata): boolean {
   if (candidate.dataset.viewAnchorId === metadata.anchorId) return true;
   if (membersMatch(candidate.dataset.viewAnchorMembers?.split(","), metadata)) return true;
+  const sourceItemId = candidate.dataset.viewAnchorSourceItem;
+  if (metadata.sourceItemId !== undefined && sourceItemId === metadata.sourceItemId) return true;
   if (sourceIdentity(candidate.dataset.viewAnchorId ?? "") !== metadata.sourceIdentity) return false;
   const sourceIndex = sourceIndexFromDataset(candidate);
   return metadata.sourceIndex === undefined || sourceIndex === undefined || sourceIndex === metadata.sourceIndex;
@@ -466,7 +478,12 @@ export function focusCapturedEntry(
       listRef.current.scrollToIndex(logicalFocus.index, { align: "start" });
       return "waiting";
     }
-    return pending.focusScrollRequested ? "waiting" : "missing";
+    if (!pending.focusScrollRequested) return "missing";
+    // The list was asked to bring the candidate's row into view. A rendered
+    // row with no matching anchor means the anchor is hidden by a closed
+    // disclosure: waiting cannot mount it, and the section fallback takes over.
+    const row = el.querySelector<HTMLElement>(`[data-index="${logicalFocus.index}"]`);
+    return row === null ? "waiting" : "missing";
   }
   return "missing";
 }

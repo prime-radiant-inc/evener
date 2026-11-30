@@ -32,7 +32,7 @@ import { SeenDivider } from "./flow/SeenDivider";
 import { rowRoleFor } from "./layoutRoles";
 import { TurnSeparator } from "./messages";
 import { SystemNoticeGroup } from "./messages/SystemNoticeItem";
-import { stableEntryKey } from "./stableEntryKey";
+import { sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
 import { ToolCallItem } from "./ToolCallItem";
 import { ToolRunGroup } from "./ToolRunGroup";
 import { TurnFailureEndCap } from "./TurnFailureEndCap";
@@ -89,6 +89,10 @@ export function projectedEntryAnchor(
     "data-view-anchor-id": id,
     "data-view-anchor-index": viewAnchorIndex,
     "data-view-anchor-source-index": entry.sourceIndex,
+    // The source item, stable across views that name it by different ids: a
+    // Tools row wears the recorded transcript key while Intent wears
+    // `intent:<item id>`. Focus restoration matches this one identity.
+    "data-view-anchor-source-item": sourceItemIdFor(entry),
     "data-view-anchor-turn-id": entry.turnId,
     "data-view-anchor-message": entry.kind === "item" && entry.isMessage,
   } as const;

@@ -74,7 +74,6 @@ describe("estimateTranscriptRowHeight", () => {
       items: [],
       entries: [],
       disclosureKey: "key-1",
-      slot: "system-group-slot:turn_1:0",
     };
     const quietYield: TranscriptQuietYieldGroupRow = {
       kind: "quietYieldGroup",

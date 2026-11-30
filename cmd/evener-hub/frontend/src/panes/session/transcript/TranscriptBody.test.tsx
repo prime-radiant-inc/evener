@@ -112,6 +112,46 @@ const ordinaryToolFixture = {
   ],
 } as unknown as ThreadModel;
 
+// A recorded call whose immutable transcript key differs from its item id, so
+// Tools names it by the key while Intent names it `intent:<item id>`. Two
+// calls stay standalone in Tools (a run needs three) and share one intent
+// group, whose closed anchor in Chat names only the first.
+const keyedToolFixture = {
+  ...fixture,
+  turns: [
+    {
+      id: "turn_keyed",
+      status: "completed",
+      items: [
+        { id: "keyed_user", turnId: "turn_keyed", type: "userMessage", text: "inspect", status: "completed" },
+        {
+          id: "tool_a",
+          transcriptKey: "key-a",
+          turnId: "turn_keyed",
+          type: "commandExecution",
+          text: "",
+          toolName: "read_file",
+          description: "Inspect the first file",
+          output: "first output",
+          status: "completed",
+        },
+        {
+          id: "tool_b",
+          transcriptKey: "key-b",
+          turnId: "turn_keyed",
+          type: "commandExecution",
+          text: "",
+          toolName: "read_file",
+          description: "Inspect the second file",
+          output: "second output",
+          status: "completed",
+        },
+        { id: "keyed_agent", turnId: "turn_keyed", type: "agentMessage", text: "Done", status: "completed" },
+      ],
+    },
+  ],
+} as unknown as ThreadModel;
+
 const crossTurnFixture = {
   ...fixture,
   turns: [
@@ -404,6 +444,98 @@ describe("TranscriptBody", () => {
       await waitFor(() => expect(document.activeElement).toBe(summary));
       expect(group.hasAttribute("open")).toBe(false);
       expect(announce).toHaveBeenCalledWith("Chat");
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
+
+  test("moves focus from a keyed Tools call to its Intent action", async () => {
+    const external = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [900] }));
+    try {
+      const listRef = createRef<VirtualListHandle>();
+      let showIntent: () => void = () => {
+        throw new Error("keyed focus harness did not mount");
+      };
+      function KeyedFocusHarness() {
+        const [config, setConfig] = useState(preset("tools"));
+        showIntent = () => setConfig(preset("intent"));
+        return (
+          <TranscriptBody
+            model={keyedToolFixture}
+            config={config}
+            surface="live"
+            disclosureScope="live:keyed-focus"
+            viewId="keyed-focus"
+            listRef={listRef}
+          />
+        );
+      }
+      render(<KeyedFocusHarness />);
+      await act(async () => external.notify());
+      const call = document.querySelector('[data-view-anchor-id="key-b"]');
+      if (!(call instanceof HTMLElement)) throw new Error("the keyed Tools call did not render an anchor");
+      const trigger = call.querySelector('[data-testid="tool-row-trigger"]');
+      if (!(trigger instanceof HTMLElement)) throw new Error("the keyed Tools call did not render a trigger");
+      trigger.focus();
+      expect(document.activeElement).toBe(trigger);
+      expect(captureTranscriptViews().get("keyed-focus")?.focusedEntryId).toBe("key-b");
+
+      // Intent names the same source item intent:<item id>, never the recorded
+      // transcript key the Tools row wears.
+      act(() => {
+        transitionTranscriptViews(showIntent, "Intent", { fingerprint: "intent" });
+      });
+      await act(async () => external.notify());
+      await waitFor(() => {
+        expect(document.activeElement).not.toBe(screen.getByRole("region", { name: "Transcript" }));
+        expect(document.activeElement?.closest('[data-view-anchor-id="intent:tool_b"]')).not.toBeNull();
+      });
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
+
+  test("falls back to the transcript region when Chat hides a keyed Tools call", async () => {
+    const external = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [900] }));
+    try {
+      const listRef = createRef<VirtualListHandle>();
+      let showChat: () => void = () => {
+        throw new Error("keyed Chat fallback harness did not mount");
+      };
+      function KeyedChatFallbackHarness() {
+        const [config, setConfig] = useState(preset("tools"));
+        showChat = () => setConfig(preset("chat"));
+        return (
+          <TranscriptBody
+            model={keyedToolFixture}
+            config={config}
+            surface="live"
+            disclosureScope="live:keyed-chat-fallback"
+            viewId="keyed-chat-fallback"
+            listRef={listRef}
+          />
+        );
+      }
+      render(<KeyedChatFallbackHarness />);
+      await act(async () => external.notify());
+      const call = document.querySelector('[data-view-anchor-id="key-b"]');
+      if (!(call instanceof HTMLElement)) throw new Error("the keyed Tools call did not render an anchor");
+      const trigger = call.querySelector('[data-testid="tool-row-trigger"]');
+      if (!(trigger instanceof HTMLElement)) throw new Error("the keyed Tools call did not render a trigger");
+      trigger.focus();
+      expect(document.activeElement).toBe(trigger);
+
+      // Chat folds both actions into one closed group whose own anchor names
+      // only the first action. The focused second action is hidden, so focus
+      // falls back to the region rather than matching the group by position.
+      act(() => {
+        transitionTranscriptViews(showChat, "Chat", { fingerprint: "chat" });
+      });
+      await act(async () => external.notify());
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Transcript" })));
+      expect(document.body.contains(trigger)).toBe(false);
     } finally {
       cleanup();
       external.restore();
