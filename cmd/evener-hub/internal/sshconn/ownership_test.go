@@ -269,3 +269,54 @@ func TestRemoteOwnerSelectsUserService(t *testing.T) {
 		t.Fatalf("owner=%+v err=%v", got, err)
 	}
 }
+
+func TestRemoteOwnerStartingStateResolvesLiveOwnerBeforeStoppedFallback(t *testing.T) {
+	t.Run("legacy restart resolves and revalidates live pre-endpoint lock owner during starting state", func(t *testing.T) {
+		host, commands := ownerCommands(t)
+		report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+		report.HubStateRoot = "/srv/state"
+		report.State, report.Reason, report.Running = "starting", "lock_held_without_record", nil
+		commands[0].output = mustOwnerJSON(t, report)
+		both := append(append([]ownerCommand{}, commands...), commands...)
+		fr, _ := ownerRunner(t, both)
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		facts := Preflight{OS: "linux", LaunchCheckKnown: true, HubEndpointSchema: 1}
+		got, err := m.resolveOwnedEndpointLegacy(t.Context(), host, facts)
+		if err != nil || got.pid != "4242" || !got.legacyPredecessor {
+			t.Fatalf("owner=%+v err=%v", got, err)
+		}
+		reval, err := m.revalidateOwnedEndpointUsing(t.Context(), host, facts, got, m.resolveHostEndpoint)
+		if err != nil || reval.pid != "4242" {
+			t.Fatalf("revalidate=%+v err=%v", reval, err)
+		}
+	})
+
+	t.Run("legacy restart falls back to stopped owner when no live lock or service owns starting state", func(t *testing.T) {
+		host := hostreg.Host{Name: "selected", SSH: "dev@remote", EvenerPath: "/opt/evener", ConfigPath: "/srv/selected.toml"}
+		report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+		report.HubStateRoot = "/srv/state"
+		report.State, report.Reason, report.Running = "starting", "lock_held_without_record", nil
+		commands := []ownerCommand{
+			{"/opt/evener hub endpoint --json --config /srv/selected.toml", mustOwnerJSON(t, report)},
+			{"selected-lock", ""},
+			{systemctlListUnits, ""},
+			{systemctlListUnitsUser, ""},
+			{systemctlListUnits, ""},
+			{systemctlListUnitsUser, ""},
+			{"pwd", "/srv\n"},
+			{freshOwnerEnvironmentRemote, "HOME=/home/dev\x00"},
+			{"canonical", "/opt/evener\n"},
+			{"CDPATH='' cd -P -- /srv && pwd -P", "/srv\n"},
+			{ownerContext("/srv", []string{"HOME=/home/dev"}) + "/opt/evener hub endpoint --json --config /srv/selected.toml", mustOwnerJSON(t, report)},
+		}
+		fr, _ := ownerRunner(t, commands)
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		got, err := m.resolveOwnedEndpointLegacy(t.Context(), host, Preflight{OS: "linux", LaunchCheckKnown: true, HubEndpointSchema: 1})
+		if err != nil {
+			t.Fatalf("resolveOwnedEndpointLegacy starting->stopped fallback: %v", err)
+		}
+		if got.pid != "0" {
+			t.Fatalf("got pid=%q on stopped fallback, want %q", got.pid, "0")
+		}
+	})
+}

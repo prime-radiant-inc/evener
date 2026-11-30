@@ -117,6 +117,89 @@ func TestRemoteOwnerDarwinImageAssociation(t *testing.T) {
 	}
 }
 
+// TestRemoteOwnerDarwinStartingLegacyPredecessorResolvesAndRevalidates pins
+// that an explicitly confirmed Darwin legacy upgrade proves the running launchd
+// predecessor via launchd definition, birth, user, executable path, config,
+// and root-lock vnode without requiring the old mapped inode to match the
+// newly installed disk executable.
+func TestRemoteOwnerDarwinStartingLegacyPredecessorResolvesAndRevalidates(t *testing.T) {
+	host, _ := ownerCommands(t)
+	buildPass := func(withRootVnode bool) []ownerCommand {
+		commands := darwinOwnerCommands(t, true, false)
+		report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+		report.HubStateRoot = "/srv/state"
+		report.State, report.Reason, report.Running = "starting", "lock_held_without_record", nil
+		commands[0].output = mustOwnerJSON(t, report)
+		commands[5].output = mustOwnerJSON(t, report)
+		if !withRootVnode {
+			return commands
+		}
+		last := commands[len(commands)-1]
+		commands = commands[:len(commands)-1]
+		rootStat := "test ! -L /srv/state/hub.lock && test -f /srv/state/hub.lock && stat -f '%d %i' /srv/state/hub.lock"
+		commands = append(commands,
+			ownerCommand{rootStat, "16777234 777\n"},
+			ownerCommand{"lsof -a -p 4242 -F pftDi", "p4242\nf3\ntREG\nD0x1000012\ni777\n"},
+			ownerCommand{rootStat, "16777234 777\n"},
+			last,
+		)
+		return commands
+	}
+	commands := append(buildPass(true), buildPass(false)...)
+	fr, index := ownerRunner(t, commands)
+	m := newTestManager(t, testRegistry(t, host), fr, Options{})
+	facts := selectedRestartFacts()
+	facts.OS, facts.UID = "darwin", "1000"
+	got, err := m.resolveOwnedEndpointLegacy(t.Context(), host, facts)
+	if err != nil || got.pid != "4242" || !got.legacyPredecessor {
+		t.Fatalf("resolveOwnedEndpointLegacy = %+v err=%v", got, err)
+	}
+	reval, err := m.revalidateOwnedEndpointUsing(t.Context(), host, facts, got, m.resolveHostEndpoint)
+	if err != nil || reval.pid != "4242" {
+		t.Fatalf("revalidateOwnedEndpointUsing = %+v err=%v", reval, err)
+	}
+	if *index != len(commands) {
+		t.Fatalf("consumed %d/%d commands", *index, len(commands))
+	}
+}
+
+func TestRemoteOwnerDarwinAdHocLegacyPredecessorDiscoversAndVerifiesCandidate(t *testing.T) {
+	host, linux := ownerCommands(t)
+	report := remoteEndpointFixture(host.ConfigPath, "127.0.0.1:19371", "boot-one")
+	report.HubStateRoot = "/srv/state"
+	report.State, report.Reason, report.Running = "starting", "lock_held_without_record", nil
+	rootStat := "test ! -L /srv/state/hub.lock && test -f /srv/state/hub.lock && stat -f '%d %i' /srv/state/hub.lock"
+	commands := []ownerCommand{
+		{linux[0].command, mustOwnerJSON(t, report)},
+		{"launchctl list", ""},
+		{"ps -A -o pid=,user=,command=", "4242 dev /opt/evener hub --config=/srv/selected.toml --addr=[::]:0\n"},
+		{"ps -p 4242 -o lstart=", "Fri Oct 16 10:00:00 2026\n"},
+		{"ps -o user= -p 4242", "dev\n"},
+		{hubArgvRemote("4242"), ""},
+		{"ps -p 4242 -ww -o command=", "/opt/evener hub --config=/srv/selected.toml --addr=[::]:0\n"},
+		{"lsof -a -p 4242 -d cwd -Fn", "p4242\nfcwd\nn/srv\n"},
+		{"canonical", "/opt/evener\n"},
+		{"canonical", "/opt/evener\n"},
+		{darwinEnvironmentRemote("4242"), "HOME=/home/dev\x00"},
+		{linux[9].command, mustOwnerJSON(t, report)},
+		{rootStat, "16777234 777\n"},
+		{"lsof -a -p 4242 -F pftDi", "p4242\nf3\ntREG\nD0x1000012\ni777\n"},
+		{rootStat, "16777234 777\n"},
+		{"ps -p 4242 -o lstart=", "Fri Oct 16 10:00:00 2026\n"},
+	}
+	fr, index := ownerRunner(t, commands)
+	m := newTestManager(t, testRegistry(t, host), fr, Options{})
+	facts := selectedRestartFacts()
+	facts.OS, facts.UID = "darwin", "1000"
+	got, err := m.resolveOwnedEndpointLegacy(t.Context(), host, facts)
+	if err != nil || got.pid != "4242" || got.supervisor.kind != supervisorNone || !got.legacyPredecessor {
+		t.Fatalf("resolveOwnedEndpointLegacy ad-hoc darwin = %+v err=%v", got, err)
+	}
+	if *index != len(commands) {
+		t.Fatalf("consumed %d/%d commands", *index, len(commands))
+	}
+}
+
 func TestRemoteOwnerServiceAssociationWithoutVisibleLock(t *testing.T) {
 	host, base := ownerCommands(t)
 	// Resolve a service PID from its current definition and process context, then

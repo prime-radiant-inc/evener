@@ -143,6 +143,10 @@ func (m *Manager) darwinGeneration(ctx context.Context, host hostreg.Host, pid s
 }
 
 func (m *Manager) resolveDarwinOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report) (selectedOwner, error) {
+	return m.resolveDarwinOwnerWithMode(ctx, host, facts, report, false)
+}
+
+func (m *Manager) resolveDarwinOwnerWithMode(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, allowLegacyPredecessor bool) (selectedOwner, error) {
 	var selectedPID []string
 	if report.Running != nil {
 		selectedPID = []string{strconv.Itoa(report.Running.PID)}
@@ -191,13 +195,57 @@ func (m *Manager) resolveDarwinOwner(ctx context.Context, host hostreg.Host, fac
 			prior, ok := m.ownerWitnesses[host.Name]
 			m.mu.Unlock()
 			if !ok || prior.supervisor.kind != supervisorNone || !hostreg.SameRegistrationAndPresence(host, prior.host) || report.ConfigPath != prior.report.ConfigPath || report.HubStateRoot != prior.report.HubStateRoot {
-				return selectedOwner{}, fmt.Errorf("%w: no selected Darwin owner", errOwnerEvidence)
+				if allowLegacyPredecessor {
+					return m.resolveAdHocLegacyDarwinOwner(ctx, host, facts, report)
+				}
+				return selectedOwner{}, errNoDarwinOwner
 			}
 			pid = prior.pid
 		} else {
 			pid = strconv.Itoa(report.Running.PID)
 		}
 	}
+	owner, err := m.verifyDarwinOwnerPID(ctx, host, facts, report, sup, def, pid, allowLegacyPredecessor)
+	if err != nil {
+		return selectedOwner{}, err
+	}
+	m.rememberOwner(owner)
+	return owner.clone(), nil
+}
+
+// resolveAdHocLegacyDarwinOwner locates an ad-hoc running pre-endpoint Darwin
+// hub (not supervised by launchd and with no prior owner witness) during an
+// explicitly confirmed legacy upgrade. Every candidate PID from process
+// discovery must pass the full user, executable, config, root-lock vnode, and
+// process-birth checks, and exactly one candidate may match.
+func (m *Manager) resolveAdHocLegacyDarwinOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report) (selectedOwner, error) {
+	candidates := m.processHubPIDs(ctx, host)
+	if ctx.Err() != nil {
+		return selectedOwner{}, ctx.Err()
+	}
+	var matched *selectedOwner
+	for _, pid := range candidates {
+		owner, err := m.verifyDarwinOwnerPID(ctx, host, facts, report, supervisor{}, launchdDefinition{}, pid, true)
+		if err != nil {
+			if ctx.Err() != nil {
+				return selectedOwner{}, ctx.Err()
+			}
+			continue
+		}
+		if matched != nil && matched.pid != owner.pid {
+			return selectedOwner{}, fmt.Errorf("%w: multiple selected ad-hoc Darwin owners", errOwnerEvidence)
+		}
+		copyOwner := owner
+		matched = &copyOwner
+	}
+	if matched == nil {
+		return selectedOwner{}, errNoDarwinOwner
+	}
+	m.rememberOwner(*matched)
+	return matched.clone(), nil
+}
+
+func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, sup supervisor, def launchdDefinition, pid string, allowLegacyPredecessor bool) (selectedOwner, error) {
 	if _, err := numericPID(pid); err != nil || pid == "0" {
 		return selectedOwner{}, errOwnerEvidence
 	}
@@ -253,7 +301,7 @@ func (m *Manager) resolveDarwinOwner(ctx context.Context, host hostreg.Host, fac
 	} else if !m.supervisorArgvMatches(ctx, host, pid, argv, def.argv, report, def.env, true) {
 		return selectedOwner{}, errOwnerEvidence
 	}
-	owner := selectedOwner{host: host, pid: pid, supervisor: sup, generation: generation, argv: argv, cwd: def.cwd, cwdIdentity: actualCwd, env: def.env, report: report}
+	owner := selectedOwner{host: host, pid: pid, supervisor: sup, generation: generation, argv: argv, cwd: def.cwd, cwdIdentity: actualCwd, env: def.env, report: report, legacyPredecessor: allowLegacyPredecessor}
 	// Ad-hoc launch identity is argv, cwd and environment, just as for a fresh
 	// start. Domain and service definition identify launchd ownership only.
 	if sup.kind != supervisorNone {
@@ -264,20 +312,24 @@ func (m *Manager) resolveDarwinOwner(ctx context.Context, host hostreg.Host, fac
 		}
 	}
 	// A witness is scoped to birth plus the entire independently selected launch,
-	// never a PID alone. Without continuity, re-establish mapped-image capability.
+	// never a PID alone. Without continuity, re-establish root-lock vnode
+	// ownership and (outside an explicitly confirmed legacy predecessor restart,
+	// whose atomic install already replaced the on-disk inode) mapped-image
+	// capability.
 	if report.Running == nil && !m.hasOwnerWitness(owner) {
 		if err := m.checkDarwinRootVnode(ctx, host, pid, report.HubStateRoot); err != nil {
 			return selectedOwner{}, err
 		}
-		if err := m.probeDarwinImage(ctx, host, pid, facts); err != nil {
-			return selectedOwner{}, err
+		if !allowLegacyPredecessor {
+			if err := m.probeDarwinImage(ctx, host, pid, facts); err != nil {
+				return selectedOwner{}, err
+			}
 		}
 	}
 	after, err := m.darwinGeneration(ctx, host, pid)
 	if err != nil || after != generation {
 		return selectedOwner{}, errOwnerEvidence
 	}
-	m.rememberOwner(owner)
 	return owner.clone(), nil
 }
 

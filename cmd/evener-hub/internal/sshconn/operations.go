@@ -253,7 +253,7 @@ func (m *Manager) RecoverDeploymentForRestart(ctx context.Context, host hostreg.
 	// Preserve host/environment refusals above, but let the authorized deployment
 	// repair preflight.launchErr. The restart path re-reads and validates the
 	// selected executable and retains the original build pin and predecessor.
-	result, err := m.restartForOperation(recoveryCtx, host, preflight.facts, beforeMutation)
+	result, err := m.restartForOperationWithMode(recoveryCtx, host, preflight.facts, beforeMutation, false)
 	return &result, err
 }
 
@@ -272,8 +272,24 @@ func (m *Manager) RecoverDeploymentForRestart(ctx context.Context, host hostreg.
 // beforeMutation revalidates the worker's bound entry before each execution
 // phase, including replacement after an installation repair within this call.
 func (m *Manager) RestartForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (string, error) {
-	result, err := m.restartForOperation(ctx, host, facts, beforeMutation)
+	result, err := m.RestartWithResultForOperation(ctx, host, facts, beforeMutation)
 	return result.TargetVersion, err
+}
+
+// RestartWithResultForOperation is RestartForOperation with the recovery
+// context retained: a reattaching worker needs the verified successor and
+// predecessor start times, not only the target version.
+func (m *Manager) RestartWithResultForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (RestartResult, error) {
+	return m.restartForOperationWithMode(ctx, host, facts, beforeMutation, false)
+}
+
+// RestartLegacyWithResultForOperation restarts a host after an explicitly
+// confirmed legacy-ssh-upgrade installation: the proven running predecessor is
+// established and revalidated through lock/service, user, executable, and
+// config checks while permitted to predate hub_endpoint_schema, and the
+// successor must still serve the current endpoint schema.
+func (m *Manager) RestartLegacyWithResultForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (RestartResult, error) {
+	return m.restartForOperationWithMode(ctx, host, facts, beforeMutation, true)
 }
 
 // CheckInstalledProtocol re-reads the launch contract of the selected remote
@@ -437,6 +453,10 @@ func (m *Manager) RetainStartupRecoveryForOperation(host hostreg.Host, holder ho
 }
 
 func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (RestartResult, error) {
+	return m.restartForOperationWithMode(ctx, host, facts, beforeMutation, false)
+}
+
+func (m *Manager) restartForOperationWithMode(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error, allowLegacyPredecessor bool) (RestartResult, error) {
 	binding, err := m.renewRestartBinding(host, beforeMutation)
 	if err != nil {
 		return RestartResult{}, err
@@ -518,7 +538,13 @@ func (m *Manager) restartForOperation(ctx context.Context, host hostreg.Host, fa
 		if err := m.checkEffectBinding(binding); err != nil {
 			return result, err
 		}
-		owner, resolveErr := m.resolveOwnedEndpoint(restartCtx, host, facts)
+		var owner selectedOwner
+		var resolveErr error
+		if allowLegacyPredecessor {
+			owner, resolveErr = m.resolveOwnedEndpointLegacy(restartCtx, host, facts)
+		} else {
+			owner, resolveErr = m.resolveOwnedEndpoint(restartCtx, host, facts)
+		}
 		if resolveErr != nil {
 			return result, fmt.Errorf("%w: %w", ErrRestart, resolveErr)
 		}

@@ -25,6 +25,12 @@ var errOwnerEvidence = errors.New("sshconn: selected owner evidence missing")
 // the per-process candidate proof below must not paper over either.
 var errNoUniqueLockOwner = fmt.Errorf("%w: hub lock has no unique visible owner", errOwnerEvidence)
 
+// errNoDarwinOwner is the typed sentinel resolveDarwinOwner returns when no
+// launchd service or witnessed ad-hoc PID owns the selected root, so
+// resolveStartingOwner can fall back to stopped-owner resolution without
+// matching prose.
+var errNoDarwinOwner = fmt.Errorf("%w: no selected Darwin owner", errOwnerEvidence)
+
 var errOwnerSelectionMismatch = fmt.Errorf("%w: different selected owner", errOwnerEvidence)
 
 // A service selecting this config under a different root is not unrelated.
@@ -49,6 +55,11 @@ type selectedOwner struct {
 	definition  string
 	logPath     string
 	domainUID   string
+	// legacyPredecessor marks an owner resolved under an explicitly confirmed
+	// legacy-ssh-upgrade restart, whose running predecessor predates the
+	// endpoint schema and is proven through lock/service, user, executable, and
+	// config checks without requiring probeOwnerImageCapability.
+	legacyPredecessor bool
 }
 
 func (o selectedOwner) clone() selectedOwner {
@@ -78,6 +89,10 @@ func (m *Manager) resolveOwnedEndpoint(ctx context.Context, host hostreg.Host, f
 	return m.resolveOwnedEndpointUsing(ctx, host, facts, m.resolveHostEndpoint)
 }
 
+func (m *Manager) resolveOwnedEndpointLegacy(ctx context.Context, host hostreg.Host, facts Preflight) (selectedOwner, error) {
+	return m.resolveOwnedEndpointWithMode(ctx, host, facts, m.resolveHostEndpoint, true)
+}
+
 // selectedLockCandidate is the running endpoint's own process, the only one
 // that can hold the selected root's exclusive flock. It is a candidate for the
 // independent per-process proof, never authority by itself.
@@ -89,6 +104,10 @@ func selectedLockCandidate(report hubendpoint.Report) string {
 }
 
 func (m *Manager) resolveOwnedEndpointUsing(ctx context.Context, host hostreg.Host, facts Preflight, read func(context.Context, hostreg.Host, Preflight) (hubendpoint.Report, error)) (selectedOwner, error) {
+	return m.resolveOwnedEndpointWithMode(ctx, host, facts, read, false)
+}
+
+func (m *Manager) resolveOwnedEndpointWithMode(ctx context.Context, host hostreg.Host, facts Preflight, read func(context.Context, hostreg.Host, Preflight) (hubendpoint.Report, error), allowLegacyPredecessor bool) (selectedOwner, error) {
 	// Capture the same effective executable that revalidation and replay compare,
 	// including for Darwin and cold stopped services.
 	m.applyResolvedTarget(&host)
@@ -99,27 +118,81 @@ func (m *Manager) resolveOwnedEndpointUsing(ctx context.Context, host hostreg.Ho
 	if report.State == "stopped" {
 		return m.resolveStoppedOwner(ctx, host, facts, report)
 	}
+	if report.State == "starting" {
+		if allowLegacyPredecessor {
+			// During an explicitly confirmed legacy upgrade, the newly installed
+			// binary sees the pre-endpoint hub's held lock with no hub-endpoint.json
+			// and reports "starting". Establish live lock/service ownership first
+			// (without requiring the old mapped image to speak the new endpoint
+			// schema), falling back to stopped resolution only when no live owner
+			// is present. Ordinary restarts keep the strict stopped-owner path so
+			// occupied-port startup failures remain untouched.
+			return m.resolveStartingOwner(ctx, host, facts, report, true)
+		}
+		return m.resolveStoppedOwner(ctx, host, facts, report)
+	}
+	return m.resolveLiveOwner(ctx, host, facts, report, allowLegacyPredecessor)
+}
+
+func (m *Manager) resolveStartingOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, allowLegacyPredecessor bool) (selectedOwner, error) {
 	if facts.OS == "darwin" {
-		return m.resolveDarwinOwner(ctx, host, facts, report)
+		owner, err := m.resolveDarwinOwnerWithMode(ctx, host, facts, report, allowLegacyPredecessor)
+		if err == nil {
+			return owner, nil
+		}
+		if ctx.Err() != nil {
+			return selectedOwner{}, ctx.Err()
+		}
+		if !errors.Is(err, errNoDarwinOwner) {
+			return selectedOwner{}, err
+		}
+		return m.resolveStoppedOwner(ctx, host, facts, report)
+	}
+	if facts.OS == "linux" {
+		pid, lockErr := m.selectedLockPIDPreferring(ctx, host, report.HubStateRoot, "")
+		if lockErr == nil {
+			return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, true, allowLegacyPredecessor)
+		}
+		if ctx.Err() != nil {
+			return selectedOwner{}, ctx.Err()
+		}
+		pid, svcErr := m.selectedServicePID(ctx, host, report)
+		if svcErr == nil {
+			return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, false, allowLegacyPredecessor)
+		}
+		if ctx.Err() != nil {
+			return selectedOwner{}, ctx.Err()
+		}
+	}
+	return m.resolveStoppedOwner(ctx, host, facts, report)
+}
+
+func (m *Manager) resolveLiveOwner(ctx context.Context, host hostreg.Host, facts Preflight, report hubendpoint.Report, allowLegacyPredecessor bool) (selectedOwner, error) {
+	if facts.OS == "darwin" {
+		return m.resolveDarwinOwnerWithMode(ctx, host, facts, report, allowLegacyPredecessor)
 	}
 	if facts.OS != "linux" {
 		return selectedOwner{}, fmt.Errorf("%w: host %q requires a live selected owner", errOwnerEvidence, host.Name)
 	}
 	pid, lockErr := m.selectedLockPIDPreferring(ctx, host, report.HubStateRoot, selectedLockCandidate(report))
 	if lockErr == nil {
-		return m.resolveLinuxOwner(ctx, host, report, pid, true)
+		return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, true, allowLegacyPredecessor)
 	}
 	if ctx.Err() != nil {
 		return selectedOwner{}, ctx.Err()
 	}
-	pid, err = m.selectedServicePID(ctx, host, report)
+	pid, err := m.selectedServicePID(ctx, host, report)
 	if err != nil {
 		return selectedOwner{}, err
 	}
-	return m.resolveLinuxOwner(ctx, host, report, pid, false)
+	return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, false, allowLegacyPredecessor)
 }
 
 func (m *Manager) resolveLinuxOwner(ctx context.Context, host hostreg.Host, report hubendpoint.Report, pid string, fromLock bool) (selectedOwner, error) {
+	return m.resolveLinuxOwnerWithMode(ctx, host, report, pid, fromLock, false)
+}
+
+func (m *Manager) resolveLinuxOwnerWithMode(ctx context.Context, host hostreg.Host, report hubendpoint.Report, pid string, fromLock, allowLegacyPredecessor bool) (selectedOwner, error) {
 	if report.Running != nil && strconv.Itoa(report.Running.PID) != pid {
 		return selectedOwner{}, fmt.Errorf("%w: selected record PID differs from independent lock owner", errOwnerEvidence)
 	}
@@ -156,7 +229,7 @@ func (m *Manager) resolveLinuxOwner(ctx context.Context, host hostreg.Host, repo
 	if err != nil {
 		return selectedOwner{}, err
 	}
-	owner := selectedOwner{host: host, pid: pid, supervisor: sup, generation: before, argv: argv, launchArgv: launchArgv, cwd: cwd, cwdIdentity: cwd, env: env, report: report}
+	owner := selectedOwner{host: host, pid: pid, supervisor: sup, generation: before, argv: argv, launchArgv: launchArgv, cwd: cwd, cwdIdentity: cwd, env: env, report: report, legacyPredecessor: allowLegacyPredecessor}
 	if sup.kind != supervisorNone {
 		owner.definition, err = m.serviceDefinition(ctx, host, sup)
 		if err != nil {
@@ -174,7 +247,7 @@ func (m *Manager) resolveLinuxOwner(ctx context.Context, host hostreg.Host, repo
 			return selectedOwner{}, fmt.Errorf("%w: selected process belongs to an unresolved service", errOwnerEvidence)
 		}
 	}
-	if report.Running == nil && !m.hasOwnerWitness(owner) {
+	if report.Running == nil && !allowLegacyPredecessor && !m.hasOwnerWitness(owner) {
 		if err := m.probeOwnerImageCapability(ctx, host, pid); err != nil {
 			return selectedOwner{}, err
 		}
@@ -218,7 +291,7 @@ func (m *Manager) revalidateOwnedEndpointUsing(ctx context.Context, host hostreg
 	if !hostreg.SameRegistrationAndPresence(host, prior.host) {
 		return selectedOwner{}, fmt.Errorf("%w: host registration changed", errOwnerEvidence)
 	}
-	now, err := m.resolveOwnedEndpointUsing(ctx, host, facts, read)
+	now, err := m.resolveOwnedEndpointWithMode(ctx, host, facts, read, prior.legacyPredecessor)
 	if err != nil {
 		return selectedOwner{}, err
 	}

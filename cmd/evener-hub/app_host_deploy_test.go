@@ -3502,3 +3502,127 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		}
 	})
 }
+
+func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
+	t.Run("detached pre-endpoint host plans and executes legacy-ssh-upgrade with discovered target", func(t *testing.T) {
+		entry := deployTestHost()
+		entry.EvenerPath = ""
+		configPath := deployTestConfigPath(t, entry)
+		after := time.Date(2026, 9, 27, 12, 1, 0, 0, time.UTC)
+		const discoveredPath = "/opt/legacy/bin/evener"
+		var isAttached atomic.Bool
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) {
+				if isAttached.Load() {
+					return &appwire.Client{}, true
+				}
+				return nil, false
+			},
+		})
+		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops"}, sshconn.ErrEndpointMigration
+		}
+		m.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host) string { return discoveredPath }
+		var gotSpec sshconn.DeployTargetSpec
+		var legacyRestarts atomic.Int64
+		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+			gotSpec = spec
+			afterFacts := facts
+			afterFacts.Version = buildinfo.Version()
+			afterFacts.HubEndpointSchema = 1
+			return discoveredPath, afterFacts, nil
+		}
+		m.cfg.restartLegacyHostWithResult = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight, _ func() error) (sshconn.RestartResult, error) {
+			legacyRestarts.Add(1)
+			return sshconn.RestartResult{TargetVersion: buildinfo.Version(), StartedAt: after}, nil
+		}
+		m.cfg.attachUnderGate = func(_ context.Context, _ hostreg.Host, _ hostops.Holder, _ bool) (func() bool, error) {
+			isAttached.Store(true)
+			return func() bool { return true }, nil
+		}
+
+		// Without AllowLegacyUpgrade, detached host returns unattached.
+		plainPlan, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || plainPlan.HostPlanNoToken == nil || plainPlan.StaleFacts.Reason != appwire.HostPlanReasonUnattached {
+			t.Fatalf("plain detached Plan = (%+v, %v), want unattached", plainPlan, err)
+		}
+
+		// With AllowLegacyUpgrade, detached pre-endpoint host plans legacy-ssh-upgrade.
+		legacyPlan, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || legacyPlan.HostPlanPlanned == nil {
+			t.Fatalf("legacy detached Plan = (%+v, %v), want planned", legacyPlan, err)
+		}
+		if legacyPlan.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade || legacyPlan.Plan.TargetPath != discoveredPath || !legacyPlan.Plan.RestartFollows {
+			t.Fatalf("legacy plan = %+v, want legacy-ssh-upgrade/%q/restartFollows=true", legacyPlan.Plan, discoveredPath)
+		}
+		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: legacyPlan.Token, OperationID: "op-detached-legacy",
+		})
+		if err != nil {
+			t.Fatalf("Deploy legacy: %v", err)
+		}
+		record := waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
+		if record.Result == nil || !record.Result.OK {
+			t.Fatalf("legacy record result = %+v, want OK", record.Result)
+		}
+		if gotSpec.TargetPath != discoveredPath || !gotSpec.SkipOwnerProbe || legacyRestarts.Load() != 1 {
+			t.Fatalf("spec=%+v legacyRestarts=%d, want target=%q SkipOwnerProbe=true restarts=1", gotSpec, legacyRestarts.Load(), discoveredPath)
+		}
+	})
+
+	t.Run("attached handler-absent host without evener_path binds discovered target and refuses newer endpoint schema", func(t *testing.T) {
+		entry := deployTestHost()
+		entry.EvenerPath = ""
+		configPath := deployTestConfigPath(t, entry)
+		const discoveredPath = "/usr/local/bin/evener"
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				return hubcore.HostRuntimeProbe{}, PlanHandlerAbsentError{}
+			},
+			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
+		})
+		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops"}, nil
+		}
+		m.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host) string { return discoveredPath }
+		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, _ sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+			afterFacts := facts
+			afterFacts.Version = buildinfo.Version()
+			afterFacts.HubEndpointSchema = 99
+			return discoveredPath, afterFacts, nil
+		}
+
+		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || planned.HostPlanPlanned == nil || planned.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade || planned.Plan.TargetPath != discoveredPath {
+			t.Fatalf("attached handler-absent legacy Plan = (%+v, %v), want legacy-ssh-upgrade/%q", planned, err, discoveredPath)
+		}
+		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planned.Token, OperationID: "op-legacy-newer-schema",
+		})
+		if err != nil {
+			t.Fatalf("Deploy legacy newer schema: %v", err)
+		}
+		record := waitOperationState(t, store, deployResp.ID, hostops.StateFailed)
+		if code := operationDiagnosticCode(t, record); code != appwire.HostDiagnosticCodeProtocolNewer {
+			t.Fatalf("diagnostic code = %q, want %q", code, appwire.HostDiagnosticCodeProtocolNewer)
+		}
+	})
+
+	t.Run("detached legacy plan refuses host that already supports managed endpoints", func(t *testing.T) {
+		entry := deployTestHost()
+		configPath := deployTestConfigPath(t, entry)
+		m, _, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			clientAttached: func(string) (*appwire.Client, bool) { return nil, false },
+		})
+		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", HubEndpointSchema: 1}, nil
+		}
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonUnattached {
+			t.Fatalf("managed-schema detached legacy Plan = (%+v, %v), want unattached refusal", res, err)
+		}
+	})
+}

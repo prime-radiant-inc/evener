@@ -379,6 +379,29 @@ func terminalOperationSinceLocked(state *snapshot, host string, sequenceBefore u
 // reap lazily on any validate/consume pass for that host") and advances the
 // durable wall-clock mark, both in one atomic write; a pass that reaps nothing
 // and observes no later time writes nothing.
+// TokenStrategy reads the strategy field of a live matching token without
+// cloning the snapshot or committing a reap pass. Callers use it only to select
+// pre-gate admission arms; ValidateToken and ConsumeTokenAndCreateOperation
+// remain the authorities under the gate.
+func (s *Store) TokenStrategy(host, value string) (string, error) {
+	if s == nil {
+		return "", errors.New("hostops: store is not configured")
+	}
+	if host == "" || !utf8.ValidString(host) {
+		return "", fmt.Errorf("%w: a token pass needs a host name", ErrInvalidToken)
+	}
+	s.cell.mu.Lock()
+	defer s.cell.mu.Unlock()
+
+	mark := wallClockMark(s.cell.state.WallClockHighWaterMark)
+	effectiveNow := later(s.now(), mark)
+	matched, passErr := classifyToken(s.cell.state.Tokens, host, value, effectiveNow, mark)
+	if passErr != nil {
+		return "", passErr
+	}
+	return matched.Strategy, nil
+}
+
 func (s *Store) ValidateToken(host, value string) (Token, error) {
 	if s == nil {
 		return Token{}, errors.New("hostops: store is not configured")
@@ -802,7 +825,7 @@ func validateTokenBindings(row Token) error {
 		}
 	}
 	switch row.Strategy {
-	case "", appwire.HostDeployStrategyPush, appwire.HostDeployStrategyRemoteInstaller:
+	case "", appwire.HostDeployStrategyPush, appwire.HostDeployStrategyRemoteInstaller, appwire.HostDeployStrategyLegacySSHUpgrade:
 	default:
 		return fmt.Errorf("%w: token for %q names an unknown deploy strategy", ErrInvalidToken, row.Host)
 	}

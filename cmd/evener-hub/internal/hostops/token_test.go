@@ -1002,4 +1002,18 @@ func TestTokenStrategyFieldsRoundTripLegacyDecodeAndValidation(t *testing.T) {
 	if _, err := legacyStore.MintToken(badChannel); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("unknown channel MintToken = %v, want ErrInvalidToken", err)
 	}
+
+	legacyReq := mintDefaults("legacy-box", clock.now())
+	legacyReq.Strategy = appwire.HostDeployStrategyLegacySSHUpgrade
+	legacyTok := mustMint(t, legacyStore, legacyReq)
+	gotStrategy, err := legacyStore.TokenStrategy(legacyReq.Host, legacyTok.Value)
+	if err != nil || gotStrategy != appwire.HostDeployStrategyLegacySSHUpgrade {
+		t.Fatalf("TokenStrategy = (%q, %v), want (%q, nil)", gotStrategy, err, appwire.HostDeployStrategyLegacySSHUpgrade)
+	}
+	if _, err := legacyStore.TokenStrategy(legacyReq.Host, strings.Repeat("Z", minTokenValueChars)); !errors.Is(err, ErrTokenSuperseded) {
+		t.Fatalf("TokenStrategy superseded = %v, want ErrTokenSuperseded", err)
+	}
+	if _, err := legacyStore.TokenStrategy(legacyReq.Host, "short"); !errors.Is(err, ErrTokenMismatched) {
+		t.Fatalf("TokenStrategy malformed = %v, want ErrTokenMismatched", err)
+	}
 }

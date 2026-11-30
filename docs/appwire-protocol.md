@@ -1841,6 +1841,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `name` | string |  |  |
+| `allowLegacyUpgrade` | bool | yes |  |
 
 
 ### `HostPlanPlanned`

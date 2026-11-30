@@ -1037,3 +1037,93 @@ func TestDeployInstallerWithSpecChannelTipAndProtocolNewer(t *testing.T) {
 		}
 	})
 }
+
+func TestDiscoverLegacyRunningTargetAndInstalledPathTarget(t *testing.T) {
+	t.Run("configured evener_path wins without SSH probes", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+		m := newTestManager(t, testRegistry(t, host), refusingRunner(t), Options{})
+		if got := m.DiscoverLegacyRunningTarget(t.Context(), host, Preflight{OS: "linux"}); got != host.EvenerPath {
+			t.Fatalf("DiscoverLegacyRunningTarget = %q, want %q", got, host.EvenerPath)
+		}
+	})
+
+	t.Run("symlinked version-named binary returns installable launch symlink while deduplicating canonical path", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example"}
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := strings.Join(argv, " ")
+			switch {
+			case strings.HasSuffix(remote, "launchctl list"):
+				return []byte("4242\t0\tcom.evener.hub\n"), nil
+			case strings.Contains(remote, "ps -A -o pid=,user=,command="):
+				return []byte("4242 dev /home/dev/.local/bin/evener hub\n"), nil
+			case strings.Contains(remote, "ps -o user= -p 4242"):
+				return []byte("dev\n"), nil
+			case strings.Contains(remote, "/proc/4242/cmdline"):
+				return []byte("/home/dev/.local/bin/evener\x00hub\x00"), nil
+			case strings.Contains(remote, "evener_resolve"):
+				// Canonical target has versioned basename; installable launch symlink has basename "evener".
+				return []byte("/home/dev/.local/share/evener/bin/evener-v1.2.3\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %v", argv)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		got := m.DiscoverLegacyRunningTarget(t.Context(), host, Preflight{OS: "darwin"})
+		if got != "/home/dev/.local/bin/evener" {
+			t.Fatalf("DiscoverLegacyRunningTarget = %q, want installable symlink /home/dev/.local/bin/evener", got)
+		}
+	})
+
+	t.Run("two distinct canonical running hubs return empty as ambiguous", func(t *testing.T) {
+		host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example"}
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := strings.Join(argv, " ")
+			switch {
+			case strings.Contains(remote, "list-units"):
+				return nil, errors.New("no systemd")
+			case strings.Contains(remote, "ps -A -o pid=,user=,command="):
+				return []byte("101 dev /opt/a/evener hub\n202 dev /opt/b/evener hub\n"), nil
+			case strings.Contains(remote, "ps -o user= -p "):
+				return []byte("dev\n"), nil
+			case strings.Contains(remote, "/proc/101/cmdline"):
+				return []byte("/opt/a/evener\x00hub\x00"), nil
+			case strings.Contains(remote, "/proc/202/cmdline"):
+				return []byte("/opt/b/evener\x00hub\x00"), nil
+			case strings.Contains(remote, "/opt/a/evener"):
+				return []byte("/opt/a/evener\n"), nil
+			case strings.Contains(remote, "/opt/b/evener"):
+				return []byte("/opt/b/evener\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %v", argv)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		if got := m.DiscoverLegacyRunningTarget(t.Context(), host, Preflight{OS: "linux"}); got != "" {
+			t.Fatalf("DiscoverLegacyRunningTarget ambiguous = %q, want empty", got)
+		}
+	})
+
+	t.Run("DiscoverInstalledPathTarget resolves installable evener on PATH and rejects non-evener", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			output string
+			runErr error
+			want   string
+		}{
+			{name: "installable evener on PATH", output: "/usr/local/bin/evener\n", want: "/usr/local/bin/evener"},
+			{name: "rejects non-evener basename", output: "/usr/local/bin/evener-dev\n", want: ""},
+			{name: "absent from PATH", runErr: errors.New("exit status 1"), want: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				host := hostreg.Host{Name: "alpha", SSH: "dev@alpha.example"}
+				fr := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+					return []byte(tc.output), tc.runErr
+				}}
+				m := newTestManager(t, testRegistry(t, host), fr, Options{})
+				if got := m.DiscoverInstalledPathTarget(t.Context(), host); got != tc.want {
+					t.Fatalf("DiscoverInstalledPathTarget = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+}
