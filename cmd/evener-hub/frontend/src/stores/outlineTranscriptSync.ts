@@ -1,0 +1,968 @@
+import type {
+  AppwireClientLike,
+  CachedItemBody,
+  CachedOutlineItem,
+  CachedSessionMeta,
+  CachedSessionOutline,
+  CachedSessionRecord,
+  CachedTurnScalars,
+  CacheFence,
+  CacheSourceAuthority,
+  CacheWriteOutcome,
+  HistoryState,
+  ItemModel,
+  OutlineCacheWrite,
+  SnapshotIdentity,
+  ThreadItemPosition,
+  ThreadModel,
+  ThreadReadResponse,
+  Turn,
+  TurnModel,
+} from "@evener/appwire-client";
+import {
+  comparePositions,
+  historyFallback,
+  readDisposition,
+  threadModelFromCache,
+  wireItemToModel,
+} from "@evener/appwire-client";
+import { backgroundTranscriptOptions } from "./backgroundTranscriptOptions";
+import { BODY_HYDRATOR_MAX_BATCH, BodyHydrator, normalizeItemToOutline } from "./bodyHydrator";
+import { EntryWriteAdmission } from "./entryWriteAdmission";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import {
+  TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS,
+  type TranscriptCachePort,
+  transcriptCacheKey,
+} from "./transcriptCachePort";
+
+/** The outline page size an outline-capable peer serves. */
+export const OUTLINE_ITEM_LIMIT = 1000;
+/** Live frames coalesce into one cache write per window. */
+export const OUTLINE_LIVE_WRITE_DEBOUNCE_MS = 250;
+/** The lookup a first paint may spend before the network read owns the open. */
+export const OUTLINE_OPEN_LOOKUP_MS = TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS;
+
+const encoder = new TextEncoder();
+
+let portFactory: () => TranscriptCachePort = () => new IndexedDBTranscriptCachePort();
+let portInstance: TranscriptCachePort | undefined;
+
+/** The one cache port this tab writes through. */
+export function currentTranscriptCachePort(): TranscriptCachePort {
+  portInstance ??= portFactory();
+  return portInstance;
+}
+
+/** True once this tab has opened the transcript cache for reading or writing. */
+export function transcriptCachePortInUse(): boolean {
+  return portInstance !== undefined;
+}
+
+/** Slice 4 installs the native port through this seam. */
+export function setTranscriptCachePortFactory(factory: () => TranscriptCachePort): void {
+  portInstance?.close();
+  portInstance = undefined;
+  portFactory = factory;
+}
+
+/** Test-only: install a port directly, or undefined to restore the factory. */
+export function setTranscriptCachePortForTests(port: TranscriptCachePort | undefined): void {
+  portInstance?.close();
+  portInstance = port;
+}
+
+/** The hub scope a browser tab uses for its own hub. */
+export function transcriptCacheHubScope(): string {
+  const origin = globalThis.location?.origin;
+  return origin === undefined || origin === "" ? "evener" : origin;
+}
+
+/** True when the connected peer serves outline reads and item fetches. */
+export function outlineProtocolEnabled(client: Pick<AppwireClientLike, "initializeResult"> | undefined): boolean {
+  return client?.initializeResult?.features?.historyOutlineV1 === true;
+}
+
+/**
+ * A cache key that is stable across tabs for one ref and incarnation. The ref
+ * already names the hub, so the hub scope is enough of a host identity.
+ */
+export function outlineCacheKey(hubScope: string, ref: string, incarnation: string): string {
+  return transcriptCacheKey(hubScope, hubScope, ref, incarnation);
+}
+
+export interface OutlineReadParams {
+  readonly ref: string;
+  readonly includeTurns: boolean;
+  readonly itemsView: "outline";
+  readonly itemLimit: number;
+  readonly requestGeneration?: number;
+  readonly heldSnapshot?: SnapshotIdentity;
+}
+
+/** The wire params an outline-capable read sends. */
+export function outlineReadParams(
+  ref: string,
+  includeTurns: boolean,
+  requestGeneration: number | undefined,
+  heldSnapshot: SnapshotIdentity | undefined,
+): OutlineReadParams {
+  return {
+    ref,
+    includeTurns,
+    itemsView: "outline",
+    itemLimit: OUTLINE_ITEM_LIMIT,
+    ...(requestGeneration !== undefined ? { requestGeneration } : {}),
+    ...(heldSnapshot !== undefined ? { heldSnapshot } : {}),
+  };
+}
+
+function withTimeout<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(fallback);
+    }, ms);
+    work.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
+function fencesEqual(left: CacheFence, right: CacheFence): boolean {
+  if (left.clearEpoch !== right.clearEpoch) return false;
+  const leftKeys = Object.keys(left.refGenerations);
+  const rightKeys = Object.keys(right.refGenerations);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((ref) => left.refGenerations[ref] === right.refGenerations[ref]);
+}
+
+function earliestPosition(items: readonly ItemModel[]): ThreadItemPosition | undefined {
+  let oldest: ThreadItemPosition | undefined;
+  for (const item of items) {
+    if (item.position === undefined) continue;
+    if (oldest === undefined || comparePositions(item.position, oldest) < 0) oldest = item.position;
+  }
+  return oldest;
+}
+
+function cachedModel(session: CachedSessionOutline, now: number): ThreadModel {
+  const { meta } = session;
+  const header = meta.cachedHeader;
+  if (header === undefined) throw new Error("cached outline carries no display header");
+  const itemsByTurn = new Map<string, ItemModel[]>();
+  for (const row of session.items) {
+    const items = itemsByTurn.get(row.item.turnId);
+    if (items === undefined) itemsByTurn.set(row.item.turnId, [row.item]);
+    else items.push(row.item);
+  }
+  const record: CachedSessionRecord = {
+    ref: header.ref,
+    threadId: header.threadId,
+    name: header.name,
+    modelProvider: header.modelProvider,
+    model: header.model,
+    ...(header.imageSessionId === undefined ? {} : { imageSessionId: header.imageSessionId }),
+    ...(header.olderCursor === undefined ? {} : { olderCursor: header.olderCursor }),
+    savedAt: header.savedAt,
+    history: {
+      bootGeneration: meta.bootGeneration,
+      epoch: meta.epoch,
+      incarnation: meta.incarnation,
+      length: meta.snapshotLength,
+      appliedGeneration: 0,
+      issuedGeneration: 0,
+      turns: session.turns.map((turn) => ({
+        id: turn.turnId,
+        ...(turn.version === undefined ? {} : { version: turn.version }),
+        ...turn.metadata,
+        items: itemsByTurn.get(turn.turnId) ?? [],
+      })),
+    },
+  };
+  const model = threadModelFromCache(record, now);
+  if (model.history !== undefined) {
+    model.history = {
+      ...model.history,
+      outlineComplete: meta.outlineComplete,
+      ...(meta.oldestOutlinePosition === undefined ? {} : { oldestOutlinePosition: meta.oldestOutlinePosition }),
+    };
+  }
+  return model;
+}
+
+interface PendingLive {
+  items: Map<string, ItemModel>;
+  turns: Map<string, CachedTurnScalars>;
+  authority: CacheSourceAuthority;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+export interface OutlineSession {
+  readonly client: AppwireClientLike;
+  readonly ref: string;
+  readonly hubScope: string;
+  readonly cacheKey: string;
+  incarnation: string;
+  requestedRefs: readonly string[];
+  threadId: string | undefined;
+  fence: CacheFence;
+  held: SnapshotIdentity;
+  authority: CacheSourceAuthority;
+  cacheWritten: boolean;
+  cacheSnapshotLength: number;
+  outlineComplete: boolean;
+  oldest: ThreadItemPosition | undefined;
+  hydrator: BodyHydrator;
+  admission: EntryWriteAdmission;
+  admissionOwner: object;
+  pending: PendingLive;
+  paused: boolean;
+}
+
+const sessions = new Map<string, OutlineSession>();
+const inFlightWrites = new Set<Promise<unknown>>();
+
+function trackWrite<T>(work: Promise<T>): Promise<T> {
+  inFlightWrites.add(work);
+  void work.then(
+    () => inFlightWrites.delete(work),
+    () => inFlightWrites.delete(work),
+  );
+  return work;
+}
+
+/** Test-only: waits for every cache write this module started. */
+export async function settleOutlineWritesForTests(): Promise<void> {
+  while (inFlightWrites.size > 0) {
+    await Promise.allSettled([...inFlightWrites]);
+  }
+}
+
+let suppressionReader: (ref: string) => boolean = () => false;
+let repairRequester: ((client: AppwireClientLike, ref: string) => void) | undefined;
+let admission: EntryWriteAdmission | undefined;
+
+function sharedAdmission(): EntryWriteAdmission {
+  admission ??= new EntryWriteAdmission(backgroundTranscriptOptions().pendingBytes);
+  return admission;
+}
+
+/** Install the store's clear-suppression predicate. */
+export function setOutlineWriteSuppressionReader(reader: (ref: string) => boolean): void {
+  suppressionReader = reader;
+}
+
+/** Install the store's authoritative repair-read requester. */
+export function setOutlineRepairRequester(requester: (client: AppwireClientLike, ref: string) => void): void {
+  repairRequester = requester;
+}
+
+export interface OutlineOpen {
+  readonly fence: CacheFence;
+  readonly heldSnapshot?: SnapshotIdentity;
+  readonly model?: ThreadModel;
+  readonly session?: OutlineSession;
+}
+
+/**
+ * Reads the cached outline a first paint may use. The fence is captured with
+ * the rows and re-read before the rows are returned, so a Clear or a deletion
+ * that committed during the lookup discards the open instead of painting rows
+ * the cache no longer authorizes. A stalled lookup yields no open and lets the
+ * network read proceed.
+ */
+export async function openCachedOutline(
+  client: AppwireClientLike | undefined,
+  ref: string,
+  options: { now?: number; stillValid?: () => boolean; threadId?: string } = {},
+): Promise<OutlineOpen | undefined> {
+  if (client === undefined || !outlineProtocolEnabled(client)) return undefined;
+  const port = currentTranscriptCachePort();
+  const hubScope = transcriptCacheHubScope();
+  const captured = await withTimeout(
+    port.getSessionByRef(hubScope, ref),
+    OUTLINE_OPEN_LOOKUP_MS,
+    undefined as { fence: CacheFence; session?: CachedSessionOutline } | undefined,
+  );
+  if (captured === undefined) return undefined;
+  const liveFence = await withTimeout(
+    port.readFence(hubScope, [ref]),
+    OUTLINE_OPEN_LOOKUP_MS,
+    undefined as CacheFence | undefined,
+  );
+  if (liveFence === undefined || !fencesEqual(captured.fence, liveFence)) return undefined;
+  if (options.stillValid?.() === false) return undefined;
+  const cached = captured.session;
+  if (cached === undefined || cached.meta.cachedHeader === undefined) return { fence: captured.fence };
+  const authority = authorityFromMeta(cached.meta);
+  const session = ensureSession({
+    client,
+    ref,
+    fence: captured.fence,
+    authority,
+    cacheKey: cached.meta.cacheKey,
+    requestedRefs: cached.meta.requestedRefs,
+    threadId: options.threadId ?? cached.meta.cachedHeader.threadId,
+    cacheWritten: true,
+    cacheSnapshotLength: cached.meta.snapshotLength,
+    outlineComplete: cached.meta.outlineComplete,
+    ...(cached.meta.oldestOutlinePosition === undefined ? {} : { oldest: cached.meta.oldestOutlinePosition }),
+  });
+  session.authority = authority;
+  session.held = { incarnation: cached.meta.incarnation, length: cached.meta.snapshotLength };
+  const model = cachedModel(cached, options.now ?? Date.now());
+  session.oldest = earliestPosition(model.history?.turns.flatMap((turn) => turn.items) ?? []);
+  return {
+    fence: captured.fence,
+    heldSnapshot: { incarnation: cached.meta.incarnation, length: cached.meta.snapshotLength },
+    model,
+    session,
+  };
+}
+
+function authorityOf(response: ThreadReadResponse): CacheSourceAuthority | undefined {
+  const snapshot = response.snapshot;
+  if (snapshot?.incarnation === undefined) return undefined;
+  return {
+    bootGeneration: response.bootGeneration ?? "",
+    epoch: response.epoch ?? 0,
+    incarnation: snapshot.incarnation,
+    snapshotLength: snapshot.length,
+  };
+}
+
+function authorityFromMeta(meta: CachedSessionMeta): CacheSourceAuthority {
+  return {
+    bootGeneration: meta.bootGeneration,
+    epoch: meta.epoch,
+    incarnation: meta.incarnation,
+    snapshotLength: meta.snapshotLength,
+  };
+}
+
+/** The outline row for one positioned, complete item. */
+function outlineRowOf(item: ItemModel): CachedOutlineItem | undefined {
+  if (item.position === undefined || item.transcriptKey === undefined) return undefined;
+  if (item.ephemeralFlush === true) return undefined;
+  return {
+    transcriptKey: item.transcriptKey,
+    position: item.position,
+    version: item.version ?? 0,
+    item: normalizeItemToOutline(item),
+  };
+}
+
+function outlineItemsOfModel(model: ThreadModel): CachedOutlineItem[] {
+  const rows: CachedOutlineItem[] = [];
+  for (const turn of model.history?.turns ?? []) {
+    for (const item of turn.items) {
+      const row = outlineRowOf(item);
+      if (row !== undefined) rows.push(row);
+    }
+  }
+  return rows;
+}
+
+function turnScalarOf(turn: TurnModel): CachedTurnScalars {
+  const { id: _id, items: _items, ...metadata } = turn;
+  return {
+    turnId: turn.id,
+    ...(turn.version === undefined ? {} : { version: turn.version }),
+    metadata,
+  };
+}
+
+function wireTurnScalarOf(turn: Turn): CachedTurnScalars {
+  const { id: _id, items: _items, ...metadata } = turn;
+  return {
+    turnId: turn.id,
+    ...(turn.version === undefined ? {} : { version: turn.version }),
+    metadata: metadata as CachedTurnScalars["metadata"],
+  };
+}
+
+function displayHeader(model: ThreadModel, ref: string, now: number): NonNullable<CachedSessionMeta["cachedHeader"]> {
+  return {
+    ref,
+    threadId: model.threadId,
+    name: model.name,
+    modelProvider: model.modelProvider,
+    model: model.model,
+    ...(model.imageSessionId === undefined ? {} : { imageSessionId: model.imageSessionId }),
+    ...(model.olderCursor === undefined ? {} : { olderCursor: model.olderCursor }),
+    savedAt: now,
+  };
+}
+
+function metaFor(
+  session: OutlineSession,
+  authority: CacheSourceAuthority,
+  outlineComplete: boolean,
+  oldest: ThreadItemPosition | undefined,
+): CachedSessionMeta {
+  return {
+    cacheKey: session.cacheKey,
+    hubScope: session.hubScope,
+    hostId: session.hubScope,
+    sessionId: session.ref,
+    requestedRefs: session.requestedRefs,
+    resolvedIdentity: {
+      hubScope: session.hubScope,
+      hostId: session.hubScope,
+      sessionId: session.ref,
+      incarnation: authority.incarnation,
+    },
+    incarnation: authority.incarnation,
+    bootGeneration: authority.bootGeneration,
+    epoch: authority.epoch,
+    snapshotLength: authority.snapshotLength,
+    outlineComplete,
+    ...(oldest === undefined ? {} : { oldestOutlinePosition: oldest }),
+    savedAt: Date.now(),
+    accessedAt: Date.now(),
+    outlineBytes: 0,
+    bodyBytes: 0,
+  };
+}
+
+async function putOutlineSafely(write: OutlineCacheWrite): Promise<CacheWriteOutcome> {
+  try {
+    return await currentTranscriptCachePort().putOutline(write);
+  } catch {
+    return "skipped";
+  }
+}
+
+function ensureSession(input: {
+  client: AppwireClientLike;
+  ref: string;
+  fence: CacheFence;
+  authority: CacheSourceAuthority;
+  cacheKey?: string;
+  requestedRefs?: readonly string[];
+  threadId?: string;
+  cacheWritten?: boolean;
+  cacheSnapshotLength?: number;
+  outlineComplete?: boolean;
+  oldest?: ThreadItemPosition;
+}): OutlineSession {
+  const current = sessions.get(input.ref);
+  if (
+    current !== undefined &&
+    current.client === input.client &&
+    current.incarnation === input.authority.incarnation &&
+    (input.cacheKey === undefined || current.cacheKey === input.cacheKey)
+  ) {
+    current.fence = input.fence;
+    current.authority = input.authority;
+    current.held = { incarnation: input.authority.incarnation, length: input.authority.snapshotLength };
+    current.cacheWritten = input.cacheWritten ?? current.cacheWritten;
+    current.cacheSnapshotLength = input.cacheSnapshotLength ?? current.cacheSnapshotLength;
+    current.outlineComplete = input.outlineComplete ?? current.outlineComplete;
+    current.oldest = input.oldest ?? current.oldest;
+    return current;
+  }
+  current?.hydrator.close();
+  const hubScope = transcriptCacheHubScope();
+  const cacheKey = input.cacheKey ?? outlineCacheKey(hubScope, input.ref, input.authority.incarnation);
+  const admissionOwner = {};
+  const hydrator = new BodyHydrator({
+    client: input.client,
+    incarnation: input.authority.incarnation,
+    threadId: input.threadId,
+    ref: input.ref,
+    port: currentTranscriptCachePort(),
+    hubScope,
+    cacheKey,
+    requestedRefs: input.requestedRefs ?? [input.ref],
+    admission: sharedAdmission(),
+    admissionOwner,
+  });
+  const session: OutlineSession = {
+    client: input.client,
+    ref: input.ref,
+    hubScope,
+    cacheKey,
+    incarnation: input.authority.incarnation,
+    requestedRefs: input.requestedRefs ?? [input.ref],
+    threadId: input.threadId,
+    fence: input.fence,
+    held: { incarnation: input.authority.incarnation, length: input.authority.snapshotLength },
+    authority: input.authority,
+    cacheWritten: input.cacheWritten ?? false,
+    cacheSnapshotLength: input.cacheSnapshotLength ?? 0,
+    outlineComplete: input.outlineComplete ?? true,
+    oldest: input.oldest,
+    hydrator,
+    admission: sharedAdmission(),
+    admissionOwner,
+    pending: {
+      items: new Map(),
+      turns: new Map(),
+      authority: input.authority,
+      timer: undefined,
+    },
+    paused: false,
+  };
+  sessions.set(input.ref, session);
+  return session;
+}
+
+/** The hydrator a session's panes render with, if one has been opened. */
+export function outlineHydratorFor(ref: string): BodyHydrator | undefined {
+  return sessions.get(ref)?.hydrator;
+}
+
+/** Test-only: the live session record for a ref. */
+export function outlineSessionForTests(ref: string): OutlineSession | undefined {
+  return sessions.get(ref);
+}
+
+function releaseLivePins(session: OutlineSession, items: Iterable<ItemModel>): void {
+  for (const item of items) {
+    if (item.transcriptKey !== undefined) session.hydrator.unpin("liveWrite", item.transcriptKey);
+  }
+}
+
+function clearPendingLive(pending: PendingLive): void {
+  if (pending.timer !== undefined) {
+    clearTimeout(pending.timer);
+    pending.timer = undefined;
+  }
+  pending.items.clear();
+  pending.turns.clear();
+}
+
+function scheduleLiveWrite(session: OutlineSession): void {
+  if (session.pending.timer !== undefined) return;
+  session.pending.timer = setTimeout(() => {
+    session.pending.timer = undefined;
+    void flushLiveWrite(session);
+  }, OUTLINE_LIVE_WRITE_DEBOUNCE_MS);
+}
+
+/**
+ * Writes one coalesced live batch, or drops it when writes are suppressed. A
+ * predecessor gap suspends later live writes until an authoritative read
+ * repairs the cache, while live frames keep publishing in memory.
+ */
+export function flushLiveWrite(session: OutlineSession): Promise<CacheWriteOutcome> {
+  return trackWrite(flushLiveWriteNow(session));
+}
+
+async function flushLiveWriteNow(session: OutlineSession): Promise<CacheWriteOutcome> {
+  const pending = session.pending;
+  const drop = (): CacheWriteOutcome => {
+    releaseLivePins(session, pending.items.values());
+    clearPendingLive(pending);
+    return "skipped";
+  };
+  if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) return drop();
+  if (pending.items.size === 0 && pending.turns.size === 0) return "applied";
+  const items = [...pending.items.values()];
+  const turns = [...pending.turns.values()];
+  const write: OutlineCacheWrite = {
+    hubScope: session.hubScope,
+    cacheKey: session.cacheKey,
+    mode: "delta",
+    fence: session.fence,
+    sourceAuthority: pending.authority,
+    baseSnapshotLength: session.cacheSnapshotLength,
+    meta: metaFor(session, pending.authority, session.outlineComplete, session.oldest),
+    items: items.flatMap((item) => {
+      const row = outlineRowOf(item);
+      return row === undefined ? [] : [row];
+    }),
+    turns,
+  };
+  clearPendingLive(pending);
+  let outcome: CacheWriteOutcome;
+  try {
+    outcome = await currentTranscriptCachePort().putOutline(write);
+  } catch {
+    outcome = "skipped";
+  }
+  releaseLivePins(session, items);
+  if (outcome === "applied") {
+    session.cacheSnapshotLength = pending.authority.snapshotLength;
+    session.held = { incarnation: pending.authority.incarnation, length: pending.authority.snapshotLength };
+    if (items.length > 0) await putLiveBodies(session, items);
+    return outcome;
+  }
+  if (outcome === "predecessor-gap") {
+    session.paused = true;
+    repairRequester?.(session.client, session.ref);
+  }
+  return outcome;
+}
+
+async function putLiveBodies(session: OutlineSession, items: readonly ItemModel[]): Promise<void> {
+  const bodies: CachedItemBody[] = [];
+  for (const item of items) {
+    if (item.transcriptKey === undefined) continue;
+    bodies.push({
+      transcriptKey: item.transcriptKey,
+      version: item.version ?? 0,
+      item,
+      encodedBytes: encoder.encode(JSON.stringify(item)).byteLength,
+      accessedAt: Date.now(),
+    });
+  }
+  const bounded = bodies.slice(0, BODY_HYDRATOR_MAX_BATCH);
+  if (bounded.length === 0) return;
+  const retained = bounded.map((body) => ({ key: body.item as object, bytes: body.encodedBytes }));
+  if (!session.admission.retain(retained, session.admissionOwner, "background")) return;
+  try {
+    await currentTranscriptCachePort().putBodies(
+      session.hubScope,
+      session.cacheKey,
+      bounded,
+      session.fence,
+      session.requestedRefs,
+    );
+  } finally {
+    session.admission.release(retained, session.admissionOwner);
+  }
+}
+
+/** The cache rows a delta response names. */
+function deltaItemCount(response: ThreadReadResponse): number {
+  let count = 0;
+  for (const turn of response.thread.turns ?? []) count += (turn.items ?? []).length;
+  for (const turn of response.changes?.turns ?? []) count += (turn.items ?? []).length;
+  return count;
+}
+
+/** True when a delta repeats no rows and only confirms the held snapshot. */
+export function isEmptyDelta(response: ThreadReadResponse): boolean {
+  return response.deltaOnly === true && deltaItemCount(response) === 0;
+}
+
+export interface OutlineCommit {
+  readonly session: OutlineSession;
+  readonly outcome: CacheWriteOutcome;
+}
+
+/**
+ * Applies one accepted read to the cache: an empty delta confirms in place, a
+ * non-empty delta merges from the committed outline, and a replaced or first
+ * history writes a fresh outline. Saved-index fallbacks stay in memory and
+ * never overwrite session metadata.
+ */
+export interface OutlineCommitInput {
+  client: AppwireClientLike;
+  ref: string;
+  model: ThreadModel;
+  response: ThreadReadResponse;
+  fence: CacheFence;
+  cachedKey?: string;
+  requestedRefs?: readonly string[];
+  stillValid?: () => boolean;
+}
+
+/** Applies one accepted read to the cache; the caller may fire and forget. */
+export function commitOutlineRead(input: OutlineCommitInput): Promise<OutlineCommit | undefined> {
+  return trackWrite(commitOutlineReadNow(input));
+}
+
+async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineCommit | undefined> {
+  if (!outlineProtocolEnabled(input.client)) return undefined;
+  const authority = authorityOf(input.response);
+  if (authority === undefined) return undefined;
+  if (historyFallback(input.response)) return undefined;
+  if (input.stillValid?.() === false) return undefined;
+  const existing = sessions.get(input.ref);
+  const session = ensureSession({
+    client: input.client,
+    ref: input.ref,
+    fence: input.fence,
+    authority,
+    ...(input.cachedKey === undefined ? {} : { cacheKey: input.cachedKey }),
+    ...(input.requestedRefs === undefined ? {} : { requestedRefs: input.requestedRefs }),
+    threadId: input.model.threadId,
+    cacheWritten: input.cachedKey !== undefined,
+    cacheSnapshotLength: input.cachedKey === undefined ? 0 : existing?.cacheSnapshotLength,
+  });
+  session.authority = authority;
+  session.held = { incarnation: authority.incarnation, length: authority.snapshotLength };
+  session.outlineComplete = input.response.olderCursor === undefined;
+  const items = outlineItemsOfModel(input.model);
+  session.oldest = earliestPosition(items.map((row) => row.item));
+
+  if (input.response.deltaOnly === true) {
+    if (isEmptyDelta(input.response)) return { session, outcome: "applied" };
+    if (!session.cacheWritten) return { session, outcome: "session-missing" };
+    const write: OutlineCacheWrite = {
+      hubScope: session.hubScope,
+      cacheKey: session.cacheKey,
+      mode: "delta",
+      fence: session.fence,
+      sourceAuthority: authority,
+      baseSnapshotLength: session.cacheSnapshotLength,
+      meta: metaFor(session, authority, session.outlineComplete, session.oldest),
+      items,
+      turns: (input.model.history?.turns ?? []).map(turnScalarOf),
+    };
+    const outcome = await putOutlineSafely(write);
+    if (outcome === "applied") {
+      session.cacheSnapshotLength = authority.snapshotLength;
+      session.paused = false;
+    }
+    if (outcome === "predecessor-gap") {
+      session.paused = true;
+      repairRequester?.(session.client, session.ref);
+    }
+    return { session, outcome };
+  }
+  const replace: OutlineCacheWrite = {
+    hubScope: session.hubScope,
+    cacheKey: session.cacheKey,
+    mode: "replace",
+    fence: session.fence,
+    sourceAuthority: authority,
+    meta: {
+      ...metaFor(session, authority, session.outlineComplete, session.oldest),
+      cachedHeader: displayHeader(input.model, input.ref, Date.now()),
+    },
+    items,
+    turns: (input.model.history?.turns ?? []).map(turnScalarOf),
+  };
+  const outcome = await putOutlineSafely(replace);
+  if (outcome === "applied") {
+    session.cacheWritten = true;
+    session.cacheSnapshotLength = authority.snapshotLength;
+    session.incarnation = authority.incarnation;
+    session.paused = false;
+  }
+  return { session, outcome };
+}
+
+/**
+ * Normalizes the recorded history an outline session holds and captures each
+ * complete body in the hydrator. Display turns are normalized too, so every
+ * consumer sees outline granularity until a body is layered back at render.
+ */
+export function captureOutlineHistory(
+  ref: string,
+  model: ThreadModel,
+  previous?: ThreadModel,
+  queueLiveWrites = false,
+): ThreadModel {
+  const session = sessions.get(ref);
+  if (session === undefined || model.history === undefined) return model;
+  const previousVersions = new Map<string, number>();
+  const previousTurnVersions = new Map<string, number>();
+  for (const turn of previous?.history?.turns ?? []) {
+    previousTurnVersions.set(turn.id, turn.version ?? 0);
+    for (const item of turn.items) {
+      if (item.transcriptKey !== undefined) previousVersions.set(item.transcriptKey, item.version ?? 0);
+    }
+  }
+  const isNew = (item: ItemModel): boolean =>
+    item.transcriptKey !== undefined && (previousVersions.get(item.transcriptKey) ?? -1) < (item.version ?? 0);
+  const normalized = new Map<string, ItemModel>();
+  let changed = false;
+  const turns = model.history.turns.map((turn) => {
+    let turnChanged = false;
+    const items = turn.items.map((item) => {
+      if (item.transcriptKey !== undefined && item.ephemeralFlush !== true) {
+        session.hydrator.remember([item], { pin: "liveWrite" });
+        if (queueLiveWrites && item.position !== undefined && isNew(item)) {
+          session.pending.items.set(item.transcriptKey, item);
+        }
+      }
+      const outline = normalizeItemToOutline(item);
+      if (outline !== item) turnChanged = true;
+      if (item.transcriptKey !== undefined) normalized.set(item.transcriptKey, outline);
+      return outline;
+    });
+    if (turnChanged) changed = true;
+    if (
+      queueLiveWrites &&
+      ((previousTurnVersions.get(turn.id) ?? -1) < (turn.version ?? 0) || (turnChanged && previous !== undefined))
+    ) {
+      session.pending.turns.set(turn.id, turnScalarOf(turn));
+    }
+    return turnChanged ? { ...turn, items } : turn;
+  });
+  const history: HistoryState = changed ? { ...model.history, turns } : model.history;
+  const display = changed
+    ? model.turns.map((turn) => {
+        let turnChanged = false;
+        const items = turn.items.map((item) => {
+          const outline = item.transcriptKey === undefined ? undefined : normalized.get(item.transcriptKey);
+          if (outline === undefined || outline === item) return item;
+          turnChanged = true;
+          return outline;
+        });
+        return turnChanged ? { ...turn, items } : turn;
+      })
+    : model.turns;
+  if (queueLiveWrites && history.incarnation !== undefined) {
+    session.pending.authority = {
+      bootGeneration: history.bootGeneration,
+      epoch: history.epoch,
+      incarnation: history.incarnation,
+      snapshotLength: history.length,
+    };
+  }
+  if (queueLiveWrites && (session.pending.items.size > 0 || session.pending.turns.size > 0)) scheduleLiveWrite(session);
+  return changed ? { ...model, history, turns: display } : model;
+}
+
+/** The midpoint below which the reader wants the next older outline chunk. */
+export function shouldPrefetchOlderOutline(input: {
+  outlineComplete: boolean;
+  oldest: ThreadItemPosition | undefined;
+  newest: ThreadItemPosition | undefined;
+  firstVisible: ThreadItemPosition | undefined;
+}): boolean {
+  if (input.outlineComplete) return false;
+  if (input.oldest === undefined || input.newest === undefined || input.firstVisible === undefined) return false;
+  const midpoint = {
+    entry: Math.floor((input.oldest.entry + input.newest.entry) / 2),
+    item: Math.floor((input.oldest.item + input.newest.item) / 2),
+  };
+  return comparePositions(input.firstVisible, midpoint) <= 0;
+}
+
+/** Reads and stores the next older outline chunk. */
+export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Promise<CacheWriteOutcome | undefined> {
+  const session = sessions.get(ref);
+  if (session === undefined || session.outlineComplete || session.oldest === undefined) return undefined;
+  if (suppressionReader(ref)) return undefined;
+  const response = await session.client.request("thread/read", {
+    ref,
+    includeTurns: true,
+    itemsView: "outline",
+    itemLimit: OUTLINE_ITEM_LIMIT,
+    fetchCursor: cursor,
+  });
+  const authority = authorityOf(response);
+  if (authority === undefined) return undefined;
+  const turns = response.thread.turns ?? [];
+  const items: ItemModel[] = [];
+  for (const turn of turns) {
+    for (const item of turn.items ?? []) items.push(wireItemToModel(item));
+  }
+  if (items.length === 0) {
+    session.outlineComplete = true;
+    return "applied";
+  }
+  const write: OutlineCacheWrite = {
+    hubScope: session.hubScope,
+    cacheKey: session.cacheKey,
+    mode: "prepend",
+    fence: session.fence,
+    sourceAuthority: authority,
+    expectedOldestPosition: session.oldest,
+    pageSnapshotLength: response.snapshot?.length ?? 0,
+    meta: metaFor(session, authority, response.olderCursor === undefined, session.oldest),
+    items: items.flatMap((item) => {
+      const row = outlineRowOf(item);
+      return row === undefined ? [] : [row];
+    }),
+    turns: turns.map(wireTurnScalarOf),
+  };
+  const outcome = await currentTranscriptCachePort().putOutline(write);
+  if (outcome === "applied") {
+    session.outlineComplete = response.olderCursor === undefined;
+    session.oldest = earliestPosition(items);
+  }
+  return outcome;
+}
+
+/** True when a delta response answers history this client no longer holds. */
+export function outlineDeltaDiscarded(held: HistoryState | undefined, response: ThreadReadResponse): boolean {
+  if (held === undefined) return false;
+  if (response.deltaOnly !== true && response.replacedHeldHistory !== true) return false;
+  return readDisposition(held, response) === "discard";
+}
+
+/** Hydrates a pending ask_user call whose body the outline omitted. */
+export function hydrateOmittedAskUser(ref: string, model: ThreadModel): void {
+  const session = sessions.get(ref);
+  if (session === undefined || model.askPending !== true) return;
+  const omitted: ItemModel[] = [];
+  for (const turn of model.history?.turns ?? []) {
+    for (const item of turn.items) {
+      if (item.type !== "ask_user" || item.bodyOmitted !== true) continue;
+      if (item.transcriptKey !== undefined && session.hydrator.bodyFor(item) !== undefined) continue;
+      omitted.push(item);
+    }
+  }
+  if (omitted.length === 0) return;
+  session.hydrator.requestItems(omitted, "visible");
+}
+
+/** Clears the whole cache, bumping the durable epoch. */
+export async function clearOutlineCache(): Promise<{ committed: boolean; epoch: number }> {
+  for (const session of sessions.values()) {
+    session.paused = true;
+    clearPendingLive(session.pending);
+  }
+  return currentTranscriptCachePort().clear(transcriptCacheHubScope());
+}
+
+/** Counts the sessions the cache stores. */
+export async function countOutlineCache(): Promise<number | undefined> {
+  return currentTranscriptCachePort().count(transcriptCacheHubScope());
+}
+
+/** Subscribes to cross-tab cache writes. */
+export function subscribeOutlineCacheWrites(listener: () => void): () => void {
+  if (!transcriptCachePortInUse()) return () => {};
+  try {
+    return currentTranscriptCachePort().subscribeWrites(listener);
+  } catch {
+    // A runtime without IndexedDB has no durable outline cache to follow.
+    return () => {};
+  }
+}
+
+/** Deletes every stored incarnation of the given refs. */
+export async function deleteOutlineCacheRefs(refs: readonly string[]): Promise<void> {
+  for (const ref of refs) {
+    const session = sessions.get(ref);
+    if (session !== undefined) {
+      session.paused = true;
+      clearPendingLive(session.pending);
+    }
+  }
+  await currentTranscriptCachePort().deleteSessionsByRefs(transcriptCacheHubScope(), refs);
+}
+
+/** Resumes live delta commits after an authoritative read repaired the cache. */
+export function resumeOutlineLiveWrites(ref: string): void {
+  const session = sessions.get(ref);
+  if (session !== undefined) session.paused = false;
+}
+
+/** Test-only: clears sessions, admission, port, and installed hooks. */
+export function resetOutlineTranscriptSyncForTests(): void {
+  for (const session of sessions.values()) {
+    clearPendingLive(session.pending);
+    session.hydrator.close();
+  }
+  sessions.clear();
+  admission = undefined;
+  repairRequester = undefined;
+  suppressionReader = () => false;
+  portInstance?.close();
+  portInstance = undefined;
+  portFactory = () => new IndexedDBTranscriptCachePort();
+}

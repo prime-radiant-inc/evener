@@ -27,7 +27,7 @@ import { workspaceStore } from "../../shell/workspace";
 import { controlsFor, recoveryFence } from "../../stores/liveControls";
 import { usePrefsStore } from "../../stores/prefs";
 import { ownerRetainedRef } from "../../stores/recoveryFence";
-import { threadsStore, useThreadsStore } from "../../stores/threads";
+import { threadsStore, useOutlineHydrator, useThreadsStore } from "../../stores/threads";
 import { transcriptDisplayStore, useTranscriptDisplayStore } from "../../stores/transcriptDisplay";
 import { useThreadClaim } from "../../stores/useThreadModel";
 import { Button, Cadence, EmptyState, InlineNotice, type VirtualListHandle, VisuallyHidden } from "../../widgets";
@@ -646,6 +646,7 @@ function LiveConversationBody({
   }, [attentionMounted, attentionOwner, attentionController]);
 
   const showColdStartSkeleton = useColdStartSkeleton(ref, model);
+  const hydrator = useOutlineHydrator(ref);
 
   // A deleted ref never hydrates a fresh model and its cached snapshot is
   // stale: the seat's deleted face outranks anything this body could render.
@@ -695,6 +696,7 @@ function LiveConversationBody({
       />
       <TranscriptBody
         model={model}
+        hydrator={hydrator}
         config={displayConfig}
         preparedView={preparedView}
         surface="live"

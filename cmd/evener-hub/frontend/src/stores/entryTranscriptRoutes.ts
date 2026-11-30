@@ -12,6 +12,7 @@ import {
   threadModelFromCache,
 } from "@evener/appwire-client";
 import { type CacheLifetime, observedCacheEpoch } from "./cacheLifetime";
+import { captureOutlineHistory } from "./outlineTranscriptSync";
 import {
   entryHistoryKey,
   SESSION_CACHE_DATABASE_NAME,
@@ -501,10 +502,13 @@ export function publishEntryTranscriptModel(ref: string): void {
   if (!fixture || fixture.ref !== ref || fixture.clearInert) return;
   const displayed = displayedEntryTranscriptSnapshot(fixture);
   if (!displayed) return;
-  routeHost().putThreadModel(
-    ref,
-    isEntryTranscriptBackgroundOnly(ref) ? pruneBackgroundHistoryBodies(displayed) : heldOpeningDisplay(ref, displayed),
-  );
+  const model = isEntryTranscriptBackgroundOnly(ref)
+    ? pruneBackgroundHistoryBodies(displayed)
+    : heldOpeningDisplay(ref, displayed);
+  // A repository-owned history frame is still an outline session's only live
+  // input: normalize its recorded rows and feed complete bodies to the
+  // hydrator exactly as the ordinary store fold does.
+  routeHost().putThreadModel(ref, captureOutlineHistory(ref, model, store().getState().threads.get(ref), true));
 }
 
 function displayedEntryTranscriptSnapshot(fixture: EntryTranscriptRoute): ThreadModel | undefined {
