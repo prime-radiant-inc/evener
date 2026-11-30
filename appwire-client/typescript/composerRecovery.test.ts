@@ -851,3 +851,66 @@ test("detaching a current [image 1] for an incoming literal skips a sibling curr
   ]);
   expect(merged.text).toBe("[image 3] and [file 2]\n\nunrecorded [image 1]");
 });
+
+test("preserves original attachment markers with gaps when merging into an empty composer and renumbers only collisions", () => {
+  // Empty composer recovering a message whose only attachment is numbered 2
+  // (e.g. tile 1 was removed before send) keeps marker 2 intact.
+  const recoveredGap = recoverMutationComposition(
+    mutationRecord(
+      [
+        { type: "text", text: "see (attached file 2: notes.pdf)" },
+        { type: "file", mediaType: "application/pdf", name: "notes.pdf", metadata: { marker: "2" } },
+      ],
+      {
+        composerText: "see [file 2]",
+        attachments: [
+          {
+            presentationId: "presentation-notes.pdf",
+            marker: 2,
+            name: "notes.pdf",
+            mediaType: "application/pdf",
+            kind: "file",
+          },
+        ],
+      },
+    ),
+  );
+  const intoEmpty = mergeComposerCompositions(
+    { text: "", attachments: [], skillNames: [], commandNames: [] },
+    recoveredGap,
+  );
+  expect(intoEmpty.text).toBe("see [file 2]");
+  expect(intoEmpty.attachments.map((item) => [item.kind ?? "image", item.marker])).toEqual([["file", 2]]);
+
+  // When destination already holds [image 1], recovered [image 1] collides and
+  // moves to 3 while non-colliding recovered [file 2] keeps 2 without cascading.
+  const current: ComposerComposition<InputAttachment> = {
+    text: "draft [image 1]",
+    attachments: [{ marker: 1, kind: "image", mediaType: "image/png", data: "CURRENT", name: "cur.png" }],
+    skillNames: [],
+    commandNames: [],
+  };
+  const recoveredMixed = recoverMutationComposition(
+    mutationRecord(
+      [
+        { type: "text", text: "old [image 1] and [file 2]" },
+        { type: "image", mediaType: "image/png", name: "old.png", data: "OLD_IMG", metadata: { marker: "1" } },
+        { type: "file", mediaType: "application/pdf", name: "old.pdf", metadata: { marker: "2" } },
+      ],
+      {
+        composerText: "old [image 1] and [file 2]",
+        attachments: [
+          { presentationId: "p-img", marker: 1, name: "old.png", mediaType: "image/png", kind: "image" },
+          { presentationId: "p-pdf", marker: 2, name: "old.pdf", mediaType: "application/pdf", kind: "file" },
+        ],
+      },
+    ),
+  );
+  const intoOccupied = mergeComposerCompositions(current, recoveredMixed);
+  expect(intoOccupied.attachments.map((item) => [item.kind ?? "image", item.marker])).toEqual([
+    ["image", 1],
+    ["image", 3],
+    ["file", 2],
+  ]);
+  expect(intoOccupied.text).toBe("draft [image 1]\n\nold [image 3] and [file 2]");
+});

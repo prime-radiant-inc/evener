@@ -792,7 +792,7 @@ test.each(["confirmation", "restoration"] as const)(
 		if (phase === "confirmation") await reconcileEditedResends(f.runtime, key, f.document);
 		else f.document.restoreParked(before.parkedCompositions?.[0]?.id ?? "");
 		expect(f.document.getSnapshot().record.unconfirmed).toBeNull();
-		expect(f.document.getSnapshot().record.draft).toBe(phase === "confirmation" ? "latest" : "[image 1] /skill");
+		expect(f.document.getSnapshot().record.draft).toBe(phase === "confirmation" ? "latest" : "[image 9] /skill");
 		expect(f.document.getSnapshot().record.recoveryResendAcks).toBeUndefined();
 		expect(f.client.calls).toEqual([]);
 	},
@@ -995,7 +995,7 @@ test.each(["image", "skill", "command"] as const)(
 		expect(rows[0].clientMutationId).not.toBe(id);
 		expect(rows[0].payload.input).toEqual(
 			kind === "image"
-				? [{ type: "image", mediaType: "image/png", name: "source.png", data: "AP8H", metadata: { marker: "1" } }]
+				? [{ type: "image", mediaType: "image/png", name: "source.png", data: "AP8H", metadata: { marker: "9" } }]
 				: [{ type: kind, name: "selected" }],
 		);
 		expect(f.calls).toEqual([]);

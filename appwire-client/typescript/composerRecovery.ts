@@ -512,6 +512,18 @@ export function mergeComposerCompositions<A extends { marker: number; kind?: Att
   // number, because the web UI keys tiles by kind and number together.
   const spentNumbers = new Set<number>([...kindMarkers(used, "image"), ...kindMarkers(used, "file")]);
   const recoveredMapping = new Map<string, number>();
+  // Preserve each recovered attachment's original marker whenever it does not
+  // collide with the destination draft or an earlier recovered attachment, so
+  // editing a delivery-uncertain row with a gap in its numbering keeps the
+  // same composition and original clientMutationId on unchanged resend.
+  for (const attachment of recovered.attachments) {
+    const key = attachmentMarkerKey(attachment.kind, attachment.marker);
+    if (recoveredMapping.has(key)) continue;
+    if (Number.isInteger(attachment.marker) && attachment.marker >= 1 && !spentNumbers.has(attachment.marker)) {
+      spentNumbers.add(attachment.marker);
+      recoveredMapping.set(key, attachment.marker);
+    }
+  }
   const recoveredAttachments = recovered.attachments.map((attachment) => {
     const key = attachmentMarkerKey(attachment.kind, attachment.marker);
     let marker = recoveredMapping.get(key);

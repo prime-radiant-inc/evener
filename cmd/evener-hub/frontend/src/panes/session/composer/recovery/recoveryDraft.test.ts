@@ -255,7 +255,7 @@ test("a legacy literal remains unbound after pending-tile conversion and merge",
   const encoded = buildComposerInput(merged.text, settled);
 
   expect(merged.text).toBe(`current [image 2]\n\n${legacyText}`);
-  expect(merged.attachments.map((attachment) => attachment.marker)).toEqual([2, 3]);
+  expect(merged.attachments.map((attachment) => attachment.marker)).toEqual([2, 7]);
   expect(merged.attachments.every((attachment) => !attachment.pending)).toBe(true);
   expect(settled).toHaveLength(merged.attachments.length);
   expect(encoded.find((item) => item.type === "text")?.text).toContain(legacyText);

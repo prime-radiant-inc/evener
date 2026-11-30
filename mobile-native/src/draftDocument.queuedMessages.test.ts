@@ -96,7 +96,7 @@ it("appends complete composition beside current work and deduplicates exact IDs 
 	expect(document.appendEditedRecovery(recovery("source-b"))).toBe("restored");
 	reopen();
 	expect(document.getSnapshot().record).toMatchObject({
-		draft: "[image 1] here\n\n[image 2] tail\n\n[image 3] tail",
+		draft: "[image 1] here\n\n[image 9] tail\n\n[image 2] tail",
 		composer: {
 			recoveryIds: ["source-a", "source-b"],
 			skillNames: ["current-skill", "recovered-skill"],
@@ -110,8 +110,8 @@ it("appends complete composition beside current work and deduplicates exact IDs 
 	});
 	expect(document.imagePreviews().map(({ marker, data }) => [marker, data])).toEqual([
 		[1, "AQID"],
+		[9, "AP8H"],
 		[2, "AP8H"],
-		[3, "AP8H"],
 	]);
 });
 
@@ -396,7 +396,7 @@ it("captures full original context and exact source set, preserving newer recove
 		expect(context).toEqual({
 			draftCaptureToken: "draft-capture-1",
 			composer: {
-				text: "[image 1] tail\n\n[image 2] tail",
+				text: "[image 9] tail\n\n[image 1] tail",
 				attachments: images,
 				skillNames: ["recovered-skill"],
 				commandNames: ["recovered-command"],
@@ -410,8 +410,8 @@ it("captures full original context and exact source set, preserving newer recove
 		expect(repository.read(destination).unconfirmedCaptureToken).toBe(context.draftCaptureToken);
 		expect(text).toBe(context.composer?.text);
 		expect(images.map((i) => [i.marker, i.data])).toEqual([
+			[9, "AP8H"],
 			[1, "AP8H"],
-			[2, "AP8H"],
 		]);
 		return true;
 	});
@@ -582,7 +582,7 @@ it("restores only the parked composition beside an unconfirmed send", async () =
 
 	document.restoreParked(document.getSnapshot().record.parkedCompositions?.[0]?.id ?? "");
 	expect(document.getSnapshot().record).toMatchObject({
-		draft: "[image 1] tail",
+		draft: "[image 9] tail",
 		unconfirmed: "/goal one",
 		composer: { recoveryIds: ["source-a"] },
 	});
@@ -642,7 +642,7 @@ it("keeps every park and its ownership across repeated replacements", () => {
 	expect(document.getSnapshot().record).toMatchObject({
 		draft: "/goal two",
 		parkedCompositions: [
-			{ text: "[image 1] tail", composer: { recoveryIds: ["source-a"] } },
+			{ text: "[image 9] tail", composer: { recoveryIds: ["source-a"] } },
 			{ text: "/goal one\n\nB work", composer: { recoveryIds: ["source-b"] } },
 		],
 	});
@@ -852,7 +852,9 @@ it("retains actual mutation recovery rows through failed and successful append u
 });
 
 it("remaps recovered multi-digit markers and UTF-16 mention offsets without changing original bytes", () => {
-	document.edit("😀");
+	// Occupy marker 12 in the destination draft so recovered [image 12] collides
+	// and remaps to [image 1], shifting the UTF-16 mention offset by -1.
+	document.edit("😀 [image 12]");
 	expect(
 		document.appendEditedRecovery(
 			recovery("wide", {
@@ -863,9 +865,9 @@ it("remaps recovered multi-digit markers and UTF-16 mention offsets without chan
 		),
 	).toBe("restored");
 	reopen();
-	expect(document.getSnapshot().record.draft).toBe("😀\n\n[image 1] tail");
+	expect(document.getSnapshot().record.draft).toBe("😀 [image 12]\n\n[image 1] tail");
 	expect(document.getSnapshot().record.composer?.mentions).toEqual([
-		{ kind: "skill", name: "recovered-skill", offset: 14 },
+		{ kind: "skill", name: "recovered-skill", offset: 25 },
 	]);
 	expect(document.imagePreviews()[0]).toEqual({ marker: 1, name: "photo.png", mediaType: "image/png", data: "AP8H" });
 });

@@ -1012,7 +1012,7 @@ it("actual screen sends image-only work and preserves newer typing during receip
 	await settle();
 	expect(f.document.getSnapshot().record.draft).toBe("newer typing");
 	expect((await f.runtime.read(f.targetKey)).outbox[0].payload.input).toEqual([
-		{ type: "image", mediaType: "image/png", name: "only.png", data: "AP8H", metadata: { marker: "1" } },
+		{ type: "image", mediaType: "image/png", name: "only.png", data: "AP8H", metadata: { marker: "4" } },
 	]);
 	expect((await f.runtime.read(f.targetKey)).recovery).toEqual([]);
 });
@@ -1333,12 +1333,12 @@ it.each(["offline", "online", "command"])(
 		const expected = [
 			{
 				type: "text",
-				text: mode === "command" ? "/skill" : "/skill (attached image 1: original.png)",
+				text: mode === "command" ? "/skill" : "/skill (attached image 7: original.png)",
 				mentions: [{ kind: "skill", name: "skill", offset: 0 }],
 			},
 			...(mode === "command"
 				? []
-				: [{ type: "image", name: "original.png", mediaType: "image/png", data: "AP8H", metadata: { marker: "1" } }]),
+				: [{ type: "image", name: "original.png", mediaType: "image/png", data: "AP8H", metadata: { marker: "7" } }]),
 			{ type: "skill", name: "skill" },
 			{ type: "command", name: "command" },
 		];
@@ -1744,12 +1744,12 @@ it.each([false, true])("nativeQueuedControlsPreserveAndResendOnce held=%s", asyn
 	expect(f.document.getSnapshot().record.composer?.recoveryIds).toEqual([first]);
 	await f.refresh("sheet");
 	await f.choose(removed, "cancel");
-	const expectedPreservedDraft = "existing\n\nsame [image 1] /skill";
+	const expectedPreservedDraft = "existing\n\nsame [image 7] /skill";
 	await f.reopen();
 	expect(await f.runtime.storage.getOutbox(removed)).toBeUndefined();
 	expect(f.document.getSnapshot().record.draft).toBe(expectedPreservedDraft);
 	expect(f.repository.imageInputs(f.destination, f.document.getSnapshot().record.images ?? [])).toMatchObject([
-		{ data: "AP8H", name: "source.png", marker: 1 },
+		{ data: "AP8H", name: "source.png", marker: 7 },
 	]);
 	const client = new FakeClient("ready");
 	client.on(
@@ -1822,8 +1822,8 @@ it.each([false, true])("nativeQueuedControlsPreserveAndResendOnce held=%s", asyn
 			client.calls.filter((c) => c.method === "turn/start").map((c) => (c.params as { input: unknown }).input),
 		).toEqual([
 			[
-				{ type: "text", text: "existing\n\nsame (attached image 1: source.png) /skill" },
-				{ type: "image", name: "source.png", mediaType: "image/png", data: "AP8H", metadata: { marker: "1" } },
+				{ type: "text", text: "existing\n\nsame (attached image 7: source.png) /skill" },
+				{ type: "image", name: "source.png", mediaType: "image/png", data: "AP8H", metadata: { marker: "7" } },
 				{ type: "skill", name: "skill" },
 				{ type: "command", name: "command" },
 			],

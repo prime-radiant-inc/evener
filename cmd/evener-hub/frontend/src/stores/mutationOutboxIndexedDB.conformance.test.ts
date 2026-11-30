@@ -5,6 +5,11 @@
 // fake-indexeddb, the same contracts the native expo-sqlite adapter runs
 // (mobile-native/src/mutationOutboxStorage.conformance.test.ts). One set of
 // contracts, two hosts.
+import {
+  buildDehydratedComposerInput,
+  mergeComposerCompositions,
+  recoverMutationComposition,
+} from "@evener/appwire-client";
 import { describeMutationOutboxStorage } from "@evener/appwire-client/testing/mutationOutboxStorageConformance";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, expect, test } from "vitest";
@@ -404,4 +409,75 @@ test("a resend rewrites attachmentRefId to the fresh presentation ids it stages"
   expect(presentationId).not.toBe("old-presentation");
   const input = replay.payload.input as Array<{ metadata?: { attachmentRefId?: string } }>;
   expect(input[0]?.metadata?.attachmentRefId).toBe(presentationId);
+});
+
+test("editing and resending a delivery-uncertain message with a marker gap keeps its original wire clientMutationId", async () => {
+  const storage = extraStorage();
+  const staged = {
+    presentationId: "gap-presentation",
+    marker: 2,
+    kind: "file" as const,
+    name: "notes.pdf",
+    mediaType: "application/pdf",
+    size: 3,
+    contentSha: "sha-gap",
+    blob: new Blob([new Uint8Array([1, 2, 3])], { type: "application/pdf" }),
+  };
+  const originalInput = buildDehydratedComposerInput("see [file 2]", [
+    {
+      marker: staged.marker,
+      kind: staged.kind,
+      name: staged.name,
+      mediaType: staged.mediaType,
+      size: staged.size,
+      contentSha: staged.contentSha,
+      attachmentRefId: staged.presentationId,
+    },
+  ]);
+  const original = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    method: "turn/start",
+    payload: { ref: "ref_a", input: originalInput },
+    attachments: [staged],
+    optimisticDisplay: { method: "turn/start", input: originalInput },
+    composerText: "see [file 2]",
+  });
+  await storage.transferToRecovery(original.clientMutationId, "rejected", undefined, {
+    wireDeliveryUncertain: true,
+  });
+  const recovery = await storage.getRecovery(original.clientMutationId);
+  if (!recovery) throw new Error("missing recovery");
+
+  // Edit into an empty composer and send unchanged: marker 2 stays 2, so the
+  // wire payload inherits the original clientMutationId for deduplication.
+  const merged = mergeComposerCompositions(
+    { text: "", attachments: [], skillNames: [], commandNames: [] },
+    recoverMutationComposition(recovery),
+  );
+  const resendAttachments = merged.attachments.map((item) => ({
+    ...staged,
+    presentationId: "fresh-gap-presentation",
+    marker: item.marker,
+  }));
+  const resendInput = buildDehydratedComposerInput(
+    merged.text,
+    resendAttachments.map((item) => ({
+      marker: item.marker,
+      kind: item.kind,
+      name: item.name,
+      mediaType: item.mediaType,
+      size: item.size,
+      contentSha: item.contentSha,
+      attachmentRefId: item.presentationId,
+    })),
+  );
+  const replay = await storage.resendRecovery(original.clientMutationId, {
+    targetRef: "ref_a",
+    method: "turn/start",
+    payload: { ref: "ref_a", input: resendInput },
+    attachments: resendAttachments,
+    optimisticDisplay: { method: "turn/start", input: resendInput },
+    composerText: merged.text,
+  });
+  expect(replay?.payload.clientMutationId).toBe(original.clientMutationId);
 });
