@@ -116,7 +116,14 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 		case "write_file":
 			meta.SummaryDetail = formatByteCount(len(stringArg(args, "content")))
 		case "edit_file":
-			meta.SummaryDetail = diffStats(args)
+			// The edits[] replacement form carries no patch prefixes, so its
+			// counts come from the replacement fields; a legacy patch-form
+			// edit_file still counts its patch lines.
+			if stats := editFileStats(args); stats != "" {
+				meta.SummaryDetail = stats
+			} else {
+				meta.SummaryDetail = diffStats(args)
+			}
 		}
 	case "apply_patch":
 		meta.SummaryTarget = patchTargets(args)
@@ -432,6 +439,9 @@ func notificationHeaders(text string) ([]appwire.OutlineNotificationHeader, bool
 		return nil, false
 	}
 	headers := make([]appwire.OutlineNotificationHeader, 0, len(matches))
+	// A failed notification is an attention row, matching the clients'
+	// hasFailedNotification rule; every other outcome can fold quietly.
+	routine := true
 	for _, match := range matches {
 		kind := match[1]
 		attrs := parseQuotedAttrs(match[2])
@@ -439,7 +449,7 @@ func notificationHeaders(text string) ([]appwire.OutlineNotificationHeader, bool
 		if status == "watch" || kind == "watch" || kind == "watch-send" {
 			kind = "watch"
 		}
-		headers = append(headers, appwire.OutlineNotificationHeader{
+		header := appwire.OutlineNotificationHeader{
 			Type: kind,
 			Title: envvars.FirstNonEmpty(
 				attrs["intent"],
@@ -451,9 +461,13 @@ func notificationHeaders(text string) ([]appwire.OutlineNotificationHeader, bool
 				kind,
 			),
 			Tone: notificationTone(kind, attrs, status),
-		})
+		}
+		if header.Tone == "error" {
+			routine = false
+		}
+		headers = append(headers, header)
 	}
-	return headers, true
+	return headers, routine
 }
 
 func notificationTone(kind string, attrs map[string]string, status string) string {
@@ -565,6 +579,57 @@ func diffStats(args map[string]any) string {
 		return ""
 	}
 	return fmt.Sprintf("+%d -%d", added, removed)
+}
+
+// editFileStats counts the lines an edit_file replacement removes and adds.
+// The canonical edits[] form and the historical top-level old_string /
+// new_string form both carry the replacement text without patch prefixes,
+// which diffStats cannot count. Mirrors appwire-client editDiff.ts.
+func editFileStats(args map[string]any) string {
+	operations := editOperations(args)
+	var added, removed int
+	for _, operation := range operations {
+		removed += strings.Count(operation.old, "\n") + 1
+		added += strings.Count(operation.new, "\n") + 1
+	}
+	if added == 0 && removed == 0 {
+		return ""
+	}
+	return fmt.Sprintf("+%d -%d", added, removed)
+}
+
+type editOperation struct {
+	old string
+	new string
+}
+
+func editOperations(args map[string]any) []editOperation {
+	if raw, present := args["edits"]; present {
+		edits, ok := raw.([]any)
+		if !ok || len(edits) == 0 {
+			return nil
+		}
+		operations := make([]editOperation, 0, len(edits))
+		for _, rawEdit := range edits {
+			edit, ok := rawEdit.(map[string]any)
+			if !ok {
+				return nil
+			}
+			oldString, oldOK := edit["old_string"].(string)
+			newString, newOK := edit["new_string"].(string)
+			if !oldOK || !newOK {
+				return nil
+			}
+			operations = append(operations, editOperation{old: oldString, new: newString})
+		}
+		return operations
+	}
+	oldString, oldOK := args["old_string"].(string)
+	newString, newOK := args["new_string"].(string)
+	if !oldOK && !newOK {
+		return nil
+	}
+	return []editOperation{{old: oldString, new: newString}}
 }
 
 func readLineRange(args map[string]any, output string) string {
@@ -883,7 +948,7 @@ func outlineWatchRecords(raw json.RawMessage, args map[string]any) ([]appwire.Ou
 			ID:        stringArg(entry, "watch_id"),
 			State:     watchState(entry),
 			Source:    stringArg(entry, "source"),
-			Condition: envvars.FirstNonEmpty(stringArg(entry, "condition"), watchCondition(args)),
+			Condition: envvars.FirstNonEmpty(stringArg(entry, "condition"), watchCondition(entry, args)),
 			Note:      stringArg(entry, "note"),
 			EndReason: stringArg(entry, "end_reason"),
 		}
@@ -925,17 +990,88 @@ func watchState(entry map[string]any) string {
 	return "missing"
 }
 
-func watchCondition(args map[string]any) string {
-	if match := stringArg(args, "output_match"); match != "" {
-		return "output_match: " + clipBytes(match, outlineSummaryTargetClip)
+// watchCondition renders a watch's trigger from its create result, falling
+// back to the create arguments for fields the result does not repeat. It
+// follows the job_list form in agent/watch_projection.go so the collapsed row
+// and the full result describe the trigger the same way.
+func watchCondition(entry, args map[string]any) string {
+	lookup := func(name string) (any, bool) {
+		if value, ok := entry[name]; ok && value != nil {
+			return value, true
+		}
+		value, ok := args[name]
+		return value, ok
 	}
-	if seconds, ok := numberArg(args, "after_seconds"); ok {
-		return fmt.Sprintf("after_seconds: %d", int(seconds))
+	var parts []string
+	if match, ok := lookup("output_match"); ok {
+		if text, ok := match.(string); ok && text != "" {
+			parts = append(parts, "output_match: "+clipBytes(text, outlineSummaryTargetClip))
+		}
 	}
-	if seconds, ok := numberArg(args, "repeat_seconds"); ok {
-		return fmt.Sprintf("repeat_seconds: %d", int(seconds))
+	if seconds, ok := watchNumber(lookup, "after_seconds"); ok {
+		parts = append(parts, fmt.Sprintf("after_seconds: %d", int(seconds)))
 	}
-	return ""
+	if seconds, ok := watchNumber(lookup, "repeat_seconds"); ok {
+		parts = append(parts, fmt.Sprintf("repeat_seconds: %d", int(seconds)))
+	}
+	if millis, ok := watchNumber(lookup, "progress_interval_ms"); ok && millis > 0 {
+		parts = append(parts, fmt.Sprintf("progress_interval_ms: %d", int(millis)))
+	}
+	if events, ok := lookup("events"); ok {
+		if names := watchEventNames(events); len(names) > 0 {
+			summary := "events: [" + strings.Join(names, ", ") + "]"
+			if every, ok := watchNumber(lookup, "every"); ok && every > 1 {
+				summary += fmt.Sprintf(" every %d", int(every))
+			}
+			if filter, found := lookup("event_filter"); found {
+				if where := watchFilterSummary(filter); where != "" {
+					summary += " where " + where
+				}
+			}
+			parts = append(parts, summary)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func watchNumber(lookup func(string) (any, bool), name string) (float64, bool) {
+	value, ok := lookup(name)
+	if !ok {
+		return 0, false
+	}
+	number, ok := value.(float64)
+	return number, ok
+}
+
+func watchEventNames(value any) []string {
+	events, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	names := make([]string, 0, len(events))
+	for _, event := range events {
+		name, ok := event.(string)
+		if !ok || name == "" {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+func watchFilterSummary(value any) string {
+	filter, ok := value.(map[string]any)
+	if !ok {
+		return ""
+	}
+	var parts []string
+	if tool, ok := filter["tool_name"].(string); ok && tool != "" {
+		parts = append(parts, "tool_name="+tool)
+	}
+	if status, ok := filter["status"].(string); ok && status != "" {
+		parts = append(parts, "status="+status)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // firstSubstantiveLine mirrors the web's plainQuoteLine: the first non-empty

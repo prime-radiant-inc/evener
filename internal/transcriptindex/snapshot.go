@@ -116,6 +116,11 @@ func (x *Index) readAtLocked(length int64, fn func(*Snapshot) error) error {
 			if err := view.scan(length); err != nil {
 				return err
 			}
+			// The replayed builder knows the calls still pending at the cut,
+			// so the view answers that state the same way the surgical cut
+			// does; without it OutlineSince would accept a delta that omits
+			// the ephemeral message Outline returns here.
+			view.meta.PendingCommunicate = len(view.builder.commCalls) > 0
 		}
 		x.cutView, x.cutLength = view, length
 	}

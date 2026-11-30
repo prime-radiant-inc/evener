@@ -820,7 +820,11 @@ func (b *builder) appendItemWithContext(item, outlineItem appwire.ThreadItem, pa
 	if err != nil {
 		return 0, err
 	}
-	if item.Type == "commandExecution" && item.Output == "" {
+	// Only a command still awaiting its result can receive the contributor
+	// that consumes the retained opener; a settled command (a rejected
+	// communicate, for example) never gets one, and the live builder outlives
+	// every extension.
+	if b.x.outlinesEnabled && item.Type == "commandExecution" && item.Output == "" && item.Status == appwire.TurnStatusInProgress {
 		if b.pendingOpeners == nil {
 			b.pendingOpeners = map[uint64]appwire.ThreadItem{}
 		}
@@ -863,20 +867,21 @@ func (b *builder) storeStrippedOutline(stripped appwire.ThreadItem, record *item
 // merging into it is the same fold the reader performs, minus a fresh decode
 // of both source entries.
 func (b *builder) refreshCommandOutline(record *itemRecord, completer appwire.ThreadItem, completedAtEntry uint64, slot uint64) error {
+	opener, pending := b.pendingOpeners[slot]
+	if pending {
+		delete(b.pendingOpeners, slot)
+	}
 	if !b.x.outlinesEnabled {
 		return nil
 	}
-	var opener appwire.ThreadItem
-	if pending, ok := b.pendingOpeners[slot]; ok {
-		delete(b.pendingOpeners, slot)
-		opener = pending
-	} else if record.Outline.Len > 0 {
+	if !pending {
+		if record.Outline.Len == 0 {
+			return b.refreshOutline(record)
+		}
 		previous, err := b.x.outlines.get(record.Outline)
 		if err != nil || json.Unmarshal(previous, &opener) != nil {
 			return b.refreshOutline(record)
 		}
-	} else {
-		return b.refreshOutline(record)
 	}
 	merged := apptranscript.MergeThreadItems(opener, completer)
 	finishCommandFold(&merged, opener.ID, opener.RoundID, record.Flags&itemIdentity != 0, completedAtEntry)
@@ -1286,8 +1291,13 @@ func (b *builder) addContributor(slot uint64, c contributor, version uint64, com
 		if err := b.refreshCommandOutline(&record, completer, c.Ordinal+1, slot); err != nil {
 			return err
 		}
-	} else if err := b.refreshOutline(&record); err != nil {
-		return err
+	} else {
+		// The item settled without a command result, so an opener retained for
+		// one can never be consumed.
+		delete(b.pendingOpeners, slot)
+		if err := b.refreshOutline(&record); err != nil {
+			return err
+		}
 	}
 	// Logged before the write, like stampTurn: an extension interrupted
 	// between the two must leave a leftover update-log row behind it, or a

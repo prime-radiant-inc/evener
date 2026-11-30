@@ -200,8 +200,8 @@ func TestStripToOutlineSteeringNotifications(t *testing.T) {
 	if !got.BodyOmitted || got.BodyBytes != len(text) {
 		t.Fatalf("BodyOmitted/BodyBytes = %v/%d", got.BodyOmitted, got.BodyBytes)
 	}
-	if got.OutlineMeta == nil || got.OutlineMeta.RoutineNotification == nil || !*got.OutlineMeta.RoutineNotification {
-		t.Fatalf("RoutineNotification = %+v", got.OutlineMeta)
+	if got.OutlineMeta == nil || got.OutlineMeta.RoutineNotification == nil || *got.OutlineMeta.RoutineNotification {
+		t.Fatalf("RoutineNotification = %+v, want false with a failed notification present", got.OutlineMeta)
 	}
 	headers := got.OutlineMeta.NotificationHeaders
 	if len(headers) != 2 {
@@ -217,6 +217,13 @@ func TestStripToOutlineSteeringNotifications(t *testing.T) {
 		t.Fatalf("preview retained XML notification markup: %q", got.Text)
 	}
 	assertUTF8Within(t, "steering preview", got.Text, 512)
+
+	routineOnly := "<job-notification job_id=\"job_2\" intent=\"Build finished\" status=\"completed\" exit_code=\"0\">done</job-notification>\n" +
+		bigText("prose ", 17<<10)
+	routineGot := StripToOutline(appwire.ThreadItem{Type: "steering", Text: routineOnly})
+	if routineGot.OutlineMeta == nil || routineGot.OutlineMeta.RoutineNotification == nil || !*routineGot.OutlineMeta.RoutineNotification {
+		t.Fatalf("success-only RoutineNotification = %+v, want true", routineGot.OutlineMeta)
+	}
 
 	plain := bigText("plain steering prose ", 17<<10)
 	plainGot := StripToOutline(appwire.ThreadItem{Type: "steering", Text: plain})
@@ -392,6 +399,64 @@ func TestExtractOutlineMetaTaskMutationAndWatch(t *testing.T) {
 	}
 	if rec := createdMeta.WatchRecords[0]; rec.ID != "w2" || rec.State != "watching" {
 		t.Fatalf("create watch record = %+v", rec)
+	}
+}
+
+func TestExtractOutlineMetaEditFileReplacementStats(t *testing.T) {
+	item := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "edit_file",
+		ArgumentsJSON: `{"file_path":"/repo/a.go","edits":[{"old_string":"a\nb","new_string":"a\nc\nd"}],"padding":"` + strings.Repeat("p", 3<<10) + `"}`,
+	}
+	meta := ExtractOutlineMeta(item)
+	if meta == nil || meta.SummaryDetail != "+3 -2" {
+		t.Fatalf("edits[] SummaryDetail = %+v, want +3 -2", meta)
+	}
+	stripped := StripToOutline(item)
+	if stripped.ArgumentsJSON != "" {
+		t.Fatalf("stripped ArgumentsJSON = %d bytes, want cleared", len(stripped.ArgumentsJSON))
+	}
+	if stripped.OutlineMeta == nil || stripped.OutlineMeta.SummaryDetail != "+3 -2" {
+		t.Fatalf("stripped SummaryDetail = %+v, want +3 -2 retained", stripped.OutlineMeta)
+	}
+
+	topLevel := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "edit_file",
+		ArgumentsJSON: `{"file_path":"/repo/a.go","old_string":"one","new_string":"one\ntwo"}`,
+	}
+	if meta := ExtractOutlineMeta(topLevel); meta == nil || meta.SummaryDetail != "+2 -1" {
+		t.Fatalf("top-level SummaryDetail = %+v, want +2 -1", meta)
+	}
+}
+
+func TestExtractOutlineMetaWatchConditionFromCreateResult(t *testing.T) {
+	item := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "job_watch",
+		ArgumentsJSON: `{"source":"session","events":["assistant.tool"],"every":3,"event_filter":{"tool_name":"shell","status":"error"}}`,
+		Raw:           json.RawMessage(`{"watch_id":"w1","source":"session","watching":true,"events":["assistant.tool"],"every":3,"event_filter":{"tool_name":"shell","status":"error"}}`),
+	}
+	meta := ExtractOutlineMeta(item)
+	if meta == nil || len(meta.WatchRecords) != 1 {
+		t.Fatalf("WatchRecords = %+v", meta)
+	}
+	condition := meta.WatchRecords[0].Condition
+	for _, want := range []string{"events: [assistant.tool]", "every 3", "tool_name=shell", "status=error"} {
+		if !strings.Contains(condition, want) {
+			t.Fatalf("Condition = %q, want it to contain %q", condition, want)
+		}
+	}
+
+	progress := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "job_watch",
+		ArgumentsJSON: `{"source":"job_1","progress_interval_ms":5000}`,
+		Raw:           json.RawMessage(`{"watch_id":"w2","source":"job_1","watching":true,"progress_interval_ms":5000}`),
+	}
+	meta = ExtractOutlineMeta(progress)
+	if meta == nil || len(meta.WatchRecords) != 1 || meta.WatchRecords[0].Condition != "progress_interval_ms: 5000" {
+		t.Fatalf("progress watch record = %+v", meta)
 	}
 }
 

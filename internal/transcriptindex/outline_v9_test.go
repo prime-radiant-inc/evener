@@ -422,22 +422,44 @@ func TestOutlineReadAtSurgicalCutZeroesPostCutBodies(t *testing.T) {
 }
 
 func TestOutlineReadAtFallbackWritesNothingToTheSidecar(t *testing.T) {
-	fx := fixture{name: "fallback", header: outlineHeader(), lines: outlineLines()}
+	// The suffix result consumes a communicate call that is still pending at
+	// the cut, which the committed records cannot reproduce: the read takes
+	// the private replay fallback even though the shared index already covers
+	// the result.
+	bigMessage := strings.Repeat("m", 17<<10)
+	fx := fixture{name: "fallback", header: outlineHeader(), lines: []fixtureLine{
+		entryLine(at(user("talk"), 1)),
+		entryLine(at(assistant(text("hello"), call("k1", "communicate", `{"message":"hi"}`)), 2)),
+		entryLine(at(assistant(text(bigMessage)), 3)),
+		entryLine(at(results(result("k1", "communicate", "delivered")), 4)),
+	}}
 	path := writeFixture(t, fx)
 	x := openIndex(t, path, DirFor(path))
 	headerBytes, encoded := fx.encode(t)
-	cut := int64(len(headerBytes) + len(encoded[0]) + len(encoded[1]))
+	cut := int64(len(headerBytes) + len(encoded[0]) + len(encoded[1]) + len(encoded[2]))
 	outlinesPath := filepath.Join(liveBuild(t, DirFor(path)), outlinesFile)
 	before, err := os.Stat(outlinesPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A cut update log cannot answer a cut below its kept range; the read falls
-	// back to a private prefix replay, which must not write outlines at all.
-	x.meta.UpdatesFrom = 1
 	err = x.ReadAt(cut, func(snapshot *Snapshot) error {
-		if _, err := snapshot.Outline(10, 1<<20); err != nil {
+		if !snapshot.PendingCommunicate() {
+			t.Fatal("PendingCommunicate at the cut = false, want the deferred call reported")
+		}
+		if _, fits, err := snapshot.OutlineSince(0, 10, 1<<20); err != nil {
 			return err
+		} else if fits {
+			t.Fatal("OutlineSince fits = true with a pending communicate at the cut")
+		}
+		window, err := snapshot.Outline(10, 1<<20)
+		if err != nil {
+			return err
+		}
+		message := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool {
+			return item.Type == "agentMessage" && item.BodyOmitted
+		})
+		if len(message.Item.Text) >= len(bigMessage) {
+			t.Fatalf("cut outline Text = %d bytes, want the oversized prefix item stripped", len(message.Item.Text))
 		}
 		return nil
 	})
@@ -451,6 +473,34 @@ func TestOutlineReadAtFallbackWritesNothingToTheSidecar(t *testing.T) {
 	if after.Size() != before.Size() {
 		t.Fatalf("outlines file grew from %d to %d during a fallback replay; outlinesEnabled was not disabled", before.Size(), after.Size())
 	}
+}
+
+func TestPendingOpenersDropSettledAndInterruptedCommands(t *testing.T) {
+	t.Run("rejected communicate", func(t *testing.T) {
+		rejected := result("k3", "communicate", "")
+		rejected.ToolResult.IsError = true
+		rejected.ToolResult.PrevalOnly = true
+		path := writeOutlineFixture(t, outlineHeader(), []fixtureLine{
+			entryLine(user("reject")),
+			entryLine(assistant(callRaw("k3", "communicate", `{message: "bad"}`))),
+			entryLine(results(rejected)),
+		})
+		x := openIndex(t, path, DirFor(path))
+		if got := len(x.builder.pendingOpeners); got != 0 {
+			t.Fatalf("pendingOpeners = %d after a rejected communicate, want 0", got)
+		}
+	})
+	t.Run("interrupted execution call", func(t *testing.T) {
+		path := writeOutlineFixture(t, outlineHeader(), []fixtureLine{
+			entryLine(opens("turn_1", schema.TurnSpanExecution, at(user("run"), 1))),
+			entryLine(inTurn("turn_1", at(assistant(call("c2", "shell", `{"cmd":"sleep 10"}`)), 2))),
+			entryLine(completion("turn_1", schema.TurnCompleted, 3, 10)),
+		})
+		x := openIndex(t, path, DirFor(path))
+		if got := len(x.builder.pendingOpeners); got != 0 {
+			t.Fatalf("pendingOpeners = %d after an interrupted call, want 0", got)
+		}
+	})
 }
 
 func TestCandidatesAtReturnsFullItemsAndMissingPositions(t *testing.T) {
