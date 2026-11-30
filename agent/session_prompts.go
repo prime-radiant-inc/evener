@@ -221,7 +221,7 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 		skillName, sm := descriptor.CatalogName, descriptor.Meta
 		data.Skills = append(data.Skills, skillEntry{
 			Name: sm.Name, CatalogName: skillName, Description: sm.Description,
-			Dir: sm.Dir, SkillFile: sm.SkillFile,
+			SkillFile: sm.SkillFile,
 		})
 	}
 

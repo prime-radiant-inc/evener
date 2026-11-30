@@ -151,7 +151,6 @@ type skillEntry struct {
 	Name        string
 	CatalogName string // name shown in the system prompt skill catalog
 	Description string
-	Dir         string // directory path (for use_skill profiles)
 	SkillFile   string // SKILL.md path (for read_file profiles)
 }
 
@@ -182,6 +181,29 @@ type agentEntry struct {
 	Name        string
 	Description string
 	TaskList    []agentTaskEntry
+}
+
+// ConciseDescription returns the normalized first sentence of Description (up to
+// 160 bytes) so the Turn-1 <available_agents> roster fits one crisp line per role.
+func (a agentEntry) ConciseDescription() string {
+	return boundedFirstSentence(a.Description, "", 160)
+}
+
+func boundedFirstSentence(s, empty string, maxBytes int) string {
+	text := strings.Join(strings.Fields(s), " ")
+	if text == "" {
+		return empty
+	}
+	for i := 0; i < len(text); i++ {
+		if (text[i] == '.' || text[i] == '!' || text[i] == '?') && (i+1 == len(text) || text[i+1] == ' ') {
+			text = text[:i+1]
+			break
+		}
+	}
+	if len(text) > maxBytes {
+		return strings.TrimSpace(runetrim.Cut(text, maxBytes-3)) + "..."
+	}
+	return text
 }
 
 func toolNamesFromDefinitions(defs []llm.ToolDefinition) []string {
@@ -221,20 +243,7 @@ func unavailableToolNames(profileDefs, actualDefs []llm.ToolDefinition) []string
 }
 
 func summarizeTaskPrompt(prompt string) string {
-	text := strings.Join(strings.Fields(prompt), " ")
-	if text == "" {
-		return "(no description)"
-	}
-	for i, r := range text {
-		switch r {
-		case '.', '!', '?':
-			return strings.TrimSpace(text[:i+1])
-		}
-	}
-	if len(text) > 120 {
-		return strings.TrimSpace(runetrim.Cut(text, 117)) + "..."
-	}
-	return text
+	return boundedFirstSentence(prompt, "(no description)", 120)
 }
 
 func agentTaskEntries(tasks []task.TaskTemplate) []agentTaskEntry {

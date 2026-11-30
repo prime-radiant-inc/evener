@@ -337,7 +337,7 @@ func TestOpenAI_SkillsSectionUsesUseSkill(t *testing.T) {
 	}
 	if !slices.ContainsFunc(data.Skills, func(s skillEntry) bool {
 		return s.CatalogNameOrName() == "greet" && s.Description == "Greeting skill" &&
-			strings.HasSuffix(s.Dir, filepath.Join("skills", "greet"))
+			strings.HasSuffix(s.SkillFile, filepath.Join("skills", "greet", "SKILL.md"))
 	}) {
 		t.Fatalf("prompt skills = %+v, want greet with its description and skill directory", data.Skills)
 	}

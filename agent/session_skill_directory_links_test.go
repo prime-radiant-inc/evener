@@ -73,7 +73,7 @@ func TestSkillDirectoryLinksPersonalStartup(t *testing.T) {
 						t.Fatal("read_file fallback lost its callable reader")
 					}
 					entry, ok := skillDirectoryLinksPromptEntry(prompt.Skills, name)
-					want := skillEntry{Name: name, CatalogName: name, Description: "linked fixture", Dir: link, SkillFile: filepath.Join(link, "SKILL.md")}
+					want := skillEntry{Name: name, CatalogName: name, Description: "linked fixture", SkillFile: filepath.Join(link, "SKILL.md")}
 					if !ok || entry != want {
 						t.Fatalf("fallback=%v typed skill=%+v present=%v want=%+v", fallback, entry, ok, want)
 					}
@@ -135,7 +135,7 @@ func TestSkillDirectoryLinksInvocationViews(t *testing.T) {
 			if present != fixture.model {
 				t.Errorf("fallback=%v model entry %q present=%v want=%v", fallback, fixture.name, present, fixture.model)
 			}
-			if present && (entry.SkillFile != filepath.Join(root, "entry-"+fixture.name, "SKILL.md") || entry.Dir != filepath.Join(root, "entry-"+fixture.name)) {
+			if present && entry.SkillFile != filepath.Join(root, "entry-"+fixture.name, "SKILL.md") {
 				t.Errorf("fallback=%v lexical prompt source=%+v", fallback, entry)
 			}
 		}
