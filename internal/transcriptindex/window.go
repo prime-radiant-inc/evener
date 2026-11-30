@@ -1085,8 +1085,7 @@ func (r *reader) item(record itemRecord, turnID string) (appwire.ThreadItem, err
 		finishCommandFold(&item, openerID, openerRoundID, identity, completedAtEntry)
 	}
 	if item.ConversationProvenance != nil {
-		item.ConversationProvenance = appwire.ClonePointer(item.ConversationProvenance)
-		item.ConversationProvenance.SourceItemID = item.ID
+		stampConversationProvenance(&item)
 	}
 	item.TurnID = turnID
 	position := appwire.ThreadItemPosition{Entry: record.Entry, Item: record.Part}
@@ -1202,6 +1201,17 @@ func finishCommandFold(item *appwire.ThreadItem, openerID, openerRoundID string,
 	if identity {
 		item.ID, item.RoundID = openerID, openerRoundID
 	}
+}
+
+// stampConversationProvenance names the folded item itself as the durable
+// source of its conversation provenance: a fold adopts the completer's
+// provenance (or borrows the opener's) but keeps the opener's durable ID.
+func stampConversationProvenance(item *appwire.ThreadItem) {
+	if item.ConversationProvenance == nil {
+		return
+	}
+	item.ConversationProvenance = appwire.ClonePointer(item.ConversationProvenance)
+	item.ConversationProvenance.SourceItemID = item.ID
 }
 
 // Outline reads the newest outline window. The window is pre-budgeted against

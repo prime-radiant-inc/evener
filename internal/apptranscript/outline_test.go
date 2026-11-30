@@ -476,6 +476,73 @@ func TestExtractOutlineMetaReadSummaryUsesNumberedRows(t *testing.T) {
 	}
 }
 
+func TestExtractOutlineMetaListDirCount(t *testing.T) {
+	simple := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "list_dir",
+		ArgumentsJSON: `{"path":"agent"}`,
+		Output:        "drain_test.go\t14\ntree.go\t32\ntree_test.go\t39\n\n3 entries",
+	}
+	if meta := ExtractOutlineMeta(simple); meta == nil || meta.SummaryTarget != "agent" || meta.SummaryDetail != "3 entries" {
+		t.Fatalf("list_dir meta = %+v, want agent with 3 entries", meta)
+	}
+
+	// A paged listing keeps the count it returned on that page, not the
+	// walk-stop note's lower bound. The page body is long enough that
+	// stripping clears the output, so the count must survive in the metadata.
+	pagedOutput := strings.Repeat("entry.go\t1\n", 80) +
+		"\n\n2 entries (offset 0) \u2014 more with list_dir(offset=2)\nWalk stopped at 3 entries (total unenumerated)."
+	paged := appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "list_dir",
+		ArgumentsJSON: `{"path":"agent"}`,
+		Output:        pagedOutput,
+	}
+	meta := ExtractOutlineMeta(paged)
+	if meta == nil || meta.SummaryDetail != "2 entries" {
+		t.Fatalf("paged list_dir meta = %+v, want 2 entries", meta)
+	}
+	stripped := StripToOutline(paged)
+	if stripped.Output != "" {
+		t.Fatalf("stripped Output = %d bytes, want cleared", len(stripped.Output))
+	}
+	if stripped.OutlineMeta == nil || stripped.OutlineMeta.SummaryDetail != "2 entries" {
+		t.Fatalf("stripped SummaryDetail = %+v, want 2 entries retained", stripped.OutlineMeta)
+	}
+
+	empty := appwire.ThreadItem{Type: "commandExecution", ToolName: "list_dir", ArgumentsJSON: `{"path":"agent"}`, Output: "0 entries"}
+	if meta := ExtractOutlineMeta(empty); meta == nil || meta.SummaryDetail != "0 entries" {
+		t.Fatalf("empty list_dir meta = %+v, want 0 entries", meta)
+	}
+
+	unfooted := appwire.ThreadItem{Type: "commandExecution", ToolName: "list_dir", ArgumentsJSON: `{"path":"agent"}`, Output: "a.go\nb.go\nc.go"}
+	if meta := ExtractOutlineMeta(unfooted); meta == nil || meta.SummaryDetail != "3 entries" {
+		t.Fatalf("unfooted list_dir meta = %+v, want the listing's own 3 entries", meta)
+	}
+}
+
+func TestExtractOutlineMetaWebFetchSize(t *testing.T) {
+	answer := strings.Repeat("The release notes list three fixes. ", 40)
+	output := `{"answer":"` + answer + `","content_type":"text/html","raw_file":"/tmp/evener/web/release-notes.html","size_bytes":48213,"url":"https://example.com/release-notes"}`
+	item := appwire.ThreadItem{Type: "commandExecution", ToolName: "web_fetch", ArgumentsJSON: `{"url":"https://example.com/release-notes"}`, Output: output}
+	meta := ExtractOutlineMeta(item)
+	if meta == nil || meta.SummaryDetail != "48213 bytes" {
+		t.Fatalf("web_fetch meta = %+v, want the recorded size_bytes", meta)
+	}
+	stripped := StripToOutline(item)
+	if stripped.Output != "" {
+		t.Fatalf("stripped Output = %d bytes, want cleared", len(stripped.Output))
+	}
+	if stripped.OutlineMeta == nil || stripped.OutlineMeta.SummaryDetail != "48213 bytes" {
+		t.Fatalf("stripped SummaryDetail = %+v, want 48213 bytes retained", stripped.OutlineMeta)
+	}
+
+	plain := appwire.ThreadItem{Type: "commandExecution", ToolName: "web_fetch", ArgumentsJSON: `{"url":"https://example.com/a"}`, Output: "short page"}
+	if meta := ExtractOutlineMeta(plain); meta == nil || meta.SummaryDetail != formatByteCount(len("short page")) {
+		t.Fatalf("web_fetch fallback meta = %+v, want the output length", meta)
+	}
+}
+
 func TestExtractOutlineMetaSearchSummaryExcludesNotes(t *testing.T) {
 	grep := appwire.ThreadItem{
 		Type:          "commandExecution",

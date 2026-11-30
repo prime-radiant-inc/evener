@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/internal/apptranscript"
+	"primeradiant.com/evener/llm"
 )
 
 func outlineHeader() transcript.Header {
@@ -500,6 +501,67 @@ func TestPendingOpenersDropSettledAndInterruptedCommands(t *testing.T) {
 		if got := len(x.builder.pendingOpeners); got != 0 {
 			t.Fatalf("pendingOpeners = %d after an interrupted call, want 0", got)
 		}
+	})
+}
+
+func TestOutlineCommandProvenanceNamesOpenerItem(t *testing.T) {
+	origin := &schema.ConversationOutputProvenance{Version: 1, InstanceID: "instance", RunGeneration: 7, RequestID: "actual-request", FrontierID: "actual-frontier"}
+	args := json.RawMessage(`{"question":"original","padding":"` + strings.Repeat("p", 3<<10) + `"}`)
+	call := schema.Turn{Format: schema.TurnFormatIdentity, Kind: schema.TurnAssistant, TurnID: "execution", TurnKind: schema.TurnSpanExecution, RoundID: "round", ConversationProvenance: origin,
+		Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "exact-call", Name: "ask_user", Arguments: args}}}}}
+	toolState := `{"version":1,"questions":[` +
+		`{"question":"one?","options":[{"label":"a","detail":"` + strings.Repeat("d", 800) + `"}]},` +
+		`{"question":"two?","options":[{"label":"b","detail":"` + strings.Repeat("d", 800) + `"}]},` +
+		`{"question":"three?","options":[{"label":"c","detail":"` + strings.Repeat("d", 800) + `"}]},` +
+		`{"question":"four?","options":[{"label":"d","detail":"` + strings.Repeat("d", 800) + `"}]}]}`
+	result := schema.Turn{Format: schema.TurnFormatIdentity, Kind: schema.TurnToolResults, TurnID: "execution", TurnKind: schema.TurnSpanExecution, RoundID: "round",
+		Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "ask_user", ToolCallID: "exact-call", Content: "ack", ToolState: json.RawMessage(toolState)}}}}}
+	resultLine := entryLine(result)
+	resultLine.seq = 2
+	fx := fixture{name: "provenance", header: outlineHeader(), lines: []fixtureLine{entryLine(call), resultLine}}
+	writeOpener := func(t *testing.T) (string, []byte) {
+		t.Helper()
+		headerBytes, encoded := fx.encode(t)
+		path := filepath.Join(t.TempDir(), "history.jsonl")
+		if err := os.WriteFile(path, append(headerBytes, encoded[0]...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path, encoded[1]
+	}
+	check := func(t *testing.T, x *Index, build string) {
+		t.Helper()
+		window, err := x.Outline(10, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool { return item.ToolName == "ask_user" }).Item
+		if !item.BodyOmitted {
+			t.Fatalf("%s: outline BodyOmitted = false, want the stored stripped command", build)
+		}
+		provenance := item.ConversationProvenance
+		if provenance == nil || provenance.SourceItemID != item.ID || provenance.RequestID != origin.RequestID ||
+			provenance.FrontierID != origin.FrontierID || provenance.RunGeneration != origin.RunGeneration {
+			t.Fatalf("%s: outline provenance = %+v, item ID = %q", build, provenance, item.ID)
+		}
+	}
+
+	t.Run("same build", func(t *testing.T) {
+		path, resultEncoded := writeOpener(t)
+		x := openIndex(t, path, DirFor(path))
+		appendBytes(t, path, resultEncoded)
+		catchUp(t, x)
+		check(t, x, "same build")
+	})
+
+	t.Run("fresh extension", func(t *testing.T) {
+		path, resultEncoded := writeOpener(t)
+		x := openIndex(t, path, DirFor(path))
+		if err := x.Close(); err != nil {
+			t.Fatal(err)
+		}
+		appendBytes(t, path, resultEncoded)
+		x = openIndex(t, path, DirFor(path))
+		check(t, x, "fresh extension")
 	})
 }
 

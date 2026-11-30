@@ -141,13 +141,14 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 	case "list_dir":
 		if path := envvars.FirstNonEmpty(stringArg(args, "path"), stringArg(args, "pattern")); path != "" {
 			meta.SummaryTarget = path
+			meta.SummaryDetail = listDirSummary(item.Output)
 		}
 	case "shell":
 		meta.SummaryTarget = clipBytes(firstLine(envvars.FirstNonEmpty(stringArg(args, "command"), stringArg(args, "cmd"))), outlineSummaryTargetClip)
 	case "web_fetch":
 		meta.SummaryTarget = stringArg(args, "url")
 		if item.Output != "" {
-			meta.SummaryDetail = formatByteCount(len(item.Output))
+			meta.SummaryDetail = formatByteCount(webFetchByteCount(item.Output))
 		}
 	case "web_search":
 		if query := envvars.FirstNonEmpty(stringArg(args, "query"), stringArg(args, "q")); query != "" {
@@ -711,6 +712,96 @@ func formatByteCount(n int) string {
 		return "1 byte"
 	}
 	return fmt.Sprintf("%d bytes", n)
+}
+
+// listDirCountHeader is a listing footer's count line: "N entries", a page
+// "N entries (offset M)" with an optional paging hint, or "N of M entries
+// (offset K)". It mirrors the client's LIST_DIR_COUNT_RE, including the
+// tool's own em dash in the paging hint.
+var listDirCountHeader = regexp.MustCompile(`^(\d+)(?:(?: of \d+)? entries \(offset \d+\)(?: \x{2014} more with [A-Za-z][A-Za-z0-9_-]*\(offset=\d+\))?| entries)$`)
+
+const (
+	outlineOutputTailWindow = 8 << 10
+	outlineMaxOutputTails   = 16
+)
+
+// listDirSummary reports how many entries the listing returned, read from the
+// footer count (or the listing's own lines when it has no footer). It mirrors
+// listDirCount in appwire-client/typescript/toolSummaries.ts.
+func listDirSummary(output string) string {
+	if output == "" {
+		return ""
+	}
+	tails := outlineOutputTails(output)
+	for _, tail := range tails {
+		if match := listDirCountHeader.FindStringSubmatch(listDirFooterHeader(tail)); match != nil {
+			return entryCountText(match[1])
+		}
+	}
+	return entryCountText(strconv.Itoa(outlineLineCount(tails[len(tails)-1])))
+}
+
+// outlineOutputTails is where a tool's own output may end: the whole output,
+// then the output cut at each blank line from the last back, within the last
+// outlineOutputTailWindow bytes and at most outlineMaxOutputTails cuts. The
+// registry appends an intervention after a blank line, so a reader takes the
+// first tail that reads as the tool's own.
+func outlineOutputTails(output string) []string {
+	tails := []string{output}
+	floor := max(0, len(output)-outlineOutputTailWindow)
+	for cut := strings.LastIndex(output, "\n\n"); cut > 0 && cut >= floor && len(tails) <= outlineMaxOutputTails; cut = strings.LastIndex(output[:cut], "\n\n") {
+		tails = append(tails, output[:cut])
+	}
+	return tails
+}
+
+// listDirFooterHeader is the first line of the footer block, or the output's
+// last line when it has no blank-line separator, mirroring the client's
+// footerCountHeader.
+func listDirFooterHeader(tail string) string {
+	trimmed := strings.TrimRight(tail, " \t\n")
+	if _, block, found := strings.CutLast(trimmed, "\n\n"); found {
+		header, _, _ := strings.Cut(block, "\n")
+		return header
+	}
+	if newline := strings.Index(trimmed, "\n"); newline >= 0 && strings.HasPrefix(trimmed, "0 ") {
+		note := trimmed[newline+1:]
+		if strings.HasPrefix(note, "The walk stopped ") || strings.HasPrefix(note, "The listing stopped ") {
+			return trimmed[:newline]
+		}
+	}
+	return trimmed[strings.LastIndex(trimmed, "\n")+1:]
+}
+
+func outlineLineCount(text string) int {
+	if text == "" {
+		return 0
+	}
+	lines := strings.Split(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return len(lines)
+}
+
+func entryCountText(count string) string {
+	if count == "1" {
+		return "1 entry"
+	}
+	return count + " entries"
+}
+
+// webFetchByteCount is the fetched page's size: the result's size_bytes when
+// the output is the tool's JSON result, else the serialized result's length.
+// It mirrors webFetchByteCount in appwire-client/typescript/toolSummaries.ts.
+func webFetchByteCount(output string) int {
+	var result struct {
+		SizeBytes *int `json:"size_bytes"`
+	}
+	if json.Unmarshal([]byte(output), &result) == nil && result.SizeBytes != nil {
+		return *result.SizeBytes
+	}
+	return len(output)
 }
 
 func outlineAskUser(args map[string]any) *appwire.OutlineAskUserMeta {

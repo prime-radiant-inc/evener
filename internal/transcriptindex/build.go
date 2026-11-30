@@ -862,116 +862,30 @@ func (b *builder) storeStrippedOutline(stripped appwire.ThreadItem, record *item
 }
 
 // refreshCommandOutline updates a command item's stored outline from the
-// result entry's already-projected item. The opener carries the arguments,
-// description, and pre-extracted metadata that the result item does not;
-// merging into it is the same fold the reader performs, minus a fresh decode
-// of both source entries.
+// result entry's already-projected item. Only an opener this build still
+// holds in memory carries the arguments and metadata the merge needs; a
+// stored opener has already lost them, so that case re-projects the committed
+// contributors instead.
 func (b *builder) refreshCommandOutline(record *itemRecord, completer appwire.ThreadItem, completedAtEntry uint64, slot uint64) error {
 	opener, pending := b.pendingOpeners[slot]
 	if pending {
 		delete(b.pendingOpeners, slot)
 	}
-	if !b.x.outlinesEnabled {
-		return nil
-	}
-	if !pending {
-		if record.Outline.Len == 0 {
-			return b.refreshOutline(record)
-		}
-		previous, err := b.x.outlines.get(record.Outline)
-		if err != nil || json.Unmarshal(previous, &opener) != nil {
-			return b.refreshOutline(record)
-		}
+	if !b.x.outlinesEnabled || !pending {
+		return b.refreshOutline(record)
 	}
 	merged := apptranscript.MergeThreadItems(opener, completer)
 	finishCommandFold(&merged, opener.ID, opener.RoundID, record.Flags&itemIdentity != 0, completedAtEntry)
 	// Eligibility follows the full merged command. Testing the stripped item
 	// instead would drop the outline for every completed command whose body
-	// is exactly what stripping removes. A stripped opener cannot prove the
-	// size of the body it already cleared, so its own omission keeps the
-	// outline alive.
-	if !apptranscript.OutlineStorageNeeded(merged) && !opener.BodyOmitted {
+	// is exactly what stripping removes.
+	if !apptranscript.OutlineStorageNeeded(merged) {
 		record.Outline = strRef{}
 		record.BodyBytes = 0
 		return nil
 	}
-	stripped := apptranscript.StripToOutline(merged)
-	// A body the opener already omitted is gone from merged.ArgumentsJSON,
-	// so keep its pre-extracted metadata and omitted size.
-	stripped.OutlineMeta = mergeOutlineMeta(stripped.OutlineMeta, opener.OutlineMeta, merged.ToolName)
-	if opener.BodyOmitted {
-		stripped.BodyOmitted = true
-	}
-	if opener.BodyBytes > stripped.BodyBytes {
-		stripped.BodyBytes = opener.BodyBytes
-	}
-	return b.storeStrippedOutline(stripped, record)
-}
-
-// mergeOutlineMeta fills fields the freshly stripped item could not derive
-// from previously extracted metadata. An opener whose arguments were stripped
-// still knows the call's summary target and tool-specific details.
-func mergeOutlineMeta(fresh, previous *appwire.ThreadItemOutlineMeta, toolName string) *appwire.ThreadItemOutlineMeta {
-	if previous == nil {
-		return fresh
-	}
-	if fresh == nil {
-		return previous
-	}
-	if fresh.SummaryTarget == "" || fresh.SummaryTarget == toolName {
-		fresh.SummaryTarget = previous.SummaryTarget
-	}
-	if fresh.SummaryDetail == "" {
-		fresh.SummaryDetail = previous.SummaryDetail
-	}
-	if fresh.TaskMutation == nil {
-		fresh.TaskMutation = previous.TaskMutation
-	}
-	if fresh.TaskSummary == "" {
-		fresh.TaskSummary = previous.TaskSummary
-	}
-	if fresh.Delegate == nil {
-		fresh.Delegate = previous.Delegate
-	}
-	if fresh.FirstSubstantiveLine == "" {
-		fresh.FirstSubstantiveLine = previous.FirstSubstantiveLine
-	}
-	if fresh.JobSummary == "" {
-		fresh.JobSummary = previous.JobSummary
-	}
-	if fresh.WatchSummary == "" {
-		fresh.WatchSummary = previous.WatchSummary
-	}
-	if fresh.WatchHasBody == nil {
-		fresh.WatchHasBody = previous.WatchHasBody
-	}
-	if len(fresh.WatchRecords) == 0 {
-		fresh.WatchRecords = previous.WatchRecords
-	}
-	if fresh.AskUser == nil {
-		fresh.AskUser = previous.AskUser
-	}
-	if fresh.BinaryPayloadKind == "" {
-		fresh.BinaryPayloadKind = previous.BinaryPayloadKind
-	}
-	if len(fresh.OutputImagePaths) == 0 {
-		fresh.OutputImagePaths = previous.OutputImagePaths
-	}
-	if fresh.ThoughtCharCount == 0 {
-		fresh.ThoughtCharCount = previous.ThoughtCharCount
-	}
-	if fresh.ThoughtPreview == "" {
-		fresh.ThoughtPreview = previous.ThoughtPreview
-	}
-	if fresh.RoutineNotification == nil {
-		fresh.RoutineNotification = previous.RoutineNotification
-	}
-	if len(fresh.NotificationHeaders) == 0 {
-		fresh.NotificationHeaders = previous.NotificationHeaders
-	}
-	fresh.HasQuietYieldCommentary = fresh.HasQuietYieldCommentary || previous.HasQuietYieldCommentary
-	fresh.EchoesTurnError = fresh.EchoesTurnError || previous.EchoesTurnError
-	return fresh
+	stampConversationProvenance(&merged)
+	return b.storeStrippedOutline(apptranscript.StripToOutline(merged), record)
 }
 
 // itemBase is the ordinal the entry being applied gives its first item. A turn
