@@ -288,15 +288,8 @@ func (m *Manager) RecoverDeploymentForRestart(ctx context.Context, host hostreg.
 // beforeMutation revalidates the worker's bound entry before each execution
 // phase, including replacement after an installation repair within this call.
 func (m *Manager) RestartForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (string, error) {
-	result, err := m.RestartWithResultForOperation(ctx, host, facts, beforeMutation)
+	result, err := m.restartForOperationWithMode(ctx, host, facts, beforeMutation, false)
 	return result.TargetVersion, err
-}
-
-// RestartWithResultForOperation is RestartForOperation with the recovery
-// context retained: a reattaching worker needs the verified successor and
-// predecessor start times, not only the target version.
-func (m *Manager) RestartWithResultForOperation(ctx context.Context, host hostreg.Host, facts Preflight, beforeMutation func() error) (RestartResult, error) {
-	return m.restartForOperationWithMode(ctx, host, facts, beforeMutation, false)
 }
 
 // RestartLegacyWithResultForOperation restarts a host after an explicitly

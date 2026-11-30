@@ -74,6 +74,7 @@ var planNoTokenTerminal = map[string]bool{
 	appwire.HostPlanReasonRefreshFailed:         false,
 	appwire.HostPlanReasonProbeFailed:           false,
 	appwire.HostPlanReasonHandlerAbsent:         false,
+	appwire.HostPlanReasonEndpointMigration:     false,
 	appwire.HostPlanReasonRemnantOpen:           false,
 	appwire.HostPlanReasonControllerDirty:       true,
 	appwire.HostPlanReasonTargetUnwritable:      true,
@@ -291,7 +292,7 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 		// Legacy upgrade gate: a detached pre-endpoint host may be healed only
 		// when the caller explicitly opted in. The channel-free SSH preflight
 		// runs under the held gate, matching the execution path.
-		return m.planDetachedLegacy(ctx, name, entry, sequenceBefore)
+		return m.planLegacySSHUpgrade(ctx, name, entry, sequenceBefore, false)
 	}
 	if m.cfg.planFacts == nil {
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
@@ -299,6 +300,13 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 	}
 	facts, err := m.cfg.planFacts(ctx, entry)
 	if err != nil {
+		if errors.Is(err, sshconn.ErrEndpointMigration) {
+			if params.AllowLegacyUpgrade {
+				return m.planLegacySSHUpgrade(ctx, name, entry, sequenceBefore, true)
+			}
+			return planNoToken(appwire.HostPlanReasonEndpointMigration,
+				fmt.Sprintf("host %q runs an older binary that predates managed endpoints; plan a legacy SSH upgrade to migrate it", name), attached, "")
+		}
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
 			fmt.Sprintf("refreshing host %q's preflight facts failed: %v", name, err), attached, "")
 	}
@@ -645,10 +653,11 @@ func (m *hubHostManager) installerRevision(ctx context.Context, channel string) 
 	return shortCommit(strings.TrimSpace(tip)), nil
 }
 
-// planDetachedLegacy plans the explicit legacy upgrade for a host with no
-// attached channel: the channel-free SSH preflight stands in for the facts and
-// probe, and the target comes from the entry's path or running/PATH discovery.
-func (m *hubHostManager) planDetachedLegacy(ctx context.Context, name string, entry hostreg.Host, sequenceBefore uint64) (appwire.HostPlanResult, error) {
+// planLegacySSHUpgrade plans the explicit legacy upgrade for a pre-endpoint
+// host (detached or attached): the channel-free SSH preflight stands in for the
+// facts and probe, and the target comes from the entry's path or running/PATH
+// discovery.
+func (m *hubHostManager) planLegacySSHUpgrade(ctx context.Context, name string, entry hostreg.Host, sequenceBefore uint64, attached bool) (appwire.HostPlanResult, error) {
 	release, err := m.acquireHostGate(name, hostops.Holder{Kind: hostops.HolderPlan})
 	if err != nil {
 		return appwire.HostPlanResult{}, err
@@ -660,18 +669,18 @@ func (m *hubHostManager) planDetachedLegacy(ctx context.Context, name string, en
 	}
 	if m.cfg.legacyPreflight == nil {
 		return planNoToken(appwire.HostPlanReasonRefreshFailed,
-			fmt.Sprintf("no channel-free SSH preflight is wired for host %q", name), false, "")
+			fmt.Sprintf("no channel-free SSH preflight is wired for host %q", name), attached, "")
 	}
 	probe := m.probeLegacyTarget(ctx, entry)
 	if refusal, refused := checkDetachedLegacyProbe(name, probe, true); refused {
-		return planNoToken(refusal.planReason, refusal.message, false, "")
+		return planNoToken(refusal.planReason, refusal.message, attached, "")
 	}
 	return m.mintLegacyUpgrade(ctx, name, planMintInputs{
 		entry:          entry,
 		facts:          hostPlanFactsFromPreflight(entry, probe.facts, time.Now().UTC()),
 		target:         probe.target,
 		sequenceBefore: sequenceBefore,
-		attached:       false,
+		attached:       attached,
 		legacyDetached: true,
 		allowLegacy:    true,
 	})

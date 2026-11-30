@@ -3589,10 +3589,7 @@ func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
 		}
 		m.cfg.discoverLegacyTarget = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) string { return discoveredPath }
 		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, _ sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
-			afterFacts := facts
-			afterFacts.Version = buildinfo.Version()
-			afterFacts.HubEndpointSchema = 99
-			return discoveredPath, afterFacts, nil
+			return "", facts, fmt.Errorf("%w: host %q's installed executable reports hub endpoint schema 99, newer than this controller's schema 1", sshconn.ErrHostProtocolNewer, entry.Name)
 		}
 
 		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
@@ -3992,6 +3989,91 @@ func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
 		}
 		if !manager.Attached(host.Name) {
 			t.Fatal("host is not attached after real legacy SSH upgrade")
+		}
+	})
+
+	t.Run("attached v0.3.15 host supporting running probe but omitting hub_endpoint_schema surfaces endpoint-migration and completes legacy upgrade", func(t *testing.T) {
+		entry := deployTestHost()
+		configPath := deployTestConfigPath(t, entry)
+		before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+		after := time.Date(2026, 9, 27, 12, 10, 0, 0, time.UTC)
+		upgraded := false
+		m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+			probe: func(_ context.Context, _ hostreg.Host, _ *appwire.Client, _ appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				if upgraded {
+					return hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after, LaunchPath: entry.EvenerPath, RestartSupported: true}, nil
+				}
+				// v0.3.15 serves evener/host/running while omitting hub_endpoint_schema.
+				return hubcore.HostRuntimeProbe{Version: "oldsha", RunningHealthy: true, ProcessStartTime: &before}, nil
+			},
+			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
+		})
+		m.cfg.planFacts = func(_ context.Context, host hostreg.Host) (hubcore.HostPlanFacts, error) {
+			if upgraded {
+				return hostPlanFactsFromPreflight(host, sshconn.Preflight{
+					Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops",
+					EvenerPath: host.EvenerPath, HubEndpointSchema: 1, LaunchCheckKnown: true, Version: buildinfo.Version(),
+				}, after), nil
+			}
+			return hubcore.HostPlanFacts{}, sshconn.ErrEndpointMigration
+		}
+		targetUpgradedOnDisk := false
+		m.cfg.legacyPreflight = func(_ context.Context, host hostreg.Host) (sshconn.Preflight, error) {
+			if targetUpgradedOnDisk {
+				return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: host.EvenerPath, HubEndpointSchema: 1, LaunchCheckKnown: true, Version: buildinfo.Version()}, nil
+			}
+			return sshconn.Preflight{Host: host.Name, OS: "linux", Arch: "amd64", Home: "/home/ops", EvenerPath: host.EvenerPath, HubEndpointSchema: 0, LaunchCheckKnown: true, Version: "oldsha"}, sshconn.ErrEndpointMigration
+		}
+		m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, _ sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+			afterFacts := facts
+			afterFacts.Version = buildinfo.Version()
+			afterFacts.HubEndpointSchema = 1
+			return entry.EvenerPath, afterFacts, nil
+		}
+		m.cfg.restartLegacyHostWithResult = func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight, _ func() error) (sshconn.RestartResult, error) {
+			upgraded = true
+			return sshconn.RestartResult{TargetVersion: buildinfo.Version(), StartedAt: after}, nil
+		}
+		m.cfg.attachUnderGate = func(_ context.Context, _ hostreg.Host, _ hostops.Holder, _ bool) (func() bool, error) {
+			return func() bool { return true }, nil
+		}
+
+		// Standard Plan without opt-in surfaces typed endpoint-migration arm.
+		ordinary, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || ordinary.HostPlanNoToken == nil || ordinary.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration || !ordinary.StaleFacts.Attached {
+			t.Fatalf("attached v0.3.15 ordinary Plan = (%+v, %v), want attached endpoint-migration no-token", ordinary, err)
+		}
+
+		// Explicit legacy Plan mints token even while attached.
+		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || planned.HostPlanPlanned == nil || planned.Plan.Strategy != appwire.HostDeployStrategyLegacySSHUpgrade {
+			t.Fatalf("attached v0.3.15 legacy Plan = (%+v, %v), want planned legacy-ssh-upgrade", planned, err)
+		}
+
+		// Confirm Deploy revalidates target schema under gate (accepting working running probe when disk is still schema 0).
+		deployResp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planned.Token, OperationID: "op-attached-v0315",
+		})
+		if err != nil {
+			t.Fatalf("attached v0.3.15 legacy Deploy admission: %v", err)
+		}
+		record := waitOperationState(t, store, deployResp.ID, hostops.StateComplete)
+		if record.Result == nil || !record.Result.OK {
+			t.Fatalf("attached v0.3.15 legacy record = %+v, want OK", record.Result)
+		}
+
+		// If disk upgrades to schema 1 before Confirm Deploy while running probe works, Deploy must refuse in favor of ordinary Deploy.
+		m.cfg.opsWG.Wait()
+		upgraded = false
+		planned2, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name, AllowLegacyUpgrade: true})
+		if err != nil || planned2.HostPlanPlanned == nil {
+			t.Fatalf("second attached v0.3.15 legacy Plan = (%+v, %v), want planned", planned2, err)
+		}
+		targetUpgradedOnDisk = true
+		if _, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+			Name: entry.Name, Token: planned2.Token, OperationID: "op-attached-already-schema1",
+		}); err == nil {
+			t.Fatal("Deploy accepted legacy token for attached host after disk already carried schema 1 alongside working running probe")
 		}
 	})
 }

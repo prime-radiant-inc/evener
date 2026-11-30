@@ -1135,7 +1135,9 @@ function DeployDialog({ row, onClose }: HostOpDialogProps) {
   const legacyUpgradeEligible =
     noToken !== null &&
     noToken.remnantId === null &&
-    (noToken.staleFacts.reason === "handler-absent" || noToken.staleFacts.reason === "unattached");
+    (noToken.staleFacts.reason === "handler-absent" ||
+      noToken.staleFacts.reason === "endpoint-migration" ||
+      noToken.staleFacts.reason === "unattached");
 
   return (
     <Dialog

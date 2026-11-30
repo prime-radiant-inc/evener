@@ -39,7 +39,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
-	"primeradiant.com/evener/internal/hubendpoint"
 )
 
 // operationsShutdownNote is the note the worker writes when the controller
@@ -429,12 +428,12 @@ func (m *hubHostManager) probeLegacyDeployUnderGate(ctx context.Context, entry h
 		return epoch, "", sshconn.Preflight{}, err
 	}
 	stillAttached := attached
+	runningProbeOK := false
 	if stillAttached && client != nil && m.cfg.planProbe != nil {
 		_, probeErr := m.probeForOperation(ctx, entry, client, epoch)
 		switch {
 		case probeErr == nil:
-			return epoch, "", sshconn.Preflight{}, appwire.StaleEntry(appwire.StaleEntryBindingRunningVersion, fmt.Sprintf(
-				"host %q now serves the deploy pipeline's running probe; re-plan and run ordinary Deploy", entry.Name))
+			runningProbeOK = true
 		case errors.Is(probeErr, errHostDetached):
 			stillAttached = false
 		case !errors.Is(probeErr, errPlanHandlerAbsent):
@@ -446,13 +445,21 @@ func (m *hubHostManager) probeLegacyDeployUnderGate(ctx context.Context, entry h
 			"host %q: no channel-free SSH preflight is wired for the legacy upgrade", entry.Name))
 	}
 	probe := m.probeLegacyTarget(ctx, entry)
-	if refusal, refused := checkDetachedLegacyProbe(entry.Name, probe, !stillAttached); refused {
+	// Require a pre-endpoint target whenever the host is detached or serves the
+	// running probe (v0.3.15 serves evener/host/running while lacking
+	// hub_endpoint_schema). Only an attached handler-absent host may proceed
+	// when disk already carries schema 1.
+	if refusal, refused := checkDetachedLegacyProbe(entry.Name, probe, !stillAttached || runningProbeOK); refused {
 		switch refusal.planReason {
 		case appwire.HostPlanReasonTargetMissingPrereq:
 			return epoch, "", sshconn.Preflight{}, appwire.StaleEntry(appwire.StaleEntryBindingTarget, refusal.message)
 		case appwire.HostPlanReasonRefreshFailed:
 			return epoch, "", sshconn.Preflight{}, appwire.ProbeFailed(entry.Name, appwire.ProbeFailureReadFailed, refusal.message)
 		default:
+			if runningProbeOK {
+				return epoch, "", sshconn.Preflight{}, appwire.StaleEntry(appwire.StaleEntryBindingRunningVersion, fmt.Sprintf(
+					"host %q now supports managed endpoints and the running probe; re-plan and run ordinary Deploy", entry.Name))
+			}
 			return epoch, "", sshconn.Preflight{}, appwire.HostDetached(refusal.message)
 		}
 	}
@@ -1028,9 +1035,9 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 }
 
 // deployLegacy heals a pre-endpoint host over SSH: installs the confirmed build
-// using the channel-free facts captured under the gate, verifies the installed
-// endpoint schema (refusing a newer schema with ErrHostProtocolNewer), and
-// restarts through the legacy-predecessor-aware SSH restart path.
+// using the preflight facts captured under the gate (letting sshconn verify the
+// installed endpoint schema) and restarts through the legacy-predecessor-aware
+// SSH restart path.
 func (r *opRun) deployLegacy(plan *opPlan, beforeMutation func() error) error {
 	m, id, entry := r.m, r.id, r.work.entry
 	if err := beforeMutation(); err != nil {
@@ -1038,14 +1045,6 @@ func (r *opRun) deployLegacy(plan *opPlan, beforeMutation func() error) error {
 	}
 	if m.cfg.deployHostWithSpec == nil && m.cfg.deployHost == nil {
 		return errors.New("this hub has no deploy step wired, so the operation cannot run")
-	}
-	facts := r.work.gateFacts
-	if strings.TrimSpace(facts.Host) == "" {
-		attached, ok := m.attachedFactsFor(entry.Name)
-		if !ok {
-			return hostDetachedRefusal(entry.Name)
-		}
-		facts = attached
 	}
 	spec := sshconn.DeployTargetSpec{
 		TargetPath:             r.work.token.TargetPath,
@@ -1060,20 +1059,12 @@ func (r *opRun) deployLegacy(plan *opPlan, beforeMutation func() error) error {
 		spec.ExpectedGitSHA = buildinfo.GitSHA
 	}
 	m.recordProgress(id, "installing the legacy upgrade over SSH")
-	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, facts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), spec)
+	_, afterDeploy, err := m.deployWithSpec(r.ctx, entry, r.work.gateFacts, plan.restartFollows, beforeMutation, m.deploymentJournal(id), spec)
 	if err != nil {
 		return err
 	}
 	if spec.AllowChannelTip && afterDeploy.Version != "" {
 		plan.targetVersion = afterDeploy.Version
-	}
-	if afterDeploy.HubEndpointSchema > hubendpoint.SchemaVersion {
-		return fmt.Errorf("%w: the installed build on host %q reports hub endpoint schema %d, newer than this controller's schema %d; update this controller",
-			sshconn.ErrHostProtocolNewer, entry.Name, afterDeploy.HubEndpointSchema, hubendpoint.SchemaVersion)
-	}
-	if afterDeploy.HubEndpointSchema < hubendpoint.SchemaVersion {
-		return fmt.Errorf("%w: the installed build on host %q reports hub endpoint schema %d, want %d, so the upgrade did not install an endpoint-serving hub",
-			sshconn.ErrDeploy, entry.Name, afterDeploy.HubEndpointSchema, hubendpoint.SchemaVersion)
 	}
 	m.recordProgress(id, "the legacy build is installed and serves the endpoint schema")
 	if !plan.restartFollows {
@@ -1091,26 +1082,11 @@ func (r *opRun) deployLegacy(plan *opPlan, beforeMutation func() error) error {
 }
 
 func (m *hubHostManager) runLegacyRestartStep(ctx context.Context, id string, entry hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (sshconn.RestartResult, error) {
-	return m.runRestartStepWithResult(ctx, id, entry, facts, beforeMutation, true)
-}
-
-func (m *hubHostManager) runRestartStepWithResult(ctx context.Context, id string, entry hostreg.Host, facts sshconn.Preflight, beforeMutation func() error, legacy bool) (sshconn.RestartResult, error) {
-	if (!legacy || m.cfg.restartLegacyHostWithResult == nil) && m.cfg.restartHostWithResult == nil && m.cfg.restartHost == nil {
-		return sshconn.RestartResult{}, errors.New("this hub has no restart step wired, so the operation cannot run")
+	if m.cfg.restartLegacyHostWithResult == nil {
+		return sshconn.RestartResult{}, errors.New("this hub has no legacy restart step wired, so the operation cannot run")
 	}
 	m.recordProgress(id, "restarting the host")
-	var result sshconn.RestartResult
-	var err error
-	switch {
-	case legacy && m.cfg.restartLegacyHostWithResult != nil:
-		result, err = m.cfg.restartLegacyHostWithResult(ctx, entry, facts, beforeMutation)
-	case legacy && m.cfg.restartHostWithResult != nil:
-		result, err = m.cfg.restartHostWithResult(ctx, entry, facts, beforeMutation)
-	default:
-		var target string
-		target, err = m.cfg.restartHost(ctx, entry, facts, beforeMutation)
-		result = sshconn.RestartResult{TargetVersion: target}
-	}
+	result, err := m.cfg.restartLegacyHostWithResult(ctx, entry, facts, beforeMutation)
 	if err != nil {
 		return sshconn.RestartResult{}, err
 	}
@@ -1571,8 +1547,13 @@ func (m *hubHostManager) runRestartStep(ctx context.Context, id string, entry ho
 	if m.cfg.restartHost == nil {
 		return "", errors.New("this hub has no restart step wired, so the operation cannot run")
 	}
-	res, err := m.runRestartStepWithResult(ctx, id, entry, facts, beforeMutation, false)
-	return res.TargetVersion, err
+	m.recordProgress(id, "restarting the host")
+	target, err := m.cfg.restartHost(ctx, entry, facts, beforeMutation)
+	if err != nil {
+		return "", err
+	}
+	m.recordProgress(id, "restart verified healthy")
+	return target, nil
 }
 
 // The SSH manager may retain this validator after the worker finishes. Capture

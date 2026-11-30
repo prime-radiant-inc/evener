@@ -533,6 +533,7 @@ const (
 	HostPlanReasonRefreshFailed       = "refresh-failed"
 	HostPlanReasonProbeFailed         = "probe-failed"
 	HostPlanReasonHandlerAbsent       = "handler-absent"
+	HostPlanReasonEndpointMigration   = "endpoint-migration"
 	HostPlanReasonRemnantOpen         = "remnant-open"
 	HostPlanReasonControllerDirty     = "controller-dirty"
 	HostPlanReasonTargetUnwritable    = "target-unwritable"

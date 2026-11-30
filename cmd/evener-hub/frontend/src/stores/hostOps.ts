@@ -276,6 +276,7 @@ export function planNoTokenAction(reason: string, terminal: boolean): HostOpReco
     case "refresh-failed":
     case "probe-failed":
     case "handler-absent":
+    case "endpoint-migration":
       return "replan";
     case "remnant-open":
       // Explicitly affordance-free: it never re-plans and never Connects (a

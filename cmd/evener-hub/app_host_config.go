@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/hubendpoint"
 	"primeradiant.com/evener/internal/selfupdate"
 )
 
@@ -193,12 +194,10 @@ type hostManagerConfig struct {
 	// worker with the refusal the missing seam means.
 	deployHost  func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal) (string, sshconn.Preflight, error)
 	restartHost func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (string, error)
-	// deployHostWithSpec and restartHostWithResult are the strategy-aware
+	// deployHostWithSpec and restartLegacyHostWithResult are the strategy-aware
 	// execution seams: the deploy step narrowed to the plan's confirmed target,
-	// and the restart step that preserves the verified successor and
-	// predecessor start times. Nil falls back to the narrow seams above.
+	// and the legacy-predecessor-aware restart step.
 	deployHostWithSpec          func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, restart bool, beforeMutation func() error, journal *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error)
-	restartHostWithResult       func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (sshconn.RestartResult, error)
 	restartLegacyHostWithResult func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight, beforeMutation func() error) (sshconn.RestartResult, error)
 	// discoverLegacyTarget resolves a pre-endpoint host's running or PATH
 	// executable when its registration names no evener_path; "" means not discovered.
@@ -386,6 +385,10 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.planFacts = func(ctx context.Context, host hostreg.Host) (hubcore.HostPlanFacts, error) {
 			preflight, err := manager.Preflight(ctx, host)
 			if err != nil {
+				if preflight.HubEndpointSchema > hubendpoint.SchemaVersion {
+					return hubcore.HostPlanFacts{}, fmt.Errorf("%w: host %q's installed executable reports hub endpoint schema %d, newer than this controller's schema %d; update this controller instead of downgrading the host",
+						sshconn.ErrHostProtocolNewer, host.Name, preflight.HubEndpointSchema, hubendpoint.SchemaVersion)
+				}
 				return hubcore.HostPlanFacts{}, err
 			}
 			if preflight.Host != host.Name {
@@ -426,7 +429,6 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.deployHost = manager.DeployForOperation
 		m.cfg.restartHost = manager.RestartForOperation
 		m.cfg.deployHostWithSpec = manager.DeployForOperationWithSpec
-		m.cfg.restartHostWithResult = manager.RestartWithResultForOperation
 		m.cfg.restartLegacyHostWithResult = manager.RestartLegacyWithResultForOperation
 		m.cfg.discoverLegacyTarget = func(ctx context.Context, host hostreg.Host, facts sshconn.Preflight) string {
 			discoverCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))

@@ -733,8 +733,13 @@ test("Deploy confirmation distinguishes remote-installer mutable snapshot tip fr
   expect(snapshotRows.some(([, v]) => v === "controller-rev-9")).toBe(true);
 });
 
-test("Deploy dialog offers explicit legacy SSH upgrade for detached and attached handler-absent refusals", async () => {
-  for (const scenario of ["detached-old-binary", "detached-lock-failure", "attached-handler-absent"] as const) {
+test("Deploy dialog offers explicit legacy SSH upgrade for detached, attached handler-absent, and attached endpoint-migration refusals", async () => {
+  for (const scenario of [
+    "detached-old-binary",
+    "detached-lock-failure",
+    "attached-handler-absent",
+    "attached-endpoint-migration",
+  ] as const) {
     const user = userEvent.setup();
     const fake = connectReadyFakeClient();
     const hostRow =
@@ -778,12 +783,17 @@ test("Deploy dialog offers explicit legacy SSH upgrade for detached and attached
           }),
         };
       }
-      const isDetached = scenario !== "attached-handler-absent";
+      const isDetached = scenario === "detached-old-binary" || scenario === "detached-lock-failure";
+      const reason = isDetached
+        ? "unattached"
+        : scenario === "attached-endpoint-migration"
+          ? "endpoint-migration"
+          : "handler-absent";
       return {
         outcome: "no-token",
         terminal: false,
         staleFacts: {
-          reason: isDetached ? "unattached" : "handler-absent",
+          reason,
           attached: !isDetached,
           message: "upgrade required",
         },
@@ -800,7 +810,7 @@ test("Deploy dialog offers explicit legacy SSH upgrade for detached and attached
     await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
     const dialog = await screen.findByRole("dialog", { name: "Deploy paradise-park" });
     const legacyBtn = await within(dialog).findByRole("button", { name: /legacy/i });
-    if (scenario !== "attached-handler-absent") {
+    if (scenario === "detached-old-binary" || scenario === "detached-lock-failure") {
       expect(within(dialog).getByRole("button", { name: /connect/i })).toBeTruthy();
     }
     expect(planParams).toHaveLength(1);
