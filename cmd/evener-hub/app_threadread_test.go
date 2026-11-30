@@ -2194,7 +2194,7 @@ func TestPastEntryTurns_FlushesUnpairedCommunicate(t *testing.T) {
 	// Paged past-entry read already flushes internally (item-window path
 	// flushes), so it must also include the flushed agentMessage — proving
 	// full-read and paged-read parity.
-	page, err := pastEntryLatestItems(context.Background(), entry, 40, nil, false)
+	page, err := pastEntryLatestItems(context.Background(), entry, "", 40, nil, false)
 	if err != nil {
 		t.Fatalf("pastEntryLatestItems: %v", err)
 	}

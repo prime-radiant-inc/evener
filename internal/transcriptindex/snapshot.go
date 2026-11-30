@@ -53,6 +53,9 @@ func (s *Snapshot) ChangedSince(length int64) (Changes, error) { return s.index.
 func (s *Snapshot) LatestSince(limit int, held appwire.SnapshotIdentity) (Window, *Changes, error) {
 	return s.index.LatestSince(limit, held)
 }
+func (s *Snapshot) LatestSinceForView(limit int, held appwire.SnapshotIdentity, itemsView string) (Window, *Changes, error) {
+	return s.index.LatestSinceForView(limit, held, itemsView)
+}
 func (s *Snapshot) DerivedTotals(from int) (*appwire.EvenerUsage, int, error) {
 	return s.index.DerivedTotals(from)
 }

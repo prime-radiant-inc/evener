@@ -244,7 +244,7 @@ func TestRemoteItemCompletePageContinuationEdgeArms(t *testing.T) {
 		complete:   true,
 	}
 
-	if _, err := continueCompleteRemoteItemPage("not-a-cursor", state, 10); err == nil {
+	if _, err := continueCompleteRemoteItemPage("not-a-cursor", state, "", 10); err == nil {
 		t.Fatal("complete-page continuation accepted a garbage cursor")
 	}
 
@@ -252,7 +252,7 @@ func TestRemoteItemCompletePageContinuationEdgeArms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode bottom cursor: %v", err)
 	}
-	if _, err := continueCompleteRemoteItemPage(atBottom, state, 10); err == nil {
+	if _, err := continueCompleteRemoteItemPage(atBottom, state, "", 10); err == nil {
 		t.Fatal("complete-page continuation served a boundary below the window")
 	}
 }

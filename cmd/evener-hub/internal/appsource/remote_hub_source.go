@@ -960,7 +960,7 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 	// remote cursor and its controller identity are one read-modify-write unit.
 	unlock := s.itemPagingLocks.lock(key)
 	defer unlock()
-	itemLimit, err := appwire.NormalizeTranscriptItemLimit(params.ItemLimit)
+	itemLimit, err := appwire.NormalizeTranscriptItemLimitForView(params.ItemLimit, params.ItemsView)
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}
@@ -995,7 +995,7 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 		return ItemCandidateResult{}, appwire.TranscriptItemCursorStale()
 	}
 	if state.complete {
-		return continueCompleteRemoteItemPage(params.Cursor, state, itemLimit)
+		return continueCompleteRemoteItemPage(params.Cursor, state, params.ItemsView, itemLimit)
 	}
 	before, err := appitempaging.DecodeCursor(params.Cursor, state.identity)
 	if err != nil {
@@ -1260,7 +1260,7 @@ func (s *RemoteHubSource) ItemCandidatesFromRead(ctx context.Context, params app
 	if err := appitempaging.ValidateCandidates(candidates); err != nil {
 		return ItemCandidateResult{}, err
 	}
-	if params.ItemsView == appwire.ItemsViewOutline {
+	if params.ItemsView == appwire.ItemsViewOutline && !savedIndexFallbackRead(response) {
 		return shapeOutlineReadCandidates(params, response, candidates, appitempaging.CursorIdentity{
 			ThreadRef:         key,
 			ProjectionVersion: remoteHubItemCursorProjectionVersion,
@@ -1279,6 +1279,16 @@ func (s *RemoteHubSource) ItemCandidatesFromRead(ctx context.Context, params app
 	}
 	identity, head, hasHead := s.remoteItemPageIdentity(key, candidates)
 	return s.recordRemoteItemPage(key, identity, candidates, response.OlderCursor, ReadHistoryIdentity(response), head, hasHead, nil)
+}
+
+// savedIndexFallbackRead reports a read the owning hub answered from its saved
+// index after the live read failed or came back empty. The fallback request
+// copy asks for full view, so its page is full-body history whose continuation
+// is retained rather than a stateless outline projection.
+func savedIndexFallbackRead(response appwire.ThreadReadResponse) bool {
+	return response.ServingFacts != nil &&
+		response.ServingFacts.ServedFrom == "saved-index" &&
+		response.ServingFacts.FallbackReason != ""
 }
 
 // ItemCandidatesFromLegacyPage converts the supplied compatibility reread
@@ -1465,12 +1475,12 @@ func validateRemoteContinuationPage(
 // unobserved span would have to include items this source never fetched, and
 // with the remote cursor exhausted the honest answer is a stale cursor rather
 // than a page that silently omits the middle.
-func continueCompleteRemoteItemPage(cursor string, state remoteItemPagingState, itemLimit int) (ItemCandidateResult, error) {
+func continueCompleteRemoteItemPage(cursor string, state remoteItemPagingState, itemsView string, itemLimit int) (ItemCandidateResult, error) {
 	before, err := appitempaging.DecodeCursor(cursor, state.identity)
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}
-	selected, hasOlder, err := appitempaging.SelectCandidates(remoteContiguousPrefix(state), &before, itemLimit)
+	selected, hasOlder, err := appitempaging.SelectCandidatesForView(remoteContiguousPrefix(state), &before, itemLimit, itemsView)
 	if err != nil {
 		return ItemCandidateResult{}, err
 	}

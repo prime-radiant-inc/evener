@@ -91,11 +91,11 @@ const (
 	transcriptWindowAppliedBySavedIndex    = "saved-index"
 )
 
-func normalizeTranscriptWindowItemLimit(window *appwire.ThreadTurnWindow, requested int) (int, error) {
+func normalizeTranscriptWindowItemLimit(window *appwire.ThreadTurnWindow, requested int, itemsView string) (int, error) {
 	if window != nil && requested == 0 {
 		requested = appwire.ThreadWindowItemLimitDefault
 	}
-	return appwire.NormalizeTranscriptItemLimit(requested)
+	return appwire.NormalizeTranscriptItemLimitForView(requested, itemsView)
 }
 
 func transcriptWindowOptionsFor(
@@ -308,6 +308,14 @@ func candidatesForTurnIDs(
 type packItemCandidatesOptions struct {
 	requestedLimit int
 	window         *transcriptWindowPackOptions
+	// itemsView selects the view-aware default and maximum. The empty view
+	// keeps the legacy 40-item contract.
+	itemsView string
+	// canonicalizeCandidates runs exactly once over the candidate slice before
+	// any size probe. Image and turn enrichment belongs here: a probe that
+	// re-enriched would reread mutable image files on every binary-search
+	// step.
+	canonicalizeCandidates func([]appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, error)
 }
 
 type transcriptWindowCandidateTurn struct {
@@ -717,7 +725,11 @@ func canonicalizeTranscriptItemCandidatesWith(
 	}
 	canonical := canonicalize(threadWithPackedTurns(base, turns))
 	items := make(map[appwire.ThreadItemPosition]appwire.ThreadItem, len(candidates))
+	shells := make(map[string]appwire.Turn, len(canonical.Turns))
 	for _, turn := range canonical.Turns {
+		shell := turn
+		shell.Items = nil
+		shells[turn.ID] = shell
 		for _, item := range turn.Items {
 			if item.Position != nil {
 				items[*item.Position] = item
@@ -731,6 +743,12 @@ func canonicalizeTranscriptItemCandidatesWith(
 			return nil, fmt.Errorf("canonical transcript item missing at position %+v", result[index].Position)
 		}
 		result[index].Item = item
+		// Turn-level stamps the canonicalize pass added (cost estimates and
+		// the like) ride the candidate's shell, so the packer's regroup
+		// reproduces them instead of the source's unstamped copy.
+		if shell, ok := shells[result[index].TurnID]; ok {
+			result[index].Turn = shell
+		}
 	}
 	return result, nil
 }
@@ -854,6 +872,11 @@ func packItemCandidates[T any](
 	candidates := append([]appitempaging.TranscriptItemCandidate(nil), result.Candidates.Candidates...)
 	if options.window != nil && options.window.CanonicalizeCandidates != nil {
 		candidates, err = options.window.CanonicalizeCandidates(candidates)
+		if err != nil {
+			return zero, fmt.Errorf("canonicalize transcript item candidates: %w", err)
+		}
+	} else if options.canonicalizeCandidates != nil {
+		candidates, err = options.canonicalizeCandidates(candidates)
 		if err != nil {
 			return zero, fmt.Errorf("canonicalize transcript item candidates: %w", err)
 		}
@@ -1316,11 +1339,11 @@ func packItemCandidates[T any](
 	if options.requestedLimit != 0 {
 		itemLimit = options.requestedLimit
 	}
-	itemLimit, err = appwire.NormalizeTranscriptItemLimit(itemLimit)
+	itemLimit, err = appwire.NormalizeTranscriptItemLimitForView(itemLimit, options.itemsView)
 	if err != nil {
 		return zero, err
 	}
-	selected, hasOlder, err := appitempaging.SelectCandidates(candidates, nil, itemLimit)
+	selected, hasOlder, err := appitempaging.SelectCandidatesForView(candidates, nil, itemLimit, options.itemsView)
 	if err != nil {
 		return zero, fmt.Errorf("select transcript item candidates: %w", err)
 	}
@@ -1388,53 +1411,93 @@ func packItemCandidates[T any](
 		}
 		return response, len(encoded), retainedLists, nil
 	}
-	for {
-		window := candidates[selectedStart:]
+	// Each probe builds one candidate suffix. The candidate slice was
+	// canonicalized once above, so a probe never rereads a mutable image file.
+	// Stripped sizes are measured in memory from the already-built turns: the
+	// only thing the stripped retry changes is optional call lists.
+	type packProbe struct {
+		response      T
+		size          int
+		retainedLists bool
+		// strippedSize is -1 when the page kept no call list to omit.
+		strippedSize int
+	}
+	probe := func(start int) (packProbe, error) {
+		selectedStart = start
+		window := candidates[start:]
 		response, size, retainedLists, buildErr := buildPage(window, transcriptReadStampLimitBytes)
 		if buildErr != nil {
-			return zero, buildErr
+			return packProbe{}, buildErr
 		}
-		if size <= transcriptRPCResultSoftLimit {
-			return response, nil
-		}
-		// Over budget with the stamps: retry this same window with every call
-		// list omitted before dropping the oldest item. Bodies, turn links and
-		// legacy counts are kept, so a window that fits unstamped costs the
-		// reader nothing.
-		//
-		// Retry only when the page that was just built kept a call list. Asking
-		// the caller's candidates instead would rebuild an identical page when
-		// the per-item bound had already removed the lists, repeating the
-		// enrichment - which can reread and hash file-backed thumbnails on a
-		// local page - for no change at all.
-		var stripped T
-		strippedBuilt := false
+		result := packProbe{response: response, size: size, retainedLists: retainedLists, strippedSize: -1}
 		if retainedLists {
-			omitted, omittedSize, _, omittedErr := buildPage(window, 0)
-			if omittedErr != nil {
-				return zero, omittedErr
+			strippedTurns, changed := transcriptWindowTurnsOmitStamps(contentTurns(response))
+			if changed {
+				encoded, marshalErr := json.Marshal(strippedTurns)
+				if marshalErr != nil {
+					return packProbe{}, fmt.Errorf("marshal transcript item turns: %w", marshalErr)
+				}
+				result.strippedSize = len(encoded)
 			}
-			if omittedSize <= transcriptRPCResultSoftLimit {
-				return omitted, nil
-			}
-			// The stripped page is still over the target, but it is strictly
-			// smaller than the stamped one. Keep it for the retain-the-nearest
-			// branch below, which must serve something (#6323).
-			stripped, strippedBuilt = omitted, true
+		}
+		return result, nil
+	}
+	// accepts reports whether the linear packer would serve this window: the
+	// stamped page fits, the stripped page fits, or the window is the single
+	// nearest item it always retains (#6323).
+	accepts := func(pack packProbe, start int) bool {
+		if pack.size <= transcriptRPCResultSoftLimit {
+			return true
+		}
+		if pack.strippedSize >= 0 && pack.strippedSize <= transcriptRPCResultSoftLimit {
+			return true
+		}
+		return start == len(candidates)-1
+	}
+	buildStripped := func(start int) (T, error) {
+		stripped, _, _, buildErr := buildPage(candidates[start:], 0)
+		return stripped, buildErr
+	}
+	serve := func(pack packProbe, start int) (T, error) {
+		if pack.size <= transcriptRPCResultSoftLimit {
+			return pack.response, nil
 		}
 		// The nearest item is always retained, even alone over the target. Serve
 		// the stripped copy when it exists: it keeps the body, the turn links
-		// and the paging cursor while dropping only optional metadata, so
-		// returning the stamped response here would ship the larger page and
-		// throw away the build that was already paid for.
-		if len(window) == 1 {
-			if strippedBuilt {
-				return stripped, nil
-			}
-			return response, nil
+		// and the paging cursor while dropping only optional metadata (#6323).
+		if pack.strippedSize >= 0 {
+			return buildStripped(start)
 		}
-		selectedStart++
+		return pack.response, nil
 	}
+
+	// The newest window is the overwhelmingly common case; test it first so a
+	// page that fits pays exactly one build. Sizes only shrink as the suffix
+	// start advances (no probe changes another item), so after that the
+	// smallest accepting start is a lower-bound search.
+	if pack, probeErr := probe(selectedStart); probeErr != nil {
+		return zero, probeErr
+	} else if accepts(pack, selectedStart) {
+		return serve(pack, selectedStart)
+	}
+	lo, hi := selectedStart+1, len(candidates)-1
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		pack, probeErr := probe(mid)
+		if probeErr != nil {
+			return zero, probeErr
+		}
+		if accepts(pack, mid) {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	final, probeErr := probe(lo)
+	if probeErr != nil {
+		return zero, probeErr
+	}
+	return serve(final, lo)
 }
 
 func transcriptWindowIncludesItem(itemTypes []string, item appwire.ThreadItem) bool {

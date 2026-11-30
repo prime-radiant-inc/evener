@@ -213,6 +213,14 @@ linters:
         linters:
           - modernize
 
+      # RoboRev's commit checker predates Go 1.27's promoted-field composite
+      # literals, so this fixture keys the embedded response explicitly. The
+      # nested literal stays.
+      - path: cmd/evener-hub/history_outline_rpc_test\.go
+        text: 'embedlit: embedded field type can be removed'
+        linters:
+          - modernize
+
       # The versioned history fixture constructs the embedded response and then
       # assigns its promoted fields, the form this repository's review accepts.
       # modernize wants either keyed promoted fields in the outer literal (which
