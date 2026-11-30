@@ -144,6 +144,12 @@ type Options struct {
 	// (ErrDeployUnstamped).
 	OwnExecutable bool
 
+	// OwnExecutableDrifted reports whether the exact canonical file that
+	// OwnExecutable will stage during push has drifted from the running
+	// controller, allowing Plan to judge the staged artifact independently of
+	// symlink-repointed launch entrypoints.
+	OwnExecutableDrifted func() bool
+
 	// DeployArtifactTarget reads the current GOOS/GOARCH of a fixed artifact
 	// supplied through BuildBinary (an operator's -deploy-binary) at plan time,
 	// so replacing the artifact on disk takes effect without restarting the
@@ -1704,6 +1710,12 @@ func (m *Manager) DeployDisabled() bool {
 // plans until the controller restarts.
 func (m *Manager) PushesOwnExecutable() bool {
 	return m != nil && m.ownExecutableIsStagingPath()
+}
+
+// OwnExecutableDrifted reports whether the exact canonical executable that
+// push will stage has drifted from the running controller.
+func (m *Manager) OwnExecutableDrifted() bool {
+	return m != nil && m.opts.OwnExecutableDrifted != nil && m.opts.OwnExecutableDrifted()
 }
 
 // HasExplicitDeploySource reports whether an operator explicitly pinned a

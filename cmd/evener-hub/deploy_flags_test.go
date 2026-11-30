@@ -516,6 +516,73 @@ func TestDeployWiringPrefersDeployBinary(t *testing.T) {
 	}
 }
 
+func TestOwnExecutableDriftChecksStagedArtifactNotRepointedLaunchSymlink(t *testing.T) {
+	dir := t.TempDir()
+	origBytes, err := os.ReadFile(evenerArtifact(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origBin := filepath.Join(dir, "evener-v1")
+	if err := os.WriteFile(origBin, origBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stagedBin := filepath.Join(dir, "evener-v2")
+	if err := os.WriteFile(stagedBin, append(append([]byte(nil), origBytes...), []byte("\n# staged")...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launchLink := filepath.Join(dir, "evener")
+	if err := os.Symlink(origBin, launchLink); err != nil {
+		t.Fatal(err)
+	}
+
+	origEntrypoint := hubLaunchEntrypoint
+	origDigest := hubLaunchBinarySHA256
+	t.Cleanup(func() {
+		hubLaunchEntrypoint = origEntrypoint
+		hubLaunchBinarySHA256 = origDigest
+	})
+	hubLaunchEntrypoint = launchLink
+	digest, err := launchBinaryDigest(launchLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubLaunchBinarySHA256 = digest
+
+	// defaultDeployBinary resolves the canonical artifact path at startup.
+	canonicalOrig, err := filepath.EvalSymlinks(launchLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dw := hubOptions{deployBinary: canonicalOrig, deployDefault: true}.deployWiring()
+	if dw.ownExecutableDrifted == nil {
+		t.Fatal("deployWiring left ownExecutableDrifted nil for own-executable default")
+	}
+
+	// Repoint launch symlink to stagedBin while retaining origBin untouched:
+	// launch-entrypoint drift is true (for restart diagnostics), while the
+	// canonical push artifact has not drifted and can still be staged safely.
+	if err := os.Remove(launchLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(stagedBin, launchLink); err != nil {
+		t.Fatal(err)
+	}
+	if !controllerLaunchDrift() {
+		t.Fatal("controllerLaunchDrift() = false after repointing launch symlink, want true for restart diagnostics")
+	}
+	if dw.ownExecutableDrifted() {
+		t.Fatal("ownExecutableDrifted() = true after repointing launch symlink while canonical push artifact stayed intact, want false")
+	}
+
+	// Overwriting the canonical push artifact itself flips ownExecutableDrifted to true.
+	if err := os.WriteFile(canonicalOrig, append(append([]byte(nil), origBytes...), []byte("\n# replaced")...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !dw.ownExecutableDrifted() {
+		t.Fatal("ownExecutableDrifted() = false after overwriting canonical push artifact, want true")
+	}
+}
+
 // TestDeployWiringUsesBuildSourceWhenNoBinary pins the fallback leg: with only
 // -build-source set, BuildSource carries it and no BuildBinary is installed.
 func TestDeployWiringUsesBuildSourceWhenNoBinary(t *testing.T) {

@@ -576,6 +576,7 @@ func (r *hubRuntime) connectHosts() (func(), error) {
 		BuildBinary:          deploy.buildBinary,
 		BuildSource:          deploy.buildSource,
 		OwnExecutable:        deploy.ownExecutable,
+		OwnExecutableDrifted: deploy.ownExecutableDrifted,
 		DeployArtifactTarget: deploy.artifactTarget,
 		DeployDisabled:       deploy.disabled,
 		DeployHelp:           deploy.help,

@@ -133,6 +133,9 @@ type deployWiring struct {
 	// artifactTarget reads a fixed artifact's current GOOS/GOARCH on demand so
 	// Plan tracks on-disk replacements without requiring a controller restart.
 	artifactTarget func() (goos, goarch string)
+	// ownExecutableDrifted reports whether the exact canonical file that
+	// ownExecutableBuild will stage has drifted from the running controller.
+	ownExecutableDrifted func() bool
 	// disabled records -no-deploy: the hub wires no source, and sshconn must
 	// refuse every deploy path rather than only the push, so the installer
 	// fallback cannot quietly install a published artifact on a host either.
@@ -172,6 +175,12 @@ func (o hubOptions) deployWiring() deployWiring {
 		binaryPath := o.deployBinary
 		dw.artifactTarget = func() (string, string) {
 			return deployArtifactTarget(binaryPath)
+		}
+	}
+	if dw.ownExecutable && o.deployBinary != "" {
+		binaryPath := o.deployBinary
+		dw.ownExecutableDrifted = func() bool {
+			return launchPathDrifted(binaryPath)
 		}
 	}
 	return dw
@@ -563,11 +572,19 @@ var (
 	launchDriftCacheValue   bool
 )
 
-// controllerLaunchDrift reports whether this controller's executable changed on
-// disk since it started, using the cached digest when pinned and memoizing the
-// unpinned buildinfo/version probe by file identity, size, and mtime.
+// controllerLaunchDrift reports whether this controller's launch entrypoint
+// changed on disk since it started (used for restart diagnostics, where
+// restarting will exec hubLaunchEntrypoint).
 func controllerLaunchDrift() bool {
-	entry := strings.TrimSpace(hubLaunchEntrypoint)
+	return launchPathDrifted(hubLaunchEntrypoint)
+}
+
+// launchPathDrifted reports whether the executable at rawPath changed on disk
+// relative to the running controller's startup digest or buildinfo commit,
+// memoizing the unpinned buildinfo/version probe by file identity, size, and
+// mtime.
+func launchPathDrifted(rawPath string) bool {
+	entry := strings.TrimSpace(rawPath)
 	if entry == "" {
 		return false
 	}
@@ -610,7 +627,7 @@ func controllerLaunchDrift() bool {
 		return false
 	}
 	drifted := launchBinaryDrift(data, info, entry) != nil
-	if !drifted {
+	if !drifted && entry == strings.TrimSpace(hubLaunchEntrypoint) {
 		onDisk, _, probeErr := probeLaunchBuild()
 		drifted = probeErr == nil && onDisk != "" && onDisk != curVersion
 	}

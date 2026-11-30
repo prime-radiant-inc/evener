@@ -3321,7 +3321,7 @@ test("update-controller heal runs evener/update/check before installing in a fre
 
   await waitFor(() => expect(rpcOrder).toEqual(["check", "upgrade", "restart"]));
   // Dispose the in-flight restart poll so no timer outlives the test.
-  resetHubUpdateStoreForTests();
+  act(() => resetHubUpdateStoreForTests());
 });
 
 test("update-controller heal surfaces already-up-to-date refusal on the host sheet", async () => {
@@ -3437,7 +3437,7 @@ test("update-controller heal surfaces response checkError inline and still resta
   restartPending = true;
   await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
   await waitFor(() => expect(rpcOrder).toEqual(["check", "restart"]));
-  resetHubUpdateStoreForTests();
+  act(() => resetHubUpdateStoreForTests());
 });
 
 test("update-controller heal explains launch-path mismatch when updateAvailable is true but installAvailable is false", async () => {
@@ -3486,6 +3486,93 @@ test("update-controller heal explains launch-path mismatch when updateAvailable 
   await waitFor(() => expect(rpcOrder).toEqual(["check"]));
   await waitFor(() => expect(within(sheet).getByText(/\/Users\/jesse\/\.local\/bin\/evener/)).toBeTruthy());
   expect(within(sheet).queryByText(/already up to date/i)).toBeNull();
+});
+
+test("update-controller heal reconciles a dropped upgrade on reconnect and offers Restart this hub if staged", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const rpcOrder: string[] = [];
+  let checkCount = 0;
+
+  resetHubUpdateStoreForTests({
+    fetchImpl: (async () => ({
+      ok: true,
+      json: async () => ({ version: "0.4.0", started_at: "2026-11-30T16:00:00Z" }),
+    })) as unknown as typeof fetch,
+    reload: vi.fn(),
+  });
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "newer-host",
+        address: "newer.ts.net",
+        attached: false,
+        lastAttachDiagnostic: {
+          code: "protocol-newer",
+          summary: "Host speaks a newer protocol than this controller.",
+          heal: { kind: "update-controller" },
+        },
+      }),
+    ],
+  }));
+  fake.on("evener/update/check", () => {
+    checkCount += 1;
+    rpcOrder.push("check");
+    const landed = checkCount >= 2;
+    return {
+      channel: "release",
+      buildChannel: "release",
+      currentVersion: "0.3.15",
+      currentCommit: "aaa1111",
+      startedAt: "2026-11-30T15:00:00Z",
+      latestVersion: "0.4.0",
+      latestCommit: "bbb2222",
+      updateAvailable: !landed,
+      installAvailable: !landed,
+      applicable: true,
+      restartSupported: true,
+      restartPending: landed,
+      installTargetMatchesLaunch: true,
+    };
+  });
+  fake.on("evener/upgrade", () => {
+    rpcOrder.push("upgrade");
+    // Simulate WebSocket dropping while evener/upgrade is in flight.
+    connectionStore.setState({ state: "reconnecting", client: null });
+    throw new RequestTimeoutError("evener/upgrade timed out");
+  });
+  fake.on("evener/hub/restart", () => {
+    rpcOrder.push("restart");
+    return {
+      restarting: true,
+      incarnation: "inc-old",
+      currentVersion: "0.3.15",
+      targetVersion: "0.4.0",
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("newer-host");
+  await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
+
+  // Uncertain outcome is surfaced inline immediately; upgrade was single-shot.
+  await waitFor(() => expect(rpcOrder).toEqual(["check", "upgrade"]));
+  await waitFor(() => expect(refusalReasons(sheet)).toContain("unknown"));
+  expect(hubUpdateStore.getState().installReconcile).toBe(true);
+
+  // Reconnecting triggers exactly one reconciliation check (no duplicate upgrade).
+  act(() => {
+    connectionStore.setState({ state: "ready", client: fake });
+  });
+  await waitFor(() => expect(rpcOrder).toEqual(["check", "upgrade", "check"]));
+  expect(hubUpdateStore.getState().installReconcile).toBe(false);
+
+  // Host surface now offers Restart this hub for the landed staged build.
+  const restartBtn = await within(sheet).findByRole("button", { name: "Restart this hub" });
+  await user.click(restartBtn);
+  await waitFor(() => expect(rpcOrder).toEqual(["check", "upgrade", "check", "restart"]));
+  act(() => resetHubUpdateStoreForTests());
 });
 
 test("restart-controller heal invokes evener/hub/restart and surfaces restart refusal on DeployDialog", async () => {

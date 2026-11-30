@@ -18,7 +18,7 @@ import {
 } from "@evener/appwire-client";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useIsMobile } from "../../../shell/useIsMobile";
-import { connectionStore, readyConnectionTransition } from "../../../stores/connection";
+import { connectionStore, readyConnectionTransition, useConnectionStore } from "../../../stores/connection";
 import {
   clearedOutcomeLine,
   deployRefusalAction,
@@ -40,7 +40,7 @@ import {
   useHostOpsStore,
 } from "../../../stores/hostOps";
 import { hostsStore, useHostsStore } from "../../../stores/hosts";
-import { type HubUpdateStoreState, hubUpdateStore } from "../../../stores/hubUpdate";
+import { type HubUpdateStoreState, hubUpdateStore, useHubUpdateStore } from "../../../stores/hubUpdate";
 import {
   Button,
   Chip,
@@ -758,7 +758,78 @@ function HealActionButton({
   onRefused,
 }: HealActionButtonProps) {
   const [busy, setBusy] = useState(false);
+  const [awaitingReconcile, setAwaitingReconcile] = useState(false);
+  const connectionState = useConnectionStore((s) => s.state);
+  const installReconcile = useHubUpdateStore((s) => s.installReconcile);
+  const updateCheck = useHubUpdateStore((s) => s.check);
+  const checkingUpdate = useHubUpdateStore((s) => s.checking);
+  const updateCheckError = useHubUpdateStore((s) => s.checkError);
+  const onRefusedRef = useRef(onRefused);
+  onRefusedRef.current = onRefused;
+  const prevReconcileTrigger = useRef<{ ready: boolean; reconcile: boolean }>({
+    ready: connectionState === "ready",
+    reconcile: installReconcile,
+  });
   const targetPath = heal.targetPath ?? "";
+  const isUpdateHeal = heal.kind === "update-controller";
+  // If a prior install landed on disk (including after a dropped upgrade
+  // response reconciled on reconnect), offer the direct restart instead of
+  // starting a second install.
+  const stagedRestartReady = isUpdateHeal && !installReconcile && updateCheck?.restartPending === true;
+
+  // Reuse HubUpdates' readiness-driven reconciliation when an install started
+  // from Hosts lost its WebSocket mid-flight: issue one check once ready,
+  // keeping the upgrade RPC strictly single-shot.
+  useEffect(() => {
+    const ready = connectionState === "ready";
+    const prev = prevReconcileTrigger.current;
+    const becameReady = ready && !prev.ready;
+    const needsReconcile = installReconcile && !prev.reconcile;
+    prevReconcileTrigger.current = { ready, reconcile: installReconcile };
+    if (isUpdateHeal && ready && installReconcile && (becameReady || needsReconcile)) {
+      void hubUpdateStore.getState().runCheck();
+    }
+  }, [isUpdateHeal, connectionState, installReconcile]);
+
+  // Surface the settled reconciliation outcome inline on this host surface
+  // once the post-reconnect check completes.
+  useEffect(() => {
+    if (!isUpdateHeal || !awaitingReconcile || checkingUpdate) return;
+    if (installReconcile) {
+      if (updateCheckError !== null) {
+        onRefusedRef.current({ kind: "unknown", message: updateCheckError });
+      }
+      return;
+    }
+    setAwaitingReconcile(false);
+    if (updateCheckError !== null) {
+      onRefusedRef.current({ kind: "unknown", message: updateCheckError });
+      return;
+    }
+    if (updateCheck?.restartPending) {
+      onRefusedRef.current({
+        kind: "unknown",
+        message: "The controller update landed on disk; click Restart this hub to finish updating.",
+      });
+      return;
+    }
+    const responseCheckError = (updateCheck?.checkError ?? "").trim();
+    if (responseCheckError !== "") {
+      onRefusedRef.current({ kind: "unknown", message: responseCheckError });
+      return;
+    }
+    if (updateCheck !== null && (updateCheck.installAvailable ?? updateCheck.updateAvailable)) {
+      onRefusedRef.current({
+        kind: "unknown",
+        message: "Reconnected after the dropped update; the update did not land on disk. Try updating again.",
+      });
+      return;
+    }
+    onRefusedRef.current({
+      kind: "unknown",
+      message: "Reconnected after the dropped update; this hub is up to date.",
+    });
+  }, [isUpdateHeal, awaitingReconcile, checkingUpdate, installReconcile, updateCheck, updateCheckError]);
 
   async function adopt(): Promise<void> {
     setBusy(true);
@@ -853,7 +924,16 @@ function HealActionButton({
         return;
       }
       await hubUpdateStore.getState().installAndRestart();
-      const refusal = hubUpdateFailureRefusal(hubUpdateStore.getState(), true);
+      const after = hubUpdateStore.getState();
+      if (after.installReconcile) {
+        setAwaitingReconcile(true);
+        onRefused({
+          kind: "unknown",
+          message: "Connection dropped while installing the hub update; verifying hub status once reconnected…",
+        });
+        return;
+      }
+      const refusal = hubUpdateFailureRefusal(after, true);
       if (refusal !== null) onRefused(refusal);
     } catch (error) {
       onRefused(hostOpRefusal(error));
@@ -865,18 +945,20 @@ function HealActionButton({
   const handlers: Record<string, (() => void) | undefined> = {
     "adopt-running-path": targetPath === "" ? undefined : () => void adopt(),
     "restart-controller": () => void restartController(),
-    "update-controller": () => void updateController(),
+    "update-controller": stagedRestartReady ? () => void restartController() : () => void updateController(),
     "upgrade-legacy-binary": onLegacyUpgrade,
     "edit-host": onEdit,
   };
   const handler = handlers[heal.kind];
   if (handler === undefined) return null;
+  const reconciling = isUpdateHeal && (installReconcile || awaitingReconcile);
+  const label = stagedRestartReady ? "Restart this hub" : healLabel(heal);
 
   return (
     <Button
       size="sm"
       variant="quiet"
-      disabled={busy}
+      disabled={busy || reconciling}
       onClick={() => {
         // The new attempt's outcome replaces whatever the last one said, so a
         // refusal from an earlier click never sits beside a later success.
@@ -884,7 +966,7 @@ function HealActionButton({
         handler();
       }}
     >
-      {busy ? "Repairing…" : healLabel(heal)}
+      {busy || reconciling ? "Repairing…" : label}
     </Button>
   );
 }

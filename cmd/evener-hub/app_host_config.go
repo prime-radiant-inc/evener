@@ -492,9 +492,12 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.deployDisabled = manager.DeployDisabled
 		m.cfg.pushesOwnExecutable = manager.PushesOwnExecutable
 		m.cfg.hasExplicitSource = manager.HasExplicitDeploySource
+		m.cfg.controllerRestartPending = manager.OwnExecutableDrifted
 		m.cfg.planRunningExecutable = func(ctx context.Context, host hostreg.Host, goos, probedEvenerPath string) (string, string, error) {
 			return manager.ResolveRunningExecutable(ctx, host, sshconn.Preflight{Host: host.Name, OS: goos, EvenerPath: probedEvenerPath})
 		}
+	} else {
+		m.cfg.controllerRestartPending = controllerLaunchDrift
 	}
 	m.cfg.checkChannelTip = func(ctx context.Context, channel string) (string, error) {
 		result, err := selfupdate.Check(ctx, selfupdate.CheckOptions{Channel: channel, CurrentSHA: buildinfo.GitSHA})
@@ -504,7 +507,6 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		return result.LatestCommit, nil
 	}
 	m.cfg.restartHub = hubRestartWireRequest
-	m.cfg.controllerRestartPending = controllerLaunchDrift
 	m.bootRecords()
 	return m
 }
