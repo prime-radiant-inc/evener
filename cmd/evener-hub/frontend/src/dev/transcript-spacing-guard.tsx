@@ -1,4 +1,5 @@
-import { type ItemModel, makeTranscriptDisplayConfig } from "@evener/appwire-client";
+import { hydrateThread, type ItemModel, makeTranscriptDisplayConfig } from "@evener/appwire-client";
+import { toolWireThread } from "@evener/appwire-client/testing/toolWireFixtures";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { TranscriptBody } from "../panes/session/transcript/TranscriptBody";
@@ -82,6 +83,21 @@ function Fixture({ activityOnly = false }: { activityOnly?: boolean }) {
       ],
     },
   ];
+
+  if (activityOnly) {
+    const thread = toolWireThread();
+    const turn = thread.turns?.[0];
+    if (!turn?.items) throw new Error("Expected the recorded tool turn");
+    turn.status = "inProgress";
+    turn.items = turn.items.filter(
+      (item) =>
+        item.type === "commandExecution" &&
+        item.status === "inProgress" &&
+        (item.callId === "call_edit_file" || item.callId === "call_write_file"),
+    );
+    // Leave transcript below the pair so the boundary can scroll to center.
+    mixed.turns.splice(1, 0, ...hydrateThread({ thread }, mixed.ref, 0).turns);
+  }
 
   const activity = (
     <div id="mixed" style={{ maxWidth: 350, marginInline: "auto" }}>

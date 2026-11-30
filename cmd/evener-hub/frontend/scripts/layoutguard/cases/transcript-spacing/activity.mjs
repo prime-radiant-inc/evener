@@ -50,11 +50,70 @@ function states(selectors) {
   });
 }
 
+async function fileBoundary(mode) {
+  const edit = document.querySelector('[data-tool-name="edit_file"]');
+  const write = document.querySelector('[data-tool-name="write_file"]');
+  const disclosure = (call) => call.querySelector('[data-testid="tool-row-trigger"]');
+  const editTrigger = disclosure(edit);
+  const writeTrigger = disclosure(write);
+  const editOpen = edit.querySelector("[data-open-shell] button");
+  const open = write.querySelector("[data-open-shell] button");
+  const atLimit = mode === "scroll-limit";
+  const root = document.documentElement;
+  if (atLimit) window.scrollTo({ top: root.scrollHeight, behavior: "instant" });
+  else write.scrollIntoView({ block: "center", behavior: "instant" });
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const rect = (el) => {
+    const { left, right, top, bottom } = el.getBoundingClientRect();
+    return { left, right, top, bottom };
+  };
+  const bounds = { edit: rect(editTrigger), write: rect(writeTrigger), editOpen: rect(editOpen), open: rect(open) };
+  const writeTop = write.getBoundingClientRect().top;
+  const x = (bounds.open.left + bounds.open.right) / 2;
+  let y = writeTop - 1;
+  if (mode === "open") y = (bounds.open.top + bounds.open.bottom) / 2;
+  // At the scroll limit, Chromium can round fractional touch coordinates.
+  else if (atLimit) y = Math.floor(y);
+  const recipient = (el) => {
+    if (open.contains(el)) return "write-open";
+    if (editOpen.contains(el)) return "edit-open";
+    if (editTrigger.contains(el)) return "edit-disclosure";
+    if (writeTrigger.contains(el)) return "write-disclosure";
+    return "other";
+  };
+  window.fileBoundaryEvents = {};
+  for (const type of ["touchstart", "touchend", "click"]) {
+    document.addEventListener(
+      type,
+      (e) => {
+        const { clientX, clientY } = e.changedTouches?.[0] ?? e;
+        window.fileBoundaryEvents[type] = { clientX, clientY, trusted: e.isTrusted, recipient: recipient(e.target) };
+      },
+      { once: true, capture: true, passive: true },
+    );
+  }
+  return {
+    x,
+    y,
+    bounds,
+    writeTop,
+    scrollY,
+    scrollLimit: root.scrollHeight - root.clientHeight,
+    adjacent: edit.closest("[data-view-anchor-id]").nextElementSibling === write.closest("[data-view-anchor-id]"),
+    intentless: !edit.querySelector('[data-intent="true"]') && !write.querySelector('[data-intent="true"]'),
+    hit: recipient(document.elementFromPoint(x, y)),
+  };
+}
+
 export async function checkActivity({ send }, check) {
   const read = (fn, arg) => evaluate(send, `(${fn.toString()})(${JSON.stringify(arg)})`);
   const key = async (key, code, which, modifiers = 0) => {
     for (const type of ["rawKeyDown", "keyUp"])
       await send("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: which, modifiers });
+  };
+  const tap = async (x, y) => {
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, radiusX: 0.1, radiusY: 0.1 }] });
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   };
   const activate = async (selector, edge) => {
     const before = await read(states, controls);
@@ -95,11 +154,7 @@ export async function checkActivity({ send }, check) {
       });
       await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
     } else {
-      await send("Input.dispatchTouchEvent", {
-        type: "touchStart",
-        touchPoints: [{ x: e.x, y: e.ys[edge], radiusX: 0.1, radiusY: 0.1 }],
-      });
-      await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await tap(e.x, e.ys[edge]);
     }
     await evaluate(send, "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
     const after = await read(states, controls);
@@ -188,8 +243,59 @@ export async function checkActivity({ send }, check) {
     for (const edge of [0, 1, "keyboard"]) await activate(open, edge);
     await activate(body, 1);
     await activate(body, "keyboard");
+    const fileDisclosures = ["edit_file", "write_file"].map(
+      (tool) => `[data-tool-name="${tool}"] [data-testid="tool-row-trigger"]`,
+    );
+    const fileTouches = [];
+    const touchFile = async (mode) => {
+      const atOpen = mode === "open";
+      const before = await read(states, fileDisclosures);
+      const point = await read(fileBoundary, mode);
+      await tap(point.x, point.y);
+      await evaluate(send, "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+      const events = await evaluate(send, "window.fileBoundaryEvents");
+      const doc = await evaluate(send, "window.activity.openedFile()");
+      const after = await read(states, fileDisclosures);
+      const result = { mode, ...point, events, doc, before, after };
+      const expected = atOpen ? "write-open" : "edit-disclosure";
+      const { edit, write, editOpen, open } = point.bounds;
+      const details = JSON.stringify(result);
+      check(
+        point.adjacent && point.intentless && Object.values(point.bounds).every(({ left, right, top, bottom }) =>
+          right - left >= 44 && bottom - top >= 44),
+        `file controls: ${details}`,
+      );
+      check(
+        editOpen.top >= edit.top && editOpen.bottom <= edit.bottom &&
+          open.top >= point.writeTop && open.bottom <= write.bottom &&
+          (atOpen || (point.y >= edit.top && point.y < edit.bottom && point.x >= edit.left && point.x < edit.right)),
+        `file hit bounds: ${details}`,
+      );
+      check(
+        point.hit === expected && ["touchstart", "touchend", "click"].every(
+          (type) => events[type]?.trusted && events[type].recipient === expected,
+        ),
+        `expected ${expected}: ${details}`,
+      );
+      if (mode === "scroll-limit") check(point.scrollY === point.scrollLimit, `expected scroll limit: ${details}`);
+      check(
+        (atOpen ? before.every((v) => typeof v === "boolean") : before.every((v) => v === false)) &&
+          after[0] === (atOpen ? before[0] : !before[0]) && after[1] === before[1] &&
+          (atOpen ? doc?.kind === "file" && doc.session === "preview:transcript" && doc.path === "agent/tree_order.go" : doc === null),
+        `wrong disclosure or pane after ${expected}: ${details}`,
+      );
+      fileTouches.push(result);
+    };
+    await touchFile("seam");
+    await touchFile("open");
+    if ((await read(states, fileDisclosures))[0]) {
+      const edge = await read(edges, fileDisclosures[0]);
+      await tap(edge.x, (edge.ys[0] + edge.ys[1]) / 2);
+      await evaluate(send, "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+    }
+    await touchFile("scroll-limit");
     const reflow = await checkRemeasurement({ read, viewport, controls, edges, states, check });
-    return { evidence, foldedTop, expandedTop, reflow };
+    return { evidence, foldedTop, expandedTop, fileTouches, reflow };
   } finally {
     await evaluate(send, "window.activity.unmount()");
   }
