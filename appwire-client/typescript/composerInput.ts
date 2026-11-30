@@ -117,6 +117,49 @@ export function canonicalSkillNames(names: readonly string[] | undefined): strin
   return out;
 }
 
+function assembleInput(
+  text: string,
+  attachments: readonly InputAttachment[] | undefined,
+  skillNames: readonly string[] | undefined,
+  commandNames: readonly string[] | undefined,
+  mentions: readonly ComposerMention[] | undefined,
+  dehydrated: boolean,
+): InputItem[] {
+  const input: InputItem[] = [];
+  if (text.trim())
+    input.push({
+      type: "text",
+      text,
+      ...(mentions?.length ? { mentions: mentions.map((item) => ({ ...item })) } : {}),
+    });
+  for (const attachment of attachments ?? []) {
+    input.push(buildAttachmentItem(attachment, dehydrated));
+  }
+  for (const name of canonicalSkillNames(skillNames)) {
+    input.push({ type: "skill", name });
+  }
+  for (const name of canonicalSkillNames(commandNames)) {
+    input.push({ type: "command", name });
+  }
+  return input;
+}
+
+function translateAndAssembleInput(
+  text: string,
+  attachments: readonly InputAttachment[] | undefined,
+  skillNames: readonly string[] | undefined,
+  commandNames: readonly string[] | undefined,
+  mentions: readonly ComposerMention[] | undefined,
+  dehydrated: boolean,
+): InputItem[] {
+  const translated = translateAttachmentMarkers(text, attachments);
+  const translatedMentions = mentions?.map((mention) => ({
+    ...mention,
+    offset: translateAttachmentMarkers(text.slice(0, mention.offset), attachments).length,
+  }));
+  return assembleInput(translated, attachments, skillNames, commandNames, translatedMentions, dehydrated);
+}
+
 /**
  * Preserve editing anchors when assembling durable recovery input. Canonical
  * skill selections append AFTER the ordinary text/attachment conversion, in
@@ -131,23 +174,7 @@ export function buildInput(
   commandNames?: readonly string[],
   mentions?: readonly ComposerMention[],
 ): InputItem[] {
-  const input: InputItem[] = [];
-  if (text.trim())
-    input.push({
-      type: "text",
-      text,
-      ...(mentions?.length ? { mentions: mentions.map((item) => ({ ...item })) } : {}),
-    });
-  for (const attachment of attachments ?? []) {
-    input.push(buildAttachmentItem(attachment, false));
-  }
-  for (const name of canonicalSkillNames(skillNames)) {
-    input.push({ type: "skill", name });
-  }
-  for (const name of canonicalSkillNames(commandNames)) {
-    input.push({ type: "command", name });
-  }
-  return input;
+  return assembleInput(text, attachments, skillNames, commandNames, mentions, false);
 }
 
 function attachmentMetadata(attachment: InputAttachment, dehydrated: boolean): Record<string, string> {
@@ -185,23 +212,7 @@ export function buildDehydratedInput(
   commandNames?: readonly string[],
   mentions?: readonly ComposerMention[],
 ): InputItem[] {
-  const input: InputItem[] = [];
-  if (text.trim())
-    input.push({
-      type: "text",
-      text,
-      ...(mentions?.length ? { mentions: mentions.map((item) => ({ ...item })) } : {}),
-    });
-  for (const attachment of attachments ?? []) {
-    input.push(buildAttachmentItem(attachment, true));
-  }
-  for (const name of canonicalSkillNames(skillNames)) {
-    input.push({ type: "skill", name });
-  }
-  for (const name of canonicalSkillNames(commandNames)) {
-    input.push({ type: "command", name });
-  }
-  return input;
+  return assembleInput(text, attachments, skillNames, commandNames, mentions, true);
 }
 
 /** Translate editing anchors only at the send, steer, queue or drain boundary. */
@@ -212,12 +223,7 @@ export function buildComposerInput(
   commandNames?: readonly string[],
   mentions?: readonly ComposerMention[],
 ): InputItem[] {
-  const translated = translateAttachmentMarkers(text, attachments);
-  const translatedMentions = mentions?.map((mention) => ({
-    ...mention,
-    offset: translateAttachmentMarkers(text.slice(0, mention.offset), attachments).length,
-  }));
-  return buildInput(translated, attachments, skillNames, commandNames, translatedMentions);
+  return translateAndAssembleInput(text, attachments, skillNames, commandNames, mentions, false);
 }
 
 /** The dehydrated form of buildComposerInput: markers translated, bytes omitted. */
@@ -228,12 +234,7 @@ export function buildDehydratedComposerInput(
   commandNames?: readonly string[],
   mentions?: readonly ComposerMention[],
 ): InputItem[] {
-  const translated = translateAttachmentMarkers(text, attachments);
-  const translatedMentions = mentions?.map((mention) => ({
-    ...mention,
-    offset: translateAttachmentMarkers(text.slice(0, mention.offset), attachments).length,
-  }));
-  return buildDehydratedInput(translated, attachments, skillNames, commandNames, translatedMentions);
+  return translateAndAssembleInput(text, attachments, skillNames, commandNames, mentions, true);
 }
 
 /**

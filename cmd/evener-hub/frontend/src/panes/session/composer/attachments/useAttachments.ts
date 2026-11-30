@@ -59,6 +59,10 @@ function budgetOf(items: readonly PendingAttachment[]): StagingBudget {
   let fileBytes = 0;
   let totalBytes = 0;
   for (const item of items) {
+    // Pending inline images still carry raw source bytes until encodeImage
+    // produces their wire-sized bytes, so only settled attachments and raw
+    // files count against the combined send budget.
+    if (item.pending && (item.kind ?? "image") === "image") continue;
     const size = item.size ?? 0;
     totalBytes += size;
     if (item.kind === "file") fileBytes += size;
@@ -564,8 +568,10 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
         continue;
       }
       reservedCount++;
-      budget.totalBytes += file.size;
-      if (admission.kind === "file") budget.fileBytes += file.size;
+      if (admission.kind === "file") {
+        budget.fileBytes += file.size;
+        budget.totalBytes += file.size;
+      }
       nextMarkerRef.current = nextComposerImageMarker(
         editor.read().text,
         store.getState().items,
@@ -710,6 +716,16 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
               // The encoded bytes, not the pre-decode source: this is exactly
               // what the wire would have carried as base64.
               const blob = blobFromBase64(data, mediaType);
+              const otherBudget = budgetOf(store.getState().items.filter((item) => operationToken(item) !== token));
+              if (otherBudget.totalBytes + blob.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+                discardStaged(
+                  token,
+                  selectionBatch,
+                  `${file.name || "unknown"} (maximum ${MAX_TOTAL_ATTACHMENT_MB} MB total)`,
+                  onRejected,
+                );
+                return;
+              }
               settle(token, {
                 kind: "image",
                 blob,

@@ -1012,7 +1012,7 @@ it("actual screen sends image-only work and preserves newer typing during receip
 	await settle();
 	expect(f.document.getSnapshot().record.draft).toBe("newer typing");
 	expect((await f.runtime.read(f.targetKey)).outbox[0].payload.input).toEqual([
-		{ type: "image", mediaType: "image/png", name: "only.png", data: "AP8H" },
+		{ type: "image", mediaType: "image/png", name: "only.png", data: "AP8H", metadata: { marker: "1" } },
 	]);
 	expect((await f.runtime.read(f.targetKey)).recovery).toEqual([]);
 });
@@ -1267,7 +1267,7 @@ it("actual screen preserves mentions through Edit ordinary typing and Send", asy
 				{ kind: "command", name: "inspect", offset: wireText.lastIndexOf("/inspect") },
 			],
 		},
-		{ type: "image", name: "current.png", mediaType: "image/png", data: "AQID" },
+		{ type: "image", name: "current.png", mediaType: "image/png", data: "AQID", metadata: { marker: "3" } },
 		{ type: "skill", name: "inspect" },
 		{ type: "command", name: "inspect" },
 	]);
@@ -1336,7 +1336,9 @@ it.each(["offline", "online", "command"])(
 				text: mode === "command" ? "/skill" : "/skill (attached image 1: original.png)",
 				mentions: [{ kind: "skill", name: "skill", offset: 0 }],
 			},
-			...(mode === "command" ? [] : [{ type: "image", name: "original.png", mediaType: "image/png", data: "AP8H" }]),
+			...(mode === "command"
+				? []
+				: [{ type: "image", name: "original.png", mediaType: "image/png", data: "AP8H", metadata: { marker: "1" } }]),
 			{ type: "skill", name: "skill" },
 			{ type: "command", name: "command" },
 		];
@@ -1821,7 +1823,7 @@ it.each([false, true])("nativeQueuedControlsPreserveAndResendOnce held=%s", asyn
 		).toEqual([
 			[
 				{ type: "text", text: "existing\n\nsame (attached image 1: source.png) /skill" },
-				{ type: "image", name: "source.png", mediaType: "image/png", data: "AP8H" },
+				{ type: "image", name: "source.png", mediaType: "image/png", data: "AP8H", metadata: { marker: "1" } },
 				{ type: "skill", name: "skill" },
 				{ type: "command", name: "command" },
 			],

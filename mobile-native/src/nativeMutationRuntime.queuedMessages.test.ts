@@ -104,8 +104,8 @@ test("original composition metadata and encoded bytes survive runtime enqueue an
 		clientMutationId: "mutation-1",
 	});
 	expect((record.payload.input as typeof input).filter((item) => item.type === "image")).toEqual([
-		{ type: "image", mediaType: "image/png", name: "first.png", data: "AP8H" },
-		{ type: "image", mediaType: "image/jpeg", name: "second.jpg", data: "AQID" },
+		{ type: "image", mediaType: "image/png", name: "first.png", data: "AP8H", metadata: { marker: "3" } },
+		{ type: "image", mediaType: "image/jpeg", name: "second.jpg", data: "AQID", metadata: { marker: "9" } },
 	]);
 });
 

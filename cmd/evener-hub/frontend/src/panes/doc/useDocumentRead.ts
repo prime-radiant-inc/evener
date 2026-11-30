@@ -63,6 +63,17 @@ export function useDocumentRead(
           ...next,
         }));
       };
+      const readRawFile = async (): Promise<"success" | "transient" | "terminal"> => {
+        try {
+          const content = await readDocFile(captured.session, captured.reference.readTarget, captured.port);
+          publish({ content });
+          return "success";
+        } catch (error) {
+          const errorKind = error instanceof DocFileError ? error.kind : "error";
+          publish({ errorKind, notice: error instanceof Error ? error.message : String(error) }, true);
+          return errorKind === "error" ? "transient" : "terminal";
+        }
+      };
       // A file-forced image (an upload over the inline byte cap) must come
       // through the raw file route: the pane shows its binary notice and
       // whole-file download rather than handing the image tag excess bytes.
@@ -76,15 +87,27 @@ export function useDocumentRead(
             image.onload = null;
             image.onerror = null;
             abandonImage.current = undefined;
-            if (!abandoned) {
-              if (loaded) publish({ imageGeneration: attempt.generation });
-              else
-                publish(
-                  { errorKind: "error", notice: "Image could not be loaded from the session's working directory." },
-                  true,
-                );
+            if (abandoned) {
+              resolve("transient");
+              return;
             }
-            resolve(loaded ? "success" : "transient");
+            if (loaded) {
+              publish({ imageGeneration: attempt.generation });
+              resolve("success");
+              return;
+            }
+            // An attached upload whose filename looks like an image (for example,
+            // an unreadable PNG that fell back to a file attachment) falls back to
+            // /doc/file so the pane still offers its file preview and local download.
+            if (captured.reference.root === "attached") {
+              void readRawFile().then(resolve);
+              return;
+            }
+            publish(
+              { errorKind: "error", notice: "Image could not be loaded from the session's working directory." },
+              true,
+            );
+            resolve("transient");
           };
           abandonImage.current = () => {
             finish(false, true);
@@ -100,15 +123,7 @@ export function useDocumentRead(
           );
         });
       }
-      try {
-        const content = await readDocFile(captured.session, captured.reference.readTarget, captured.port);
-        publish({ content });
-        return "success";
-      } catch (error) {
-        const errorKind = error instanceof DocFileError ? error.kind : "error";
-        publish({ errorKind, notice: error instanceof Error ? error.message : String(error) }, true);
-        return errorKind === "error" ? "transient" : "terminal";
-      }
+      return readRawFile();
     });
     demand.current = owner;
     const updateActive = () =>

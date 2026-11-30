@@ -966,7 +966,14 @@ test("late successful creation clears only the originating draft across remount 
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/draft-a");
   const started = deferred<ThreadStartResponse>();
-  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  const secondStarted = deferred<ThreadStartResponse>();
+  let startCount = 0;
+  const fake = readyClient((f) =>
+    f.on("thread/start", () => {
+      startCount += 1;
+      return startCount === 1 ? started.promise : secondStarted.promise;
+    }),
+  );
   const mounted = renderSpawn(fake);
   await fillPrompt(user, "submitted-sentinel");
   const share = { type: "shareText", path: "/new", id: "share-id", text: "from-extension" };
@@ -1011,7 +1018,9 @@ test("late successful creation clears only the originating draft across remount 
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.working_dir")).toBe("/tmp/draft-a");
   await visitSpawnURL("/new?dir=/tmp/draft-b");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(completionDraft("/tmp/draft-b").fields.getState().prompt).toBe(""));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  await act(async () => secondStarted.resolve(startResponse("local:def456")));
+  expect(completionDraft("/tmp/draft-b").fields.getState().prompt).toBe("");
   expect(
     postMessage.mock.calls.map(([value]) => JSON.parse(value)).filter((message) => message.type === "sharePlaced"),
   ).toEqual([{ type: "sharePlaced", path: "/new", id: share.id }]);

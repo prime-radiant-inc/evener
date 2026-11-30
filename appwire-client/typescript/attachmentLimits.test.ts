@@ -188,12 +188,16 @@ test("rejects a file that would push the running file budget over its cap", () =
   );
 });
 
-test("rejects an attachment that would push the combined running budget over its cap", () => {
-  expect(admissionRejection({ type: "image/png", size: 5 * 1024 * 1024 }, 0, { totalBytes: 60 * 1024 * 1024 })).toBe(
-    "totalTooLarge",
-  );
+test("rejects a raw file that would push the combined running budget over its cap while admitting raster images for encoding", () => {
   expect(
-    admissionRejection({ type: "image/png", size: 4 * 1024 * 1024 }, 0, { totalBytes: 60 * 1024 * 1024 }),
+    admissionRejection({ type: "application/pdf", size: 5 * 1024 * 1024 }, 0, { totalBytes: 60 * 1024 * 1024 }),
+  ).toBe("totalTooLarge");
+  expect(
+    admissionRejection({ type: "application/pdf", size: 4 * 1024 * 1024 }, 0, { totalBytes: 60 * 1024 * 1024 }),
+  ).toBeUndefined();
+  // Raster images within MAX_IMAGE_SOURCE_BYTES encode before being charged to the combined send cap.
+  expect(
+    admissionRejection({ type: "image/png", size: 9 * 1024 * 1024 }, 7, { totalBytes: 60 * 1024 * 1024 }),
   ).toBeUndefined();
 });
 
@@ -204,7 +208,7 @@ test("reports a running-budget breach through rejectionReason", () => {
     }),
   ).toBeDefined();
   expect(
-    rejectionReason({ type: "image/png", size: 6 * 1024 * 1024, name: "chart.png" }, 0, {
+    rejectionReason({ type: "application/pdf", size: 6 * 1024 * 1024, name: "report.pdf" }, 0, {
       totalBytes: 60 * 1024 * 1024,
     }),
   ).toBeDefined();

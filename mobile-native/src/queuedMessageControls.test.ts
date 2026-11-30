@@ -632,7 +632,7 @@ test.each(cuts)("editedResendSurvivesEveryDatabaseCutPoint: %s", async (cut) => 
 	expect(f.client.calls.map((c) => c.params)).toEqual([expect.objectContaining({ clientMutationId: "mutation-4" })]);
 	expect(f.client.calls[0].params).toMatchObject({
 		input: expect.arrayContaining([
-			{ type: "image", mediaType: "image/png", name: "source.png", data: "AP8H" },
+			{ type: "image", mediaType: "image/png", name: "source.png", data: "AP8H", metadata: { marker: "1" } },
 			{ type: "skill", name: "skill" },
 			{ type: "command", name: "command" },
 		]),
@@ -995,7 +995,7 @@ test.each(["image", "skill", "command"] as const)(
 		expect(rows[0].clientMutationId).not.toBe(id);
 		expect(rows[0].payload.input).toEqual(
 			kind === "image"
-				? [{ type: "image", mediaType: "image/png", name: "source.png", data: "AP8H" }]
+				? [{ type: "image", mediaType: "image/png", name: "source.png", data: "AP8H", metadata: { marker: "1" } }]
 				: [{ type: kind, name: "selected" }],
 		);
 		expect(f.calls).toEqual([]);

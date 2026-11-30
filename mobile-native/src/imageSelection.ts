@@ -1,6 +1,5 @@
 import {
 	type AttachmentRejection,
-	admissionRejection,
 	MAX_ATTACHMENTS,
 	MAX_SOURCE_BYTES,
 	MAX_SOURCE_PIXELS,
@@ -101,11 +100,12 @@ function refusalUpdate(refusals: ImageRefusal[]): Pick<SelectionSnapshot, "refus
  * encoding is measured after. A picker that doesn't say its pixel size leaves
  * only the file-size cap to bound the decode. */
 function sourceRejection(image: PickedImage, reserved: number): ImageRefusal | undefined {
+	if (!image.type.trim().toLowerCase().startsWith("image/")) return refused(image, "notImage");
 	if (!Number.isFinite(image.size) || image.size < 0) return refused(image, "sizeUnread");
 	if (image.size > MAX_SOURCE_BYTES || (image.width ?? 0) * (image.height ?? 0) > MAX_SOURCE_PIXELS)
 		return refused(image, "tooLarge");
-	const rejection = admissionRejection(image, reserved);
-	return rejection && refused(image, rejection);
+	if (reserved >= MAX_ATTACHMENTS) return refused(image, "tooMany");
+	return undefined;
 }
 
 function base64ByteLength(data: string): number {

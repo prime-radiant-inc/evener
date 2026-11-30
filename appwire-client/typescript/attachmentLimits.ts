@@ -122,8 +122,8 @@ export function admissionRejection(
   if (kind === "file") {
     if (size > sizeLimit(kind)) return "tooLarge";
     if (usableSize(budget?.fileBytes) + size > MAX_TOTAL_FILE_BYTES) return "totalFileTooLarge";
+    if (usableSize(budget?.totalBytes) + size > MAX_TOTAL_ATTACHMENT_BYTES) return "totalTooLarge";
   }
-  if (usableSize(budget?.totalBytes) + size > MAX_TOTAL_ATTACHMENT_BYTES) return "totalTooLarge";
   return undefined;
 }
 

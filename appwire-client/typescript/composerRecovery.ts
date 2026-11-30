@@ -648,6 +648,3 @@ export function nextComposerImageMarker(
   while (used.has(marker)) marker += 1;
   return marker;
 }
-
-/** The next marker no attachment or spelled marker of either kind occupies. */
-export const nextComposerAttachmentMarker = nextComposerImageMarker;

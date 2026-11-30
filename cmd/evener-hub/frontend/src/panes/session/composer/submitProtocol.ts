@@ -5,10 +5,9 @@
 
 import {
   type AttachmentMarkerRange,
+  adoptedMarkerRanges,
   type ComposerMention,
   markerPattern,
-  markerRanges,
-  validMarkerRanges,
 } from "@evener/appwire-client";
 import type { MutationRecoveryRecord } from "../../../stores/mutationOutbox";
 import type { DisplayedRecoveryStopCapture } from "../../../stores/mutationOutboxIndexedDB";
@@ -121,15 +120,7 @@ export function unbackedAttachmentRangesIn(
   adoptedRanges: readonly AttachmentMarkerRange[] | undefined,
   legacyMarkers: readonly number[] = [],
 ): AttachmentMarkerRange[] {
-  const exact = validMarkerRanges(text, adoptedRanges);
-  if (legacyMarkers.length === 0) return exact;
-  const legacy = markerRanges(text).filter(
-    (range) =>
-      legacyMarkers.includes(range.marker) &&
-      !exact.some((kept) => kept.start === range.start && kept.end === range.end),
-  );
-  if (legacy.length === 0) return exact;
-  return [...exact, ...legacy].sort((left, right) => left.start - right.start || left.marker - right.marker);
+  return adoptedMarkerRanges(text, legacyMarkers, adoptedRanges);
 }
 
 export type DraftRoute = "send" | "queue" | "steer" | "drain";

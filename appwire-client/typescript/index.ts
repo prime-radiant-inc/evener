@@ -190,7 +190,6 @@ export {
 export type { ComposerComposition, RecoveredComposition } from "./composerRecovery";
 export {
   mergeComposerCompositions,
-  nextComposerAttachmentMarker,
   nextComposerImageMarker,
   recoverMutationComposition,
 } from "./composerRecovery";

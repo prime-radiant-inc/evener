@@ -516,3 +516,20 @@ test("a file-forced image reads file bytes instead of requesting the image route
   expect(view.result.current.content?.text).toBe("healthy bytes");
   expect(view.result.current.imageGeneration).toBeUndefined();
 });
+
+test("an attached image upload falls back to the raw file route when /doc/image fails to load", async () => {
+  const reference = bindAttachedFilePath("/scratch/uploads/broken.png", "broken.png");
+  if (!reference) throw new Error("expected attached reference");
+  const view = renderRead(reference);
+
+  await waitFor(() => expect(images).toHaveLength(1));
+  await act(async () => fireEvent.error(images[0] as HTMLImageElement));
+  await readSettled(1);
+
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.pathname).toBe("/doc/file");
+  expect(requests[0]?.searchParams.get("format")).toBe("raw");
+  expect(requests[0]?.searchParams.get("path")).toBe("/scratch/uploads/broken.png");
+  expect(view.result.current.content?.text).toBe("healthy bytes");
+  expect(view.result.current.errorKind).toBeUndefined();
+});

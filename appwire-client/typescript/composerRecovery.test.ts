@@ -3,7 +3,6 @@ import { buildComposerInput, type InputAttachment } from "./composerInput";
 import {
   type ComposerComposition,
   mergeComposerCompositions,
-  nextComposerAttachmentMarker,
   nextComposerImageMarker,
   type RecoveredComposition,
   recoverMutationComposition,
@@ -733,9 +732,8 @@ test("merge keeps a recovered adopted [file 2] and renumbers it off a current li
   expect(range).toEqual({ kind: "file", marker: 1, start, end: start + "[file 1]".length });
 });
 
-test("nextComposerAttachmentMarker scans both marker kinds", () => {
-  expect(nextComposerAttachmentMarker("a [image 1] [file 2]", [])).toBe(3);
-  expect(nextComposerAttachmentMarker).toBe(nextComposerImageMarker);
+test("nextComposerImageMarker scans both image and file marker kinds", () => {
+  expect(nextComposerImageMarker("a [image 1] [file 2]", [])).toBe(3);
 });
 
 // The recovered side's file tile collides with a CURRENT file tile at the same

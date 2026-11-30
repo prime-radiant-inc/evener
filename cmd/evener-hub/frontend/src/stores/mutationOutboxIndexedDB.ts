@@ -55,7 +55,19 @@ type MutationOutboxOperation =
 // answer the same (type, name, mediaType, marker, size, contentSha) tuple, so a
 // frozen v5 wire payload and a restaged v6 resend of the same bytes compare
 // equal. The staging's attachmentRefId is ephemeral and deliberately absent.
-function canonicalInputItem(item: unknown): unknown {
+function isLegacyMarkerlessAttachmentItem(item: unknown): boolean {
+  if (typeof item !== "object" || item === null || Array.isArray(item)) return false;
+  const entry = item as Record<string, unknown>;
+  if (entry.type !== "image" && entry.type !== "file") return false;
+  if (typeof entry.data !== "string") return false;
+  const metadata =
+    typeof entry.metadata === "object" && entry.metadata !== null && !Array.isArray(entry.metadata)
+      ? (entry.metadata as Record<string, unknown>)
+      : {};
+  return typeof metadata.marker !== "string";
+}
+
+function canonicalInputItem(item: unknown, omitMarker = false): unknown {
   if (typeof item !== "object" || item === null || Array.isArray(item)) return canonicalJson(item);
   const entry = item as Record<string, unknown>;
   if (entry.type !== "image" && entry.type !== "file") return canonicalJson(item);
@@ -64,7 +76,7 @@ function canonicalInputItem(item: unknown): unknown {
       ? (entry.metadata as Record<string, unknown>)
       : {};
   const data = typeof entry.data === "string" ? entry.data : undefined;
-  const marker = typeof metadata.marker === "string" ? metadata.marker : undefined;
+  const marker = omitMarker ? undefined : typeof metadata.marker === "string" ? metadata.marker : undefined;
   const size =
     typeof metadata.size === "string" ? metadata.size : data === undefined ? undefined : String(base64ByteLength(data));
   const contentSha =
@@ -96,7 +108,7 @@ function canonicalJson(value: unknown): unknown {
       // The composer input is compared through its attachments' composition
       // identity, not their staging or wire encoding.
       if (key === "input" && Array.isArray(entry)) {
-        sorted[key] = entry.map(canonicalInputItem);
+        sorted[key] = entry.map((item) => canonicalInputItem(item));
         continue;
       }
       // A payload's attachmentRefId names one local staging of the bytes; a
@@ -121,7 +133,50 @@ function canonicalJson(value: unknown): unknown {
   }
   return value;
 }
+
+// Compares two payloads across both v5 (inline, markerless image items) and v6
+// (dehydrated, marker-carrying items): when an aligned attachment pair carries
+// a legacy markerless inline item on either side, marker metadata is omitted on
+// both sides of that pair while bytes, name, mediaType, order, and text remain
+// strictly compared. When both sides carry markers, markers stay compared.
 function sameJsonShape(left: unknown, right: unknown): boolean {
+  if (
+    typeof left === "object" &&
+    left !== null &&
+    !Array.isArray(left) &&
+    typeof right === "object" &&
+    right !== null &&
+    !Array.isArray(right)
+  ) {
+    const leftRec = left as Record<string, unknown>;
+    const rightRec = right as Record<string, unknown>;
+    if (
+      Array.isArray(leftRec.input) &&
+      Array.isArray(rightRec.input) &&
+      leftRec.input.length === rightRec.input.length
+    ) {
+      const leftInput = leftRec.input;
+      const rightInput = rightRec.input;
+      const canonicalLeftInput = leftInput.map((item, index) =>
+        canonicalInputItem(
+          item,
+          isLegacyMarkerlessAttachmentItem(item) || isLegacyMarkerlessAttachmentItem(rightInput[index]),
+        ),
+      );
+      const canonicalRightInput = rightInput.map((item, index) =>
+        canonicalInputItem(
+          item,
+          isLegacyMarkerlessAttachmentItem(item) || isLegacyMarkerlessAttachmentItem(leftInput[index]),
+        ),
+      );
+      const { input: _li, ...leftRest } = leftRec;
+      const { input: _ri, ...rightRest } = rightRec;
+      return (
+        JSON.stringify(canonicalLeftInput) === JSON.stringify(canonicalRightInput) &&
+        JSON.stringify(canonicalJson(leftRest)) === JSON.stringify(canonicalJson(rightRest))
+      );
+    }
+  }
   return JSON.stringify(canonicalJson(left)) === JSON.stringify(canonicalJson(right));
 }
 
@@ -2397,11 +2452,23 @@ export class MutationOutboxIndexedDB implements WebQueuedMessageStorage<Mutation
         consumedUncertainWireIds.has(soleConsumedWireId) &&
         consumedOriginals.every((original) => original.method === firstOriginal.method);
       const replayMethod = uncertainReplay && firstOriginal !== undefined ? firstOriginal.method : undefined;
+      const replayFrozenPayload =
+        uncertainReplay &&
+        firstOriginal?.frozen !== undefined &&
+        Array.isArray(firstOriginal.frozen.input) &&
+        firstOriginal.frozen.input.some(isLegacyMarkerlessAttachmentItem)
+          ? firstOriginal.frozen
+          : undefined;
       const resendIntent = replayMethod === undefined ? intent : { ...intent, method: replayMethod };
       const inheritedWireId = uncertainReplay ? soleConsumedWireId : undefined;
-      const resendInput = remapInputAttachmentRefs(resendIntent.payload.input);
+      const resendInput =
+        replayFrozenPayload !== undefined ? undefined : remapInputAttachmentRefs(resendIntent.payload.input);
       const resendPayload =
-        resendInput === undefined ? resendIntent.payload : { ...resendIntent.payload, input: resendInput };
+        replayFrozenPayload !== undefined
+          ? replayFrozenPayload
+          : resendInput === undefined
+            ? resendIntent.payload
+            : { ...resendIntent.payload, input: resendInput };
       const displayInput = resendIntent.optimisticDisplay
         ? remapInputAttachmentRefs((resendIntent.optimisticDisplay as { input?: unknown }).input)
         : undefined;

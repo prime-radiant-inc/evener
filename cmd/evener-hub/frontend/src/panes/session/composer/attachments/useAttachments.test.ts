@@ -1,5 +1,5 @@
 import { MAX_ATTACHMENT_BYTES, MAX_FILE_BYTES, MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS } from "@evener/appwire-client";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as ImageEncoding from "./encodeImage";
 import { type TextEditor, useAttachments } from "./useAttachments";
@@ -712,18 +712,33 @@ test("a failed decode settles as a file without rewriting the user's typed [imag
 });
 
 test("enforces per-file, cumulative file, and cumulative total byte caps in one combined batch error", async () => {
-  const editor = makeFakeEditor("", 0);
+  const editor = makeFakeEditor("[image 1][image 2][image 3][image 4][image 5][image 6]", 54);
   const { result } = renderHook(() => useAttachments(editor));
   const onRejected = vi.fn();
+
+  // Seed 48 MiB of already-settled inline images (6 × 8 MiB) so a raw file batch
+  // exercises the 20 MiB per-file, 20 MiB cumulative file, and 64 MiB combined caps.
+  act(() => {
+    result.current.replaceWithSettled(
+      Array.from({ length: 6 }, (_, index) => ({
+        marker: index + 1,
+        kind: "image" as const,
+        name: `settled-${index + 1}.png`,
+        mediaType: "image/png",
+        size: 8 * 1024 * 1024,
+        blob: new Blob([new Uint8Array([1])], { type: "image/png" }),
+        pending: false,
+      })),
+    );
+  });
 
   act(() => {
     result.current.ingestFiles(
       [
         makeSizedFile("fifteen.pdf", "application/pdf", 15 * 1024 * 1024),
+        makeSizedFile("huge.pdf", "application/pdf", 21 * 1024 * 1024),
         makeSizedFile("ten.pdf", "application/pdf", 10 * 1024 * 1024),
-        makeSizedFile("a.png", "image/png", 22 * 1024 * 1024),
-        makeSizedFile("b.png", "image/png", 22 * 1024 * 1024),
-        makeSizedFile("c.png", "image/png", 22 * 1024 * 1024),
+        makeSizedFile("overflow.bin", "application/octet-stream", 2 * 1024 * 1024),
       ],
       onRejected,
     );
@@ -731,18 +746,15 @@ test("enforces per-file, cumulative file, and cumulative total byte caps in one 
 
   const message = onRejected.mock.calls[0]?.[0] as string;
   expect(message).toBeDefined();
-  // Both rejected files are named; the accepted batch fills the file budget
-  // (15 MB) and the combined total with three images, refusing ten.pdf (over
-  // the 20 MB file total) and c.png (over the 64 MB combined total).
+  // huge.pdf breaches per-file 20 MiB, ten.pdf breaches cumulative 20 MiB file total,
+  // and overflow.bin breaches the 64 MiB combined total (48 + 15 + 2 = 65 MiB).
+  expect(message).toContain("huge.pdf");
   expect(message).toContain("ten.pdf");
-  expect(message).toContain("c.png");
+  expect(message).toContain("overflow.bin");
   expect(onRejected).toHaveBeenCalledTimes(1);
-  expect(result.current.items.map(({ marker, kind }) => ({ marker, kind }))).toEqual([
-    { marker: 1, kind: "file" },
-    { marker: 2, kind: "image" },
-    { marker: 3, kind: "image" },
+  expect(result.current.items.slice(6).map(({ marker, kind }) => ({ marker, kind }))).toEqual([
+    { marker: 7, kind: "file" },
   ]);
-  expect(editor.getText()).toBe("[file 1][image 2][image 3]");
   await flush();
 });
 
@@ -1476,4 +1488,22 @@ test("removeItem and clearSubmitted qualify by kind so opposite-kind items shari
   });
   expect(result.current.items).toEqual([]);
   expect(editor.getText()).toBe(" and ");
+});
+
+test("admits eight 9 MiB PNG screenshots in one batch and checks combined bytes after encoding", async () => {
+  const editor = makeFakeEditor("", 0);
+  const onRejected = vi.fn();
+  const { result } = renderHook(() => useAttachments(editor));
+
+  const nineMiB = 9 * 1024 * 1024;
+  const files = Array.from({ length: 8 }, (_, index) => makeFile(`shot-${index + 1}.png`, "image/png", nineMiB));
+  await act(async () => {
+    result.current.ingestFiles(files, onRejected);
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(result.current.hasPending).toBe(false));
+
+  expect(onRejected).not.toHaveBeenCalled();
+  expect(result.current.items).toHaveLength(8);
+  expect(result.current.items.every((item) => item.kind === "image" && !item.pending)).toBe(true);
 });

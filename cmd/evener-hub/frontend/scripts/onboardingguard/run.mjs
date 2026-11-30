@@ -86,7 +86,7 @@ async function attachImage() {
   const rootId = document.result.root.nodeId;
   const found = await driver.send("DOM.querySelector", {
     nodeId: rootId,
-    selector: 'input[type=file][accept="image/*"]',
+    selector: "input[type=file]",
   });
   if (!found.result?.nodeId) throw new Error("spawn file input not found");
   await driver.send("DOM.setFileInputFiles", { files: [fixtureImage()], nodeId: found.result.nodeId });

@@ -321,6 +321,49 @@ test("a v6 resend of a legacy inline wire payload inherits its wire identity", a
   expect(changed?.payload.clientMutationId).toBe(changed?.clientMutationId);
 });
 
+test("a v6 resend of a markerless v5 inline image payload replays its frozen wire payload under its original id", async () => {
+  const markerlessV5 = {
+    ...legacyInlineIntent(),
+    payload: {
+      ref: "ref_a",
+      input: [
+        {
+          type: "image" as const,
+          mediaType: "image/png",
+          name: "a.png",
+          data: "AQID",
+        },
+      ],
+    },
+  };
+  const storage = extraStorage();
+  const original = await storage.enqueueIntent(markerlessV5);
+  await storage.transferToRecovery(original.clientMutationId, "rejected", undefined, {
+    wireDeliveryUncertain: true,
+  });
+
+  const replay = await storage.resendRecovery(original.clientMutationId, {
+    ...dehydratedResendIntent(),
+    method: "turn/queue",
+  });
+  expect(replay?.payload.clientMutationId).toBe(original.clientMutationId);
+  expect(replay?.method).toBe("turn/start");
+  expect(replay?.payload.input).toEqual(markerlessV5.payload.input);
+
+  // Editing the bytes still mints a fresh mutation identity.
+  const second = extraStorage();
+  const first = await second.enqueueIntent(markerlessV5);
+  await second.transferToRecovery(first.clientMutationId, "rejected", undefined, {
+    wireDeliveryUncertain: true,
+  });
+  const edited = await second.resendRecovery(
+    first.clientMutationId,
+    dehydratedResendIntent("sha-different", "fresh-presentation"),
+  );
+  expect(edited?.payload.clientMutationId).toBe(edited?.clientMutationId);
+  expect(edited?.clientMutationId).not.toBe(first.clientMutationId);
+});
+
 test("preserve recognizes a legacy inline composition against a dehydrated resend", async () => {
   const storage = extraStorage();
   const original = await storage.enqueueIntent(legacyInlineIntent());

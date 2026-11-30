@@ -403,3 +403,16 @@ it("says why each picked file can't be attached, one line each (#3166)", async (
 	]);
 	expect(error?.split("\n")).toHaveLength(refusals.length);
 });
+
+it("admits a 22 MiB HEIC photo within source pixel bounds for native encoding", async () => {
+	const { document, selection } = setup(
+		async () => [
+			{ ...photo, name: "camera.heic", type: "image/heic", size: 22 * 1024 * 1024, width: 4032, height: 3024 },
+		],
+		async () => ({ data: "AQID", mediaType: "image/jpeg" }),
+	);
+	await selection.choose();
+	expect(selection.getSnapshot().refusals).toEqual([]);
+	expect(document.getSnapshot().record.images).toHaveLength(1);
+	expect(document.getSnapshot().record.images?.[0]).toMatchObject({ name: "camera.heic", mediaType: "image/jpeg" });
+});

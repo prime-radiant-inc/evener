@@ -798,11 +798,22 @@ export async function attentionJourney(ctx) {
 
   // A real native encoder completion after the round trip: the exact bytes
   // settle into the original reader without touching the newer draft.
+  const readStagedDataUrl = () => read(`(async () => {
+    const src = document.querySelector('button[aria-label="View staged.png"] img')?.src;
+    if (!src) return null;
+    if (src.startsWith('data:')) return src;
+    const blob = await fetch(src).then(r => r.blob());
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return 'data:' + blob.type + ';base64,' + btoa(bin);
+  })()`);
   await read("window.__cascadeEncode.release(true)");
-  await wait(`document.querySelector('button[aria-label="View staged.png"] img')?.src.startsWith('data:image/png;base64,')`, "the late native PNG settles in the original source reader");
+  await wait(`(() => { const img = document.querySelector('button[aria-label="View staged.png"] img'); return !!img?.src && (img.src.startsWith('blob:') || img.src.startsWith('data:image/')) && img.complete && img.naturalWidth > 0; })()`, "the late native PNG settles in the original source reader");
   const settledDraft = await driver.composerState(rootRef);
   assert.equal(settledDraft.text, draft.text, "late image completion never rolls back the preserved draft");
-  const sourcePNG = await read(`document.querySelector('button[aria-label="View staged.png"] img').src`);
+  const sourcePNG = await readStagedDataUrl();
+  assert.ok(sourcePNG?.startsWith("data:image/png;base64,"), "the late native PNG carries PNG bytes");
 
   // ---- geometry matrix: every width, both themes -----------------------
 
@@ -1093,7 +1104,7 @@ export async function attentionJourney(ctx) {
   await wait(`document.querySelector('[data-pane-scaffold="cascade"]') === null`, "explicit Close removes the inspector pane");
   assert.equal(await read(`${driver.paneScopeExpr(rootRef)}?.querySelector('[data-testid="statusbar"] [data-pane-id]')?.dataset.paneId ?? null`), sourcePaneId,
     "explicit Close leaves the source record alive");
-  assert.equal(await read(`document.querySelector('button[aria-label="View staged.png"] img')?.src`), sourcePNG,
+  assert.equal(await readStagedDataUrl(), sourcePNG,
     "the staged image's exact bytes survive the explicit Close");
   assert.equal((await driver.composerState(rootRef)).text, draft.text, "the source keeps its exact draft through the explicit Close");
   // A closed attention reader is never resurrected by history.
@@ -1122,7 +1133,7 @@ export async function attentionJourney(ctx) {
   await wait(`document.querySelector(${q(driver.composerSelector(rootRef))}) !== null`, "the desktop host swaps the source conversation back in");
   const desktopDraft = await driver.composerState(rootRef);
   assert.equal(desktopDraft.text, draft.text, "the desktop host swap preserves the source draft");
-  assert.equal(await read(`document.querySelector('button[aria-label="View staged.png"] img')?.src`), sourcePNG, "host swaps keep the exact staged PNG bytes");
+  assert.equal(await readStagedDataUrl(), sourcePNG, "host swaps keep the exact staged PNG bytes");
   driver.milestone("attention-host-swap", { ref: rootRef });
 
 
