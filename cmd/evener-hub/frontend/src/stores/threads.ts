@@ -7935,9 +7935,16 @@ async function handleReady(
     await runtime.outbox.connectionReady();
     if (options?.replayAcceptedCopies) {
       for (const ref of replayRefs) {
-        if (!authoritativePublishedRefs.has(ref)) continue;
-        acceptedCopyReplayRefs.add(ref);
-        void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
+        if (authoritativePublishedRefs.has(ref)) {
+          acceptedCopyReplayRefs.add(ref);
+          void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
+          continue;
+        }
+        // A saved session publishes no live mutation authority, so nothing there
+        // proves a payload replay is safe (a peer's queue verb resumes a retired
+        // daemon): ask the journal for its retained copies instead, naming each
+        // copy's own threadId, and leave them when the hub cannot answer.
+        void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly: true });
       }
     }
   } else if (targetRef && dispatchableMutationRefs.has(targetRef) && (options?.suppressTargetDispatch?.() ?? true)) {
