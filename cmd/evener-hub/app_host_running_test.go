@@ -159,6 +159,9 @@ func TestHostRunningSelfReportsLaunchAndRestartState(t *testing.T) {
 	if response.ResolvedLaunchPath != managed {
 		t.Fatalf("resolvedLaunchPath = %q, want %q", response.ResolvedLaunchPath, managed)
 	}
+	if !response.ResolvedLaunchPathPinned {
+		t.Fatal("a hub with startup-captured resolvedLaunchPath reported resolvedLaunchPathPinned false")
+	}
 	if !response.RestartSupported {
 		t.Fatal("a hub with a usable restart path reported restartSupported false")
 	}
@@ -186,8 +189,8 @@ func TestHostRunningSelfReportsLaunchAndRestartState(t *testing.T) {
 	if afterRepoint.LaunchPath != launch {
 		t.Fatalf("after repoint launchPath = %q, want %q", afterRepoint.LaunchPath, launch)
 	}
-	if afterRepoint.ResolvedLaunchPath != managed {
-		t.Fatalf("after repoint resolvedLaunchPath = %q, want original startup backing %q (not %q)", afterRepoint.ResolvedLaunchPath, managed, otherBin)
+	if afterRepoint.ResolvedLaunchPath != managed || !afterRepoint.ResolvedLaunchPathPinned {
+		t.Fatalf("after repoint = (%q, pinned=%v), want original startup backing (%q, pinned=true; not %q)", afterRepoint.ResolvedLaunchPath, afterRepoint.ResolvedLaunchPathPinned, managed, otherBin)
 	}
 }
 

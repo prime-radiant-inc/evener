@@ -546,7 +546,14 @@ func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name str
 // symlink is missing/dangling/repointed) and returns a target-path-mismatch
 // refusal when the running installation differs from entry.EvenerPath.
 func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string, entry hostreg.Host, goos, probedEvenerPath string, probe *hubcore.HostRuntimeProbe, attached bool) (appwire.HostPlanResult, bool, error) {
+	pidAttempted := false
+	var pidLaunch, pidBacking string
+	var pidOK bool
 	recoverFromPID := func() (string, string, bool) {
+		if pidAttempted {
+			return pidLaunch, pidBacking, pidOK
+		}
+		pidAttempted = true
 		if m.cfg.planRunningExecutable == nil {
 			return "", "", false
 		}
@@ -565,12 +572,16 @@ func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string
 		if backing != "" {
 			probe.ResolvedLaunchPath = backing
 		}
-		return launch, backing, launch != "" || backing != ""
+		pidLaunch, pidBacking, pidOK = launch, backing, launch != "" || backing != ""
+		return pidLaunch, pidBacking, pidOK
 	}
 	// Day-1 compatibility fallback: older remote hubs (such as v0.3.34) omit
-	// LaunchPath from evener/host/running, so recover the serving executable
-	// from the endpoint PID without changing anything on the host.
-	if strings.TrimSpace(probe.LaunchPath) == "" {
+	// LaunchPath from evener/host/running, and intermediate hubs that predate
+	// ResolvedLaunchPathPinned evaluate EvalSymlinks(LaunchPath) at probe time
+	// (which a live-repointed configured symlink would fool). Inspect the
+	// running PID at most once per Plan to obtain authoritative backing paths.
+	if strings.TrimSpace(probe.LaunchPath) == "" ||
+		(strings.TrimSpace(entry.EvenerPath) != "" && !probe.ResolvedLaunchPathPinned) {
 		recoverFromPID()
 	}
 	if strings.TrimSpace(probe.ResolvedLaunchPath) == "" && strings.TrimSpace(probe.LaunchPath) != "" && m.cfg.resolveRemotePath != nil {

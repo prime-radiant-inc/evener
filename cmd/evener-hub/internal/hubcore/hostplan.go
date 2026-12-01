@@ -44,9 +44,10 @@ type HostRuntimeProbe struct {
 	Version            string
 	RunningHealthy     bool
 	ProcessStartTime   *time.Time
-	LaunchPath         string
-	ResolvedLaunchPath string
-	RestartSupported   bool
+	LaunchPath               string
+	ResolvedLaunchPath       string
+	ResolvedLaunchPathPinned bool
+	RestartSupported         bool
 }
 
 // Revision is §1's factsRevision: the canonical digest of every preflight field

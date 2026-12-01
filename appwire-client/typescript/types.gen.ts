@@ -1837,6 +1837,7 @@ export interface HostRunningResponse {
   processStartTime?: string;
   launchPath?: string;
   resolvedLaunchPath?: string;
+  resolvedLaunchPathPinned?: boolean;
   restartSupported?: boolean;
 }
 

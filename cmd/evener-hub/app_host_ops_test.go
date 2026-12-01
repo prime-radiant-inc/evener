@@ -1235,4 +1235,77 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 			t.Fatalf("token.RunningLaunchPath = %q, want /opt/custom/bin/evener", tok.RunningLaunchPath)
 		}
 	})
+
+	t.Run("intermediate remote without ResolvedLaunchPathPinned cross-checks repointed symlink via PID once; pinned matching remote skips PID", func(t *testing.T) {
+		const (
+			configuredLink = "/Users/jesse/.local/bin/evener"
+			installABack   = "/opt/install-a/share/evener/bin/evener"
+			installALink   = "/opt/install-a/bin/evener"
+			installBBack   = "/opt/install-b/share/evener/bin/evener"
+		)
+		host := planTestHost()
+		host.EvenerPath = configuredLink
+
+		// Intermediate remote (before startup capture): live-evaluates EvalSymlinks(configuredLink)
+		// at probe time and reports installBBack with ResolvedLaunchPathPinned=false.
+		pidCalls := 0
+		mOld, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:                  "v0.3.35",
+			RunningHealthy:           true,
+			LaunchPath:               configuredLink,
+			ResolvedLaunchPath:       installBBack,
+			ResolvedLaunchPathPinned: false,
+			RestartSupported:         true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			switch p {
+			case configuredLink:
+				return installBBack, nil
+			case installALink, installABack:
+				return installABack, nil
+			default:
+				return "", sshconn.ErrRemotePathMissing
+			}
+		})
+		mOld.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, _, _ string) (string, string, error) {
+			pidCalls++
+			return installALink, installABack, nil
+		}
+		res, err := mOld.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan(intermediate repointed symlink) = (%+v, %v), want target-path-mismatch", res, err)
+		}
+		if res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath || res.Diagnostic.Heal.TargetPath != installALink {
+			t.Fatalf("heal = %+v, want adopt-running-path %q", res.Diagnostic.Heal, installALink)
+		}
+		if pidCalls != 1 {
+			t.Fatalf("planRunningExecutable calls = %d, want 1 (memoized per Plan)", pidCalls)
+		}
+
+		// Pinned modern remote whose startup-captured backing matches configuredLink makes zero PID calls.
+		pinnedCalls := 0
+		mNew, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:                  "v0.3.36",
+			RunningHealthy:           true,
+			LaunchPath:               configuredLink,
+			ResolvedLaunchPath:       installBBack,
+			ResolvedLaunchPathPinned: true,
+			RestartSupported:         true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == configuredLink {
+				return installBBack, nil
+			}
+			return "", sshconn.ErrRemotePathMissing
+		})
+		mNew.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, _, _ string) (string, string, error) {
+			pinnedCalls++
+			return configuredLink, installBBack, nil
+		}
+		okRes, err := mNew.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || okRes.HostPlanPlanned == nil {
+			t.Fatalf("Plan(pinned matching remote) = (%+v, %v), want planned", okRes, err)
+		}
+		if pinnedCalls != 0 {
+			t.Fatalf("planRunningExecutable calls on pinned matching remote = %d, want 0", pinnedCalls)
+		}
+	})
 }

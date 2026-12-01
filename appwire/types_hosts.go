@@ -744,9 +744,10 @@ type HostRunningResponse struct {
 	BuildRevision      string `json:"buildRevision"`
 	Healthy            bool   `json:"healthy"`
 	ProcessStartTime   string `json:"processStartTime,omitempty"`
-	LaunchPath         string `json:"launchPath,omitempty"`
-	ResolvedLaunchPath string `json:"resolvedLaunchPath,omitempty"`
-	RestartSupported   bool   `json:"restartSupported,omitempty"`
+	LaunchPath               string `json:"launchPath,omitempty"`
+	ResolvedLaunchPath       string `json:"resolvedLaunchPath,omitempty"`
+	ResolvedLaunchPathPinned bool   `json:"resolvedLaunchPathPinned,omitempty"`
+	RestartSupported         bool   `json:"restartSupported,omitempty"`
 }
 
 // HostNotificationParams is the evener/host/notification payload (component

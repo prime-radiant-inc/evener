@@ -1975,6 +1975,7 @@ Underlying Go kind: `string` (no struct fields).
 | `processStartTime` | string | yes |  |
 | `launchPath` | string | yes |  |
 | `resolvedLaunchPath` | string | yes |  |
+| `resolvedLaunchPathPinned` | bool | yes |  |
 | `restartSupported` | bool | yes |  |
 
 

@@ -74,9 +74,10 @@ func probeHostRunning(ctx context.Context, manager *sshconn.Manager, host hostre
 	probe := hubcore.HostRuntimeProbe{
 		Version:            response.BuildRevision,
 		RunningHealthy:     response.Healthy,
-		LaunchPath:         response.LaunchPath,
-		ResolvedLaunchPath: response.ResolvedLaunchPath,
-		RestartSupported:   response.RestartSupported,
+		LaunchPath:               response.LaunchPath,
+		ResolvedLaunchPath:       response.ResolvedLaunchPath,
+		ResolvedLaunchPathPinned: response.ResolvedLaunchPathPinned,
+		RestartSupported:         response.RestartSupported,
 	}
 	if response.ProcessStartTime != "" {
 		start, err := time.Parse(time.RFC3339, response.ProcessStartTime)
