@@ -293,6 +293,12 @@ test("browserSendRecovery maps recoveryFence's four faces", () => {
 // rows the composer renders from: Send-resumes keeps Send with a parked send,
 // the folded face refuses a second send, blocked refuses both, and the
 // unfenced faces stay the table's plus the browser's shut-down substitution.
+test("foreign recovery never substitutes a Send for the owning harness capability", () => {
+  const owner = { ...decisionTarget("idle", { send: false, queue: false }), harness: "pi" };
+  expect(sendQueueDecisionFor({ ...owner, resumeRequired: true }, false, true).action).toBe("none");
+  expect(sendQueueDecisionFor(owner, false, false).action).toBe("none");
+});
+
 test("sendQueueDecisionFor applies the shared gate to the browser's faces", () => {
   expect(sendQueueDecisionFor(decisionTarget("notLoaded"), true, true)).toEqual({
     action: "send",

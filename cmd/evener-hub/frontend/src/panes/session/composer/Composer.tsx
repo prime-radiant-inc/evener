@@ -65,7 +65,7 @@ import {
   recoveryFence,
 } from "../../../stores/liveControls";
 import { prefsStore, usePrefsStore } from "../../../stores/prefs";
-import type { ResumeOnlySignals } from "../../../stores/recoveryFence";
+import { hasForeignHarness, type ResumeOnlySignals } from "../../../stores/recoveryFence";
 import { hasQueuedNonSend, useThreadsStore } from "../../../stores/threads";
 import {
   Button,
@@ -1093,6 +1093,9 @@ function ComposerWithSubmission({
   // wire shape is notLoaded + send:false, which the capability alone would not
   // render a card for.
   const showFollowUpCard = ended && (canSendWhenEnded || fence.fencedLocal || fence.sendDriven);
+  const showComposer = hasForeignHarness(model)
+    ? !model.resumeRequired && (controls.send || controls.stop || controls.steer || controls.queue)
+    : !ended || showFollowUpCard;
   // A resting composer folds to one line below; a draft or attachment keeps
   // the writing space it needs after blur.
   const followUpEngaged = fence.fencedLocal || fence.sendDriven || contentEngaged || hasContent;
@@ -1520,7 +1523,7 @@ function ComposerWithSubmission({
           This will discard the current composer contents.
         </ConfirmDialog>
       )}
-      {(!ended || showFollowUpCard) && (
+      {showComposer && (
         // data-composer is the hold-hints overlay's anchor (shell/holdhints):
         // the composer.focus chip positions itself above this wrapper. The
         // value carries this pane's session ref, and data-composer-pane its
