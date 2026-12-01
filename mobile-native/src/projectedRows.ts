@@ -74,7 +74,7 @@ import {
 	toolFamily,
 	toolExitCode,
 	toolStepWords,
-	storedAgentNote,
+	housekeepingAction,
 	warningWords,
 } from "@evener/appwire-client";
 import type {
@@ -142,13 +142,13 @@ export interface ActivityDetail {
 	output?: string;
 	error?: string;
 	exitCode?: number;
-	// notes_agent_set's stored whiteboard, from the result's raw state (the
-	// package's storedAgentNote, the value the Notes panel shows). A row whose
-	// call's arguments were not retained reads it to tell a clear from a set for
-	// its run's line, as the step's own line already knows. Absent for every
-	// other tool, for a row that carries its arguments, and for a result that
-	// carried no state.
-	agentNote?: string;
+	// What a housekeeping call did, in a run's words (the package's
+	// housekeepingAction, read here from the whole item): "cleared its note"
+	// against "updated its note". A run's line reads it rather than re-deriving
+	// the same decision from the fields below, so a step and its run never
+	// disagree. Absent for every other tool, and for a summary-only row, which
+	// no longer carries what the decision reads.
+	action?: string;
 	durationMs?: number;
 	callId?: string;
 	// The item's startedAt/completedAt parsed to epoch milliseconds, the same
@@ -703,8 +703,7 @@ export function activityDetail(it: ItemModel): ActivityDetail {
 	const sendReply = send ? delegateSendResponse(it) : undefined;
 	const sendEarlierReplies = send ? delegateSendEarlierResponses(it) : [];
 	const sendWaitIgnored = send ? delegateSendWaitIgnoredReason(it) : undefined;
-	const agentNote =
-		it.toolName === "notes_agent_set" && it.argumentsJSON === undefined ? storedAgentNote(it.raw) : undefined;
+	const action = housekeepingAction(it.toolName ?? "", it);
 	return {
 		description: activityDescription(it),
 		arguments: it.argumentsJSON,
@@ -724,7 +723,7 @@ export function activityDetail(it: ItemModel): ActivityDetail {
 		...(sendReply !== undefined ? { sendReply } : {}),
 		...(sendEarlierReplies.length > 0 ? { sendEarlierReplies } : {}),
 		...(sendWaitIgnored !== undefined ? { sendWaitIgnored } : {}),
-		...(agentNote !== undefined ? { agentNote } : {}),
+		...(action !== undefined ? { action } : {}),
 	};
 }
 
@@ -1519,7 +1518,7 @@ function truncateActivityDetail(detail: ActivityDetail, bound: BoundText): Activ
 			})
 		: detail.sendEarlierReplies;
 	const sendWaitIgnored = detail.sendWaitIgnored ? bound(detail.sendWaitIgnored) : detail.sendWaitIgnored;
-	const agentNote = detail.agentNote ? bound(detail.agentNote) : detail.agentNote;
+	const action = detail.action ? bound(detail.action) : detail.action;
 	// Nothing was cut: hand back the source detail so a settled row keeps its
 	// identity across publishes (see truncateItem).
 	if (
@@ -1533,7 +1532,7 @@ function truncateActivityDetail(detail: ActivityDetail, bound: BoundText): Activ
 		sendReply === detail.sendReply &&
 		sendEarlierReplies === detail.sendEarlierReplies &&
 		sendWaitIgnored === detail.sendWaitIgnored &&
-		agentNote === detail.agentNote
+		action === detail.action
 	) {
 		return detail;
 	}
@@ -1549,7 +1548,7 @@ function truncateActivityDetail(detail: ActivityDetail, bound: BoundText): Activ
 		sendReply,
 		sendEarlierReplies,
 		sendWaitIgnored,
-		agentNote,
+		action,
 	};
 }
 

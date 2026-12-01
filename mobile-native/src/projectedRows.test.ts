@@ -430,16 +430,21 @@ describe("projectedRow — item entries", () => {
 		expect(tasks("shell")).not.toHaveProperty("detail.tasks");
 	});
 
-	// The stored whiteboard a notes_agent_set result returned, so a run's line
-	// can tell a clear from a set when the call's arguments were not retained.
-	it("carries a notes_agent_set call's stored whiteboard on its detail", () => {
-		const stored = (toolName: string) =>
-			projectedRow(
-				itemEntry(item({ type: "commandExecution", toolName, raw: { agentNote: "" }, output: "Agent note recorded." })),
-			);
-		const row = stored("notes_agent_set");
-		expect(row?.kind === "activity" && row.detail.agentNote).toBe("");
-		expect(stored("notes_read")).not.toHaveProperty("detail.agentNote");
+	// A housekeeping call's decision, carried on its detail so a run's line
+	// reads what the step's own line read (the same words layer), including a
+	// row whose call's arguments were not retained.
+	it("carries what a housekeeping call did", () => {
+		const detailOf = (overrides: Partial<ItemModel> & { toolName: string }) =>
+			activityDetail(item({ type: "commandExecution", ...overrides }));
+		expect(detailOf({ toolName: "notes_agent_set", raw: { agentNote: "" } }).action).toBe("cleared its note");
+		expect(
+			detailOf({ toolName: "notes_agent_set", argumentsJSON: JSON.stringify({ note: "Drain first." }) }).action,
+		).toBe("updated its note");
+		// The issue's first case: a wrong-typed note cleared nothing.
+		expect(detailOf({ toolName: "notes_agent_set", argumentsJSON: JSON.stringify({ note: 42 }) }).action).toBe(
+			"updated its note",
+		);
+		expect(detailOf({ toolName: "shell" }).action).toBeUndefined();
 	});
 
 	it("falls back to the description, then Tool, for a tool's label", () => {

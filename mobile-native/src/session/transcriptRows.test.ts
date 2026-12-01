@@ -7,7 +7,7 @@ import {
 } from "@evener/appwire-client";
 import type { PendingTurnEntry } from "@evener/appwire-client/state/mutation";
 import { describe, expect, it } from "vitest";
-import { type MobileTimelineItem, projectedRow } from "../projectedRows";
+import { type MobileTimelineItem, activityDetail, projectedRow } from "../projectedRows";
 import { readerKey } from "../readerPosition";
 import type { RunStep, TimelineRow } from "../timeline";
 import { type GhostSource, ghosts } from "./ghosts";
@@ -509,24 +509,40 @@ describe("a run's one line", () => {
 
 	// A call that only clears a note says so in the run's line, as its own
 	// step line does, apart from calls that set one. A call that failed cleared
-	// nothing, so it groups with the sets however its arguments look.
+	// nothing, so it groups with the sets however its arguments look. The
+	// details come from the projection, as a real row's do.
 	it("says a housekeeping call that only cleared a note apart", () => {
-		const note = (id: string, text: string) =>
-			step(id, "notes_agent_set", { detail: { arguments: JSON.stringify({ note: text }) } });
+		const housekeeping = (id: string, toolName: string, args: Record<string, unknown>, output?: string) =>
+			step(id, toolName, {
+				detail: activityDetail({
+					id,
+					turnId: "t1",
+					type: "commandExecution",
+					text: "",
+					toolName,
+					argumentsJSON: JSON.stringify(args),
+					...(output === undefined ? {} : { output }),
+				}),
+			});
+		// A rejected argument: the call stored nothing, so it is no clear.
+		const rejected = step("e", "notes_agent_set", {
+			detail: activityDetail({
+				id: "e",
+				turnId: "t1",
+				type: "commandExecution",
+				text: "",
+				toolName: "notes_agent_set",
+				argumentsJSON: JSON.stringify({ note: "" }),
+				error: "invalid arguments: additional properties not allowed",
+			}),
+		});
 		expect(
 			runSummary([
-				note("a", "Drain first."),
-				note("b", ""),
-				step("c", "compact_context", {
-					detail: { arguments: JSON.stringify({ note_to_self: "" }), output: "Note cleared. No compaction requested." },
-				}),
-				step("d", "compact_context", { detail: { arguments: JSON.stringify({ note_to_self: "Next: race." }) } }),
-				step("e", "notes_agent_set", {
-					detail: {
-						arguments: JSON.stringify({ note: "" }),
-						error: "invalid arguments: additional properties not allowed",
-					},
-				}),
+				housekeeping("a", "notes_agent_set", { note: "Drain first." }),
+				housekeeping("b", "notes_agent_set", { note: "" }),
+				housekeeping("c", "compact_context", { note_to_self: "" }, "Note cleared. No compaction requested."),
+				housekeeping("d", "compact_context", { note_to_self: "Next: race." }),
+				rejected,
 			]).parts.map((part) => part.text),
 		).toEqual([
 			"updated its note 2 times",
@@ -541,7 +557,17 @@ describe("a run's one line", () => {
 	// step's own line does.
 	it("says a result-only note clear apart from a set", () => {
 		const resultOnly = (id: string, agentNote: string) =>
-			step(id, "notes_agent_set", { detail: { agentNote, output: "Agent note recorded." } });
+			step(id, "notes_agent_set", {
+				detail: activityDetail({
+					id,
+					turnId: "t1",
+					type: "commandExecution",
+					text: "",
+					toolName: "notes_agent_set",
+					output: "Agent note recorded.",
+					raw: { agentNote },
+				}),
+			});
 		expect(runSummary([resultOnly("a", ""), resultOnly("b", "Drain first.")]).parts.map((part) => part.text)).toEqual([
 			"cleared its note once",
 			"updated its note once",

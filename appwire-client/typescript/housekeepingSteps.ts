@@ -21,7 +21,7 @@
 import type { ItemModel } from "./model";
 import { isPlainObject } from "./plainObject";
 import type { StepWords } from "./stepWords";
-import { capitalized, parseArgs, str } from "./toolCallText";
+import { capitalized, nonblank, parseArgs, str } from "./toolCallText";
 
 /** The parts of a housekeeping step its words read. */
 export type HousekeepingStep = Pick<ItemModel, "argumentsJSON" | "output" | "error" | "raw">;
@@ -37,33 +37,39 @@ interface HousekeepingTool {
   action: string;
   actionFor?: (step: HousekeepingStep) => string | undefined;
   words: (step: HousekeepingStep, did: string) => StepWords;
-  progress: (step: HousekeepingStep) => string;
+  progress: (step: HousekeepingStep, action: string) => string;
 }
 
 /**
- * The agent's stored whiteboard, when a result carried one: the notes tools'
- * State (`{"agentNote": stored}` from notes_agent_set and notes_read,
+ * The agent's stored whiteboard a notes result carries: the State
+ * (`{"agentNote": stored}` from notes_agent_set and notes_read,
  * agent/session_tools_notes.go), which is also the value the Notes panel shows.
- * Undefined when the row carries no state or it is not this shape.
  */
-export function storedAgentNote(raw: unknown): string | undefined {
+function storedAgentNote(raw: unknown): string | undefined {
   return isPlainObject(raw) ? str(raw, "agentNote") : undefined;
 }
 
-// Whether a notes_agent_set call cleared the note: the note it left is empty.
-// A call that failed (the registry rejected its arguments past the schema's
-// checks, or the tool errored) stored nothing, so it cleared nothing however
-// its arguments look. The call's own `note` decides when it carried one; the
-// schema declares it a string, so a wrong-typed or missing `note` is a call the
-// registry rejected before the tool ran, which cleared nothing and can't say. A
-// row without arguments (a result-only item, or a running call the hub sent
-// none for) reads the stored note the result carried instead; with neither, it
-// reads as the tool's usual action, in its step, run and running lines alike.
+/**
+ * The note a notes_agent_set call left, when its row can say: the stored
+ * whiteboard its result carried, else the `note` it asked to store. Undefined
+ * for a call that failed (it stored nothing) and for a row that carries
+ * neither, so a rejected or wrong-typed `note` never reads as a clear.
+ */
+export function noteLeft(step: Pick<ItemModel, "argumentsJSON" | "error" | "raw">): string | undefined {
+  if (step.error !== undefined) return undefined;
+  const stored = storedAgentNote(step.raw);
+  if (stored !== undefined) return stored;
+  return step.argumentsJSON === undefined ? undefined : str(parseArgs(step.argumentsJSON), "note");
+}
+
+const CLEARED_NOTE = "cleared its note";
+
+// Whether a notes_agent_set call cleared the note: the note it left is blank.
+// A row that can't say (see noteLeft) reads as the tool's usual action, in its
+// step, run and running lines alike.
 const noteCleared = (step: HousekeepingStep) => {
-  if (step.error !== undefined) return false;
-  const note =
-    step.argumentsJSON !== undefined ? str(parseArgs(step.argumentsJSON), "note") : storedAgentNote(step.raw);
-  return note !== undefined && note.trim() === "";
+  const note = noteLeft(step);
+  return note !== undefined && nonblank(note) === undefined;
 };
 
 // A link is named by its label, else its URL.
@@ -112,9 +118,9 @@ const selectorOf = (step: StepArgs) => str(parseArgs(step.argumentsJSON), "selec
 const HOUSEKEEPING: Record<string, HousekeepingTool> = {
   notes_agent_set: {
     action: "updated its note",
-    actionFor: (step) => (noteCleared(step) ? "cleared its note" : undefined),
+    actionFor: (step) => (noteCleared(step) ? CLEARED_NOTE : undefined),
     words: (_step, did) => ({ verb: did }),
-    progress: (step) => (noteCleared(step) ? "Clearing its note" : "Updating its note"),
+    progress: (_step, action) => (action === CLEARED_NOTE ? "Clearing its note" : "Updating its note"),
   },
   notes_read: {
     action: "read the session notes",
@@ -217,5 +223,6 @@ export function housekeepingWords(step: Pick<ItemModel, "toolName"> & Housekeepi
 
 /** What a running housekeeping step is doing; undefined for any other tool. */
 export function housekeepingProgress(step: Pick<ItemModel, "toolName"> & HousekeepingStep): string | undefined {
-  return housekeepingTool(step.toolName)?.progress(step);
+  const tool = housekeepingTool(step.toolName);
+  return tool?.progress(step, actionOf(tool, step));
 }

@@ -465,15 +465,11 @@ function partOf(step: RunStep): { key: string; family: ToolFamily; phrase: strin
 	const family = toolFamily(label);
 	if (family === "tool") {
 		// A housekeeping call's phrase follows what the call did, so a call that
-		// cleared a note is a part apart from calls that set one. A row whose
-		// arguments were not retained reads the stored note its result carried,
-		// as the step's own line does.
-		const action = housekeepingAction(label, {
-			argumentsJSON: step.detail.arguments,
-			output: step.detail.output,
-			error: step.detail.error,
-			raw: step.detail.agentNote === undefined ? undefined : { agentNote: step.detail.agentNote },
-		});
+		// cleared a note is a part apart from calls that set one. The projection
+		// already asked the shared words layer once, from the whole item; a step
+		// that carries no decision (a summary-only row) reads the tool's usual
+		// phrase.
+		const action = step.detail.action ?? housekeepingAction(label);
 		if (action !== undefined) return { key: `tool:${action}`, family, phrase: action };
 		const name = words(label) || "a tool";
 		return { key: `tool:${name}`, family, phrase: `used ${name}` };
