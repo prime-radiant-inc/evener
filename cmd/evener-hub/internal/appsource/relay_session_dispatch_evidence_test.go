@@ -360,11 +360,7 @@ func TestRelaySessionRecoveryBacksOffBetweenFailedReads(t *testing.T) {
 	s.readParams = appwire.ThreadReadParams{Ref: "local:thread-recovery"}
 	s.mu.Unlock()
 
-	done := make(chan struct{})
-	go func() {
-		s.recoverCanonicalFeed()
-		close(done)
-	}()
+	done := startRecoveryForTest(s)
 
 	// Each attempt signals as it happens; the second is parked inside the
 	// dial until the test releases it, so both receives await real

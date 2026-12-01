@@ -37,7 +37,7 @@ import railRowStyles from "../shell/rail/RailRow.module.css";
 import { RailRenderObserver } from "../shell/rail/railRenderObserver";
 import { StatusBar } from "../shell/statusbar/StatusBar";
 import { workspaceStore } from "../shell/workspace";
-import { type FontSizePref, prefsStore, type ThemePref } from "../stores/prefs";
+import { type FontSizePref, prefsStore, type SessionListStylePref, type ThemePref } from "../stores/prefs";
 import {
   activityContext,
   activityDelegate,
@@ -484,9 +484,17 @@ function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: bo
               reasoningEffortLevels: ["low", "medium", "high"],
               supportsReasoning: true,
               manager: true,
+              // Both previews, long enough to wrap: the short-viewport card
+              // has to keep them, and the rows below them, inside the
+              // viewport it already trims other details for.
+              humanNote: "Keep the note preview inside the card's short viewport.\nIt clamps to one line here.",
+              agentNote: "The agent's note is the second preview.\nIt clamps the same way.",
             }
           : {}),
-        capabilities: { ...response.thread.evener.capabilities, sharedNotes: ref === "local:p0-s1" },
+        capabilities: {
+          ...response.thread.evener.capabilities,
+          sharedNotes: ref === "local:p0-s1" || ref === "local:p0-s2",
+        },
         sessionUrls: [
           {
             id: "guard-web-link",
@@ -927,6 +935,7 @@ const target = window as typeof window & {
   shellGuardCalls: () => string[] | undefined;
   activityRowFixture: (open: boolean) => void;
   configureOverview: (theme: ThemePref, fontSize?: FontSizePref) => void;
+  setRailStyle: (style: SessionListStylePref) => void;
   overviewGuardState: () => unknown;
   overviewPane: (action: "duplicate" | "other" | "focus" | "close", id?: string) => string | undefined;
   measureShell: typeof measureShell;
@@ -1066,6 +1075,12 @@ target.shellGuardCalls = () => shellClient?.calls.map((call) => call.method);
 target.configureOverview = (theme, fontSize = "xl") => {
   prefsStore.getState().setFontSize(fontSize);
   prefsStore.getState().setTheme(theme);
+};
+// The rail's row layout is the sessionListStyle.desktop pref: a guard that
+// needs the Three-lines rows flips it at runtime rather than seeding storage
+// before boot, where the first render would miss it.
+target.setRailStyle = (style) => {
+  prefsStore.getState().setSessionListStyle("desktop", style);
 };
 target.overviewGuardState = () => ({
   panes: workspaceStore.getState().panes,

@@ -277,6 +277,16 @@ export function EvidenceView({ evidence, title }: { evidence: Evidence; title: s
 			);
 		case "tasks":
 			return <Checklist tasks={evidence.tasks} />;
+		case "agentNote":
+			return (
+				<Text
+					allowFontScaling={allowFontScaling}
+					selectable
+					style={{ fontSize: 15 * scale, lineHeight: 20 * scale, color: palette.inkHi }}
+				>
+					{evidence.text}
+				</Text>
+			);
 		case "json":
 			return (
 				<View style={{ gap: 4 }}>

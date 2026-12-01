@@ -30,6 +30,7 @@ import {
 	webFetchResult,
 	worktreeMessage,
 } from "@evener/appwire-client";
+import type { AgentNoteBody } from "@evener/appwire-client";
 import type { ActivityDetail, DetailTask } from "../projectedRows";
 import type { RunStep } from "../timeline";
 
@@ -49,6 +50,8 @@ export type Evidence =
 	// The task list a task_list call returned, each task with the note this
 	// call added to it.
 	| { kind: "tasks"; tasks: ChecklistTask[] }
+	// The note a notes_agent_set call left, as written (its line breaks kept).
+	| { kind: "agentNote"; text: string }
 	// A tool's arguments or result, pretty-printed.
 	| { kind: "json"; label: "Arguments" | "Result"; text: string }
 	| { kind: "error"; text: string; exitCode?: number };
@@ -219,11 +222,29 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 			return evidence;
 		}
 		case "mcp":
-		case "tool":
 			return jsonEvidence(detail, text);
+		case "tool":
+			// The agent's whiteboard: what the note now says, not the call's
+			// {intent, note} arguments and the confirmation line. The projection
+			// sets the body only for a notes_agent_set step, as it does for a
+			// watch, so the render layer reads the data it was given.
+			return detail.agentNote !== undefined ? notesEvidence(detail, detail.agentNote) : jsonEvidence(detail, text);
 		default:
 			return rawOutput(text);
 	}
+}
+
+// The note a notes_agent_set call left, as written (its line breaks kept),
+// and the confirmation the body paints only when the note itself is not shown.
+// The decision is the package's (agentNoteBody), projected onto the row's
+// detail once, so the web's body and the phone's paint the same thing. A call
+// whose note the row cannot say still paints its confirmation; a cleared note
+// paints nothing, its row's own words saying it.
+function notesEvidence(detail: ActivityDetail, agentNote: AgentNoteBody): Evidence[] {
+	const evidence: Evidence[] = agentNote.note === undefined ? [] : [{ kind: "agentNote", text: agentNote.note }];
+	if (agentNote.output !== undefined) evidence.push(...rawOutput(agentNote.output));
+	if (evidence.length === 0 && !agentNote.known) return jsonEvidence(detail, detail.output ?? "");
+	return evidence;
 }
 
 // A tool's arguments and result, pretty-printed when they're JSON.

@@ -972,6 +972,42 @@ export async function evaluate(send, expression, { timeoutMs = CDP_EVALUATE_TRIP
 }
 
 /**
+ * Run one measurement in a document of its own browser context, then dispose it.
+ *
+ * A measurement must boot from empty storage. Clearing the shared origin
+ * instead is a race: the document being replaced is still live and keeps
+ * writing - the workspace's layout save is debounced, and it is also flushed on
+ * unmount - so its write lands after the clear and the measured page boots by
+ * restoring its predecessor's workspace. A fresh browser context is empty by
+ * construction, and disposing it takes every document it created with it.
+ */
+export async function withFreshPage(cdpEndpoint, measure) {
+  const browser = await connectBrowser(cdpEndpoint);
+  let browserContextId;
+  let page;
+  try {
+    ({ browserContextId } = (await browser.send("Target.createBrowserContext", { disposeOnDetach: true })).result);
+    const { targetId } = (await browser.send("Target.createTarget", { url: "about:blank", browserContextId })).result;
+    page = await connectPage(cdpEndpoint, targetId);
+    try {
+      return await measure(page);
+    } finally {
+      try {
+        await clearViewportOverride(page.send);
+      } finally {
+        page.close();
+      }
+    }
+  } finally {
+    try {
+      if (browserContextId) await browser.send("Target.disposeBrowserContext", { browserContextId });
+    } finally {
+      browser.close();
+    }
+  }
+}
+
+/**
  * Block until the page's web fonts have settled, and fail if the page is not
  * measuring the product's own fonts - either because a face it asked for could
  * not be fetched, or because it never asked for any.

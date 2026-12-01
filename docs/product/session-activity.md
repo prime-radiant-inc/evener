@@ -28,7 +28,12 @@ short viewports (`max-height: 560px`, such as a landscape phone) it also trims
 goal, detail, the activity grid, project and pinned rows and tightens the
 status-intent clamp so the full title, status, context ring, branch, host,
 model with effort and updated time stay inside the viewport while Overview
-About retains full details.
+About retains full details. The card lists a session's notes when the
+shared-notes capability allows and a note is non-blank: Your note and Agent
+note rows, each clamped to two lines and to one on a short viewport. When both
+previews show, usage compresses to its summary line, and on a short desktop
+viewport the project, pinned, and branch rows yield their room to the previews;
+a card with no preview keeps them.
 Hovering the title or focusing its tree row reveals that context; on a
 hoverless device, a long press on the title reveals it, and a tap activates the
 session. The card floats beside the sidebar, aligned with the row, with

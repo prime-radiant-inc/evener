@@ -1614,7 +1614,9 @@ test("usePendingMessages shows a staged Blob preview URL until the row leaves th
       await refreshPendingTurnsProjection("ref_a");
     });
 
-    expect(pending.result.current.map((row) => row.images)).toEqual([[{ src: "blob:preview-1", name: "pic.png" }]]);
+    expect(pending.result.current.map((row) => row.images)).toEqual([
+      [{ src: "blob:preview-1", name: "pic.png", attachmentRefId: "image-1", contentSha: "sha-image" }],
+    ]);
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).not.toHaveBeenCalled();
 

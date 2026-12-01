@@ -23,9 +23,11 @@ import { LOCAL_HOST, type NavigationSessionSummary, type Source } from "@evener/
 import {
   type Band,
   type BoardState,
+  type ClassifiedRow,
   hostLabeler,
   LIVE_BAND_ORDER,
   liveBands,
+  rowClassifier,
   usualPlace,
 } from "@evener/appwire-client/state/navigation";
 import { cadenceStateFor } from "../sessionStatus";
@@ -93,6 +95,16 @@ export function railLiveBands<Row extends NavigationSessionSummary>(
   bands.working.push(...presentedWorking);
   for (const row of current) if (!placed.has(row.ref)) bands.idle.push({ session: row, state: "shutDown" });
   return bands;
+}
+
+/** The one rule construction for row unread verdicts: the same classifier the
+ * shared liveBands builds (its movedSinceSeen default is false), so a session
+ * reads unread under a project or pin exactly as it does in a band. */
+export function railUnreadClassifier(
+  needsYou: readonly NavigationSessionSummary[],
+  isSeen: (row: NavigationSessionSummary) => boolean,
+): (row: NavigationSessionSummary) => ClassifiedRow<NavigationSessionSummary> {
+  return rowClassifier(needsYou, isSeen, () => false);
 }
 
 /** The bands to show while the reader is mid-interaction with a row (a dialog
