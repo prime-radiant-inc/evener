@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/argrepair"
@@ -21,43 +22,33 @@ var outputImageStat = os.Stat
 var outputImageReadFile = os.ReadFile
 var outputImageEvalSymlinks = filepath.EvalSymlinks
 var outputImageRel = filepath.Rel
+var outputImageDecodeArguments = decodeOutputImageArguments
+
+// decodeOutputImageArguments repairs and decodes one call's JSON argument
+// bytes into the keyed form a file tool reads its path from. The live path
+// emits byte-faithful ArgumentsJSON, so a repairable-malformed file-tool call
+// carries invalid JSON: repair it here the way the live path already repaired
+// the same bytes to dispatch the call, so the file-backed thumbnail recovers
+// the path instead of producing nothing.
+func decodeOutputImageArguments(argumentsJSON string) map[string]any {
+	var args map[string]any
+	_ = json.Unmarshal(argrepair.RepairJSON([]byte(argumentsJSON)), &args)
+	return args
+}
 
 const outputImageMaxCandidates = 20
 const outputImageMaxRendered = 8
 const outputImageMaxBytes = 8 * 1024 * 1024
 
 func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output string) []appwire.OutputImage {
-	var candidates []outputImageCandidate
-	var args map[string]any
-	// Repair malformed bytes before parsing (F5 round 6): the live path
-	// emits byte-faithful ArgumentsJSON, so a repairable-malformed
-	// read_file/write_file call carries invalid JSON. The live path already
-	// repaired the same bytes to dispatch the call; repair here too so the
-	// file-backed thumbnail recovers the path instead of producing nothing.
-	_ = json.Unmarshal(argrepair.RepairJSON([]byte(argumentsJSON)), &args)
-	addArgPath := func(key, source string) {
-		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
-			candidates = append(candidates, outputImageCandidate{path: v, source: source})
-		}
-	}
-	switch toolName {
-	case "write_file", "edit_file":
-		addArgPath("file_path", "written-file")
-		addArgPath("path", "written-file")
-	case "read_file":
-		// read_file's own file_path/path arg names the file it read, same
-		// shape as write_file/edit_file's own arg above - a distinct source
-		// tag ("read-file", not "written-file") since this file wasn't
-		// written by the call. This is the file-backed, re-read-from-disk
-		// path: /doc/image, already live-session-capable (unlike the
-		// sha-addressed /s/.../images/ route a past thread read separately
-		// attaches via projectReplayOutputImages for the same call, source
-		// "tool-result" - appendOutputImagesUnique's sha-first key, below,
-		// is what keeps those two from showing the same image twice when
-		// both are present on a past read (kata 1nr4).
-		addArgPath("file_path", "read-file")
-		addArgPath("path", "read-file")
-	}
+	return resolveOutputImageCandidates(sessionID, cwd, outputImageCandidatesForToolCall(toolName, argumentsJSON, output))
+}
+
+// outputImageCandidatesForToolCall lists the image candidates one call names:
+// the file a file tool's own arguments point at, then the files a
+// result-producing tool's output names.
+func outputImageCandidatesForToolCall(toolName, argumentsJSON, output string) []outputImageCandidate {
+	candidates := outputImageArgumentCandidates(toolName, argumentsJSON)
 	// File tools keep the argument-derived preview; only tools that name files
 	// they produced scan their output.
 	if apptranscript.ProducesOutputImages(toolName) {
@@ -66,7 +57,36 @@ func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output str
 			candidates = append(candidates, outputImageCandidate{path: p, source: source})
 		}
 	}
-	return resolveOutputImageCandidates(sessionID, cwd, candidates)
+	return candidates
+}
+
+// outputImageArgumentCandidates lists the paths a file tool's arguments name.
+// Only the three file tools read them, so every other call's argument bytes
+// are never decoded.
+func outputImageArgumentCandidates(toolName, argumentsJSON string) []outputImageCandidate {
+	switch toolName {
+	case "write_file", "edit_file", "read_file":
+		// read_file's own file_path/path arg names the file it read, same
+		// shape as write_file/edit_file's own arg, tagged "read-file" rather
+		// than "written-file" since this file wasn't written by the call. This
+		// is the file-backed, re-read-from-disk path: /doc/image, already
+		// live-session-capable (unlike the sha-addressed /s/.../images/ route a
+		// past thread read separately attaches via projectReplayOutputImages
+		// for the same call, source "tool-result" - appendOutputImagesUnique's
+		// sha-first key, below, is what keeps those two from showing the same
+		// image twice when both are present on a past read, kata 1nr4).
+	default:
+		return nil
+	}
+	source := outputImageSourceForTool(toolName)
+	args := outputImageDecodeArguments(argumentsJSON)
+	var candidates []outputImageCandidate
+	for _, key := range []string{"file_path", "path"} {
+		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
+			candidates = append(candidates, outputImageCandidate{path: v, source: source})
+		}
+	}
+	return candidates
 }
 
 type outputImageCandidate struct {
@@ -85,14 +105,24 @@ func outputImageHasSupportedExtension(path string) bool {
 }
 
 // resolveOutputImageCandidates resolves the file-backed route for each
-// candidate that names an image by extension, deduplicating by route.
+// candidate that names an image by extension, deduplicating by route. A
+// candidate named twice resolves once: both the output a call's images were
+// scanned from and its outline metadata can name the same path.
 func resolveOutputImageCandidates(sessionID, cwd string, candidates []outputImageCandidate) []appwire.OutputImage {
+	if len(candidates) == 0 {
+		return nil
+	}
 	out := make([]appwire.OutputImage, 0, min(len(candidates), outputImageMaxRendered))
+	seenCandidates := make(map[outputImageCandidate]struct{}, len(candidates))
 	seen := map[string]struct{}{}
 	for _, c := range candidates {
 		if !outputImageHasSupportedExtension(c.path) {
 			continue
 		}
+		if _, exists := seenCandidates[c]; exists {
+			continue
+		}
+		seenCandidates[c] = struct{}{}
 		img, ok := outputImageResolve(sessionID, cwd, c.path, c.source)
 		if !ok || img.URL == "" {
 			continue
@@ -112,28 +142,45 @@ func resolveOutputImageCandidates(sessionID, cwd string, candidates []outputImag
 // outputImagesForOutlineItem resolves the same file-backed routes for an
 // outline item whose arguments are stripped. The display target and the
 // pre-extracted image paths are the only path evidence such an item carries.
+//
+// The call's own candidates resolve first and the metadata-derived ones
+// follow them, as they do on a full item; a metadata path the call's own
+// arguments or output already named is not read and hashed a second time.
 func outputImagesForOutlineItem(sessionID, cwd, toolName, argumentsJSON, output string, meta *appwire.ThreadItemOutlineMeta) []appwire.OutputImage {
-	images := outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output)
+	named := outputImageCandidatesForToolCall(toolName, argumentsJSON, output)
+	images := resolveOutputImageCandidates(sessionID, cwd, named)
 	if meta == nil {
 		return images
 	}
-	source := outputImageSourceForTool(toolName)
-	var extra []outputImageCandidate
+	extra := outputImageOutlineCandidates(toolName, outputImageSourceForTool(toolName), meta)
+	var unnamed []outputImageCandidate
+	for _, c := range extra {
+		if !slices.Contains(named, c) {
+			unnamed = append(unnamed, c)
+		}
+	}
+	if len(unnamed) == 0 {
+		return images
+	}
+	return appendOutputImagesUnique(images, resolveOutputImageCandidates(sessionID, cwd, unnamed))
+}
+
+// outputImageOutlineCandidates lists the image candidates an outline item's
+// metadata names, tagged with the source its call's images carry.
+func outputImageOutlineCandidates(toolName, source string, meta *appwire.ThreadItemOutlineMeta) []outputImageCandidate {
+	var candidates []outputImageCandidate
 	if outputImageHasSupportedExtension(meta.SummaryTarget) {
-		extra = append(extra, outputImageCandidate{path: meta.SummaryTarget, source: source})
+		candidates = append(candidates, outputImageCandidate{path: meta.SummaryTarget, source: source})
 	}
 	// A daemon from before output scanning is scoped to result-producing
 	// tools stores a file's textual mention in outputImagePaths; only a tool
 	// that produces files contributes output-derived paths.
 	if apptranscript.ProducesOutputImages(toolName) {
 		for _, path := range meta.OutputImagePaths {
-			extra = append(extra, outputImageCandidate{path: path, source: source})
+			candidates = append(candidates, outputImageCandidate{path: path, source: source})
 		}
 	}
-	if len(extra) == 0 {
-		return images
-	}
-	return appendOutputImagesUnique(images, resolveOutputImageCandidates(sessionID, cwd, extra))
+	return candidates
 }
 
 // clearNonProducingOutlineImagePaths drops output-derived image paths a
