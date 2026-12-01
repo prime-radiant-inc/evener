@@ -915,13 +915,11 @@ function SessionTitle({
         >
           {stacked ? (
             <span className={CLASS.label}>
-              {session.title}
-              {unreadLabel}
+              {session.title} {unreadLabel}
             </span>
           ) : (
             <>
-              {session.title}
-              {unreadLabel}
+              {session.title} {unreadLabel}
             </>
           )}
           {detail}

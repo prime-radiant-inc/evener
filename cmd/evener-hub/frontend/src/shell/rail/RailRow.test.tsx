@@ -3405,6 +3405,28 @@ describe("unread title", () => {
     expect(flatTitle.querySelector(':scope > [data-testid="rail-row-unread-label"]')).toBeNull();
   });
 
+  // The hidden label joins the title button's content, so its accessible name
+  // needs an explicit space between the two parts; without one a screen
+  // reader runs them together as a single word.
+  test("names the unread label apart from the title in Compact and flat", () => {
+    const node = sessionRailNode(apiNode({ updated_at: new Date(Date.now() - 60_000).toISOString() }), {
+      unseen: true,
+    });
+    const { rerender } = render(<RailRow node={node} info={info()} actions={actions()} />);
+    const compactTitle = screen.getByTestId("rail-row-title");
+    const compactLabel = within(compactTitle).getByTestId("rail-row-unread-label");
+    expect(accessibleName(compactTitle)).toContain(`${node.session.title} ${compactLabel.textContent?.trim()}`);
+
+    rerender(
+      <RailFlatContext.Provider value={true}>
+        <RailRow node={node} info={info()} actions={actions()} />
+      </RailFlatContext.Provider>,
+    );
+    const flatTitle = screen.getByTestId("rail-row-title");
+    const flatLabel = within(flatTitle).getByTestId("rail-row-unread-label");
+    expect(accessibleName(flatTitle)).toContain(`${node.session.title} ${flatLabel.textContent?.trim()}`);
+  });
+
   test("a session with nothing new to read shows no unread title", () => {
     const node = sessionRailNode(apiNode());
     const { rerender } = render(<RailRow node={node} info={info()} actions={actions()} />);
