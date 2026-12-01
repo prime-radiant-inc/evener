@@ -336,6 +336,7 @@ no router (reserved).
 | `evener/settings/agentsDoc/set` | hub | [AgentsDocSetParams](#agentsdocsetparams) | [AgentsDocResponse](#agentsdocresponse) | Replaces the personal AGENTS.md whole (no precondition); broadcasts evener/settings/agentsDoc/changed. |
 | `evener/settings/skillDirs/get` | hub | [EmptyParams](#emptyparams) | [SkillDirsResponse](#skilldirsresponse) | Reads the built-in home and user-config skill directories this host scans, for the Settings skill-directory reference. |
 | `evener/sandbox/escalation/resolve` | both | [SandboxEscalationResolveParams](#sandboxescalationresolveparams) | [EmptyResponse](#emptyresponse) | Delivers a human's approve/deny decision for a pending sandbox-exemption escalation (M7); the daemon unblocks the waiting tool-exec goroutine, the hub relays. |
+| `evener/acp/permission/resolve` | both | [ACPPermissionResolveParams](#acppermissionresolveparams) | [EmptyResponse](#emptyresponse) | Deliver the selected ACP option to the live worker that owns this request. |
 | `evener/delegate/stop` | both | [DelegateStopParams](#delegatestopparams) | [DelegateStopResponse](#delegatestopresponse) | Ends one subagent's current run at the user's request (S6): that subagent alone, while the subagents it started keep running; the root's daemon serves it, the hub relays. Answers stopping or notRunning. |
 | `evener/jobs/stop` | both | [SessionStopRequest](#sessionstoprequest) | [SessionStopResponse](#sessionstopresponse) | Runs the human job_stop owner for a typed job_ target (includeChildren stops only immediate shell children) or owned_delegate dlg_ target (recursive owned subtree). The separate delegate mode ends only one run. |
 | `evener/host/request` | hub | [HostRequestParams](#hostrequestparams) | [HostForwardedResult](#hostforwardedresult) | Forwards one hub-scoped admin RPC to a named remote host's hub through the allow-listed proxy (component 07a); the result is the forwarded method's own result, verbatim — an opaque JSON object, not a wrapper, so a typed client must treat the result as unknown and cast it to the forwarded method's own result type (see HostForwardedResult). |
@@ -394,6 +395,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `evener/urls/updated` | [UrlsUpdatedParams](#urlsupdatedparams) | The session's shared-notes URL list changed. |
 | `evener/sandbox/escalation/requested` | [SandboxEscalationRequested](#sandboxescalationrequested) | A harness-raised, human-gated sandbox-exemption approval card (M7); the tool-exec goroutine blocks until answered via `evener/sandbox/escalation/resolve`. |
 | `evener/sandbox/escalation/resolved` | [SandboxEscalationResolved](#sandboxescalationresolved) | A previously-raised sandbox escalation left the pending set — resolved, turn-interrupted, or cleared by session close (M7); every OTHER subscribed client clears its now-stale copy of the card. |
+| `evener/acp/permissions/changed` | [ACPPermissionsChangedParams](#acppermissionschangedparams) | Replace the pending ACP permission cards for this thread. |
 | `evener/settings/transcriptDisplay/changed` | [TranscriptDisplayChangedParams](#transcriptdisplaychangedparams) | Broadcast after a transcript-display default changes; carries the layout, revision, and canonical configuration. |
 | `evener/settings/keybindings/changed` | [KeybindingsOverrides](#keybindingsoverrides) | Broadcast after the user keybinding overrides change; carries the revision and canonical rules. |
 | `evener/settings/agentsDoc/changed` | [AgentsDocResponse](#agentsdocresponse) | Broadcast after the personal AGENTS.md is written; carries the new path, existence, and content. |
@@ -423,6 +425,42 @@ containing field. Do not infer fields from their Go internals.
 It does not say whether a request field is optional, nullable, or valid.
 Method validation and capability checks still apply, including to fields
 without that tag. These tables describe fields, not every validation constraint.
+
+
+### `ACPPermission`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `requestId` | string |  |  |
+| `title` | string |  |  |
+| `options` | [][appwire.ACPPermissionOption](#acppermissionoption) |  |  |
+
+
+### `ACPPermissionOption`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `optionId` | string |  |  |
+| `name` | string |  |  |
+| `kind` | string |  |  |
+
+
+### `ACPPermissionResolveParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `requestId` | string |  |  |
+| `optionId` | string |  |  |
+
+
+### `ACPPermissionsChangedParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `threadId` | string |  |  |
+| `permissions` | [][appwire.ACPPermission](#acppermission) | yes |  |
 
 
 ### `ActivityReadParams`
@@ -1358,6 +1396,7 @@ Underlying Go kind: `string` (no struct fields).
 | `pendingQuestion` | \*[appwire.PendingQuestion](#pendingquestion) | yes |  |
 | `failure` | \*[appwire.ThreadFailure](#threadfailure) | yes |  |
 | `pendingEscalations` | [][appwire.SandboxEscalationRequested](#sandboxescalationrequested) | yes |  |
+| `pendingAcpPermissions` | [][appwire.ACPPermission](#acppermission) | yes |  |
 | `reasoningEffort` | string | yes |  |
 | `reasoningEffortLevels` | []string | yes |  |
 | `supportsReasoning` | bool | yes |  |

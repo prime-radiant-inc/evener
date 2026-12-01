@@ -163,6 +163,7 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			PendingQuestion:        pendingQuestion,
 			Failure:                failure,
 			PendingEscalations:     pendingEscalations,
+			PendingACPPermissions:  s.acpPermissions,
 			ReasoningEffort:        reasoningEffort,
 			ReasoningEffortLevels:  reasoningEffortLevels,
 			SupportsReasoning:      supportsReasoning,
