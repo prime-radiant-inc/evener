@@ -24,26 +24,26 @@ No new widgets, dependencies or arbitrary-path serving. No native UI redesign. T
 
 ---
 
-### 1. Transcript write and Open beside
+### Task 1: Transcript write and Open beside
 
 - [ ] Extend `cmd/evener-hub/frontend/src/panes/session/transcript/tools/editTools.test.tsx`, `fileOpenBeside.test.tsx`, and the relevant `ToolCallItem` tests. Prove body/source, fallbacks and the real scratch-bound pane destination. Watch the new behavior fail on main.
 - [ ] In the write descriptor and `tools/bodies.tsx`, use recorded `argumentsJSON.content` as literal code; retain the receipt fallback without changing other tools. Resolve the file once with `bindServedPath(path, cwd, servedRoots)` and pass that reference to `openDocBeside`.
 - [ ] Run the changed Vitest suites plus the neighboring memory/read tests, format, and commit only the transcript unit.
 
-### 2. Responsive document actions
+### Task 2: Responsive document actions
 
 - [ ] Extend `cmd/evener-hub/frontend/src/panes/doc/DocPane.test.tsx`: switch a real Markdown body both ways, preserve the read, and capture the attachment target/filename for local and host-qualified references. Cover non-Markdown and document changes. Run red first.
 - [ ] In `DocPane.tsx` and `docpane.module.css`, use the existing segmented control and Download button above the document content. Keep the established `docDownloadURL(origin, session, reference.readTarget)` for both hosts. Keep reload, zoom, notices, and native share intact.
 - [ ] Run the doc-pane suites and verify the actions fit a phone and a narrow docked pane. Format and commit only the pane unit.
 
-### 3. Full remote download
+### Task 3: Full remote download
 
 - [ ] Extend `cmd/evener-hub/doc_download_test.go` and the owner/remote route integration fixtures. First demonstrate that a host-qualified `format=download` refuses the real remote file while its raw preview succeeds. Pin the partial transfer, HTTP metadata, and owner-isolation cases from Review focus.
 - [ ] Add a typed `evener/session/documentDownloadChunk` owner method in `appwire/{types_protocol,types_turn,protocol}.go`, register it in `cmd/evener-hub/app_rpc.go`, and expose it through `internal/appsource/remote_hub_source.go`. Each request names a local session, served path, offset and bounded length; each reply identifies its data offset, file size/version and bytes. There is no cursor to leak and no unbounded RPC payload. Resolve and open through the existing regular-file path used by document serving.
 - [ ] In the controller's `doc_serve.go` / `doc_proxy.go` path, route `format=download` to that owner. Stream bounded chunks using the request context, validating offsets, size/version and byte counts; stop on mutation, cancellation, or owner errors. Reuse attachment headers and Go's range handling instead of a second parser. Keep the existing `format=raw` path unchanged.
 - [ ] Run focused owner/remote/HTTP integration tests, AppWire schema checks and regeneration as required. Update the remote sessions/product contract and commit the transfer unit.
 
-### 4. Independent acceptance
+### Task 4: Independent acceptance
 
 - [ ] Review all production diffs and test assertions; integrate in an isolated worktree. Re-run targeted Go, Vitest, typecheck and formatting checks against the combined tree.
 - [ ] Exercise desktop and narrow screen actions; prove the actual downloaded bytes match the owning file past the preview limit. Record checks and any outstanding limitations.
