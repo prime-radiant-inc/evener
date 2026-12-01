@@ -1316,6 +1316,31 @@ it("holds the restored draft until the user replaces a harness missing on the ne
 	form.dispose();
 });
 
+it("retries the missing ACP profile on its host without replacing the draft", async () => {
+	const harnesses = { rack: [nativeHarness] };
+	const draft = { source: "rack", cwd: "/repo", prompt: "saved task", harness: otherHarness.id };
+	const form = await mount({ hosts: [hostRow("rack", { attached: true })], harnesses, draft });
+	expect(startBlocks(form.tree)).toEqual(["harness"]);
+	await act(async () => form.header("headerRight").props.onPress());
+	expect(form.calls.some((c) => c.method === "thread/start")).toBe(false);
+	expect(form.drafts.get("hub-1")).toMatchObject(draft);
+	expect(markers(form.tree, "harness")).toEqual([nativeHarness.id]);
+	harnesses.rack = [nativeHarness, { ...otherHarness, kind: "acp" }];
+	const retry = withTestID(form.tree, "retry-harnesses")[0];
+	expect(retry).toBeDefined();
+	await act(async () => retry.props.onPress());
+	expect(startBlocks(form.tree)).toEqual([]);
+	expect(form.drafts.get("hub-1")).toMatchObject(draft);
+	await act(async () => form.header("headerRight").props.onPress());
+	expect(form.calls.find((c) => c.method === "thread/start")?.params).toEqual({
+		source: draft.source,
+		harness: draft.harness,
+		cwd: draft.cwd,
+		input: [{ type: "text", text: draft.prompt }],
+	});
+	form.dispose();
+});
+
 it("keeps staged photos removable without treating the file capability as photo support", async () => {
 	const photo = { id: "saved", marker: 1, mediaType: "image/png", data: "AQID" };
 	const form = await mount({

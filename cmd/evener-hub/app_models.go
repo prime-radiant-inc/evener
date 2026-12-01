@@ -2,6 +2,8 @@ package hub
 
 import (
 	"context"
+	"errors"
+	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -736,12 +739,18 @@ func sanitizeModelDiagnostics(diagnostics []appwire.ModelListDiagnostic) []appwi
 	return out
 }
 
+var errACPRegistryUnavailable = errors.New("cannot read this host's acp-harnesses.toml; check its syntax and profile settings")
+
 func lookupACPProfile(id string) (acpprofile.Profile, error) {
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		return acpprofile.Profile{}, err
 	}
-	return acpprofile.Lookup(root, id)
+	profile, err := acpprofile.Lookup(root, id)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return acpprofile.Profile{}, errACPRegistryUnavailable
+	}
+	return profile, err
 }
 
 func launchHarnessDescriptors() ([]appwire.HarnessDescriptor, error) {
@@ -749,11 +758,12 @@ func launchHarnessDescriptors() ([]appwire.HarnessDescriptor, error) {
 	if err != nil {
 		return nil, err
 	}
+	out := []appwire.HarnessDescriptor{{ID: "evener", Label: "evener", Kind: "evener", FileInput: true}}
 	profiles, err := acpprofile.Load(root)
 	if err != nil {
-		return nil, err
+		componentlog.NewWriter("hub", hubDiagnosticOutput()).Warn(errACPRegistryUnavailable.Error())
+		return out, nil //nolint:nilerr // The built-in harness does not depend on the optional ACP registry.
 	}
-	out := []appwire.HarnessDescriptor{{ID: "evener", Label: "evener", Kind: "evener", FileInput: true}}
 	for _, p := range profiles {
 		out = append(out, appwire.HarnessDescriptor{ID: p.ID, Label: p.Label, Kind: "acp"})
 	}

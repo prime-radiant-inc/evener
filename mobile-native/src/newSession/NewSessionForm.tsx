@@ -51,12 +51,18 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 	const { harness, harnesses, loadHarnesses, source } = form;
 	const native = harnessUsesEvenerModels(harness, harnesses);
 	const showPlugins = harnessSupportsPluginSelection(harness, harnesses);
-	const harnessBlock =
-		harness && !harnesses.some((candidate) => candidate.id === harness)
-			? { field: "harness", message: `Choose an available harness on ${hostLabel(source)} to start this draft.` }
-			: !native && form.images.length > 0
-				? { field: "photos", message: "Remove the photos or choose a harness that accepts them." }
-				: null;
+	const missingHarness = harness !== "" && !harnesses.some((candidate) => candidate.id === harness);
+	const missingProfile = missingHarness && harness !== "evener" && harnesses.length > 0;
+	const harnessBlock = missingHarness
+		? {
+				field: "harness",
+				message: missingProfile
+					? `${hostLabel(source)} didn't offer ${harness}. Check its installation and acp-harnesses.toml, then retry, or choose another harness.`
+					: `Choose an available harness on ${hostLabel(source)} to start this draft.`,
+			}
+		: !native && form.images.length > 0
+			? { field: "photos", message: "Remove the photos or choose a harness that accepts them." }
+			: null;
 	const imageDocument = useMemo(() => creationImageDraft(store), [store]);
 	const imageSelection = useMemo(() => new ImageSelection(imageDocument, nativeImagePicker), [imageDocument]);
 	const imageState = useSyncExternalStore(imageSelection.subscribe, imageSelection.getSnapshot);
@@ -305,8 +311,13 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 							/>
 						))
 					: null}
-				{form.harnessError && (
-					<Row label="Couldn't list harnesses. Retry" disabled={!ready} onPress={() => void loadHarnesses()} />
+				{(form.harnessError || missingProfile) && (
+					<Row
+						testID="retry-harnesses"
+						label={missingProfile ? "Retry harness discovery" : "Couldn't list harnesses. Retry"}
+						disabled={!ready}
+						onPress={() => void loadHarnesses()}
+					/>
 				)}
 				{native && (
 					<Row

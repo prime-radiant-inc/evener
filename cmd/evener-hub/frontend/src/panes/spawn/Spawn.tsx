@@ -1646,7 +1646,12 @@ function SpawnForm({
   // Each catalog's failure is kept on its own, so a host refusing both says both.
   const [hostCatalogErrors, setHostCatalogErrors] = useState<{ harnesses?: string; schema?: string }>({});
   const hostCatalogErrorText = [
-    hostCatalogErrors.harnesses !== undefined && `Couldn't load this host's harnesses: ${hostCatalogErrors.harnesses}.`,
+    hostCatalogErrors.harnesses !== undefined
+      ? `Couldn't load this host's harnesses: ${hostCatalogErrors.harnesses}.`
+      : harnessUnavailable &&
+        harness !== "evener" &&
+        harnessesHostSettled === submittedSource &&
+        `This host didn't offer ${harness}. Check its installation and acp-harnesses.toml, then retry, or choose another harness.`,
     nativeSettings &&
       hostCatalogErrors.schema !== undefined &&
       `Couldn't load this host's launch options: ${hostCatalogErrors.schema}.`,
