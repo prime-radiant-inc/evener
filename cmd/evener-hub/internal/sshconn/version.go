@@ -784,30 +784,42 @@ func (m *Manager) readRunningEndpointForInspection(ctx context.Context, host hos
 		}
 		return hubendpoint.Report{}, false
 	}
-	if installer, probeErr := m.installerDefaultForPreflight(ctx, host); probeErr == nil {
-		if altReport, ok := tryCandidate(installer); ok {
-			return altReport, nil
-		}
-	}
-	if ctx.Err() != nil {
-		return hubendpoint.Report{}, ctx.Err()
-	}
 	unpinned := host
 	unpinned.EvenerPath = ""
-	if onPath := m.DiscoverInstalledPathTarget(ctx, unpinned); onPath != "" {
-		if altReport, ok := tryCandidate(onPath); ok {
-			return altReport, nil
+	discoverers := []func() string{
+		func() string {
+			installer, probeErr := m.installerDefaultForPreflight(ctx, host)
+			if probeErr != nil {
+				return ""
+			}
+			return installer
+		},
+		func() string { return m.DiscoverInstalledPathTarget(ctx, unpinned) },
+		func() string { return m.DiscoverLegacyRunningTarget(ctx, unpinned, facts) },
+	}
+	for _, next := range discoverers {
+		if ctx.Err() != nil {
+			return hubendpoint.Report{}, ctx.Err()
 		}
-	}
-	if ctx.Err() != nil {
-		return hubendpoint.Report{}, ctx.Err()
-	}
-	if running := m.DiscoverLegacyRunningTarget(ctx, unpinned, facts); running != "" {
-		if altReport, ok := tryCandidate(running); ok {
+		if altReport, ok := tryCandidate(next()); ok {
 			return altReport, nil
 		}
 	}
 	return hubendpoint.Report{}, err
+}
+
+func runPerOS(goos string, linux, darwin func() (string, error)) (string, error) {
+	switch goos {
+	case "linux":
+		return linux()
+	case "darwin":
+		return darwin()
+	default:
+		if val, err := linux(); err == nil {
+			return val, nil
+		}
+		return darwin()
+	}
 }
 
 // processExecutablePath reads the running executable path for pid using Linux
@@ -815,73 +827,56 @@ func (m *Manager) readRunningEndpointForInspection(ctx context.Context, host hos
 // sets allowFirstFallback to preserve its mapped[0] fallback when no basename
 // matches; ResolveRunningExecutable requires a unique basename match.
 func (m *Manager) processExecutablePath(ctx context.Context, host hostreg.Host, goos, pid, base string, allowFirstFallback bool) (string, error) {
-	readDarwin := func() (string, error) {
-		mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
-		if err != nil {
-			return "", err
-		}
-		var match string
-		for _, p := range mapped {
-			if path.Base(p) != base {
-				continue
+	return runPerOS(goos,
+		func() (string, error) { return m.procExePath(ctx, host, pid) },
+		func() (string, error) {
+			mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
+			if err != nil {
+				return "", err
 			}
-			if allowFirstFallback {
-				return p, nil
+			var match string
+			for _, p := range mapped {
+				if path.Base(p) != base {
+					continue
+				}
+				if allowFirstFallback {
+					return p, nil
+				}
+				if match != "" && match != p {
+					return "", errors.New("multiple mapped executables match argv[0]")
+				}
+				match = p
 			}
-			if match != "" && match != p {
-				return "", errors.New("multiple mapped executables match argv[0]")
+			if path.IsAbs(match) {
+				return match, nil
 			}
-			match = p
-		}
-		if path.IsAbs(match) {
-			return match, nil
-		}
-		if allowFirstFallback && len(mapped) > 0 && mapped[0] != "/usr/lib/dyld" {
-			return mapped[0], nil
-		}
-		return "", errors.New("no mapped executable matches argv[0]")
-	}
-	switch goos {
-	case "linux":
-		return m.procExePath(ctx, host, pid)
-	case "darwin":
-		return readDarwin()
-	default:
-		if exe, err := m.procExePath(ctx, host, pid); err == nil {
-			return exe, nil
-		}
-		return readDarwin()
-	}
+			if allowFirstFallback && len(mapped) > 0 && mapped[0] != "/usr/lib/dyld" {
+				return mapped[0], nil
+			}
+			return "", errors.New("no mapped executable matches argv[0]")
+		},
+	)
 }
 
 // processWorkingDir reads the working directory of pid using the same OS-native
 // evidence the ownership checks use: Linux /proc/<pid>/cwd, Darwin lsof cwd.
 func (m *Manager) processWorkingDir(ctx context.Context, host hostreg.Host, goos, pid string) (string, error) {
-	readLinux := func() (string, error) {
-		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "readlink /proc/"+pid+"/cwd"), nil)
-		if err != nil {
-			return "", err
-		}
-		return ownerPathOutput(out)
-	}
-	readDarwin := func() (string, error) {
-		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "lsof -a -p "+pid+" -d cwd -Fn"), nil)
-		if err != nil {
-			return "", err
-		}
-		return parseDarwinLsofCwd(out)
-	}
-	switch goos {
-	case "linux":
-		return readLinux()
-	case "darwin":
-		return readDarwin()
-	default:
-		if cwd, err := readLinux(); err == nil {
-			return cwd, nil
-		}
-		return readDarwin()
-	}
+	return runPerOS(goos,
+		func() (string, error) {
+			out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "readlink /proc/"+pid+"/cwd"), nil)
+			if err != nil {
+				return "", err
+			}
+			return ownerPathOutput(out)
+		},
+		func() (string, error) {
+			out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "lsof -a -p "+pid+" -d cwd -Fn"), nil)
+			if err != nil {
+				return "", err
+			}
+			return parseDarwinLsofCwd(out)
+		},
+	)
 }
 
 func hasParentPathSegment(p string) bool {

@@ -1713,6 +1713,17 @@ func (m *Manager) discoverProcessExecutable(ctx context.Context, host hostreg.Ho
 	return m.processExecutablePath(ctx, host, facts.OS, pid, path.Base(argv0), true)
 }
 
+// ManagedBackingLauncher derives the managed installer launcher symlink
+// (<prefix>/bin/evener) when p names a managed backing binary
+// (<prefix>/share/evener/bin/evener).
+func ManagedBackingLauncher(p string) (string, bool) {
+	prefix, ok := strings.CutSuffix(path.Clean(p), "/share/evener/bin/evener")
+	if !ok {
+		return "", false
+	}
+	return prefix + "/bin/evener", true
+}
+
 func (m *Manager) discoverLaunchSymlinkForCanonical(ctx context.Context, host hostreg.Host, argv0, canonical string) string {
 	if !strings.Contains(argv0, "/") {
 		if pathNamed, err := m.resolveExecutableName(ctx, host, argv0); err == nil && path.IsAbs(pathNamed) && checkRunTarget(host.Name, pathNamed) == nil {
@@ -1721,8 +1732,7 @@ func (m *Manager) discoverLaunchSymlinkForCanonical(ctx context.Context, host ho
 			}
 		}
 	}
-	if prefix, ok := strings.CutSuffix(canonical, "/share/evener/bin/evener"); ok {
-		candidate := prefix + "/bin/evener"
+	if candidate, ok := ManagedBackingLauncher(canonical); ok {
 		if resolved, resolveErr := m.resolveRemotePath(ctx, host, candidate); resolveErr == nil && resolved == canonical && checkRunTarget(host.Name, candidate) == nil {
 			return candidate
 		}

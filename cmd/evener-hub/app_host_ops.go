@@ -485,8 +485,9 @@ func targetPathMismatchResult(name string, entry hostreg.Host, running, adopt st
 			&appwire.HostHealAction{Kind: appwire.HostHealKindAdoptRunningPath, TargetPath: adopt})
 	}
 	var message string
+	_, isManagedBacking := sshconn.ManagedBackingLauncher(adopt)
 	switch {
-	case adopt != "" && strings.HasSuffix(path.Clean(adopt), "/share/evener/bin/evener"):
+	case adopt != "" && isManagedBacking:
 		message = fmt.Sprintf("host %q is running a hub directly from managed backing path %q without a matching launcher symlink, while its configured evener_path is %q; restore its bin/evener launcher symlink or edit the host configuration",
 			name, running, entry.EvenerPath)
 	case adopt != "" && path.Base(path.Clean(adopt)) != "evener":
@@ -585,9 +586,7 @@ func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string
 		recoverFromPID()
 	}
 	if strings.TrimSpace(probe.ResolvedLaunchPath) == "" && strings.TrimSpace(probe.LaunchPath) != "" && m.cfg.resolveRemotePath != nil {
-		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-		resolved, canonicalErr := m.cfg.resolveRemotePath(resolveCtx, entry, probe.LaunchPath)
-		cancel()
+		resolved, canonicalErr := m.resolveRemotePathWithTimeout(ctx, entry, probe.LaunchPath)
 		switch {
 		case canonicalErr == nil && strings.TrimSpace(resolved) != "":
 			probe.ResolvedLaunchPath = strings.TrimSpace(resolved)
@@ -604,7 +603,7 @@ func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string
 		return appwire.HostPlanResult{}, false, nil
 	}
 	running := runningLaunchPath(*probe)
-	if path.Clean(running) == path.Clean(strings.TrimSpace(entry.EvenerPath)) {
+	if sameCleanPath(running, strings.TrimSpace(entry.EvenerPath)) {
 		if adopt != "" {
 			running = adopt
 		} else if strings.TrimSpace(probe.ResolvedLaunchPath) != "" {
@@ -675,6 +674,16 @@ func (m *hubHostManager) retainedAttachDiagnostic(entry hostreg.Host) *appwire.H
 	return m.cfg.state.lastDiagnostic(entry.Name, entry.Generation)
 }
 
+func sameCleanPath(a, b string) bool {
+	return path.Clean(a) == path.Clean(b)
+}
+
+func (m *hubHostManager) resolveRemotePathWithTimeout(ctx context.Context, entry hostreg.Host, p string) (string, error) {
+	resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+	defer cancel()
+	return m.cfg.resolveRemotePath(resolveCtx, entry, p)
+}
+
 // runningPathMismatch compares the configured evener_path with the running
 // hub's canonical executable. It returns the absolute adoptable path (or empty
 // when no surviving adoptable path exists) and mismatch=true when the two
@@ -690,9 +699,7 @@ func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.
 	canonical := configured
 	missing := false
 	if m.cfg.resolveRemotePath != nil {
-		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-		got, err := m.cfg.resolveRemotePath(resolveCtx, entry, entry.EvenerPath)
-		cancel()
+		got, err := m.resolveRemotePathWithTimeout(ctx, entry, entry.EvenerPath)
 		if err == nil && strings.TrimSpace(got) != "" {
 			canonical = strings.TrimSpace(got)
 		} else if err != nil {
@@ -708,18 +715,16 @@ func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.
 	// If the configured path itself was unlinked directly from the running
 	// process's own backing location (no symlink indirection), the running hub
 	// still belongs to the configured path rather than a different installation.
-	if missing && path.Clean(resolved) == path.Clean(configured) {
+	if missing && sameCleanPath(resolved, configured) {
 		return "", false
 	}
 	adopt = strings.TrimSpace(launch)
 	if !path.IsAbs(adopt) {
 		adopt = resolved
 	}
-	adoptBroken := missing && adopt != "" && path.Clean(adopt) == path.Clean(configured)
+	adoptBroken := missing && adopt != "" && sameCleanPath(adopt, configured)
 	if !adoptBroken && adopt != "" && m.cfg.resolveRemotePath != nil {
-		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-		gotAdopt, adoptErr := m.cfg.resolveRemotePath(resolveCtx, entry, adopt)
-		cancel()
+		gotAdopt, adoptErr := m.resolveRemotePathWithTimeout(ctx, entry, adopt)
 		if errors.Is(adoptErr, sshconn.ErrRemotePathMissing) ||
 			(adoptErr == nil && strings.TrimSpace(gotAdopt) != "" && strings.TrimSpace(gotAdopt) != resolved) {
 			adoptBroken = true
@@ -730,27 +735,25 @@ func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.
 		// away from the running binary; recover a surviving installable link
 		// via PID inspection before falling back to the canonical backing path.
 		staleAdopt := path.Clean(adopt)
+		isDistinctCandidate := func(p string) bool {
+			return path.IsAbs(p) && !sameCleanPath(p, staleAdopt) && (!missing || !sameCleanPath(p, configured))
+		}
 		adopt = ""
 		if recoverFromPID != nil {
 			if recLaunch, recResolved, ok := recoverFromPID(); ok {
-				switch {
-				case path.IsAbs(recLaunch) && path.Clean(recLaunch) != staleAdopt && (!missing || path.Clean(recLaunch) != path.Clean(configured)):
-					adopt = recLaunch
-				case path.IsAbs(recResolved) && path.Clean(recResolved) != staleAdopt && (!missing || path.Clean(recResolved) != path.Clean(configured)):
-					adopt = recResolved
+				for _, cand := range []string{recLaunch, recResolved} {
+					if isDistinctCandidate(cand) {
+						adopt = cand
+						break
+					}
 				}
 			}
 		}
-		if adopt == "" && path.IsAbs(resolved) && path.Clean(resolved) != staleAdopt && (!missing || path.Clean(resolved) != path.Clean(configured)) {
+		if adopt == "" && isDistinctCandidate(resolved) {
 			if m.cfg.resolveRemotePath == nil {
 				adopt = resolved
-			} else {
-				resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-				_, backingErr := m.cfg.resolveRemotePath(resolveCtx, entry, resolved)
-				cancel()
-				if !errors.Is(backingErr, sshconn.ErrRemotePathMissing) {
-					adopt = resolved
-				}
+			} else if _, backingErr := m.resolveRemotePathWithTimeout(ctx, entry, resolved); !errors.Is(backingErr, sshconn.ErrRemotePathMissing) {
+				adopt = resolved
 			}
 		}
 	}
@@ -760,12 +763,8 @@ func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.
 	// binary. Adopting the launcher works for both same-platform pushes and
 	// cross-platform remote-installer deploys; without it, isAdoptableRunningPath
 	// refuses the bare backing path and falls back to edit-host.
-	if prefix, ok := strings.CutSuffix(path.Clean(adopt), "/share/evener/bin/evener"); ok && m.cfg.resolveRemotePath != nil {
-		launcher := prefix + "/bin/evener"
-		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-		gotLauncher, launcherErr := m.cfg.resolveRemotePath(resolveCtx, entry, launcher)
-		cancel()
-		if launcherErr == nil && strings.TrimSpace(gotLauncher) == resolved {
+	if launcher, ok := sshconn.ManagedBackingLauncher(adopt); ok && m.cfg.resolveRemotePath != nil {
+		if gotLauncher, launcherErr := m.resolveRemotePathWithTimeout(ctx, entry, launcher); launcherErr == nil && strings.TrimSpace(gotLauncher) == resolved {
 			adopt = launcher
 		}
 	}
@@ -792,8 +791,10 @@ func launchPathForDeployTarget(canPush bool, launchPath string) string {
 	if lp == "" {
 		return ""
 	}
-	if !canPush && strings.HasSuffix(path.Clean(lp), "/share/evener/bin/evener") {
-		return ""
+	if !canPush {
+		if _, isManagedBacking := sshconn.ManagedBackingLauncher(lp); isManagedBacking {
+			return ""
+		}
 	}
 	return lp
 }

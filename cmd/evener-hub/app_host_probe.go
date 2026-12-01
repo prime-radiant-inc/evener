@@ -72,8 +72,8 @@ func probeHostRunning(ctx context.Context, manager *sshconn.Manager, host hostre
 		}
 	}
 	probe := hubcore.HostRuntimeProbe{
-		Version:            response.BuildRevision,
-		RunningHealthy:     response.Healthy,
+		Version:                  response.BuildRevision,
+		RunningHealthy:           response.Healthy,
 		LaunchPath:               response.LaunchPath,
 		ResolvedLaunchPath:       response.ResolvedLaunchPath,
 		ResolvedLaunchPathPinned: response.ResolvedLaunchPathPinned,
