@@ -1082,6 +1082,7 @@ export function applyReadResponse<M extends ThreadModel>(
     runningTurnId: _previous,
     servingFacts: _previousFacts,
     pendingAcpPermissions: _previousPermissions,
+    harness: _previousHarness,
     ...base
   } = model;
   // The spread keeps any field this read omits. A snapshot that no longer
@@ -1614,6 +1615,7 @@ export function applyReadModel<M extends ThreadModel>(
     runningTurnId: _previous,
     servingFacts: _previousFacts,
     pendingAcpPermissions: _previousPermissions,
+    harness: _previousHarness,
     ...base
   } = model;
   // Same rule as applyReadResponse: a freshly hydrated model that carries no

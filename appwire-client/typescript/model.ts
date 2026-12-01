@@ -422,6 +422,8 @@ export interface ThreadModel {
   instanceId?: string;
   name: string;
   status: ThreadStatus;
+  /** Foreign runtime on the owning host. Native sessions omit it. */
+  harness?: string;
   // ResumeRequired is the hub's recovery fence, carried straight from
   // appwire.EvenerThread.ResumeRequired on the snapshot: recovery stopped this
   // session and every action waits for an explicit thread/resume, while saved

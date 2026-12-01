@@ -48,7 +48,7 @@ export interface CachedSessionRecord {
 
 export type CurrentTranscriptAdmission = Pick<
   ThreadModel,
-  "capabilities" | "capabilitySource" | "instanceId" | "resumeRequired" | "resumeOnlyFoldable"
+  "capabilities" | "capabilitySource" | "instanceId" | "harness" | "resumeRequired" | "resumeOnlyFoldable"
 >;
 
 const CURRENT_TRANSCRIPT_FIELD_KEYS = [
