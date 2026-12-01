@@ -12,8 +12,9 @@ import type {
 } from "@evener/appwire-client";
 import type { PluginComponentsEntry } from "@evener/appwire-client/state/extensions";
 import type { ReactElement } from "react";
-import { Button, type CadenceState, Chip, ListRow, StatusDot, Switch } from "../../widgets";
+import { Button, type CadenceState, Chip, InlineNotice, ListRow, StatusDot, Switch } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { PluginContentsList } from "./PluginContents";
 import { countsSummary, hookTotal } from "./pluginCounts";
 import styles from "./pluginRow.module.css";
 import { handleRowEscape, pluginDetailBodyId } from "./pluginRowFocus";
@@ -25,7 +26,7 @@ const CLASS = {
   source: requireClass(styles.source, "pluginRow.module.css", "source"),
   counts: requireClass(styles.counts, "pluginRow.module.css", "counts"),
   description: requireClass(styles.description, "pluginRow.module.css", "description"),
-  details: requireClass(styles.details, "pluginRow.module.css", "details"),
+  inlineBody: requireClass(styles.inlineBody, "pluginRow.module.css", "inlineBody"),
 };
 
 // StatusDot's CadenceState has no "warning" state, so broken maps onto
@@ -142,40 +143,53 @@ function launcherSource(candidate: PluginLaunchCandidate): string {
   return candidate.source;
 }
 
-/** Launcher mode keeps selection on the Switch and inspection on Details. */
+function describesComponents(components: PluginComponents | undefined): boolean {
+  if (components === undefined) return false;
+  return (
+    (components.skills?.length ?? 0) +
+      (components.agents?.length ?? 0) +
+      (components.commands?.length ?? 0) +
+      (components.hooks?.length ?? 0) +
+      (components.mcpServers?.length ?? 0) >
+    0
+  );
+}
+
+/** Launcher rows carry one per-session switch. Their contents and load
+ * warnings render beneath it as plain blocks, outside the switch's
+ * description, so assistive tech hears the switch's own metadata rather than
+ * every component name. */
 export function LauncherPluginRow({
   candidate,
   selected,
   removeOnly,
-  expanded = false,
-  detailBodyInstance,
   onToggleSelected,
-  onOpen,
 }: {
   candidate: PluginLaunchCandidate;
   selected: boolean;
   removeOnly: boolean;
-  /** The panel instance's id segment, matching its detail body's id. */
-  detailBodyInstance?: string;
-  /** Whether this row's detail body is expanded; the Details action says
-   * which way it goes. */
-  expanded?: boolean;
   onToggleSelected: (next: boolean) => void;
-  onOpen: () => void;
 }): ReactElement {
   const source = launcherSource(candidate);
+  const components = candidate.components;
+  const warnings = components?.warnings ?? [];
+  // A hub that predates inline components omits the field and keeps its
+  // counts; a hub that sends one describes a manifest-only plugin as
+  // componentless rather than falling back to counts.
+  const countsFallback =
+    components === undefined
+      ? countsSummary(
+          candidate.skillCount,
+          candidate.agentCount,
+          candidate.commandCount,
+          candidate.hookCount,
+          candidate.mcpCount,
+        )
+      : describesComponents(components)
+        ? undefined
+        : "No components";
   return (
-    // data-plugin names the row to the focus rehome (pluginRowFocus.ts): the
-    // row's switch survives the details collapsing, so the keyboard has a
-    // control to come back to.
-    // biome-ignore lint/a11y/noStaticElementInteractions: Escape is the keyboard dismissal path for the details this row opened, the same contract PluginDetail and OverlayPanel give their own surfaces; the row's real controls keep their own roles
-    <div
-      className={CLASS.row}
-      data-kind="plugin-row"
-      data-mode="launcher"
-      data-plugin={candidate.name}
-      onKeyDown={(event) => handleRowEscape(event, expanded, onOpen)}
-    >
+    <div className={CLASS.row} data-kind="plugin-row" data-mode="launcher" data-plugin={candidate.name}>
       <Switch
         checked={selected}
         label={candidate.name}
@@ -185,32 +199,28 @@ export function LauncherPluginRow({
         }}
         description={
           <span className={CLASS.metadata} data-testid="plugin-row-metadata">
-            <span className={CLASS.source}>{source}</span>
-            <span className={CLASS.counts} data-kind="plugin-counts">
-              {countsSummary(
-                candidate.skillCount,
-                candidate.agentCount,
-                candidate.commandCount,
-                candidate.hookCount,
-                candidate.mcpCount,
-              )}
-            </span>
+            <span className={CLASS.source}>{`${source}${candidate.version ? ` · v${candidate.version}` : ""}`}</span>
+            {countsFallback !== undefined && (
+              <span className={CLASS.counts} data-kind="plugin-counts">
+                {countsFallback}
+              </span>
+            )}
             {candidate.description && <span className={CLASS.description}>{candidate.description}</span>}
-            <span className={CLASS.details}>
-              <Button
-                variant="link"
-                size="xs"
-                type="button"
-                aria-expanded={expanded}
-                aria-controls={expanded ? pluginDetailBodyId(candidate.name, undefined, detailBodyInstance) : undefined}
-                onClick={onOpen}
-              >
-                {expanded ? "Hide details" : "Details"}
-              </Button>
-            </span>
           </span>
         }
       />
+      {(describesComponents(components) || warnings.length > 0) && (
+        <div className={CLASS.inlineBody} data-kind="plugin-inline-contents">
+          {describesComponents(components) && components !== undefined && (
+            <PluginContentsList components={components} />
+          )}
+          {warnings.length > 0 && (
+            <InlineNotice tone="danger" live="off" data-reason="load-warnings">
+              {warnings.join(" · ")}
+            </InlineNotice>
+          )}
+        </div>
+      )}
     </div>
   );
 }

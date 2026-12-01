@@ -41,7 +41,7 @@ export interface PluginDetailProps {
   /** The expanded region's DOM id, so the row's opener can point here with
    * aria-controls. */
   id?: string;
-  mode: "installed" | "catalog" | "launcher";
+  mode: "installed" | "catalog";
   description?: string;
   chips?: ReactNode;
   contents?: ReactNode;

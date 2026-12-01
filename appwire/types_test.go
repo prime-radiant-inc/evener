@@ -79,6 +79,46 @@ func TestPluginPreviewWireShape(t *testing.T) {
 	}
 }
 
+// A preview candidate's optional component inventory survives the wire when
+// present and is absent entirely when a hub does not describe it.
+func TestPluginPreviewComponentsWireShape(t *testing.T) {
+	components := &PluginComponents{
+		Skills:     []string{"one"},
+		Hooks:      []PluginHookEvent{{Event: "PreToolUse", Count: 2}},
+		MCPServers: []string{"lookup"},
+		Warnings:   []string{"warning-sentinel"},
+	}
+	withComponents := PluginPreviewResponse{Plugins: []PluginLaunchCandidate{{
+		Name: "alpha", Source: "directory", Selected: true, Components: components,
+	}}}
+	raw, err := json.Marshal(withComponents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTripped PluginPreviewResponse
+	if err := json.Unmarshal(raw, &roundTripped); err != nil {
+		t.Fatal(err)
+	}
+	if len(roundTripped.Plugins) != 1 || !reflect.DeepEqual(roundTripped.Plugins[0].Components, components) {
+		t.Fatalf("round trip components = %+v, want %+v", roundTripped.Plugins, components)
+	}
+
+	without, err := json.Marshal(PluginLaunchCandidate{Name: "alpha", Source: "directory"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(without), `"components"`) {
+		t.Fatalf("nil components encoded: %s", without)
+	}
+	var bare PluginLaunchCandidate
+	if err := json.Unmarshal(without, &bare); err != nil {
+		t.Fatal(err)
+	}
+	if bare.Components != nil {
+		t.Fatalf("absent components decoded as %+v, want nil", bare.Components)
+	}
+}
+
 func TestThreadResumeParamsRemainSelectionFree(t *testing.T) {
 	raw, err := json.Marshal(ThreadResumeParams{Ref: "local:session", Session: "session"})
 	if err != nil {

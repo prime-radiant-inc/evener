@@ -43,7 +43,7 @@ import dialogStyles from "../widgets/dialog/dialog.module.css";
 import sheetStyles from "../widgets/sheet/sheet.module.css";
 import styles from "./plugins-mockups.module.css";
 
-type SheetMode = "installed" | "catalog" | "launcher";
+type SheetMode = "installed" | "catalog";
 
 interface MockContents {
   skills: string[];
@@ -441,22 +441,29 @@ function CatalogPluginRow({ plugin }: { plugin: MockPlugin }) {
 }
 
 function LauncherSwitchRow({ plugin }: { plugin: MockPlugin }) {
+  const present = CONTENT_KINDS.filter(([key]) => plugin.contents[key].length > 0);
   return (
-    <Switch
-      checked={plugin.selected === true}
-      label={plugin.name}
-      onChange={() => {}}
-      description={
-        <span className={styles.launcherMetadata}>
-          <span className={styles.launcherSource}>{`installed from ${plugin.marketplace}`}</span>
-          <span className={styles.launcherCounts}>{countsSummary(plugin.contents)}</span>
-          <span className={styles.launcherDescription}>{plugin.description}</span>
-          <Button variant="link" size="xs" onClick={() => {}}>
-            Details
-          </Button>
-        </span>
-      }
-    />
+    <>
+      <Switch
+        checked={plugin.selected === true}
+        label={plugin.name}
+        onChange={() => {}}
+        description={
+          <span className={styles.launcherMetadata}>
+            <span className={styles.launcherSource}>{`installed from ${plugin.marketplace}`}</span>
+            <span className={styles.launcherCounts}>{countsSummary(plugin.contents)}</span>
+            <span className={styles.launcherDescription}>{plugin.description}</span>
+          </span>
+        }
+      />
+      {present.length > 0 && (
+        <div className={styles.launcherInlineContents}>
+          {present.map(([key, label]) => (
+            <ContentsRow key={key} label={label} names={plugin.contents[key]} />
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -529,16 +536,6 @@ function DetailBody({ plugin, mode, diagnostics }: { plugin: MockPlugin; mode: S
             description="Used by new sessions with the default plugin selection. Custom launches and existing sessions keep their own selections."
           />
           <Switch checked={plugin.autoUpgrade} onChange={() => {}} label="Auto-upgrade" />
-        </div>
-      )}
-      {mode === "launcher" && (
-        <div className={mpStyles.switchRows}>
-          <Switch
-            checked={plugin.selected === true}
-            onChange={() => {}}
-            label="Included in this session"
-            description="Turn off to start this session without this plugin. Only this launch's plugin selection changes."
-          />
         </div>
       )}
     </>
@@ -930,14 +927,14 @@ function SheetSection({ live }: { live: boolean }) {
 // Section 4: the session launcher.
 // ---------------------------------------------------------------------------
 
-function LauncherSection({ live }: { live: boolean }) {
+function LauncherSection() {
   return (
     <section id="launcher" className={styles.section}>
       <h2 className={styles.sectionTitle}>4 · Session launcher</h2>
       <p className={styles.sectionNote}>
-        The launcher keeps its Switch rows and its one-tap toggling; the rows now speak the same vocabulary (source,
-        counts, description) and a quiet Details action in the description opens the same detail sheet. The variant
-        below trades one-tap toggling for a fully unified drill-in row.
+        The launcher keeps its Switch rows and its one-tap toggling; each row speaks the shared vocabulary (source,
+        counts, description) and lists what the plugin contains directly beneath its switch. There is no details pane:
+        the switch is the only per-session control, and the contents are always visible.
       </p>
       <div className={styles.frameGrid}>
         <div className={styles.frameCell}>
@@ -957,13 +954,6 @@ function LauncherSection({ live }: { live: boolean }) {
             </li>
           </ul>
         </div>
-        <SheetFrame
-          live={live}
-          plugin={CLAUDE_SESSION_DRIVER}
-          mode="launcher"
-          label="Launcher mode - the same sheet"
-          note="Contents plus one contextual switch: Included in this session. No install, no enable, no remove - those do not apply before a session exists."
-        />
       </div>
     </section>
   );
@@ -1028,9 +1018,8 @@ function SpecSection() {
           skills · 9 MCP servers&quot;. Catalog rows gain counts too if the pre-install read lands later.
         </li>
         <li>
-          <strong>Launcher rows: Switch rows, shared vocabulary.</strong> One-tap toggling unchanged, description speaks
-          the shared source · counts language, and a quiet Details action at the end of the description opens the same
-          detail sheet for contents.
+          <strong>Launcher rows: Switch rows, shared vocabulary.</strong> One-tap toggling unchanged, and each row lists
+          its component names and load warnings directly beneath the switch instead of opening a details pane.
         </li>
       </ol>
       <p className={styles.sectionNote}>
@@ -1069,14 +1058,14 @@ export default function PluginsMockups() {
           <TodaySection />
           <SharedRowSection />
           <SheetSection live={liveSheets} />
-          <LauncherSection live={liveSheets} />
+          <LauncherSection />
           <SpecSection />
         </>
       )}
       {sectionParam === "today" && <TodaySection />}
       {sectionParam === "rows" && <SharedRowSection />}
       {sectionParam === "sheets" && <SheetSection live={liveSheets} />}
-      {sectionParam === "launcher" && <LauncherSection live={liveSheets} />}
+      {sectionParam === "launcher" && <LauncherSection />}
       {sectionParam === "spec" && <SpecSection />}
     </div>
   );

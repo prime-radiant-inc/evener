@@ -66,11 +66,29 @@ function ContentsRow({
   );
 }
 
-export function PluginContents({ components }: { components: PluginComponents }): ReactElement {
-  const present = CONTENT_KINDS.map((kind) => {
+function presentContents(components: PluginComponents) {
+  return CONTENT_KINDS.map((kind) => {
     const names = kind.names(components);
     return { kind, names, count: kind.key === "hooks" ? hookTotal(components) : names.length };
   }).filter(({ names }) => names.length > 0);
+}
+
+/** One row per present component kind: label, whole-count badge, then the
+ * first eight mono names with a `+N more` expansion. Shared by the settings
+ * contents block and the launcher rows, whose listed component names appear
+ * directly under the row's switch. */
+export function PluginContentsList({ components }: { components: PluginComponents }): ReactElement {
+  return (
+    <div className={CLASS.list}>
+      {presentContents(components).map(({ kind, names, count }) => (
+        <ContentsRow key={kind.key} kind={kind.key} label={kind.label} names={names} count={count} />
+      ))}
+    </div>
+  );
+}
+
+export function PluginContents({ components }: { components: PluginComponents }): ReactElement {
+  const present = presentContents(components);
   return (
     <div className={CLASS.contents} data-kind="plugin-contents">
       <Eyebrow as="h3">Contents</Eyebrow>
@@ -84,11 +102,7 @@ export function PluginContents({ components }: { components: PluginComponents })
           Manifest only - no skills, agents, commands, hooks, or MCP servers.
         </p>
       ) : (
-        <div className={CLASS.list}>
-          {present.map(({ kind, names, count }) => (
-            <ContentsRow key={kind.key} kind={kind.key} label={kind.label} names={names} count={count} />
-          ))}
-        </div>
+        <PluginContentsList components={components} />
       )}
     </div>
   );
