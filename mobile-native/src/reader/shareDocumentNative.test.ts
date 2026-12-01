@@ -163,6 +163,21 @@ describe("shareSessionDocument", () => {
 		expect(url.searchParams.get("name")).toBe("report.csv");
 	});
 
+	it("keeps the ordinary URL and cache destination for a non-explicit staged attachment", async () => {
+		const { shareSessionDocument } = await import("./shareDocumentNative");
+		const sharing = shareSessionDocument({ ...target("uploads/report-cfb8a6b9.csv"), namePath: "report.csv" });
+		await settle();
+		harness.release.shift()?.();
+		await settle();
+		harness.sheet.shift()?.();
+		await sharing;
+		const download = harness.downloads[0];
+		expect(download?.destination.uri).toBe("file:///cache/evener-share/local_abc-report.csv");
+		const url = new URL(download?.url ?? "");
+		expect(url.searchParams.get("path")).toBe("uploads/report-cfb8a6b9.csv");
+		expect(url.searchParams.has("name")).toBe(false);
+	});
+
 	it("waits for the first sheet to close before downloading the second", async () => {
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 		const first = shareSessionDocument(target("a.mp4"));

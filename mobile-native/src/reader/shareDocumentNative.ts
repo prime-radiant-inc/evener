@@ -34,7 +34,7 @@ async function downloadForShare(target: DocumentShareTarget): Promise<string> {
 	const destination = new File(directory, name);
 	const whole = target.explicitDownload || hostIdOf(target.sessionRef) === LOCAL_HOST || !isImagePath(target.path);
 	const url = whole
-		? docDownloadURL(target.origin, target.sessionRef, target.path, source)
+		? docDownloadURL(target.origin, target.sessionRef, target.path, target.explicitDownload ? source : undefined)
 		: docImageURL(target.origin, target.sessionRef, target.path);
 	const file = await File.downloadFileAsync(url, destination, {
 		headers: docAuthHeaders(target.token),

@@ -197,7 +197,7 @@ export function docImageReadURL(origin: string, session: string, readTarget: str
 // response body is the file itself. `name` is the file as the person sees it;
 // a staged upload's target differs from that name, so the request names the
 // suggested download while the path keeps selecting the bytes.
-export function docDownloadURL(origin: string, session: string, path: string, name: string): string {
+export function docDownloadURL(origin: string, session: string, path: string, name = path): string {
   const url = docSessionURL(origin, "file", session, path, "format=download&");
   const display = filenameOf(name);
   return display === filenameOf(path) ? url : `${url}&name=${encodeURIComponent(display)}`;
