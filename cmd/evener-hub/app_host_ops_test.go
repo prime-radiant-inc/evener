@@ -1260,4 +1260,60 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 			t.Fatalf("Plan(unpinned older probe) = (%+v, %v), want planned (must not adopt repointed unpinned launcher)", res, err)
 		}
 	})
+
+	t.Run("custom-named configured evener_path checks live probe for drift before basename refusal", func(t *testing.T) {
+		const (
+			customConfigured = "/opt/old/evener-v1"
+			runningLauncher  = "/opt/current/bin/evener"
+			runningBacking   = "/opt/current/share/evener/bin/evener"
+		)
+		host := planTestHost()
+		host.EvenerPath = customConfigured
+		mDrift, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:                  "v0.3.36",
+			RunningHealthy:           true,
+			LaunchPath:               runningLauncher,
+			ResolvedLaunchPath:       runningBacking,
+			ResolvedLaunchPathPinned: true,
+			RestartSupported:         true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			switch p {
+			case customConfigured:
+				return customConfigured, nil
+			case runningLauncher, runningBacking:
+				return runningBacking, nil
+			default:
+				return "", sshconn.ErrRemotePathMissing
+			}
+		})
+		res, err := mDrift.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan(custom-named evener_path with installable running hub) = (%+v, %v), want target-path-mismatch", res, err)
+		}
+		if res.Diagnostic == nil || res.Diagnostic.Heal == nil ||
+			res.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
+			res.Diagnostic.Heal.TargetPath != runningLauncher {
+			t.Fatalf("heal = %+v, want adopt-running-path %q", res.Diagnostic, runningLauncher)
+		}
+
+		// When the hub actually serves from the custom-named binary itself,
+		// keep the basename refusal (target-missing-prereq with edit-host).
+		mSame, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:                  "v0.3.36",
+			RunningHealthy:           true,
+			LaunchPath:               customConfigured,
+			ResolvedLaunchPath:       customConfigured,
+			ResolvedLaunchPathPinned: true,
+			RestartSupported:         true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			return p, nil
+		})
+		sameRes, err := mSame.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || sameRes.HostPlanNoToken == nil || sameRes.StaleFacts.Reason != appwire.HostPlanReasonTargetMissingPrereq {
+			t.Fatalf("Plan(custom-named evener_path matching running hub) = (%+v, %v), want target-missing-prereq", sameRes, err)
+		}
+		if sameRes.Diagnostic == nil || sameRes.Diagnostic.Heal == nil || sameRes.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+			t.Fatalf("heal(matching custom-named hub) = %+v, want edit-host", sameRes.Diagnostic)
+		}
+	})
 }

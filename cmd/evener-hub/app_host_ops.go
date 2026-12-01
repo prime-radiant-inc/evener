@@ -365,6 +365,9 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 	if err != nil {
 		var heal *appwire.HostHealAction
 		if errors.Is(err, sshconn.ErrRunTargetUnservable) {
+			if driftRes, drifted, driftErr := m.probeAttachedPathMismatch(ctx, name, entry); driftErr != nil || drifted {
+				return driftRes, driftErr
+			}
 			heal = &appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
 		}
 		return planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetMissingPrereq,
@@ -500,34 +503,44 @@ func targetPathMismatchResult(name string, entry hostreg.Host, running, adopt st
 		message, "", attached, "", &appwire.HostHealAction{Kind: appwire.HostHealKindEditHost})
 }
 
-// probeAttachedPathMismatch checks whether an attached host whose preflight
-// reported ErrEndpointMigration is actually running a probe-capable hub from
-// another path (for example when a configured evener_path alias became a
-// dangling symlink). Any probe absence, busy gate, or matching path leaves the
-// caller's endpoint-migration refusal intact.
-func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name string, entry hostreg.Host) (appwire.HostPlanResult, bool, error) {
+// probeAttachedRuntime runs a best-effort gated running probe on an attached
+// host before Plan returns an earlier refusal (such as ErrEndpointMigration or
+// ErrRunTargetUnservable). Any probe absence, busy gate, or probe failure
+// reports ok=false so the caller's primary refusal remains intact.
+func (m *hubHostManager) probeAttachedRuntime(ctx context.Context, name string, entry hostreg.Host) (hubcore.HostRuntimeProbe, bool) {
 	if strings.TrimSpace(entry.EvenerPath) == "" || m.cfg.planProbe == nil {
-		return appwire.HostPlanResult{}, false, nil
+		return hubcore.HostRuntimeProbe{}, false
 	}
 	release, err := m.acquireHostGate(name, hostops.Holder{Kind: hostops.HolderPlan})
 	if err != nil {
-		return appwire.HostPlanResult{}, false, nil
+		return hubcore.HostRuntimeProbe{}, false
 	}
 	defer release()
 	if !m.cfg.hosts.SameRegistration(name, entry) {
-		return appwire.HostPlanResult{}, false, nil
+		return hubcore.HostRuntimeProbe{}, false
 	}
 	client, attachedNow := m.attachedClient(entry)
 	if !attachedNow {
-		return appwire.HostPlanResult{}, false, nil
+		return hubcore.HostRuntimeProbe{}, false
 	}
 	epoch, epochErr := m.persistProbeEpoch(entry)
 	if epochErr != nil && !hostops.RenameLanded(epochErr) {
-		return appwire.HostPlanResult{}, false, nil
+		return hubcore.HostRuntimeProbe{}, false
 	}
 	defer m.dropProbeEpoch(name, epoch)
 	probe, probeErr := m.cfg.planProbe(ctx, entry, client, appwire.FencingEpoch{BootID: epoch.BootID, OpSeq: epoch.OpSeq})
 	if probeErr != nil {
+		return hubcore.HostRuntimeProbe{}, false
+	}
+	return probe, true
+}
+
+// probeAttachedPathMismatch checks whether an attached host whose preflight or
+// configured target failed early is actually running a probe-capable hub from
+// another path (for example a dangling symlink or custom-named evener_path).
+func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name string, entry hostreg.Host) (appwire.HostPlanResult, bool, error) {
+	probe, ok := m.probeAttachedRuntime(ctx, name, entry)
+	if !ok {
 		return appwire.HostPlanResult{}, false, nil
 	}
 	return m.checkProbePathMismatch(ctx, name, entry, probe, true)
