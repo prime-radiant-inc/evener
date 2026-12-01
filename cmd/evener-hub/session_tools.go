@@ -136,11 +136,16 @@ func (o *sessionOperations) retainCanonicalWindowOptions(options *transcriptWind
 	}
 }
 
+// retainRemoteWindowItems retains the owning hub's encoding of each item a
+// forwarded window truncated, re-minting its fetch cursor against this hub's
+// store. namedThread is the threadId the request itself named; the fetch names
+// it to the owning hub, and none keeps the fetch ref-only so that hub resolves
+// its own stable ref.
 func (o *sessionOperations) retainRemoteWindowItems(
 	ctx context.Context,
 	remote *appsource.RemoteHubSource,
 	ref string,
-	journal string,
+	namedThread string,
 	window appwire.Thread,
 ) error {
 	hasFetchCursor := false
@@ -189,7 +194,7 @@ func (o *sessionOperations) retainRemoteWindowItems(
 			// The cursor carries the controller's own token instead, and the
 			// fetch forwards the recorded remote token for the remote hop.
 			store.retainRemoteToken(key, cursor.Token)
-			if err := store.putItem(key, triple, item, journal); err != nil {
+			if err := store.putItem(key, triple, item, namedThread); err != nil {
 				return err
 			}
 			cursor.Token = key
@@ -1671,7 +1676,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 				// Packing its bounded page again loses continuation metadata and can
 				// preserve an inner fetch cursor the controller cannot resolve.
 				resp.Thread = enrichSourcedThreadImages(source, resp.Thread)
-				if err := o.retainRemoteWindowItems(ctx, remote, params.Ref, resp.Thread.ID, resp.Thread); err != nil {
+				if err := o.retainRemoteWindowItems(ctx, remote, params.Ref, strings.TrimSpace(params.ThreadID), resp.Thread); err != nil {
 					read.finish(false)
 					return appwire.ThreadReadResponse{}, err
 				}
