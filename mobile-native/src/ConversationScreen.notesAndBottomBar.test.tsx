@@ -680,6 +680,42 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 			hub.requests.filter((request) => request.method === "resumeThread").map((request) => request.params.ref),
 		).toEqual(["ref-paused"]);
 	});
+	it("reconnects a saved harness before offering to send its preserved draft", async () => {
+		const ref = "ref-acp-reconnect";
+		const served = thread(ref, "idle");
+		served.evener.harness = "pi";
+		const { tree, hub } = await mount(served);
+		await type(tree, "keep this draft");
+		const refresh = async () => {
+			act(() =>
+				hub.notify({ method: "evener/thread/resync", params: { ref, threadId: served.id } } as AnyNotification),
+			);
+			await settle();
+		};
+		Object.assign(served.evener, {
+			resumeRequired: true,
+			resumeOnlyFoldable: false,
+			capabilities: { ...CAPABILITIES, send: false, queue: false },
+		});
+		await refresh();
+		expect(markers(tree, "session-notice")).toEqual(["reconnectHarness"]);
+		expect(field(tree)).toBeUndefined();
+		hub.client.resumeThread = async (target) => {
+			await FakeClient.prototype.resumeThread.call(hub.client as unknown as FakeClient, target);
+		};
+		const mutations = () =>
+			hub.requests.filter(
+				(call) => call.method === "thread/resume" || call.method === "forceStop" || call.method.startsWith("turn/"),
+			);
+		await press(tree, "Reconnect harness");
+		expect(mutations()).toEqual([{ method: "thread/resume", params: { ref } }]);
+		expect(field(tree)).toBeUndefined();
+		Object.assign(served.evener, { resumeRequired: false, capabilities: CAPABILITIES });
+		await refresh();
+		expect(field(tree)?.props.value).toBe("keep this draft");
+		await press(tree, "Send");
+		expect(mutations().map((request) => request.method)).toEqual(["thread/resume", "turn/start"]);
+	});
 });
 
 it("Retry continues an image-only failed turn without reattaching it", async () => {

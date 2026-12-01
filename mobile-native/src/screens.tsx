@@ -183,7 +183,7 @@ import { type FindState, newFind, matchLabel, matchPosition } from "./session/fi
 import { currentLevel, displayForLevel, levelToast } from "./session/detailLevels";
 import { detailLevels } from "./session/nativeDetailLevels";
 import { type OfflineTarget, offlineRequest } from "./outbox/offlineSend";
-import { composerPlaceholder, sendAction, sendLabel } from "./session/sendAction";
+import { composerPlaceholder, needsHarnessReconnect, sendAction, sendLabel } from "./session/sendAction";
 import { NotesBar } from "./session/NotesBar";
 import { type NotesHost, notesHosts } from "./session/NotesSheet";
 import { SessionHeader, useHeaderHiding } from "./session/SessionHeader";
@@ -1987,7 +1987,9 @@ function ConversationScreenView({
 	// What this conversation may be asked to do now (conversationControls.ts):
 	// every affordance and submission below reads it, never a raw capability.
 	const permitted = conversation ? conversationControls(conversation) : null;
+	const reconnectHarness = conversation != null && needsHarnessReconnect(conversation);
 	const canCompose =
+		!reconnectHarness &&
 		(!conversation || conversation.status.type !== "restartRequired") &&
 		(!conversation || canComposeFor(conversation) || conversation.resumeRequired === true);
 	const goalCommand = goalObjective(draft.record.draft, draft.record.images?.length);
@@ -2448,10 +2450,6 @@ function ConversationScreenView({
 		if (controls) knownCatalog.current = catalog;
 		if (catalog) namedCatalog.current = catalog;
 	}, [controls, catalog]);
-	// What takes the composer's place when the session can't take a message
-	// yet (ruling 20). A recovery-fenced session keeps the composer: Send is
-	// how it resumes, so it shows no Resume notice of its own.
-	const notice = conversation?.status.type === "restartRequired" ? "restartNeeded" : null;
 	// What an owed resume waits to change before it tries again. The store's
 	// status alone misses a read settling under it: a rehydrate keeps the status
 	// open while the service clears the thread ref a resume needs, so the refused
@@ -4098,13 +4096,21 @@ function ConversationScreenView({
 									</>
 								}
 							/>
-						) : notice ? (
+						) : conversation?.status.type === "restartRequired" ? (
 							<SessionNotice
-								kind={notice}
+								kind="restartNeeded"
 								busy={restart.busy || controlsState?.pending === "forceStop"}
 								disabled={!controls}
 								error={restart.error}
 								onPress={() => void restart.restart()}
+							/>
+						) : reconnectHarness ? (
+							<SessionNotice
+								kind="reconnectHarness"
+								busy={controlsState?.pending === "resume"}
+								disabled={!controls || !connected || !!controlsState?.pending}
+								error={controlsState?.lastAction === "resume" ? controlsState.error : null}
+								onPress={() => void controls?.resume()}
 							/>
 						) : null}
 					</BarFrame>
