@@ -199,7 +199,11 @@ function operationToken(item: PendingAttachment): symbol {
 // (see useAttachments.test.ts's makeFakeEditor), which is always-current
 // by construction and therefore can't reproduce that specific staleness
 // class - Composer.test.tsx's own regression test is what has to.
-export type TextEditSource = "edit" | "submission" | "cleanup";
+// "rewrite" is the raster-to-file fallback's own background marker rewrite. It
+// records the occurrence it splices as staged (the tile now backs it as a
+// file), but it may only persist when the source that started the fallback
+// still owns the shared draft.
+export type TextEditSource = "edit" | "submission" | "cleanup" | "rewrite";
 
 export interface TextEditor {
   /** Selection is the UTF-16 range replaced by an accepted attachment marker. */
@@ -707,7 +711,7 @@ export function createAttachmentOperations(editor: TextEditor, store: Attachment
             : current.cursor >= start
               ? start + newLiteral.length
               : current.cursor;
-        editor.write(nextText, nextCursor, undefined, { start, end, insertedLength: newLiteral.length });
+        editor.write(nextText, nextCursor, "rewrite", { start, end, insertedLength: newLiteral.length });
       };
 
       for (const { file, kind, token } of accepted) {
