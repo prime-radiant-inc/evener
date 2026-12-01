@@ -5,6 +5,7 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_BACKGROUND_TRANSCRIPT_OPTIONS } from "./backgroundTranscriptOptions";
+import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
 import { SessionEntryCache } from "./sessionEntryCache";
 
@@ -74,7 +75,7 @@ function suffix(entry: number): AnyNotification {
   };
 }
 
-async function openTab(hydrate = true) {
+async function openTab(hydrate = true, mutationStorage?: MutationOutboxIndexedDB) {
   // Separate module graphs model separate browser lifetimes, not the isolated
   // fixture route. Both ordinary stores use the same IndexedDB factory/name.
   vi.resetModules();
@@ -83,6 +84,7 @@ async function openTab(hydrate = true) {
   const connection = await import("./connection");
   const { setCacheChannelFactoryForTests } = await import("./cacheLifetime");
   threads.resetThreadsStoreForTests();
+  if (mutationStorage) threads.setMutationStorageForTests(mutationStorage);
   setCacheChannelFactoryForTests(() => null);
   const cache = new SessionEntryCache({
     databaseName: SESSION_CACHE_DATABASE_NAME,
@@ -759,4 +761,70 @@ it("the superseded-source acceptance does not take a bodied window over outstand
   // accepts too.
   expect(routes.supersededSourceAcceptance(debtFree, model)).toBe(true);
   expect(routes.supersededSourceAcceptance(emptyExpecting, model)).toBe(true);
+});
+
+it("keeps a delivered mutation held across a delta resync", async () => {
+  const storage = new MutationOutboxIndexedDB({
+    indexedDB: factory,
+    databaseName: "delta-authority-outbox",
+    createMutationId: () => "m-held-delivered",
+  });
+  const tab = await openTab(true, storage);
+  // The held row records the delivery after the opening read: the delta that
+  // follows repeats none of the held rows.
+  tab.client.emitNotification({
+    method: "history/updated",
+    params: {
+      ref,
+      threadId: read().thread.id,
+      bootGeneration: "1",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 1 },
+      items: [{ ...item(1), clientMutationId: "m-held-delivered", version: 2 }],
+    },
+  });
+  await tab.threads.settleEntryTranscriptForTests(ref);
+  await storage.enqueueIntent({
+    targetRef: ref,
+    method: "turn/queue",
+    payload: { ref, input: [{ type: "text", text: "hello" }] },
+    attachments: [],
+    optimisticDisplay: { text: "hello" },
+  });
+  await storage.markUnknown("m-held-delivered", "blockedUnknown");
+  const restore = vi.spyOn(storage, "restoreProvenAbsent");
+  let reads = 0;
+  tab.client.on("thread/read", (params) => {
+    reads += 1;
+    const delta = read(2);
+    return {
+      ...delta,
+      requestGeneration: params.requestGeneration,
+      deltaOnly: true,
+      changes: { turns: [], items: [] },
+      thread: {
+        ...delta.thread,
+        evener: { ...delta.thread.evener, mutationStateAuthoritative: true },
+        turns: [],
+      },
+    } as ThreadReadResponse;
+  });
+  expect(
+    tab.threads.threadsStore
+      .getState()
+      .threads.get(ref)
+      ?.history?.turns.flatMap((turn) => turn.items.map((row) => row.id)),
+  ).toContain("row-1");
+
+  tab.client.emitNotification({ method: "evener/thread/resync", params: { ref, threadId: read().thread.id } });
+  await vi.waitFor(() => expect(reads).toBe(1));
+  await vi.waitFor(() => expect(restore).toHaveBeenCalled());
+  const [restoreRef, authoritative] = restore.mock.calls[0] ?? [];
+  expect(restoreRef).toBe(ref);
+  // The delta repeated none of the held rows, so the held identity is what
+  // keeps the delivered entry from reading as proven absent.
+  expect([...(authoritative ?? [])]).toContain("m-held-delivered");
+  // And with the held identity proven present, the row retires as delivered
+  // instead of being reopened for a duplicate dispatch.
+  expect(await storage.getOutbox("m-held-delivered")).toBeUndefined();
 });

@@ -57,13 +57,13 @@ func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output str
 		// both are present on a past read (kata 1nr4).
 		addArgPath("file_path", "read-file")
 		addArgPath("path", "read-file")
-	case "apply_patch":
+	}
+	// File tools keep the argument-derived preview; only tools that name files
+	// they produced scan their output.
+	if apptranscript.ProducesOutputImages(toolName) {
+		source := outputImageSourceForTool(toolName)
 		for _, p := range apptranscript.ScanOutputImagePaths(output, outputImageMaxCandidates) {
-			candidates = append(candidates, outputImageCandidate{path: p, source: "written-file"})
-		}
-	case "shell", "exec_command":
-		for _, p := range apptranscript.ScanOutputImagePaths(output, outputImageMaxCandidates) {
-			candidates = append(candidates, outputImageCandidate{path: p, source: "shell-path"})
+			candidates = append(candidates, outputImageCandidate{path: p, source: source})
 		}
 	}
 	return resolveOutputImageCandidates(sessionID, cwd, candidates)
@@ -122,13 +122,33 @@ func outputImagesForOutlineItem(sessionID, cwd, toolName, argumentsJSON, output 
 	if outputImageHasSupportedExtension(meta.SummaryTarget) {
 		extra = append(extra, outputImageCandidate{path: meta.SummaryTarget, source: source})
 	}
-	for _, path := range meta.OutputImagePaths {
-		extra = append(extra, outputImageCandidate{path: path, source: source})
+	// A daemon from before output scanning is scoped to result-producing
+	// tools stores a file's textual mention in outputImagePaths; only a tool
+	// that produces files contributes output-derived paths.
+	if apptranscript.ProducesOutputImages(toolName) {
+		for _, path := range meta.OutputImagePaths {
+			extra = append(extra, outputImageCandidate{path: path, source: source})
+		}
 	}
 	if len(extra) == 0 {
 		return images
 	}
 	return appendOutputImagesUnique(images, resolveOutputImageCandidates(sessionID, cwd, extra))
+}
+
+// clearNonProducingOutlineImagePaths drops output-derived image paths a
+// previous-version daemon recorded for a tool that does not produce files, so
+// the row keeps the producing-tools contract on the wire. It replaces the
+// item's meta rather than editing the daemon's, which a cached response may
+// still hold.
+func clearNonProducingOutlineImagePaths(item *appwire.ThreadItem) bool {
+	if item.OutlineMeta == nil || len(item.OutlineMeta.OutputImagePaths) == 0 || apptranscript.ProducesOutputImages(item.ToolName) {
+		return false
+	}
+	meta := *item.OutlineMeta
+	meta.OutputImagePaths = nil
+	item.OutlineMeta = &meta
+	return true
 }
 
 func outputImageSourceForTool(toolName string) string {

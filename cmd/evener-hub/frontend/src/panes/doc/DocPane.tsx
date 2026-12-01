@@ -138,7 +138,10 @@ function DocFileView({ content, path, downloadURL }: { content: DocFileContent; 
         </div>
       )}
       {content.binary ? (
-        <EmptyState title="Binary file not shown" hint={`${filenameOf(path)} (${formatDocBytes(content.sizeBytes)})`} />
+        <EmptyState
+          title="Binary file not shown"
+          hint={`${filenameOf(path)} (${formatDocBytes(content.totalBytes ?? content.sizeBytes)})`}
+        />
       ) : markdown && view === "rendered" ? (
         <div className={CLASS.markdown}>
           <Markdown source={content.text} />

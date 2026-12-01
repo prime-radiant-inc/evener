@@ -17,7 +17,15 @@ import { decodeHistoryServingResponse } from "./historyServing";
 import { isPlainObject } from "./plainObject";
 import { COMPOSER_METHODS } from "./state/mutation/composerMethods";
 import type { WebSocketLike } from "./transport";
-import type { AnyNotification, InitializeResponse, InputItem, MethodName, MethodTypes } from "./types.gen";
+import type {
+  AnyNotification,
+  InitializeResponse,
+  InputItem,
+  MethodName,
+  MethodTypes,
+  ThreadHistoryItemsFetchParams,
+  ThreadHistoryItemsFetchResponse,
+} from "./types.gen";
 
 export type { AnyNotification };
 
@@ -239,6 +247,7 @@ const FEATURE_OPTIONAL_KEYS = [
   "threadStartIdempotency",
   "fileInput",
   "mutationStatusV1",
+  "historyOutlineV1",
 ] as const;
 
 function hasExactKeys(
@@ -516,6 +525,13 @@ export class AppwireClient {
       recovery.close();
       this.recoveryClient = null;
     }
+  }
+
+  // One bounded body read for the outline view's hydrator. The response is
+  // already typed: unlike the history reads this method neither negotiates nor
+  // decodes a serving-facts envelope.
+  threadHistoryItemsFetch(params: ThreadHistoryItemsFetchParams): Promise<ThreadHistoryItemsFetchResponse> {
+    return this.request("evener/thread/history/items/fetch", params);
   }
 
   request<M extends MethodName>(

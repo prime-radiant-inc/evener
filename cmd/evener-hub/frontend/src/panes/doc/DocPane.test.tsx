@@ -268,6 +268,19 @@ test("binary file preserves filename and human size notice", async () => {
   expect(await screen.findByTestId("empty-state")).toBeTruthy();
   expect(screen.getByText(/blob\.bin \(2 KiB\)/)).toBeTruthy();
 });
+test.each([
+  ["the hub's whole-file total", { "X-Doc-Total-Size": `${3 * 1024 * 1024}` }, /huge\.bin \(3 MiB\)/],
+  ["the received head when the hub sends no total", {}, /huge\.bin \(512 KiB\)/],
+] as const)("a truncated binary labels its size from %s", async (_case, headers, label) => {
+  respond(new Uint8Array(DOC_FILE_MAX_BYTES), 200, {
+    "Content-Type": "application/octet-stream",
+    "X-Doc-Truncated": "true",
+    ...headers,
+  });
+  renderDoc("out/huge.bin");
+  expect(await screen.findByTestId("empty-state")).toBeTruthy();
+  expect(screen.getByText(label)).toBeTruthy();
+});
 test("truncated file preserves the 512 KiB cap, true total and partial content", async () => {
   respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
     "X-Doc-Truncated": "true",

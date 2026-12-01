@@ -2443,3 +2443,50 @@ test("promoteQueuedAsSteer keeps an already-translated marker literal in its opt
   expect(input?.[0]).toEqual({ type: "text", text });
   expect(input?.[1]).toMatchObject({ type: "image", metadata: { marker: "1", attachmentRefId: "image-1" } });
 });
+
+test("a reconnect asks the journal for a saved session's retained copy", async () => {
+  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
+  const outbox = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    threadId: "thr_replacement",
+    method: "turn/start",
+    payload: { ref: "ref_a", clientMutationId: "m1", input: [{ type: "text", text: "after clear" }] },
+    attachments: [],
+    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "after clear" }] },
+  });
+  await storage.markAttempted(outbox.clientMutationId);
+  await storage.settleApplied(outbox.clientMutationId, { retainDisplayCopy: true });
+  setMutationStorageForTests(storage);
+  const fake = connectMutationClient();
+  // A retired replacement answers from its saved journal, which publishes no
+  // live mutation authority: the read alone cannot prove the copy was delivered.
+  fake.on("thread/read", (params) => {
+    const ref = params.ref ?? "ref_a";
+    return readResponse(ref, {
+      evener: { ref, capabilities: CAPABILITIES, queue: {}, mutationStateAuthoritative: false },
+    });
+  });
+  const initialize = fake.initializeResult;
+  if (!initialize) throw new Error("FakeClient has no initialize result");
+  fake.scriptHandshake({ ...initialize, features: { ...initialize.features, mutationStatusV1: true } });
+  fake.on("evener/mutation/status", (params) => ({
+    receipts: params.clientMutationIds.map((id) => ({ ...mutationReceipt(id), projectionState: "reflected" })),
+  }));
+
+  await threadsStore.getState().ensureThread("ref_a");
+  expect(threadsStore.getState().mutationAuthorityRefs.has("ref_a")).toBe(false);
+  expect(await storage.getOptimistic("m1")).toBeDefined();
+
+  fake.emitStateChange("reconnecting");
+  fake.emitStateChange("ready");
+
+  await flushIndexedDBUntil(async () => (await storage.getOptimistic("m1")) === undefined);
+  expect(await storage.getOptimistic("m1")).toBeUndefined();
+  const statusCalls = fake.calls.filter((call) => call.method === "evener/mutation/status");
+  expect(statusCalls).toHaveLength(1);
+  // The copy names the replacement session, so the ask does too.
+  expect(statusCalls[0]?.params).toMatchObject({ ref: "ref_a", threadId: "thr_replacement" });
+  // Only the read-only ask ran: the saved read proved no payload replay.
+  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
+  storage.close();
+});

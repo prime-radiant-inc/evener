@@ -10,6 +10,8 @@ import {
   cachedSessionRecord,
   currentTranscriptState,
   decodeCurrentTranscriptState,
+  decodeTranscriptItem,
+  encodeTranscriptItem,
   threadModelFromCache,
   threadModelFromCurrentState,
 } from "./transcriptCache";
@@ -1657,6 +1659,62 @@ describe("current transcript checkpoints", () => {
     if (!decoded) throw new Error("a turn with every generated field was rejected");
 
     expect(threadModelFromCurrentState(decoded).history?.deferredPages[0]?.data[0]).toEqual(everyTurnField);
+  });
+
+  it("keeps an outlined row's projection when it is encoded for entry storage", () => {
+    const item: ItemModel = {
+      id: "item_outline",
+      turnId: "turn_1",
+      type: "toolCall",
+      text: "",
+      bodyOmitted: true,
+      bodyBytes: 4096,
+      ephemeralFlush: true,
+      outlineMeta: {
+        summaryTarget: "agent/tree.go",
+        summaryDetail: "read",
+        taskMutation: true,
+        delegate: { delegateId: "dlg_1", status: "running" },
+      },
+    };
+
+    const restored = decodeTranscriptItem(JSON.parse(JSON.stringify(encodeTranscriptItem(item))));
+
+    expect(restored).toMatchObject({
+      id: "item_outline",
+      bodyOmitted: true,
+      bodyBytes: 4096,
+      ephemeralFlush: true,
+      outlineMeta: {
+        summaryTarget: "agent/tree.go",
+        summaryDetail: "read",
+        taskMutation: true,
+        delegate: { delegateId: "dlg_1", status: "running" },
+      },
+    });
+  });
+
+  it("leaves a live ephemeral flush row out of the saved transcript", () => {
+    const model = hydrateThread(
+      readWithItems("local:ephemeral", [
+        { id: "durable", turnId: "turn_1", type: "agentMessage", text: "durable" },
+        { id: "live", turnId: "turn_1", type: "agentMessage", text: "live", ephemeralFlush: true },
+      ]),
+      "local:ephemeral",
+      10,
+    );
+
+    const stateIds = currentTranscriptState(model)
+      ?.history.turns.flatMap((turn) => turn.items)
+      .map((item) => item.id);
+    const recordIds = cachedSessionRecord(model, 10)
+      ?.history.turns.flatMap((turn) => turn.items)
+      .map((item) => item.id);
+
+    expect(stateIds).toContain("durable");
+    expect(stateIds).not.toContain("live");
+    expect(recordIds).toContain("durable");
+    expect(recordIds).not.toContain("live");
   });
 
   it("keeps omitted text distinct from explicit empty text", () => {

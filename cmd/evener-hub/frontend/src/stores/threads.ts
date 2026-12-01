@@ -6266,6 +6266,24 @@ function replayEntryHydrationNotifications(
   return { model: hydrated, appliedAt };
 }
 
+// The clientMutationIds a published model holds. A delta read names only the
+// rows that changed, so the rows held before it are still present even though
+// the response does not repeat them.
+function heldTranscriptMutationIds(model: ThreadModel | undefined): Set<string> {
+  return transcriptMutationIds(model, model?.history?.turns);
+}
+
+// The mutation identities a tracked hydration's response proves present. A
+// delta response proves nothing about rows it did not repeat, so the held
+// identities join it; a full read's own set stands alone.
+function authoritativeMutationIds(response: ThreadReadResponse, published: ThreadModel): Set<string> {
+  const ids = collectAuthoritativeMutationIds(response);
+  if (response.deltaOnly === true) {
+    for (const id of heldTranscriptMutationIds(published)) ids.add(id);
+  }
+  return ids;
+}
+
 // A snapshot may publish only for the client and ready generation that own
 // its hydration. Retired connections cannot overwrite replacement state.
 function publishThreadHydration(
@@ -6552,13 +6570,19 @@ async function publishAndReconcileThreadHydration(
           (published.status.type === "restartRequired" ||
             (pending.epoch === getReadyEpoch() && pending.client === getWiredClient()));
         if (!current()) return;
-        const authoritativeIds = collectAuthoritativeMutationIds(hydration.response);
         const mutationStateAuthoritative = hydration.response.thread.evener.mutationStateAuthoritative === true;
+        const authoritativeIds = authoritativeMutationIds(
+          hydration.response,
+          published ?? threadsStore.getState().threads.get(ref),
+        );
         const responseTranscriptIds = new Set<string>();
         for (const turn of hydration.response.thread.turns ?? []) {
           for (const item of turn.items ?? []) {
             if (item.clientMutationId) responseTranscriptIds.add(item.clientMutationId);
           }
+        }
+        if (hydration.response.deltaOnly === true) {
+          for (const id of heldTranscriptMutationIds(published)) responseTranscriptIds.add(id);
         }
         const responsePendingIds = new Set(
           (hydration.response.thread.evener.pendingMutations ?? []).map((entry) => entry.clientMutationId),
@@ -6740,7 +6764,7 @@ async function publishAndReconcileThreadHydration(
       if (pendingMutationReconciliations.get(ref) === reconciliation) pendingMutationReconciliations.delete(ref);
     }
     if (snapshotCurrent && hydration.response.thread.evener.mutationStateAuthoritative === true) {
-      const recorded = new Set<string>();
+      const recorded = hydration.response.deltaOnly === true ? heldTranscriptMutationIds(published) : new Set<string>();
       for (const turn of hydration.response.thread.turns ?? []) {
         for (const item of turn.items ?? []) if (item.clientMutationId) recorded.add(item.clientMutationId);
       }
@@ -6750,7 +6774,7 @@ async function publishAndReconcileThreadHydration(
       // retire alongside the projection.
       if (recorded.size > 0) {
         void runtime.dispatcher
-          .reconcileAcceptedCopies(ref, collectAuthoritativeMutationIds(hydration.response))
+          .reconcileAcceptedCopies(ref, authoritativeMutationIds(hydration.response, published))
           .catch(() => acceptedCopyReplayKeys.delete(ref));
       }
     }
@@ -7911,9 +7935,16 @@ async function handleReady(
     await runtime.outbox.connectionReady();
     if (options?.replayAcceptedCopies) {
       for (const ref of replayRefs) {
-        if (!authoritativePublishedRefs.has(ref)) continue;
-        acceptedCopyReplayRefs.add(ref);
-        void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
+        if (authoritativePublishedRefs.has(ref)) {
+          acceptedCopyReplayRefs.add(ref);
+          void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
+          continue;
+        }
+        // A saved session publishes no live mutation authority, so nothing there
+        // proves a payload replay is safe (a peer's queue verb resumes a retired
+        // daemon): ask the journal for its retained copies instead, naming each
+        // copy's own threadId, and leave them when the hub cannot answer.
+        void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly: true });
       }
     }
   } else if (targetRef && dispatchableMutationRefs.has(targetRef) && (options?.suppressTargetDispatch?.() ?? true)) {
