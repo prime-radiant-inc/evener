@@ -768,12 +768,20 @@ func modelPickNeedsStartError(modelOverride string, sessionID string) error {
 	return appwire.Conflict("session " + localAppRef(sessionID) + " is already running; pick the model on the live session")
 }
 
+type resumeReason uint8
+
+const (
+	automaticResume resumeReason = iota
+	explicitResume
+	resumeBeforeSend
+)
+
 func hubThreadResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-	return resumeThread(ctx, cfg, sources, params, false, "")
+	return resumeThread(ctx, cfg, sources, params, explicitResume, "")
 }
 
 func hubThreadAutoResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
-	return resumeThread(ctx, cfg, sources, params, true, "")
+	return resumeThread(ctx, cfg, sources, params, automaticResume, "")
 }
 
 // hubThreadAutoResumeWithModel is the cold model/set fold's entry: the
@@ -781,10 +789,11 @@ func hubThreadAutoResume(ctx context.Context, cfg hubcore.WebConfig, sources *ap
 // pick stays hub-internal — recovery auto-resume and every other programmatic
 // resume carry no model.
 func hubThreadAutoResumeWithModel(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams, modelOverride string) (appwire.ThreadResumeResponse, error) {
-	return resumeThread(ctx, cfg, sources, params, true, modelOverride)
+	return resumeThread(ctx, cfg, sources, params, automaticResume, modelOverride)
 }
 
-func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams, automatic bool, modelOverride string) (response appwire.ThreadResumeResponse, resumeErr error) {
+func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams, reason resumeReason, modelOverride string) (response appwire.ThreadResumeResponse, resumeErr error) {
+	automatic := reason == automaticResume
 	callerCtx := ctx
 	var cleanupErr error
 	var activeResume *hubcore.ActiveResume
@@ -903,7 +912,7 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 
 	lockedParams := params
 	lockedParams.Session = sessionID
-	launch := resumeLaunch{caller: callerCtx, active: activeResume, completionOwned: !automatic, aliases: ownershipAliases}
+	launch := resumeLaunch{caller: callerCtx, active: activeResume, reason: reason, aliases: ownershipAliases}
 	launched, launchErr := resumeThreadLockedLaunch(ctx, cfg, sources, lockedParams, &launch, modelOverride)
 	cleanupErr = launch.cleanupErr
 	return launched, launchErr
@@ -929,9 +938,9 @@ func resumeThreadLocked(ctx context.Context, cfg hubcore.WebConfig, sources *app
 // run only after every defer has released ownership and the single child waiter
 // has confirmed cleanup.
 type resumeLaunch struct {
-	active          *hubcore.ActiveResume
-	completionOwned bool
-	cleanupErr      error
+	active     *hubcore.ActiveResume
+	reason     resumeReason
+	cleanupErr error
 	// caller is the request context exactly as it arrived, before registration
 	// replaced ctx with the launch's own cancellable context. A child may be
 	// kept alive only when THIS context ended: Force Stop cancels the launch
@@ -969,6 +978,17 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 	}
 	if err := deletionFenceErrorForGroup(cfg, group); err != nil {
 		return appwire.ThreadResumeResponse{}, err
+	}
+	resumeReq, archiveErr := savedACPResume(ctx, cfg, sessionID)
+	// A mutation must not join an explicit restore or resend its input after
+	// a lost acknowledgement. Only thread/resume may replace an ACP owner.
+	if launch.reason != explicitResume {
+		if archiveErr != nil {
+			return appwire.ThreadResumeResponse{}, appwire.Unavailable(archiveErr.Error())
+		}
+		if resumeReq.ACPHarness != "" {
+			return appwire.ThreadResumeResponse{}, appwire.Unavailable("ACP owner disconnected; resume the thread explicitly")
+		}
 	}
 	// Join a launch already restoring this session before discovery or any
 	// fence consults the roster: its child is alive, so a second spawn would
@@ -1023,9 +1043,11 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 	if cfg.Spawner == nil {
 		return appwire.ThreadResumeResponse{}, wireRefusal(appwire.Unavailable, errSpawnerNotConfigured)
 	}
-	resumeReq, err := resumeRequestForConfig(cfg, sessionID)
-	if err != nil {
-		return appwire.ThreadResumeResponse{}, appwire.HubLaunchError(err.Error())
+	if resumeReq.ACPHarness == "" && archiveErr == nil {
+		resumeReq, err = resumeRequestForConfig(cfg, sessionID)
+		if err != nil {
+			return appwire.ThreadResumeResponse{}, appwire.HubLaunchError(err.Error())
+		}
 	}
 	if modelOverride != "" {
 		// The fold is the pick: the launch names the chosen model, so the
@@ -1136,7 +1158,10 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 			}
 		}
 	}
-	resumeReq.CompletionOwned = launch.completionOwned
+	if archiveErr != nil {
+		return appwire.ThreadResumeResponse{}, appwire.HubLaunchError(archiveErr.Error())
+	}
+	resumeReq.CompletionOwned = launch.reason != automaticResume
 	resumeReq.ActiveResume = launch.active
 	resumeReq.Caller = launch.caller
 	var entry rendezvous.Entry
@@ -1800,6 +1825,9 @@ func (f forkRequest) verifyLocked(ctx context.Context, locked forkLocked) (hubco
 	}
 	if !ok {
 		return hubcore.PastEntry{}, appwire.Unavailable("local thread ownership is not available")
+	}
+	if err := refuseACPArchiveMutation(entry); err != nil {
+		return hubcore.PastEntry{}, err
 	}
 	// Both identities are fenced: the transcript about to be branched, and the
 	// one the capability projection answered for, so the RPC stays at least as

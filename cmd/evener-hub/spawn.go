@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/orphanpipe"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -261,12 +262,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 			return rendezvous.Entry{}, err
 		}
 		req.RunDir = h.RunDir
-		// Only the AppWire owner receives the hub token. The vendor process
-		// receives the profile's filtered environment from that owner.
-		req.Env = launchconfig.ToEnv(launchconfig.EnvInputs{
-			ParentEnv: profile.Environment(os.Environ()),
-			RunDir:    h.RunDir, StateDir: req.StateDir, HubToken: h.HubToken,
-		})
+		req.Env = h.acpOwnerEnvironment(profile, req.StateDir)
 		preExec = false
 		return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
 	}
@@ -325,10 +321,30 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, childConfig)
 }
 
+// Only the AppWire owner receives the hub token. The vendor process receives
+// the profile's filtered environment from that owner.
+func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, stateDir string) []string {
+	return launchconfig.ToEnv(launchconfig.EnvInputs{
+		ParentEnv: profile.Environment(os.Environ()),
+		RunDir:    h.RunDir, StateDir: stateDir, HubToken: h.HubToken,
+	})
+}
+
 func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 	// The rendezvous wait must cover the daemon's whole state restore, not
 	// just process startup; resumeRendezvousTimeout carries the rationale.
 	timeout := resumeRendezvousTimeout
+	if req.ACPHarness != "" {
+		profile, err := lookupACPProfile(req.ACPHarness)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return rendezvous.Entry{}, err
+		}
+		// A missing executable has no extra environment grants. The owner can
+		// still present its saved history and report the failed negotiation.
+		req.RunDir = h.RunDir
+		req.Env = h.acpOwnerEnvironment(profile, req.StateDir)
+		return resumeDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
+	}
 	if req.StateDir == "" {
 		var err error
 		if req.Project.ID != "" {
@@ -519,6 +535,9 @@ func buildResumeArgs(req hubcore.ResumeRequest) []string {
 	}
 	if req.RunDir != "" {
 		args = append(args, "--run-dir", req.RunDir)
+	}
+	if req.ACPHarness != "" {
+		return append(args, "--acp-harness", req.ACPHarness)
 	}
 	if req.AgentsDocPath != "" {
 		args = append(args, "--agents-doc", req.AgentsDocPath)

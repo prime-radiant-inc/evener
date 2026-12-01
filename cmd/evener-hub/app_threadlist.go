@@ -422,21 +422,26 @@ func remoteSourceAttached(cfg hubcore.WebConfig, remoteHosts map[string]struct{}
 // still degrades to the unenriched live thread — only cancellation must
 // stop the caller's sweep instead of being treated the same way.
 func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, sourceID string, live appwire.Thread) (appwire.Thread, error) {
-	if cfg.Past == nil {
-		return live, nil
-	}
 	if threadListSourceID(sourceID, live) != "local" {
 		return live, nil
 	}
 	var entry hubcore.PastEntry
 	var ok bool
 	for _, id := range threadListIDs("local", live) {
-		if id == "" {
+		if cfg.Past == nil || id == "" {
 			continue
 		}
 		entry, ok = cfg.Past.Find(id)
 		if ok {
 			break
+		}
+	}
+	if !ok && live.Evener.Crashed {
+		var err error
+		entry, ok, err = unindexedEntry(ctx, cfg, live.SessionID)
+		if err != nil {
+			requireArchiveResume(&live)
+			return live, ctx.Err()
 		}
 	}
 	if !ok {
@@ -490,6 +495,19 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 	}
 	if live.Evener.Profile == "" {
 		live.Evener.Profile = past.Evener.Profile
+	}
+	if harness := past.Evener.Harness; harness != "" {
+		live.Evener.Harness = harness
+		// An unprobed roster row approximates native controls. Only the
+		// owner's negotiated answer authorizes mutations for an ACP row.
+		var probed bool
+		if cfg.Roster != nil {
+			owner, ok := cfg.Roster.Find(live.SessionID)
+			probed = ok && owner.CapabilitiesKnown && !owner.Crashed
+		}
+		if !probed {
+			requireArchiveResume(&live)
+		}
 	}
 	if live.Evener.ForkLabel == "" {
 		live.Evener.ForkLabel = past.Evener.ForkLabel
