@@ -88,12 +88,10 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 	if err != nil {
 		return nil, err
 	}
-	defer childOut.Close()
 	cmd.Stdout = childOut
 	input, err := cmd.StdinPipe()
 	if err != nil {
-		_ = output.Close()
-		return nil, err
+		return nil, errors.Join(err, childOut.Close(), output.Close())
 	}
 	s := &Session{observer: observer, done: make(chan struct{}), id: acp.SessionId(resumeID)}
 	s.life, s.shutdown = context.WithCancel(context.Background())
@@ -101,12 +99,13 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 	s.conn = acp.NewClientSideConnection((*callbacks)(s), &s.input, output)
 	// Install before Start: the SDK's default parse diagnostics include raw frames.
 	s.conn.SetLogger(slog.New(slog.DiscardHandler))
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	_ = childOut.Close()
+	if err != nil {
 		_ = input.Close()
 		_ = output.Close()
 		return nil, errors.New("ACP harness did not start")
 	}
-	_ = childOut.Close()
 	go s.supervise(cmd, output)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

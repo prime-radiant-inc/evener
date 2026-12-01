@@ -38,7 +38,7 @@ func validateACPLaunch(fs *flag.FlagSet) error {
 	return err
 }
 
-func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int) error {
+func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int) (result error) {
 	cwd, err := filepath.Abs(cwd)
 	if err != nil {
 		return err
@@ -51,13 +51,17 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 	}
 	w := &acpWorker{ctx: ctx, id: id}
+	defer func() {
+		if w.store != nil {
+			result = errors.Join(result, w.store.Close())
+		}
+	}()
 	// Never start a different vendor session when an old session ID is missing.
 	if resume != "" {
 		w.store, err = acpbridge.Open(stateDir, id, profileID, cwd)
 		if err != nil {
 			return err
 		}
-		defer w.store.Close()
 	}
 	open := func() (*acpclient.Session, error) {
 		root, err := userdirs.DefaultStateRoot()
@@ -75,7 +79,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				return nil, errors.New("no recorded vendor session ID")
 			}
 		}
-		cmd := exec.Command(profile.Command, profile.Args...)
+		cmd := exec.CommandContext(ctx, profile.Command, profile.Args...)
 		cmd.Dir = cwd
 		cmd.Env = profile.Environment(os.Environ())
 		startup, stop := context.WithTimeout(ctx, 45*time.Second)
@@ -87,15 +91,14 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		return fmt.Errorf("start ACP profile %q: %w", profileID, openErr)
 	}
 	if child != nil {
-		defer child.Close()
+		defer func() { result = errors.Join(result, child.Close()) }()
 	}
 	if resume == "" {
 		w.store, err = acpbridge.Open(stateDir, id, profileID, cwd)
 		if err != nil {
 			return err
 		}
-		defer w.store.Close()
-		if err = w.store.SetVendorID(child.ID()); err != nil {
+		if err := w.store.SetVendorID(child.ID()); err != nil {
 			return err
 		}
 	}
@@ -103,7 +106,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }() // Serve closes the listener; setup errors must close it too.
 	token := envvars.EVENERHubToken.Getenv()
 	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, AppReplaySize: replaySize, HubToken: token, AllowedHost: listener.Addr().String(), StateDir: stateDir})
 	defer srv.Close()

@@ -232,7 +232,7 @@ func deadline(t *testing.T) context.Context {
 	t.Cleanup(cancel)
 	return ctx
 }
-func receive[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
+func receive[T any](ctx context.Context, t *testing.T, ch <-chan T) T {
 	t.Helper()
 	select {
 	case v := <-ch:
@@ -266,7 +266,7 @@ func TestPromptStreamsAndAsksBeforeCompletion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := receive(t, ctx, o.ask)
+			req := receive(ctx, t, o.ask)
 			if string(req.SessionId) != want || req.ToolCall.ToolCallId != "tool-1" || len(req.Options) != 1 {
 				t.Fatal(req)
 			}
@@ -282,7 +282,7 @@ func TestPromptStreamsAndAsksBeforeCompletion(t *testing.T) {
 				if err := s.Cancel(ctx); err != nil {
 					t.Fatal(err)
 				}
-				receive(t, ctx, o.canceled)
+				receive(ctx, t, o.canceled)
 			} else {
 				id := acp.PermissionOptionId("only")
 				if mode == "unoffered" {
@@ -290,7 +290,7 @@ func TestPromptStreamsAndAsksBeforeCompletion(t *testing.T) {
 				}
 				o.answer <- acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(id)}
 			}
-			r := receive(t, ctx, resultC)
+			r := receive(ctx, t, resultC)
 			if r.Reason != wantReason || r.Err != nil {
 				t.Fatalf("result %+v", r)
 			}
@@ -366,7 +366,7 @@ func TestCrashAndOrphanReleaseWaiters(t *testing.T) {
 			if _, err := s.Prompt(ctx, "question"); err == nil {
 				t.Fatal("crash succeeded")
 			}
-			receive(t, ctx, s.Done())
+			receive(ctx, t, s.Done())
 			if err := r.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
@@ -451,7 +451,7 @@ func TestCancelCannotOvertakePromptDispatch(t *testing.T) {
 	p := &pausedContext{Context: ctx, entered: make(chan struct{}), release: make(chan struct{})}
 	result := make(chan acp.StopReason, 1)
 	go func() { r, _ := s.Prompt(p, "question"); result <- r }()
-	receive(t, ctx, p.entered)
+	receive(ctx, t, p.entered)
 	// A cancel bounded by a short context must not go on the wire while this
 	// prompt is held. Retry once it can be dispatched.
 	limit, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
@@ -464,7 +464,7 @@ func TestCancelCannotOvertakePromptDispatch(t *testing.T) {
 	if err = s.Cancel(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if r := receive(t, ctx, result); r != acp.StopReasonCancelled {
+	if r := receive(ctx, t, result); r != acp.StopReasonCancelled {
 		t.Fatal(r)
 	}
 }
@@ -488,7 +488,7 @@ func TestStartPromptAdmitsBeforeReturning(t *testing.T) {
 		if err = s.Cancel(ctx); err != nil {
 			t.Fatal(err)
 		}
-		r := receive(t, ctx, completed)
+		r := receive(ctx, t, completed)
 		if r.Reason != acp.StopReasonCancelled || r.Err != nil {
 			t.Fatalf("%+v", r)
 		}
@@ -512,7 +512,7 @@ func TestUpdateFailureCannotCompletePrompt(t *testing.T) {
 	if _, err = s.Prompt(ctx, "question"); err == nil {
 		t.Fatal("completed a turn whose update was not admitted")
 	}
-	receive(t, ctx, s.Done())
+	receive(ctx, t, s.Done())
 }
 
 func TestDirectUnadvertisedReadFails(t *testing.T) {
@@ -543,7 +543,7 @@ func TestAbortedPromptReleasesWaiters(t *testing.T) {
 			defer cancel()
 			finished := make(chan error, 1)
 			go func() { _, err := s.Prompt(pending, "question"); finished <- err }()
-			receive(t, ctx, o.ask)
+			receive(ctx, t, o.ask)
 			if mode == "context" {
 				cancel()
 			} else {
@@ -552,16 +552,16 @@ func TestAbortedPromptReleasesWaiters(t *testing.T) {
 					go func() { closed <- s.Close() }()
 				}
 				for range 2 {
-					if err := receive(t, ctx, closed); err != nil {
+					if err := receive(ctx, t, closed); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
-			if err := receive(t, ctx, finished); err == nil || (mode == "context" && !errors.Is(err, context.Canceled)) {
+			if err := receive(ctx, t, finished); err == nil || (mode == "context" && !errors.Is(err, context.Canceled)) {
 				t.Fatal(err)
 			}
-			receive(t, ctx, s.Done())
-			receive(t, ctx, o.canceled)
+			receive(ctx, t, s.Done())
+			receive(ctx, t, o.canceled)
 		})
 	}
 }
