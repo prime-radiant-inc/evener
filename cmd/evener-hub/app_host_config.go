@@ -226,6 +226,9 @@ type hostManagerConfig struct {
 	// resolveRemotePath canonicalizes a path on the remote host so aliased
 	// executables (symlinks) match while distinct installations stay distinct.
 	resolveRemotePath func(ctx context.Context, host hostreg.Host, p string) (string, error)
+	// resolveCreateTarget canonicalizes the path where a push deploy would
+	// create a missing regular file under an existing parent directory.
+	resolveCreateTarget func(ctx context.Context, host hostreg.Host, p string) (string, error)
 	// markInPlaceDispatched, clearPendingRestart, and retainStartupRecovery are
 	// the in-place restart lifecycle primitives: the dispatch proof ensure
 	// reads, the verified-success clear, and the crash-recovery retention after
@@ -254,13 +257,6 @@ type hostManagerConfig struct {
 	// controllerRestartPending reports whether this controller's executable
 	// changed on disk since startup. Nil disables the plan-time drift check.
 	controllerRestartPending func() bool
-	// planRunningExecutable resolves a running hub's launch and canonical paths
-	// for older remotes whose running probe omits LaunchPath or whose recorded
-	// launch symlink was removed/repointed. probedEvenerPath names the working
-	// executable preflight probed so the read-only endpoint lookup still
-	// succeeds when the configured evener_path was removed. Nil skips PID
-	// recovery.
-	planRunningExecutable func(ctx context.Context, host hostreg.Host, goos, probedEvenerPath string) (launchPath, resolvedPath string, err error)
 	// restartDropTimeout bounds both the evener/hub/restart RPC and waiting for
 	// the attached channel to drop afterwards; zero uses hubRestartDropTimeout.
 	restartDropTimeout time.Duration
@@ -464,6 +460,7 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.isServiceManaged = manager.HostServiceManaged
 		m.cfg.willPush = manager.CanPushTarget
 		m.cfg.resolveRemotePath = manager.ResolveRemotePath
+		m.cfg.resolveCreateTarget = manager.ResolveCreateTarget
 		m.cfg.markInPlaceDispatched = manager.MarkInPlaceRestartDispatched
 		m.cfg.clearPendingRestart = manager.ClearPendingRestartForOperation
 		m.cfg.retainStartupRecovery = manager.RetainStartupRecoveryForOperation
@@ -494,9 +491,6 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.pushesOwnExecutable = manager.PushesOwnExecutable
 		m.cfg.hasExplicitSource = manager.HasExplicitDeploySource
 		m.cfg.controllerRestartPending = manager.OwnExecutableDrifted
-		m.cfg.planRunningExecutable = func(ctx context.Context, host hostreg.Host, goos, probedEvenerPath string) (string, string, error) {
-			return manager.ResolveRunningExecutable(ctx, host, sshconn.Preflight{Host: host.Name, OS: goos, EvenerPath: probedEvenerPath})
-		}
 	} else {
 		m.cfg.controllerRestartPending = controllerLaunchDrift
 	}

@@ -993,6 +993,14 @@ func (m *Manager) resolveDeployOrCreateTarget(ctx context.Context, host hostreg.
 	if err == nil {
 		return resolved, nil
 	}
+	created, cerr := m.resolveCreateTarget(ctx, host, p, err)
+	if cerr != nil {
+		return "", cerr
+	}
+	return created, nil
+}
+
+func (m *Manager) resolveCreateTarget(ctx context.Context, host hostreg.Host, p string, resolveErr error) (string, error) {
 	out, cerr := m.runner.Run(ctx, rawCommandArgv(m.opts, host, createTargetCommand(p)), nil)
 	if cerr != nil {
 		// Surface the create attempt's own failure. Returning the resolve error
@@ -1004,7 +1012,10 @@ func (m *Manager) resolveDeployOrCreateTarget(ctx context.Context, host hostreg.
 	}
 	created, decodeErr := ownerPathOutput(out)
 	if decodeErr != nil {
-		return "", fmt.Errorf("%w: host %q install target %q cannot be created (the parent directory may not exist): %w", ErrDeploy, host.Name, p, err)
+		if resolveErr != nil {
+			return "", fmt.Errorf("%w: host %q install target %q cannot be created (the parent directory may not exist): %w", ErrDeploy, host.Name, p, resolveErr)
+		}
+		return "", fmt.Errorf("%w: host %q install target %q cannot be created (the parent directory may not exist): %w", ErrDeploy, host.Name, p, decodeErr)
 	}
 	return created, nil
 }
@@ -1635,10 +1646,6 @@ func (m *Manager) reinstallRetainedTarget(ctx context.Context, host hostreg.Host
 // report "" (not discovered): this is a read-only fallback for a legacy upgrade
 // plan, never restart authority.
 func (m *Manager) DiscoverLegacyRunningTarget(ctx context.Context, host hostreg.Host, facts Preflight) string {
-	return m.discoverRunningTarget(ctx, host, facts, false)
-}
-
-func (m *Manager) discoverRunningTarget(ctx context.Context, host hostreg.Host, facts Preflight, preferPIDBacking bool) string {
 	if p := strings.TrimSpace(host.EvenerPath); p != "" {
 		return p
 	}
@@ -1662,21 +1669,16 @@ func (m *Manager) discoverRunningTarget(ctx context.Context, host hostreg.Host, 
 		if err != nil {
 			continue
 		}
-		named, canonical, err := m.discoverCandidateExecutable(ctx, host, facts, pid, argv[0], preferPIDBacking)
+		named, canonical, err := m.discoverCandidateExecutable(ctx, host, facts, pid, argv[0])
 		if err != nil {
 			continue
 		}
 		installPath := ""
-		switch {
-		case path.IsAbs(named) && checkRunTarget(host.Name, named) == nil:
+		if path.IsAbs(named) && checkRunTarget(host.Name, named) == nil {
 			installPath = named
-		case path.IsAbs(canonical) && checkRunTarget(host.Name, canonical) == nil:
+		} else if path.IsAbs(canonical) && checkRunTarget(host.Name, canonical) == nil {
 			installPath = canonical
-		case preferPIDBacking && path.IsAbs(canonical):
-			// Read-only endpoint inspection only needs an executable that can
-			// answer `hub endpoint --json`, even with a non-evener basename.
-			installPath = canonical
-		default:
+		} else {
 			continue
 		}
 		if foundCanonical != "" && foundCanonical != canonical {
@@ -1690,19 +1692,14 @@ func (m *Manager) discoverRunningTarget(ctx context.Context, host hostreg.Host, 
 	return foundInstall
 }
 
-func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string, preferPIDBacking bool) (named, canonical string, err error) {
-	if preferPIDBacking || !path.IsAbs(argv0) {
+func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (named, canonical string, err error) {
+	if !path.IsAbs(argv0) {
 		if exe, procErr := m.discoverProcessExecutable(ctx, host, facts, pid, argv0); procErr == nil {
 			canonical, err = m.resolveRemotePath(ctx, host, exe)
 			if err != nil {
 				return "", "", err
 			}
-			if path.IsAbs(argv0) {
-				if resolvedArgv, argvErr := m.resolveRemotePath(ctx, host, argv0); argvErr == nil && resolvedArgv == canonical {
-					return argv0, canonical, nil
-				}
-			}
-			return m.discoverLaunchSymlinkForCanonical(ctx, host, path.Base(argv0), canonical), canonical, nil
+			return m.discoverLaunchSymlinkForCanonical(ctx, host, argv0, canonical), canonical, nil
 		}
 	}
 	named, err = m.resolveExecutableName(ctx, host, argv0)
@@ -1711,20 +1708,29 @@ func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.
 	}
 	canonical, err = m.resolveRemotePath(ctx, host, named)
 	if err != nil {
-		if errors.Is(err, ErrRemotePathMissing) {
-			if exe, procErr := m.discoverProcessExecutable(ctx, host, facts, pid, argv0); procErr == nil {
-				if backing, backingErr := m.resolveRemotePath(ctx, host, exe); backingErr == nil {
-					return m.discoverLaunchSymlinkForCanonical(ctx, host, path.Base(argv0), backing), backing, nil
-				}
-			}
-		}
 		return "", "", err
 	}
 	return named, canonical, nil
 }
 
 func (m *Manager) discoverProcessExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (string, error) {
-	return m.processExecutablePath(ctx, host, facts.OS, pid, path.Base(argv0), true)
+	if facts.OS == "darwin" {
+		mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
+		if err != nil {
+			return "", err
+		}
+		wantBase := path.Base(argv0)
+		for _, cand := range mapped {
+			if path.Base(cand) == wantBase {
+				return cand, nil
+			}
+		}
+		if mapped[0] != "/usr/lib/dyld" {
+			return mapped[0], nil
+		}
+		return "", errors.New("no matching darwin mapped executable")
+	}
+	return m.procExePath(ctx, host, pid)
 }
 
 // ManagedBackingLauncher derives the managed installer launcher symlink

@@ -323,17 +323,8 @@ func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, f
 				return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
 			}
 		}
-	} else if exeErr := m.checkOwnerExecutable(ctx, host, argv[0], actualCwd); exeErr != nil {
-		if sup.kind == supervisorNone && driftedLauncherCandidate(argv[0], actualCwd, host, exeErr) {
-			if verifiedExe, procErr := m.verifyDarwinBareExecutable(ctx, host, pid, path.Base(argv[0]), diagnoseMismatch); procErr == nil {
-				verifiedBareLaunchArgv = slices.Clone(argv)
-				verifiedBareLaunchArgv[0] = verifiedExe
-			} else {
-				return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, exeErr)
-			}
-		} else {
-			return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, exeErr)
-		}
+	} else if err := m.checkOwnerExecutable(ctx, host, argv[0], actualCwd); err != nil {
+		return selectedOwner{}, fmt.Errorf("%w: %w", errOwnerEvidence, err)
 	}
 	configArgv := argv
 	if verifiedBareLaunchArgv != nil {

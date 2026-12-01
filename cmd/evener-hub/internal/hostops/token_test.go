@@ -948,7 +948,6 @@ func TestTokenStrategyFieldsRoundTripLegacyDecodeAndValidation(t *testing.T) {
 	req.TargetRevision = "abcdef1"
 	req.RestartFollows = true
 	req.Channel = "snapshot"
-	req.RunningLaunchPath = "/Users/jesse/.local/bin/evener"
 	minted := mustMint(t, store, req)
 
 	clock.advance(time.Second)
@@ -958,10 +957,9 @@ func TestTokenStrategyFieldsRoundTripLegacyDecodeAndValidation(t *testing.T) {
 		t.Fatalf("ValidateToken: %v", err)
 	}
 	if validated.Strategy != req.Strategy || validated.TargetRevision != req.TargetRevision ||
-		!validated.RestartFollows || validated.Channel != req.Channel ||
-		validated.RunningLaunchPath != req.RunningLaunchPath {
-		t.Fatalf("reopened strategy token = %+v, want strategy=%q rev=%q restart=true channel=%q launch=%q",
-			validated, req.Strategy, req.TargetRevision, req.Channel, req.RunningLaunchPath)
+		!validated.RestartFollows || validated.Channel != req.Channel {
+		t.Fatalf("reopened strategy token = %+v, want strategy=%q rev=%q restart=true channel=%q",
+			validated, req.Strategy, req.TargetRevision, req.Channel)
 	}
 
 	// Remove all optional strategy fields to verify older persisted tokens still decode.
@@ -974,7 +972,7 @@ func TestTokenStrategyFieldsRoundTripLegacyDecodeAndValidation(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	row := doc["tokens"].([]any)[0].(map[string]any)
-	for _, k := range []string{"strategy", "targetRevision", "restartFollows", "channel", "runningLaunchPath"} {
+	for _, k := range []string{"strategy", "targetRevision", "restartFollows", "channel"} {
 		delete(row, k)
 	}
 	rewritten, err := json.Marshal(doc)
@@ -990,7 +988,7 @@ func TestTokenStrategyFieldsRoundTripLegacyDecodeAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ValidateToken legacy row: %v", err)
 	}
-	if legacy.Strategy != "" || legacy.TargetRevision != "" || legacy.RestartFollows || legacy.Channel != "" || legacy.RunningLaunchPath != "" {
+	if legacy.Strategy != "" || legacy.TargetRevision != "" || legacy.RestartFollows || legacy.Channel != "" {
 		t.Fatalf("legacy row decoded non-zero strategy fields: %+v", legacy)
 	}
 

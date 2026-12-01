@@ -609,8 +609,7 @@ func (m *hubHostManager) revalidateUnderGate(ctx context.Context, entry hostreg.
 		if legacy {
 			target = legacyTarget
 		} else {
-			effectiveLaunch := effectiveLaunchPath(probe, token.RunningLaunchPath)
-			launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), effectiveLaunch)
+			launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), probe.LaunchPath)
 			target, targetErr = resolvedDeployTarget(entry, facts.Home, launchForTarget)
 		}
 		if targetErr != nil || target == "" {
@@ -948,21 +947,11 @@ func (r *opRun) fail(err error) {
 	r.m.failOperation(r.ctx, r.id, r.work.entry.Name, err)
 }
 
-// effectiveLaunchPath prefers the live running probe's launch path and falls
-// back to the path persisted on the confirmation token for Day-1 older hubs.
-func effectiveLaunchPath(probe hubcore.HostRuntimeProbe, fallback string) string {
-	if live := runningLaunchPath(probe); live != "" {
-		return live
-	}
-	return fallback
-}
-
 func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) string {
 	if strings.TrimSpace(r.work.entry.EvenerPath) != "" {
 		return r.work.token.TargetPath
 	}
-	effectiveLaunch := effectiveLaunchPath(plan.beforeProbe, r.work.token.RunningLaunchPath)
-	if lp := launchPathForDeployTarget(canUseInPlacePush, effectiveLaunch); lp != "" && lp == r.work.token.TargetPath {
+	if lp := launchPathForDeployTarget(canUseInPlacePush, plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
 		return r.work.token.TargetPath
 	}
 	return ""
@@ -999,9 +988,9 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 		// resolves to the running hub's backing installation.
 		skipOwnerProbe = targetPath != "" &&
 			targetPath == strings.TrimSpace(plan.beforeProbe.LaunchPath) &&
-			m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
+			m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe, false)
 	} else {
-		skipOwnerProbe = canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
+		skipOwnerProbe = canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe, canUseInPlacePush)
 	}
 	spec := sshconn.DeployTargetSpec{
 		TargetPath:           targetPath,
@@ -1367,7 +1356,7 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 		if restartTarget == "" {
 			restartTarget = inPlaceTarget
 		}
-		if inPlaceTarget != "" && probe.RestartSupported && m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe.LaunchPath, probe.ResolvedLaunchPath) {
+		if inPlaceTarget != "" && probe.RestartSupported && m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe, false) {
 			if facts, ok := m.attachedFactsFor(entry.Name); ok {
 				serviceManaged := false
 				if m.cfg.isServiceManaged != nil {
