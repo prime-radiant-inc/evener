@@ -94,6 +94,26 @@ describe("shareSessionDocument", () => {
 		},
 	);
 
+	it.each([
+		["local:abc", "docs/chart.png"],
+		["elsewhere:abc", "out/chart.png"],
+	] as const)(
+		"downloads an explicit Download for %s %s through the whole-file route under its original name",
+		async (sessionRef, path) => {
+			const { shareSessionDocument } = await import("./shareDocumentNative");
+			const sharing = shareSessionDocument({ ...target(path), sessionRef, explicitDownload: true });
+			await settle();
+			harness.release.shift()?.();
+			await settle();
+			harness.sheet.shift()?.();
+			await sharing;
+			const url = new URL(harness.downloads[0]?.url ?? "");
+			expect(url.pathname).toBe("/doc/file");
+			expect(url.searchParams.get("format")).toBe("download");
+			expect(harness.downloads[0]?.destination.uri.split("/").at(-1)).toBe("chart.png");
+		},
+	);
+
 	it("gives two same-named files different cache destinations", async () => {
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 		const first = shareSessionDocument(target("public/report.pdf"));

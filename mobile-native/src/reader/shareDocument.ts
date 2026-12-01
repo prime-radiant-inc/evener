@@ -21,6 +21,9 @@ export interface DocumentShareTarget {
 	 * A Reader holding an absolute target still names the share from here, so
 	 * the host's own path never reaches the file name another app receives. */
 	namePath?: string;
+	/** An explicit Download, rather than the sheet's "Open in…": the whole
+	 * original file, saved under its own name. */
+	explicitDownload?: boolean;
 }
 
 export interface ShareDocumentDeps {

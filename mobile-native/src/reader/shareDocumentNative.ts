@@ -1,7 +1,7 @@
 // The real download and share sheet for shareDocument's seam. Kept apart so
 // the seam itself has no native imports and tests can load it.
 import { hostIdOf, LOCAL_HOST } from "@evener/appwire-client";
-import { docDownloadURL, docImageURL, isImagePath } from "@evener/appwire-client/docContent";
+import { docDownloadURL, docImageURL, filenameOf, isImagePath } from "@evener/appwire-client/docContent";
 import { Directory, File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import { docAuthHeaders } from "../nativeDocPort";
@@ -12,14 +12,28 @@ import { type DocumentShareTarget, shareDocument, shareFileBaseName, type ShareD
  * it. */
 const SHARE_DIR = "evener-share";
 
+/** Explicit downloads keep the file's own name, so each gets its own folder
+ * under here rather than the sheet's uniquely prefixed file name. */
+const DOWNLOAD_DIR = "downloads";
+
 /** Saves the document to the cache through the hub's whole-file route, with
  * this hub's bearer token. iOS writes to a temporary location and moves the
  * file into place only on success, so a failed transfer leaves nothing. */
 async function downloadForShare(target: DocumentShareTarget): Promise<string> {
-	const directory = new Directory(Paths.cache, SHARE_DIR);
+	const cache = new Directory(Paths.cache, SHARE_DIR);
+	const source = target.namePath ?? target.path;
+	let directory = cache;
+	let name = shareFileBaseName(target.sessionRef, source);
+	if (target.explicitDownload) {
+		directory = new Directory(new Directory(cache, DOWNLOAD_DIR), shareFileBaseName(target.sessionRef, source));
+		name = filenameOf(source);
+	}
 	directory.create({ intermediates: true, idempotent: true });
-	const destination = new File(directory, shareFileBaseName(target.sessionRef, target.namePath ?? target.path));
-	const urlFor = hostIdOf(target.sessionRef) !== LOCAL_HOST && isImagePath(target.path) ? docImageURL : docDownloadURL;
+	const destination = new File(directory, name);
+	const urlFor =
+		target.explicitDownload || hostIdOf(target.sessionRef) === LOCAL_HOST || !isImagePath(target.path)
+			? docDownloadURL
+			: docImageURL;
 	const file = await File.downloadFileAsync(urlFor(target.origin, target.sessionRef, target.path), destination, {
 		headers: docAuthHeaders(target.token),
 		idempotent: true,

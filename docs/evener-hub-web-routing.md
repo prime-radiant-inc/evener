@@ -228,7 +228,9 @@ requests bounded chunks from the owning hub. It never opens a same-named file
 on the controller. If the owner disconnects or the file changes during the
 transfer, the download stops. Ordinary reads still stop at 512 KiB. Native
 saves the attachment to its cache and opens the system share sheet from the
-Reader or a touch-and-hold on a transcript document chip.
+Reader or a touch-and-hold on a transcript document chip. An explicit Download
+always saves the whole file under its original basename; Open in… keeps the
+preview image the reader was showing.
 
 When the owning hub predates this method and reports method-not-found, the
 controller's HTTP route answers 501, even when the owner's working preview
