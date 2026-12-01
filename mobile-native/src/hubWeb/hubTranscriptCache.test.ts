@@ -27,22 +27,33 @@ import {
 interface TestDatabase {
 	readonly adapter: AsyncSQLiteDatabase;
 	readonly database: DatabaseSync;
+	readonly statements: TestStatement[];
+}
+
+interface TestStatement {
+	readonly operation: "exec" | "all" | "first" | "run";
+	readonly source: string;
 }
 
 function openTestDatabase(): TestDatabase {
 	const database = new DatabaseSync(":memory:");
+	const statements: TestStatement[] = [];
 	let closed = false;
 	const adapter: AsyncSQLiteDatabase = {
 		async execAsync(source: string): Promise<void> {
+			statements.push({ operation: "exec", source });
 			database.exec(source);
 		},
 		async getAllAsync<T>(source: string, ...params: SQLiteParam[]): Promise<T[]> {
+			statements.push({ operation: "all", source });
 			return database.prepare(source).all(...params) as T[];
 		},
 		async getFirstAsync<T>(source: string, ...params: SQLiteParam[]): Promise<T | null> {
+			statements.push({ operation: "first", source });
 			return (database.prepare(source).get(...params) ?? null) as T | null;
 		},
 		async runAsync(source: string, ...params: SQLiteParam[]): Promise<unknown> {
+			statements.push({ operation: "run", source });
 			return database.prepare(source).run(...params);
 		},
 		async withExclusiveTransactionAsync(task: (txn: AsyncSQLiteDatabase) => Promise<void>): Promise<void> {
@@ -65,19 +76,20 @@ function openTestDatabase(): TestDatabase {
 			database.close();
 		},
 	};
-	return { adapter, database };
+	return { adapter, database, statements };
 }
 
 interface Harness {
 	database: DatabaseSync;
 	cache: HubTranscriptCache;
+	statements: readonly TestStatement[];
 	now: number;
 	reopen(options?: { maxBytes?: number; ttlMs?: number }): void;
 	close(): Promise<void>;
 }
 
 function harness(options: { maxBytes?: number; ttlMs?: number } = {}): Harness {
-	const { adapter, database } = openTestDatabase();
+	const { adapter, database, statements } = openTestDatabase();
 	const state = { now: 1_000, maxBytes: options.maxBytes, ttlMs: options.ttlMs };
 	const build = () =>
 		new HubTranscriptCache({
@@ -89,6 +101,7 @@ function harness(options: { maxBytes?: number; ttlMs?: number } = {}): Harness {
 	const test: Harness = {
 		database,
 		cache: build(),
+		statements,
 		get now() {
 			return state.now;
 		},
@@ -369,6 +382,37 @@ describe("HubTranscriptCache schema and defaults", () => {
 			.get("hub", cacheKeyOf("inc-1")) as { body_omitted: number; body_bytes: number };
 		expect(row).toEqual({ body_omitted: 1, body_bytes: 900 });
 		await test.close();
+	});
+
+	it("waits for queued work before closing the database", async () => {
+		let releaseRead!: () => void;
+		const readGate = new Promise<void>((resolve) => {
+			releaseRead = resolve;
+		});
+		const { adapter, database } = openTestDatabase();
+		const order: string[] = [];
+		const gated: AsyncSQLiteDatabase = {
+			...adapter,
+			async getFirstAsync<T>(source: string, ...params: SQLiteParam[]): Promise<T | null> {
+				if (/\bcache_state\b/.test(source)) {
+					await readGate;
+					order.push("read");
+				}
+				return adapter.getFirstAsync<T>(source, ...params);
+			},
+			async closeAsync(): Promise<void> {
+				order.push("close");
+				await adapter.closeAsync();
+			},
+		};
+		const cache = new HubTranscriptCache({ open: async () => gated });
+		const reading = cache.readFence("hub", []);
+		const closing = cache.close();
+		releaseRead();
+		await reading;
+		await closing;
+		expect(order).toEqual(["read", "close"]);
+		expect(() => database.prepare("SELECT 1")).toThrow();
 	});
 });
 
@@ -922,6 +966,20 @@ describe("HubTranscriptCache reads and bodies", () => {
 });
 
 describe("HubTranscriptCache eviction", () => {
+	it("plans eviction without reading item body JSON", async () => {
+		const test = harness({ maxBytes: 1 });
+		await seedSession(test.cache, "hub", "inc-1");
+		const planningReads = test.statements.filter(
+			(statement) => statement.operation === "all" && /\bitem_bodies\b/.test(statement.source),
+		);
+		expect(planningReads.length).toBeGreaterThan(0);
+		for (const read of planningReads) {
+			expect(read.source).not.toContain("item_json");
+			expect(read.source).not.toContain("*");
+		}
+		await test.close();
+	});
+
 	it("deletes expired non-active sessions before any held data", async () => {
 		const test = harness({ ttlMs: 1_000 });
 		test.now = 1_000;

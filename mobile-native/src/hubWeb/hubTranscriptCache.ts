@@ -176,6 +176,14 @@ interface BodyRow {
 	item_json: string;
 }
 
+interface BodyIndexRow {
+	hub_id: string;
+	cache_key: string;
+	transcript_key: string;
+	encoded_bytes: number;
+	accessed_at: number;
+}
+
 interface SessionRefRow {
 	cache_key: string;
 }
@@ -807,7 +815,9 @@ export class HubTranscriptCache {
 		now: number,
 	): Promise<EvictionPlan> {
 		const metaRows = await database.getAllAsync<SessionMetaRow>("SELECT * FROM session_meta");
-		const bodyRows = await database.getAllAsync<BodyRow>("SELECT * FROM item_bodies");
+		const bodyRows = await database.getAllAsync<BodyIndexRow>(
+			"SELECT hub_id, cache_key, transcript_key, encoded_bytes, accessed_at FROM item_bodies",
+		);
 		const sessions: EvictionSession[] = metaRows.map((row) => ({
 			key: sessionKey(row.hub_id, row.cache_key),
 			hubId: row.hub_id,
@@ -1198,11 +1208,13 @@ export class HubTranscriptCache {
 	}
 
 	async close(): Promise<void> {
-		const opening = this.#opening;
-		this.#opening = undefined;
-		if (opening === undefined) return;
-		const database = await opening.catch(() => undefined);
-		if (database !== undefined) await database.closeAsync();
+		await this.#enqueue(async () => {
+			const opening = this.#opening;
+			this.#opening = undefined;
+			if (opening === undefined) return;
+			const database = await opening.catch(() => undefined);
+			if (database !== undefined) await database.closeAsync();
+		});
 	}
 }
 
