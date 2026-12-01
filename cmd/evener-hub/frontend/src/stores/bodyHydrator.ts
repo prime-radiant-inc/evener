@@ -434,6 +434,10 @@ export class BodyHydrator {
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
   readonly #listeners = new Set<() => void>();
+  // The Find rows a keystroke landed on, and the window in which their body
+  // reads, plus every automatic viewport read, stay local. See holdFetches.
+  readonly #heldKeys = new Set<string>();
+  #holdUntil = 0;
   #bytes = 0;
   #inFlight = 0;
   #sequence = 0;
@@ -509,15 +513,39 @@ export class BodyHydrator {
     return this.#pins.get(category)?.has(transcriptKey) === true;
   }
 
+  /** While a Find keystroke lands, body reads for `transcriptKeys` and every
+   * automatic viewport read stay local: the outline preview shows and no items
+   * read fires. Explicit reads on another row still hydrate. */
+  holdFetches(transcriptKeys: readonly string[], ms: number): void {
+    this.#heldKeys.clear();
+    for (const key of transcriptKeys) this.#heldKeys.add(key);
+    this.#holdUntil = this.#now() + ms;
+  }
+
+  releaseFetchHold(): void {
+    this.#heldKeys.clear();
+    this.#holdUntil = 0;
+  }
+
   request(
     requests: readonly BodyHydrationRequest[],
     priority: BodyHydrationPriority = "visible",
     immediate = false,
   ): void {
     if (this.#closed || requests.length === 0) return;
+    // A typing landing holds automatic reads and the landed rows' disclosure
+    // reads; an explicit disclosure on another row is a reader action.
+    const admitted =
+      this.#now() < this.#holdUntil
+        ? requests.filter(
+            (request) =>
+              immediate && (request.transcriptKey === undefined || !this.#heldKeys.has(request.transcriptKey)),
+          )
+        : requests;
+    if (admitted.length === 0) return;
     if (priority !== "disclosure") this.#dropQueuedOverscan();
     let added = false;
-    for (const request of requests) {
+    for (const request of admitted) {
       const key = positionKey(request.position);
       const existing = this.#pending.get(key);
       if (existing !== undefined) {

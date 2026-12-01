@@ -1653,3 +1653,158 @@ test("an older outline chunk is read before its bodies are swept, and the new pa
   expect(findOlder).toHaveBeenCalledTimes(1);
   hydrator.close();
 });
+
+test("an older step reads only the bodies before the next known hit and lands on it", async () => {
+  const five = outlineBody("five", "needle five", 0);
+  const ten = outlineBody("ten", "needle ten", 1, false);
+  const twelve = outlineBody("twelve", "preview twelve", 2);
+  const fifteen = outlineBody("fifteen", "preview fifteen", 3);
+  const twenty = outlineBody("twenty", "needle twenty", 4, false);
+  const bodies = new Map([
+    ["five", { ...five, text: "needle in five", bodyOmitted: false } as ItemModel],
+    ["twelve", { ...twelve, text: "nothing twelve", bodyOmitted: false } as ItemModel],
+    ["fifteen", { ...fifteen, text: "nothing fifteen", bodyOmitted: false } as ItemModel],
+  ]);
+  const script = servingFetch(bodies);
+  const hydrator = hydrationHydrator();
+  render(
+    <HydrationHarness
+      model={hydrationModel([five, ten, twelve, fifteen, twenty])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+    />,
+  );
+  openHydration();
+  hydraType("needle");
+  expect(state()).toEqual({ status: "matches", position: 1, count: 3, more: true });
+
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 3, more: true }));
+  // The known hit at ten bounds the sweep: the body at five is older than it
+  // and waits for the next step.
+  expect(script.calls).toEqual([[fifteen.position, twelve.position]]);
+  hydrator.close();
+});
+
+test("a newer step reads only the bodies before the next known newer hit and lands on it", async () => {
+  const ten = outlineBody("ten", "needle ten", 0, false);
+  const twelve = outlineBody("twelve", "preview twelve", 1);
+  const fifteen = outlineBody("fifteen", "preview fifteen", 2);
+  const twenty = outlineBody("twenty", "needle twenty", 3, false);
+  const twentyFive = outlineBody("twentyFive", "preview twenty five", 4);
+  const bodies = new Map([
+    ["twelve", { ...twelve, text: "nothing twelve", bodyOmitted: false } as ItemModel],
+    ["fifteen", { ...fifteen, text: "nothing fifteen", bodyOmitted: false } as ItemModel],
+    ["twentyFive", { ...twentyFive, text: "needle in twenty five", bodyOmitted: false } as ItemModel],
+  ]);
+  const script = servingFetch(bodies);
+  const hydrator = hydrationHydrator();
+  render(
+    <HydrationHarness
+      model={hydrationModel([ten, twelve, fifteen, twenty, twentyFive])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+    />,
+  );
+  act(() => requestFindInSession(REF, { target: "pane_hydration", query: "needle", itemId: "ten" }));
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 2, more: true }));
+
+  hydraNewer();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 2, more: true }));
+  expect(script.calls).toEqual([[twelve.position, fifteen.position]]);
+  hydrator.close();
+});
+
+test("a swept body that still matches reuses the preview hit instead of duplicating it", async () => {
+  const ten = outlineBody("ten", "needle ten", 0, false);
+  const preview = outlineBody("preview", "needle preview", 1);
+  const twenty = outlineBody("twenty", "needle twenty", 2, false);
+  const bodies = new Map([
+    ["preview", { ...preview, text: "needle in the full body", bodyOmitted: false } as ItemModel],
+  ]);
+  const script = servingFetch(bodies);
+  const hydrator = hydrationHydrator();
+  render(
+    <HydrationHarness model={hydrationModel([ten, preview, twenty])} hydrator={hydrator} itemsFetch={script.fetch} />,
+  );
+  openHydration();
+  hydraType("needle");
+  expect(state()).toEqual({ status: "matches", position: 1, count: 3, more: true });
+
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 3, more: false }));
+  expect(script.calls).toEqual([[preview.position]]);
+  hydrator.close();
+});
+
+test("a swept preview whose full body no longer matches drops the stale hit and lands on the next match", async () => {
+  const ten = outlineBody("ten", "needle ten", 0, false);
+  const preview = outlineBody("preview", "needle preview", 1);
+  const twenty = outlineBody("twenty", "needle twenty", 2, false);
+  const bodies = new Map([
+    ["preview", { ...preview, text: "nothing in the full body", bodyOmitted: false } as ItemModel],
+  ]);
+  const script = servingFetch(bodies);
+  const hydrator = hydrationHydrator();
+  render(
+    <HydrationHarness model={hydrationModel([ten, preview, twenty])} hydrator={hydrator} itemsFetch={script.fetch} />,
+  );
+  openHydration();
+  hydraType("needle");
+  expect(state()).toEqual({ status: "matches", position: 1, count: 3, more: true });
+
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 2, more: false }));
+  expect(script.calls).toEqual([[preview.position]]);
+  hydrator.close();
+});
+
+test("an unreadable body stops the sweep in the incomplete state instead of clearing it", async () => {
+  const hidden = outlineBody("a", "preview a", 0);
+  const newest = outlineBody("c", "needle visible", 1, false);
+  const fetch = vi.fn(async () => ({ items: [] }) as ThreadHistoryItemsFetchResponse);
+  const hydrator = hydrationHydrator();
+  render(<HydrationHarness model={hydrationModel([hidden, newest])} hydrator={hydrator} itemsFetch={fetch} />);
+  openHydration();
+  hydraType("needle");
+  expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: true });
+
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "incomplete", position: 1, count: 1, more: true }));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  hydrator.close();
+});
+
+test("a typing landing holds body fetches while an explicit disclosure on another row still hydrates", async () => {
+  const hidden = outlineBody("a", "preview a", 0);
+  const landing = outlineBody("c", "needle preview", 1);
+  const fetchCalls: ThreadItemPosition[][] = [];
+  const hydrator = new BodyHydrator({
+    client: {
+      threadHistoryItemsFetch: async (params) => {
+        fetchCalls.push([...params.positions]);
+        return { items: [] };
+      },
+    },
+    incarnation: "inc-1",
+    ref: REF,
+  });
+  const itemsFetch = vi.fn(async () => ({ items: [] }) as ThreadHistoryItemsFetchResponse);
+  render(<HydrationHarness model={hydrationModel([hidden, landing])} hydrator={hydrator} itemsFetch={itemsFetch} />);
+  openHydration();
+  hydraType("needle");
+
+  // The transcript's viewport scan and an auto-opened disclosure for the
+  // landed row stay local while the typing landing settles.
+  hydrator.requestItems([landing], "visible");
+  hydrator.requestItems([landing], "disclosure", true);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+  expect(fetchCalls).toEqual([]);
+
+  // An explicit disclosure on another row is a reader action and hydrates.
+  hydrator.requestItems([hidden], "disclosure", true);
+  await waitFor(() => expect(fetchCalls).toEqual([[hidden.position as ThreadItemPosition]]));
+  hydrator.close();
+});

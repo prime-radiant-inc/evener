@@ -548,7 +548,7 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
     const body = view.bodyFor(entry.item);
     if (body === undefined || body === entry.item) return entry;
     const layered = layerFullBody(entry.item, body);
-    return entry.kind === "intent" ? { ...entry, item: layered } : { ...entry, item: layered };
+    return { ...entry, item: layered } as ProjectedEntry;
   };
   const add = (
     entry: ProjectedEntry,

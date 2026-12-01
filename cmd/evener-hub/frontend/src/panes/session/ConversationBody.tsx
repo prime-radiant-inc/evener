@@ -584,6 +584,7 @@ function LiveConversationBody({
   const hubScope = transcriptCacheHubScope();
   const cachePort = transcriptCachePortInUse() ? currentTranscriptCachePort() : undefined;
   const cacheKey = incarnation === undefined ? undefined : outlineCacheKey(hubScope, ref, incarnation);
+  const requestedRefs = useMemo(() => [ref], [ref]);
   const threadId = model?.threadId;
   const itemsFetch = useCallback(
     async (positions: readonly ThreadItemPosition[]): Promise<ThreadHistoryItemsFetchResponse> => {
@@ -627,7 +628,7 @@ function LiveConversationBody({
     hubScope,
     cacheKey,
     incarnation,
-    requestedRefs: [ref],
+    requestedRefs,
     itemsFetch,
   });
   const pinHeader = useContext(ReaderHeaderPinContext);
