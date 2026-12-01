@@ -6,12 +6,13 @@
 // survives as detail, folded behind the surface's Technical details control.
 import { parseTimestampMs } from "./displayFormat";
 import { lifecycleStateClass } from "./lifecycle";
-import type { HostDiagnostic, OperationRecord } from "./types.gen";
+import type { HostDiagnostic, HostEntry, HostHealAction, HostRow, OperationRecord } from "./types.gen";
 
 export interface NormalizedHostDiagnostic {
   code: string;
   summary: string;
   detail: string | null;
+  heal: HostHealAction | null;
 }
 
 /** Prefixes an internal error picks up crossing Go package and shell
@@ -90,14 +91,15 @@ export function normalizeHostDiagnostic(
       code: diagnostic.code,
       summary: diagnostic.summary,
       detail,
+      heal: diagnostic.heal ?? null,
     };
   }
   const raw = message?.trim() ?? "";
   if (raw === "") return null;
   if (!looksLikeRawError(raw)) {
-    return { code: "unknown", summary: raw, detail: null };
+    return { code: "unknown", summary: raw, detail: null, heal: null };
   }
-  return { code: "unknown", summary: legacySummary(raw), detail: message ?? raw };
+  return { code: "unknown", summary: legacySummary(raw), detail: message ?? raw, heal: null };
 }
 
 /** resolveAttachDiagnostic picks the diagnostic to show for a detached host
@@ -176,4 +178,19 @@ export function operationShownInIncarnation(
     return false;
   }
   return true;
+}
+
+/** hostEntryWithEvenerPath builds a full HostEntry from a live HostRow with
+ * only `evenerPath` replaced, so the adopt-running-path heal never blanks
+ * user, key, config, address, or roots on web or mobile. */
+export function hostEntryWithEvenerPath(row: HostRow, targetPath: string): HostEntry {
+  return {
+    address: row.address ?? "",
+    user: row.user ?? "",
+    keyPath: row.keyPath ?? "",
+    evenerPath: targetPath,
+    configPath: row.configPath ?? "",
+    addr: row.addr ?? "",
+    roots: row.roots ?? [],
+  };
 }

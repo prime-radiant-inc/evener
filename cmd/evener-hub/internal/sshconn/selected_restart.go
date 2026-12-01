@@ -54,11 +54,11 @@ func (m *Manager) selectedRestartIntentUsing(ctx context.Context, host hostreg.H
 }
 
 func selectedRelaunch(owner selectedOwner) string {
-	return ownerContext(owner.cwd, owner.env) + relaunchCommand(owner.argv, owner.logPath)
+	return ownerContext(owner.cwd, owner.env) + relaunchCommand(owner.launchArguments(), owner.logPath)
 }
 
 func (m *Manager) selectedRelaunchTarget(ctx context.Context, host hostreg.Host, owner selectedOwner) (string, error) {
-	executable := owner.argv[0]
+	executable := owner.launchArguments()[0]
 	if !path.IsAbs(executable) && strings.Contains(executable, "/") {
 		executable = owner.cwd + "/" + executable
 	}
@@ -175,7 +175,7 @@ func (m *Manager) checkSelectedReplacement(ctx context.Context, host hostreg.Hos
 		}
 		return env, m.checkOwnerConfig(ctx, host, owner.launchArguments(), owner.cwd, env, owner.report)
 	}
-	return owner.env, m.checkOwnerConfig(ctx, host, owner.argv, owner.cwd, owner.env, owner.report)
+	return owner.env, m.checkOwnerConfig(ctx, host, owner.launchArguments(), owner.cwd, owner.env, owner.report)
 }
 
 func (m *Manager) recoverSelectedRestart(ctx context.Context, host hostreg.Host, facts Preflight, pending pendingRestartState) error {
@@ -303,7 +303,7 @@ func (m *Manager) recoverSelectedRestartWithStart(ctx context.Context, host host
 			return started, fmt.Errorf("%w: stopped launch now supervised", errOwnerEvidence)
 		}
 	} else {
-		sup, _, err := m.supervisorForOwner(ctx, host, "0", prior.argv, prior.cwd, prior.env, prior.report)
+		sup, _, err := m.supervisorForOwner(ctx, host, "0", prior.launchArguments(), prior.cwd, prior.env, prior.report)
 		if err != nil {
 			return started, err
 		}

@@ -51,7 +51,7 @@ export interface ToolSummaryContext {
 }
 
 /** The parts of a step its summary reads. */
-export type ToolStep = Pick<ItemModel, "toolName" | "argumentsJSON" | "output" | "raw" | "description">;
+export type ToolStep = Pick<ItemModel, "toolName" | "argumentsJSON" | "output" | "raw" | "description" | "outlineMeta">;
 
 /** The family a run's summary counts a step under. */
 export type ToolFamily =
@@ -82,9 +82,17 @@ export function filePathOf(args: Record<string, unknown>): string | undefined {
   return str(args, "file_path") ?? str(args, "path");
 }
 
+// Tools whose arguments name exactly one file. An outlined row's stripped
+// arguments leave the indexed summary target in their place, so the same
+// reading of the step survives the strip.
+const SINGLE_FILE_TOOL_NAMES = new Set(["edit_file", "read_file", "write_file"]);
+
 /** The file a step read, wrote or edited. */
-export function filePathArg(step: Pick<ToolStep, "argumentsJSON">): string | undefined {
-  return filePathOf(parseArgs(step.argumentsJSON));
+export function filePathArg(step: Pick<ToolStep, "argumentsJSON" | "outlineMeta" | "toolName">): string | undefined {
+  const path = filePathOf(parseArgs(step.argumentsJSON));
+  if (path !== undefined) return path;
+  if (step.toolName === undefined || !SINGLE_FILE_TOOL_NAMES.has(step.toolName)) return undefined;
+  return step.outlineMeta?.summaryTarget;
 }
 
 /** "Read agent/tree.go · lines 1-40", "Read <file>" for an image or a

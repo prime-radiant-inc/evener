@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 )
 
 // planTestHost is the configured host the plan tests plan against.
@@ -852,4 +853,110 @@ func TestHostPlanCarriesTheProbedProcessStartTimePrecisely(t *testing.T) {
 	if !parsed.Equal(start) {
 		t.Fatalf("parsed runningProcessStartTime = %v, want %v", parsed, start)
 	}
+}
+
+func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
+	newPlanManager := func(t *testing.T, host hostreg.Host, seams planSeams) (*hubHostManager, *hostops.Store) {
+		t.Helper()
+		configPath := filepath.Join(t.TempDir(), "hub.toml")
+		if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{host})), 0o600); err != nil {
+			t.Fatalf("write hub.toml: %v", err)
+		}
+		m, store, _ := planTestManager(t, configPath, []hostreg.Host{host}, seams)
+		return m, store
+	}
+
+	t.Run("deploy-disabled refuses early with terminal diagnostic", func(t *testing.T) {
+		m, _ := newPlanManager(t, planTestHost(), planSeams{})
+		m.cfg.deployDisabled = func() bool { return true }
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil {
+			t.Fatalf("Plan = (%+v, %v), want no-token", res, err)
+		}
+		if res.StaleFacts.Reason != appwire.HostPlanReasonDeployDisabled || !res.Terminal {
+			t.Fatalf("no-token = %+v, want terminal deploy-disabled", res.HostPlanNoToken)
+		}
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeDeployDisabled {
+			t.Fatalf("diagnostic = %+v, want deploy-disabled", res.Diagnostic)
+		}
+	})
+
+	t.Run("controller on-disk drift refuses own-executable push with restart-controller heal", func(t *testing.T) {
+		m, _ := newPlanManager(t, planTestHost(), planSeams{})
+		m.cfg.pushesOwnExecutable = func() bool { return true }
+		m.cfg.controllerRestartPending = func() bool { return true }
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil {
+			t.Fatalf("Plan = (%+v, %v), want no-token", res, err)
+		}
+		if res.StaleFacts.Reason != appwire.HostPlanReasonControllerRestartRequired || res.Terminal {
+			t.Fatalf("no-token = %+v, want healable controller-restart-required", res.HostPlanNoToken)
+		}
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeControllerRestartRequired ||
+			res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindRestartController {
+			t.Fatalf("diagnostic = %+v, want controller-restart-required + restart-controller heal", res.Diagnostic)
+		}
+
+		// Explicit -deploy-binary (pushesOwnExecutable == false) is not blocked by controller disk drift.
+		m.cfg.pushesOwnExecutable = func() bool { return false }
+		okRes, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || okRes.HostPlanPlanned == nil {
+			t.Fatalf("Plan(explicit source) = (%+v, %v), want planned", okRes, err)
+		}
+	})
+
+	t.Run("explicit mismatched deploy source refuses cross-platform-no-source instead of published channel", func(t *testing.T) {
+		m, _ := newPlanManager(t, planTestHost(), planSeams{})
+		m.cfg.willPush = func(sshconn.Preflight) bool { return false }
+		m.cfg.hasExplicitSource = func() bool { return true }
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil {
+			t.Fatalf("Plan = (%+v, %v), want no-token", res, err)
+		}
+		if res.StaleFacts.Reason != appwire.HostPlanReasonCrossPlatformNoSource || !res.Terminal {
+			t.Fatalf("no-token = %+v, want terminal cross-platform-no-source", res.HostPlanNoToken)
+		}
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeCrossPlatformNoSource {
+			t.Fatalf("diagnostic = %+v, want cross-platform-no-source", res.Diagnostic)
+		}
+	})
+
+	t.Run("detached host with retained old-remote-binary attach diagnostic refuses with upgrade-legacy-binary heal and zero dials", func(t *testing.T) {
+		factsCalled := false
+		host := planTestHost()
+		m, _ := newPlanManager(t, host, planSeams{
+			facts: func(context.Context, hostreg.Host) (hubcore.HostPlanFacts, error) {
+				factsCalled = true
+				return planTestFacts(host), nil
+			},
+		})
+		m.cfg.clientIfAttached = func(string) (*appwire.Client, bool) { return nil, false }
+		m.cfg.state.observe(sshconn.Event{
+			Host: "m4",
+			Kind: sshconn.EventFailed,
+			Err:  fmt.Errorf("%w: unexpected arguments: endpoint", sshconn.ErrEndpointMigration),
+		})
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil {
+			t.Fatalf("Plan = (%+v, %v), want no-token", res, err)
+		}
+		if factsCalled {
+			t.Fatal("Plan dialed facts for a detached host with a retained old-remote-binary diagnostic")
+		}
+		if res.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration || res.StaleFacts.Attached || res.Terminal {
+			t.Fatalf("no-token = %+v, want detached healable endpoint-migration", res.HostPlanNoToken)
+		}
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary ||
+			res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindUpgradeLegacyBinary {
+			t.Fatalf("diagnostic = %+v, want old-remote-binary + upgrade-legacy-binary", res.Diagnostic)
+		}
+
+		// Retiring that generation drops the stale pre-edit diagnostic.
+		entry, _ := m.cfg.hosts.Get("m4")
+		m.cfg.state.retire("m4", entry.Generation)
+		afterEdit, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || afterEdit.HostPlanNoToken == nil || afterEdit.StaleFacts.Reason != appwire.HostPlanReasonUnattached {
+			t.Fatalf("Plan(after retire) = (%+v, %v), want unattached", afterEdit, err)
+		}
+	})
 }

@@ -184,12 +184,12 @@ func TestRemoteHubSourceItemCandidatesFromReadPaginates(t *testing.T) {
 	}
 }
 
-// A remote page the hub returned in full can still be continued: the hub's size
-// packer mints a cursor from the returned identity when it drops the oldest
-// selected items, and that continuation must be served from the retained page
-// instead of failing as stale.
-func TestRemoteHubSourceCompletePageContinuationServedLocally(t *testing.T) {
-	source, calls := newScriptedRemote(t, "host", func(_ string, params json.RawMessage) scriptedReply {
+// completeItemPageHandler answers every turns/list with the same complete
+// three-item page, and fails a request that names a continuation cursor: a
+// complete page's continuation never reaches the remote.
+func completeItemPageHandler(t *testing.T) func(string, json.RawMessage) scriptedReply {
+	t.Helper()
+	return func(_ string, params json.RawMessage) scriptedReply {
 		var remote appwire.ThreadTurnsListParams
 		if err := json.Unmarshal(params, &remote); err != nil {
 			t.Errorf("decode turns params: %v", err)
@@ -198,8 +198,14 @@ func TestRemoteHubSourceCompletePageContinuationServedLocally(t *testing.T) {
 			t.Errorf("complete-page continuation reached the remote with cursor %q", remote.Cursor)
 		}
 		return scriptedReply{result: itemPageWithPositions("", 1, 2, 3)}
-	})
+	}
+}
 
+// completePageDroppedBoundaryCursor reads the complete page source serves and
+// mints the controller cursor the hub's packer would mint at the retained
+// boundary after dropping the oldest selected item.
+func completePageDroppedBoundaryCursor(t *testing.T, source *RemoteHubSource) string {
+	t.Helper()
 	first, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{Ref: "host:t1", ItemsView: "fragment"})
 	if err != nil {
 		t.Fatalf("complete first page: %v", err)
@@ -207,13 +213,17 @@ func TestRemoteHubSourceCompletePageContinuationServedLocally(t *testing.T) {
 	if !first.Exhausted || first.Candidates.OlderCursor != "" {
 		t.Fatalf("complete first page = %+v, want exhaustion with no cursor", first)
 	}
-	// The hub's packer drops the oldest selected items for size and re-mints a
-	// controller cursor at the retained boundary.
 	cursor, err := appitempaging.EncodeCursor(first.Identity, first.Candidates.Candidates[1].Position)
 	if err != nil {
 		t.Fatalf("encode dropped-boundary cursor: %v", err)
 	}
+	return cursor
+}
 
+// assertCompletePageContinuationServedLocally continues cursor and asserts it
+// serves the dropped oldest item, is exhausted, and added no remote call.
+func assertCompletePageContinuationServedLocally(t *testing.T, source *RemoteHubSource, cursor string, calls func() []remoteCall) {
+	t.Helper()
 	continuation, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
 		Ref:       "host:t1",
 		Cursor:    cursor,
@@ -228,15 +238,103 @@ func TestRemoteHubSourceCompletePageContinuationServedLocally(t *testing.T) {
 	if !continuation.Exhausted || continuation.Candidates.OlderCursor != "" {
 		t.Fatalf("continuation = %+v, want exhaustion after the retained page", continuation)
 	}
-	turnsCalls := 0
-	for _, call := range calls() {
-		if call.method == appwire.MethodThreadTurnsList {
-			turnsCalls++
+	if sent := wireCalls(calls()); len(sent) != 1 || sent[0].method != appwire.MethodThreadTurnsList {
+		t.Fatalf("wire calls = %+v, want the first page's turns/list only", sent)
+	}
+}
+
+// An incomplete page still needs its host: the continuation forwards the
+// retained remote cursor, so a detached host reports the typed unavailable
+// error instead of a page, and the fallback dialer never runs.
+func TestRemoteHubSourceIncompletePageContinuationWhileDetachedIsUnavailable(t *testing.T) {
+	remoteCursor := remoteItemCursor(t, 8)
+	client, _ := newScriptedClient(t, func(string, json.RawMessage) scriptedReply {
+		return scriptedReply{result: itemPageWithPositions(remoteCursor, 8, 9)}
+	})
+	attached := true
+	var dials atomic.Int64
+	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
+		dials.Add(1)
+		return nil, errors.New("the fallback dialer must not run")
+	})
+	source.SetHostClientIfAttached(func(string) (*appwire.Client, bool) {
+		if !attached {
+			return nil, false
 		}
+		return client, true
+	})
+
+	first, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{Ref: "host:t1", ItemsView: "fragment"})
+	if err != nil {
+		t.Fatalf("first page: %v", err)
 	}
-	if turnsCalls != 1 {
-		t.Fatalf("remote turns/list calls = %d, want exactly the first page", turnsCalls)
+	if first.Exhausted || first.Candidates.OlderCursor == "" {
+		t.Fatalf("first page = %+v, want a continuation cursor", first)
 	}
+	attached = false
+
+	_, err = source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
+		Ref:       "host:t1",
+		Cursor:    first.Candidates.OlderCursor,
+		ItemsView: "fragment",
+	})
+	assertSessionUnavailableForHost(t, "detached incomplete-page continuation", "host", err)
+	if got := dials.Load(); got != 0 {
+		t.Fatalf("fallback dialer ran %d times, want 0", got)
+	}
+}
+
+// A complete item page retained for one view does not answer an outline
+// continuation: the outline projection is stateless, so its cursor is
+// resolved on the attachment, never against the retained item window.
+func TestRemoteHubSourceOutlineContinuationIgnoresRetainedCompletePage(t *testing.T) {
+	source, calls := newScriptedRemote(t, "host", completeItemPageHandler(t))
+	cursor := completePageDroppedBoundaryCursor(t, source)
+
+	if _, err := source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
+		Ref:       "host:t1",
+		Cursor:    cursor,
+		ItemsView: appwire.ItemsViewOutline,
+	}); !appwire.IsOutlineUnsupported(err) {
+		t.Fatalf("outline continuation = %v, want outline unsupported", err)
+	}
+	if sent := wireCalls(calls()); len(sent) != 1 || sent[0].method != appwire.MethodThreadTurnsList {
+		t.Fatalf("wire calls = %+v, want the first page's turns/list only", sent)
+	}
+}
+
+// A remote page the hub returned in full can still be continued: the hub's size
+// packer mints a cursor from the returned identity when it drops the oldest
+// selected items, and that continuation must be served from the retained page
+// instead of failing as stale.
+func TestRemoteHubSourceCompletePageContinuationServedLocally(t *testing.T) {
+	source, calls := newScriptedRemote(t, "host", completeItemPageHandler(t))
+	cursor := completePageDroppedBoundaryCursor(t, source)
+	assertCompletePageContinuationServedLocally(t, source, cursor, calls)
+}
+
+// A complete page is answered from the retained window alone, so its
+// continuation keeps working after the host detaches: the page was already read
+// and nothing about serving it needs a connection. Resolving a client first
+// turned a retained page into SessionUnavailable the moment the SSH channel
+// dropped (#8069).
+func TestRemoteHubSourceCompletePageContinuationServedWhileDetached(t *testing.T) {
+	client, calls := newScriptedClient(t, completeItemPageHandler(t))
+	attached := true
+	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
+		t.Error("a retained complete page must not dial its host")
+		return nil, errors.New("unreachable")
+	})
+	source.SetHostClientIfAttached(func(string) (*appwire.Client, bool) {
+		if !attached {
+			return nil, false
+		}
+		return client, true
+	})
+
+	cursor := completePageDroppedBoundaryCursor(t, source)
+	attached = false
+	assertCompletePageContinuationServedLocally(t, source, cursor, calls)
 }
 
 // A fresh read of a thread whose transcript did not shrink must reuse the

@@ -3151,6 +3151,9 @@ export class TranscriptRepository {
 
   #row(item: ItemModel): TranscriptItemRow<CachedSessionItem> | undefined {
     if (!item.transcriptKey || !item.position) return undefined;
+    // A live ephemeral flush row is re-delivered by every read and never
+    // durable; a read advancing the snapshot supersedes its displayed copy.
+    if (item.ephemeralFlush === true) return undefined;
     return {
       historyKey: this.#binding.historyKey,
       transcriptKey: item.transcriptKey,

@@ -144,6 +144,18 @@ type Options struct {
 	// (ErrDeployUnstamped).
 	OwnExecutable bool
 
+	// OwnExecutableDrifted reports whether the exact canonical file that
+	// OwnExecutable will stage during push has drifted from the running
+	// controller, allowing Plan to judge the staged artifact independently of
+	// symlink-repointed launch entrypoints.
+	OwnExecutableDrifted func() bool
+
+	// DeployArtifactTarget reads the current GOOS/GOARCH of a fixed artifact
+	// supplied through BuildBinary (an operator's -deploy-binary) at plan time,
+	// so replacing the artifact on disk takes effect without restarting the
+	// controller. Ignored for OwnExecutable and BuildSource.
+	DeployArtifactTarget func() (goos, goarch string)
+
 	// DeployDisabled, when set, turns deploying off for this whole Manager: no
 	// push and no installer fallback, so a release or snapshot controller cannot
 	// quietly install a published artifact on a host either. canDeploy reports
@@ -1691,6 +1703,26 @@ func (m *Manager) deploymentRecorderWithSpec(name string, intent pendingRestartS
 // turned off (--no-deploy), so every deploy path enforces the same policy.
 func (m *Manager) DeployDisabled() bool {
 	return m != nil && m.opts.DeployDisabled
+}
+
+// PushesOwnExecutable reports whether this manager's selected deploy source is
+// the controller's own running executable, whose on-disk drift blocks push
+// plans until the controller restarts.
+func (m *Manager) PushesOwnExecutable() bool {
+	return m != nil && m.ownExecutableIsStagingPath()
+}
+
+// OwnExecutableDrifted reports whether the exact canonical executable that
+// push will stage has drifted from the running controller.
+func (m *Manager) OwnExecutableDrifted() bool {
+	return m != nil && m.opts.OwnExecutableDrifted != nil && m.opts.OwnExecutableDrifted()
+}
+
+// HasExplicitDeploySource reports whether an operator explicitly pinned a
+// deploy source (-deploy-binary or -build-source), so a target mismatch
+// refuses terminally rather than silently falling back to a published channel.
+func (m *Manager) HasExplicitDeploySource() bool {
+	return m != nil && (strings.TrimSpace(m.opts.BuildSource) != "" || (m.opts.BuildBinary != nil && !m.opts.OwnExecutable))
 }
 
 // recordDeploymentWithSpec records a write at the boundary. A skipOwnerProbe
