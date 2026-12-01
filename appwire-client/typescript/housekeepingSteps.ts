@@ -19,11 +19,12 @@
 // here.
 
 import type { ItemModel } from "./model";
+import { isPlainObject } from "./plainObject";
 import type { StepWords } from "./stepWords";
 import { capitalized, parseArgs, str } from "./toolCallText";
 
 /** The parts of a housekeeping step its words read. */
-export type HousekeepingStep = Pick<ItemModel, "argumentsJSON" | "output">;
+export type HousekeepingStep = Pick<ItemModel, "argumentsJSON" | "output" | "raw">;
 
 type StepArgs = Pick<HousekeepingStep, "argumentsJSON">;
 
@@ -36,15 +37,31 @@ interface HousekeepingTool {
   action: string;
   actionFor?: (step: HousekeepingStep) => string | undefined;
   words: (step: HousekeepingStep, did: string) => StepWords;
-  progress: (step: StepArgs) => string;
+  progress: (step: HousekeepingStep) => string;
 }
 
-// Whether a notes_agent_set call cleared the note: an empty note. Only
-// arguments that are here can say so; a step without them (a summary-only
-// row, or a running call the hub sent none for) reads as the tool's usual
-// action, in its step, run and running lines alike.
-const noteCleared = (step: StepArgs) =>
-  step.argumentsJSON !== undefined && (str(parseArgs(step.argumentsJSON), "note") ?? "").trim() === "";
+/**
+ * The agent's stored whiteboard, when a result carried one: the tool's State
+ * (`{"agentNote": stored}`, agent/session_tools_notes.go), which is also the
+ * value the Notes panel shows. Undefined when the row carries no state or it
+ * is not this tool's shape.
+ */
+export function storedAgentNote(raw: unknown): string | undefined {
+  return isPlainObject(raw) ? str(raw, "agentNote") : undefined;
+}
+
+// Whether a notes_agent_set call cleared the note: the note it left is empty.
+// The call's own `note` decides when it carried one; the schema declares it a
+// string, so a wrong-typed or missing `note` is a call the registry rejected
+// before the tool ran, which cleared nothing and can't say. A row without
+// arguments (a result-only item, or a running call the hub sent none for) reads
+// the stored note the result carried instead; with neither, it reads as the
+// tool's usual action, in its step, run and running lines alike.
+const noteCleared = (step: HousekeepingStep) => {
+  const note =
+    step.argumentsJSON !== undefined ? str(parseArgs(step.argumentsJSON), "note") : storedAgentNote(step.raw);
+  return note !== undefined && note.trim() === "";
+};
 
 // A link is named by its label, else its URL.
 const linkName = (step: StepArgs) => {
@@ -196,6 +213,6 @@ export function housekeepingWords(step: Pick<ItemModel, "toolName"> & Housekeepi
 }
 
 /** What a running housekeeping step is doing; undefined for any other tool. */
-export function housekeepingProgress(step: Pick<ItemModel, "toolName" | "argumentsJSON">): string | undefined {
+export function housekeepingProgress(step: Pick<ItemModel, "toolName"> & HousekeepingStep): string | undefined {
   return housekeepingTool(step.toolName)?.progress(step);
 }

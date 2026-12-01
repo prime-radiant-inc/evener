@@ -465,8 +465,14 @@ function partOf(step: RunStep): { key: string; family: ToolFamily; phrase: strin
 	const family = toolFamily(label);
 	if (family === "tool") {
 		// A housekeeping call's phrase follows what the call did, so a call that
-		// cleared a note is a part apart from calls that set one.
-		const action = housekeepingAction(label, { argumentsJSON: step.detail.arguments, output: step.detail.output });
+		// cleared a note is a part apart from calls that set one. A row whose
+		// arguments were not retained reads the stored note its result carried,
+		// as the step's own line does.
+		const action = housekeepingAction(label, {
+			argumentsJSON: step.detail.arguments,
+			output: step.detail.output,
+			raw: step.detail.agentNote === undefined ? undefined : { agentNote: step.detail.agentNote },
+		});
 		if (action !== undefined) return { key: `tool:${action}`, family, phrase: action };
 		const name = words(label) || "a tool";
 		return { key: `tool:${name}`, family, phrase: `used ${name}` };

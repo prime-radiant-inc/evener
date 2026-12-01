@@ -15,7 +15,7 @@
 // when it disagrees with the row or the row has none.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { clip, isPlainObject, parseArgs, prettyJSON, str } from "@evener/appwire-client";
+import { clip, parseArgs, prettyJSON, storedAgentNote, str } from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { hasNoteText } from "../../chrome/NotesPanel";
@@ -48,14 +48,9 @@ interface NotesParts {
   hasBody: boolean;
 }
 
-// The stored note, when the result carried the tool's own state object.
-function storedNote(raw: unknown): string | undefined {
-  return isPlainObject(raw) ? str(raw, "agentNote") : undefined;
-}
-
 function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "raw">): NotesParts {
   const args = parseArgs(item.argumentsJSON);
-  const rawNote = storedNote(item.raw);
+  const rawNote = storedAgentNote(item.raw);
   const argNote = str(args, "note");
   const noteKnown = rawNote !== undefined || argNote !== undefined;
   const note = rawNote ?? argNote ?? "";

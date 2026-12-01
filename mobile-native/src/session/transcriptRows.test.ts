@@ -529,6 +529,18 @@ describe("a run's one line", () => {
 		]);
 	});
 
+	// A row whose call's arguments were not retained still says what it did:
+	// the stored note the result carried tells a clear from a set, as the
+	// step's own line does.
+	it("says a result-only note clear apart from a set", () => {
+		const resultOnly = (id: string, agentNote: string) =>
+			step(id, "notes_agent_set", { detail: { agentNote, output: "Agent note recorded." } });
+		expect(runSummary([resultOnly("a", ""), resultOnly("b", "Drain first.")]).parts.map((part) => part.text)).toEqual([
+			"cleared its note once",
+			"updated its note once",
+		]);
+	});
+
 	// At Intent a settled step with a rationale keeps its words but not its
 	// arguments or output (projectedRows' intentRow), so a run can't tell a
 	// clear from a set: it says what the tool usually does, never a clear.

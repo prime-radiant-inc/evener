@@ -430,6 +430,18 @@ describe("projectedRow — item entries", () => {
 		expect(tasks("shell")).not.toHaveProperty("detail.tasks");
 	});
 
+	// The stored whiteboard a notes_agent_set result returned, so a run's line
+	// can tell a clear from a set when the call's arguments were not retained.
+	it("carries a notes_agent_set call's stored whiteboard on its detail", () => {
+		const stored = (toolName: string) =>
+			projectedRow(
+				itemEntry(item({ type: "commandExecution", toolName, raw: { agentNote: "" }, output: "Agent note recorded." })),
+			);
+		const row = stored("notes_agent_set");
+		expect(row?.kind === "activity" && row.detail.agentNote).toBe("");
+		expect(stored("notes_read")).not.toHaveProperty("detail.agentNote");
+	});
+
 	it("falls back to the description, then Tool, for a tool's label", () => {
 		expect(projectedRow(itemEntry(item({ type: "commandExecution", description: " List " })))).toMatchObject({
 			label: "List",

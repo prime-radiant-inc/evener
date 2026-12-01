@@ -81,3 +81,10 @@ unknown keys, or undecodable argument text. A cleared note keeps its one-line
 row and has no body unless one of those blocks renders - or the registry's
 repetition nudge does. A repeated identical update still shows that nudge below
 the note, so the step never hides the diagnostic.
+
+The row's words follow the note the call left. A call whose `note` the registry
+rejected (missing, or not a string) cleared nothing, so it reads as an update
+and its body shows the offending argument. A row whose call's arguments were not
+retained reads the stored note the result carried, so a whiteboard the call
+emptied still reads as cleared - in the step's line and in a run's line, on the
+web and the phone alike.
