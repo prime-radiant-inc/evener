@@ -226,3 +226,7 @@ on the controller. If the owner disconnects or the file changes during the
 transfer, the download stops. Ordinary reads still stop at 512 KiB. Native
 saves the attachment to its cache and opens the system share sheet from the
 Reader or a touch-and-hold on a transcript document chip.
+
+An owning hub that predates this method answers 501, even when its working
+preview carried every byte; the pane's Download help tells the reader that
+updating the hub on the session's host enables downloads.

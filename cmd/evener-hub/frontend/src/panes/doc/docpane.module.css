@@ -27,6 +27,10 @@
   composes: helpCaption from "../../styles/help.module.css";
 }
 
+.downloadHelp {
+  composes: helpCaption from "../../styles/help.module.css";
+}
+
 /* The file's own actions sit above its content at every width, including the
  * narrow stack layouts where PaneScaffold hides the header row. */
 .actions {

@@ -12,7 +12,7 @@ import {
   type FileReference,
   rebindFileReference,
 } from "@evener/appwire-client/docContent";
-import { type ReactNode, useLayoutEffect, useState } from "react";
+import { type ReactNode, useId, useLayoutEffect, useState } from "react";
 import { iPhoneHost, tellIPhoneHost } from "../../shell/iPhoneHost";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { usePaneVisible } from "../../shell/paneVisibility";
@@ -47,6 +47,7 @@ const CLASS = {
   notice: requireClass(styles.notice, "docpane.module.css", "notice"),
   noticeText: requireClass(styles.noticeText, "docpane.module.css", "noticeText"),
   actions: requireClass(styles.actions, "docpane.module.css", "actions"),
+  downloadHelp: requireClass(styles.downloadHelp, "docpane.module.css", "downloadHelp"),
 };
 
 const ERROR_COPY: Record<DocFileErrorKind, { title: string; hint: string }> = {
@@ -72,14 +73,6 @@ function downloadDocument(url: string, filename: string): void {
   anchor.remove();
 }
 
-function DownloadButton({ url, filename, testId }: { url: string; filename: string; testId: string }) {
-  return (
-    <Button variant="secondary" size="sm" data-testid={testId} onClick={() => downloadDocument(url, filename)}>
-      Download
-    </Button>
-  );
-}
-
 type DocView = "rendered" | "raw";
 
 function DocActions({
@@ -87,12 +80,15 @@ function DocActions({
   filename,
   view,
   onViewChange,
+  remote,
 }: {
   downloadURL: string;
   filename: string;
   view?: DocView;
   onViewChange?: (view: DocView) => void;
+  remote: boolean;
 }) {
+  const downloadHelpId = useId();
   return (
     <div className={CLASS.actions} data-testid="doc-actions">
       {view !== undefined && onViewChange !== undefined && (
@@ -108,12 +104,27 @@ function DocActions({
           onChange={onViewChange}
         />
       )}
-      <DownloadButton url={downloadURL} filename={filename} testId="doc-download" />
+      <Button
+        variant="secondary"
+        size="sm"
+        data-testid="doc-download"
+        aria-describedby={remote ? downloadHelpId : undefined}
+        onClick={() => downloadDocument(downloadURL, filename)}
+      >
+        Download
+      </Button>
+      {remote && (
+        <span className={CLASS.downloadHelp} id={downloadHelpId}>
+          Updating the hub on this session's host enables downloads.
+        </span>
+      )}
     </div>
   );
 }
 
-function DocFileView({ content, path, downloadURL }: { content: DocFileContent; path: string; downloadURL: string }) {
+type DocFileViewProps = { content: DocFileContent; path: string; downloadURL: string; remote: boolean };
+
+function DocFileView({ content, path, downloadURL, remote }: DocFileViewProps) {
   // Rendered | Raw belongs to a format this pane renders as prose. The mode is
   // local to this document view, so a different file starts rendered while a
   // same-file refresh keeps the reader's choice.
@@ -126,6 +137,7 @@ function DocFileView({ content, path, downloadURL }: { content: DocFileContent; 
         filename={filenameOf(path)}
         view={markdown ? view : undefined}
         onViewChange={markdown ? setView : undefined}
+        remote={remote}
       />
       {content.truncated && (
         <div className={CLASS.notice} data-testid="doc-truncated-notice">
@@ -190,7 +202,7 @@ function BoundDocument({
   if (params.kind === "image" && read.imageGeneration) {
     body = (
       <>
-        <DocActions downloadURL={downloadURL} filename={filenameOf(reference.path)} />
+        <DocActions downloadURL={downloadURL} filename={filenameOf(reference.path)} remote={!local} />
         <DocImageView
           key={JSON.stringify([params.session, reference])}
           path={reference.path}
@@ -199,7 +211,7 @@ function BoundDocument({
       </>
     );
   } else if (read.content)
-    body = <DocFileView content={read.content} path={reference.path} downloadURL={downloadURL} />;
+    body = <DocFileView content={read.content} path={reference.path} downloadURL={downloadURL} remote={!local} />;
   else if (read.errorKind) {
     const copy = ERROR_COPY[read.errorKind];
     body =

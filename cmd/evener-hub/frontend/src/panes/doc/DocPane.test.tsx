@@ -934,6 +934,7 @@ test("a local binary file offers one whole-file download above its content", asy
   expect(await screen.findByTestId("empty-state")).toBeTruthy();
   const buttons = screen.getAllByRole("button", { name: "Download" });
   expect(buttons).toHaveLength(1);
+  expect(buttons[0]?.hasAttribute("aria-describedby")).toBe(false);
   const anchors = captureDownloadAnchors();
 
   fireEvent.click(buttons[0] as HTMLElement);
@@ -969,6 +970,32 @@ test("a host-qualified binary preview downloads through its owning host", async 
 
   expect(anchors).toHaveLength(1);
   expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/blob.bin", "blob.bin");
+});
+
+// A remote session's Download depends on the owning host serving whole files.
+// The visible caption is the button's own description, so a touch user reads
+// the same guidance a pointer user would get from hover.
+test("a remote download's visible help describes its owning-host requirement without another read", async () => {
+  const source = "# Heading\n\nbody";
+  respond(source);
+  const { container } = renderDoc("docs/README.md");
+  await screen.findByRole("heading", { name: "Heading" });
+  const reads = requests.length;
+
+  const button = screen.getByRole("button", { name: "Download" });
+  const help = document.getElementById(button.getAttribute("aria-describedby") ?? "");
+  expect(help).not.toBeNull();
+  expect(help?.textContent?.trim()).not.toBe("");
+  expect(help?.hasAttribute("aria-hidden")).toBe(false);
+  expect(screen.getByTestId("doc-actions").contains(help)).toBe(true);
+
+  await userEvent.click(screen.getByRole("radio", { name: "Raw" }));
+  expect(container.querySelector("pre")?.textContent).toBe(source);
+  const anchors = captureDownloadAnchors();
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/docs/README.md", "README.md");
+  expect(requests).toHaveLength(reads);
 });
 
 test("markdown keeps one whole-file download above the content in both modes", async () => {
