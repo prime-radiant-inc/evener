@@ -91,11 +91,15 @@ export function WriteFileBody({ item }: ToolRenderProps) {
 // disk. Missing or unsettled input keeps the receipt body; empty source is
 // marked; over-budget source clips visibly.
 export function WriteFileSourceBody({ item, live }: ToolRenderProps) {
-  const content = str(parseArgs(item.argumentsJSON), "content");
-  if (content === undefined || live || isInProgressStatus(item.status) || hasItemFailure(item)) {
+  if (live || isInProgressStatus(item.status) || hasItemFailure(item)) {
     return <WriteFileBody item={item} live={live} />;
   }
+  const content = str(parseArgs(item.argumentsJSON), "content");
+  if (content === undefined) return <WriteFileBody item={item} live={live} />;
   if (content === "") return <div data-empty-source="">Empty file</div>;
-  const preview = clipCodePoints(content, TOOL_BODY_MAX_CHARS);
+  // N code points span at most 2N UTF-16 units, so one unit past that bound
+  // already proves overflow; clipping the whole source would walk every code
+  // point of a huge write to show only the first N.
+  const preview = clipCodePoints(content.slice(0, 2 * TOOL_BODY_MAX_CHARS + 1), TOOL_BODY_MAX_CHARS);
   return <CodeBlock text={preview} copyText={content} copyLabel="Copy source" fold={false} />;
 }

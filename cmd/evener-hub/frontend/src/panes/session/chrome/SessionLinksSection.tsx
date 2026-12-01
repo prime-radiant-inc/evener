@@ -204,7 +204,10 @@ export function SessionLinksSection({
       );
     }
 
-    const reference = isFileHref(entry.url) ? fileBesideReference(fileURLToPath(entry.url), model.cwd) : undefined;
+    const reference =
+      sourcePaneId !== undefined && isFileHref(entry.url)
+        ? fileBesideReference(fileURLToPath(entry.url), model.cwd)
+        : undefined;
     const fileAction =
       sourcePaneId !== undefined && reference !== undefined ? (
         <FileOpenBesideButton reference={reference} sessionRef={sessionRef} sourcePaneId={sourcePaneId} />

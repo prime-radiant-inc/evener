@@ -1,9 +1,11 @@
 import type { ItemModel } from "@evener/appwire-client";
 import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { render, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { expect, test, vi } from "vitest";
 import rawDiffStyles from "../../../../widgets/diffblock/diffblock.module.css";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { clipCodePoints } from "../clipCodePoints";
 import { toolRendererFor } from "../toolRenderers";
 import "./editTools";
 
@@ -246,6 +248,58 @@ test("write_file: source past the inline budget is clipped visibly without split
   );
 
   expect(boundaryContainer.querySelector("pre code")?.textContent).toBe(`${"a".repeat(7_999)}🦊…`);
+});
+
+test("write_file: an all-astral source is shown whole at the budget and clipped one code point past it", () => {
+  const Body = toolRendererFor("write_file").body!;
+  const renderSource = (content: string) =>
+    render(
+      <Body
+        item={item({
+          toolName: "write_file",
+          argumentsJSON: JSON.stringify({ file_path: "long.txt", content }),
+          output: "wrote long.txt",
+          status: "completed",
+        })}
+        live={false}
+      />,
+    );
+
+  // 8,000 code points occupy exactly 16,000 UTF-16 units: the largest prefix
+  // that is still at the budget, so it must come back verbatim.
+  const atBudget = "😀".repeat(8_000);
+  const exact = renderSource(atBudget);
+  expect(exact.container.querySelector("pre code")?.textContent).toBe(atBudget);
+  exact.unmount();
+
+  const overBudget = renderSource("😀".repeat(8_001));
+  expect(overBudget.container.querySelector("pre code")?.textContent).toBe(`${"😀".repeat(8_000)}…`);
+});
+
+test("write_file: mixed and unpaired Unicode previews as the full clip does, and Copy keeps every code unit", async () => {
+  const Body = toolRendererFor("write_file").body!;
+  // A lone high surrogate before the cutoff and an astral character straddling
+  // it: the bounded preview must match clipping the whole source.
+  const content = `${"🦊".repeat(3_999)}\uD83E${"🦊".repeat(4_001)}${"b".repeat(500)}`;
+  // user-event installs the clipboard stub; spy on that rather than a mock of
+  // our own (see CodeBlock's own copy test).
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText");
+  const { container } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "mixed.txt", content }),
+        output: "wrote mixed.txt",
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(container.querySelector("pre code")?.textContent).toBe(clipCodePoints(content, 8_000));
+  await user.click(screen.getByRole("button", { name: "Copy source" }));
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(content);
 });
 
 test("write_file: a long multiline source shows its first and last lines without a second reveal", () => {
