@@ -44,7 +44,7 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 	client := stack.dialRPC(ctx, t)
 	const text = "acp-hub-restart"
 	params := appwire.ThreadStartParams{Harness: "fixture", CWD: stack.workDir, ClientMutationID: "first-prompt", Input: []appwire.InputItem{{Type: "text", Text: text}}}
-	checkACPStartBeforeSignIn(t, ctx, client, state, params)
+	checkACPStartBeforeSignIn(ctx, t, client, state, params)
 	start := func() appwire.ThreadStartResponse {
 		t.Helper()
 		resp, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, params)
@@ -174,7 +174,7 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 
 // The caller retries the identical start after the host signs in, then replays
 // it after a hub restart. Only the typed refusal may release that key.
-func checkACPStartBeforeSignIn(t *testing.T, ctx context.Context, client *appwire.Client, state string, params appwire.ThreadStartParams) {
+func checkACPStartBeforeSignIn(ctx context.Context, t *testing.T, client *appwire.Client, state string, params appwire.ThreadStartParams) {
 	t.Helper()
 	const genericKey = "ambiguous-start"
 	refusal := filepath.Join(params.CWD, "session-new-error.json")
