@@ -984,20 +984,20 @@ during implementation (noted inline); this table is the one to trust.
 | **FormRow** | `{label: string; htmlFor?: string; help?: string; error?: string; children: ReactNode}` | The standard settings-field row: a label, the caller's control(s) in `children`, then a help line, or instead an `error` line (`role="alert"`, error-state styling). With `htmlFor` it renders `<label htmlFor>` naming the caller's own control, and the messages' ids are `${htmlFor}-help` / `${htmlFor}-error` for the caller to wire `aria-describedby`. Without `htmlFor` it is group mode, for several controls or a composite with no single labelable element (ModelCatalog, a CollectionEditor): the row is `role="group"` named by the label and described by its own help/error line. Not for Switch/RadioGroup, which carry their own visible label. |
 | **CollectionEditor** | `{label: string; items: readonly T[]; getKey; renderItem; removeLabel(item); onRemove(item); emptyMessage: string; inheritedItems?; addPlaceholder?; addButtonLabel?; renderAddField?; onAdd(value): CollectionAddResult \| Promise<…>}` (generic over `T`) | The add-row/remove-row list editor for settings lists. `items` is fully caller-owned; the widget owns only the add draft, inline error and busy state. `renderAddField({value, onChange, disabled})` replaces only the built-in text field: the widget still renders the Add submit beside it (disabled while the draft is blank or busy) and gives the field the row's free width, so the caller returns just its field and names it itself. The Add button bottom-aligns with the field, so a field may carry a visible label above it. `onAdd` gets the trimmed non-blank value and resolves `{ok: true}` (clears the field) or `{ok: false, error}` (keeps it, shows the error). `onRemove` fires immediately with no built-in confirm — gate it behind a ConfirmDialog. `inheritedItems` render below as grayed "(default)" rows with no remove button. |
 | **PathField** | `{value; onChange; kind?: "dir"\|"file"\|"outputFile" ("dir"); complete(prefix, includeFiles); directory?: {validatePath; createDirectory}; listRecents?; fallbackDir?; onPanelClose?; placeholder?; disabled?; ariaLabel?; id?}` (`directory` required unless `kind` is a file kind) | The closed state is the trigger: a control-shaped button showing the path (or `placeholder`, default "(default)") plus a chevron. `kind="dir"` opens the shared DirectoryPicker dialog; the file kinds open a completion popover that keeps literal-path entry. Wire-free: every filesystem operation is injected. Pass the field's name as `ariaLabel` so the accessible name says which field it is — see "Directory selection" below. |
-| **DirectoryPicker** | `{value: string; fallbackDir?; complete(prefix, includeFiles); listRecents?; validatePath(path, kind); createDirectory(path); onPick(path); onClose()}` | The one directory-selection dialog, normally reached through `PathField kind="dir"`. Browsing, typing and New folder change a local draft; only "Use this folder" commits, once, through `onPick`, and only a validated directory can be picked. Callers key it by the committed value. Full contract under "Directory selection" below. |
+| **DirectoryPicker** | `{value: string; fallbackDir?; complete(prefix, includeFiles); listRecents?; validatePath(path, kind); createDirectory(path); onPick(path); onClose()}` | The one directory-selection dialog, normally reached through `PathField kind="dir"`. Browsing, typing and New folder change a local draft; only "Use this folder" commits, once, through `onPick`, and only a validated directory can be picked. Callers key it by the committed value. In standalone mobile installs (`max-width: 899px` under `@media (display-mode: standalone)`), `.panel` anchors inside the `100dvh` `.scrim` via `position: absolute` while reserving `env(safe-area-inset-top, 0px)`, horizontal safe gutters, and `var(--keyboard-inset, 0px)`. Full contract under "Directory selection" below. |
 | **ModelCatalog** (+ **ModelCatalogPanel**) | `{value: string; onChange(qualified); loadCatalog(): Promise<ModelCatalog>; revision?; onPickEntry?(entry); emptyLabel? ("(default)")}`; panel: `{loading; error; catalog; value; onPick(entry); variant?: "default"\|"sheet"}` | The rich model picker. `value` is a qualified `"provider/model"` or `""` for the harness default; `loadCatalog` is injected, so the widget is wire-free. The closed chip is the trigger and opens the panel in a Popover: an ARIA 1.2 combobox whose focus never leaves the search input, over one list of Recent, provider groups, and a dim line per unreachable provider. `ModelCatalogPanel` is the content alone, for a caller with its own trigger; `variant="sheet"` is the mobile bottom-sheet form (no search input, 48px rows). `ModelCatalog` is also the exported catalog shape type. |
 | **Dropzone** | `{children: ReactNode; onFiles(files: File[]); disabled?}` | A generic drag-and-drop file target around `children`: calls `onFiles` with every dropped File in order, shows an active state while a drag is over it. No type/count/size opinion — the caller filters. Pointer-only by nature, so every caller must also offer a keyboard-reachable file-picker button. |
 | **KeyHint** | `{keys: string[]; compact?: boolean}` | One `<kbd>` per key, "+"-separated, each drawn as a keycap: `--surface-1`, a 1px `--edge` hairline, `--radius-chip`, and a heavier `--edge-strong` foot drawn as a shadow so the cap keeps its box; the literal key name `"Mod"` renders as ⌘ on Apple platforms, `Ctrl` elsewhere. `compact` renders one bare glyph run (⇧↵) for a hint inside another control (a Send button), with the same words visually hidden so the enclosing name is unchanged. `chordLabel(keys)` is exported alongside. |
 | **Menu** | `{items: MenuEntry[]; triggerTabIndex?: number; variant?: "default"\|"quiet"} & ({trigger: ReactNode} \| {icon: ReactNode; label: string})` (`MenuEntry` = `{id; label; onSelect; disabled?}` \| `{kind: "separator"; id}`) | Trigger + popup; roving tabindex among items (skipping disabled), no typeahead. The default trigger is a raised control (`--surface-1`, `--edge`, `--shadow-card`); the popup is a `--radius-pane` overlay whose items sit `--space-1` inside its edge and round their own wash. Popup `role="menu"` gets `aria-labelledby` pointing at the trigger `<button>`'s own id (fix-wave — see §4). Traps focus (`FocusScope trap`). `trigger` is visible content that also names the button. The icon-only form takes `icon` (decorative, wrapped `aria-hidden`) and a required `label` that becomes the trigger's `aria-label`; it is square at IconButton's `sm` size (28px) with IconButton's tap floor (≤899px or a coarse pointer), so callers never pad, size or centre the trigger themselves (the rail's row and section "⋯", SessionMenu). `triggerTabIndex={-1}` when nested in a roving-tabindex row; `variant="quiet"` drops the trigger's border for dense rows. An open menu is anchored to its trigger's current position and to its current item set, not to a snapshot taken when something resized: a viewport resize re-anchors the popup and never closes it (closing on one swallowed the tap that opened the menu when that tap dismissed the software keyboard), for as long as its trigger stays mounted - crossing the mobile breakpoint swaps the workspace host, which unmounts the menu with its pane, and no menu can outlive its trigger, re-measuring after layout via the visual viewport's `resize` and `scroll`, and a `ResizeObserver` on the popup's own box and on every ancestor up to `body`, so a trigger that moves later still takes the popup with it. The popup asks for its label's `max-content` width and the visible viewport caps it, so a long label wraps only when the cap is what decided the width - never when the popup had room. When a placement pass shortens that scrollport, the row holding focus is scrolled back by moving the popup's own `scrollTop`, never `scrollIntoView`, which on a zoomed page can pan toward the popup's old coordinates, but only when the pass took visible pixels away from it. A row that was already fully hidden gets no vertical reveal. Keyboard activation resolves against the focused item's stable id, so an entry leaving the list cannot retarget Enter at its neighbour. |
 | **Popover** | `{open; onClose; trigger: ReactElement; children; autoFocus? (true); closeOnScroll? (true); stretchTrigger? (false); "data-testid"?}` | The shared floating panel: `trigger` renders in flow and anchors a panel portaled to `document.body` at a fixed position (flip-then-clamp, shared with Menu), so opening never reflows the page. Outside click, Escape, and (unless `closeOnScroll={false}`) scroll or resize call `onClose`; toggling from the trigger is the caller's job. `autoFocus={false}` keeps focus in an anchoring input (the combobox pattern). |
-| **Dialog** | `{open; onClose; title; children; footer?; size?: "default"\|"large"}` | Modal: centered, enters and leaves on the Float recipe (§5), Escape/scrim-click close, trapped + restored focus. Shares its whole contract with Sheet via the internal `OverlayPanel`. `size="large"` fills almost the whole viewport for lightbox-style content. |
+| **Dialog** | `{open; onClose; title; children; footer?; size?: "default"\|"large"}` | Modal: centered, enters and leaves on the Float recipe (§5), Escape/scrim-click close, trapped + restored focus. Shares its whole contract with Sheet via the internal `OverlayPanel`, which portals to `document.body` (`--z-dialog`) so modals and sheets always stack above docked and mobile sidebars while `ToastRegion` stays above them at `--z-toast`. Reserves `--keyboard-inset` and safe-area vertical gutters (`--dialog-vertical-gutters`), and sizes `.scrim` to `100dvh` under `@media (display-mode: standalone)` so modal backdrops reach the physical bottom edge under iOS `black-translucent`. `size="large"` fills almost the whole viewport for lightbox-style content. |
 | **ConfirmDialog** | `{open; title; children; confirmLabel: string; cancelLabel? ("Cancel"); destructive? (true); busy? (false); onConfirm(); onCancel()}` | A Dialog pre-composed for "every destructive action confirms": body copy plus a Cancel / confirm-verb footer, danger-toned unless `destructive={false}` (a consequential but non-destructive action like Install). Controlled — key `open` off one "what's pending" state. Escape and scrim-click call `onCancel`, never `onConfirm`; `busy` disables both buttons against a double submit. |
-| **Sheet** | `{side?: "right"\|"bottom"\|"left"; size?: "standard"\|"wide"; open; onClose; title; headerActions?: ReactNode; hideHeader?: boolean; dismissControl?: SheetDismissControl; children; footer?; panelClassName?; bodyClassName?}` (`SheetDismissControl` = `{placement?: "trailing"\|"leading"; icon?: ReactNode; label?: string}`, barrel-exported) | Same contract as Dialog (shared `OverlayPanel`); edge geometry and the Slide recipe place and animate it. Optional `headerActions` groups controls with the labelled title, followed by Close in visual and tab order. Without actions, Close keeps its top-right position and comes last in the DOM, so focus can enter the body first. Optional `dismissControl` customizes the header dismiss button (`icon` and `label` apply in either placement and use quiet `md` sizing): when omitted it renders the trailing quiet `xs` `CloseIcon` button named `"Close"`; `placement: "leading"` renders the control at the start of `<header>` before the `<h2>` title (padded `var(--space-2)` so it aligns with `StackHost`'s `.topBar` when `MobilePanel` owns top safe-area clearance, receiving initial focus as the first tabbable header control), keeps `headerActions` at the trailing end, and omits the trailing Close button and `.closeSeat`; explicit `placement: "trailing"` aligns the custom button to the trailing top-bar edge (`var(--space-2)`) after `headerActions` — how the non-gutter phone `Sessions` drawer aligns `SidebarIcon` (`"Hide Sessions"`) with its top-left opener on Welcome/sessions and with its top-right opener on Back-owning panes such as Settings. Optional `hideHeader` omits the visible `<header>`, `headerActions`, and dismiss button when an external edge gutter owns navigation and dismiss controls, while keeping the `<h2>` title visually hidden (via `visuallyhidden.module.css`) and wired to `aria-labelledby` so heading rotor navigation and dialog naming stay intact. `bodyClassName` lands on the sheet's own body element, which is how the sessions drawer renders the Rail flush inside the sheet instead of as a bordered box nested in a bordered box. `side="bottom"` dismisses on a downward swipe from the grab pill, the header, or an unscrolled body: the panel follows the finger and the scrim fades with it; a drag past 35% of the panel's height (capped at 160px) or a fast flick (velocity measured over the last 100ms, discarded when the finger rests 80ms before lifting) projected 200ms ahead calls `onClose`, and the slide out continues from the dragged position; a shorter drag snaps back on the spatial exit budget, instantly under reduced motion. A drag never starts on an interactive control (a range, textarea, select or contenteditable in the body, a button or link in the header), and a touch that starts in a scrolled body or nested scroller, or within 180ms of the sheet's last scroll, stays a scroll, so scrolling an inner list to its top does not dismiss the sheet. A bottom sheet shows a decorative grab pill (36×4px) above its header on coarse pointers only (`@media (any-pointer: coarse)`); it carries no role or tab stop, so keyboard and assistive-tech readers keep Escape and the close button. The swipe and the pill are behavior of `side="bottom"` with no separate swipe prop; `side="left"` and `side="right"` sheets do not swipe. |
+| **Sheet** | `{side?: "right"\|"bottom"\|"left"; size?: "standard"\|"wide"; open; onClose; title; headerLeading?: ReactNode; headerActions?: ReactNode; hideHeader?: boolean; dismissControl?: SheetDismissControl; children; footer?; panelClassName?; bodyClassName?}` (`SheetDismissControl` = `{placement?: "trailing"\|"leading"; icon?: ReactNode; label?: string}`, barrel-exported) | Same contract as Dialog (shared portaled `OverlayPanel`); edge geometry and the Slide recipe place and animate it. Optional `headerLeading` places decorative content at the far start of `<header>` ahead of any leading dismiss control and `<h2>` title (used by the phone `Sessions` drawer to anchor `EvenerMark` at `x = 16px` on row 1). Optional `headerActions` groups controls with the labelled title, followed by Close in visual and tab order. Without actions, Close keeps its top-right position and comes last in the DOM, so focus can enter the body first. Optional `dismissControl` customizes the header dismiss button (`icon` and `label` apply in either placement and use quiet `md` sizing): when omitted it renders the trailing quiet `xs` `CloseIcon` button named `"Close"`; `placement: "leading"` renders the control at the start of `<header>` (after `headerLeading`, before the `<h2>` title, padded `var(--space-2)` so it aligns with `StackHost`'s `.topBar` when `MobilePanel` owns top safe-area clearance, receiving initial focus as the first tabbable header control), keeps `headerActions` at the trailing end, and omits the trailing Close button and `.closeSeat` (the non-gutter phone `Sessions` drawer keeps this one invariant leading layout with `SidebarIcon` `"Hide Sessions"` regardless of the pane behind it); explicit `placement: "trailing"` aligns a custom dismiss button to the trailing edge (`var(--space-2)`) after `headerActions`. Optional `hideHeader` omits the visible `<header>`, `headerActions`, and dismiss button when an external edge gutter owns navigation and dismiss controls, while keeping the `<h2>` title visually hidden (via `visuallyhidden.module.css`) and wired to `aria-labelledby` so heading rotor navigation and dialog naming stay intact. `bodyClassName` lands on the sheet's own body element, which is how the sessions drawer renders the Rail flush inside the sheet instead of as a bordered box nested in a bordered box. `side="bottom"` anchors via `position: absolute` inside the `100dvh` `.scrim` under `@media (display-mode: standalone)` so bottom pickers align with the physical bottom edge, and dismisses on a downward swipe from the grab pill, the header, or an unscrolled body: the panel follows the finger and the scrim fades with it; a drag past 35% of the panel's height (capped at 160px) or a fast flick (velocity measured over the last 100ms, discarded when the finger rests 80ms before lifting) projected 200ms ahead calls `onClose`, and the slide out continues from the dragged position; a shorter drag snaps back on the spatial exit budget, instantly under reduced motion. A drag never starts on an interactive control (a range, textarea, select or contenteditable in the body, a button or link in the header), and a touch that starts in a scrolled body or nested scroller, or within 180ms of the sheet's last scroll, stays a scroll, so scrolling an inner list to its top does not dismiss the sheet. A bottom sheet shows a decorative grab pill (36×4px) above its header on coarse pointers only (`@media (any-pointer: coarse)`); it carries no role or tab stop, so keyboard and assistive-tech readers keep Escape and the close button. The swipe and the pill are behavior of `side="bottom"` with no separate swipe prop; `side="left"` and `side="right"` sheets do not swipe. |
 | **FocusScope** | `{trap?: boolean; autoFocus?: boolean (true); children}` | The focus-management primitive Dialog/Sheet/Menu build on: moves focus in on mount, restores on unmount; traps Tab/Shift+Tab when `trap`. `autoFocus={false}` skips both the move-in and the restore, for a popover whose focus must stay in its anchoring input. Does not (yet) set `inert` on anything outside the scope — see §4. |
 | **Tooltip** | `{label: string; children: ReactNode}` | Hover/focus-triggered, 300ms delay, neither triggered on touch (a tap fires both and dismisses neither) and hidden there via CSS. `aria-describedby` wired via `cloneElement` onto a single-element child — works for a native element or any widget that forwards a ref + spreads rest props (Button/IconButton both do, since the fix-wave in §4). |
 | **HoverCard** | `{label: ReactNode; children: ReactNode \| (association) => ReactNode; focusTarget?: () => HTMLElement \| null; longPressEnabled?: boolean; sideAnchor?: () => SideAnchor \| null}` (`HoverCardProps`, barrel-exported) | Rich, non-interactive hover/focus description on the shared floating-bubble lifecycle. Use for structured context that would overload a compact surface; function children place `aria-describedby` on the actual trigger, while `focusTarget` can associate and trigger from an owning composite widget. On a touch device neither hover nor the focus a tap takes reveals it; `longPressEnabled` adds a long press that does, a plain tap activates the trigger's own control, and keyboard or assistive-tech focus still reveals it. `sideAnchor` supplies a caller-measured side placement; without it placement is unchanged. |
 | **Toast** + `useToasts()` | `useToasts(): {push: (kind, text) => void}`; `<Toast/>` takes no props | Module-singleton queue (`useSyncExternalStore`), mounted once near the app root. 5s auto-dismiss, true pause/resume on hover (tracks remaining time, doesn't restart the full window — fix-wave, see §4). |
-| **Banner** | `{tone: "attention"\|"danger"; message: string; action?: {label; onClick; inFlight?}}` | An overlay status strip for "the connection needs a human" moments (ConnectionBanner composes it): absolutely positioned full-width at the top of its positioning ancestor, so it floats over content instead of shifting layout — the ancestor must establish a positioning context. A polite `role="status"` live region; `inFlight` disables the action and appends "…" to its label. |
+| **Banner** | `{tone: "attention"\|"danger"; message: string; action?: {label; onClick; inFlight?}}` | An overlay status strip for "the connection needs a human" moments (ConnectionBanner composes it): absolutely positioned full-width at the top of its positioning ancestor, so it floats over content instead of shifting layout; the ancestor must establish a positioning context. Top padding reserves `env(safe-area-inset-top, 0px)` so pinned controls clear translucent standalone status bars while the strip's surface paints behind them. A polite `role="status"` live region; `inFlight` disables the action and appends "…" to its label. |
 | **PaneScaffold** | `{title?; mobileTitle?; paneId?; publishTabTitle?; focused?; focusSelector?; scaffoldMarker?; cadence?; actions?; footer?; edgeFooter?; bodyScroll? (true); children}` | The standard pane chrome: header (title + cadence slot + actions) + scrollable body + optional padded footer + optional flush `edgeFooter`. `title` is omitted where the host already labels the pane (the cascade's tab); `mobileTitle ?? title` is published to the mobile top bar. `bodyScroll={false}` is for content that scrolls itself, and also drops the body's padding. Neither `footer` nor `edgeFooter` draws a top hairline; the composer card and status strip sit directly on the page ground. The body's bottom inset is end-of-scroll clearance for the pane's own bottom edge, so a pane with any slot below its body (`footer`, or a flush `edgeFooter` alone) hands that edge to that surface and the body drops its bottom inset to meet it (layoutguard `pane-body-composer-gap`); footer-less panes keep the inset to clear a phone's home indicator. Most-copied layout primitive in the app. |
 | **CodeBlock** | `{text: string; copyText?; language?: string; ansi?: boolean; showLineNumbers?: boolean; copyLabel?; renderLine?(line, lineNumber); fold? (true)}` | Mono block with a CopyButton inset top-right (`copyLabel` names it, `copyText` overrides what it copies); no syntax highlighting (YAGNI this wave). Long lines wrap, never scroll sideways. Long content folds to its tail behind a "Show N earlier lines" control unless `fold={false}`, for a block that is the primary thing the reader opened. `ansi` renders SGR styling. |
 | **ShellCommandBlock** | `{command: string; copyText?: string}` | A shell command as a CodeBlock: formatted across lines with indentation and token-kind spans, never tail-folded, with a "Copy command" button that copies the raw `command` (or `copyText`, for a caller that displays a modified command). |
@@ -1476,8 +1476,30 @@ command-filter listing (`filterCommands` direct) still shows them for explicit i
 Enter acts on the highlighted row only after the
 reader has picked one — arrowed, clicked, or typed a name — and only in the
 `/`-prefixed command-filter mode; a bare `/` with the highlight untouched falls
-through rather than firing row 0 (`enterPressed`'s `picked` gate). In plain
-search mode Enter activates the automatically highlighted first result.
+through rather than firing row 0 (`enterPressed`'s `picked` gate). In plain search mode Enter activates the automatically highlighted first result.
+
+**Touch search triggers, inline older-history paging, and Find handoff.** Ordinary touch
+layouts (mobile session headers, Welcome/workspace top bars, Duo edge gutters, and native
+iPhone `SessionHeader`/`EdgeSessionToolbar`) route their magnifying-glass `Search` trigger
+to the command palette in `searchFirst` mode via `openSearchPaletteFromTrigger` /
+`openSearchPalette`, preserving trigger focus restoration on WebKit/Safari where button taps
+do not move `document.activeElement`. In `searchFirst` mode, unmatched slash paths (such as
+`/home/jesse/file`) and bare `?` stay literal search text instead of falling through to
+command or help modes, and loaded `In session` transcript hits rank ahead of global commands
+and Live/Past session rows so pressing Enter lands on the active conversation first. Desktop
+session headers and single-pane `/thread/{ref}` share links keep direct `Find in session`.
+
+Inside a focused session, the palette's `In session` section shares `useOlderSearchDemand`
+and a standalone `useTranscriptReader` with `FindBar`, offering an inline `Search older
+messages in this session` action that pages unloaded older history on demand (across server
+cursors and bounded local cache), stopping on recorded-item position/order boundaries (split
+turns and clipped job-notification raw disclosures while ignoring live overlay streams).
+Selecting any findable hit or activating the section's `Find in session` header link
+(`palette-open-find`) closes the palette and opens `FindBar` on the typed words for
+in-transcript stepping. Keyboard-aware `Dialog` and `CommandPalette` CSS keep the search
+field and results list inside the visual viewport above `--keyboard-inset`, switching to a
+unified `.dialogBody` scroller on short landscape-phone keyboard viewports (`@media
+(max-height: 420px)`).
 
 ## 10. Collection pages: segmented workspaces and detail sheets
 
@@ -1692,8 +1714,10 @@ content stays put and height changes and elastic overscroll rebounds remain
 position-neutral. Non-session panes
 and the tablet Sessions board always keep a solid header.
 
-Below 900px, the session header carries Find in session beside Overview as
-44px icon buttons. Overview opens the shared full-screen activity overlay
+Below 900px, ordinary touch session headers carry Search (opening the command
+palette in search-first mode) beside Overview as 44px icon buttons, while
+desktop headers and single-pane `/thread/{ref}` share links keep direct Find in
+session. Overview opens the shared full-screen activity overlay
 directly for that session, sharing the same horizontally scrolling underline
 tablist (About, Links, Agents, Jobs, Watches, Tasks; never pills) used on
 desktop and meeting the 44px tap floor on touch devices. A newly inspected
@@ -1767,6 +1791,115 @@ request and controls remain reachable.
 Its first-priority content rides the trigger's
 accessible name, and expanding opens the header-attached notes card with full
 read and edit controls; desktop keeps its collapsed preview card.
+
+## 13. Cross-platform shell navigation and chrome
+
+Every navigation panel across desktop, tablet, phone, and iPhone Duo follows one
+toggle contract: one panel-specific icon (`SidebarIcon` for Sessions/Board,
+`OverviewIcon` for Overview) both opens and closes its panel without flipping
+into an `X` close glyph or jumping to the opposite side of the screen.
+
+### Layout mode routing
+
+`src/shell/useIsMobile.ts` routes the shell into four distinct layout modes:
+
+1. **Edge-Gutter** (`useHomeScreenEdge()` detecting a >= 44px free side safe area
+   on one side in a Home Screen standalone window, or native `evenerEdgeToolbar`).
+   Owns Duo cover (`466x678`) and Duo inner landscape (`951x669`) in PWA and
+   native app modes.
+2. **Desktop 3-Column** (`>= 900px` wide, excluding keyboard-independent
+   primary-touch landscape phones matching `LANDSCAPE_PHONE_QUERY`, up to
+   `1000x700` with short screen side `<= 700px`). Hosts `RailHost`, `DockHost`,
+   and right `ActivitySidebar`.
+3. **Tablet Split** (`TABLET_QUERY` `>= 768px` paired with keyboard-independent
+   `useHasTabletHeight()` `>= 600px`, which preserves touch tablets whose soft
+   keyboard temporarily shrinks viewport height). Routes `StackHost` with a
+   docked `Sessions` Board beside the active pane, including Duo inner landscape
+   (`951x669`) in Safari and portrait/landscape iPads.
+4. **Phone Single-Pane** (narrow phones `< 768px`, Duo cover `466x678`, Duo
+   inner portrait `669x951` when single-pane, and short landscape phones such as
+   `844x390` whose height falls below 600px). Hosts `StackHost` with an overlay
+   `Sessions` drawer and full-screen Overview.
+
+### Control placement matrix
+
+| Control | Desktop 3-Column | Tablet Split | Phone Single-Pane (non-gutter) | Duo Edge-Gutter (PWA & Native) |
+| --- | --- | --- | --- | --- |
+| **Sessions / Board toggle** | Open: Rail header inner-right (`Hide sidebar`). Closed: top-left chip bar (`Show sidebar`) inside top chrome. | Open: Board header inner-right (`Hide Board`). Closed: top-left bar (`Board`). | Closed: top-left (`Sessions`, omitted when pane owns `Back`). Open drawer: invariant top-left (`Hide Sessions`, `SidebarIcon` via `dismissControl` `placement: "leading"`). | Fixed bottom-most slot (`SidebarIcon`) across closed, open drawer, and Overview states (`Board` in split landscape). |
+| **Overview toggle** | Closed: top-right workspace chrome (`Show Overview`). Open: Overview header inner-left seam (`Hide Overview`). | Session top-bar trailing cluster (`Overview`); full-screen Overview header trailing (`Hide Overview`). | Session top-bar trailing cluster (`Overview`); full-screen Overview header trailing (`Hide Overview`). | Stacked directly above `Sessions`/`Board` in the edge gutter in conversation and Overview modes; mobile Overview omits its in-header close button. |
+| **Settings** | Rail header cluster. | Board header cluster. | Sessions drawer header trailing (`headerActions`). | Single-pane Sessions drawer: edge gutter above `Hide Sessions` (native adds `Hubs` between `New session` and `Settings`). Split landscape: docked Board header. |
+| **New session (`+`)** | Sticky floating `.newSessionRow` FAB at bottom-right of Rail scroll body (aligns with docked composer Send on wide iPad). | Sticky floating `.newSessionRow` FAB at bottom-right of Board scroll body, aligned with adjacent composer Send. | Sticky floating `.newSessionRow` FAB at bottom-right of drawer scroll body; rows scroll underneath and clear it at maximum scroll. | Single-pane Sessions drawer: quiet `+` action in the edge gutter above `Settings`/`Hubs` (`hideCreateAction`). Split landscape: floating FAB in docked Board. |
+| **Search / Find** | Rail header `Search` (`Mod+K`); session header direct `Find in session` (`Mod+F`). | Inline filter box in Board; session header `Search` opens Command Palette (`searchFirst`). | Inline filter box in drawer; session/workspace top-bar `Search` opens Command Palette (`searchFirst`). Single-pane `/thread/{ref}` keeps direct `Find in session`. | Edge gutter above `Overview` (or above `Sessions` on Welcome/workspace pages), opening Command Palette (`searchFirst`). |
+| **Back** | Browser history / cascade return. | Pane top-bar leading when a real destination exists. | Pane top-bar leading when a real destination exists (replaces `Sessions` in top bar). | Edge gutter top slot when the active pane owns Back. |
+| **Evener mark** | Docked Rail header top-left (`x = 16px`, row 1). Collapsed: leads `Show sidebar` chip at `x = 16px`. | Docked Board header top-left (`x = 16px`, row 1). Collapsed: leads `StackHost` top bar at `x = 16px`. | Leads `StackHost` top bar and native `SessionHeader` at `x = 16px` ahead of controls, and leads the non-gutter `Sessions` drawer via `Sheet` `headerLeading`. | Pinned `.compactBrandBar` above the inline filter inside the headerless edge-gutter drawer; leads `StackHost` top bar whenever the docked Board is hidden. |
+
+### Desktop mirror symmetry and compact-desktop protection
+
+Left and right desktop sidebars mirror one another around the center reading
+column: the left Rail places `Hide sidebar` on its inner-right edge beside the
+workspace, and the right `ActivitySidebar` places `Hide Overview` on its
+inner-left seam beside the workspace. On coarse pointers (`@media (any-pointer:
+coarse)`), desktop Overview enforces a 340px width floor
+(`OVERVIEW_WIDTH_MIN_TOUCH` vs. 280px fine-pointer `OVERVIEW_WIDTH_MIN`) so its
+six underline tabs stay legible without clipping.
+
+When either desktop sidebar collapses, its reopen button (`Show sidebar` with
+leading `EvenerMark`, or `Show Overview`) anchors inside the top chrome strip
+(`--collapsed-rail-inset`, `--collapsed-overview-inset`,
+`--collapsed-chip-inset`) instead of pushing `DockHost` inward; headerless panes
+such as Spawn reserve the matching top chrome band via `.pane:not(:has(>
+.header))::before` so no content renders beneath the floating chips.
+
+At compact desktop widths (such as `900px` to `1120px`), opening Overview checks
+`overviewYieldsRail` against the 460px center-column floor
+(`DESKTOP_DUAL_SIDEBAR_CENTER_MIN`). When keeping both sidebars open would crush
+the center column below 460px, `chromeStore.railYieldedForOverview` transiently
+collapses the Rail without modifying persisted `prefs.sidebarHidden`; closing
+Overview or widening the window restores the Rail in place, and explicitly
+reopening the Rail closes Overview so the center column stays readable.
+
+### Duo edge-gutter symmetry
+
+Both the Home Screen PWA (`src/shell/mobile/EdgeGutterRail.tsx`) and the native
+iOS host (`mobile-native/src/hubWeb/SessionHeader.tsx` `EdgeSessionToolbar`)
+anchor actions at the bottom of the reserved free side edge with identical slot
+order. `Sessions` (or `Board` in split mode) stays stationary in the bottom-most
+slot whether the drawer is closed, open, or covered by Overview; `Overview`
+stacks directly above it in conversation and Overview modes, and `Search` or
+`Back` stacks above that. See [iPhone Duo support](../design/mobile/iphone-duo.md)
+for the complete per-pose edge map and native bridge behavior.
+
+### Gutter-safe overlays, stacking order, and standalone viewport chrome
+
+- **Safe-gutter clamping.** Floating `Menu`, `Popover`, and `HoverCard` panels
+  measure against `visibleViewportBounds` (`widgets/internal/visibleViewport.ts`),
+  which subtracts `--home-safe-left` and `--home-safe-right` so overlays never
+  paint behind a Duo side gutter or the iOS home indicator.
+- **Stacking hierarchy.** `OverlayPanel` portals `Dialog` and `Sheet` to
+  `document.body` at `--z-dialog`, guaranteeing modal dialogs and drawers always
+  paint above docked and mobile sidebars. `ToastRegion` mounts outside
+  `.shell[data-mobile]`'s fixed stacking context so `--z-toast` remains topmost.
+  Mobile Overview with an edge gutter portals through
+  `MobileOverlayPortalProvider` (`[data-mobile-overlay-host]`) outside
+  `.content`'s `overflow-x: clip` and before `CommandPalette`, keeping its fixed
+  edge gutter visible without stacking above the command palette.
+- **Touch reading and navigation chrome.** Native `EdgeSessionToolbar` remains
+  mounted while non-modal menus open so edge actions never vanish on menu tap.
+  The scroll-revealed `Add a note...` pill carries an opaque surface with a
+  border and shadow so transcript text never bleeds through. Touch Welcome panes
+  omit desktop keyboard shortcut hints (`FINE_HOVER_POINTER_QUERY`), and
+  coarse-pointer `RepoLocation` links enforce the 44px touch target floor.
+- **Standalone iOS `black-translucent` and `100dvh` shell.** Home Screen web
+  installs opt into `apple-mobile-web-app-status-bar-style="black-translucent"`
+  in `index.html` while keeping `manifest.webmanifest` on `display: "standalone"`.
+  Under `@media (display-mode: standalone)`, the mobile shell, modal `.scrim`
+  backdrops, `side="bottom"` sheets, mobile Overview `.mobilePortal`, and mobile
+  `DirectoryPicker` size to `100dvh` (`100vh` fallback) so Duo inner landscape
+  reclaims the full height (`safe-area-inset-top: 0px`) and inner portrait paints
+  seamlessly from the translucent status cluster down to the physical bottom
+  edge. `useKeyboardInset` measures against the rendered mobile shell element,
+  and top-pinned surfaces (mobile Overview `.head`, `Banner`, and standalone
+  `DirectoryPicker`) reserve `env(safe-area-inset-top, 0px)`.
 
 ## Source Serif 4 license notice
 
