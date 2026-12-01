@@ -147,6 +147,8 @@ It uses a new test-owned localhost SSH directory and reaps fixture daemons befor
 
 Connect still provisions a missing installation or upgrades a proven older one. A host whose protocol is newer than the controller's is refused rather than downgraded; update the controller. An explicit Connect can start a stopped compatible installation after proving no hub is listening; mid-run background reconnect cannot. Authentication, transport and malformed-handshake failures remain connection errors and do not authorize deployment. Explicit Deploy keeps its plan, confirmation and requested-build verification.
 
+On a `snapshot` controller, Connect verifies an installer-installed commit against the published `snapshot` channel tip rather than the controller's own commit, so a controller behind the tip still provisions and upgrades hosts. A newer AppWire protocol or endpoint schema is refused, and a commit the channel does not name stays an unverified-commit refusal.
+
 **Startup reconnects the hosts that were attached last run.** The controller
 records the registration identity of each remote host that reaches attached
 state in `<hub_state_root>/attached-hosts/state.json`, outside `hub.toml`. On
