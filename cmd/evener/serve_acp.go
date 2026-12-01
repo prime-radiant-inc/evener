@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
+	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
@@ -88,7 +89,12 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	child, openErr := open()
 	if openErr != nil && resume == "" {
-		return fmt.Errorf("start ACP profile %q: %w", profileID, openErr)
+		startErr := fmt.Errorf("start ACP profile %q: %w", profileID, openErr)
+		if errors.Is(openErr, acpclient.ErrStartAuthRequired) {
+			_, _ = fmt.Fprintln(deps.diagnosticOut(), "evener serve:", startErr)
+			return subcommandExitError(cmdutil.ExitACPStartAuthRequired)
+		}
+		return startErr
 	}
 	if child != nil {
 		defer func() { result = errors.Join(result, child.Close()) }()

@@ -61,6 +61,10 @@ func TestServeACPWirePeer(t *testing.T) {
 			if err != nil || msg.Params.CWD != cwd {
 				os.Exit(4)
 			}
+			if refusal, err := os.ReadFile("session-new-error.json"); err == nil {
+				send(map[string]any{"id": msg.ID, "error": json.RawMessage(refusal)})
+				continue
+			}
 			reply(msg.ID, map[string]any{"sessionId": "vendor-wire-id"})
 		case "session/prompt":
 			if len(msg.Params.Prompt) != 1 {
