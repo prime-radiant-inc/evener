@@ -124,6 +124,7 @@ func exerciseResidualCallbacks(t *testing.T, s *residualServeServer, sessionID s
 	if queued.Receipt.InstanceID != sessionID || len(queued.Receipt.QueueEntryIDs) != 1 {
 		t.Fatalf("queue receipt: %+v", queued.Receipt)
 	}
+	receiptEntry := queued.Receipt.QueueEntryIDs[0]
 	if _, err := s.turns.Queue(appwire.TurnQueueParams{
 		ClientMutationID: "residual-queue-image", ExpectedInstanceID: sessionID,
 		Input: []appwire.InputItem{{Type: "text", Text: "queued"}, {Type: "image", MediaType: "image/png", Data: []byte("png")}},
@@ -136,26 +137,14 @@ func exerciseResidualCallbacks(t *testing.T, s *residualServeServer, sessionID s
 	_, _ = s.goal("objective")
 	_, _ = s.notesHumanSet("outer-1", "note")
 	_, _ = s.urlsRemove("outer-1", "u1")
-	if _, err := s.turns.Cancel(appwire.TurnCancelQueuedParams{
-		ClientMutationID: "residual-cancel", ExpectedInstanceID: sessionID,
-		Index: 0, ExpectedEntryID: queued.Receipt.QueueEntryIDs[0],
-	}); err != nil {
-		t.Fatal(err)
+	s.cancelQueuedEntry(t, sessionID, "residual-cancel", receiptEntry)
+	if left, _ := s.envelopeSource.ClientMutationProjection(); left.Depth != 1 {
+		t.Fatalf("queue depth after cancelling the receipt's entry = %d", left.Depth)
 	}
-	queue, _ := s.envelopeSource.ClientMutationProjection()
-	if _, err := s.turns.Drain(appwire.TurnDrainAsSteerParams{
-		ClientMutationID: "residual-drain", ExpectedInstanceID: sessionID,
-		ExpectedQueueRevision: queue.Revision,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	queue, _ = s.envelopeSource.ClientMutationProjection()
-	if _, err := s.turns.Drain(appwire.TurnDrainAsSteerParams{
-		ClientMutationID: "residual-drain-input", ExpectedInstanceID: sessionID,
-		ExpectedQueueRevision: queue.Revision, Input: []appwire.InputItem{{Type: "text", Text: "x"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	// The image-bearing entry the receipt did not name is what the first drain
+	// folds; the second drains composer input onto an empty queue.
+	s.drainQueuedInput(t, sessionID, "residual-drain", nil)
+	s.drainQueuedInput(t, sessionID, "residual-drain-input", []appwire.InputItem{{Type: "text", Text: "x"}})
 	// Every envelope facet now enters the daemon through one seam. Exercising
 	// each method keeps the residual sweep's coverage of the live producers.
 	_, _ = s.envelopeSource.ContextStatus()
@@ -182,6 +171,43 @@ func exerciseResidualCallbacks(t *testing.T, s *residualServeServer, sessionID s
 	_, _ = s.jobs(context.Background(), appwire.JobsListParams{Ref: "local:" + sessionID})
 	_, _, _ = s.jobOutput("job_1", nil, 1024)
 	_, _, _ = s.jobGet("job_1")
+}
+
+// cancelQueuedEntry removes the text entry the queue receipt named and proves
+// the daemon removed exactly that entry. The fixture's turn holds the serve
+// loop, so the queue cannot move under the receipt between the two calls and a
+// Conflict here is a real failure, not a stale snapshot to retry.
+func (s *residualServeServer) cancelQueuedEntry(t *testing.T, sessionID, clientMutationID, receiptEntryID string) {
+	t.Helper()
+	removed, err := s.turns.Cancel(appwire.TurnCancelQueuedParams{
+		ClientMutationID: clientMutationID, ExpectedInstanceID: sessionID,
+		Index: 0, ExpectedEntryID: receiptEntryID,
+	})
+	if err != nil {
+		t.Fatalf("cancel %s: %v", clientMutationID, err)
+	}
+	if removed.RemovedText != "queued" || removed.RemovedImages != 0 {
+		t.Fatalf("cancel removed %q with %d images, want the receipt's text entry",
+			removed.RemovedText, removed.RemovedImages)
+	}
+}
+
+// drainQueuedInput folds every queued message into steering, carrying the queue
+// revision it read (appwire.TurnDrainAsSteerParams). The fixture's turn holds the
+// serve loop, so no other writer moves the queue between the read and the drain.
+func (s *residualServeServer) drainQueuedInput(t *testing.T, sessionID, clientMutationID string, input []appwire.InputItem) {
+	t.Helper()
+	queue, _ := s.envelopeSource.ClientMutationProjection()
+	drained, err := s.turns.Drain(appwire.TurnDrainAsSteerParams{
+		ClientMutationID: clientMutationID, ExpectedInstanceID: sessionID,
+		ExpectedQueueRevision: queue.Revision, Input: input,
+	})
+	if err != nil {
+		t.Fatalf("drain %s: %v", clientMutationID, err)
+	}
+	if drained.Receipt.InstanceID != sessionID {
+		t.Fatalf("drain %s receipt: %+v", clientMutationID, drained.Receipt)
+	}
 }
 
 // serveDiagnostic is one parsed serve component record: its message and the
@@ -404,6 +430,18 @@ func TestRunServeResidualCoverage(t *testing.T) {
 			return registrationErr
 		}
 		d.serveHTTP = func(*http.Server, net.Listener) error {
+			// The fixture's queue calls race the session's own queued-input wake:
+			// that wake claims the head into a turn without asking the client, and
+			// the loop only probes for it between turns. Start the fixture's turn
+			// first and wait until it holds the loop, so the queue can only move
+			// when the fixture moves it, and the run has exactly one turn.
+			captured.input <- server.InputMessage{Text: "hello", Kind: agent.EntryUserInput}
+			close(captured.input)
+			select {
+			case <-adapter.entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("fixture turn never reached the provider")
+			}
 			exerciseResidualCallbacks(t, captured, sessionID)
 			data, err := captured.jobs(context.Background(), appwire.JobsListParams{Ref: "local:" + sessionID})
 			if err != nil {
@@ -415,13 +453,6 @@ func TestRunServeResidualCoverage(t *testing.T) {
 			}
 			if tree.Root.SessionID == "" {
 				t.Fatalf("jobs tree = %+v", tree)
-			}
-			captured.input <- server.InputMessage{Text: "hello", Kind: agent.EntryUserInput}
-			close(captured.input)
-			select {
-			case <-adapter.entered:
-			case <-time.After(10 * time.Second):
-				t.Fatal("fixture turn never reached the provider")
 			}
 			clearDone := make(chan error, 1)
 			go func() {
