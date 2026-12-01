@@ -31,7 +31,6 @@ import {
   currentTranscriptCachePort,
   outlineCacheKey,
   transcriptCacheHubScope,
-  transcriptCachePortInUse,
 } from "../../stores/outlineTranscriptSync";
 import { usePrefsStore } from "../../stores/prefs";
 import { ownerRetainedRef } from "../../stores/recoveryFence";
@@ -579,10 +578,16 @@ function LiveConversationBody({
   );
   // The body hydrator a session renders with also feeds Find and the command
   // palette: a body already in memory is searched without any read.
-  const hydrator = useOutlineHydrator(ref);
   const incarnation = model?.history?.incarnation;
   const hubScope = transcriptCacheHubScope();
-  const cachePort = transcriptCachePortInUse() ? currentTranscriptCachePort() : undefined;
+  const cachePort = useMemo(() => {
+    if (incarnation === undefined) return undefined;
+    try {
+      return currentTranscriptCachePort();
+    } catch {
+      return undefined;
+    }
+  }, [incarnation]);
   const cacheKey = incarnation === undefined ? undefined : outlineCacheKey(hubScope, ref, incarnation);
   const requestedRefs = useMemo(() => [ref], [ref]);
   const threadId = model?.threadId;
