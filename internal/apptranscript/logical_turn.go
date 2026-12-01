@@ -877,16 +877,13 @@ func MergeThreadItems(existing, incoming appwire.ThreadItem) appwire.ThreadItem 
 	return incoming
 }
 
-// writtenSourceArguments returns the display form of a write_file's recorded
-// arguments: the bytes themselves when they already parse, otherwise the
-// literal bytes argrepair recovers when they name a content string. Every
-// other case keeps the recorded bytes, so a failed or sourceless call shows
-// only its receipt.
+// writtenSourceArguments returns a successful write_file's display arguments
+// when they name a content string; every other case keeps the recorded bytes.
 func writtenSourceArguments(raw string) string {
-	if json.Valid([]byte(raw)) || argrepair.ValidateRawArguments([]byte(raw)) != nil {
+	if argrepair.ValidateRawArguments([]byte(raw)) != nil {
 		return raw
 	}
-	repaired := argrepair.RepairJSON([]byte(raw))
+	repaired := argrepair.NormalizeWriteArguments([]byte(raw))
 	var source struct {
 		Content *string `json:"content"`
 	}

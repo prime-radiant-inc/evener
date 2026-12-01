@@ -193,9 +193,9 @@ Expanding a successful `write_file` in the web transcript shows the literal
 text recorded with the call. If the transcript lacks the text, it shows the
 tool result. **Open beside** opens the current file from the session that
 wrote it, so later edits appear in the pane without changing the transcript.
-The hub sends a settled successful call's recovered literal source to clients;
-the recorded call and its agent events keep the model's original bytes for
-audit.
+The hub sends a settled successful call's recovered literal source to clients,
+with the aliases the dispatcher accepted shown under their canonical names; the
+recorded call and its agent events keep the model's original bytes for audit.
 For Markdown, **Raw** shows the source of the same preview; **Rendered**
 switches back without another read. **Download** saves the file's original
 bytes in either view, including bytes beyond the preview limit.

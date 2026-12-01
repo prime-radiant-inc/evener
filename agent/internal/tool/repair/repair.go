@@ -99,6 +99,18 @@ func RepairArgs(params, args map[string]any, keep ...string) (map[string]any, []
 	return out, changes
 }
 
+// AliasRenames returns the alias→canonical renames applyAliases makes, leaving
+// args unchanged.
+func AliasRenames(params, args map[string]any) map[string]string {
+	renames := map[string]string{}
+	for _, c := range applyAliases(params, maps.Clone(args)) {
+		if alias, canonical, ok := strings.Cut(c.Detail, "→"); c.Kind == ChangeAlias && ok && !strings.Contains(c.Field, "[") {
+			renames[alias] = canonical
+		}
+	}
+	return renames
+}
+
 // applyAliases renames aliased keys to canonical names under the safe-apply
 // rule: rename X→Y only when Y is a declared property, X is not, X is present,
 // and Y is absent.

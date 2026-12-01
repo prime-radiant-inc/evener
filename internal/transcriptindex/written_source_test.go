@@ -99,6 +99,8 @@ func TestWriteFileArgumentsStayFaithfulOutsideRecoverableSuccess(t *testing.T) {
 		{"interrupted", missingOuterBraceWrite, nil, true, appwire.TurnStatusInterrupted, false},
 		{"missing content", `{"file_path":"notes.txt"`, &success, false, appwire.TurnStatusCompleted, false},
 		{"valid empty", `{"file_path":"notes.txt","content":""}`, &success, false, appwire.TurnStatusCompleted, true},
+		{"failed alias", `{"filename":"notes.txt","contents":"hello"}`, &failed, false, appwire.TurnStatusFailed, false},
+		{"sourceless alias", `{"filename":"notes.txt"}`, &success, false, appwire.TurnStatusCompleted, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := writeFileFixture(tc.raw, tc.settlement)
@@ -110,6 +112,54 @@ func TestWriteFileArgumentsStayFaithfulOutsideRecoverableSuccess(t *testing.T) {
 			if item.Status != tc.wantStatus || item.ArgumentsJSON != tc.raw || ok != tc.wantSource || content == "hello" {
 				t.Fatalf("status %s, argumentsJson %q show source %q ok %v; want %s, %q, source %v",
 					item.Status, item.ArgumentsJSON, content, ok, tc.wantStatus, tc.raw, tc.wantSource)
+			}
+		})
+	}
+}
+
+func TestWriteFileSourceAppearsForAcceptedAliases(t *testing.T) {
+	settlement := new(result("write_1", "write_file", "wrote 5 bytes to notes.txt"))
+	for _, tc := range []struct {
+		name        string
+		raw         string
+		wantPath    string
+		wantContent string
+		wantIntent  string
+	}{
+		{"contents and filename", `{"filename":"notes.txt","contents":"hello"}`, "notes.txt", "hello", ""},
+		{"contents and filepath", `{"filepath":"notes.txt","contents":"hello"}`, "notes.txt", "hello", ""},
+		{"contents and path", `{"path":"notes.txt","contents":"hello"}`, "notes.txt", "hello", ""},
+		{"empty contents", `{"filename":"notes.txt","contents":""}`, "notes.txt", "", ""},
+		{"canonical wins over alias", `{"file_path":"notes.txt","content":"canonical","contents":"alias"}`, "notes.txt", "canonical", ""},
+		{"literal and intent survive", `{"filename":"notes.txt","contents":"a<b>&c","intent":"write the note"}`, "notes.txt", "a<b>&c", "write the note"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := writeFileFixture(tc.raw, settlement)
+			path, lines := writeHeaderOnly(t, fx)
+			invocation := lines[1]
+			for _, line := range lines {
+				appendBytes(t, path, line)
+			}
+			x := openIndex(t, path, t.TempDir())
+			catchUp(t, x)
+			window, err := x.Latest(10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := writeItem(t, window.Candidates)
+			gotPath, gotContent, ok := writtenSourceOf(t, item)
+			if item.Status != appwire.TurnStatusCompleted || !ok || gotPath != tc.wantPath || gotContent != tc.wantContent {
+				t.Fatalf("settled alias write = %s", dump(item))
+			}
+			var extra struct {
+				Intent string `json:"intent"`
+			}
+			if err := json.Unmarshal([]byte(item.ArgumentsJSON), &extra); err != nil || extra.Intent != tc.wantIntent {
+				t.Fatalf("argumentsJson %q lost unrelated intent %q", item.ArgumentsJSON, tc.wantIntent)
+			}
+			onDisk, err := os.ReadFile(path)
+			if err != nil || !bytes.Contains(onDisk, invocation) {
+				t.Fatalf("recorded invocation line changed on disk: %v", err)
 			}
 		})
 	}
