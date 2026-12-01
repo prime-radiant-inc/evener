@@ -312,9 +312,11 @@
   text-align: left;
 }
 
-/* Unread is carried by the title's own weight; the row has no unread glyph.
- * Declared after .sessionTitleButton's font-weight reset, which has the same
- * specificity. */
+/* Unread is carried by the title's own weight, one rung above the row's
+ * baseline; the row has no unread glyph. Flat rows and the phone/tablet rail
+ * set every title semibold, so there unread steps to bold and the delta still
+ * names it. Declared after .sessionTitleButton's font-weight reset, which has
+ * the same specificity. */
 .unreadTitle {
   font-weight: var(--font-weight-semibold);
 }
@@ -478,6 +480,10 @@
   line-height: var(--line-height-ui);
 }
 
+.flatSession .sessionTitleButton.unreadTitle {
+  font-weight: var(--font-weight-bold);
+}
+
 .flatStatus,
 .flatMeta {
   min-height: 1lh;
@@ -522,6 +528,10 @@
     justify-content: center;
     font-weight: var(--font-weight-semibold);
     line-height: var(--line-height-ui);
+  }
+
+  .railRow .sessionTitleButton.unreadTitle {
+    font-weight: var(--font-weight-bold);
   }
 
   .bandLabel {
