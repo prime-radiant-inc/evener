@@ -129,6 +129,12 @@ type deployWiring struct {
 	// construction, where a named artifact's "<sha>-dirty" label cannot prove
 	// anything against a dirty controller.
 	ownExecutable bool
+	// artifactTarget reads a fixed artifact's current GOOS/GOARCH on demand so
+	// Plan tracks on-disk replacements without requiring a controller restart.
+	artifactTarget func() (goos, goarch string)
+	// ownExecutableDrifted reports whether the exact canonical file that
+	// ownExecutableBuild will stage has drifted from the running controller.
+	ownExecutableDrifted func() bool
 	// disabled records -no-deploy: the hub wires no source, and sshconn must
 	// refuse every deploy path rather than only the push, so the installer
 	// fallback cannot quietly install a published artifact on a host either.
@@ -164,7 +170,30 @@ func (o hubOptions) deployWiring() deployWiring {
 	case o.buildSource != "":
 		dw.buildSource = o.buildSource
 	}
+	if dw.buildBinary != nil && !dw.ownExecutable {
+		binaryPath := o.deployBinary
+		dw.artifactTarget = func() (string, string) {
+			return deployArtifactTarget(binaryPath)
+		}
+	}
+	if dw.ownExecutable && o.deployBinary != "" {
+		binaryPath := o.deployBinary
+		dw.ownExecutableDrifted = func() bool {
+			return launchPathDrifted(binaryPath)
+		}
+	}
 	return dw
+}
+
+// deployArtifactTarget reads a fixed deploy artifact's GOOS/GOARCH so the
+// planner can prove whether it serves a host. Validation already opened the
+// file; an unreadable artifact reports no target.
+func deployArtifactTarget(p string) (goos, goarch string) {
+	info, err := stdbuildinfo.ReadFile(p)
+	if err != nil {
+		return "", ""
+	}
+	return buildSetting(info, "GOOS"), buildSetting(info, "GOARCH")
 }
 
 // deployBinarySeam builds the BuildBinary seam for the artifact this hub
@@ -497,16 +526,8 @@ func copyDeployBinary(ctx context.Context, art deployArtifact, goos, goarch, out
 	// startup launch digest is unavailable, drift detection relies on the commit
 	// check alone.
 	if art.ownExecutable {
-		if hubLaunchBinarySHA256 != "" {
-			sum := sha256.Sum256(data)
-			if hex.EncodeToString(sum[:]) != hubLaunchBinarySHA256 {
-				return fmt.Errorf("%w: %s is no longer the executable this controller is running", sshconn.ErrControllerRestartRequired, art.subject())
-			}
-		}
-		if buildinfo.GitSHA != "" {
-			if rev := buildSetting(info, "vcs.revision"); rev != "" && !selfupdate.CommitIsCurrent(rev, buildinfo.GitSHA) {
-				return fmt.Errorf("%w: %s was built from commit %s, but this controller runs %s", sshconn.ErrControllerRestartRequired, art.subject(), rev, buildinfo.GitSHA)
-			}
+		if err := launchBinaryDrift(data, info, art.subject()); err != nil {
+			return fmt.Errorf("%w: %w", sshconn.ErrControllerRestartRequired, err)
 		}
 	}
 	src, err := os.Stat(art.path)
@@ -520,6 +541,66 @@ func copyDeployBinary(ctx context.Context, art deployArtifact, goos, goarch, out
 		return fmt.Errorf("%s: write staged binary %q: %w", art.subject(), out, err)
 	}
 	return nil
+}
+
+// launchBinaryDrift reports whether data is no longer the executable this
+// controller is running: a different pinned digest or a different build commit.
+// An absent pin or commit carries no proof of drift. subject names the file in
+// the refusal.
+func launchBinaryDrift(data []byte, info *stdbuildinfo.BuildInfo, subject string) error {
+	if hubLaunchBinarySHA256 != "" {
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != hubLaunchBinarySHA256 {
+			return fmt.Errorf("%s is no longer the executable this controller is running", subject)
+		}
+	}
+	if buildinfo.GitSHA != "" {
+		if rev := buildSetting(info, "vcs.revision"); rev != "" && !selfupdate.CommitIsCurrent(rev, buildinfo.GitSHA) {
+			return fmt.Errorf("%s was built from commit %s, but this controller runs %s", subject, rev, buildinfo.GitSHA)
+		}
+	}
+	return nil
+}
+
+// controllerLaunchDrift reports whether this controller's launch entrypoint
+// changed on disk since it started (used for restart diagnostics, where
+// restarting will exec hubLaunchEntrypoint).
+func controllerLaunchDrift() bool {
+	return launchPathDrifted(hubLaunchEntrypoint)
+}
+
+// launchPathDrifted reports whether the executable at rawPath changed on disk
+// relative to the running controller's startup digest or buildinfo commit.
+// Pinned builds reuse launchBinaryDigest's stat cache; unpinned artifacts read
+// build metadata directly, with probeLaunchBuild retained for launch-entrypoint
+// restart diagnostics.
+func launchPathDrifted(rawPath string) bool {
+	entry := strings.TrimSpace(rawPath)
+	if entry == "" {
+		return false
+	}
+	if hubLaunchBinarySHA256 != "" {
+		digest, err := launchBinaryDigest(entry)
+		if err != nil {
+			return false
+		}
+		// When the cached digest still matches the startup pin, the on-disk
+		// file is byte-identical to the running build, so re-reading it or
+		// execing it for --version cannot observe drift.
+		return digest != hubLaunchBinarySHA256
+	}
+	info, err := stdbuildinfo.ReadFile(entry)
+	if err != nil {
+		return false
+	}
+	if launchBinaryDrift(nil, info, entry) != nil {
+		return true
+	}
+	if entry == strings.TrimSpace(hubLaunchEntrypoint) {
+		onDisk, _, probeErr := probeLaunchBuild()
+		return probeErr == nil && onDisk != "" && onDisk != buildinfo.Version()
+	}
+	return false
 }
 
 // buildSetting reads one buildinfo setting (GOOS/GOARCH) from a Go artifact.

@@ -565,8 +565,11 @@ the running host hub's executable, then `command -v evener`, then
 `~/.local/bin/evener` if no installation exists. The push path resolves symlinks,
 stages a temporary file, verifies its length, and renames it atomically over the
 target. A failed transfer does not leave a partial executable. The installer
-preserves the existing installation location and layout. A configured target
-must name the `evener` runtime, not another program.
+preserves the existing installation location and layout. A deploy target
+must have basename `evener` (`checkRunTarget`), not another program name:
+Connect and standalone Restart still work against a valid custom-named
+executable when configured explicitly, while remote deploys and one-click
+`adopt-running-path` healing require an `evener`-named target.
 While an effect is pending, default-path discovery cannot replace its selected
 target, even when a concurrent plan refresh began discovery before the deployment
 recorded that target. If that executable disappears or loses its execute bit, an
