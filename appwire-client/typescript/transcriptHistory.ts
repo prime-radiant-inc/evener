@@ -1299,14 +1299,9 @@ function turnModelsToFragment(turns: readonly TurnModel[]): HistoryFragment {
 function readModelDisposition(
   held: HistoryState,
   freshHistory: HistoryState | undefined,
-  readSignal?: { readonly deltaOnly?: boolean; readonly replacedHeldHistory?: boolean },
+  readSignal?: { readonly deltaOnly?: boolean },
 ): ReadDisposition {
   if (freshHistory === undefined) return "merge";
-  if (readSignal?.replacedHeldHistory === true) {
-    // A read that replaced the held history is the authority on its window;
-    // an older identity is still a response the wire disowned.
-    return staleRead(held, freshHistory) ? "discard" : "replace";
-  }
   if (readSignal?.deltaOnly === true) {
     // Same rule as readDisposition: a delta applies only against history the
     // client still holds for the same incarnation and epoch. Anything else is
@@ -1673,11 +1668,11 @@ export function applyReadModel<M extends ThreadModel>(
   fresh: ThreadModel,
   changes?: ThreadReadResponse["changes"],
   postCutWaitStamps?: ReadonlySet<number>,
-  // The wire disposition flags the caller's hydration dropped. A delta
-  // response names only what changed and replaces nothing; a stale-snapshot
-  // recovery replaces the held window. Without them a delta carrying a new
-  // epoch/incarnation would replace held pages with an empty slice.
-  readSignal?: { readonly deltaOnly?: boolean; readonly replacedHeldHistory?: boolean },
+  // The wire disposition flag the caller's hydration dropped. A delta
+  // response names only what changed and replaces nothing. Without it a delta
+  // carrying a new epoch/incarnation would replace held pages with an empty
+  // slice.
+  readSignal?: { readonly deltaOnly?: boolean },
 ): ThreadModel & ModelExtras<M> {
   const held = model.history ?? EMPTY_HISTORY;
   const freshHistory = fresh.history;

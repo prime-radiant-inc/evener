@@ -18,6 +18,7 @@ import type {
   ThreadItemPosition,
   ThreadModel,
   ThreadReadResponse,
+  ThreadTurnsListResponse,
   Turn,
   TurnModel,
 } from "@evener/appwire-client";
@@ -29,6 +30,7 @@ import {
   readDisposition,
   threadModelFromCache,
   wireItemToModel,
+  withDisplay,
 } from "@evener/appwire-client";
 import { BODY_HYDRATOR_MAX_BATCH, BodyHydrator, normalizeItemToOutline } from "./bodyHydrator";
 import {
@@ -61,13 +63,6 @@ let portInstance: TranscriptCachePort | undefined;
 export function currentTranscriptCachePort(): TranscriptCachePort {
   portInstance ??= portFactory();
   return portInstance;
-}
-
-/** Slice 4 installs the native port through this seam. */
-export function setTranscriptCachePortFactory(factory: () => TranscriptCachePort): void {
-  portInstance?.close();
-  portInstance = undefined;
-  portFactory = factory;
 }
 
 /** Test-only: install a port directly, or undefined to restore the factory. */
@@ -252,6 +247,13 @@ function cachedModel(session: CachedSessionOutline, now: number): ThreadModel {
       ...(meta.oldestOutlinePosition === undefined ? {} : { oldestOutlinePosition: meta.oldestOutlinePosition }),
     };
   }
+  // A complete outline holds the whole recorded history, so there is no page
+  // above it to ask for. Leaving the frontier unknown would make the pager
+  // treat the boundary as reachable and retry a cursor that cannot advance.
+  if (meta.outlineComplete) {
+    model.olderCursor = undefined;
+    model.olderFrontier = "none";
+  }
   return model;
 }
 
@@ -296,6 +298,8 @@ export interface OutlineSession {
   hydrator: BodyHydrator;
   admission: EntryWriteAdmission;
   admissionOwner: object;
+  /** Older pages a prefetch already read, keyed by the cursor they answered. */
+  prefetchedOlder: Map<string, ThreadTurnsListResponse>;
   pending: PendingLive;
   paused: boolean;
 }
@@ -355,6 +359,7 @@ export function settleOutlineWritesForTests(): Promise<void> {
 
 let suppressionReader: (ref: string) => boolean = () => false;
 let repairRequester: ((client: AppwireClientLike, ref: string) => void) | undefined;
+let hydratedModelPublisher: ((ref: string, model: ThreadModel) => void) | undefined;
 
 function sharedAdmission(): EntryWriteAdmission {
   return outlineWriteAdmission();
@@ -373,6 +378,17 @@ export function setOutlineWriteSuppressionReader(reader: (ref: string) => boolea
 /** Install the store's authoritative repair-read requester. */
 export function setOutlineRepairRequester(requester: (client: AppwireClientLike, ref: string) => void): void {
   repairRequester = requester;
+}
+
+/**
+ * Installs the store hook that republishes a model after a body arrives for an
+ * item the outline omitted. Without it the hydrator holds the body while the
+ * rendered projection keeps the skeleton.
+ */
+export function setOutlineHydratedModelPublisher(
+  publisher: ((ref: string, model: ThreadModel) => void) | undefined,
+): void {
+  hydratedModelPublisher = publisher;
 }
 
 export interface OutlineOpen {
@@ -630,6 +646,7 @@ function ensureSession(input: {
     hydrator,
     admission: sharedAdmission(),
     admissionOwner,
+    prefetchedOlder: new Map(),
     pending: {
       items: new Map(),
       turns: new Map(),
@@ -653,6 +670,33 @@ export function outlineHydratorFor(ref: string): BodyHydrator | undefined {
 /** Test-only: the live session record for a ref. */
 export function outlineSessionForTests(ref: string): OutlineSession | undefined {
   return sessions.get(ref);
+}
+
+/**
+ * Retires a ref's in-memory outline session once its last owner lets go. The
+ * durable row stays for the next open; only the session, its prefetched pages
+ * and its body hydrator are released.
+ */
+export function closeOutlineSession(ref: string): void {
+  const session = sessions.get(ref);
+  if (session === undefined) return;
+  sessions.delete(ref);
+  olderPrefetchFor.delete(ref);
+  // A pane that just closed leaves its final outline write in flight.
+  void flushLiveWrite(session).catch(() => {
+    // The durable row keeps the last committed outline either way.
+  });
+  session.hydrator.close();
+}
+
+/** Takes the page a prefetch already read for this cursor, if one is held. */
+export function takePrefetchedOlderPage(ref: string, cursor: string): ThreadTurnsListResponse | undefined {
+  const pages = sessions.get(ref)?.prefetchedOlder;
+  if (pages === undefined) return undefined;
+  const page = pages.get(cursor);
+  if (page === undefined) return undefined;
+  pages.delete(cursor);
+  return page;
 }
 
 /** Whether a v5 outline session (a cache-backed display) exists for the ref. */
@@ -988,7 +1032,6 @@ export function captureOutlineHistory(
   }
   const isNew = (item: ItemModel): boolean =>
     item.transcriptKey !== undefined && (previousVersions.get(item.transcriptKey) ?? -1) < (item.version ?? 0);
-  const normalized = new Map<string, ItemModel>();
   const queued: ItemModel[] = [];
   let changed = false;
   const turns = model.history.turns.map((turn) => {
@@ -1013,7 +1056,6 @@ export function captureOutlineHistory(
       }
       const outline = normalizeItemToOutline(item);
       if (outline !== item) turnChanged = true;
-      if (item.transcriptKey !== undefined) normalized.set(item.transcriptKey, outline);
       return outline;
     });
     if (turnChanged) changed = true;
@@ -1026,18 +1068,6 @@ export function captureOutlineHistory(
     return turnChanged ? { ...turn, items } : turn;
   });
   const history: HistoryState = changed ? { ...model.history, turns } : model.history;
-  const display = changed
-    ? model.turns.map((turn) => {
-        let turnChanged = false;
-        const items = turn.items.map((item) => {
-          const outline = item.transcriptKey === undefined ? undefined : normalized.get(item.transcriptKey);
-          if (outline === undefined || outline === item) return item;
-          turnChanged = true;
-          return outline;
-        });
-        return turnChanged ? { ...turn, items } : turn;
-      })
-    : model.turns;
   if (queueLiveWrites && history.incarnation !== undefined) {
     session.pending.authority = {
       bootGeneration: history.bootGeneration,
@@ -1056,7 +1086,10 @@ export function captureOutlineHistory(
     retainLiveBodies(session, queued);
     scheduleLiveWrite(session);
   }
-  return changed ? { ...model, history, turns: display } : model;
+  // Re-derive the display from the normalized rows and the overlay the model
+  // already carries, so a streaming tool item laid over a recorded row keeps
+  // its live output instead of being replaced by the outline skeleton.
+  return changed ? withDisplay(model, history, model.overlay ?? {}) : model;
 }
 
 /**
@@ -1165,13 +1198,24 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
     itemLimit: OUTLINE_ITEM_LIMIT,
     cursor,
   });
-  return writeOlderOutlinePage(session, {
+  const outcome = await writeOlderOutlinePage(session, {
     data: response.data,
     ...(response.nextCursor === undefined ? {} : { nextCursor: response.nextCursor }),
     bootGeneration: response.bootGeneration,
     epoch: response.epoch,
     snapshot: response.snapshot,
   });
+  if (outcome === "applied") {
+    // Keep the page the reader has not asked for yet, so the next scroll-back
+    // paints it instead of downloading the same cursor again.
+    session.prefetchedOlder.set(cursor, response);
+    while (session.prefetchedOlder.size > 3) {
+      const oldest = session.prefetchedOlder.keys().next().value;
+      if (oldest === undefined) break;
+      session.prefetchedOlder.delete(oldest);
+    }
+  }
+  return outcome;
 }
 
 /**
@@ -1223,6 +1267,43 @@ export function hydrateOmittedAskUser(ref: string, model: ThreadModel): void {
   }
   if (omitted.length === 0) return;
   session.hydrator.requestItems(omitted, "visible");
+  const history = model.history;
+  if (history === undefined) return;
+  // The dock renders the stored model, so a body that arrives after this call
+  // must republish the projection rather than stay inside the hydrator.
+  let unsubscribe: (() => void) | undefined;
+  const publishHydrated = (): void => {
+    const arrived = new Map<string, ItemModel>();
+    let missing = 0;
+    for (const item of omitted) {
+      const body = session.hydrator.bodyFor(item);
+      if (body === undefined) missing += 1;
+      else if (item.transcriptKey !== undefined) arrived.set(item.transcriptKey, body);
+    }
+    if (arrived.size > 0) {
+      const turns = history.turns.map((turn) => ({
+        ...turn,
+        items: turn.items.map((item) => {
+          const body = item.transcriptKey === undefined ? undefined : arrived.get(item.transcriptKey);
+          if (body === undefined) return item;
+          return {
+            ...body,
+            id: item.id,
+            turnId: item.turnId,
+            transcriptKey: item.transcriptKey,
+            ...(item.position === undefined ? {} : { position: item.position }),
+            ...(item.version === undefined ? {} : { version: item.version }),
+          };
+        }),
+      }));
+      hydratedModelPublisher?.(ref, withDisplay(model, { ...history, turns }, model.overlay ?? {}));
+    }
+    if (missing === 0) {
+      unsubscribe?.();
+      unsubscribe = undefined;
+    }
+  };
+  unsubscribe = session.hydrator.subscribe(publishHydrated);
 }
 
 /** Clears the whole cache, bumping the durable epoch. */
@@ -1287,6 +1368,7 @@ export function resetOutlineTranscriptSyncForTests(): void {
   outlineFallbackRefs.clear();
   resetOutlineWriteAdmissionForTests();
   repairRequester = undefined;
+  hydratedModelPublisher = undefined;
   suppressionReader = () => false;
   portInstance?.close();
   portInstance = undefined;

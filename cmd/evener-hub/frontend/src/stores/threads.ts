@@ -154,6 +154,7 @@ import {
   captureOutlineHistory,
   captureOutlineOverlay,
   clearOutlineCache,
+  closeOutlineSession,
   commitOutlineRead,
   countOutlineCache,
   deleteOutlineCacheRefs,
@@ -169,12 +170,14 @@ import {
   outlineReadsDisabled,
   prefetchOlderOutlineChunk,
   resetOutlineTranscriptSyncForTests,
+  setOutlineHydratedModelPublisher,
   setOutlineRepairRequester,
   setOutlineWriteSuppressionReader,
   settleOutlineWrites,
   settleOutlineWritesForTests,
   stashOlderOutlinePage,
   subscribeOutlineCacheWrites,
+  takePrefetchedOlderPage,
 } from "./outlineTranscriptSync";
 import { createReadyGenerationCallback } from "./readyGenerationCallback";
 import { isRecoveryFenced, isResumeOnly, isSendResumes, type ResumeOnlySignals } from "./recoveryFence";
@@ -640,10 +643,24 @@ function mergeCachedOutline(
     items: turn.items.map((item) => {
       if (historyItemHasBody(item)) return item;
       const cached = cachedItems.get(historyItemKey(item));
-      return cached !== undefined && historyItemHasBody(cached) ? cached : item;
+      // A recorded row older than the live identity is the body the wire has
+      // since replaced; keeping it would pin stale content over the update.
+      const cachedWins =
+        cached !== undefined && historyItemHasBody(cached) && (cached.version ?? 0) >= (item.version ?? 0);
+      return cachedWins ? cached : item;
     }),
   }));
-  const history = { ...cachedHistory, turns };
+  // The live projection's chain identity wins; only the outline's own
+  // completion markers survive from the cache.
+  const history = {
+    ...cachedHistory,
+    ...current.history,
+    turns,
+    ...(cachedHistory.outlineComplete === undefined ? {} : { outlineComplete: cachedHistory.outlineComplete }),
+    ...(cachedHistory.oldestOutlinePosition === undefined
+      ? {}
+      : { oldestOutlinePosition: cachedHistory.oldestOutlinePosition }),
+  };
   return withDisplay({ ...current, history }, history, overlay);
 }
 // A generation changes at every local goal request and every accepted goal
@@ -1654,7 +1671,11 @@ function syncThreadSubscription(ref: string, client = getWiredClient()): ThreadS
     previous.lease.release();
     threadSubscriptions.delete(ref);
   }
-  if (!held || !client) return;
+  if (!held) {
+    closeOutlineSession(ref);
+    return;
+  }
+  if (!client) return;
   const existing = threadSubscriptions.get(ref);
   if (existing) return existing.lease;
   const lease = acquireThreadSubscription(client, ref);
@@ -7979,7 +8000,10 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
           const held = heldBackgroundOverlays.get(ref);
           heldBackgroundOverlays.delete(ref);
           putThreadModel(ref, mergeCachedOutline(current, openedModel, held));
-          return;
+          // A background-pruned projection still owes the confirming read: its
+          // rows are identities, and the read is what restores live content a
+          // debounced write had not committed yet.
+          if (!pruned) return;
         }
         releaseHeldOverlay();
       } finally {
@@ -8411,6 +8435,20 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       if (!stillOwned()) return;
       // Never manufacture a wire cursor from a display-only boundary.
       if (!capturedCursor) return;
+      const prefetched = takePrefetchedOlderPage(ref, capturedCursor);
+      if (prefetched !== undefined) {
+        if (!stillOwned()) return;
+        advanceOlderPageGeneration(ref, capturedPageGeneration);
+        putThreadModel(ref, mergeOlderItemPage(model, prefetched));
+        // One idle chunk past the page the prefetch already stored.
+        const nextCursor = threadsStore.getState().threads.get(ref)?.olderCursor;
+        if (nextCursor !== undefined && outlineHydratorFor(ref) !== undefined) {
+          void prefetchOlderOutlineChunk(ref, nextCursor).catch(() => {
+            // A missed prefetch is only a slower next page, never a lost one.
+          });
+        }
+        return;
+      }
       let resp: ThreadTurnsListResponse;
       let savedPageRequest: ReturnType<typeof savedFallbackPageParams>;
       try {
@@ -9227,25 +9265,10 @@ export function acquireBackgroundThread(ref: string): BackgroundThreadLease {
         await inflight.catch(() => null);
         return;
       }
-      // A complete durable outline answers a background owner without a read.
-      // The pane and this owner share the same rows, so a cached open that
-      // reaches the oldest item is the whole model the wire would return.
       if (!threadsStore.getState().threads.has(ref)) {
         // A pane that just closed leaves its final outline write in flight;
-        // read the row it wrote, not the row it is replacing.
+        // the confirming read below must not race the row it wrote.
         await settleOutlineWrites();
-        const opened = await openCachedOutline(client, ref, {
-          stillValid: () => !threadsStore.getState().deletedRefs.has(ref),
-        });
-        if (
-          opened?.session?.outlineComplete === true &&
-          opened.model !== undefined &&
-          ownerGeneration(ref) === ownerGenerationAtAcquire &&
-          canonicalThreadOwnerActive(ref)
-        ) {
-          putThreadModel(ref, opened.model);
-          return;
-        }
       }
       if (threadsStore.getState().threads.has(ref)) return;
       await refreshTrackedThread(client, epoch, ref, false, { intent: "background" });
@@ -9437,6 +9460,7 @@ export function resetThreadsStoreForTests(): void {
 // state it needs to gate writes and to ask for an authoritative repair.
 function installOutlineCacheHooks(): void {
   setOutlineWriteSuppressionReader((ref) => outlineWritesSuppressed(ref));
+  setOutlineHydratedModelPublisher((ref, model) => putThreadModel(ref, model));
   setOutlineRepairRequester((client, ref) => {
     void refreshTrackedThread(client, getReadyEpoch(), ref, true, { intent: "background" }).catch(() => {
       // The next authoritative read retries the repair.
