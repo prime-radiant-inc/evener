@@ -22,6 +22,7 @@ import {
   publicModel,
   wireFragment,
   withDisplay,
+  withoutEphemeralFlushRows,
   withoutNewerPageOmissions,
 } from "./transcriptHistory";
 import { upsertStableDelegate } from "./transcriptItems";
@@ -56,7 +57,10 @@ function applyHistoryUpdated<M extends ThreadModel>(model: M, params: HistoryUpd
     wireFragment(params.turns, params.items, modelImageSessionRoute(model)),
     params.snapshot.length,
   );
-  const turns = mergeHistory(held.turns, fragment);
+  const merged = mergeHistory(held.turns, fragment);
+  // A notification whose snapshot grew past held history re-delivers every
+  // live ephemeral row: the copy held until then is superseded.
+  const turns = params.snapshot.length > held.length ? withoutEphemeralFlushRows(merged) : merged;
   if (turns === held.turns) return live;
   return withDisplay(live, { ...held, turns }, model.overlay ?? {});
 }

@@ -116,6 +116,13 @@ function encodeCachedItem(item: ItemModel, includeIdentityOnly = false): CachedS
   };
 }
 
+// A live ephemeral flush row is re-delivered by every read and never durable;
+// keeping it out of saved history stops a restore from presenting it as a
+// recorded row.
+function durableHistoryItems(items: readonly ItemModel[]): ItemModel[] {
+  return items.filter((item) => item.ephemeralFlush !== true);
+}
+
 function decodeCachedItem(cached: CachedSessionItem): ItemModel {
   const { textOmitted, identityOnly, ...item } = cached;
   if (item.authorship !== undefined) item.authorship = normalizeAuthorship(item.authorship);
@@ -145,7 +152,10 @@ export function currentTranscriptState(model: ThreadModel): CurrentTranscriptSta
     fields,
     history: {
       ...history,
-      turns: history.turns.map((turn) => ({ ...turn, items: turn.items.map((item) => encodeCachedItem(item, true)) })),
+      turns: history.turns.map((turn) => ({
+        ...turn,
+        items: durableHistoryItems(turn.items).map((item) => encodeCachedItem(item, true)),
+      })),
     },
     overlay: Object.fromEntries(
       Object.entries(model.overlay ?? {}).map(([key, item]) => [key, { ...item, item: { ...item.item } }]),
@@ -315,7 +325,7 @@ export function cachedSessionRecord(model: ThreadModel, now: number): CachedSess
       ...(history.replacementScopes ? { replacementScopes: history.replacementScopes } : {}),
       turns: history.turns.map((turn) => ({
         ...turn,
-        items: turn.items.map((item) => encodeCachedItem(item)),
+        items: durableHistoryItems(turn.items).map((item) => encodeCachedItem(item)),
       })),
     },
   };

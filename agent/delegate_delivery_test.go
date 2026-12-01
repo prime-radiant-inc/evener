@@ -416,6 +416,12 @@ func TestDelegateControllerTransientRefusalDoesNotBlockAttentionStart(t *testing
 	fixture := newColdDelegateFixture(t, "")
 	root := restoreSupervisionRoot(t, fixture, nil)
 	owner := warmDelegateUnservedRoot(t, root, fixture).sess
+	// The warm send acknowledges its result before it releases the generation
+	// (announceFinishedGeneration announces first, releases second), so an
+	// admission landing in that window is refused target_busy by design. Wait
+	// for the release rather than for the acknowledgement, so this test's start
+	// does not race a window a loaded host may leave open.
+	waitForStableSupervisionRun(t, root, fixture.childID)
 	c := root.delegateController
 
 	// The owner begins a real attention turn before the child's report lands.

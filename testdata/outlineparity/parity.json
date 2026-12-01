@@ -1,0 +1,332 @@
+{
+  "cases": [
+    {
+      "name": "write_file stripped arguments keep the summary target",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_write",
+        "position": {
+          "entry": 1,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "argumentsJson": "{\"file_path\":\"docs/guide.md\",\"content\":\"content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-content-\"}",
+        "output": "Wrote docs/guide.md",
+        "status": "completed",
+        "version": 2
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_write",
+        "position": {
+          "entry": 1,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "output": "Wrote docs/guide.md",
+        "bodyOmitted": true,
+        "bodyBytes": 3642,
+        "outlineMeta": {
+          "summaryTarget": "docs/guide.md",
+          "summaryDetail": "3600 bytes"
+        },
+        "status": "completed",
+        "version": 2
+      }
+    },
+    {
+      "name": "read_file stripped arguments keep the summary target",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_read",
+        "position": {
+          "entry": 2,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "read_file",
+        "argumentsJson": "{\"file_path\":\"agent/tree.go\",\"padding\":\"pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\"}",
+        "output": "     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n     line xxxxxxxxxxxxxxxxxxxx\n",
+        "status": "completed",
+        "version": 3
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_read",
+        "position": {
+          "entry": 2,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "read_file",
+        "bodyOmitted": true,
+        "bodyBytes": 3042,
+        "outlineMeta": {
+          "summaryTarget": "agent/tree.go",
+          "summaryDetail": "lines 1-40"
+        },
+        "status": "completed",
+        "version": 3
+      }
+    },
+    {
+      "name": "edit_file patch form keeps the patched file",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_edit",
+        "position": {
+          "entry": 3,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "edit_file",
+        "argumentsJson": "{\"patch\":\"*** Begin Patch\\n*** Update File: agent/tree.go\\n@@\\n-old line\\n+new line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n+added line\\n*** End Patch\"}",
+        "output": "Edited agent/tree.go",
+        "status": "completed",
+        "version": 4
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_edit",
+        "position": {
+          "entry": 3,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "edit_file",
+        "output": "Edited agent/tree.go",
+        "bodyOmitted": true,
+        "bodyBytes": 4000,
+        "outlineMeta": {
+          "summaryTarget": "agent/tree.go",
+          "summaryDetail": "+301 -1"
+        },
+        "status": "completed",
+        "version": 4
+      }
+    },
+    {
+      "name": "small write_file keeps its arguments and gains the summary target",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_small_write",
+        "position": {
+          "entry": 4,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "argumentsJson": "{\"file_path\":\"docs/notes.md\",\"content\":\"hello\"}",
+        "output": "Wrote docs/notes.md",
+        "status": "completed",
+        "version": 2
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_small_write",
+        "position": {
+          "entry": 4,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "write_file",
+        "argumentsJson": "{\"file_path\":\"docs/notes.md\",\"content\":\"hello\"}",
+        "output": "Wrote docs/notes.md",
+        "outlineMeta": {
+          "summaryTarget": "docs/notes.md",
+          "summaryDetail": "5 bytes"
+        },
+        "status": "completed",
+        "version": 2
+      }
+    },
+    {
+      "name": "systemMessage memory-context keeps its classifier raw",
+      "full": {
+        "type": "systemMessage",
+        "id": "item_memory",
+        "position": {
+          "entry": 5,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "status": "completed",
+        "raw": {
+          "memoryContext": {
+            "scope": "project",
+            "state": "current",
+            "truncated": false,
+            "content": "remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-remember-"
+          }
+        },
+        "eventKind": "memory-context",
+        "version": 2
+      },
+      "outlined": {
+        "type": "systemMessage",
+        "id": "item_memory",
+        "position": {
+          "entry": 5,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "bodyOmitted": true,
+        "bodyBytes": 3686,
+        "status": "completed",
+        "raw": {
+          "memoryContext": {
+            "scope": "project",
+            "state": "current",
+            "truncated": false,
+            "content": ""
+          }
+        },
+        "eventKind": "memory-context",
+        "version": 2
+      }
+    },
+    {
+      "name": "job_watch keeps its watch records after the raw clears",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_watch",
+        "position": {
+          "entry": 6,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "job_watch",
+        "argumentsJson": "{\"action\":\"list\"}",
+        "status": "completed",
+        "raw": {
+          "watches": [
+            {
+              "watch_id": "watch_1",
+              "watching": true,
+              "source": "self",
+              "condition": "output_match: done",
+              "deliveries": 2,
+              "note": "wait"
+            }
+          ],
+          "recent_watches": [
+            {
+              "watch_id": "watch_2",
+              "watching": false,
+              "end_reason": "fired",
+              "condition": "after_seconds: 60",
+              "deliveries": 1
+            }
+          ],
+          "blob": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        "version": 2
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_watch",
+        "position": {
+          "entry": 6,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "job_watch",
+        "argumentsJson": "{\"action\":\"list\"}",
+        "bodyOmitted": true,
+        "bodyBytes": 3267,
+        "outlineMeta": {
+          "summaryTarget": "job_watch",
+          "watchSummary": "1 active · 1 ended",
+          "watchHasBody": true,
+          "watchRecords": [
+            {
+              "id": "watch_1",
+              "state": "watching",
+              "source": "self",
+              "condition": "output_match: done",
+              "deliveries": 2,
+              "note": "wait"
+            },
+            {
+              "id": "watch_2",
+              "state": "ended",
+              "condition": "after_seconds: 60",
+              "deliveries": 1,
+              "endReason": "fired"
+            }
+          ]
+        },
+        "status": "completed",
+        "version": 2
+      }
+    },
+    {
+      "name": "agentMessage keeps its first substantive line",
+      "full": {
+        "type": "agentMessage",
+        "id": "item_message",
+        "position": {
+          "entry": 7,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "text": "Opening paragraph.\nMessage body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. ",
+        "status": "completed",
+        "version": 2
+      },
+      "outlined": {
+        "type": "agentMessage",
+        "id": "item_message",
+        "position": {
+          "entry": 7,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "text": "Opening paragraph.\nMessage body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line. Message body line.",
+        "bodyOmitted": true,
+        "bodyBytes": 22819,
+        "outlineMeta": {
+          "firstSubstantiveLine": "Opening paragraph."
+        },
+        "status": "completed",
+        "version": 2
+      }
+    },
+    {
+      "name": "ephemeral flush row stays a row",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_flush",
+        "position": {
+          "entry": 8,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "communicate",
+        "argumentsJson": "{\"message\":\"status\"}",
+        "ephemeralFlush": true,
+        "status": "inProgress",
+        "version": 2
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_flush",
+        "position": {
+          "entry": 8,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "communicate",
+        "argumentsJson": "{\"message\":\"status\"}",
+        "ephemeralFlush": true,
+        "outlineMeta": {
+          "summaryTarget": "communicate"
+        },
+        "status": "inProgress",
+        "version": 2
+      }
+    }
+  ]
+}

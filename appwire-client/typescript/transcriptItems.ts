@@ -459,6 +459,12 @@ export function wireItemToModel(item: ThreadItem, imageSessionRoute?: string): I
   if (item.version) model.version = item.version;
   if (item.roundId) model.roundId = item.roundId;
   if (item.completedAtEntry) model.completedAtEntry = item.completedAtEntry;
+  // Outline-view fields, set only when the wire carried them so full-body
+  // items keep their shape.
+  if (item.bodyOmitted !== undefined) model.bodyOmitted = item.bodyOmitted;
+  if (item.bodyBytes !== undefined) model.bodyBytes = item.bodyBytes;
+  if (item.ephemeralFlush !== undefined) model.ephemeralFlush = item.ephemeralFlush;
+  if (item.outlineMeta !== undefined) model.outlineMeta = item.outlineMeta;
   // `item.text !== undefined` (not truthiness): an explicitly provided empty
   // text is authoritative for a reasoning row exactly as it is for assistant
   // text, so it seeds an authoritative EMPTY summary ([[""]], which

@@ -22,6 +22,7 @@ import type {
   TaskAggregate,
   ThreadAccess,
   ThreadCapabilities,
+  ThreadItemOutlineMeta,
   ThreadItemPosition,
   ThreadStatus,
   ThreadTurnsListResponse,
@@ -226,6 +227,20 @@ export interface ItemModel {
    * laid over a history item (whose id and version stay the history item's).
    * Undefined on plain history items. */
   overlayKey?: string;
+  /** The wire ThreadItem.bodyOmitted: this row's body (tool arguments, output,
+   * raw payload, long text) was stripped by an outline view, and the view's
+   * preview fields stand in for it until the body is fetched. */
+  bodyOmitted?: boolean;
+  /** The wire ThreadItem.bodyBytes: the serialized size of the body an
+   * outline view omitted, when the daemon measures one. */
+  bodyBytes?: number;
+  /** The wire ThreadItem.ephemeralFlush: a live row every read re-delivers
+   * while it is still ephemeral, so a read whose snapshot grew past held
+   * history supersedes the copy held until then. Never persisted. */
+  ephemeralFlush?: boolean;
+  /** The wire ThreadItem.outlineMeta: the indexed summary an outline view
+   * keeps in place of a stripped body. */
+  outlineMeta?: ThreadItemOutlineMeta;
 }
 
 export interface TurnModel {

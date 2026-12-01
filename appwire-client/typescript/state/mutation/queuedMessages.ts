@@ -82,7 +82,9 @@ function recordInput(record: MutationOutboxRecord): InputItem[] {
 
 function hasComposerInput(record: MutationOutboxRecord): boolean {
   return recordInput(record).some((item) => {
-    if (item.type === "image") return true;
+    // An attachment is the message even when the draft carries no text: the
+    // inline [image N]/[file N] marker is only a reference to it.
+    if (item.type === "image" || item.type === "file") return true;
     if (item.type === "text") return typeof item.text === "string" && item.text.trim() !== "";
     if (item.type === "skill" || item.type === "command")
       return typeof item.name === "string" && item.name.trim() !== "";

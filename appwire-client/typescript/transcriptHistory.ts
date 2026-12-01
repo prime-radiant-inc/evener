@@ -163,6 +163,11 @@ export const ITEM_OMISSION_TOLERANT_FIELDS = [
 // falls back to the held item's value instead of clearing it.
 function mergeReplacedItem(held: ItemModel | undefined, incoming: ItemModel): ItemModel {
   if (held === undefined) return incoming;
+  // A row whose body this view stripped carries a preview body and summary
+  // metadata, not the tool arguments or output a held full row recorded:
+  // grafting those back would present stripped data as if the view delivered
+  // it. The absence the strip encodes is authoritative for the whole item.
+  if (incoming.bodyOmitted === true) return incoming;
   let merged = incoming;
   for (const field of ITEM_OMISSION_TOLERANT_FIELDS) {
     const heldValue = (held as unknown as Record<string, unknown>)[field];
@@ -185,11 +190,22 @@ export function mergeTranscriptItemVersioned(
   heldVersion: number | undefined,
   incoming: ItemModel,
   incomingVersion: number,
+  fullBodyView = true,
 ): ItemModel {
+  // A full-body view may replace a held row whose body a previous outline
+  // view stripped: both projections share the item version, so the version
+  // rule alone would keep the preview. An outline fragment never upgrades a
+  // held row, and a newer held version still wins.
   if (
     held !== undefined &&
     !supersedes(heldVersion, incomingVersion) &&
-    !(heldVersion === incomingVersion && itemIsIdentityOnly(held) && !itemIsIdentityOnly(incoming))
+    !(
+      fullBodyView &&
+      heldVersion === incomingVersion &&
+      !itemIsIdentityOnly(incoming) &&
+      incoming.bodyOmitted !== true &&
+      (itemIsIdentityOnly(held) || held.bodyOmitted === true)
+    )
   ) {
     if (heldVersion === incomingVersion && fillsAskEvidence(held, incoming)) {
       return withAskEvidence(held, incoming);
@@ -319,7 +335,12 @@ export function wireFragment(
 // which refresh held items and never add pages the client did not load).
 // Returns turns itself when nothing changed, and keeps every untouched turn
 // by reference.
-export function mergeHistory(turns: TurnModel[], fragment: HistoryFragment, heldOnly = false): TurnModel[] {
+export function mergeHistory(
+  turns: TurnModel[],
+  fragment: HistoryFragment,
+  heldOnly = false,
+  fullBodyView = true,
+): TurnModel[] {
   const byId = new Map(turns.map((turn) => [turn.id, turn]));
   const ownedItems = new Set<string>();
   let changed = false;
@@ -352,7 +373,7 @@ export function mergeHistory(turns: TurnModel[], fragment: HistoryFragment, held
     const merged =
       index === -1 || heldItem === undefined
         ? incoming
-        : mergeTranscriptItemVersioned(heldItem, heldItem.version, incoming, incoming.version ?? 0);
+        : mergeTranscriptItemVersioned(heldItem, heldItem.version, incoming, incoming.version ?? 0, fullBodyView);
     if (index === -1 ? heldOnly : merged === heldItem) continue;
     // Copy a turn's items once per merge, then edit the copy in place.
     const writable = ownedItems.has(turn.id) ? turn : { ...turn, items: [...turn.items] };
@@ -366,6 +387,37 @@ export function mergeHistory(turns: TurnModel[], fragment: HistoryFragment, held
   return [...byId.values()].sort((left, right) => comparePositions(turnPosition(left), turnPosition(right)));
 }
 
+// Whether a fragment is an outline view. Stripped body rows are the only
+// signal: a full-body window keeps the equal-version identity upgrade.
+function fragmentHasOutlineRows(fragment: HistoryFragment): boolean {
+  return fragment.items.some((item) => item.bodyOmitted === true);
+}
+
+// Drops the items a predicate rejects, removing a turn left with no items and
+// preserving the reference of every untouched turn. Returns turns itself when
+// it drops nothing.
+function filterTurnItems(turns: TurnModel[], keep: (item: ItemModel) => boolean | undefined): TurnModel[] {
+  let changed = false;
+  const kept: TurnModel[] = [];
+  for (const turn of turns) {
+    const items = turn.items.filter(keep);
+    if (items.length === turn.items.length) {
+      kept.push(turn);
+      continue;
+    }
+    changed = true;
+    if (items.length > 0) kept.push({ ...turn, items });
+  }
+  return changed ? kept : turns;
+}
+
+// Drops rows a previous read marked ephemeralFlush. Every read re-delivers a
+// live flush row while it is still ephemeral, so a read whose snapshot grew
+// past held history supersedes the copy held until then.
+export function withoutEphemeralFlushRows(turns: TurnModel[]): TurnModel[] {
+  return filterTurnItems(turns, (item) => item.ephemeralFlush !== true);
+}
+
 // The earliest held item's position: turns are ordered by position, but a
 // turn without items can come first, so every turn's first item counts.
 function earliestPosition(turns: readonly TurnModel[]): ThreadItemPosition | undefined {
@@ -375,6 +427,21 @@ function earliestPosition(turns: readonly TurnModel[]): ThreadItemPosition | und
     if (position && (!earliest || comparePositions(position, earliest) < 0)) earliest = position;
   }
   return earliest;
+}
+
+// A delta answers changes against the held snapshot, so it can name rows the
+// client never loaded: appends past the held window, and in-place updates to
+// older rows outside it. Only rows at or after the oldest held position extend
+// the loaded range; inserting an older one would leave a hole between it and
+// the page the client holds. A row with no position cannot be placed, so the
+// merge inserts it as a full read would.
+function withinLoadedRange(fragment: HistoryFragment, oldest: ThreadItemPosition | undefined): HistoryFragment {
+  if (oldest === undefined) return fragment;
+  const atOrAfter = (position: ThreadItemPosition | undefined) =>
+    position === undefined || comparePositions(position, oldest) >= 0;
+  const turns = fragment.turns.filter((turn) => atOrAfter(turnPosition(turn)));
+  const items = fragment.items.filter((item) => atOrAfter(item.position));
+  return turns.length === fragment.turns.length && items.length === fragment.items.length ? fragment : { turns, items };
 }
 
 export function fragmentRange(items: readonly ItemModel[]): [ThreadItemPosition, ThreadItemPosition] | undefined {
@@ -401,18 +468,7 @@ function dropItemsInRange(
     position !== undefined &&
     comparePositions(position, from) >= 0 &&
     (to === undefined || comparePositions(position, to) <= 0);
-  let changed = false;
-  const kept: TurnModel[] = [];
-  for (const turn of turns) {
-    const items = turn.items.filter((item) => !inRange(item.position) || keep?.(item));
-    if (items.length === turn.items.length) {
-      kept.push(turn);
-      continue;
-    }
-    changed = true;
-    if (items.length > 0) kept.push({ ...turn, items });
-  }
-  return changed ? kept : turns;
+  return filterTurnItems(turns, (item) => !inRange(item.position) || keep?.(item));
 }
 
 function newerPageObservation(
@@ -462,6 +518,7 @@ function replaceObservedWindow(
   from: ThreadItemPosition,
   to: ThreadItemPosition | undefined,
   snapshot: number,
+  fullBodyView: boolean,
 ): TurnModel[] {
   // Whatever the shape, the highest ordinal the response reported bounds what
   // its replacement can have omitted: a held item recorded after it survives.
@@ -484,12 +541,17 @@ function replaceObservedWindow(
       (item.version ?? 0) > cutOrdinal ||
       newerPageObservation(history, item.position, snapshot),
   );
-  return mergeHistory(turns, {
-    items,
-    turns: fresh.turns.filter(
-      (turn) => !originalTurns.has(turn.id) || returnedTurns.has(turn.id) || heldTurns.has(turn.id),
-    ),
-  });
+  return mergeHistory(
+    turns,
+    {
+      items,
+      turns: fresh.turns.filter(
+        (turn) => !originalTurns.has(turn.id) || returnedTurns.has(turn.id) || heldTurns.has(turn.id),
+      ),
+    },
+    false,
+    fullBodyView,
+  );
 }
 
 function observePageRange(
@@ -947,7 +1009,7 @@ export function applyHistoryReadFailure<M extends ThreadModel>(
   return publicModel<M>({ ...model, history: { ...history, failed: diagnostic } });
 }
 
-type ReadDisposition = "discard" | "replace" | "merge";
+type ReadDisposition = "discard" | "replace" | "merge" | "delta-merge";
 
 // The read identity fields readDisposition needs, structurally — satisfied by
 // a wire ThreadReadResponse and, for applyReadModel below (a caller whose own
@@ -958,6 +1020,8 @@ interface ReadDispositionSignal {
   bootGeneration?: string;
   epoch?: number;
   snapshot?: { incarnation: string; length: number };
+  deltaOnly?: boolean;
+  replacedHeldHistory?: boolean;
 }
 
 // The identity-only half of readDisposition: replace/merge/discard from boot
@@ -968,15 +1032,28 @@ interface ReadDispositionSignal {
 // its own disposition outright — see that function's own doc comment for why
 // a generation gate would misfire there).
 function identityDisposition(held: HistoryState, identity: ReadIdentity): ReadDisposition {
-  if (held.invalidatedAtGeneration !== undefined) {
-    const { bootGeneration, epoch } = identity;
-    return classifySignal(held, { bootGeneration, epoch }) === "ignore" ? "discard" : "replace";
-  }
+  if (staleRead(held, identity)) return "discard";
+  if (held.invalidatedAtGeneration !== undefined) return "replace";
   const action = compareBootGeneration(held.bootGeneration, identity.bootGeneration);
-  if (action !== "apply") return action === "ignore" ? "discard" : "replace";
-  if (identity.epoch < held.epoch) return "discard";
+  if (action !== "apply") return "replace";
   if (identity.epoch > held.epoch || identity.incarnation !== held.incarnation) return "replace";
   return identity.length < held.length ? "discard" : "merge";
+}
+
+// Whether an identity is stale relative to held history, shared by both read
+// dispositions. The boot-generation verdict always runs first: a restarted
+// daemon's newer boot is applied even when its epoch restarts at zero, while a
+// read from an older boot is stale no matter what epoch it names. Only an
+// applied boot compares epochs; length and incarnation stay each disposition's
+// own rule.
+function staleRead(held: HistoryState, identity: ReadIdentity): boolean {
+  if (held.invalidatedAtGeneration !== undefined) {
+    const { bootGeneration, epoch } = identity;
+    return classifySignal(held, { bootGeneration, epoch }) === "ignore";
+  }
+  const action = compareBootGeneration(held.bootGeneration, identity.bootGeneration);
+  if (action === "ignore") return true;
+  return action === "apply" && identity.epoch < held.epoch;
 }
 
 // What a latest-window response does to held history. Request generations
@@ -986,8 +1063,25 @@ export function readDisposition(held: HistoryState, resp: ReadDispositionSignal)
   const generation = resp.requestGeneration ?? 0;
   if (generation < held.issuedGeneration) return "discard";
   if (held.invalidatedAtGeneration !== undefined && generation <= held.invalidatedAtGeneration) return "discard";
+  const identity = readIdentity(resp);
   if (historyFallback(resp)) return "merge";
-  return identityDisposition(held, readIdentity(resp));
+  if (resp.replacedHeldHistory === true) return staleRead(held, identity) ? "discard" : "replace";
+  if (resp.deltaOnly === true) {
+    // A delta applies only against history the client still holds for the
+    // same incarnation and epoch. Anything else is a stale response the
+    // wire's heldSnapshot named, not a page to apply; a later full read
+    // resynchronizes it.
+    if (
+      staleRead(held, identity) ||
+      identity.epoch !== held.epoch ||
+      identity.incarnation !== held.incarnation ||
+      identity.length < held.length
+    ) {
+      return "discard";
+    }
+    return "delta-merge";
+  }
+  return identityDisposition(held, identity);
 }
 
 /**
@@ -1033,11 +1127,32 @@ export function applyReadResponse<M extends ThreadModel>(
   let olderFrontier = frontier;
   if (disposition === "replace") {
     turns = mergeHistory([], fresh);
+  } else if (disposition === "delta-merge") {
+    // A delta names only what changed: held rows stay, minus the previous
+    // read's ephemeral flush rows the next read re-delivers. Its changes can
+    // append rows recorded since the held snapshot, which the client has never
+    // loaded; a change before the loaded range belongs to a page it did not
+    // load. The delta's window is not a page range and says nothing about
+    // older history.
+    turns = withoutEphemeralFlushRows(held.turns);
+    if (resp.changes) {
+      const changes = wireFragment(resp.changes.turns, resp.changes.items, imageSessionRoute);
+      turns = mergeHistory(turns, withinLoadedRange(changes, earliestPosition(turns)), false, false);
+    }
+    olderCursor = model.olderCursor;
+    olderFrontier = olderFrontierOf(model);
   } else {
     const window = fragmentRange(fresh.items);
     const observed = historyReplacesWindow(resp) && historyServingFacts(resp)?.servedFrom !== undefined;
     turns = observed
-      ? replaceObservedWindow(held, fresh, window?.[0] ?? { entry: 0, item: 0 }, undefined, resp.snapshot?.length ?? 0)
+      ? replaceObservedWindow(
+          held,
+          fresh,
+          window?.[0] ?? { entry: 0, item: 0 },
+          undefined,
+          resp.snapshot?.length ?? 0,
+          !fragmentHasOutlineRows(fresh),
+        )
       : historyReplacesWindow(resp)
         ? dropItemsInRange(held.turns, window?.[0] ?? { entry: 0, item: 0 })
         : held.turns;
@@ -1064,9 +1179,11 @@ export function applyReadResponse<M extends ThreadModel>(
       turns = mergeHistory(
         turns,
         fallback ? withoutNewerPageOmissions(held, fresh, resp.snapshot?.length ?? 0) : fresh,
+        false,
+        !fragmentHasOutlineRows(fresh),
       );
     if (resp.changes) {
-      turns = mergeHistory(turns, wireFragment(resp.changes.turns, resp.changes.items, imageSessionRoute), true);
+      turns = mergeHistory(turns, wireFragment(resp.changes.turns, resp.changes.items, imageSessionRoute), true, false);
     }
   }
   const generation = resp.requestGeneration ?? 0;
@@ -1075,7 +1192,9 @@ export function applyReadResponse<M extends ThreadModel>(
     appliedGeneration: generation,
     issuedGeneration: Math.max(held.issuedGeneration, generation),
     deferredPages: [],
-    ...(disposition === "merge" && held.replacementScopes ? { replacementScopes: held.replacementScopes } : {}),
+    ...((disposition === "merge" || disposition === "delta-merge") && held.replacementScopes
+      ? { replacementScopes: held.replacementScopes }
+      : {}),
     turns,
   };
   const {
@@ -1554,6 +1673,7 @@ export function applyReadModel<M extends ThreadModel>(
           window?.[0] ?? { entry: 0, item: 0 },
           undefined,
           freshHistory?.length ?? 0,
+          !fragmentHasOutlineRows(fragment),
         )
       : held.turns;
     // Older pages the client holds keep their own cursor.
@@ -1575,10 +1695,12 @@ export function applyReadModel<M extends ThreadModel>(
       turns = mergeHistory(
         turns,
         fallback ? withoutNewerPageOmissions(held, fragment, freshHistory?.length ?? 0) : fragment,
+        false,
+        !fragmentHasOutlineRows(fragment),
       );
     if (changes) {
       const imageSessionRoute = imageSessionRouteForSession(fresh.imageSessionId ?? fresh.threadId);
-      turns = mergeHistory(turns, wireFragment(changes.turns, changes.items, imageSessionRoute), true);
+      turns = mergeHistory(turns, wireFragment(changes.turns, changes.items, imageSessionRoute), true, false);
     }
   }
   // A caller here never tracks a request generation of its own (no
@@ -1714,10 +1836,12 @@ function mergeVersionedPage<M extends ThreadModel>(
       const snapshot = resp.snapshot?.length ?? held.length;
       const observed = range !== undefined && servingFacts !== undefined;
       const turns = observed
-        ? replaceObservedWindow(held, fresh, range[0], range[1], snapshot)
+        ? replaceObservedWindow(held, fresh, range[0], range[1], snapshot, !fragmentHasOutlineRows(fresh))
         : mergeHistory(
             range ? dropItemsInRange(held.turns, range[0], range[1]) : held.turns,
             withoutNewerPageOmissions(held, fresh, snapshot),
+            false,
+            !fragmentHasOutlineRows(fresh),
           );
       // A page that names no successor cursor names the end of older history
       // for the range it serves (#5585).
@@ -1849,6 +1973,17 @@ export function collectAuthoritativeMutationIds(resp: ThreadReadResponse): Set<s
   for (const pending of resp.thread.evener.pendingMutations ?? []) identities.add(pending.clientMutationId);
   for (const clientMutationId of resp.thread.evener.queue.clientMutationIds ?? []) identities.add(clientMutationId);
   for (const turn of resp.thread.turns ?? []) {
+    for (const item of turn.items ?? []) {
+      if (item.clientMutationId) identities.add(item.clientMutationId);
+    }
+  }
+  // A delta or held-only changes payload is authoritative for the rows it
+  // refreshes too: an entry that only appears there is present, not absent,
+  // and treating it as absent would resurrect a settled local copy.
+  for (const item of resp.changes?.items ?? []) {
+    if (item.clientMutationId) identities.add(item.clientMutationId);
+  }
+  for (const turn of resp.changes?.turns ?? []) {
     for (const item of turn.items ?? []) {
       if (item.clientMutationId) identities.add(item.clientMutationId);
     }

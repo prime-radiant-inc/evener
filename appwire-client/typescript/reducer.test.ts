@@ -5029,3 +5029,47 @@ test("an authoritative reread without ACP permissions retires a missed live card
   const read = testHydrateV6();
   expect(applyReadModel(model, read).pendingAcpPermissions ?? []).toEqual([]);
 });
+
+test("a history update that advances the snapshot drops the prior live flush row", () => {
+  const held = testHydrateV6();
+  const withFlush = applyHistory(
+    held,
+    {
+      snapshot: { incarnation: "inc-1", length: 1 },
+      items: [
+        {
+          id: "flushed",
+          turnId: "turn_1",
+          type: "commandExecution",
+          toolName: "communicate",
+          status: "inProgress",
+          ephemeralFlush: true,
+          position: { entry: 1, item: 0 },
+          version: 1,
+        },
+      ],
+    },
+    1001,
+  );
+  expect(withFlush.history?.turns.flatMap((turn) => turn.items.map((item) => item.id))).toContain("flushed");
+  const advanced = applyHistory(
+    withFlush,
+    {
+      snapshot: { incarnation: "inc-1", length: 2 },
+      items: [
+        {
+          id: "later",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: "later",
+          position: { entry: 2, item: 0 },
+          version: 2,
+        },
+      ],
+    },
+    1002,
+  );
+  const ids = advanced.history?.turns.flatMap((turn) => turn.items.map((item) => item.id)) ?? [];
+  expect(ids).not.toContain("flushed");
+  expect(ids).toContain("later");
+});
