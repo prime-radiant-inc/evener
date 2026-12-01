@@ -82,10 +82,8 @@ type LocalDaemonEntry struct {
 	// into EvenerThread.Manager so hub views read the session's own property,
 	// never a hub-side record.
 	Manager bool
-	// PendingEscalation mirrors hubcore.LiveEntry.PendingEscalation — true
-	// while the daemon reports a blocked sandbox-exemption escalation. The
-	// unprobed fallback folds it out of Clear, matching the daemon's own
-	// clear gate (clearBlockedReasonLocked's unresolved-approval-work branch).
+	// PendingEscalation marks a native or ACP approval. It also blocks Clear
+	// when the source must project capabilities without a probe.
 	PendingEscalation bool
 	// PendingEscalations mirrors hubcore.LiveEntry.PendingEscalations: the
 	// blocked escalation cards in raise order. threadFromEntry carries them into
@@ -2122,6 +2120,9 @@ func (s *LocalDaemonSource) threadFromEntryAt(item LocalDaemonEntry, builtAt tim
 			Tasks:               appwire.CloneTaskAggregate(item.Tasks),
 		},
 		Status: appwire.ThreadStatus{Type: status},
+	}
+	if status == appwire.ThreadStatusActive && item.ProbeState == appwire.ThreadProbeStateFresh && item.PendingEscalation {
+		thread.Status.ActiveFlags = []string{appwire.ThreadActiveFlagWaitingOnApproval}
 	}
 	if tally := item.Subagents; tally != (appwire.SubagentTally{}) {
 		thread.Evener.Subagents = &tally

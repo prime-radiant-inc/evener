@@ -379,6 +379,8 @@ const (
 	ThreadStatusSystemError = "systemError"
 )
 
+const ThreadActiveFlagWaitingOnApproval = "waitingOnApproval"
+
 const (
 	TurnStatusInProgress  = "inProgress"
 	TurnStatusCompleted   = "completed"

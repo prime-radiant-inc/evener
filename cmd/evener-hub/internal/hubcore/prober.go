@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -177,6 +178,9 @@ func ProbeResultFromThread(root appwire.Thread) ProbeResult {
 	if root.Evener.Subagents != nil {
 		subagents = *root.Evener.Subagents
 	}
+	// A connected hub lists the approval flag without the ACP offer itself.
+	waitingOnApproval := root.Status.Type == appwire.ThreadStatusActive && !root.Evener.Crashed &&
+		root.Evener.ProbeState != appwire.ThreadProbeStateRetained && slices.Contains(root.Status.ActiveFlags, appwire.ThreadActiveFlagWaitingOnApproval)
 	runningJobs, completedJobs := splitNonAgentJobs(root.Evener.Diagnostics)
 	return ProbeResult{
 		SessionID:           statusThreadID(root),
@@ -185,7 +189,7 @@ func ProbeResultFromThread(root appwire.Thread) ProbeResult {
 		ActiveTurnStartedAt: root.Evener.ActiveTurnStartedAt,
 		PendingAsk:          root.Evener.AskPending,
 		Manager:             root.Evener.Manager,
-		PendingEscalation:   len(root.Evener.PendingEscalations) > 0 || len(root.Evener.PendingACPPermissions) > 0,
+		PendingEscalation:   len(root.Evener.PendingEscalations) > 0 || len(root.Evener.PendingACPPermissions) > 0 || waitingOnApproval,
 		PendingEscalations:  root.Evener.PendingEscalations,
 		PendingQuestion:     root.Evener.PendingQuestion,
 		PendingAskState:     appwire.ClonePendingAsk(root.Evener.PendingAsk),
