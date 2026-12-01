@@ -285,19 +285,37 @@ func TestServeACPWireConversation(t *testing.T) {
 		t.Fatalf("stop: %+v %v", interrupted, err)
 	}
 	testwait.Until(t, "cancelled turn released", func() bool { return read().Evener.Capabilities.Send })
-	if _, err := prompt("start-c", "crash"); err != nil {
+	crashed, err := prompt("start-c", "crash")
+	if err != nil {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "harness loss leaves history available", func() bool {
 		row := read()
 		return !row.Evener.Capabilities.Send && row.Status.Type != appwire.ThreadStatusActive
 	})
+	checkArchive := func() {
+		t.Helper()
+		r, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := r.Thread
+		if row.Evener.Capabilities.Send || !row.Evener.Capabilities.WindowRead || row.Evener.Harness != "fixture" || row.Status.Type != appwire.ThreadStatusSystemError || row.Evener.Failure == nil {
+			t.Fatalf("lost harness: status=%s, controls=%+v, failure=%+v, harness=%s", row.Status.Type, row.Evener.Capabilities, row.Evener.Failure, row.Evener.Harness)
+		}
+		status := map[string]string{}
+		for _, turn := range row.Turns {
+			status[turn.ID] = turn.Status
+		}
+		if status[first.Turn.ID] != appwire.TurnStatusCompleted || status[blocked.Turn.ID] != appwire.TurnStatusInterrupted || status[crashed.Turn.ID] != appwire.TurnStatusInterrupted {
+			t.Fatalf("saved turn outcomes: %v", status)
+		}
+	}
+	checkArchive()
 	closeOwner()
 	client, _, closeOwner = boot("--resume", entry.SessionID)
 	defer closeOwner()
-	if row := read(); row.Evener.Capabilities.Send || row.Evener.Harness != "fixture" {
-		t.Fatal(row)
-	}
+	checkArchive()
 	var receipts appwire.MutationStatusResponse
 	if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"start-a", "stop-b", "start-c"}}, &receipts); err != nil || len(receipts.Receipts) != 3 {
 		t.Fatalf("recovered receipts: %+v %v", receipts, err)

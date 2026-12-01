@@ -276,10 +276,8 @@ type Server struct {
 	// published if the execution is abandoned, and discarded when its
 	// EXECUTION_STARTED arrives.
 	appDeferredTerminalNotifications []pendingAppNotification
-	// appTurnEndStated records that the published turn's interrupted
-	// SESSION_END already stated the resting state while processing stays set
-	// for the turn to unwind, so the end of processing publishes that state
-	// rather than its idle placeholder.
+	// appTurnEndStated preserves a resting state already published by an
+	// interrupted SESSION_END or a harness failure while its turn unwinds.
 	appTurnEndStated bool
 	// appEnvelope is the daemon's one materialized thread envelope: every value
 	// a thread snapshot reports about the live session other than its identity

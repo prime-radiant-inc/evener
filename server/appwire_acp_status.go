@@ -12,6 +12,9 @@ func (s *Server) SetACPHarnessFailure(reason string) {
 		s.mu.Lock()
 		s.appEnvelope.Failure = &appwire.ThreadFailure{Title: reason}
 		s.status.State = appwire.ThreadStatusSystemError
+		if s.processing {
+			s.appTurnEndStated = true
+		}
 		id, ref := s.appRootIdentityLocked()
 		s.mu.Unlock()
 		return s.recordAppNotifications(id, []pendingAppNotification{{
