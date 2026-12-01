@@ -82,6 +82,12 @@ function initialEntryPath(path: string, origin: string, share?: WorkspaceShare):
 	return isNeedsYouPath(path, origin) || share?.path === path ? "/" : path;
 }
 
+/** One share's delivery to one destination. Picking another conversation for
+ * the same pending share is a separate delivery, so it gets its own stream. */
+function shareDeliveryKey(id: string, path: string): string {
+	return `${id}\u0000${path}`;
+}
+
 export function HubWebView({
 	profile,
 	token,
@@ -110,7 +116,9 @@ export function HubWebView({
 	const [covered, setCovered] = useState(false);
 	const [shareTarget, setShareTarget] = useState<{ path: string } | null>(null);
 	const deliveredShares = useRef(new Map<string, { hubId: string; path: string; hasFiles: boolean }>());
-	const activeFileDeliveryRef = useRef<{ id: string } | null>(null);
+	// The one file delivery in flight, by its destination-scoped key; a retarget
+	// cancels it before the next destination's run starts.
+	const activeFileDeliveryRef = useRef<{ key: string } | null>(null);
 	const documentGenerationRef = useRef(0);
 	const navigatedShareId = useRef<string | null>(null);
 	const [header, setHeader] = useState<SessionHeaderState | null>(null);
@@ -171,16 +179,21 @@ export function HubWebView({
 			return;
 		}
 		if (!shareHasFiles) {
-			deliveredShares.current.set(share.id, { hubId: share.hubId, path: share.path, hasFiles: false });
+			deliveredShares.current.set(shareDeliveryKey(share.id, share.path), {
+				hubId: share.hubId,
+				path: share.path,
+				hasFiles: false,
+			});
 			post({ type: "shareText", path: share.path, id: share.id, text: share.text });
 			return;
 		}
 		const files = share.files;
 		if (!files) return;
-		// A file share streams once per document. The receipt is cleared by a
+		const key = shareDeliveryKey(share.id, share.path);
+		// A file share streams once per destination. The receipt is cleared by a
 		// reload, which is what lets a retry after a hub update run again.
-		if (deliveredShares.current.has(share.id) || activeFileDeliveryRef.current?.id === share.id) return;
-		const run = { id: share.id };
+		if (deliveredShares.current.has(key) || activeFileDeliveryRef.current?.key === key) return;
+		const run = { key };
 		activeFileDeliveryRef.current = run;
 		const id = share.id;
 		const path = share.path;
@@ -190,7 +203,7 @@ export function HubWebView({
 		let settled = false;
 		void (async () => {
 			try {
-				deliveredShares.current.set(id, { hubId: share.hubId, path, hasFiles: true });
+				deliveredShares.current.set(key, { hubId: share.hubId, path, hasFiles: true });
 				post({ type: "shareBegin", path, id, text, fileCount: files.length });
 				const port = sharePort ?? (await import("../share/appGroupSharePort")).appGroupSharePort();
 				if (cancelled || documentGenerationRef.current !== generation) return;
@@ -224,7 +237,7 @@ export function HubWebView({
 				// A superseded run's rejection must not clobber a newer retry.
 				if (!cancelled && documentGenerationRef.current === generation) {
 					settled = true;
-					deliveredShares.current.delete(id);
+					deliveredShares.current.delete(key);
 					post({ type: "shareAbort", path, id });
 					Alert.alert(
 						"Could not open shared files",
@@ -238,7 +251,7 @@ export function HubWebView({
 		return () => {
 			cancelled = true;
 			if (!settled && documentGenerationRef.current === generation) {
-				deliveredShares.current.delete(id);
+				deliveredShares.current.delete(key);
 				if (activeFileDeliveryRef.current === run) activeFileDeliveryRef.current = null;
 				post({ type: "shareAbort", path, id });
 			}
@@ -451,8 +464,9 @@ export function HubWebView({
 				}
 				break;
 			case "sharePlaced": {
-				const delivery = deliveredShares.current.get(data.id);
-				if (!delivery || delivery.hubId !== profile.id || delivery.path !== data.path) break;
+				const key = shareDeliveryKey(data.id, data.path);
+				const delivery = deliveredShares.current.get(key);
+				if (!delivery || delivery.hubId !== profile.id) break;
 				// A retained launch draft can finish after navigation or while a picker
 				// covers the workspace. Its receipt belongs to this WebKit document.
 				const accepted =
@@ -460,7 +474,7 @@ export function HubWebView({
 					(delivery.path === "/new" && documentPath === delivery.path) ||
 					delivery.hasFiles;
 				if (accepted) {
-					deliveredShares.current.delete(data.id);
+					deliveredShares.current.delete(key);
 					onSharePlaced?.(data.id);
 				}
 				break;
