@@ -7,6 +7,7 @@
 package argrepair
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"primeradiant.com/evener/agent/internal/tool"
@@ -38,19 +39,18 @@ func ValidateRawArguments(arguments []byte) error {
 // aliases the dispatcher accepts to their canonical keys; nothing else changes.
 func NormalizeWriteArguments(raw []byte) []byte {
 	if !json.Valid(raw) {
-		raw = RepairJSON(raw)
+		if raw = RepairJSON(raw); !json.Valid(raw) {
+			return raw
+		}
 	}
 	args := map[string]any{}
-	if json.Unmarshal(raw, &args) != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&args) != nil {
 		return raw
 	}
-	renames := repair.AliasRenames(tool.DefWriteFile().Parameters, args)
-	if len(renames) == 0 {
+	if len(repair.NormalizeAliases(tool.DefWriteFile().Parameters, args)) == 0 {
 		return raw
-	}
-	for alias, canonical := range renames {
-		args[canonical] = args[alias]
-		delete(args, alias)
 	}
 	normalized, err := json.Marshal(args)
 	if err != nil {

@@ -41,16 +41,17 @@ func TestNormalizeWriteArguments(t *testing.T) {
 
 func TestNormalizeWriteArguments_KeepsUnrelatedFields(t *testing.T) {
 	t.Parallel()
-	raw := []byte(`{"filename":"notes.txt","contents":"a<b>&c","intent":"why"}`)
+	raw := []byte(`{"filename":"notes.txt","contents":"a<b>&c","intent":"why","extra":9007199254740993}`)
 	var got struct {
-		Path    string `json:"file_path"`
-		Content string `json:"content"`
-		Intent  string `json:"intent"`
+		Path    string      `json:"file_path"`
+		Content string      `json:"content"`
+		Intent  string      `json:"intent"`
+		Extra   json.Number `json:"extra"`
 	}
 	if err := json.Unmarshal(argrepair.NormalizeWriteArguments(raw), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Path != "notes.txt" || got.Content != "a<b>&c" || got.Intent != "why" {
+	if got.Path != "notes.txt" || got.Content != "a<b>&c" || got.Intent != "why" || got.Extra.String() != "9007199254740993" {
 		t.Fatalf("normalized write = %+v", got)
 	}
 }
