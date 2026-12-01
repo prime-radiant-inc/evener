@@ -1,0 +1,113 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"testing"
+
+	acp "github.com/coder/acp-go-sdk"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/server"
+)
+
+// The vendor sends a large turn, then answers an ordinary prompt on the same pipes.
+func TestACPObservationPeer(t *testing.T) {
+	if os.Args[len(os.Args)-1] != "observation-peer" {
+		return
+	}
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	send := func(frame map[string]any) {
+		frame["jsonrpc"] = "2.0"
+		if err := out.Encode(frame); err != nil {
+			os.Exit(2)
+		}
+	}
+	update := func(u acp.SessionUpdate) {
+		send(map[string]any{"method": "session/update", "params": acp.SessionNotification{SessionId: "vendor", Update: u}})
+	}
+	for {
+		var request struct {
+			ID     json.RawMessage
+			Method string
+			Params json.RawMessage
+		}
+		if err := in.Decode(&request); err != nil {
+			os.Exit(0)
+		}
+		var result any
+		switch request.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}}
+		case "session/new":
+			result = acp.NewSessionResponse{SessionId: "vendor"}
+		case "session/prompt":
+			var prompt acp.PromptRequest
+			if json.Unmarshal(request.Params, &prompt) != nil || len(prompt.Prompt) != 1 || prompt.Prompt[0].Text == nil {
+				os.Exit(3)
+			}
+			text := prompt.Prompt[0].Text.Text
+			if text == "large" {
+				payload := strings.Repeat("界", 100000)
+				update(acp.UpdateAgentMessageText(payload))
+				update(acp.StartToolCall("large", "read", acp.WithStartStatus(acp.ToolCallStatusCompleted), acp.WithStartRawOutput(payload)))
+				for i := range 129 {
+					update(acp.StartToolCall(acp.ToolCallId(strconv.Itoa(i)), "read", acp.WithStartStatus(acp.ToolCallStatusCompleted)))
+				}
+			}
+			update(acp.UpdateAgentMessageText("echo:" + text))
+			result = acp.PromptResponse{StopReason: acp.StopReasonEndTurn}
+		default:
+			os.Exit(4)
+		}
+		send(map[string]any{"id": request.ID, "result": result})
+	}
+}
+
+func TestServeACPWireConversationObservationProgress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	id, cwd, state := identifier.MustNewSessionID(), t.TempDir(), t.TempDir()
+	store, err := acpbridge.Open(state, id, "fixture", cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	srv := server.NewServer(server.ServerConfig{ACPHarness: "fixture", StateDir: state})
+	defer srv.Close()
+	w := &acpWorker{ctx: ctx, id: id, store: store, srv: srv}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestACPObservationPeer$", "--", "observation-peer")
+	cmd.Dir = cwd
+	cmd.Env = []string{}
+	w.child, err = acpclient.Open(ctx, cmd, cwd, "", w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	var lastText string
+	store.SetHistoryHooks(func(r transcript.Record) {
+		if r.Turn.Kind == schema.TurnAssistant {
+			lastText = r.Turn.Message.Text()
+		}
+	}, nil)
+	for _, text := range []string{"large", "ordinary"} {
+		turn, err := w.start(appwire.TurnStartParams{ClientMutationID: text, Input: []appwire.InputItem{{Type: "text", Text: text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.wg.Wait()
+		r, ok := store.Lookup(text)
+		if !ok || r.Status != acpbridge.StatusCompleted || r.TurnID != turn.Turn.ID || lastText != "echo:"+text {
+			t.Fatalf("prompt %s: receipt %+v, saved %d text bytes", text, r, len(lastText))
+		}
+	}
+}
