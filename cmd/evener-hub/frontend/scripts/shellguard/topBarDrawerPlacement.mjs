@@ -10,11 +10,9 @@ import { fileURLToPath } from "node:url";
 import {
   applyViewport,
   clearViewportOverride,
-  closePage,
-  connectPage,
   evaluate,
   navigateTo,
-  openPage,
+  withFreshPage,
 } from "../browserGuardCdp.mjs";
 import { startBrowserGuard, waitForBrowserReady } from "../browserGuardProcess.mjs";
 
@@ -127,173 +125,169 @@ function assertDrawerMarkMatchesTopBar(hide, bar, label) {
 
 export async function checkTopBarDrawerPlacement(endpoint, vitePort) {
   const failures = [];
-  const target = await openPage(endpoint, "about:blank");
-  const page = await connectPage(endpoint, target.id);
-  const { send } = page;
-  try {
-    await send("Page.addScriptToEvaluateOnNewDocument", { source: "try { localStorage.clear(); } catch {}" });
-    await applyViewport(send, MOBILE_VIEWPORT);
-    await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, {
-      bootExpression: "typeof window.settledShell !== 'undefined'",
-      bootLabel: "top bar placement fixture",
-    });
-    await evaluate(send, "window.settledShell");
-    await wait(send, `document.querySelector('[data-testid="topbar-title"]')?.textContent === 'Welcome'`);
-    // The welcome backstop auto-opens the Sessions drawer (the rail lives
-    // inside it); close it first so the Welcome top bar's geometry is measurable.
-    await settle(send);
-    if (await evaluate(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`)) {
-      await evaluate(send, `document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]').click()`);
-      await wait(send, `!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
-      await settle(send);
-    }
-    const welcome = await measureTopBar(send);
-    console.log(`top bar welcome 390px: ${JSON.stringify(welcome)}`);
+  await withFreshPage(endpoint, async (page) => {
+    const { send } = page;
     try {
-      assert.notEqual(welcome, null, "the welcome top bar renders its title and trigger");
-      if (welcome === null) throw new Error("unreachable");
-      assert.equal(welcome.drawerLeads, true, "the Back-less welcome bar marks the trigger to lead");
-      assert.ok(
-        welcome.sessions.right <= welcome.title.left + 0.5,
-        `the Sessions trigger sits left of the title (${welcome.sessions.right} > ${welcome.title.left})`,
-      );
-      assertMarkLeadsBar(welcome, "Welcome", "sessions");
-      const titleCenter = (welcome.title.left + welcome.title.right) / 2;
-      assert.ok(
-        Math.abs(titleCenter - welcome.barWidth / 2) <= 0.5,
-        `the Welcome title stays centered (${titleCenter} vs ${welcome.barWidth / 2})`,
-      );
-      await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label^="Sessions"]').click()`);
-      await wait(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+      await applyViewport(send, MOBILE_VIEWPORT);
+      await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, {
+        bootExpression: "typeof window.settledShell !== 'undefined'",
+        bootLabel: "top bar placement fixture",
+      });
+      await evaluate(send, "window.settledShell");
+      await wait(send, `document.querySelector('[data-testid="topbar-title"]')?.textContent === 'Welcome'`);
+      // The welcome backstop auto-opens the Sessions drawer (the rail lives
+      // inside it); close it first so the Welcome top bar's geometry is measurable.
       await settle(send);
-      const welcomeHide = await measureHideSessions(send);
-      assert.ok(
-        welcomeHide?.hasSvg &&
-          Math.abs(welcomeHide.left - welcome.sessions.left) <= 1 &&
-          Math.abs(welcomeHide.top - welcome.sessions.top) <= 1,
-        `Welcome Hide Sessions (${JSON.stringify(welcomeHide)}) must align with top-left opener (${JSON.stringify(welcome.sessions)})`,
-      );
-      assertDrawerMarkMatchesTopBar(welcomeHide, welcome, "Welcome");
-      await evaluate(send, `document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]').click()`);
-      await wait(send, `!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
-      await settle(send);
-    } catch (error) {
-      failures.push(`welcome: ${error.message}`);
-    }
-    await evaluate(
-      send,
-      `(async () => {
-      const { navigate } = await import('/src/shell/routing.ts');
-      navigate('/settings');
-    })()`,
-    );
-    await wait(send, `!!document.querySelector('[data-testid="topbar"] button[aria-label="Back"]')`);
-    const settings = await measureTopBar(send);
-    console.log(`top bar settings 390px: ${JSON.stringify(settings)}`);
-    try {
-      assert.notEqual(settings, null, "the settings top bar renders its title and trigger");
-      if (settings === null) throw new Error("unreachable");
-      assert.equal(settings.drawerLeads, false, "a Back-owning pane keeps the bar in normal order");
-      assertMarkLeadsBar(settings, "Settings", "back");
-      assert.ok(
-        settings.sessions.left >= settings.title.right - 0.5,
-        `the Sessions trigger stays right of the title behind Back (${settings.sessions.left} < ${settings.title.right})`,
-      );
-      await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label^="Sessions"]').click()`);
-      await wait(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
-      await settle(send);
-      const settingsHide = await measureHideSessions(send);
-      assert.ok(
-        settingsHide?.hasSvg &&
-          Math.abs(settingsHide.right - settings.sessions.right) <= 1 &&
-          Math.abs(settingsHide.top - settings.sessions.top) <= 1,
-        `Settings Hide Sessions (${JSON.stringify(settingsHide)}) must align with top-right opener (${JSON.stringify(settings.sessions)})`,
-      );
-      assertDrawerMarkMatchesTopBar(settingsHide, settings, "Settings");
-      await evaluate(send, `document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]').click()`);
-      await wait(send, `!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
-      await settle(send);
-    } catch (error) {
-      failures.push(`settings: ${error.message}`);
-    }
-    await evaluate(send, "window.overviewPane('other')");
-    await wait(send, `!!document.querySelector('[data-testid="topbar"][data-session="true"] button[aria-label^="Sessions"]')`);
-    await settle(send);
-    const session = await measureTopBar(send);
-    console.log(`top bar session 390px: ${JSON.stringify(session)}`);
-    try {
-      assert.notEqual(session, null, "the session top bar renders its title and trigger");
-      if (session === null) throw new Error("unreachable");
-      assert.equal(session.isSession, true, "the session top bar marks data-session=true");
-      assert.ok(
-        session.sessions.right <= session.title.left + 0.5,
-        `the session Sessions trigger sits left of the title (${session.sessions.right} > ${session.title.left})`,
-      );
-      assertMarkLeadsBar(session, "session", "sessions");
-      await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label^="Sessions"]').click()`);
-      await wait(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
-      await settle(send);
-      const sessionHide = await measureHideSessions(send);
-      assert.ok(
-        sessionHide?.hasSvg &&
-          Math.abs(sessionHide.left - session.sessions.left) <= 1 &&
-          Math.abs(sessionHide.top - session.sessions.top) <= 1,
-        `Session Hide Sessions (${JSON.stringify(sessionHide)}) must align with top-left opener (${JSON.stringify(session.sessions)})`,
-      );
-      assertDrawerMarkMatchesTopBar(sessionHide, session, "Session");
-      await evaluate(send, `document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]').click()`);
-      await wait(send, `!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
-      await settle(send);
-    } catch (error) {
-      failures.push(`session: ${error.message}`);
-    }
-    // Fine-pointer tablet-width window (820x800, no touch): controls use the
-    // 44px tap floor under max-width: 899px, so the expanded Board mark and
-    // collapsed topBar mark must keep the exact same (x=16, y=18) coordinates.
-    await clearViewportOverride(send);
-    await applyViewport(send, { width: 820, height: 800, mobile: false, touch: false });
-    await wait(send, `!!document.querySelector('[data-testid="board-split"][data-board="visible"] [data-testid="rail-mark"]')`);
-    await settle(send);
-    try {
-      const fineOpen = await evaluate(
+      if (await evaluate(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`)) {
+        await evaluate(send, `document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]').click()`);
+        await wait(send, `!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+        await settle(send);
+      }
+      const welcome = await measureTopBar(send);
+      console.log(`top bar welcome 390px: ${JSON.stringify(welcome)}`);
+      try {
+        assert.notEqual(welcome, null, "the welcome top bar renders its title and trigger");
+        if (welcome === null) throw new Error("unreachable");
+        assert.equal(welcome.drawerLeads, true, "the Back-less welcome bar marks the trigger to lead");
+        assert.ok(
+          welcome.sessions.right <= welcome.title.left + 0.5,
+          `the Sessions trigger sits left of the title (${welcome.sessions.right} > ${welcome.title.left})`,
+        );
+        assertMarkLeadsBar(welcome, "Welcome", "sessions");
+        const titleCenter = (welcome.title.left + welcome.title.right) / 2;
+        assert.ok(
+          Math.abs(titleCenter - welcome.barWidth / 2) <= 0.5,
+          `the Welcome title stays centered (${titleCenter} vs ${welcome.barWidth / 2})`,
+        );
+        await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label^="Sessions"]').click()`);
+        await wait(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+        await settle(send);
+        const welcomeHide = await measureHideSessions(send);
+        assert.ok(
+          welcomeHide?.hasSvg &&
+            Math.abs(welcomeHide.left - welcome.sessions.left) <= 1 &&
+            Math.abs(welcomeHide.top - welcome.sessions.top) <= 1,
+          `Welcome Hide Sessions (${JSON.stringify(welcomeHide)}) must align with top-left opener (${JSON.stringify(welcome.sessions)})`,
+        );
+        assertDrawerMarkMatchesTopBar(welcomeHide, welcome, "Welcome");
+        await evaluate(send, `document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]').click()`);
+        await wait(send, `!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+        await settle(send);
+      } catch (error) {
+        failures.push(`welcome: ${error.message}`);
+      }
+      await evaluate(
         send,
-        `(() => {
-          const r = document.querySelector('[data-testid="rail-mark"]')?.getBoundingClientRect();
-          return {
-            coarse: matchMedia('(any-pointer: coarse)').matches,
-            mark: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null,
-          };
-        })()`,
+        `(async () => {
+        const { navigate } = await import('/src/shell/routing.ts');
+        navigate('/settings');
+      })()`,
       );
-      assert.equal(fineOpen.coarse, false, "820x800 desktop window must not match (any-pointer: coarse)");
-      await evaluate(send, `document.querySelector('[data-testid="board-column"] [data-testid="board-toggle"]').click()`);
-      await wait(send, `document.querySelector('[data-testid="board-split"]')?.getAttribute('data-board') === 'collapsed'`);
+      await wait(send, `!!document.querySelector('[data-testid="topbar"] button[aria-label="Back"]')`);
+      const settings = await measureTopBar(send);
+      console.log(`top bar settings 390px: ${JSON.stringify(settings)}`);
+      try {
+        assert.notEqual(settings, null, "the settings top bar renders its title and trigger");
+        if (settings === null) throw new Error("unreachable");
+        assert.equal(settings.drawerLeads, false, "a Back-owning pane keeps the bar in normal order");
+        assertMarkLeadsBar(settings, "Settings", "back");
+        assert.ok(
+          settings.sessions.left >= settings.title.right - 0.5,
+          `the Sessions trigger stays right of the title behind Back (${settings.sessions.left} < ${settings.title.right})`,
+        );
+        await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label^="Sessions"]').click()`);
+        await wait(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+        await settle(send);
+        const settingsHide = await measureHideSessions(send);
+        assert.ok(
+          settingsHide?.hasSvg &&
+            Math.abs(settingsHide.right - settings.sessions.right) <= 1 &&
+            Math.abs(settingsHide.top - settings.sessions.top) <= 1,
+          `Settings Hide Sessions (${JSON.stringify(settingsHide)}) must align with top-right opener (${JSON.stringify(settings.sessions)})`,
+        );
+        assertDrawerMarkMatchesTopBar(settingsHide, settings, "Settings");
+        await evaluate(send, `document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]').click()`);
+        await wait(send, `!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+        await settle(send);
+      } catch (error) {
+        failures.push(`settings: ${error.message}`);
+      }
+      await evaluate(send, "window.overviewPane('other')");
+      await wait(send, `!!document.querySelector('[data-testid="topbar"][data-session="true"] button[aria-label^="Sessions"]')`);
       await settle(send);
-      const fineCollapsed = await evaluate(
-        send,
-        `(() => {
-          const r = document.querySelector('[data-testid="topbar-mark"]')?.getBoundingClientRect();
-          return r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null;
-        })()`,
-      );
-      console.log(`tablet split fine-pointer 820x800: ${JSON.stringify({ open: fineOpen.mark, collapsed: fineCollapsed })}`);
-      assert.ok(
-        fineOpen.mark &&
-          fineCollapsed &&
-          Math.abs(fineOpen.mark.left - MARK_ANCHOR_LEFT) <= 1 &&
-          Math.abs(fineCollapsed.left - fineOpen.mark.left) <= 1 &&
-          Math.abs(fineCollapsed.top - fineOpen.mark.top) <= 1,
-        `820x800 fine-pointer collapsed mark (${JSON.stringify(fineCollapsed)}) must match Board rail mark (${JSON.stringify(fineOpen.mark)})`,
-      );
+      const session = await measureTopBar(send);
+      console.log(`top bar session 390px: ${JSON.stringify(session)}`);
+      try {
+        assert.notEqual(session, null, "the session top bar renders its title and trigger");
+        if (session === null) throw new Error("unreachable");
+        assert.equal(session.isSession, true, "the session top bar marks data-session=true");
+        assert.ok(
+          session.sessions.right <= session.title.left + 0.5,
+          `the session Sessions trigger sits left of the title (${session.sessions.right} > ${session.title.left})`,
+        );
+        assertMarkLeadsBar(session, "session", "sessions");
+        await evaluate(send, `document.querySelector('[data-testid="topbar"] button[aria-label^="Sessions"]').click()`);
+        await wait(send, `!!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+        await settle(send);
+        const sessionHide = await measureHideSessions(send);
+        assert.ok(
+          sessionHide?.hasSvg &&
+            Math.abs(sessionHide.left - session.sessions.left) <= 1 &&
+            Math.abs(sessionHide.top - session.sessions.top) <= 1,
+          `Session Hide Sessions (${JSON.stringify(sessionHide)}) must align with top-left opener (${JSON.stringify(session.sessions)})`,
+        );
+        assertDrawerMarkMatchesTopBar(sessionHide, session, "Session");
+        await evaluate(send, `document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]').click()`);
+        await wait(send, `!document.querySelector('[role="dialog"] button[aria-label="Hide Sessions"]')`);
+        await settle(send);
+      } catch (error) {
+        failures.push(`session: ${error.message}`);
+      }
+      // Fine-pointer tablet-width window (820x800, no touch): controls use the
+      // 44px tap floor under max-width: 899px, so the expanded Board mark and
+      // collapsed topBar mark must keep the exact same (x=16, y=18) coordinates.
+      await clearViewportOverride(send);
+      await applyViewport(send, { width: 820, height: 800, mobile: false, touch: false });
+      await wait(send, `!!document.querySelector('[data-testid="board-split"][data-board="visible"] [data-testid="rail-mark"]')`);
+      await settle(send);
+      try {
+        const fineOpen = await evaluate(
+          send,
+          `(() => {
+            const r = document.querySelector('[data-testid="rail-mark"]')?.getBoundingClientRect();
+            return {
+              coarse: matchMedia('(any-pointer: coarse)').matches,
+              mark: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null,
+            };
+          })()`,
+        );
+        assert.equal(fineOpen.coarse, false, "820x800 desktop window must not match (any-pointer: coarse)");
+        await evaluate(send, `document.querySelector('[data-testid="board-column"] [data-testid="board-toggle"]').click()`);
+        await wait(send, `document.querySelector('[data-testid="board-split"]')?.getAttribute('data-board') === 'collapsed'`);
+        await settle(send);
+        const fineCollapsed = await evaluate(
+          send,
+          `(() => {
+            const r = document.querySelector('[data-testid="topbar-mark"]')?.getBoundingClientRect();
+            return r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null;
+          })()`,
+        );
+        console.log(`tablet split fine-pointer 820x800: ${JSON.stringify({ open: fineOpen.mark, collapsed: fineCollapsed })}`);
+        assert.ok(
+          fineOpen.mark &&
+            fineCollapsed &&
+            Math.abs(fineOpen.mark.left - MARK_ANCHOR_LEFT) <= 1 &&
+            Math.abs(fineCollapsed.left - fineOpen.mark.left) <= 1 &&
+            Math.abs(fineCollapsed.top - fineOpen.mark.top) <= 1,
+          `820x800 fine-pointer collapsed mark (${JSON.stringify(fineCollapsed)}) must match Board rail mark (${JSON.stringify(fineOpen.mark)})`,
+        );
+      } catch (error) {
+        failures.push(`fine-pointer tablet split: ${error.message}`);
+      }
     } catch (error) {
-      failures.push(`fine-pointer tablet split: ${error.message}`);
+      failures.push(`top bar placement: ${error.stack}`);
     }
-  } catch (error) {
-    failures.push(`top bar placement: ${error.stack}`);
-  } finally {
-    page.close();
-    await closePage(endpoint, target.id);
-  }
+  });
   return failures;
 }
 
