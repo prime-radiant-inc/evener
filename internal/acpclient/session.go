@@ -1,0 +1,289 @@
+// Package acpclient owns one ACP v1 stdio connection and its harness process.
+package acpclient
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"primeradiant.com/evener/execsupport/procgroup"
+)
+
+// Observer receives typed callbacks. Permission must respect ctx cancellation;
+// a selected option is valid only for the request which offered it.
+type Observer interface {
+	Update(context.Context, acp.SessionNotification) error
+	Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
+}
+
+type Session struct {
+	conn       *acp.ClientSideConnection
+	input      promptPipe
+	observer   Observer
+	life       context.Context
+	shutdown   context.CancelFunc
+	done       chan struct{}
+	mu         sync.Mutex
+	id         acp.SessionId
+	turn       context.Context
+	cancelAsks context.CancelFunc
+}
+
+// The SDK serializes writes, but marshals each request before taking its
+// write lock. Cancel must not overtake a prompt that is still being marshaled.
+type promptPipe struct {
+	io.Writer
+	pending atomic.Pointer[chan struct{}]
+}
+
+func (w *promptPipe) Write(frame []byte) (int, error) {
+	n, err := w.Writer.Write(frame)
+	if ready := w.pending.Load(); ready != nil {
+		var envelope struct{ Method string }
+		if json.Unmarshal(frame, &envelope) == nil && envelope.Method == acp.AgentMethodSessionPrompt {
+			w.pending.Store(nil)
+			close(*ready)
+		}
+	}
+	return n, err
+}
+
+const closeLimit = 2 * time.Second
+
+// Open takes ownership of an unstarted command. A supplied SysProcAttr must
+// place it in its own process group. The context bounds negotiation only.
+func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Observer) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cmd == nil || cmd.Process != nil || cmd.Env == nil || !filepath.IsAbs(cmd.Path) || !filepath.IsAbs(cmd.Dir) || !filepath.IsAbs(cwd) || cmd.Stdin != nil || cmd.Stdout != nil {
+		return nil, errors.New("ACP requires a configured command with unclaimed stdio")
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = procgroup.SysProcAttr()
+	}
+	// nil connects stderr to the null device, including when a descendant inherits it.
+	cmd.Stderr = nil
+	output, childOut, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer childOut.Close()
+	cmd.Stdout = childOut
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		_ = output.Close()
+		return nil, err
+	}
+	s := &Session{observer: observer, done: make(chan struct{}), id: acp.SessionId(resumeID)}
+	s.life, s.shutdown = context.WithCancel(context.Background())
+	s.input.Writer = input
+	s.conn = acp.NewClientSideConnection((*callbacks)(s), &s.input, output)
+	// Install before Start: the SDK's default parse diagnostics include raw frames.
+	s.conn.SetLogger(slog.New(slog.DiscardHandler))
+	if err := cmd.Start(); err != nil {
+		_ = input.Close()
+		_ = output.Close()
+		return nil, errors.New("ACP harness did not start")
+	}
+	_ = childOut.Close()
+	go s.supervise(cmd, output)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	stopTimeout := context.AfterFunc(ctx, s.shutdown)
+	err = s.bind(ctx, cwd, resumeID)
+	if !stopTimeout() || err != nil {
+		return nil, errors.Join(err, ctx.Err(), s.Close())
+	}
+	return s, nil
+}
+
+func (s *Session) bind(ctx context.Context, cwd, resumeID string) error {
+	init, err := s.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
+	if err != nil {
+		return errors.New("ACP initialization failed")
+	}
+	if init.ProtocolVersion != acp.ProtocolVersionNumber {
+		return errors.New("incompatible ACP protocol version")
+	}
+	if resumeID != "" {
+		if init.AgentCapabilities.SessionCapabilities.Resume == nil {
+			return errors.New("harness cannot resume ACP sessions")
+		}
+		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(resumeID), Cwd: cwd})
+		if err != nil {
+			return errors.New("ACP resume failed")
+		}
+		return nil
+	}
+	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+	if err != nil || r.SessionId == "" {
+		return errors.New("ACP new session failed")
+	}
+	s.mu.Lock()
+	s.id = r.SessionId
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Session) supervise(cmd *exec.Cmd, output *os.File) {
+	go func() {
+		select {
+		case <-s.conn.Done():
+		case <-s.life.Done():
+		}
+		_ = cmd.Process.Kill()
+	}()
+	_ = cmd.Wait() // No exec copy goroutines; descendants cannot delay the reap.
+	procgroup.KillGroupAfterReap(cmd.Process.Pid)
+	// Drain the child's last frames without depending on escaped descendants.
+	select {
+	case <-s.conn.Done():
+	case <-s.life.Done():
+	case <-time.After(closeLimit / 2):
+	}
+	_ = output.Close()
+	s.shutdown()
+	close(s.done)
+}
+func (s *Session) Done() <-chan struct{} { return s.done }
+func (s *Session) Close() error {
+	s.shutdown()
+	select {
+	case <-s.done:
+		return nil
+	case <-time.After(closeLimit):
+		return errors.New("ACP harness has not exited")
+	}
+}
+func (s *Session) ID() string { s.mu.Lock(); defer s.mu.Unlock(); return string(s.id) }
+
+func (s *Session) Prompt(ctx context.Context, text string) (acp.StopReason, error) {
+	completed, err := s.StartPrompt(ctx, text)
+	if err != nil {
+		return "", err
+	}
+	r := <-completed
+	return r.Reason, r.Err
+}
+
+type PromptResult struct {
+	Reason acp.StopReason
+	Err    error
+}
+
+// StartPrompt admits one turn synchronously; Cancel can target it immediately.
+func (s *Session) StartPrompt(ctx context.Context, text string) (<-chan PromptResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.life.Err() != nil {
+		return nil, errors.New("ACP session is closing")
+	}
+	if s.turn != nil {
+		return nil, errors.New("ACP prompt already active")
+	}
+	s.turn, s.cancelAsks = context.WithCancel(ctx)
+	ready := make(chan struct{})
+	s.input.pending.Store(&ready)
+	completed := make(chan PromptResult, 1)
+	go func() { r, err := s.prompt(ctx, text); completed <- PromptResult{r, err}; close(completed) }()
+	return completed, nil
+}
+
+func (s *Session) prompt(ctx context.Context, text string) (acp.StopReason, error) {
+	defer func() { s.mu.Lock(); s.cancelAsks(); s.turn = nil; s.mu.Unlock() }()
+	// A timed-out RPC has no confirmed stop reason. Retire the generation rather
+	// than admitting another prompt to a harness that may still be executing it.
+	stopTimeout := context.AfterFunc(ctx, s.shutdown)
+	defer stopTimeout()
+	r, err := s.conn.Prompt(ctx, acp.PromptRequest{SessionId: s.id, Prompt: []acp.ContentBlock{acp.TextBlock(text)}})
+	if ctx.Err() != nil {
+		s.shutdown()
+		return "", ctx.Err()
+	}
+	if err == nil && s.life.Err() == nil {
+		switch r.StopReason {
+		case acp.StopReasonEndTurn, acp.StopReasonCancelled, acp.StopReasonMaxTokens, acp.StopReasonMaxTurnRequests, acp.StopReasonRefusal:
+			return r.StopReason, nil
+		}
+	}
+	return "", errors.New("ACP prompt failed")
+}
+
+func (s *Session) Cancel(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.turn == nil {
+		return nil
+	}
+	if ready := s.input.pending.Load(); ready != nil {
+		select {
+		case <-*ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.done:
+			return errors.New("ACP harness exited")
+		}
+	}
+	s.cancelAsks()
+	stopTimeout := context.AfterFunc(ctx, s.shutdown)
+	defer stopTimeout()
+	if err := s.conn.Cancel(ctx, acp.CancelNotification{SessionId: s.id}); err != nil {
+		return errors.Join(ctx.Err(), errors.New("ACP cancellation failed"))
+	}
+	return nil
+}
+
+type callbacks Session
+
+func (c *callbacks) SessionUpdate(ctx context.Context, n acp.SessionNotification) error {
+	if n.SessionId == "" || string(n.SessionId) != (*Session)(c).ID() {
+		return errors.New("ACP update for unbound session")
+	}
+	if c.observer != nil && c.observer.Update(ctx, n) != nil {
+		c.shutdown()
+		return errors.New("ACP update not admitted")
+	}
+	return nil
+}
+func (c *callbacks) RequestPermission(ctx context.Context, r acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	denied := acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}
+	c.mu.Lock()
+	turn := c.turn
+	bound := r.SessionId != "" && r.SessionId == c.id
+	c.mu.Unlock()
+	if !bound || turn == nil || turn.Err() != nil || c.observer == nil {
+		return denied, nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(turn, cancel)
+	defer stop()
+	ans, err := c.observer.Permission(ctx, r)
+	if err != nil || turn.Err() != nil || ctx.Err() != nil {
+		return denied, nil
+	}
+	if sel := ans.Outcome.Selected; sel != nil && ans.Outcome.Cancelled == nil {
+		for _, offered := range r.Options {
+			if offered.OptionId == sel.OptionId {
+				return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(sel.OptionId)}, nil
+			}
+		}
+	}
+	return denied, nil
+}
