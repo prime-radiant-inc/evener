@@ -94,6 +94,11 @@ var (
 	// the next Ensure retries; a hub that fails to start leaves hub.lock free.
 	ErrRestart = errors.New("sshconn: hub restart failed")
 
+	// ErrRemotePathMissing marks a remote path that does not resolve to an
+	// existing regular file. It is a definite fact about the host's filesystem,
+	// distinct from transport, symlink-cycle, or parse failures.
+	ErrRemotePathMissing = errors.New("sshconn: remote path does not resolve to a real file")
+
 	// ErrHostAddr marks a host whose configured hub address the controller
 	// cannot use: malformed, not a loopback or wildcard bind, or a config_path
 	// with no address at all. Probing or killing through such an address could

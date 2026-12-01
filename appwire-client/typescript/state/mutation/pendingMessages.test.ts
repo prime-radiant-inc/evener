@@ -1525,6 +1525,34 @@ test("dehydrated image previews resolve through the injected resolver without DO
   }
 });
 
+test("a promoted image resolves its preview from the attachment identity it names", () => {
+  // A promoted row carries no attachment table for a queue row staged on
+  // another client: the item's own identity names the bytes its preview came
+  // from, and the host resolves that same URL again.
+  const input: InputItem[] = [
+    {
+      type: "image",
+      mediaType: "image/png",
+      name: "shot.png",
+      metadata: { marker: "1", attachmentRefId: "p1", contentSha: "sha" },
+    },
+  ];
+  const record = outboxRecord({
+    clientMutationId: "m1",
+    targetRef: "ref_a",
+    method: "turn/promoteQueuedAsSteer",
+    payload: { ref: "ref_a", input, clientMutationId: "m1" },
+    optimisticDisplay: { method: "turn/promoteQueuedAsSteer", input },
+  });
+
+  const rows = project({
+    outbox: [record],
+    resolveAttachmentPreviewUrl: (attachment) => `blob:${attachment.presentationId}`,
+  });
+
+  expect(rows[0]?.images).toEqual([{ src: "blob:p1", name: "shot.png", attachmentRefId: "p1", contentSha: "sha" }]);
+});
+
 test("a projection without a resolver is never poisoned by an earlier preview URL", () => {
   // The same record object (and so the same input array reference) reaches all
   // three calls: only a per-call cache recomputes the preview instead of
@@ -1663,4 +1691,42 @@ test("known submission times order first, unknown times after them", () => {
     ],
   });
   expect(rows.map((row) => row.id)).toEqual(["m1", "m2", "m3"]);
+});
+
+test("a refused promote's still-queued row previews from the recovery staging its next promote must carry", () => {
+  // The refusal moved the record out of the outbox into recovery, so the
+  // projected row carries no outbox/optimistic table for the promote call to
+  // forward, while its preview still resolves through the recovery's staged
+  // attachment. The queue still names the entry, so the row keeps its Steer.
+  const input: InputItem[] = [
+    { type: "image", mediaType: "image/png", name: "shot.png", metadata: { marker: "1", size: "4" } },
+  ];
+  const refused = recoveryRecord({
+    clientMutationId: "m1",
+    targetRef: "ref_a",
+    method: "turn/promoteQueuedAsSteer",
+    payload: { ref: "ref_a", input, clientMutationId: "m1", expectedEntryId: "q1" },
+    optimisticDisplay: { method: "turn/promoteQueuedAsSteer", input },
+    recoveryKind: "rejected",
+    attachments: [
+      { presentationId: "p1", marker: 1, name: "shot.png", mediaType: "image/png", kind: "image", size: 4 },
+    ],
+  });
+  const model = threadModel({ queue: { revision: 2, depth: 1, ids: ["q1"], clientMutationIds: ["m1"] } });
+
+  const rows = project({
+    recovery: [refused],
+    model,
+    resolveAttachmentPreviewUrl: (attachment) => `blob:${attachment.presentationId}`,
+  });
+
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    id: "m1",
+    method: "queue",
+    state: "queued",
+    images: [{ src: "blob:p1", name: "shot.png", attachmentRefId: "p1" }],
+  });
+  expect(rows[0]?.outbox).toBeUndefined();
+  expect(rows[0]?.optimistic).toBeUndefined();
 });

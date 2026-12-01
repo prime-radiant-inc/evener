@@ -3,6 +3,7 @@ import { act } from "react-test-renderer";
 import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { describe, expect, it, vi } from "vitest";
 import { render, textOf } from "../renderNative.testkit";
+import { activityDetail } from "../projectedRows";
 import type { RunStep } from "../timeline";
 import { stepEvidence } from "./evidence";
 import { StepEvidence } from "./StepEvidence";
@@ -190,6 +191,50 @@ describe("a write and an error", () => {
 			lineHeight: 20,
 		});
 		expect(byText(tree.root, "Exit 1")?.props.style).toMatchObject({ color: INK_LOW });
+	});
+});
+
+// The note a notes_agent_set call left is what its body paints, its line
+// breaks kept, drawn from the row the projection builds (evidence.ts, then
+// this renderer). A result-only row - the call's arguments not retained -
+// still shows what the note now says, from the stored note its result carried.
+describe("the agent's note", () => {
+	it("paints the stored note's own line breaks, not its arguments or confirmation", () => {
+		const note = "Mission: fix the importer.\nNow: checking the exporter.\nNext: report back.";
+		const detail = activityDetail({
+			id: "note-1",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			output: "Agent note recorded.",
+			raw: { agentNote: note },
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const painted = texts(tree.root).map(textOf);
+		expect(painted).toContain(note);
+		expect(painted.join("\n")).not.toContain("Agent note recorded.");
+		expect(painted.join("\n")).not.toContain('"note"');
+	});
+
+	it("paints a set note's own text and line breaks, not the raw arguments", () => {
+		const note = "Mission: ship the note body.\nNow: drawing it.\nNext: hand it to the web.";
+		const detail = activityDetail({
+			id: "note-2",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			argumentsJSON: JSON.stringify({ note }),
+			output: "Agent note recorded.",
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const painted = texts(tree.root).map(textOf);
+		expect(painted).toContain(note);
+		expect(painted.join("\n")).not.toContain("Agent note recorded.");
+		expect(painted.join("\n")).not.toContain("{");
 	});
 });
 

@@ -462,7 +462,17 @@ func (s *relaySession) readWithRoutePublication(
 
 	connection, err := s.ensureConnection(ctx)
 	if err != nil {
+		// The read failed with no connection to describe, so nothing has
+		// recorded the target recovery must resume: a dial that failed and a
+		// connection revoked before it was installed both land here, and
+		// without this record recovery plans nothing and never redials.
+		s.mu.Lock()
+		spawn := s.recordRecoveryTargetLocked(params)
+		s.mu.Unlock()
 		s.releaseCommand()
+		if spawn {
+			go s.recoverCanonicalFeed()
+		}
 		return RelayReadResult{}, err
 	}
 	features := connection.client.Features()
@@ -475,8 +485,14 @@ func (s *relaySession) readWithRoutePublication(
 	rollback := relayDemandRollback{lease: lease}
 	s.mu.Lock()
 	if s.closed || s.connection != connection || (lease != nil && s.leases[lease.id] != lease) {
+		// The connection is already gone, before an accepted read could record
+		// its target: keep the target so recovery redials it.
+		spawn := s.recordRecoveryTargetLocked(params)
 		s.mu.Unlock()
 		s.releaseCommand()
+		if spawn {
+			go s.recoverCanonicalFeed()
+		}
 		return RelayReadResult{}, appwire.SessionUnavailable("relay session is closed")
 	}
 	if lease != nil && params.Subscribe {
@@ -727,10 +743,7 @@ func (s *relaySession) disconnect(epoch uint64) {
 			s.commandGate <- struct{}{}
 		})
 	}
-	startRecovery := len(s.listeners) > 0 && !s.recovering
-	if startRecovery {
-		s.recovering = true
-	}
+	startRecovery := len(s.listeners) > 0 && s.claimRecoveryLocked()
 	s.mu.Unlock()
 	_ = connection.transport.Close()
 	s.maybeIdle()
@@ -836,6 +849,45 @@ func (s *relaySession) queueResyncLocked(params appwire.ThreadReadParams) {
 	s.queuePublishLocked(s.epoch, []appwire.Notification{resync}, nil)
 }
 
+// claimRecoveryLocked gives the caller the session's single recovery pass and
+// reports whether it must run it. Guarded by s.mu.
+func (s *relaySession) claimRecoveryLocked() bool {
+	if s.recovering {
+		return false
+	}
+	s.recovering = true
+	return true
+}
+
+// planRecoveryLocked returns the reads this pass must issue, and retires the
+// claim in the same critical section that finds nothing to plan. The plan
+// covers every target recorded up to this lock, so a failed read that records
+// one after it sees the claim retired and starts a pass of its own instead of
+// trusting a pass that has already planned. Guarded by s.mu.
+func (s *relaySession) planRecoveryLocked() (plan []appwire.ThreadReadParams, retiring bool) {
+	plan = s.recoveryReadPlanLocked()
+	if len(plan) == 0 {
+		s.recovering = false
+		return nil, true
+	}
+	return plan, false
+}
+
+// recordRecoveryTargetLocked keeps the target of a read that failed before its
+// connection existed, and claims the pass that redials it when none is running.
+// Recording and claiming are one step, so no interleaving leaves a recorded
+// target with no pass to resume it. It reports whether the caller must run
+// recoverCanonicalFeed. Guarded by s.mu.
+func (s *relaySession) recordRecoveryTargetLocked(params appwire.ThreadReadParams) bool {
+	if s.readParams.Ref == "" && s.readParams.ThreadID == "" {
+		s.readParams = params
+	}
+	if s.closed || len(s.listeners) == 0 {
+		return false
+	}
+	return s.claimRecoveryLocked()
+}
+
 func (s *relaySession) recoverCanonicalFeed() {
 	// Recovery uses the same serialized atomic read as a downstream rejoin.
 	// Only after the replacement connection has a live subscribed continuation
@@ -850,8 +902,11 @@ func (s *relaySession) recoverCanonicalFeed() {
 			s.mu.Unlock()
 			return
 		}
-		plan := s.recoveryReadPlanLocked()
+		plan, retiring := s.planRecoveryLocked()
 		s.mu.Unlock()
+		if retiring {
+			return
+		}
 
 		backoff := false
 		recovered := true
@@ -1092,10 +1147,7 @@ func (s *relaySession) finishHandoff(epoch, generation uint64) bool {
 	if s.connection != nil && s.connection.epoch == epoch && s.connection.disconnected {
 		s.connection = nil
 		s.advanceEpochLocked()
-		startRecovery = len(s.listeners) > 0 && !s.recovering
-		if startRecovery {
-			s.recovering = true
-		}
+		startRecovery = len(s.listeners) > 0 && s.claimRecoveryLocked()
 	}
 	s.mu.Unlock()
 	if startRecovery {

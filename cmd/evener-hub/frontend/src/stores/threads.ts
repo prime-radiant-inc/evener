@@ -43,6 +43,7 @@ import {
   applyReadResponse,
   buildDehydratedComposerInput,
   buildDehydratedInput,
+  buildInput,
   ClientNotReadyError,
   canonicalSkillNames,
   collectAuthoritativeMutationIds,
@@ -4763,6 +4764,32 @@ function dehydratedAttachmentRefs(
   }));
 }
 
+// A queue preview's image, as the promoted row's own attachment. A row staged
+// on another client has no outbox Blob here, so the preview is all this client
+// holds of its bytes: an inline data URL's bytes ride the promoted input (an
+// item's `data`) so the projection keeps the thumbnail through the promotion's
+// in-flight and refused states. A preview served from an attachment carries no
+// recoverable bytes, so the attachment's identity rides instead and the
+// promoted row resolves the same preview the queue row already resolved.
+function previewImageRef(image: PendingMessageImage, marker: number): InputAttachment {
+  const comma = image.src.startsWith("data:") ? image.src.indexOf(",") : -1;
+  const header = comma < 0 ? "" : image.src.slice(5, comma);
+  const [mediaType = "", ...parameters] = header.split(";");
+  const inline = comma >= 0 && parameters.includes("base64");
+  return {
+    marker,
+    kind: "image",
+    mediaType: mediaType || "image/png",
+    ...(image.name === undefined ? {} : { name: image.name }),
+    ...(inline
+      ? { data: image.src.slice(comma + 1) }
+      : {
+          ...(image.attachmentRefId === undefined ? {} : { attachmentRefId: image.attachmentRefId }),
+          ...(image.contentSha === undefined ? {} : { contentSha: image.contentSha }),
+        }),
+  };
+}
+
 function trackedThreadModel(ref: string): ThreadModel | undefined {
   const state = threadsStore.getState();
   return state.threads.get(ref) ?? state.watchedThreads.get(ref);
@@ -7935,9 +7962,16 @@ async function handleReady(
     await runtime.outbox.connectionReady();
     if (options?.replayAcceptedCopies) {
       for (const ref of replayRefs) {
-        if (!authoritativePublishedRefs.has(ref)) continue;
-        acceptedCopyReplayRefs.add(ref);
-        void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
+        if (authoritativePublishedRefs.has(ref)) {
+          acceptedCopyReplayRefs.add(ref);
+          void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
+          continue;
+        }
+        // A saved session publishes no live mutation authority, so nothing there
+        // proves a payload replay is safe (a peer's queue verb resumes a retired
+        // daemon): ask the journal for its retained copies instead, naming each
+        // copy's own threadId, and leave them when the hub cannot answer.
+        void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly: true });
       }
     }
   } else if (targetRef && dispatchableMutationRefs.has(targetRef) && (options?.suppressTargetDispatch?.() ?? true)) {
@@ -9362,11 +9396,15 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // text-only input would zero the merged row's image count for exactly the
     // window in which the entry's Edit must stay refused.
     // The optimistic input previews the composition the promoted message
-    // becomes. It is dehydrated exactly like a composer send's: the bytes stay
-    // in the outbox attachments, and only the markers and identity ride the
-    // payload. A queue row this client no longer holds bytes for keeps its
-    // count through a placeholder built from the projection's own images and
-    // files - never by parsing a preview URL's base64.
+    // becomes. Locally staged attachments are dehydrated exactly like a
+    // composer send's: the bytes stay in the outbox attachments, and only the
+    // markers and identity ride the payload. A queue row staged on another
+    // client has no outbox Blob here, so the daemon's own preview is the only
+    // copy of its bytes this client holds: an inline data URL's bytes ride the
+    // input itself, because the projection renders the promoted row from this
+    // input through every in-flight and refused state. Without them the row
+    // keeps its counts but loses its thumbnails until the daemon publishes the
+    // promoted turn.
     const durable = (display.attachments ?? []).map((attachment) => ({
       ...attachment,
       kind: attachment.kind ?? "image",
@@ -9380,25 +9418,25 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       contentSha: attachment.contentSha,
       attachmentRefId: attachment.presentationId,
     }));
+    let nextMarker = refs.length + 1;
+    const previewRefs: InputAttachment[] = [];
     if (!durable.some((attachment) => (attachment.kind ?? "image") === "image")) {
       for (const image of display.images ?? []) {
-        refs.push({
-          marker: refs.length + 1,
-          kind: "image",
-          mediaType: image.src.startsWith("data:") ? image.src.slice(5, image.src.indexOf(";")) : "image/png",
-          ...(image.name === undefined ? {} : { name: image.name }),
-        });
+        previewRefs.push(previewImageRef(image, nextMarker));
+        nextMarker += 1;
       }
     }
+    const fileRefs: InputAttachment[] = [];
     if (!durable.some((attachment) => attachment.kind === "file")) {
       for (const file of display.files ?? []) {
-        refs.push({
-          marker: refs.length + 1,
+        fileRefs.push({
+          marker: nextMarker,
           kind: "file",
           mediaType: file.mediaType ?? "application/octet-stream",
           name: file.name,
           ...(file.size === undefined ? {} : { size: file.size }),
         });
+        nextMarker += 1;
       }
     }
     await enqueueMutation(
@@ -9414,8 +9452,19 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         // ownership mapping no longer exists.
         ...(sourceMutationId !== undefined ? { sourceMutationId } : {}),
         // display.text is already wire-translated; only the composer's own text
-        // needs the marker translator.
-        input: buildDehydratedInput(display.text, refs, display.skillNames, display.commandNames),
+        // needs the marker translator. Local attachments stay dehydrated; a
+        // daemon-supplied preview's inline bytes ride their own items, and one
+        // with no bytes rides the attachment identity the dehydrated builder
+        // already writes into an item's metadata.
+        input: [
+          ...buildDehydratedInput(display.text, refs),
+          ...previewRefs.flatMap((preview) =>
+            preview.data === undefined && preview.attachmentRefId !== undefined
+              ? buildDehydratedInput("", [preview])
+              : buildInput("", [preview]),
+          ),
+          ...buildDehydratedInput("", fileRefs, display.skillNames, display.commandNames),
+        ],
       },
       durable,
     );
