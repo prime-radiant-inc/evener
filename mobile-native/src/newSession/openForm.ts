@@ -1,5 +1,5 @@
 // Where New session begins when it opens (spec 11): the draft as it was left,
-// when it has a project, a prompt or an image; else the last start remembered
+// when it has a chosen harness, project, prompt or image; else the last start remembered
 // on this hub; else the hub's most recent project, once the hub has listed them.
 import type { NewSessionStore } from "./newSessionContext";
 import type { LaunchSetup } from "./launchSetup";
@@ -8,7 +8,7 @@ import type { LaunchSetup } from "./launchSetup";
  * lets go of the wait for the hub's recent projects. */
 export function openForm(store: NewSessionStore, lastSetup: LaunchSetup | null): () => void {
 	const form = store.getState();
-	const hasDraft = form.cwd.trim() !== "" || form.prompt.trim() !== "" || form.images.length > 0;
+	const hasDraft = form.harness !== "" || form.cwd.trim() !== "" || form.prompt.trim() !== "" || form.images.length > 0;
 	if (hasDraft) return () => {};
 	if (!lastSetup) return takeRecentProject(store);
 	form.applySetup(lastSetup);

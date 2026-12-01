@@ -26,6 +26,7 @@ export interface ModelChoice {
 export interface LaunchSetup {
 	/** "local" is the hub's own machine; anything else is a host's name. */
 	host: string;
+	harness?: string;
 	cwd: string;
 	/** null is the hub's default model. */
 	model: ModelChoice | null;
@@ -169,6 +170,7 @@ export function networkApplies(access: AccessLevel): boolean {
 /** The creation form's fields as a setup. */
 export function setupOf(form: {
 	source: string;
+	harness?: string;
 	cwd: string;
 	model: ModelChoice | null;
 	reasoning: string;
@@ -176,6 +178,7 @@ export function setupOf(form: {
 }): LaunchSetup {
 	return {
 		host: form.source,
+		...(form.harness ? { harness: form.harness } : {}),
 		cwd: form.cwd.trim(),
 		model: form.model ? { provider: form.model.provider, model: form.model.model } : null,
 		effort: form.reasoning,

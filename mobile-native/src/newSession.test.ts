@@ -967,12 +967,11 @@ it("keeps the plugin selection and sends nothing when the plugin check fails", a
 	expect(store.getState().startMayRepeat()).toBe(false);
 });
 
-it("never asks the hub for harnesses, and starts with none", async () => {
+it("starts with the native default without an explicit harness", async () => {
 	const { store, calls } = setup();
 	const metadata = store.getState().loadMetadata();
 	answer(calls, "evener/projects/recent", null, { data: ["/project"] });
 	await metadata;
-	expect(calls.map((c) => c.method)).not.toContain("evener/harnesses/list");
 	await store.getState().setCwd("/project", false);
 	const started = store.getState().submit();
 	const start = calls.find((c) => c.method === "thread/start");
@@ -1791,4 +1790,41 @@ describe("a start the hub answers with an error (#3104)", () => {
 		expect(store.getState().error).not.toBeNull();
 		expect(saved.get("hub-a")).toMatchObject({ prompt: "go", unconfirmed: true });
 	});
+});
+
+it("rechecks the restored owner after draft storage becomes readable", async () => {
+	let readable = false;
+	const draft: CreationDraft = {
+		source: "rack",
+		cwd: "/repo",
+		prompt: "go",
+		harness: "custom",
+		model: null,
+		reasoning: "",
+		launchOverrides: {},
+		images: [],
+		unconfirmed: false,
+	};
+	const store = createNewSessionStore("hub", () => ({
+		read: () => {
+			if (!readable) throw new Error("locked");
+			return draft;
+		},
+		write() {},
+		clear() {},
+	}));
+	store.getState().bind(
+		createNewSessionService({
+			request: async (method: string) => {
+				if (method === "evener/harnesses/list")
+					return { data: [{ id: "custom", kind: "external", label: "Local only" }] };
+				if (method === "thread/start") return { thread: {}, turn: {} };
+				return { data: [] };
+			},
+		} as unknown as ConversationClientLike),
+	);
+	await store.getState().loadHarnesses();
+	readable = true;
+	store.getState().retryStorage();
+	expect(await store.getState().submit()).toEqual({ status: "blocked" });
 });

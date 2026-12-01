@@ -1,4 +1,4 @@
-import type { InitializeResponse, LaunchOptionSchemaResponse, Source } from "@evener/appwire-client";
+import type { HarnessDescriptor, InitializeResponse, LaunchOptionSchemaResponse, Source } from "@evener/appwire-client";
 import { type HostRow, type ModelDescriptor, type PluginPreviewResponse, WireError } from "@evener/appwire-client";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { ReactElement } from "react";
@@ -26,6 +26,7 @@ import {
 import { LaunchMemory } from "./launchMemory";
 import { creationStore, forgetCreationForHub } from "./creations";
 import { formFront } from "./formFront";
+import { openForm } from "./openForm";
 import { NewSessionForm } from "./NewSessionForm";
 import type { NewSessionRoutes } from "./newSessionContext";
 import { launchSchemaOf, memoryStorage, sheetContext, TestSheet } from "./newSessionTestUtils";
@@ -75,6 +76,7 @@ const SCHEMA_WITH_MEMORY = launchSchemaOf(["contextStrategy", "memoryEnabled"]);
 const SCHEMA_WITHOUT_MEMORY = launchSchemaOf(["contextStrategy"]);
 
 interface Options {
+	harnesses?: Record<string, HarnessDescriptor[]>;
 	hosts?: HostRow[];
 	draft?: Partial<CreationDraft>;
 	/** How thread/start answers: a refusal, or the thread it made. */
@@ -124,6 +126,12 @@ async function mount(options: Options = {}) {
 		request: async (method: string, params: unknown) => {
 			calls.push({ method, params });
 			const forwarded = method === "evener/host/request" ? (params as { method: string }).method : method;
+			if (forwarded === "evener/harnesses/list")
+				return {
+					data: options.harnesses?.[(params as { host?: string }).host ?? "local"] ?? [
+						{ id: "evener", label: "Evener", kind: "evener" },
+					],
+				};
 			if (forwarded === "evener/projects/recent") return { data: ["/home/jesse/git/evener"] };
 			if (forwarded === "model/list") {
 				if (options.refuseModels) throw new Error("models unavailable");
@@ -175,10 +183,12 @@ async function mount(options: Options = {}) {
 	store.getState().bind(createNewSessionService(client as never));
 	if (options.manifestSources !== undefined) store.getState().setSources(options.manifestSources);
 	void store.getState().loadMetadata();
+	void store.getState().loadHarnesses();
 	void store.getState().loadModels(true);
 	const hosts = new HostsController(client as never, undefined, options.hostPollMs);
 	const live = new LiveSessionsReader(client as never);
-	const memory = new LaunchMemory(memoryStorage(), "hub-1");
+	const remembered = memoryStorage();
+	const memory = new LaunchMemory(remembered, "hub-1");
 	let context = sheetContext(store, {
 		client: client as never,
 		hosts,
@@ -290,6 +300,7 @@ async function mount(options: Options = {}) {
 		memory,
 		parent,
 		navigation,
+		remembered,
 		headerOptions: first.headerOptions,
 		header,
 		reopen,
@@ -1254,5 +1265,68 @@ it("opens Start again, the draft intact, after a hub switch cut off a start the 
 	});
 	expect(form.drafts.get("hub-1")).toMatchObject({ prompt: "go", unconfirmed: false });
 	expect(form.alerts.getSnapshot().banner).toBeNull();
+	form.dispose();
+});
+
+const nativeHarness = { id: "evener", label: "Evener", kind: "evener" };
+const otherHarness = { id: "custom-agent", label: "Lab assistant", kind: "external" };
+
+it("starts the advertised harness on its owner without sending hidden native settings", async () => {
+	const form = await mount({
+		hosts: [hostRow("rack", { attached: true })],
+		harnesses: { rack: [nativeHarness, otherHarness] },
+		draft: { source: "rack", cwd: "/repo", prompt: "work", model: glm, launchOverrides: { enabledPlugins: [] } },
+	});
+	expect(markers(form.tree, "harness")).toEqual([nativeHarness.id, otherHarness.id]);
+	await act(async () => withTestID(form.tree, `harness:${otherHarness.id}`)[0].props.onPress());
+	expect(form.drafts.get("hub-1")?.harness).toBe(otherHarness.id);
+	expect(markers(form.tree, "launch-option")).toEqual([]);
+	await act(async () => form.header("headerRight").props.onPress());
+	expect(form.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+		source: "rack",
+		harness: otherHarness.id,
+		cwd: "/repo",
+		input: [{ type: "text", text: "work" }],
+	});
+	const reopened = createNewSessionStore("hub-1");
+	openForm(reopened, new LaunchMemory(form.remembered, "hub-1").lastSetup());
+	expect(reopened.getState()).toMatchObject({
+		source: "rack",
+		harness: otherHarness.id,
+		model: null,
+		launchOverrides: {},
+	});
+	form.dispose();
+});
+
+it("holds the restored draft until the user replaces a harness missing on the new host", async () => {
+	const form = await mount({
+		hosts: [hostRow("rack", { attached: true })],
+		harnesses: { local: [nativeHarness, otherHarness], rack: [nativeHarness] },
+		draft: { cwd: "/repo", prompt: "keep me", harness: otherHarness.id },
+	});
+	expect(form.header("headerRight").props.disabled).toBe(false);
+	await act(async () => form.store.getState().changeHost("rack", "Rack"));
+	expect(form.header("headerRight").props.disabled).toBe(true);
+	expect(await form.store.getState().submit()).toEqual({ status: "blocked" });
+	expect(form.prompt().props.value).toBe("keep me");
+	await act(async () => withTestID(form.tree, `harness:${nativeHarness.id}`)[0].props.onPress());
+	expect(form.header("headerRight").props.disabled).toBe(false);
+	expect(markers(form.tree, "launch-option")).toEqual(["photos", "model", "plugins"]);
+	form.dispose();
+});
+
+it("keeps staged photos removable without treating the file capability as photo support", async () => {
+	const photo = { id: "saved", marker: 1, mediaType: "image/png", data: "AQID" };
+	const form = await mount({
+		harnesses: { local: [nativeHarness, { ...otherHarness, fileInput: true }] },
+		draft: { cwd: "/repo", prompt: "hi[image 1]", images: [photo] },
+	});
+	await act(async () => withTestID(form.tree, `harness:${otherHarness.id}`)[0].props.onPress());
+	expect(form.header("headerRight").props.disabled).toBe(true);
+	expect(form.store.getState().images).toEqual([photo]);
+	expect(await form.store.getState().submit()).toEqual({ status: "blocked" });
+	await act(async () => form.store.getState().removeImage(photo.id));
+	expect(form.header("headerRight").props.disabled).toBe(false);
 	form.dispose();
 });

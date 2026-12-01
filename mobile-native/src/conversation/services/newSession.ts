@@ -10,6 +10,7 @@
 // projects, models and plugins.
 
 import type {
+	HarnessDescriptor,
 	InputItem,
 	LaunchConfigLayer,
 	LaunchConfigResolved,
@@ -29,6 +30,7 @@ import type { ConversationClientLike } from "./conversation";
 export interface NewSessionParams {
 	/** The host to start on; absent or "local" is the hub's own machine. */
 	source?: string;
+	harness?: string;
 	cwd: string;
 	input?: InputItem[];
 	modelProvider?: string;
@@ -43,6 +45,7 @@ export interface NewSessionParams {
 export interface NewSessionService {
 	start(params: NewSessionParams): Promise<{ thread: Thread; turn: Turn }>;
 	supportsStartIdempotency?(): boolean;
+	harnesses(host: string): Promise<HarnessDescriptor[]>;
 	recentProjects(host?: string): Promise<string[]>;
 	models(params?: ModelListParams, host?: string): Promise<ModelListResponse>;
 	previewPlugins(params: PluginPreviewParams, host?: string): Promise<PluginPreviewResponse>;
@@ -68,6 +71,7 @@ export function createNewSessionService(client: ConversationClientLike): NewSess
 			if (params.source !== undefined && !isLocalHost(params.source)) {
 				wireParams.source = params.source;
 			}
+			if (params.harness) wireParams.harness = params.harness;
 			if (params.input !== undefined) {
 				wireParams.input = params.input;
 			}
@@ -93,6 +97,9 @@ export function createNewSessionService(client: ConversationClientLike): NewSess
 			return { thread: response.thread, turn: response.turn };
 		},
 
+		async harnesses(host) {
+			return (await hostRequest(client, host, "evener/harnesses/list", {})).data;
+		},
 		async recentProjects(host) {
 			const response = await hostRequest(client, host, "evener/projects/recent", {});
 			return response.data ?? [];
