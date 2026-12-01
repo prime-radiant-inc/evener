@@ -23,7 +23,7 @@ const CASES = [
   { width: 1400, height: 900, sidebar: 560, theme: "light" },
   { width: 1400, height: 900, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
   { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true, tightViewport: true },
-  { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s3" },
+  { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
   { width: 844, height: 390, mobile: true, touch: true, tightViewport: true, theme: "dark", ref: "local:p0-s2" },
   { width: 390, height: 844, mobile: true, touch: true, theme: "dark" },
 ];
@@ -346,8 +346,7 @@ async function shortViewportJourney(driver, viewport) {
     const modelLabelEl = model?.firstElementChild;
     const modelBox = model?.getBoundingClientRect();
     const effortBox = effort?.getBoundingClientRect();
-    const sessionRegion = card.querySelector('[aria-label="Session"]');
-    const lastSessionValue = [...(sessionRegion?.querySelectorAll('dd') ?? [])].at(-1);
+    const updatedRow = card.querySelector('[data-testid="session-details-updated"]');
     // A clamped preview's box height is its line count times its line height,
     // so this reads the rung the card chose without naming the class.
     const noteLines = (value) => {
@@ -376,9 +375,9 @@ async function shortViewportJourney(driver, viewport) {
       branchClipped: Boolean(branch && branch.scrollHeight > branch.clientHeight + 1),
       hasModel: Boolean(model),
       hasEffort: Boolean(effort),
-      hasUpdated: Boolean(lastSessionValue?.textContent?.trim()),
+      hasUpdated: Boolean(updatedRow?.textContent?.trim()),
       modelBottom: modelBox?.bottom ?? Infinity,
-      updatedBottom: lastSessionValue?.getBoundingClientRect().bottom ?? Infinity,
+      updatedBottom: updatedRow?.getBoundingClientRect().bottom ?? Infinity,
       modelClipped: Boolean(model && (model.scrollHeight > model.clientHeight + 1 || (modelLabelEl && modelLabelEl.scrollHeight > modelLabelEl.clientHeight + 1))),
       effortVisible: Boolean(
         effortBox &&
@@ -406,7 +405,7 @@ async function shortViewportJourney(driver, viewport) {
   if (measured.viewport.height > 860 && !facts.hasBranch) {
     throw new Error(`hover card dropped its branch row: ${JSON.stringify(facts)}`);
   }
-  if (viewport.ref === "local:p0-s3") {
+  if (viewport.ref === "local:p0-s2") {
     if (!facts.hasNotes || !facts.hasHumanNote || !facts.hasAgentNote) {
       throw new Error(`short-viewport hover card dropped a note preview: ${JSON.stringify(facts)}`);
     }
@@ -424,8 +423,15 @@ async function shortViewportJourney(driver, viewport) {
     ) {
       throw new Error(`short-viewport hover card did not halve a note clamp: ${JSON.stringify(facts)}`);
     }
+    // Above the short cutoff the card shows each preview at its full clamp.
+    if (
+      measured.viewport.height > 860 &&
+      (facts.humanNoteLines !== 2 || facts.agentNoteLines !== 2)
+    ) {
+      throw new Error(`full-height hover card did not show both previews at two lines: ${JSON.stringify(facts)}`);
+    }
   }
-  if (viewport.ref === "local:p0-s2" || viewport.ref === "local:p0-s3") {
+  if (viewport.ref === "local:p0-s2") {
     if (facts.branchClipped) {
       throw new Error(`desktop hover card clipped branch suffix: ${JSON.stringify(facts)}`);
     }
@@ -477,8 +483,7 @@ async function landscapeTouchJourney(driver, viewport) {
     const modelLabelEl = model?.firstElementChild;
     const modelBox = model?.getBoundingClientRect();
     const effortBox = effort?.getBoundingClientRect();
-    const sessionRegion = card.querySelector('[aria-label="Session"]');
-    const lastSessionValue = [...(sessionRegion?.querySelectorAll('dd') ?? [])].at(-1);
+    const updatedRow = card.querySelector('[data-testid="session-details-updated"]');
     return {
       hasStatus: Boolean(status),
       titleHeight: titleBox?.height ?? 0,
@@ -496,9 +501,9 @@ async function landscapeTouchJourney(driver, viewport) {
           effortBox.bottom <= modelBox.bottom + 1 &&
           effortBox.right <= modelBox.right + 1,
       ),
-      hasUpdated: Boolean(lastSessionValue?.textContent?.trim()),
+      hasUpdated: Boolean(updatedRow?.textContent?.trim()),
       modelBottom: modelBox?.bottom ?? Infinity,
-      updatedBottom: lastSessionValue?.getBoundingClientRect().bottom ?? Infinity,
+      updatedBottom: updatedRow?.getBoundingClientRect().bottom ?? Infinity,
       statusHeight: status?.getBoundingClientRect().height ?? 0,
       scrollHeight: card.scrollHeight,
       clientHeight: card.clientHeight,

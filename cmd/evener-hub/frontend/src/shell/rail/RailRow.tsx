@@ -852,7 +852,7 @@ function SessionContextCard({
           !shortViewport && startedAt
             ? sessionDetailRow("Started", startedAt, { testId: "session-details-created" })
             : null,
-          age ? sessionDetailRow("Updated", age) : null,
+          age ? sessionDetailRow("Updated", age, { testId: "session-details-updated" }) : null,
         ]}
       />
     </SessionAboutStack>
