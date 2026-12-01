@@ -22,6 +22,7 @@ function toSetup(value: unknown): LaunchSetup | null {
 		!setup ||
 		!overrides ||
 		typeof setup.host !== "string" ||
+		(setup.harness !== undefined && typeof setup.harness !== "string") ||
 		typeof setup.cwd !== "string" ||
 		typeof setup.effort !== "string" ||
 		(setup.model !== null && (!model || typeof model.provider !== "string" || typeof model.model !== "string"))
@@ -41,6 +42,7 @@ function toSetup(value: unknown): LaunchSetup | null {
 		if (overrides[field] !== undefined && typeof overrides[field] !== kind) return null;
 	return {
 		host: setup.host,
+		...(typeof setup.harness === "string" ? { harness: setup.harness } : {}),
 		cwd: setup.cwd,
 		model: model ? { provider: model.provider as string, model: model.model as string } : null,
 		effort: setup.effort,

@@ -110,3 +110,9 @@ it("leaves a form whose start is on its way as it is (#3104)", () => {
 	openForm(store, remembered("paradise-park", "/Users/jesse/git/evener"));
 	expect(store.getState()).toMatchObject({ source: "local", cwd: "/home/jesse/git/evener", prompt: "go" });
 });
+
+it("keeps a chosen harness before the first project or prompt is entered", () => {
+	const { store } = setup({ harness: "owner-agent" });
+	openForm(store, remembered("rack", "/repo"));
+	expect(store.getState()).toMatchObject({ source: "local", harness: "owner-agent" });
+});
