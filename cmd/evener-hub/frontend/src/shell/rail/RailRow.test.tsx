@@ -1363,6 +1363,7 @@ describe("session context card hydration", () => {
       threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
       renderRow({
         project: "prime-radiant",
+        pin_section_id: "sec_1",
         updated_at: minutesAgo(3),
         tasks: { total: 4, done: 2, current_id: 3, current: "Keep hover card inside 500px" },
       });
@@ -1375,13 +1376,17 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("rail-context-current-task").textContent).toContain(
         "Keep hover card inside 500px",
       );
-      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
-      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
       expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
       expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
       expect(within(panel).getByText("3m")).toBeTruthy();
       expect(within(panel).getByRole("region", { name: "Notes" })).toBeTruthy();
 
+      // Workspace identity and pin placement are machine details: they drop at
+      // the short rung with the rest of the family, while the title, state,
+      // goal, notes, and Updated stay in the card.
+      expect(within(panel).queryByText("prime-radiant")).toBeNull();
+      expect(within(panel).queryByText("Pinned")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-branch")).toBeNull();
       // Secondary accounting and deep identity stay in Overview About on short viewports.
       expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
       expect(within(panel).queryByTestId("session-details-tokens")).toBeNull();
@@ -1402,6 +1407,7 @@ describe("session context card hydration", () => {
       renderRow({
         state: "active",
         project: "prime-radiant",
+        pin_section_id: "sec_1",
         updated_at: minutesAgo(3),
         running_job_count: 1,
         running_job_intent: "Running short-viewport browser checks",
@@ -1415,7 +1421,6 @@ describe("session context card hydration", () => {
       expect(within(panel).getByText("Fix flaky test")).toBeTruthy();
       expect(within(panel).getByTestId("session-details-context")).toBeTruthy();
       expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
-      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
       expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
       expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
       expect(within(panel).getByText("3m")).toBeTruthy();
@@ -1423,6 +1428,8 @@ describe("session context card hydration", () => {
       // Goal, Activity grid, secondary workspace/pin rows, and deep accounting
       // stay in Overview About on tight viewports so full titles remain unclipped.
       expect(within(panel).queryByText("prime-radiant")).toBeNull();
+      expect(within(panel).queryByText("Pinned")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-branch")).toBeNull();
       expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-detail")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-jobs")).toBeNull();

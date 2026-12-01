@@ -810,12 +810,15 @@ function SessionContextCard({
           ) : null}
         </SessionAboutGroup>
       ) : null}
+      {/* Workspace identity and pin placement are machine details: they drop
+          at the same short-viewport rung as Directory, Session ID, Role, Tier,
+          and Started, and stay in Overview About. */}
       <SessionAboutPropertyGroup
         label="Workspace"
         rows={[
           !shortViewport && hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
-          !tightViewport && project ? sessionDetailRow("Project", project) : null,
-          branch ? machineDetailRow("Branch", branch, "session-details-branch", 2) : null,
+          !shortViewport && project ? sessionDetailRow("Project", project) : null,
+          !shortViewport && branch ? machineDetailRow("Branch", branch, "session-details-branch", 2) : null,
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
       />
@@ -832,7 +835,7 @@ function SessionContextCard({
           !shortViewport && hydrated?.manager
             ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" })
             : null,
-          !tightViewport && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
+          !shortViewport && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
           !shortViewport && tier ? sessionDetailRow("Tier", tier) : null,
           !shortViewport && startedAt
             ? sessionDetailRow("Started", startedAt, { testId: "session-details-created" })
