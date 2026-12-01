@@ -886,7 +886,14 @@ function ConversationScreenView({
 			if (current.status !== "open" || current.error) throw new Error("Could not read the session.");
 		};
 		return new SessionControls(
-			service,
+			{
+				...service,
+				resume: () => {
+					const thread = store.getState().conversation;
+					if (thread && needsHarnessReconnect(thread)) getNativeMutationRuntime().cancelUnattempted(recovery.targetKey);
+					return service.resume();
+				},
+			},
 			refreshSession,
 			// A shut-down session stays open on its history (ruling 19); a
 			// failed read surfaces through the store's own error.
@@ -1001,6 +1008,7 @@ function ConversationScreenView({
 		bindingGeneration,
 		bindingInstance,
 		document,
+		recovery.targetKey,
 	]);
 	useEffect(() => () => controls?.dispose(), [controls]);
 	const approvalControls = useMemo(
