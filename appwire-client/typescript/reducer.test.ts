@@ -286,13 +286,14 @@ test("a fixture whose records lack a method, or whose first line is not a header
   expect(() => parseFixture("probe", "")).toThrow(/fixture probe is empty/);
 });
 
-test("hydrate carries the thread's location facts (cwd, git branch, project path)", () => {
+test("hydrate carries the thread's location facts (cwd, git origin and branch, project path)", () => {
   const model = testHydrate({
     projectPath: "/home/u/proj",
-    gitInfo: { branch: "main" },
+    gitInfo: { branch: "main", originUrl: "git@github.com:owner/repo.git" },
   });
   expect(model.cwd).toBe("/tmp/project");
   expect(model.gitBranch).toBe("main");
+  expect(model.gitOriginUrl).toBe("git@github.com:owner/repo.git");
   expect(model.projectPath).toBe("/home/u/proj");
 });
 

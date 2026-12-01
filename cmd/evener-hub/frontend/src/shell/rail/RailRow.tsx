@@ -35,6 +35,7 @@
 // with no hover to reveal them).
 
 import {
+  type AppwireClientLike,
   effortReadout,
   humanizeState,
   hydrateThread,
@@ -79,6 +80,7 @@ import {
   SessionTimingGroup,
   SessionUsageGroup,
   sessionDetailRow,
+  sessionGitRows,
 } from "../../panes/session/chrome/SessionAboutParts";
 import { modelLabel } from "../../panes/session/chrome/statusFormat";
 import { useSessionHost } from "../../panes/session/chrome/useSessionHost";
@@ -102,6 +104,7 @@ import {
 } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { useActivitySidebarOpenFor } from "../activitybar/activitySidebarStore";
+import { useLocalSessionGit } from "../gitLocation";
 import { navigate } from "../routing";
 import { type PinTarget, SessionMenu } from "../sessionMenu/SessionMenu";
 import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
@@ -622,14 +625,13 @@ function sessionStatusLabel(
 // avoids starting a live subscription or growing `threadsStore` bookkeeping on
 // hover; rejections (including MethodNotFound on older hubs) degrade silently
 // to the instant rail fields.
-function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undefined {
+function useHoverThreadModel(ref: string, client: AppwireClientLike | null): ThreadModel | undefined {
   const storeModel = useThreadsStore((state) => state.threads.get(ref) ?? state.watchedThreads.get(ref));
-  const client = useConnectionStore((state) => (state.state === "ready" ? state.client : null));
-  const [preview, setPreview] = useState<{ ref: string; model: ThreadModel } | undefined>(undefined);
+  const [preview, setPreview] = useState<{ client: AppwireClientLike; ref: string; model: ThreadModel }>();
   const hasStoreModel = storeModel !== undefined;
 
   useEffect(() => {
-    if (!enabled || !client || hasStoreModel) {
+    if (!client || hasStoreModel) {
       setPreview(undefined);
       return;
     }
@@ -638,15 +640,15 @@ function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undef
       .request("evener/thread/metadata/read", { ref })
       .then((response) => {
         if (cancelled) return;
-        setPreview({ ref, model: hydrateThread(response, ref, Date.now()) });
+        setPreview({ client, ref, model: hydrateThread(response, ref, Date.now()) });
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [ref, enabled, client, hasStoreModel]);
+  }, [ref, client, hasStoreModel]);
 
-  return storeModel ?? (preview?.ref === ref ? preview.model : undefined);
+  return storeModel ?? (preview?.ref === ref && preview.client === client ? preview.model : undefined);
 }
 
 const HOVER_STATE_TONE: Partial<Record<CadenceState, "attention" | "danger">> = {
@@ -691,7 +693,10 @@ function SessionContextCard({
   const now = useRailNow();
   const tightViewport = useMediaQuery(TIGHT_VIEWPORT_QUERY);
   const shortViewport = useMediaQuery(SHORT_VIEWPORT_QUERY) || tightViewport;
-  const hydrated = useHoverThreadModel(session.ref, session.offline !== true && host?.online !== false);
+  const client = useConnectionStore((state) =>
+    state.state === "ready" && !session.offline && host?.online !== false ? state.client : null,
+  );
+  const hydrated = useHoverThreadModel(session.ref, client);
   const status = sessionStatusLabel(session, state, notStarted, read, now);
   const effortLevels = hydrated ? sessionEffortLevels(hydrated.reasoningEffortLevels, hydrated.supportsReasoning) : [];
   const effort =
@@ -703,6 +708,7 @@ function SessionContextCard({
   const threadId = hydrated?.threadId || session.session_id;
   const project = session.project || distinctProjectPath(hydrated);
   const branch = hydrated?.gitBranch || session.branch;
+  const localGit = useLocalSessionGit(client, session.ref, hydrated, branch);
   const tier = session.tier !== undefined && session.tier !== "current" ? session.tier : undefined;
   const tally = session.subagents;
   const question = session.ask_pending === true ? session.question?.text.trim() : "";
@@ -749,9 +755,9 @@ function SessionContextCard({
       <SessionAboutPropertyGroup
         label="Workspace"
         rows={[
+          ...sessionGitRows(branch, hydrated?.gitOriginUrl, localGit, true),
           !shortViewport && hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
           !tightViewport && project ? sessionDetailRow("Project", project) : null,
-          branch ? machineDetailRow("Branch", branch, "session-details-branch", 2) : null,
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
       />

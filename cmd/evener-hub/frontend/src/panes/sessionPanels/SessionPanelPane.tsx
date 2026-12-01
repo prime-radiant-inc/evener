@@ -1,5 +1,6 @@
 import type { ThreadModel } from "@evener/appwire-client";
-import { useLocalSessionBranch } from "../../shell/gitLocation";
+import { useClient } from "../../shell/clientContext";
+import { useLocalSessionGit } from "../../shell/gitLocation";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { useThreadModel } from "../../stores/useThreadModel";
 import { Loader, PaneScaffold } from "../../widgets";
@@ -18,8 +19,8 @@ function isSessionPanelParams(value: SessionPanelParams): value is SessionPanelP
 
 function DetailsPaneBody({ sessionRef, model }: { sessionRef: string; model: ThreadModel }) {
   const now = useNowTick(WORK_TICK_MS);
-  const resolvedBranch = useLocalSessionBranch(sessionRef, model);
-  return <DetailsPanelBody model={model} now={now} resolvedBranch={resolvedBranch} />;
+  const resolvedGit = useLocalSessionGit(useClient(), sessionRef, model);
+  return <DetailsPanelBody model={model} now={now} resolvedGit={resolvedGit} />;
 }
 
 export function SessionPanelPane({ params, paneId, focused, kind }: SessionPanelPaneProps) {

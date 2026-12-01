@@ -116,14 +116,16 @@ test.each([true, false, undefined])("Manager projection %s is read-only in sessi
   }
 });
 
-// The body's branch row: the wire's gitBranch is the source of truth, the
-// caller's locally resolved branch (About's fallback for local sessions,
-// whose read path never populated the wire's gitInfo) fills the gap, and
-// neither present means no row — the panel's central absent-means-omitted
-// rule.
-test("details body shows a locally resolved branch when the wire carries none", () => {
-  render(<DetailsPanelBody model={testModel()} now={0} resolvedBranch="trunk" />);
-  expect(screen.getByTestId("session-details-branch").textContent).toContain("trunk");
+test("details body shows a locally resolved pair when the wire carries none", () => {
+  render(
+    <DetailsPanelBody
+      model={testModel()}
+      now={0}
+      resolvedGit={{ branch: "trunk", originUrl: "git@github.com:lookup/repo.git" }}
+    />,
+  );
+  expect(screen.getByTestId("session-details-branch").textContent).toBe("trunk");
+  expect(screen.getByTestId("session-details-repo").textContent).toBe("lookup/repo");
 });
 
 // The overview sheet's Session facts include the reasoning effort
@@ -159,8 +161,32 @@ test("the details body lists queue depth only while a queue holds work", () => {
 });
 
 test("details body keeps the wire's branch over a locally resolved one", () => {
-  render(<DetailsPanelBody model={testModel({ gitBranch: "feature/wire" })} now={0} resolvedBranch="trunk" />);
-  expect(screen.getByTestId("session-details-branch").textContent).toContain("feature/wire");
+  render(
+    <DetailsPanelBody
+      model={testModel({ gitBranch: "feature/wire" })}
+      now={0}
+      resolvedGit={{ branch: "trunk", originUrl: "git@github.com:lookup/repo.git" }}
+    />,
+  );
+  expect(screen.getByTestId("session-details-branch").textContent).toBe("feature/wire");
+  const repo = screen.getByTestId("session-details-repo").textContent;
+  expect(repo?.trim()).toBeTruthy();
+  expect(repo).not.toBe("lookup/repo");
+});
+
+test.each([
+  ["git@github.com:snapshot/source.git", true],
+  ["git@github.com:other/source.git", false],
+] as const)("details body uses a local HEAD only for the snapshot's known repo: %s", (originUrl, sameRepo) => {
+  render(
+    <DetailsPanelBody
+      model={testModel({ gitOriginUrl: "https://github.com/snapshot/source.git" })}
+      now={0}
+      resolvedGit={{ branch: "current", originUrl }}
+    />,
+  );
+  expect(screen.getByTestId("session-details-repo").textContent).toBe("snapshot/source");
+  expect(screen.queryByTestId("session-details-branch")?.textContent).toBe(sameRepo ? "current" : undefined);
 });
 
 test("details body omits the branch row when neither wire nor lookup has one", () => {

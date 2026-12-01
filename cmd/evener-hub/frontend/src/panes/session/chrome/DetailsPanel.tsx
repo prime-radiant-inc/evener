@@ -3,9 +3,8 @@
 // settings stay collapsed. Goal edits require an explicit Save or Clear so
 // blur never starts a turn.
 //
-// EVERY accounting and location row is omitted when its value is absent: the
-// wire omits what was never measured, and rendering "~$0.00" or "0s" for an
-// unmeasured session would be inventing data. An empty group is dropped.
+// Omit unmeasured accounting. A known branch always has a Repo row, even
+// when the session cannot identify its repo. Empty groups are dropped.
 
 import type { ThreadModel } from "@evener/appwire-client";
 import {
@@ -24,6 +23,7 @@ import {
   useState,
 } from "react";
 import { animate, spatialTransition, useReducedMotion } from "../../../motion";
+import type { GitLocation } from "../../../shell/gitLocation";
 import { cadenceStateFor } from "../../../shell/sessionStatus";
 import { threadsStore } from "../../../stores/threads";
 import {
@@ -56,6 +56,7 @@ import {
   SessionTimingGroup,
   SessionUsageGroup,
   sessionDetailRow,
+  sessionGitRows,
 } from "./SessionAboutParts";
 import { modelLabel } from "./statusFormat";
 import { useSessionHost } from "./useSessionHost";
@@ -64,12 +65,8 @@ export interface DetailsPanelBodyProps {
   model: ThreadModel;
   now: number;
   progress?: SessionProgress;
-  /** Branch resolved at view time from the session's cwd on this hub - the
-   * About tab's and the desktop Details pane's fallback for local sessions,
-   * whose read paths never populated the wire's gitInfo. The model's own
-   * gitBranch wins when present; empty means "looked, nothing to show" and
-   * renders no row. */
-  resolvedBranch?: string;
+  /** Git facts observed together from a local session's cwd on this hub. */
+  resolvedGit?: GitLocation;
 }
 
 const CLASS = {
@@ -263,7 +260,7 @@ function GoalSection({
 
 /** Shared details body used by the Overview About tab, mobile Sheet, and
  * standalone Details pane. */
-export function DetailsPanelBody({ model, now, progress, resolvedBranch = "" }: DetailsPanelBodyProps) {
+export function DetailsPanelBody({ model, now, progress, resolvedGit }: DetailsPanelBodyProps) {
   const [launchOpen, setLaunchOpen] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: model.ref resets the launch disclosure when switching sessions
   useEffect(() => {
@@ -272,7 +269,6 @@ export function DetailsPanelBody({ model, now, progress, resolvedBranch = "" }: 
   const objective = model.goal?.objective?.trim() ?? "";
   const goalStatus = model.goal?.status?.trim() ?? "";
   const projectPath = distinctProjectPath(model);
-  const branch = model.gitBranch || resolvedBranch;
   const access = accessFacts(model);
   const plugins = loadedPluginNames(model);
   const host = useSessionHost(model.ref);
@@ -282,6 +278,7 @@ export function DetailsPanelBody({ model, now, progress, resolvedBranch = "" }: 
       ? effortReadout(model.reasoningEffort ?? "", effortLevels, model.defaultReasoningEffort)
       : null;
   const workspaceRows = [
+    ...sessionGitRows(model.gitBranch, model.gitOriginUrl, resolvedGit),
     model.cwd
       ? sessionDetailRow("Directory", model.cwd, {
           testId: "session-details-cwd",
@@ -291,7 +288,6 @@ export function DetailsPanelBody({ model, now, progress, resolvedBranch = "" }: 
         })
       : null,
     projectPath ? sessionDetailRow("Project", projectPath, { testId: "session-details-project", mono: true }) : null,
-    branch ? sessionDetailRow("Branch", branch, { testId: "session-details-branch", mono: true }) : null,
     host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
   ];
 

@@ -509,19 +509,25 @@ test("About keeps accepted accounting during disconnection and refreshes on read
 // own locality rule).
 const localRef = "local:about-owner";
 
-test("About resolves a local session's branch from its cwd when the wire carries none", async () => {
+test("About resolves a local session's repo and branch together when the wire carries neither", async () => {
   const client = mountAbout(localRef, {
     thread: (threadRef) => activityDetailsThread(threadRef, { gitInfo: undefined }),
-    gitHead: () => ({ head: "trunk" }),
+    gitHead: ({ includeOrigin }) => ({
+      head: "trunk",
+      originUrl: includeOrigin ? "git@gitlab.com:forge/team/repo.git" : undefined,
+    }),
   });
   await screen.findByText("about-owner");
-  await waitFor(() => expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(true));
-  // Branch-only caller: the request carries the cwd and never asks for the
-  // origin remote the panel cannot render.
+  const branch = await screen.findByTestId("session-details-branch");
+  expect(branch.textContent).toBe("trunk");
+  const repo = screen.getByTestId("session-details-repo");
+  expect(repo.textContent).toBe("forge/team/repo");
+  expect(repo.closest("dl")?.querySelector("dd")).toBe(repo.closest("dd"));
+  expect(repo.closest("dd")?.parentElement?.nextElementSibling).toBe(branch.closest("dd")?.parentElement);
   expect(client.calls.find((call) => call.method === "evener/git/head")?.params).toEqual({
     cwd: "/work/session",
+    includeOrigin: true,
   });
-  expect((await screen.findByTestId("session-details-branch")).textContent).toContain("trunk");
 });
 
 test("About resolves no branch for a source-backed session's cwd", async () => {
@@ -533,11 +539,30 @@ test("About resolves no branch for a source-backed session's cwd", async () => {
   expect(screen.queryByTestId("session-details-branch")).toBeNull();
 });
 
-test("About keeps the wire's branch and skips the local lookup", async () => {
-  const client = mountAbout(localRef);
+test("About keeps the wire's full repo and branch and skips the local lookup", async () => {
+  const repo = `org/${"repository-".repeat(14)}source`;
+  const branch = `feature/${"branch-".repeat(22)}tip`;
+  const client = mountAbout(localRef, {
+    thread: (threadRef) =>
+      activityDetailsThread(threadRef, { gitInfo: { branch, originUrl: `https://github.com/${repo}.git` } }),
+  });
   await screen.findByText("about-owner");
-  expect(screen.getByTestId("session-details-branch").textContent).toContain("feature/overview");
+  expect(screen.getByTestId("session-details-branch").textContent).toBe(branch);
+  expect(screen.getByTestId("session-details-repo").textContent).toBe(repo);
   expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
+});
+
+test("About does not pair a wire branch with the origin of a different local HEAD", async () => {
+  const client = mountAbout(localRef, {
+    gitHead: () => ({ head: "different-head", originUrl: "git@github.com:other/checkout.git" }),
+  });
+  await screen.findByText("about-owner");
+  await waitFor(() => expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(true));
+  expect(screen.getByTestId("session-details-branch").textContent).toBe("feature/overview");
+  const value = screen.getByTestId("session-details-repo").textContent;
+  expect(value?.trim()).toBeTruthy();
+  expect(value).not.toBe("other/checkout");
+  expect(value).not.toContain("work");
 });
 
 test("About omits the branch when the local lookup finds no repository", async () => {
@@ -548,6 +573,7 @@ test("About omits the branch when the local lookup finds no repository", async (
   await screen.findByText("about-owner");
   await waitFor(() => expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(true));
   expect(screen.queryByTestId("session-details-branch")).toBeNull();
+  expect(screen.queryByTestId("session-details-repo")).toBeNull();
 });
 
 // A lookup attempted while the hub is away fails soft to "" — and neither
