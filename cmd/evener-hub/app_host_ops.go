@@ -346,9 +346,10 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 			}
 			// A dangling or stale configured evener_path symlink can fail
 			// preflight with ErrEndpointMigration while the attached hub itself
-			// is modern and running from an intact installation. Check for path
-			// drift through the live running probe before offering a legacy upgrade.
-			if driftRes, drifted, driftErr := m.probeAttachedPathMismatch(ctx, name, entry); driftErr != nil || drifted {
+			// is modern and running from an intact installation (or from that
+			// now-dangling launcher). Check the live running probe before
+			// offering a legacy upgrade.
+			if driftRes, drifted, driftErr := m.probeAttachedPathMismatch(ctx, name, entry, true); driftErr != nil || drifted {
 				return driftRes, driftErr
 			}
 			return planNoTokenWithDiagnostic(appwire.HostPlanReasonEndpointMigration,
@@ -365,7 +366,7 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 	if err != nil {
 		var heal *appwire.HostHealAction
 		if errors.Is(err, sshconn.ErrRunTargetUnservable) {
-			if driftRes, drifted, driftErr := m.probeAttachedPathMismatch(ctx, name, entry); driftErr != nil || drifted {
+			if driftRes, drifted, driftErr := m.probeAttachedPathMismatch(ctx, name, entry, false); driftErr != nil || drifted {
 				return driftRes, driftErr
 			}
 			heal = &appwire.HostHealAction{Kind: appwire.HostHealKindEditHost}
@@ -538,12 +539,32 @@ func (m *hubHostManager) probeAttachedRuntime(ctx context.Context, name string, 
 // probeAttachedPathMismatch checks whether an attached host whose preflight or
 // configured target failed early is actually running a probe-capable hub from
 // another path (for example a dangling symlink or custom-named evener_path).
-func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name string, entry hostreg.Host) (appwire.HostPlanResult, bool, error) {
+// When checkDanglingLauncher is true (before returning ErrEndpointMigration),
+// it also confirms whether a modern hub's own configured launchPath became a
+// dangling symlink (leaving resolvedLaunchPath empty) so Plan offers edit-host
+// instead of a legacy upgrade.
+func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name string, entry hostreg.Host, checkDanglingLauncher bool) (appwire.HostPlanResult, bool, error) {
 	probe, ok := m.probeAttachedRuntime(ctx, name, entry)
 	if !ok {
 		return appwire.HostPlanResult{}, false, nil
 	}
-	return m.checkProbePathMismatch(ctx, name, entry, probe, true)
+	if res, mismatched, err := m.checkProbePathMismatch(ctx, name, entry, probe, true); err != nil || mismatched {
+		return res, mismatched, err
+	}
+	if checkDanglingLauncher && strings.TrimSpace(probe.ResolvedLaunchPath) == "" && m.cfg.resolveRemotePath != nil {
+		configured := strings.TrimSpace(entry.EvenerPath)
+		launch := strings.TrimSpace(probe.LaunchPath)
+		if configured != "" && launch != "" && sameCleanPath(launch, configured) {
+			if _, resolveErr := m.resolveRemotePathWithTimeout(ctx, entry, launch); errors.Is(resolveErr, sshconn.ErrRemotePathMissing) {
+				res, err := planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetPathMismatch,
+					fmt.Sprintf("host %q's configured launcher %q is dangling while the hub is still running; restore the launcher target or edit the host configuration",
+						name, entry.EvenerPath),
+					"", true, "", &appwire.HostHealAction{Kind: appwire.HostHealKindEditHost})
+				return res, true, err
+			}
+		}
+	}
+	return appwire.HostPlanResult{}, false, nil
 }
 
 // checkProbePathMismatch compares entry.EvenerPath against the running hub's
@@ -576,12 +597,6 @@ func (m *hubHostManager) resolveRemotePathWithTimeout(ctx context.Context, entry
 	return m.cfg.resolveRemotePath(resolveCtx, entry, p)
 }
 
-func (m *hubHostManager) resolveCreateTargetWithTimeout(ctx context.Context, entry hostreg.Host, p string) (string, error) {
-	resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
-	defer cancel()
-	return m.cfg.resolveCreateTarget(resolveCtx, entry, p)
-}
-
 // runningPathMismatch compares entry.EvenerPath with the running hub's
 // canonical executable. It returns the hub's own recorded launch path for
 // adoption only when it is distinct from evener_path and resolves to the
@@ -611,19 +626,6 @@ func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.
 	}
 	if !missing && sameCleanPath(canonical, resolved) {
 		return "", false
-	}
-	if missing {
-		// If the configured standalone file was removed while its parent
-		// directory remains (not a dangling symlink) and names the running
-		// hub's executable path, the hub still belongs to evener_path so Deploy
-		// can recreate it.
-		if m.cfg.resolveCreateTarget != nil {
-			if created, err := m.resolveCreateTargetWithTimeout(ctx, entry, entry.EvenerPath); err == nil && sameCleanPath(strings.TrimSpace(created), resolved) {
-				return "", false
-			}
-		} else if sameCleanPath(resolved, configured) {
-			return "", false
-		}
 	}
 	if !path.IsAbs(launch) || sameCleanPath(launch, configured) {
 		return "", true

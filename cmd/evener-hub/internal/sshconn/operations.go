@@ -395,13 +395,6 @@ func (m *Manager) ResolveRemotePath(ctx context.Context, host hostreg.Host, targ
 	return m.resolveRemotePath(ctx, host, target)
 }
 
-// ResolveCreateTarget canonicalizes the path at which a push deploy would
-// create target on host when target does not exist yet (and is not a dangling
-// symlink or directory) under an existing parent directory.
-func (m *Manager) ResolveCreateTarget(ctx context.Context, host hostreg.Host, target string) (string, error) {
-	return m.resolveCreateTarget(ctx, host, target, nil)
-}
-
 // MarkInPlaceRestartDispatched records that the hub's own restart RPC was sent.
 // The intent stays active (and unverified) so ensureOnce attaches to the
 // restarted hub directly instead of running a duplicate SSH restart leg.

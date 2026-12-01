@@ -2801,26 +2801,3 @@ func TestResolveRemotePathClassifiesMissingExitDistinctFromOtherErrors(t *testin
 		})
 	}
 }
-
-func TestResolveCreateTarget(t *testing.T) {
-	host := hostreg.Host{Name: "m5max", SSH: "jesse@m5max.example"}
-	fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
-		remote := sshRemoteCommand(argv)
-		switch remote {
-		case createTargetCommand("/opt/link/evener"):
-			return []byte("/opt/real/evener\n"), nil
-		case createTargetCommand("/opt/dangling/evener"):
-			return nil, fakeExitCodeError(1)
-		default:
-			return nil, fmt.Errorf("unexpected remote command: %s", remote)
-		}
-	}}
-	m := newTestManager(t, testRegistry(t, host), fr, Options{})
-	got, err := m.ResolveCreateTarget(context.Background(), host, "/opt/link/evener")
-	if err != nil || got != "/opt/real/evener" {
-		t.Fatalf("ResolveCreateTarget(creatable) = (%q, %v), want (/opt/real/evener, nil)", got, err)
-	}
-	if _, err := m.ResolveCreateTarget(context.Background(), host, "/opt/dangling/evener"); !errors.Is(err, ErrDeploy) {
-		t.Fatalf("ResolveCreateTarget(dangling) err = %v, want ErrDeploy", err)
-	}
-}

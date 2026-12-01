@@ -993,14 +993,6 @@ func (m *Manager) resolveDeployOrCreateTarget(ctx context.Context, host hostreg.
 	if err == nil {
 		return resolved, nil
 	}
-	created, cerr := m.resolveCreateTarget(ctx, host, p, err)
-	if cerr != nil {
-		return "", cerr
-	}
-	return created, nil
-}
-
-func (m *Manager) resolveCreateTarget(ctx context.Context, host hostreg.Host, p string, resolveErr error) (string, error) {
 	out, cerr := m.runner.Run(ctx, rawCommandArgv(m.opts, host, createTargetCommand(p)), nil)
 	if cerr != nil {
 		// Surface the create attempt's own failure. Returning the resolve error
@@ -1012,10 +1004,7 @@ func (m *Manager) resolveCreateTarget(ctx context.Context, host hostreg.Host, p 
 	}
 	created, decodeErr := ownerPathOutput(out)
 	if decodeErr != nil {
-		if resolveErr != nil {
-			return "", fmt.Errorf("%w: host %q install target %q cannot be created (the parent directory may not exist): %w", ErrDeploy, host.Name, p, resolveErr)
-		}
-		return "", fmt.Errorf("%w: host %q install target %q cannot be created (the parent directory may not exist): %w", ErrDeploy, host.Name, p, decodeErr)
+		return "", fmt.Errorf("%w: host %q install target %q cannot be created (the parent directory may not exist): %w", ErrDeploy, host.Name, p, err)
 	}
 	return created, nil
 }

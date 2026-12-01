@@ -226,9 +226,6 @@ type hostManagerConfig struct {
 	// resolveRemotePath canonicalizes a path on the remote host so aliased
 	// executables (symlinks) match while distinct installations stay distinct.
 	resolveRemotePath func(ctx context.Context, host hostreg.Host, p string) (string, error)
-	// resolveCreateTarget canonicalizes the path where a push deploy would
-	// create a missing regular file under an existing parent directory.
-	resolveCreateTarget func(ctx context.Context, host hostreg.Host, p string) (string, error)
 	// markInPlaceDispatched, clearPendingRestart, and retainStartupRecovery are
 	// the in-place restart lifecycle primitives: the dispatch proof ensure
 	// reads, the verified-success clear, and the crash-recovery retention after
@@ -460,7 +457,6 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.isServiceManaged = manager.HostServiceManaged
 		m.cfg.willPush = manager.CanPushTarget
 		m.cfg.resolveRemotePath = manager.ResolveRemotePath
-		m.cfg.resolveCreateTarget = manager.ResolveCreateTarget
 		m.cfg.markInPlaceDispatched = manager.MarkInPlaceRestartDispatched
 		m.cfg.clearPendingRestart = manager.ClearPendingRestartForOperation
 		m.cfg.retainStartupRecovery = manager.RetainStartupRecoveryForOperation

@@ -1039,30 +1039,6 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		}
 	})
 
-	t.Run("deleted running binary while configured path points elsewhere refuses with edit-host", func(t *testing.T) {
-		host := planTestHost()
-		host.EvenerPath = "/opt/new/bin/evener"
-		m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
-			Version:            "v0.3.36",
-			RunningHealthy:     true,
-			LaunchPath:         "/opt/deleted/evener",
-			ResolvedLaunchPath: "/opt/deleted/evener",
-			RestartSupported:   true,
-		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
-			if p == "/opt/new/bin/evener" {
-				return "/opt/new/bin/evener", nil
-			}
-			return "", sshconn.ErrRemotePathMissing
-		})
-		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
-		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
-			t.Fatalf("Plan = (%+v, %v), want target-path-mismatch", res, err)
-		}
-		if res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
-			t.Fatalf("heal = %+v, want edit-host for deleted running binary", res.Diagnostic.Heal)
-		}
-	})
-
 	t.Run("custom-named running binary refuses with edit-host instead of adopt-running-path", func(t *testing.T) {
 		host := planTestHost()
 		host.EvenerPath = "/opt/evener/bin/evener"
@@ -1163,48 +1139,59 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		}
 	})
 
-	t.Run("deleted creatable standalone file plans cleanly while dangling symlink refuses with edit-host", func(t *testing.T) {
-		const standaloneBacking = "/opt/a/evener"
+	t.Run("deleted standalone executable omits resolvedLaunchPath and preserves ordinary push planning", func(t *testing.T) {
+		const standalone = "/opt/a/evener"
 		deletedHost := planTestHost()
-		deletedHost.EvenerPath = standaloneBacking
+		deletedHost.EvenerPath = standalone
 		mDeleted, _ := newPlanManager(t, deletedHost, hubcore.HostRuntimeProbe{
 			Version:            "v0.3.36",
 			RunningHealthy:     true,
-			LaunchPath:         standaloneBacking,
-			ResolvedLaunchPath: standaloneBacking,
+			LaunchPath:         standalone,
+			ResolvedLaunchPath: "", // HostRunning omits ResolvedLaunchPath when EvalSymlinks fails on deleted file
 			RestartSupported:   true,
 		}, nil, func(_ context.Context, _ hostreg.Host, _ string) (string, error) {
 			return "", sshconn.ErrRemotePathMissing
 		})
-		mDeleted.cfg.resolveCreateTarget = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
-			if p == standaloneBacking {
-				return standaloneBacking, nil
-			}
-			return "", sshconn.ErrDeploy
-		}
 		okRes, err := mDeleted.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
 		if err != nil || okRes.HostPlanPlanned == nil {
-			t.Fatalf("Plan(deleted creatable standalone file) = (%+v, %v), want planned", okRes, err)
+			t.Fatalf("Plan(deleted standalone file) = (%+v, %v), want planned", okRes, err)
 		}
+	})
 
-		mDangling, _ := newPlanManager(t, deletedHost, hubcore.HostRuntimeProbe{
+	t.Run("dangling configured launcher matching modern probe launchPath with empty resolvedLaunchPath offers edit-host instead of legacy upgrade", func(t *testing.T) {
+		const launcher = "/Users/jesse/.local/bin/evener"
+		host := planTestHost()
+		host.EvenerPath = launcher
+		m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
 			Version:            "v0.3.36",
 			RunningHealthy:     true,
-			LaunchPath:         standaloneBacking,
-			ResolvedLaunchPath: standaloneBacking,
+			LaunchPath:         launcher,
+			ResolvedLaunchPath: "", // EvalSymlinks fails when the launcher symlink is dangling
 			RestartSupported:   true,
-		}, nil, func(_ context.Context, _ hostreg.Host, _ string) (string, error) {
+		}, sshconn.ErrEndpointMigration, func(_ context.Context, _ hostreg.Host, _ string) (string, error) {
 			return "", sshconn.ErrRemotePathMissing
 		})
-		mDangling.cfg.resolveCreateTarget = func(_ context.Context, _ hostreg.Host, _ string) (string, error) {
-			return "", sshconn.ErrDeploy
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan(dangling configured launcher) = (%+v, %v), want target-path-mismatch", res, err)
 		}
-		danglingRes, err := mDangling.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
-		if err != nil || danglingRes.HostPlanNoToken == nil || danglingRes.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
-			t.Fatalf("Plan(dangling symlink at backing path) = (%+v, %v), want target-path-mismatch", danglingRes, err)
+		if res.Diagnostic == nil || res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+			t.Fatalf("heal(dangling configured launcher) = %+v, want edit-host", res.Diagnostic)
 		}
-		if danglingRes.Diagnostic == nil || danglingRes.Diagnostic.Heal == nil || danglingRes.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
-			t.Fatalf("heal(dangling symlink at backing path) = %+v, want edit-host", danglingRes.Diagnostic)
+
+		// A peer that lacks the running probe keeps its legacy upgrade offer.
+		mLegacy, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{}, sshconn.ErrEndpointMigration, func(_ context.Context, _ hostreg.Host, _ string) (string, error) {
+			return "", sshconn.ErrRemotePathMissing
+		})
+		mLegacy.cfg.planProbe = func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+			return hubcore.HostRuntimeProbe{}, errPlanHandlerAbsent
+		}
+		legacyRes, err := mLegacy.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || legacyRes.HostPlanNoToken == nil || legacyRes.StaleFacts.Reason != appwire.HostPlanReasonEndpointMigration {
+			t.Fatalf("Plan(legacy peer without running probe) = (%+v, %v), want endpoint-migration", legacyRes, err)
+		}
+		if legacyRes.Diagnostic == nil || legacyRes.Diagnostic.Heal == nil || legacyRes.Diagnostic.Heal.Kind != appwire.HostHealKindUpgradeLegacyBinary {
+			t.Fatalf("heal(legacy peer) = %+v, want upgrade-legacy-binary", legacyRes.Diagnostic)
 		}
 	})
 }
