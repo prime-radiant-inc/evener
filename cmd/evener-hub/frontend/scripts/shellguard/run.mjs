@@ -867,6 +867,122 @@ function assertFocusScroll(result) {
   return failures;
 }
 
+// The Three-lines rail keeps every session row's actions menu visible at rest
+// on a fine-pointer desktop, matching the phone drawer. The mobile board check
+// proves its own separate reveal rule, so this case proves the rail row's: the
+// pointer parks outside every session row and no row is focused, the two
+// states that would otherwise reveal a hover-gated menu.
+async function measureFlatRowMenu(page) {
+  const { send } = page;
+  await evaluate(send, 'window.setRailStyle("flat")');
+  await waitForDom(
+    send,
+    "Boolean(document.querySelector('[data-sidebar-rail] [data-testid=\"rail-row-status\"]'))",
+    "Three-lines rail rows",
+  );
+  await settleFiniteAnimations(send);
+  const park = { x: VIEWPORT.width - 40, y: VIEWPORT.height - 40 };
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...park });
+  // Clear the roving treeitem focus: a focused row reveals its menu through
+  // the same rule a hovered one does, and blurring is the reader's own way
+  // back to the at-rest state.
+  await evaluate(
+    send,
+    `(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  })()`,
+  );
+  await evaluate(send, "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  const parked = await evaluate(
+    send,
+    `(() => {
+      const rows = [...document.querySelectorAll('[data-sidebar-rail] [data-session-ref]')];
+      const pointer = document.elementFromPoint(${park.x}, ${park.y});
+      return {
+        rows: rows.length,
+        pointerOverRow: pointer?.closest?.('[data-session-ref]') != null,
+        hoveredRows: rows.filter((row) => row.matches(':hover')).length,
+        focusedRows: rows.filter((row) => row.getAttribute('data-row-focused') === 'true').length,
+      };
+    })()`,
+  );
+  const measured = JSON.parse(
+    await evaluate(
+      send,
+      `JSON.stringify((() => {
+        const rows = [...document.querySelectorAll('[data-sidebar-rail] [data-session-ref]')];
+        const row = rows.find((candidate) =>
+          candidate.getAttribute('data-row-focused') !== 'true' &&
+          !candidate.matches(':hover') &&
+          candidate.querySelector('button[aria-haspopup="menu"]') !== null) ?? null;
+        const trigger = row?.querySelector('button[aria-haspopup="menu"]') ?? null;
+        // Visibility inherits from the row's actions wrapper, while opacity
+        // does not: read the effective opacity by walking the trigger's
+        // ancestors up to the row.
+        const effectiveOpacity = (element) => {
+          for (let node = element; node && node !== row; node = node.parentElement) {
+            const value = Number.parseFloat(getComputedStyle(node).opacity);
+            if (value < 1) return value;
+          }
+          return 1;
+        };
+        const rect = trigger?.getBoundingClientRect() ?? null;
+        const hit = rect && rect.width > 0 && rect.height > 0
+          ? document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+          : null;
+        return {
+          rowRef: row?.dataset.sessionRef ?? null,
+          flatRows: rows.filter((candidate) =>
+            candidate.querySelector('[data-testid="rail-row-status"]') !== null).length,
+          triggerVisibility: trigger ? getComputedStyle(trigger).visibility : null,
+          triggerOpacity: trigger ? effectiveOpacity(trigger) : null,
+          triggerWidth: rect?.width ?? null,
+          triggerHeight: rect?.height ?? null,
+          triggerHit: Boolean(trigger && hit && (hit === trigger || trigger.contains(hit))),
+        };
+      })())`,
+    ),
+  );
+  return { ...parked, ...measured };
+}
+
+function assertFlatRowMenu(result) {
+  const failures = [];
+  if (result.rows === 0 || result.flatRows !== result.rows) {
+    failures.push(
+      `Three-lines rail menu: the rail did not switch every session row to the flat layout ` +
+        `(${result.flatRows} of ${result.rows} rows carry the flat status line)`,
+    );
+  }
+  if (result.pointerOverRow || result.hoveredRows !== 0) {
+    failures.push(
+      `Three-lines rail menu: the parked pointer still hovers a session row ` +
+        `(pointerOverRow=${result.pointerOverRow}, hovered=${result.hoveredRows})`,
+    );
+  }
+  if (result.focusedRows !== 0) {
+    failures.push(`Three-lines rail menu: ${result.focusedRows} session rows are focused`);
+  }
+  if (result.rowRef === null) {
+    failures.push("Three-lines rail menu: no unfocused session row carries a menu trigger");
+    return failures;
+  }
+  if (result.triggerVisibility !== "visible" || !(result.triggerOpacity > 0.9)) {
+    failures.push(
+      `Three-lines rail menu: row ${result.rowRef}'s actions stay hidden without hover ` +
+        `(visibility=${result.triggerVisibility}, opacity=${result.triggerOpacity})`,
+    );
+  }
+  if (!result.triggerHit) {
+    failures.push(
+      `Three-lines rail menu: row ${result.rowRef}'s trigger is not hit-testable ` +
+        `(${result.triggerWidth}x${result.triggerHeight}px)`,
+    );
+  }
+  return failures;
+}
+
 function assertResult(result) {
   const failures = [];
   if (result.errors.length > 0) failures.push(`page errors: ${result.errors.join("; ")}`);
@@ -4376,6 +4492,11 @@ async function main() {
     // in the page the page-height measurement above reads.
     const focusScroll = await measureOnPage(cdpEndpoint, vitePort, VIEWPORT, measureFocusScroll);
     const focusScrollFailures = assertFocusScroll(focusScroll);
+    // The Three-lines rail's always-visible menu check flips the row-layout
+    // pref at runtime; the harness's fresh page per measurement keeps that
+    // flip private to this case.
+    const flatRailMenu = await measureOnPage(cdpEndpoint, vitePort, VIEWPORT, measureFlatRowMenu);
+    const flatRailMenuFailures = assertFlatRowMenu(flatRailMenu);
     const collapsedDesktop = await measureOnPage(cdpEndpoint, vitePort, VIEWPORT, measureCollapsedChips);
     const collapsedTouchDesktop = await measureOnPage(
       cdpEndpoint,
@@ -4433,6 +4554,12 @@ async function main() {
           `${focusScroll.pushed.scrollTopBefore}`,
       );
     }
+    if (flatRailMenuFailures.length === 0) {
+      console.log(
+        `shellguard Three-lines rail menu: PASS - row ${flatRailMenu.rowRef}'s menu is visible and ` +
+          `hit-testable with the pointer parked outside every session row`,
+      );
+    }
     if (collapsedChipsFailures.length === 0) {
       console.log(
         `shellguard collapsed chips: PASS - 1400px workspace=${collapsedDesktop.single.workspace.width}px/${collapsedDesktop.single.content.width}px ` +
@@ -4463,6 +4590,7 @@ async function main() {
       ...assertPhoneSearchPalette(phoneSearchPalette),
       ...assertTouchRailMinimum(touchMin),
       ...focusScrollFailures,
+      ...flatRailMenuFailures,
       ...collapsedChipsFailures,
       ...tabletSplitFailures,
     ];

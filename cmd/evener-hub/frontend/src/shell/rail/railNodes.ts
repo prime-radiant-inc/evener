@@ -40,6 +40,13 @@ export interface RailSession extends NavigationSessionSummary {
   project_key?: string;
 }
 
+/** One rule for which session rows are unread. Every builder that can stamp a
+ * row takes it, so the verdict has a single source. */
+export type RailUnreadOf = (row: RailSession) => boolean;
+
+/** No row is unread: what a builder stamps when its caller has no rule. */
+const nothingUnread: RailUnreadOf = () => false;
+
 export interface RailProject {
   key: string;
   name: string;
@@ -245,11 +252,11 @@ type ProjectNodeCacheEntry = Readonly<{
   canonicalCopy?: boolean;
   value: ProjectRailNode;
 }>;
-const sessionNodeCache = new WeakMap<object, SessionRailNode>();
-// The crossProjectTier variant of sessionNodeCache, kept apart so one tier
-// shape's node can never serve the other (see toSessionNode).
-const crossProjectSessionNodeCache = new WeakMap<object, SessionRailNode>();
-const projectChildrenCache = new WeakMap<object, WeakMap<IsExpanded, Map<string, RailNode[]>>>();
+// A session's nodes, one per variant (see toSessionNode): the tier shape and
+// the unread verdict, so neither can ever serve the other.
+const sessionNodeCache = new WeakMap<object, Map<string, SessionRailNode>>();
+type ProjectChildrenEntry = Readonly<{ verdict: string; children: RailNode[] }>;
+const projectChildrenCache = new WeakMap<object, WeakMap<IsExpanded, Map<string, ProjectChildrenEntry>>>();
 const projectNodeCache = new WeakMap<object, WeakMap<IsExpanded, Map<string, ProjectNodeCacheEntry>>>();
 
 // The rows a given list has hidden. Each caller passes the tiers it actually
@@ -313,19 +320,28 @@ export function watchCountLabel(armed: number, total: number): string {
   return total === armed ? label : `${label} · ${armed} armed`;
 }
 
-// One session summary, one leaf row. The row's identity is the session
-// object itself: an unchanged summary keeps its node across renders (RailRow
-// memoizes on node identity), a fresh summary mints a fresh node. No
-// expansion state: there is nothing under the row to expand into.
-function toSessionNode(n: RailSession, crossProjectTier = false): SessionRailNode {
-  const cache = crossProjectTier ? crossProjectSessionNodeCache : sessionNodeCache;
-  const cached = cache.get(n as object);
-  if (cached) return cached;
-  const result: SessionRailNode = crossProjectTier
-    ? { id: n.row_id, kind: "session", session: n, children: [], crossProjectTier: true }
-    : { id: n.row_id, kind: "session", session: n, children: [] };
-  cache.set(n as object, result);
-  return result;
+// One session summary, one leaf row per tier shape and unread verdict. The
+// row's identity is the session object plus those variants: an unchanged
+// summary and verdict keep their node across renders (RailRow memoizes on node
+// identity), a fresh summary or a flipped verdict mints a fresh node so the
+// row re-renders. No expansion state: there is nothing under the row to
+// expand into.
+function toSessionNode(n: RailSession, crossProjectTier = false, unseen = false): SessionRailNode {
+  const variant = `${crossProjectTier ? "crossProject" : "nested"}|${unseen ? "unread" : "read"}`;
+  let variants = sessionNodeCache.get(n as object);
+  if (!variants) {
+    variants = new Map();
+    sessionNodeCache.set(n as object, variants);
+  }
+  let node = variants.get(variant);
+  if (!node) {
+    node = crossProjectTier
+      ? { id: n.row_id, kind: "session", session: n, children: [], crossProjectTier: true }
+      : { id: n.row_id, kind: "session", session: n, children: [] };
+    if (unseen) node.unseen = true;
+    variants.set(variant, node);
+  }
+  return node;
 }
 
 // Expansion callbacks are immutable snapshots, so each disclosure state gets
@@ -415,9 +431,9 @@ export function cachedBandNode(id: string, band: Band, expanded: boolean, childr
  * which is just TreeNode[] on the wire.
  * Every row this returns is the root of a cross-project tier, so each one
  * carries the crossProjectTier mark: it is how RailRow tells a tier root from
- * a project-nested row. */
-export function sessionNodes(nodes: readonly RailSession[]): SessionRailNode[] {
-  return nodes.map((n) => toSessionNode(n, true));
+ * a project-nested row. `unreadOf` stamps each row's verdict. */
+export function sessionNodes(nodes: readonly RailSession[], unreadOf: RailUnreadOf = nothingUnread): SessionRailNode[] {
+  return nodes.map((n) => toSessionNode(n, true, unreadOf(n)));
 }
 
 export function pinSectionDisclosureID(sectionID: string): string {
@@ -517,12 +533,14 @@ export function projectNodes(
   projects: readonly RailProject[],
   isExpanded: IsExpanded,
   sources?: readonly Source[],
+  unreadOf: RailUnreadOf = nothingUnread,
 ): ProjectRailNode[] {
   return projectNodesWith(
     projects,
     isExpanded,
     sources ? `active:${sourcesSignature(sources)}` : "active",
-    (p, id) => activeChildren(p, id),
+    (p, id) => activeChildren(p, id, unreadOf),
+    unreadOf,
     sources ? (p) => projectLaunchHost(p, sources) : undefined,
     sources !== undefined,
   );
@@ -539,6 +557,7 @@ function projectNodesWith(
   isExpanded: IsExpanded,
   variant: string,
   childrenFor: (p: RailProject, id: string) => RailNode[],
+  unreadOf: RailUnreadOf,
   spawnHostFor?: (p: RailProject) => string | undefined,
   canonicalRow = false,
 ): ProjectRailNode[] {
@@ -546,7 +565,7 @@ function projectNodesWith(
   return projects.map((p) => {
     const id = projectNodeExpansionKey(p.key);
     const expanded = isExpanded(id, p.default_expanded ?? false);
-    const children = projectChildren(p, isExpanded, variant, () => childrenFor(p, id));
+    const children = projectChildren(p, isExpanded, variant, () => childrenFor(p, id), unreadOf);
     const spawnHost = spawnHostFor?.(p);
     return cachedProjectNode(p, isExpanded, variant, {
       id,
@@ -611,12 +630,13 @@ function projectIsLoading(p: RailProject): boolean {
   return p.sessions.length === 0 && p.loaded !== true && (p.session_count ?? 0) > 0;
 }
 
-/** A project's active-tier session rows, newest-created first. `hostId`
- * narrows to one host's rows for the grouped variants. */
-function activeSessionNodes(p: RailProject, hostId?: string): SessionRailNode[] {
+/** A project's active-tier session rows, newest-created first, each stamped
+ * with its unread verdict. `hostId` narrows to one host's rows for the grouped
+ * variants. */
+function activeSessionNodes(p: RailProject, unreadOf: RailUnreadOf, hostId?: string): SessionRailNode[] {
   return p.sessions
     .filter((n) => !isArchivedTier(n) && (hostId === undefined || n.host_id === hostId))
-    .map((n) => toSessionNode(n));
+    .map((n) => toSessionNode(n, false, unreadOf(n)));
 }
 
 /** The envelope every active-tier children list shares: the loading
@@ -639,8 +659,8 @@ function activeTierChildren(
 
 /** One project's active-tier session rows (optionally one host's) in the
  * shared envelope above. */
-function activeChildren(p: RailProject, id: string, hostId?: string): RailNode[] {
-  return activeTierChildren(p, id, () => activeSessionNodes(p, hostId));
+function activeChildren(p: RailProject, id: string, unreadOf: RailUnreadOf, hostId?: string): RailNode[] {
+  return activeTierChildren(p, id, () => activeSessionNodes(p, unreadOf, hostId));
 }
 
 // Host grouping - the rail's organize-by setting. Three more projections of
@@ -731,6 +751,7 @@ export function hostProjectNodes(
   projects: readonly RailProject[],
   sources: readonly Source[],
   isExpanded: IsExpanded,
+  unreadOf: RailUnreadOf = nothingUnread,
 ): HostRailNode[] {
   const labels = projectDisplayLabels(projects);
   const projectsByHost = new Map<string, RailProject[]>();
@@ -765,7 +786,7 @@ export function hostProjectNodes(
       { id: hostId, label, online },
       isExpanded(id, true),
       (projectsByHost.get(hostId) ?? []).map((p) =>
-        hostProjectCopyNode(p, hostId, labels.get(p.key), isExpanded, overflowHost.get(p) === hostId),
+        hostProjectCopyNode(p, hostId, labels.get(p.key), isExpanded, overflowHost.get(p) === hostId, unreadOf),
       ),
     );
   });
@@ -780,6 +801,7 @@ function hostProjectCopyNode(
   displayName: string | undefined,
   isExpanded: IsExpanded,
   carryProjectOverflow: boolean,
+  unreadOf: RailUnreadOf,
 ): ProjectRailNode {
   // The carry decision rides the variant: it is derived from the live host
   // order (see hostProjectNodes), so the same copy must not reuse children
@@ -787,10 +809,15 @@ function hostProjectCopyNode(
   const variant = `host:${hostId}:${carryProjectOverflow ? "overflow" : "rows"}`;
   const id = hostProjectCopyId(projectNodeExpansionKey(p.key), hostId);
   const expanded = isExpanded(id, p.default_expanded ?? false);
-  const children = projectChildren(p, isExpanded, variant, () =>
-    carryProjectOverflow
-      ? activeChildren(p, id, hostId)
-      : activeTierChildren(p, id, () => activeSessionNodes(p, hostId), []),
+  const children = projectChildren(
+    p,
+    isExpanded,
+    variant,
+    () =>
+      carryProjectOverflow
+        ? activeChildren(p, id, unreadOf, hostId)
+        : activeTierChildren(p, id, () => activeSessionNodes(p, unreadOf, hostId), []),
+    unreadOf,
   );
   return cachedProjectNode(p, isExpanded, variant, {
     id,
@@ -812,12 +839,14 @@ export function projectNodesWithHostBranches(
   projects: readonly RailProject[],
   sources: readonly Source[],
   isExpanded: IsExpanded,
+  unreadOf: RailUnreadOf = nothingUnread,
 ): ProjectRailNode[] {
   return projectNodesWith(
     projects,
     isExpanded,
     `host-branches:${sourcesSignature(sources)}`,
-    (p, id) => activeTierChildren(p, id, () => hostBranchNodes(p, id, sources, isExpanded)),
+    (p, id) => activeTierChildren(p, id, () => hostBranchNodes(p, id, sources, isExpanded, unreadOf)),
+    unreadOf,
     (p) => projectLaunchHost(p, sources),
     // The project row is the project's ONE aggregate row in this mode -
     // rollup and overflow still read here, whatever rows its branches hold.
@@ -863,14 +892,15 @@ function hostBranchNodes(
   projectId: string,
   sources: readonly Source[],
   isExpanded: IsExpanded,
+  unreadOf: RailUnreadOf,
 ): RailNode[] {
   const branches = orderedHosts(projectHostIds(p), sources).flatMap(({ id: hostId, label, online }): HostRailNode[] => {
-    const rows = activeSessionNodes(p, hostId);
+    const rows = activeSessionNodes(p, unreadOf, hostId);
     if (rows.length === 0) return [];
     const id = hostBranchId(projectId, hostId);
     return [{ id, kind: "host", host: { id: hostId, label, online }, expanded: isExpanded(id, false), children: rows }];
   });
-  if (branches.length <= 1) return activeSessionNodes(p);
+  if (branches.length <= 1) return activeSessionNodes(p, unreadOf);
   return branches;
 }
 
@@ -950,12 +980,17 @@ function projectChildren(
   isExpanded: IsExpanded,
   variant: string,
   build: () => RailNode[],
+  unreadOf: RailUnreadOf = nothingUnread,
 ): RailNode[] {
+  // The verdicts ride the cache: a read mark that flips one of the project's
+  // rows rebuilds its children, while an unchanged verdict keeps the array -
+  // and the project node above it - referentially stable.
+  const verdict = unreadToken(project.sessions, unreadOf);
   const cached = projectChildrenCache
     .get(project as object)
     ?.get(isExpanded)
     ?.get(variant);
-  if (cached) return cached;
+  if (cached && cached.verdict === verdict) return cached.children;
   const children = build();
   let byLookup = projectChildrenCache.get(project as object);
   if (!byLookup) {
@@ -967,8 +1002,14 @@ function projectChildren(
     byVariant = new Map();
     byLookup.set(isExpanded, byVariant);
   }
-  byVariant.set(variant, children);
+  byVariant.set(variant, { verdict, children });
   return children;
+}
+
+// The unread verdicts among a project's rows, as a cache token: children keyed
+// on it rebuild exactly when one of their rows' verdicts flips.
+function unreadToken(sessions: readonly RailSession[], unreadOf: RailUnreadOf): string {
+  return JSON.stringify(sessions.filter((session) => unreadOf(session)).map((session) => session.ref));
 }
 
 function cacheProjectNode(
