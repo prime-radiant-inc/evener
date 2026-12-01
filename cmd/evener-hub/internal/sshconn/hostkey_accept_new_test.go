@@ -103,7 +103,7 @@ func TestSSHArgvBuildersNeverDisableHostKeyChecking(t *testing.T) {
 		"rawCommandArgv":    rawCommandArgv(opts, host, "uname -s"),
 		"evenerCommandArgv": evenerCommandArgv(opts, host, "launch-check", "--json"),
 		"channelArgv":       channelArgv(opts, host),
-		"sshConfigDumpArgv": sshConfigDumpArgv(opts, host, "/tmp/probe.cfg", "/tmp/probe.log"),
+		"sshConfigDumpArgv": sshConfigDumpArgv(opts, host, "/tmp/probe.log"),
 	}
 	for name, argv := range unchanged {
 		if opt := strictHostKeyOption(argv); opt != "" {
@@ -142,7 +142,7 @@ func TestFirstContactArgvKeepsHostileHostAfterTerminator(t *testing.T) {
 	if accept := slices.Index(argv, "StrictHostKeyChecking=accept-new"); accept < 0 || accept > term {
 		t.Fatalf("accept-new option is not before the terminator: %v", argv)
 	}
-	dump := sshConfigDumpArgv(Options{}, host, "/tmp/probe.cfg", "/tmp/probe.log")
+	dump := sshConfigDumpArgv(Options{}, host, "/tmp/probe.log")
 	dumpTerm := slices.Index(dump, "--")
 	if dumpTerm < 0 || slices.Index(dump, hostile) != dumpTerm+1 {
 		t.Fatalf("sshConfigDumpArgv did not keep hostile dest after --: %v", dump)
@@ -189,21 +189,22 @@ func sshConfigLogPath(argv []string) string {
 }
 
 // Explicit Connect (WithAcceptNewHostKey) accepts a never-seen key on its first
-// preflight contact only when native ssh -G reports "ask", the fallback probe
-// resolves StrictHostKeyChecking to "accept-new", and the fallback probe read
-// every config file that native ssh -G loaded; explicit ask, yes ("true"), no,
-// missed system includes, and unreadable config stay untouched.
+// preflight contact only when native ssh -G reports "ask" and every loaded
+// config file in its trace leaves StrictHostKeyChecking unset; explicit ask,
+// yes ("true"), no, accept-new, unreadable files, and probe failures stay
+// untouched.
 func TestEnsureAcceptsNewHostKeyOnlyOnFirstContact(t *testing.T) {
-	t.Run("unset StrictHostKeyChecking upgrades first contact to accept-new", func(t *testing.T) {
+	t.Run("unset StrictHostKeyChecking with SendEnv-only drop-in upgrades first contact to accept-new", func(t *testing.T) {
+		dropIn := filepath.Join(t.TempDir(), "sendenv.conf")
+		if err := os.WriteFile(dropIn, []byte("# comment mentioning StrictHostKeyChecking\nSendEnv LANG LC_*\n"), 0o600); err != nil {
+			t.Fatalf("write drop-in: %v", err)
+		}
 		m, fr, _ := attachUnderGateManager(t, Options{})
 		base := fr.runFn
 		fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 			if isSSHConfigDump(argv) {
 				if logPath := sshConfigLogPath(argv); logPath != "" {
-					_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\n"), 0o600)
-				}
-				if slices.Contains(argv, "-F") {
-					return []byte("hostname alpha.example\nstricthostkeychecking accept-new\n"), nil
+					_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data "+dropIn+"\r\n"), 0o600)
 				}
 				return []byte("hostname alpha.example\nstricthostkeychecking ask\n"), nil
 			}
@@ -242,124 +243,40 @@ func TestEnsureAcceptsNewHostKeyOnlyOnFirstContact(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback probe missing a native system include mentioning StrictHostKeyChecking stays untouched", func(t *testing.T) {
-		for _, line := range []string{"StrictHostKeyChecking ask\n", "StrictHostKeyChecking=ask\n"} {
-			dropIn := filepath.Join(t.TempDir(), "strict.conf")
-			if err := os.WriteFile(dropIn, []byte(line), 0o600); err != nil {
-				t.Fatalf("write drop-in: %v", err)
-			}
-			m, fr, _ := attachUnderGateManager(t, Options{})
-			base := fr.runFn
-			fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-				if isSSHConfigDump(argv) {
-					if logPath := sshConfigLogPath(argv); logPath != "" {
-						if slices.Contains(argv, "-F") {
-							_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\n"), 0o600)
-						} else {
-							_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\ndebug1: Reading configuration data "+dropIn+"\r\n"), 0o600)
-						}
-					}
-					if slices.Contains(argv, "-F") {
-						return []byte("stricthostkeychecking accept-new\n"), nil
-					}
-					return []byte("stricthostkeychecking ask\n"), nil
-				}
-				return base(ctx, argv, stdin)
-			}
-			if _, err := m.Ensure(WithAcceptNewHostKey(t.Context()), "alpha"); err != nil {
-				t.Fatalf("Ensure: %v", err)
-			}
-			requireNoHostKeyOverride(t, "missed strict drop-in", append(fr.recordedRuns(), fr.recordedStarts()...))
-		}
-	})
-
-	t.Run("fallback probe missing an unreadable native include stays untouched", func(t *testing.T) {
-		missingDropIn := filepath.Join(t.TempDir(), "unreadable.conf")
-		m, fr, _ := attachUnderGateManager(t, Options{})
-		base := fr.runFn
-		fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			if isSSHConfigDump(argv) {
-				if logPath := sshConfigLogPath(argv); logPath != "" {
-					if slices.Contains(argv, "-F") {
-						_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\n"), 0o600)
-					} else {
-						_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\ndebug1: Reading configuration data "+missingDropIn+"\r\n"), 0o600)
-					}
-				}
-				if slices.Contains(argv, "-F") {
-					return []byte("stricthostkeychecking accept-new\n"), nil
-				}
-				return []byte("stricthostkeychecking ask\n"), nil
-			}
-			return base(ctx, argv, stdin)
-		}
-		if _, err := m.Ensure(WithAcceptNewHostKey(t.Context()), "alpha"); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		requireNoHostKeyOverride(t, "unreadable missed drop-in", append(fr.recordedRuns(), fr.recordedStarts()...))
-	})
-
-	t.Run("fallback probe missing a SendEnv-only native drop-in still allows accept-new", func(t *testing.T) {
-		dropIn := filepath.Join(t.TempDir(), "sendenv.conf")
-		if err := os.WriteFile(dropIn, []byte("# comment mentioning StrictHostKeyChecking\nSendEnv LANG LC_*\n"), 0o600); err != nil {
-			t.Fatalf("write drop-in: %v", err)
-		}
-		m, fr, _ := attachUnderGateManager(t, Options{})
-		base := fr.runFn
-		fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
-			if isSSHConfigDump(argv) {
-				if logPath := sshConfigLogPath(argv); logPath != "" {
-					if slices.Contains(argv, "-F") {
-						_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\n"), 0o600)
-					} else {
-						_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data /etc/ssh/ssh_config\r\ndebug1: Reading configuration data "+dropIn+"\r\n"), 0o600)
-					}
-				}
-				if slices.Contains(argv, "-F") {
-					return []byte("stricthostkeychecking accept-new\n"), nil
-				}
-				return []byte("stricthostkeychecking ask\n"), nil
-			}
-			return base(ctx, argv, stdin)
-		}
-		if _, err := m.Ensure(WithAcceptNewHostKey(t.Context()), "alpha"); err != nil {
-			t.Fatalf("Ensure: %v", err)
-		}
-		var sawAcceptNew bool
-		for _, argv := range fr.recordedRuns() {
-			if sshRemoteCommand(argv) == "uname -s" && strictHostKeyOption(argv) == "accept-new" {
-				sawAcceptNew = true
-			}
-		}
-		if !sawAcceptNew {
-			t.Fatalf("Ensure did not enable accept-new when missed drop-in only sets SendEnv: %v", fr.recordedRuns())
-		}
-	})
-
 	for _, tc := range []struct {
-		name      string
-		nativeOut string
-		nativeErr error
-		probeOut  string
-		probeErr  error
+		name     string
+		out      string
+		err      error
+		fileText string
+		missing  bool
 	}{
-		{name: "native ssh -G reports yes even if -F probe misses relative include", nativeOut: "stricthostkeychecking true\n", probeOut: "stricthostkeychecking accept-new\n"},
-		{name: "explicit StrictHostKeyChecking ask", nativeOut: "stricthostkeychecking ask\n", probeOut: "stricthostkeychecking ask\n"},
-		{name: "explicit StrictHostKeyChecking yes (true in ssh -G)", nativeOut: "stricthostkeychecking true\n", probeOut: "stricthostkeychecking true\n"},
-		{name: "explicit StrictHostKeyChecking yes literal", nativeOut: "stricthostkeychecking yes\n", probeOut: "stricthostkeychecking yes\n"},
-		{name: "explicit StrictHostKeyChecking no", nativeOut: "stricthostkeychecking no\n", probeOut: "stricthostkeychecking no\n"},
-		{name: "native ssh -G probe failed", nativeErr: errors.New("native ssh -G failed"), probeOut: "stricthostkeychecking accept-new\n"},
-		{name: "fallback ssh -G probe failed", nativeOut: "stricthostkeychecking ask\n", probeErr: errors.New("fallback ssh -G failed")},
+		{name: "explicit StrictHostKeyChecking ask in loaded file", out: "stricthostkeychecking ask\n", fileText: "StrictHostKeyChecking ask\n"},
+		{name: "explicit StrictHostKeyChecking=ask in loaded file", out: "stricthostkeychecking ask\n", fileText: "StrictHostKeyChecking=ask\n"},
+		{name: "unreadable loaded config file", out: "stricthostkeychecking ask\n", missing: true},
+		{name: "explicit StrictHostKeyChecking yes (true in ssh -G)", out: "stricthostkeychecking true\n"},
+		{name: "explicit StrictHostKeyChecking yes literal", out: "stricthostkeychecking yes\n"},
+		{name: "explicit StrictHostKeyChecking no", out: "stricthostkeychecking no\n"},
+		{name: "explicit StrictHostKeyChecking accept-new", out: "stricthostkeychecking accept-new\n"},
+		{name: "native ssh -G probe failed", err: errors.New("ssh -G failed")},
 	} {
 		t.Run(tc.name+" stays untouched", func(t *testing.T) {
+			var loadedFile string
+			if tc.fileText != "" {
+				loadedFile = filepath.Join(t.TempDir(), "ssh_config")
+				if err := os.WriteFile(loadedFile, []byte(tc.fileText), 0o600); err != nil {
+					t.Fatalf("write config: %v", err)
+				}
+			} else if tc.missing {
+				loadedFile = filepath.Join(t.TempDir(), "missing.conf")
+			}
 			m, fr, _ := attachUnderGateManager(t, Options{})
 			base := fr.runFn
 			fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
 				if isSSHConfigDump(argv) {
-					if slices.Contains(argv, "-F") {
-						return []byte(tc.probeOut), tc.probeErr
+					if logPath := sshConfigLogPath(argv); logPath != "" && loadedFile != "" {
+						_ = os.WriteFile(logPath, []byte("debug1: Reading configuration data "+loadedFile+"\r\n"), 0o600)
 					}
-					return []byte(tc.nativeOut), tc.nativeErr
+					return []byte(tc.out), tc.err
 				}
 				return base(ctx, argv, stdin)
 			}
@@ -442,67 +359,48 @@ func TestPreflightAndAttachUnderGateDoNotAcceptNewHostKey(t *testing.T) {
 	requireNoHostKeyOverride(t, "AttachUnderGate", append(attachedRuns, attachedStarts...))
 }
 
-// Exercise real OpenSSH (`ssh -G -F <probe>`) against a fixture-owned config
-// with absolute include paths inside t.TempDir() (independent of the runner
-// account's passwd home and /etc/ssh/ssh_config), proving explicit
-// `StrictHostKeyChecking ask`, `yes`, `no`, and `Match final` directives win
-// ahead of the trailing fallback while unset hosts resolve to `accept-new`.
+// Exercise real OpenSSH (`ssh -G -v -E <log> -F <fixture>`) against isolated
+// fixture configs in t.TempDir(), proving our trace parser and loaded-file
+// check distinguish unset/SendEnv-only configs from explicit ask, yes, and no
+// policies without depending on the runner account's or system's ssh_config.
 func TestShouldAcceptNewHostKeyRespectsExplicitSSHConfig(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh not available on PATH")
 	}
-	dir := t.TempDir()
-	fixturePath := filepath.Join(dir, "fixture_ssh_config")
-	cfg := strings.Join([]string{
-		"Host explicit-ask",
-		"  StrictHostKeyChecking ask",
-		"Host explicit-yes",
-		"  StrictHostKeyChecking yes",
-		"Host explicit-no",
-		"  StrictHostKeyChecking no",
-		"Host unset-host",
-		"  User bob",
-		"Match final host final-ask",
-		"  StrictHostKeyChecking ask",
-		"",
-	}, "\n")
-	if err := os.WriteFile(fixturePath, []byte(cfg), 0o600); err != nil {
-		t.Fatalf("write fixture ssh config: %v", err)
-	}
-	probePath := filepath.Join(dir, "probe_ssh_config")
-	if err := os.WriteFile(probePath, []byte(buildSSHHostKeyProbeConfig(fixturePath)), 0o600); err != nil {
-		t.Fatalf("write probe ssh config: %v", err)
-	}
-
 	runner := execRunner{}
 	for _, tc := range []struct {
-		host string
+		name string
+		cfg  string
 		want bool
 	}{
-		{host: "explicit-ask", want: false},
-		{host: "explicit-yes", want: false},
-		{host: "explicit-no", want: false},
-		{host: "final-ask", want: false},
-		{host: "unset-host", want: true},
-		{host: "brand-new-host", want: true},
+		{name: "unset with SendEnv drop-in", cfg: "# StrictHostKeyChecking ask\nSendEnv LANG LC_*\nHost alpha\n  User bob\n", want: true},
+		{name: "explicit ask", cfg: "Host alpha\n  StrictHostKeyChecking ask\n", want: false},
+		{name: "explicit yes", cfg: "Host alpha\n  StrictHostKeyChecking yes\n", want: false},
+		{name: "explicit no", cfg: "Host alpha\n  StrictHostKeyChecking no\n", want: false},
 	} {
-		t.Run(tc.host, func(t *testing.T) {
-			logPath := filepath.Join(dir, tc.host+".log")
-			out, err := runner.Run(t.Context(), sshConfigDumpArgv(Options{}, hostreg.Host{Name: tc.host, SSH: tc.host}, probePath, logPath), nil)
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfgPath := filepath.Join(dir, "ssh_config")
+			if err := os.WriteFile(cfgPath, []byte(tc.cfg), 0o600); err != nil {
+				t.Fatalf("write fixture config: %v", err)
+			}
+			logPath := filepath.Join(dir, "ssh.log")
+			argv := append(sshBaseArgv(Options{}), "-G", "-v", "-E", logPath, "-F", cfgPath, "--", "alpha")
+			out, err := runner.Run(t.Context(), argv, nil)
 			if err != nil {
-				t.Fatalf("ssh -G -F probe for %q: %v (%s)", tc.host, err, out)
+				t.Fatalf("ssh -G: %v (%s)", err, out)
 			}
 			logBytes, err := os.ReadFile(logPath)
 			if err != nil {
-				t.Fatalf("read probe log for %q: %v", tc.host, err)
+				t.Fatalf("read log: %v", err)
 			}
-			readFiles := sshConfigReadFiles(logBytes)
-			if _, ok := readFiles[fixturePath]; !ok {
-				t.Fatalf("probe log for %q did not record fixture %q: %v", tc.host, fixturePath, readFiles)
+			loaded := sshConfigReadFiles(logBytes)
+			if _, ok := loaded[cfgPath]; !ok {
+				t.Fatalf("trace did not record fixture %q: %v", cfgPath, loaded)
 			}
-			got := sshConfigStrictHostKeyChecking(out) == "accept-new"
+			got := sshConfigStrictHostKeyChecking(out) == "ask" && sshConfigFilesLeaveHostKeyUnset(loaded)
 			if got != tc.want {
-				t.Fatalf("probe accept-new for %q = %t (effective=%q), want %t", tc.host, got, sshConfigStrictHostKeyChecking(out), tc.want)
+				t.Fatalf("allow accept-new (%s) = %t (effective=%q), want %t", tc.name, got, sshConfigStrictHostKeyChecking(out), tc.want)
 			}
 		})
 	}

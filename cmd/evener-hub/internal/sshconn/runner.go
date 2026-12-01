@@ -8,8 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/user"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -343,50 +341,14 @@ func acceptNewHostKeyFromContext(ctx context.Context) bool {
 	return acceptNew
 }
 
-// buildSSHHostKeyProbeConfig builds a temporary OpenSSH config that includes
-// includePaths ahead of a trailing `Match final all` accept-new fallback. Any
-// explicit StrictHostKeyChecking directive (including "ask", "yes", or "no",
-// even inside Match final) wins ahead of the fallback.
-func buildSSHHostKeyProbeConfig(includePaths ...string) string {
-	var b strings.Builder
-	for _, p := range includePaths {
-		if p == "" || strings.ContainsAny(p, "\"\r\n") {
-			continue
-		}
-		b.WriteString("Include \"")
-		b.WriteString(p)
-		b.WriteString("\"\n")
-	}
-	b.WriteString("Match final all\n\tStrictHostKeyChecking accept-new\n")
-	return b.String()
-}
-
-// defaultSSHConfigProbePaths returns the controller account's OpenSSH user
-// config path (resolved from the passwd database, matching OpenSSH's own
-// lookup) followed by the system ssh_config.
-func defaultSSHConfigProbePaths() []string {
-	userCfg := "~/.ssh/config"
-	if u, err := user.Current(); err == nil && u.HomeDir != "" {
-		userCfg = filepath.Join(u.HomeDir, ".ssh", "config")
-	}
-	return []string{userCfg, "/etc/ssh/ssh_config"}
-}
-
 // sshConfigDumpArgv builds the local-only
-// `ssh ... -G [-v -E <log>] [-F <cfg>] -- <dest>` invocation used to inspect
-// OpenSSH's effective per-host config without dialing. An empty configPath
-// queries OpenSSH's native user and system config loading (preserving
-// system-mode relative includes under /etc/ssh); logPath captures OpenSSH's
-// debug1 config-file load trace so the fallback probe can verify it evaluated
-// every file the native probe read.
-func sshConfigDumpArgv(o Options, h hostreg.Host, configPath, logPath string) []string {
+// `ssh ... -G -v -E <log> -- <dest>` invocation used to inspect OpenSSH's
+// native effective per-host config and loaded config files without dialing.
+func sshConfigDumpArgv(o Options, h hostreg.Host, logPath string) []string {
 	argv := sshBaseArgv(o)
 	argv = append(argv, "-G")
 	if logPath != "" {
 		argv = append(argv, "-v", "-E", logPath)
-	}
-	if configPath != "" {
-		argv = append(argv, "-F", configPath)
 	}
 	argv = append(argv, sshIdentityArgv(h)...)
 	return append(argv, sshDest(h)...)
@@ -409,16 +371,14 @@ func sshConfigReadFiles(logBytes []byte) map[string]struct{} {
 	return files
 }
 
-// sshConfigFilesCovered reports whether every config file native ssh -G read
-// was also read by the fallback probe, or else is readable and contains no
-// StrictHostKeyChecking directive. A skipped relative drop-in that only sets
-// unrelated options such as SendEnv still allows enrollment, while an
-// unreadable file or one that sets StrictHostKeyChecking fails closed.
-func sshConfigFilesCovered(native, probe map[string]struct{}) bool {
-	for path := range native {
-		if _, ok := probe[path]; ok {
-			continue
-		}
+// sshConfigFilesLeaveHostKeyUnset reports whether every config file OpenSSH
+// loaded is readable and contains no non-comment StrictHostKeyChecking
+// directive. A loaded file that only sets unrelated options such as SendEnv
+// allows first-contact accept-new, while an unreadable file or one naming
+// StrictHostKeyChecking (for example an explicit `StrictHostKeyChecking ask`)
+// fails closed and preserves the operator's policy.
+func sshConfigFilesLeaveHostKeyUnset(loaded map[string]struct{}) bool {
+	for path := range loaded {
 		data, err := os.ReadFile(path)
 		if err != nil || sshConfigFileMentionsStrictHostKeyChecking(data) {
 			return false

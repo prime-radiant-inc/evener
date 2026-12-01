@@ -508,63 +508,28 @@ func (m *Manager) shouldAcceptNewHostKey(ctx context.Context, host hostreg.Host)
 	if !acceptNewHostKeyFromContext(ctx) {
 		return false
 	}
-	nativeLogFile, err := os.CreateTemp("", "evener-ssh-native-log-*")
+	logFile, err := os.CreateTemp("", "evener-ssh-config-log-*")
 	if err != nil {
 		return false
 	}
-	nativeLogPath := nativeLogFile.Name()
-	_ = nativeLogFile.Close()
-	defer func() { _ = os.Remove(nativeLogPath) }()
+	logPath := logFile.Name()
+	_ = logFile.Close()
+	defer func() { _ = os.Remove(logPath) }()
 
-	// Query native `ssh -G` (no -F) first so OpenSSH's own user- and
-	// system-mode include resolution (including relative includes under
-	// /etc/ssh) preserves any effective policy other than "ask" (e.g.
-	// "true"/"yes", "no", "accept-new"), while recording every config file
-	// OpenSSH actually loaded.
-	nativeOut, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, "", nativeLogPath), nil)
-	if err != nil || sshConfigStrictHostKeyChecking(nativeOut) != "ask" {
+	// Run one native `ssh -G -v -E <log>` probe so OpenSSH's own user- and
+	// system-mode include resolution decides the effective policy. Any value
+	// other than "ask" (such as "true"/"yes", "no", or "accept-new") keeps
+	// OpenSSH's configured behavior untouched. When the effective value is
+	// "ask", verify every loaded config file leaves StrictHostKeyChecking unset.
+	out, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, logPath), nil)
+	if err != nil || sshConfigStrictHostKeyChecking(out) != "ask" {
 		return false
 	}
-	nativeLog, err := os.ReadFile(nativeLogPath)
+	logBytes, err := os.ReadFile(logPath)
 	if err != nil {
 		return false
 	}
-
-	// Distinguish OpenSSH's implicit default "ask" from an explicit
-	// `StrictHostKeyChecking ask` by placing a trailing `Match final all`
-	// fallback after the user and system configs, and verify the fallback probe
-	// read every config file the native probe loaded.
-	cfgFile, err := os.CreateTemp("", "evener-ssh-config-*")
-	if err != nil {
-		return false
-	}
-	cfgPath := cfgFile.Name()
-	defer func() { _ = os.Remove(cfgPath) }()
-	if _, err := cfgFile.WriteString(buildSSHHostKeyProbeConfig(defaultSSHConfigProbePaths()...)); err != nil {
-		_ = cfgFile.Close()
-		return false
-	}
-	if err := cfgFile.Close(); err != nil {
-		return false
-	}
-
-	probeLogFile, err := os.CreateTemp("", "evener-ssh-probe-log-*")
-	if err != nil {
-		return false
-	}
-	probeLogPath := probeLogFile.Name()
-	_ = probeLogFile.Close()
-	defer func() { _ = os.Remove(probeLogPath) }()
-
-	probeOut, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, cfgPath, probeLogPath), nil)
-	if err != nil || sshConfigStrictHostKeyChecking(probeOut) != "accept-new" {
-		return false
-	}
-	probeLog, err := os.ReadFile(probeLogPath)
-	if err != nil {
-		return false
-	}
-	return sshConfigFilesCovered(sshConfigReadFiles(nativeLog), sshConfigReadFiles(probeLog))
+	return sshConfigFilesLeaveHostKeyUnset(sshConfigReadFiles(logBytes))
 }
 
 func (m *Manager) runRemoteArgv(ctx context.Context, host hostreg.Host, remote string, argv []string) ([]byte, error) {
