@@ -20,6 +20,7 @@ import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { resetConnectionStoreForTests } from "../../stores/connection";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { resetOutlineTranscriptSyncForTests } from "../../stores/outlineTranscriptSync";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../stores/transcriptDisplay";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
@@ -148,6 +149,7 @@ beforeEach(() => {
   useCommandCatalog.setState(useCommandCatalog.getInitialState());
   resetToastStoreForTests();
   resetThreadsStoreForTests();
+  resetOutlineTranscriptSyncForTests();
   resetWorkspaceStoreForTests();
   resetNavigationStoreForTests();
   resetTranscriptDisplayStoreForTests();
@@ -160,7 +162,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  threadsStore.getState().releaseThread(REF);
+  act(() => threadsStore.getState().releaseThread(REF));
   cleanup();
   resetTranscriptPagingForTests();
   resetTranscriptDisplayStoreForTests();

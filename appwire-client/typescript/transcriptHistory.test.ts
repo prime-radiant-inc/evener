@@ -2951,7 +2951,7 @@ test("an admitted delta skips changes before the loaded range", () => {
   // page it holds, so only the append joins the held window.
   expect(itemIds(next)).toEqual(["kept", "appended"]);
   expect(next.olderCursor).toBe("before-2");
-})
+});
 
 // A delta names what changed since the held snapshot. The tab may have missed
 // the live frame for a row created after that snapshot, so the client does

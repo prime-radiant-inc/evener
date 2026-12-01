@@ -11,12 +11,7 @@ import type {
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IndexedDBTranscriptCachePort, TRANSCRIPT_CACHE_DATABASE_VERSION } from "./indexedDBTranscriptCache";
-import {
-  ENTRY_COVERAGE_STORE,
-  ENTRY_ITEM_STORE,
-  SESSION_CACHE_DATABASE_VERSION,
-  upgradeSessionCache,
-} from "./sessionCacheSchema";
+import { SESSION_CACHE_DATABASE_VERSION } from "./sessionCacheSchema";
 import {
   bumpCacheEpochRow,
   CACHE_STATE_STORE,
