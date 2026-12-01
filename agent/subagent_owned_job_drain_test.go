@@ -2538,7 +2538,33 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			cfg := minimalTestSessionConfig(t)
 			cfg.PluginDirs = []string{pluginDir}
 			cfg.testOnly.sandboxProber = bwrapCapableProber(workDir)
-			adapter := newFakeAdapter("openai", tc.steps...)
+			// afterShell closes when the first request the successor generation
+			// serves arrives, which is how the drive below knows the row it
+			// presented actually started a generation.
+			afterShell := make(chan struct{})
+			var successorOnce sync.Once
+			var runDoneMu sync.Mutex
+			var runDoneSignal <-chan struct{}
+			steps := tc.steps
+			if tc.driveLeftoverAttention {
+				steps = make([]func(llm.Request) llm.Response, len(tc.steps))
+				for i, step := range tc.steps {
+					steps[i] = func(req llm.Request) llm.Response {
+						runDoneMu.Lock()
+						done := runDoneSignal
+						runDoneMu.Unlock()
+						if done != nil {
+							select {
+							case <-done:
+								successorOnce.Do(func() { close(afterShell) })
+							default:
+							}
+						}
+						return step(req)
+					}
+				}
+			}
+			adapter := newFakeAdapter("openai", steps...)
 			parent := newSession(t, withEnv(env), withAdapter(adapter), withClock(drainClock), withStateDir(t.TempDir()), withConfig(cfg))
 			t.Cleanup(env.releaseJob)
 
@@ -2559,6 +2585,9 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			child.mu.Lock()
 			runDone := child.done
 			child.mu.Unlock()
+			runDoneMu.Lock()
+			runDoneSignal = runDone
+			runDoneMu.Unlock()
 
 			select {
 			case <-drainClock.drainEntered:
@@ -2600,6 +2629,16 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 				// quiet yield this test judges.
 				waitParkedFinalization, releaseParkedFinalization = parkStableAttentionFinalization(ctx, t, child)
 			}
+			var shellDone <-chan struct{}
+			if tc.driveLeftoverAttention {
+				// The owned shell's done channel closes once its finalization
+				// returns, wake callback included, so the drive below waits for
+				// this rather than racing the automatic launch.
+				shellJobID := liveOwnedShellJobID(t, child.sess.jobManager)
+				child.sess.jobManager.mu.Lock()
+				shellDone = child.sess.jobManager.running[shellJobID].done
+				child.sess.jobManager.mu.Unlock()
+			}
 			env.releaseJob()
 			if tc.parkFinalization {
 				waitParkedFinalization()
@@ -2615,29 +2654,13 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 				// armed. The generation that owns it runs the turn that presents
 				// it, so this drive starts no successor; a row left behind starts
 				// one, whose SubagentStop is counted below.
-				// The predecessor's own finalize can still hold the drive guard
-				// when this runs, which makes the drive return without a start.
-				// Retry under the test clock until the row that is left behind
-				// actually drives a generation.
-				var next chan struct{}
-				for range 100 {
-					parent.driveChildIfNotStopGated(child)
-					child.mu.Lock()
-					next = child.done
-					child.mu.Unlock()
-					if next != runDone {
-						break
-					}
-					time.Sleep(time.Millisecond)
-				}
-				if next == runDone {
-					t.Fatal("leftover attention row drove no successor generation")
-				}
 				select {
-				case <-next:
+				case <-shellDone:
 				case <-ctx.Done():
-					t.Fatal("successor generation did not finish")
+					t.Fatal("owned shell did not finalize")
 				}
+				parent.driveChildIfNotStopGated(child)
+				waitForOwnedJobDrainGeneration(t, child, afterShell, "leftover attention generation")
 			}
 			if tc.stopAtDrain {
 				if raw, readErr := os.ReadFile(hookLog); readErr == nil {
