@@ -44,6 +44,7 @@ import {
 	delegateTiming,
 	errorText,
 	formatQuoteBlock,
+	hasForeignHarness,
 	latestTurnId,
 	mergeDraftText,
 	needsHarnessReconnect,
@@ -1988,6 +1989,7 @@ function ConversationScreenView({
 	// What this conversation may be asked to do now (conversationControls.ts):
 	// every affordance and submission below reads it, never a raw capability.
 	const permitted = conversation ? conversationControls(conversation) : null;
+	const acceptsAttachments = conversation !== null && !hasForeignHarness(conversation);
 	const reconnectHarness = conversation != null && needsHarnessReconnect(conversation);
 	const canCompose =
 		!reconnectHarness &&
@@ -1999,6 +2001,7 @@ function ConversationScreenView({
 	// can't see the attachments, so the screen answers both "may it rest" and
 	// "does Stop take the slot" from this.
 	const imageCount = draft.record.images?.length ?? 0;
+	const unsupportedImages = conversation !== null && !acceptsAttachments && imageCount > 0;
 	const hasSelections = !!(draft.record.composer?.skillNames?.length || draft.record.composer?.commandNames?.length);
 	const draftMayRest =
 		!hasSelections && composerRests({ text: draft.record.draft, images: imageCount, editable: draft.loaded });
@@ -2520,6 +2523,7 @@ function ConversationScreenView({
 		!draft.error &&
 		!draft.submitting &&
 		unconfirmedSend === null &&
+		!unsupportedImages &&
 		!imageState.busy;
 	// While a question waits, Send answers it with your text (ruling 14).
 	const answering = questionBatch !== null;
@@ -2551,6 +2555,8 @@ function ConversationScreenView({
 						: "Clear goal"
 					: command.command.label;
 	async function send() {
+		const live = store.getState().conversation;
+		if (document.getSnapshot().record.images?.length && (!live || hasForeignHarness(live))) return;
 		if (questionBatch) {
 			await answerWithComposer(questionBatch);
 			return;
@@ -2577,6 +2583,10 @@ function ConversationScreenView({
 			// unconfirmed ghost document.submit leaves says what happened and
 			// what to do.
 		}
+	}
+	function choosePhoto(source: "library" | "camera") {
+		Keyboard.dismiss();
+		void imageSelection.choose(source);
 	}
 	// The session a durable request is fenced to: the instance this phone last
 	// read (ruling 12), for a message sent offline as for a typed /steer or
@@ -4079,20 +4089,17 @@ function ConversationScreenView({
 								onSend={() => {
 									void send();
 								}}
-								onPhotoLibrary={() => {
-									Keyboard.dismiss();
-									void imageSelection.choose();
-								}}
-								onCamera={() => {
-									Keyboard.dismiss();
-									void imageSelection.choose("camera");
-								}}
+								onPhotoLibrary={acceptsAttachments ? () => choosePhoto("library") : undefined}
+								onCamera={acceptsAttachments ? () => choosePhoto("camera") : undefined}
 								onCommands={commandsHost ? openCommands : undefined}
 								settings={bottom.modelChip ? composerSettings : null}
 								above={
 									<>
 										{composerErrors}
 										<ImageAttachments document={document} selection={imageSelection} />
+										{unsupportedImages && (
+											<ErrorMessage message="This harness accepts only text. Remove the photos to send your draft." />
+										)}
 										<ErrorMessage message={imageState.error} />
 									</>
 								}
