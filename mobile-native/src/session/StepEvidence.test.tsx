@@ -283,8 +283,12 @@ describe("the agent's note", () => {
 		expect(stepEvidence(noted).map((item) => item.kind)).toEqual(["agentNote"]);
 	});
 
-	// The web's whiteboard body clips the note at the shared tool-body budget; a
-	// note past it must not paint a taller row on the phone than on the web.
+	// A stored note is normalized to the server's 1,000-rune ceiling
+	// (agent/session_notes.go's sessionNoteMaxRunes), but a settled result that
+	// carried no state - a transcript from a daemon that predates it - falls back
+	// to the call's own `note` argument (housekeepingSteps.ts's noteLeft), which
+	// nothing bounds, and the web body clips that fallback too. The row must not
+	// paint the argument's whole text on the phone.
 	it("clips a note longer than the shared body budget, as the web body does", () => {
 		const note = "x".repeat(TOOL_BODY_MAX_CHARS + 10);
 		const detail = activityDetail({
@@ -293,8 +297,8 @@ describe("the agent's note", () => {
 			type: "commandExecution",
 			text: "",
 			toolName: "notes_agent_set",
+			argumentsJSON: JSON.stringify({ note }),
 			output: "Agent note recorded.",
-			raw: { agentNote: note },
 		});
 		const noted = step("notes_agent_set", detail);
 		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
