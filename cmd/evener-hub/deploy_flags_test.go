@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/selfupdate"
 	"primeradiant.com/evener/internal/testfs"
 )
@@ -159,30 +160,35 @@ func withLaunchState(t *testing.T, sha, git string) string {
 // a four-character stamp a near-miss, and a near-miss is drift, not a match.
 // A unique four-character prefix still deploys.
 func TestShortBuildStampNamesOneCommit(t *testing.T) {
-	if !hubTestGitAvailable() {
-		t.Skip("git not available")
-	}
 	repo, ambiguousCommit, uniqueCommit := shortStampCheckout(t)
 
 	t.Run("a four-character stamp another commit shares is drift", func(t *testing.T) {
 		artifact, revision := stageFixtureArtifact(t, repo, ambiguousCommit)
-		out, err := deployFixtureArtifact(t, artifact, revision[:minStampLen])
+		stamp := revision[:minStampLen]
+		out, err := deployFixtureArtifact(t, artifact, "", stamp)
 		if !errors.Is(err, sshconn.ErrControllerRestartRequired) {
-			t.Fatalf("ownExecutableBuild with the ambiguous %d-char stamp %q against vcs.revision %q = %v, want ErrControllerRestartRequired", minStampLen, revision[:minStampLen], revision, err)
+			t.Fatalf("ownExecutableBuild with the ambiguous %d-char stamp %q against vcs.revision %q = %v, want ErrControllerRestartRequired", minStampLen, stamp, revision, err)
 		}
 		if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
 			t.Fatalf("an ambiguous-stamp artifact was staged at %q", out)
 		}
 	})
 
+	t.Run("an ambiguous stamp deploys when its digest is the startup pin", func(t *testing.T) {
+		artifact, revision := stageFixtureArtifact(t, repo, ambiguousCommit)
+		// A matching startup digest says these bytes are the running build, so
+		// no other commit in the checkout can be the one they came from.
+		requireFixtureDeploy(t, artifact, artifactDigest(t, artifact), revision[:minStampLen])
+	})
+
 	t.Run("a four-character stamp naming one commit deploys", func(t *testing.T) {
 		artifact, revision := stageFixtureArtifact(t, repo, uniqueCommit)
-		requireFixtureDeploy(t, artifact, revision[:minStampLen])
+		requireFixtureDeploy(t, artifact, "", revision[:minStampLen])
 	})
 
 	t.Run("a six-character stamp that names one commit in the checkout deploys", func(t *testing.T) {
 		artifact, revision := stageFixtureArtifact(t, repo, uniqueCommit)
-		requireFixtureDeploy(t, artifact, revision[:selfupdate.MinCurrentSHALen-1])
+		requireFixtureDeploy(t, artifact, "", revision[:selfupdate.MinCurrentSHALen-1])
 	})
 
 	t.Run("a checkout whose revisions git cannot list keeps the length rule", func(t *testing.T) {
@@ -194,20 +200,21 @@ func TestShortBuildStampNamesOneCommit(t *testing.T) {
 			t.Fatalf("write git shim: %v", err)
 		}
 		t.Setenv("PATH", shim)
-		requireFixtureDeploy(t, artifact, revision[:minStampLen])
+		requireFixtureDeploy(t, artifact, "", revision[:minStampLen])
 	})
 
 	// Runs last: it moves the fixture's branch back, so every earlier build must
 	// already have been taken.
 	t.Run("a four-character stamp whose revision the checkout no longer reaches deploys", func(t *testing.T) {
-		fixtureGit(t, repo, "checkout", "-q", "main")
-		fixtureGit(t, repo, "commit", "-q", "--allow-empty", "-m", "throwaway")
-		artifact, revision := stageFixtureArtifact(t, repo, fixtureGit(t, repo, "rev-parse", "HEAD"))
+		gittest.Run(t, repo, "checkout", "-q", "main")
+		gittest.Run(t, repo, "commit", "-q", "--allow-empty", "-m", "throwaway")
+		throwaway := gittest.Run(t, repo, "rev-parse", "HEAD")
+		artifact, revision := stageFixtureArtifact(t, repo, throwaway)
 		// A rebase or a force-push drops the built commit from every ref, and a
 		// binary kept in a repository that never held it looks the same: the
 		// checkout has no revision to judge the stamp against.
-		fixtureGit(t, repo, "checkout", "-q", "-B", "main", revision+"^")
-		requireFixtureDeploy(t, artifact, revision[:minStampLen])
+		gittest.Run(t, repo, "checkout", "-q", "-B", "main", revision+"^")
+		requireFixtureDeploy(t, artifact, "", revision[:minStampLen])
 	})
 }
 
@@ -216,7 +223,7 @@ func TestShortBuildStampNamesOneCommit(t *testing.T) {
 // inside the checkout whose revisions the drift guard consults.
 func stageFixtureArtifact(t *testing.T, repo, commit string) (artifact, revision string) {
 	t.Helper()
-	fixtureGit(t, repo, "checkout", "-q", "--detach", commit)
+	gittest.Run(t, repo, "checkout", "-q", "--detach", commit)
 	artifact = filepath.Join(repo, "evener")
 	build := exec.Command("go", "build", "-o", artifact, ".")
 	build.Dir = repo
@@ -237,23 +244,30 @@ func stageFixtureArtifact(t *testing.T, repo, commit string) (artifact, revision
 	return artifact, revision
 }
 
-// deployFixtureArtifact runs the own-executable deploy seam on a fixture
-// artifact, with stamp as the controller's linker stamp, and returns the staging
-// path and the seam's error.
-func deployFixtureArtifact(t *testing.T, artifact, stamp string) (string, error) {
+// artifactDigest returns the digest the startup pin records for artifact.
+func artifactDigest(t *testing.T, artifact string) string {
 	t.Helper()
 	digest, err := launchBinaryDigest(artifact)
 	if err != nil {
 		t.Fatalf("hash the fixture artifact: %v", err)
 	}
-	out := withLaunchState(t, digest, stamp)
+	return digest
+}
+
+// deployFixtureArtifact runs the own-executable deploy seam on a fixture
+// artifact, with pin and stamp as the controller's startup digest and linker
+// stamp, and returns the staging path and the seam's error. An empty pin is a
+// controller that started without one.
+func deployFixtureArtifact(t *testing.T, artifact, pin, stamp string) (string, error) {
+	t.Helper()
+	out := withLaunchState(t, pin, stamp)
 	return out, ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out)
 }
 
 // requireFixtureDeploy runs a fixture deploy that must stage the artifact.
-func requireFixtureDeploy(t *testing.T, artifact, stamp string) {
+func requireFixtureDeploy(t *testing.T, artifact, pin, stamp string) {
 	t.Helper()
-	out, err := deployFixtureArtifact(t, artifact, stamp)
+	out, err := deployFixtureArtifact(t, artifact, pin, stamp)
 	if err != nil {
 		t.Fatalf("ownExecutableBuild with the %d-char stamp %q failed: %v", len(stamp), stamp, err)
 	}
@@ -269,8 +283,12 @@ func requireFixtureDeploy(t *testing.T, artifact, stamp string) {
 // make the ids, and so the collision, stable across runs.
 func shortStampCheckout(t *testing.T) (repo, ambiguousCommit, uniqueCommit string) {
 	t.Helper()
+	// gittest.Run supplies the fixed identity; fixed dates keep the ids, and so
+	// the collision, stable across runs.
+	t.Setenv("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
 	repo = t.TempDir()
-	fixtureGit(t, repo, "init", "-q", "-b", "main")
+	gittest.Run(t, repo, "init", "-q", "-b", "main")
 	// The fixture module and command are named as the evener runtime so the
 	// artifact passes the deploy identity check, and its build carries vcs.revision.
 	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module "+evenerMainPackage+"\n\ngo 1.22\n"), 0o644); err != nil {
@@ -279,18 +297,18 @@ func shortStampCheckout(t *testing.T) (repo, ambiguousCommit, uniqueCommit strin
 	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatalf("write fixture main.go: %v", err)
 	}
-	fixtureGit(t, repo, "add", "-A")
-	fixtureGit(t, repo, "commit", "-q", "-m", "init")
+	gittest.Run(t, repo, "add", "-A")
+	gittest.Run(t, repo, "commit", "-q", "-m", "init")
 
 	// A four-character space collides after a few hundred commits (the birthday
 	// bound); the cap only bounds a run whose ids unexpectedly stop colliding.
 	const collisionCap = 2000
-	shas := []string{fixtureGit(t, repo, "rev-parse", "HEAD")}
+	shas := []string{gittest.Run(t, repo, "rev-parse", "HEAD")}
 	prefixes := map[string]int{shas[0][:minStampLen]: 1}
 	shared := ""
 	for i := 0; i < collisionCap && shared == ""; i++ {
-		fixtureGit(t, repo, "commit", "-q", "--allow-empty", "-m", fmt.Sprintf("c%d", i))
-		sha := fixtureGit(t, repo, "rev-parse", "HEAD")
+		gittest.Run(t, repo, "commit", "-q", "--allow-empty", "-m", fmt.Sprintf("c%d", i))
+		sha := gittest.Run(t, repo, "rev-parse", "HEAD")
 		shas = append(shas, sha)
 		prefixes[sha[:minStampLen]]++
 		if prefixes[sha[:minStampLen]] == 2 {
@@ -316,23 +334,6 @@ func shortStampCheckout(t *testing.T) (repo, ambiguousCommit, uniqueCommit strin
 		t.Fatal("the fixture checkout holds no commit with a unique four-character prefix")
 	}
 	return repo, ambiguousCommit, uniqueCommit
-}
-
-// fixtureGit runs one fixture-repository git command with an identity and
-// timestamps fixed for reproducible commit ids, and returns its trimmed output.
-func fixtureGit(t *testing.T, repo string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
-	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=fixture", "GIT_AUTHOR_EMAIL=fixture@example.com",
-		"GIT_COMMITTER_NAME=fixture", "GIT_COMMITTER_EMAIL=fixture@example.com",
-		"GIT_AUTHOR_DATE=2020-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2020-01-01T00:00:00Z",
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
-	return strings.TrimSpace(string(out))
 }
 
 // TestParseHubOptionsRejectsMissingDeployBinary pins that a bad -deploy-binary

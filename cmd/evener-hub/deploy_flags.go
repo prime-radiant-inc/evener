@@ -567,7 +567,8 @@ func copyDeployBinary(ctx context.Context, art deployArtifact, goos, goarch, out
 	// startup launch digest was captured, refuse any byte mismatch on disk; also
 	// refuse any buildinfo commit mismatch against buildinfo.GitSHA. When the
 	// startup launch digest is unavailable, drift detection relies on the commit
-	// check alone.
+	// check alone, and that check also refuses a short stamp several commits in
+	// the checkout could name.
 	if art.ownExecutable {
 		if err := launchBinaryDrift(data, info, art.subject(), art.path); err != nil {
 			return fmt.Errorf("%w: %w", sshconn.ErrControllerRestartRequired, err)
@@ -590,9 +591,11 @@ func copyDeployBinary(ctx context.Context, art deployArtifact, goos, goarch, out
 // controller is running: a different pinned digest or a different build commit.
 // An absent pin or commit carries no proof of drift. subject names the file in
 // the refusal, and artifactPath locates the checkout a short commit stamp must
-// be unambiguous in.
+// be unambiguous in. A matching pin attests the bytes themselves, so only an
+// unpinned artifact is judged by the checkout's history.
 func launchBinaryDrift(data []byte, info *stdbuildinfo.BuildInfo, subject, artifactPath string) error {
-	if hubLaunchBinarySHA256 != "" {
+	pinned := hubLaunchBinarySHA256 != ""
+	if pinned {
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) != hubLaunchBinarySHA256 {
 			return fmt.Errorf("%s is no longer the executable this controller is running", subject)
@@ -603,7 +606,7 @@ func launchBinaryDrift(data []byte, info *stdbuildinfo.BuildInfo, subject, artif
 			switch {
 			case !stampPrefixesRevision(rev, buildinfo.GitSHA):
 				return fmt.Errorf("%s was built from commit %s, but this controller runs %s", subject, rev, buildinfo.GitSHA)
-			case len(buildinfo.GitSHA) < selfupdate.MinCurrentSHALen && !shortStampNamesOneCommit(artifactPath, rev, buildinfo.GitSHA):
+			case !pinned && len(buildinfo.GitSHA) < selfupdate.MinCurrentSHALen && !shortStampNamesOneCommit(artifactPath, rev, buildinfo.GitSHA):
 				return fmt.Errorf("%s was built from commit %s, but this controller's %d-character stamp %s also names another commit in the checkout holding it", subject, rev, len(buildinfo.GitSHA), buildinfo.GitSHA)
 			}
 		}
