@@ -185,7 +185,7 @@ func ProbeResultFromThread(root appwire.Thread) ProbeResult {
 		ActiveTurnStartedAt: root.Evener.ActiveTurnStartedAt,
 		PendingAsk:          root.Evener.AskPending,
 		Manager:             root.Evener.Manager,
-		PendingEscalation:   len(root.Evener.PendingEscalations) > 0,
+		PendingEscalation:   len(root.Evener.PendingEscalations) > 0 || len(root.Evener.PendingACPPermissions) > 0,
 		PendingEscalations:  root.Evener.PendingEscalations,
 		PendingQuestion:     root.Evener.PendingQuestion,
 		PendingAskState:     appwire.ClonePendingAsk(root.Evener.PendingAsk),
