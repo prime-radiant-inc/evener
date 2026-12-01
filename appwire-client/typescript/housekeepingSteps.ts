@@ -72,6 +72,47 @@ const noteCleared = (step: HousekeepingStep) => {
   return note !== undefined && nonblank(note) === undefined;
 };
 
+// The confirmation a notes_agent_set step's body paints. The routine
+// confirmation repeats what a shown note says, so a known note hides it. The
+// registry appends its repetition nudge after a blank line when the agent
+// makes the same call again (agent/internal/tool/breaker.go's
+// appendIntervention); that diagnostic stays painted, since it says something
+// the note does not.
+function paintedConfirmation(output: string | undefined, noteKnown: boolean): string | undefined {
+  if (output === undefined || output === "") return undefined;
+  if (!noteKnown) return output;
+  const cut = output.indexOf("\n\n");
+  if (cut < 0) return undefined;
+  return output.slice(cut + 2).trim() || undefined;
+}
+
+/**
+ * What a notes_agent_set step's body shows: the note the call left, as
+ * written, when it has text, and the tool's confirmation only when the body
+ * does not already show the note. Both clients read this one decision (the
+ * web's NotesAgentSetBody and the phone's step evidence), so the two bodies
+ * cannot tell different stories.
+ */
+export interface AgentNoteBody {
+  /** Whether the call's note is known at all; a cleared note is known. */
+  known: boolean;
+  /** The note the call left, as written, when it has text. */
+  note?: string;
+  /** The confirmation to paint; absent when the note itself is shown. */
+  output?: string;
+}
+
+/** What a notes_agent_set step's body shows, from the step's note, arguments and output. */
+export function agentNoteBody(step: HousekeepingStep): AgentNoteBody {
+  const left = noteLeft(step);
+  const known = left !== undefined;
+  return {
+    known,
+    note: nonblank(left),
+    output: paintedConfirmation(step.output, known),
+  };
+}
+
 // A link is named by its label, else its URL.
 const linkName = (step: StepArgs) => {
   const args = parseArgs(step.argumentsJSON);
