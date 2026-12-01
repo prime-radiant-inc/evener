@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appitempaging"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -162,5 +165,108 @@ func TestWriteFileSourceAppearsForAcceptedAliases(t *testing.T) {
 				t.Fatalf("recorded invocation line changed on disk: %v", err)
 			}
 		})
+	}
+}
+
+// TestOldWriteSummaryTargetOutlineIsNeverServed pins the projectionID bump: a
+// sidecar built while a settled write_file's accepted aliases were not folded
+// into its summary target still holds that old target in its stored outline.
+// The schema and record layout are unchanged, so only the projection name tells
+// the two apart; a handle must rebuild rather than serve the stale target.
+func TestOldWriteSummaryTargetOutlineIsNeverServed(t *testing.T) {
+	contents := strings.Repeat("s", 3<<10)
+	aliases := `{"filename":"notes.txt","contents":"` + contents + `"}`
+	fx := writeFileFixture(aliases, new(result("write_1", "write_file", "wrote 3072 bytes to notes.txt")))
+	path := writeFixture(t, fx)
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	x := openIndex(t, path, dir)
+
+	fresh, err := x.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outlined := writeItem(t, fresh.Candidates)
+	if outlined.OutlineMeta == nil || outlined.OutlineMeta.SummaryTarget != "notes.txt" {
+		t.Fatalf("fresh outline target = %+v, want notes.txt", outlined.OutlineMeta)
+	}
+	full, err := x.CandidateAt(*outlined.Position)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A build under the current projection, then relabel it as the previous
+	// projection and plant the outline that projection stored: the recorded
+	// alias arguments, whose summary target was the tool name.
+	oldItem := full.Item
+	oldItem.ArgumentsJSON = aliases
+	old := apptranscript.StripToOutline(oldItem)
+	if old.OutlineMeta == nil || old.OutlineMeta.SummaryTarget != "write_file" {
+		t.Fatalf("planted outline target = %+v, want the old write_file target", old.OutlineMeta)
+	}
+	planted, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced := false
+	for slot := uint64(0); slot < x.items.n; slot++ {
+		buf, err := x.items.read(slot, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := decodeItem(buf)
+		if record.Entry != outlined.Position.Entry || record.Part != outlined.Position.Item {
+			continue
+		}
+		if record.Outline, err = x.outlines.put(planted); err != nil {
+			t.Fatal(err)
+		}
+		record.BodyBytes = uint32(old.BodyBytes)
+		if err := x.items.write(slot, encodeItemInto(make([]byte, itemRecordSize), record)); err != nil {
+			t.Fatal(err)
+		}
+		replaced = true
+	}
+	if !replaced {
+		t.Fatal("no item record matched the write item")
+	}
+	x.meta.OutlineBytes = x.outlines.n
+	if err := x.writeMeta(); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rewriteMetaField(t, dir, "projection",
+		strconv.Quote("transcript-read-model-v17:"+schemaID+":format"+strconv.Itoa(formatVersion)))
+
+	reopened := openIndex(t, path, dir)
+	if reopened.rebuilds != 1 {
+		t.Fatalf("builds = %d, want the old-target sidecar rebuilt, not served", reopened.rebuilds)
+	}
+	window, err := reopened.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outlined = writeItem(t, window.Candidates)
+	if outlined.OutlineMeta == nil || outlined.OutlineMeta.SummaryTarget != "notes.txt" {
+		t.Fatalf("rebuilt outline target = %+v, want notes.txt", outlined.OutlineMeta)
+	}
+	expanded, err := reopened.CandidateAt(*outlined.Position)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath, gotContent, ok := writtenSourceOf(t, expanded.Item); !ok || gotPath != "notes.txt" || gotContent != contents {
+		t.Fatalf("expanded write = %s", dump(expanded.Item))
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, original) {
+		t.Fatal("rebuild rewrote the authoritative transcript")
 	}
 }

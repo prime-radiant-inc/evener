@@ -34,7 +34,9 @@ const (
 	// Outline extraction scopes output-image paths to the tools that produce
 	// files, so the stored outlines of every older index would keep paths
 	// read_file's result merely mentioned.
-	projectionID = "transcript-read-model-v17"
+	// A settled write_file's summary target comes from its accepted aliases,
+	// so a build from before that fold keeps the tool name instead.
+	projectionID = "transcript-read-model-v18"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).

@@ -119,6 +119,9 @@ every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
+A stored outline belongs to the projection that produced it, so a projection
+bump that changes a row's summary target rebuilds the index from the journal
+and transcript instead of serving the older row.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
 fragment read instead of an outline view. A hub forwarding an outline request
 to a source without the feature fails with a typed unsupported error rather
