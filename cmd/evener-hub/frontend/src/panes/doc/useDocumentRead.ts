@@ -44,6 +44,9 @@ export function useDocumentRead(
   const demand = useRef<DocumentReadDemand | undefined>(undefined);
   const abandonImage = useRef<(() => void) | undefined>(undefined);
   const previous = useRef({ identity, reopen });
+  // The identity whose image is on screen. A failed refresh of that image keeps
+  // it; an image that never displayed falls back to the raw file.
+  const shownImage = useRef<string | undefined>(undefined);
 
   // Committed reads snapshot this binding. Rendering below independently
   // suppresses a previous identity, before any layout or passive effect runs.
@@ -92,14 +95,17 @@ export function useDocumentRead(
               return;
             }
             if (loaded) {
+              shownImage.current = captured.identity;
               publish({ imageGeneration: attempt.generation });
               resolve("success");
               return;
             }
-            // An attached upload whose filename looks like an image (for example,
-            // an unreadable PNG that fell back to a file attachment) falls back to
-            // /doc/file so the pane still offers its file preview and local download.
-            if (captured.reference.root === "attached") {
+            // An image the pane cannot display still falls back to the bounded raw
+            // read so the pane offers its file preview and whole-file download:
+            // an upload whose filename looks like an image, or an ordinary image
+            // above the image route's own cap. A failed refresh of the image
+            // already on screen keeps that image instead.
+            if (captured.reference.root === "attached" || shownImage.current !== captured.identity) {
               void readRawFile().then(resolve);
               return;
             }
@@ -160,6 +166,7 @@ export function useDocumentRead(
     owner?.setActive(visible && document.visibilityState !== "hidden" && connectionStore.getState().state === "ready");
     if (previous.current.identity !== identity) {
       setPublication(undefined);
+      shownImage.current = undefined;
       owner?.replace();
     } else if (previous.current.reopen !== reopen) owner?.refresh();
     previous.current = { identity, reopen };
