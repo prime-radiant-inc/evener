@@ -67,13 +67,13 @@ func (w *acpWorker) receipts(keys []string) []appwire.MutationReceipt {
 	return out
 }
 
-func acpWireTurnStatus(status string) string {
+func acpWireTurnStatus(status acpbridge.ReceiptStatus) string {
 	switch status {
-	case "completed":
+	case acpbridge.StatusCompleted:
 		return appwire.TurnStatusCompleted
-	case "interrupted", "uncertain":
+	case acpbridge.StatusInterrupted, acpbridge.StatusUncertain:
 		return appwire.TurnStatusInterrupted
-	case "failed":
+	case acpbridge.StatusFailed:
 		return appwire.TurnStatusFailed
 	default:
 		return appwire.TurnStatusInProgress
@@ -142,23 +142,23 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 func (w *acpWorker) unavailableLocked() bool { return w.dead || w.child == nil || w.ctx.Err() != nil }
 
 func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
-	status, reason := "completed", string(result.Reason)
+	status, reason := acpbridge.StatusCompleted, string(result.Reason)
 	if err := run.updates.Flush(); err != nil || result.Err != nil {
-		status, reason = "uncertain", "The harness stopped before its outcome was confirmed. Check the workspace before sending more work."
+		status, reason = acpbridge.StatusUncertain, "The harness stopped before its outcome was confirmed. Check the workspace before sending more work."
 	} else {
 		switch result.Reason {
 		case acp.StopReasonEndTurn:
 		case acp.StopReasonCancelled:
-			status = "interrupted"
+			status = acpbridge.StatusInterrupted
 		default:
-			status = "failed"
+			status = acpbridge.StatusFailed
 		}
 	}
 	err := w.store.Finish(run.id, status, reason)
 	if err != nil {
-		status = "uncertain"
+		status = acpbridge.StatusUncertain
 	}
-	if status == "uncertain" {
+	if status == acpbridge.StatusUncertain {
 		w.dead = true
 		w.srv.SetACPHarnessFailure("The last turn's outcome is unknown. Check the workspace. Start a new thread to continue.")
 	}

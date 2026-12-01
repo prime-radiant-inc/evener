@@ -26,11 +26,22 @@ var (
 	ErrBusy     = errors.New("another ACP turn is active")
 )
 
+type ReceiptStatus string
+
+const (
+	statusAdmitted    ReceiptStatus = "admitted"
+	statusDispatching ReceiptStatus = "dispatching"
+	StatusUncertain   ReceiptStatus = "uncertain"
+	StatusCompleted                 = ReceiptStatus(schema.TurnCompleted)
+	StatusInterrupted               = ReceiptStatus(schema.TurnInterrupted)
+	StatusFailed                    = ReceiptStatus(schema.TurnFailed)
+)
+
 type Receipt struct {
-	Method string `json:"method"`
-	TurnID string `json:"turn_id"`
-	Status string `json:"status"`
-	Reason string `json:"reason,omitempty"`
+	Method string        `json:"method"`
+	TurnID string        `json:"turn_id"`
+	Status ReceiptStatus `json:"status"`
+	Reason string        `json:"reason,omitempty"`
 }
 
 type admission struct {
@@ -102,18 +113,18 @@ func readJournal(stateDir, path, id string) (journal, error) {
 		switch a.Method {
 		case appwire.MethodTurnStart:
 			hash, err := hex.DecodeString(a.Digest)
-			if err != nil || len(hash) != sha256.Size || (a.Status == "dispatching" || a.Status == "admitted") && j.Active != k {
+			if err != nil || len(hash) != sha256.Size || (a.Status == statusDispatching || a.Status == statusAdmitted) && j.Active != k {
 				return j, errors.New("invalid ACP send receipt")
 			}
 		case appwire.MethodTurnInterrupt:
-			if k == j.Active || a.Status == "admitted" {
+			if k == j.Active || a.Status == statusAdmitted {
 				return j, errors.New("invalid ACP stop receipt")
 			}
 		default:
 			return j, errors.New("invalid ACP operation")
 		}
 		switch a.Status {
-		case "admitted", "dispatching", "failed", "completed", "interrupted", "uncertain":
+		case statusAdmitted, statusDispatching, StatusFailed, StatusCompleted, StatusInterrupted, StatusUncertain:
 		default:
 			return j, errors.New("invalid ACP receipt status")
 		}
@@ -230,7 +241,7 @@ func (s *Store) recover(entries []transcript.Entry) error {
 		}
 	}
 	if !user {
-		if a.Status != "admitted" {
+		if a.Status != statusAdmitted {
 			return errors.New("dispatched ACP receipt is missing its user record")
 		}
 		if err := s.recordUser(a); err != nil {
@@ -238,10 +249,10 @@ func (s *Store) recover(entries []transcript.Entry) error {
 		}
 	}
 	switch a.Status {
-	case "admitted":
-		a.Status, a.Reason = "interrupted", "owner stopped before dispatch"
-	case "dispatching":
-		a.Status, a.Reason = "uncertain", "owner stopped after dispatch became possible"
+	case statusAdmitted:
+		a.Status, a.Reason = StatusInterrupted, "owner stopped before dispatch"
+	case statusDispatching:
+		a.Status, a.Reason = StatusUncertain, "owner stopped after dispatch became possible"
 	}
 	return s.settle(a, terminal)
 }
@@ -326,7 +337,7 @@ func (s *Store) Begin(id, text string, payload []byte) (Receipt, bool, error) {
 	if err != nil {
 		return Receipt{}, false, err
 	}
-	a := &admission{Method: appwire.MethodTurnStart, TurnID: tid, Status: "admitted", Digest: digest}
+	a := &admission{Method: appwire.MethodTurnStart, TurnID: tid, Status: statusAdmitted, Digest: digest}
 	s.disk.Receipts[id] = a
 	s.disk.Active = id
 	s.disk.PendingText = text
@@ -336,7 +347,7 @@ func (s *Store) Begin(id, text string, payload []byte) (Receipt, bool, error) {
 	if err := s.recordUser(a); err != nil {
 		return Receipt{}, false, err
 	}
-	a.Status = "dispatching"
+	a.Status = statusDispatching
 	s.disk.PendingText = ""
 	if err := s.save(); err != nil {
 		return Receipt{}, false, err
@@ -369,7 +380,7 @@ func (s *Store) Interrupt(id, turnID string) (Receipt, bool, error) {
 	if _, err := s.active(turnID); err != nil || id == "" {
 		return Receipt{}, false, ErrConflict
 	}
-	r := Receipt{Method: appwire.MethodTurnInterrupt, TurnID: turnID, Status: "dispatching"}
+	r := Receipt{Method: appwire.MethodTurnInterrupt, TurnID: turnID, Status: statusDispatching}
 	s.disk.Receipts[id] = &admission{Receipt: r}
 	if err := s.save(); err != nil {
 		return Receipt{}, false, err
@@ -397,7 +408,7 @@ func (s *Store) active(turnID string) (*admission, error) {
 		return nil, s.fault
 	}
 	a := s.disk.Receipts[s.disk.Active]
-	if a == nil || a.TurnID != turnID || a.Status != "dispatching" {
+	if a == nil || a.TurnID != turnID || a.Status != statusDispatching {
 		return nil, errors.New("no matching active ACP prompt")
 	}
 	return a, nil
@@ -417,7 +428,7 @@ func (s *Store) Append(turnID string, turn schema.Turn) error {
 	return s.record(turn, transcript.PlaceInTurn(turnID))
 }
 
-func (s *Store) Finish(turnID, status, reason string) error {
+func (s *Store) Finish(turnID string, status ReceiptStatus, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a, err := s.active(turnID)
@@ -425,7 +436,7 @@ func (s *Store) Finish(turnID, status, reason string) error {
 		return err
 	}
 	switch status {
-	case "uncertain", "completed", "interrupted", "failed":
+	case StatusUncertain, StatusCompleted, StatusInterrupted, StatusFailed:
 	default:
 		return errors.New("invalid ACP terminal status")
 	}
@@ -438,9 +449,9 @@ func (s *Store) Finish(turnID, status, reason string) error {
 func (s *Store) settle(a *admission, terminal bool) error {
 	for _, cancel := range s.disk.Receipts {
 		if cancel.Method == appwire.MethodTurnInterrupt && cancel.TurnID == a.TurnID {
-			cancel.Status, cancel.Reason = "uncertain", a.Reason
-			if a.Status == "interrupted" {
-				cancel.Status = "completed"
+			cancel.Status, cancel.Reason = StatusUncertain, a.Reason
+			if a.Status == StatusInterrupted {
+				cancel.Status = StatusCompleted
 			}
 		}
 	}
@@ -450,7 +461,7 @@ func (s *Store) settle(a *admission, terminal bool) error {
 	}
 	if !terminal {
 		status := schema.TurnCompletionStatus(a.Status)
-		if a.Status == "uncertain" {
+		if a.Status == StatusUncertain {
 			status = schema.TurnInterrupted
 		}
 		turn := schema.NewTurn(schema.TurnCompletion, llm.System(a.Reason))

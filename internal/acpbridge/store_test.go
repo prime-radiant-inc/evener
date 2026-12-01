@@ -216,7 +216,7 @@ func TestDeadOwnerReconcilesPublishedEntryOnlyOnce(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		kind   schema.TurnKind
-		status string
+		status ReceiptStatus
 	}{{schema.TurnUserInput, "interrupted"}, {schema.TurnCompletion, "completed"}} {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			dir := t.TempDir()
@@ -363,7 +363,7 @@ func TestInterruptRedeliveryNeverTargetsLaterPrompt(t *testing.T) {
 			if _, send, err := s.Begin("stop", "first", nil); !errors.Is(err, ErrConflict) || send {
 				t.Fatalf("stop ID allowed start: %v %v", send, err)
 			}
-			want := "uncertain"
+			var want ReceiptStatus = "uncertain"
 			if !crash {
 				if err := s.Finish(r.TurnID, "interrupted", "cancelled"); err != nil {
 					t.Fatal(err)
