@@ -11,10 +11,28 @@ import {
   parseArgs,
   parseJSONObject,
   str,
+  TOOL_BODY_MAX_CHARS,
   tailFold,
   tailSlice,
   trailingBracketFooter,
 } from "./toolCallText";
+
+// The surrogate halves in `text` that are not part of a complete pair, so a
+// test can name the exact code unit a cut left orphaned.
+function loneSurrogateUnits(text: string): number[] {
+  const lone: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+      else lone.push(code);
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      lone.push(code);
+    }
+  }
+  return lone;
+}
 
 // --- clip ---------------------------------------------------------------
 
@@ -29,6 +47,30 @@ test("clip: text over the limit is head-truncated with an ellipsis", () => {
 
 test("clip: empty string stays empty", () => {
   expect(clip("", 5)).toBe("");
+});
+
+test("clip: a cut that would split a UTF-16 surrogate pair drops the pair whole", () => {
+  // U+1F600 (😀) is D83D DE00. With the pair's high half as the last code unit
+  // the head cut keeps, slicing at 8000 alone would end on D83D.
+  const text = `${"a".repeat(TOOL_BODY_MAX_CHARS - 1)}😀`;
+  const clipped = clip(text, TOOL_BODY_MAX_CHARS);
+  expect(loneSurrogateUnits(clipped)).toEqual([]);
+  // tailSlice drops a split pair rather than keep max+1 units, so clip keeps
+  // max-1: the last kept unit before the ellipsis is the plain 'a', not D83D.
+  const body = clipped.slice(0, -1);
+  expect(body).toHaveLength(TOOL_BODY_MAX_CHARS - 1);
+  expect(body.charCodeAt(body.length - 1)).toBe(0x61);
+});
+
+test("clip: a pair that ends exactly at the cap is kept whole", () => {
+  // U+20000 is D840 DC00: a non-BMP CJK character, cut at the same seam.
+  const pair = String.fromCodePoint(0x20000);
+  const text = `${"a".repeat(TOOL_BODY_MAX_CHARS - 2)}${pair}b`;
+  const clipped = clip(text, TOOL_BODY_MAX_CHARS);
+  expect(loneSurrogateUnits(clipped)).toEqual([]);
+  const body = clipped.slice(0, -1);
+  expect(body).toHaveLength(TOOL_BODY_MAX_CHARS);
+  expect(body.codePointAt(body.length - 2)).toBe(0x20000);
 });
 
 test("clipJobID: same-owner jobs retain their complete distinct suffixes", () => {
@@ -58,6 +100,9 @@ test("tailSlice: a cut that would split a UTF-16 surrogate pair advances by one 
   const text = "x😀"; // "x" + full emoji
   expect(tailSlice(text, 1)).toBe("");
   expect(tailSlice(text, 2)).toBe("😀");
+  // An unpaired low surrogate at the cut has no mate on either side of it, and
+  // is still dropped: the kept run never starts with a lone half.
+  expect(tailSlice("ab\uDC00cdef", 5)).toBe("cdef");
 });
 
 // --- tailFold ---------------------------------------------------------
