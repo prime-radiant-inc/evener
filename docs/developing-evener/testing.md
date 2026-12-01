@@ -1499,7 +1499,11 @@ frontend defect is structurally invisible to `vitest`. The guards in
   restored workspace before opening Settings. A held lazy DockHost request
   verifies that it captures no pane ID before restoration, then proves real
   placement, overhang, native input and resize after the request resumes.
-  Workspace restoration and Dockview stay real.
+  Workspace restoration and Dockview stay real. Every measurement loads the
+  fixture into the shared tab from empty storage: the outgoing document's
+  storage is retired before the next document's start-time clear, because the
+  workspace's debounced layout save otherwise lands between the two and the
+  measured page boots restoring its predecessor's workspace.
 - **`npm run spawnguard`** renders the real Spawn pane through its staging and
   breakpoint path, asserting the responsive form remains usable at three widths.
 - **`npm run transcriptscrollguard`** renders the real transcript through the real

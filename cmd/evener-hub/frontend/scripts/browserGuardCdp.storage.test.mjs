@@ -9,9 +9,8 @@
 // (DockHost's saveLayout) and also flushed on unmount, so a measurement that
 // begins right after a route change can deliver its predecessor's saved layout
 // after that clear. The new document then boots by restoring the predecessor's
-// workspace instead of an empty one (#8031: shellguard measured the split left
-// by its predecessor's `/new` spawn pane as the collapsed-sidebar single-pane
-// case).
+// workspace instead of an empty one: shellguard measured the split left by its
+// predecessor's `/new` spawn pane as the collapsed-sidebar single-pane case.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
