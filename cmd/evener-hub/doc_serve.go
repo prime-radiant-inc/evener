@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/apptranscript"
 )
 
 // docOpen opens a document for reading, confined to its session folder, and
@@ -337,9 +339,10 @@ func parseDocFormat(w http.ResponseWriter, r *http.Request) (string, bool) {
 // reason; the gate then runs before the file is opened or hashed.
 //
 // A host-qualified session id names a session on another host, so its file is
-// read by the owning host (serveRemoteSessionDocument); a local id reads this
-// hub's own filesystem. The host-to-host read carries only the raw head, so a
-// download of a remote session is refused rather than served short.
+// read by the owning host: serveRemoteSessionDocument for the raw head, and
+// serveRemoteSessionDocumentDownload for the whole file, which streams bounded
+// windows from the owner. Neither falls back to this hub's filesystem. A local
+// id reads this hub's own filesystem.
 //
 // Security: the only file paths we serve are ones that resolve to a location
 // inside the session's cwd. We clean the request path, reject any residual
@@ -367,10 +370,8 @@ func (s *WebServer) handleDocFile(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		// The host-to-host read answers only the raw head, so a whole file is
-		// refused here instead of being served short.
-		if format != docFormatRaw {
-			http.Error(w, "remote session not supported", http.StatusNotImplemented)
+		if format == docFormatDownload {
+			s.serveRemoteSessionDocumentDownload(w, r, ref, rel)
 			return
 		}
 		// A remote read costs a round trip, so the raw representation's own
@@ -449,32 +450,24 @@ func downloadMediaType(name string) string {
 	return "application/octet-stream"
 }
 
-// writeDocDownload streams abs, an already-contained session file, as an
-// attachment. A pane shows a head; a file handed to another app must be the
-// whole thing, so this reads with no cap of its own. The open goes through the
-// session's cwd root (docOpen), and a non-regular file is refused: a FIFO would
-// make the copy wait forever.
+// writeDocDownload streams abs as an attachment, whole and uncapped.
 func (s *WebServer) writeDocDownload(w http.ResponseWriter, r *http.Request, cwd, abs string) {
-	f, err := docOpen(cwd, abs)
-	if err != nil {
+	f, info, ok := openDocRegular(cwd, abs)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close() //nolint:errcheck // read-only file; close error is not actionable
-	info, err := docStat(f)
-	if err != nil || !info.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
-	}
-	name := filepath.Base(abs)
+	writeDocAttachment(w, r, filepath.Base(abs), info.ModTime(), f)
+}
+
+// writeDocAttachment is the one attachment response: a read error aborts the
+// transfer instead of sending a short body under a full Content-Length.
+func writeDocAttachment(w http.ResponseWriter, r *http.Request, name string, modified time.Time, content io.ReadSeeker) {
 	w.Header().Set("Content-Type", downloadMediaType(name))
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-	// A download is a snapshot of the file now, not a cacheable resource.
 	w.Header().Set("Cache-Control", "private, no-store")
-	// ServeContent streams the open file: it answers HEAD and Range, and a
-	// read error aborts the transfer instead of sending a short body under a
-	// full Content-Length. A type is already set, so it does not sniff.
-	http.ServeContent(w, r, name, info.ModTime(), f)
+	http.ServeContent(w, r, name, modified, content)
 }
 
 // sessionDocumentFromHub serves the evener/session/document AppWire method: one
@@ -514,6 +507,76 @@ func sessionDocumentWireError(err error) error {
 		return appwire.ResourceNotFound("document not found")
 	}
 	return err
+}
+
+// docFileVersion is an opaque token over identity, ctime, size, and nanosecond
+// mtime: a same-size replacement preserving mtime still changes it.
+func docFileVersion(info os.FileInfo) string {
+	return fmt.Sprintf("%s|%s|%d|%d",
+		apptranscript.FileIdentity(info),
+		apptranscript.FileChangeIdentity(info),
+		info.Size(),
+		info.ModTime().UnixNano())
+}
+
+// sessionDocumentChunkFromHub serves one bounded window of a document out of
+// THIS hub's own session state.
+func sessionDocumentChunkFromHub(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.SessionDocumentChunkParams) (appwire.SessionDocumentChunkResponse, error) {
+	if params.SessionID == "" || params.Path == "" {
+		return appwire.SessionDocumentChunkResponse{}, appwire.InvalidParams("sessionId and path are required")
+	}
+	if params.Offset < 0 || params.Length < 0 || params.Length > appwire.DocumentDownloadChunkMax {
+		return appwire.SessionDocumentChunkResponse{}, appwire.InvalidParams("offset and length must be non-negative, and length at most 512 KiB")
+	}
+	root, abs, err := resolveSessionFile(ctx, cfg, sources, canonicalRouteID(params.SessionID), params.Path)
+	if err != nil {
+		return appwire.SessionDocumentChunkResponse{}, sessionDocumentWireError(err)
+	}
+	return documentChunk(root, abs, params.Offset, params.Length)
+}
+
+// openDocRegular opens abs under root and requires a regular file.
+func openDocRegular(root, abs string) (*os.File, os.FileInfo, bool) {
+	f, err := docOpen(root, abs)
+	if err != nil {
+		return nil, nil, false
+	}
+	info, err := docStat(f)
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close() //nolint:errcheck // read-only file; close error is not actionable
+		return nil, nil, false
+	}
+	return f, info, true
+}
+
+// documentChunk reads one window of abs; a short file is a changed document.
+func documentChunk(root, abs string, offset, length int64) (appwire.SessionDocumentChunkResponse, error) {
+	f, info, ok := openDocRegular(root, abs)
+	if !ok {
+		return appwire.SessionDocumentChunkResponse{}, appwire.ResourceNotFound("document not found")
+	}
+	defer f.Close() //nolint:errcheck // read-only file; close error is not actionable
+	size := info.Size()
+	if offset > size {
+		return appwire.SessionDocumentChunkResponse{}, appwire.InvalidParams("offset is past the end of the document")
+	}
+	version := docFileVersion(info)
+	data := make([]byte, min(length, size-offset))
+	n, err := f.ReadAt(data, offset)
+	if int64(n) != int64(len(data)) || (err != nil && !errors.Is(err, io.EOF)) {
+		return appwire.SessionDocumentChunkResponse{}, appwire.Conflict("document changed while it was read")
+	}
+	// Version by the post-read state, not the pre-read stat.
+	if after, err := docStat(f); err != nil || docFileVersion(after) != version {
+		return appwire.SessionDocumentChunkResponse{}, appwire.Conflict("document changed while it was read")
+	}
+	return appwire.SessionDocumentChunkResponse{
+		Offset:     offset,
+		TotalSize:  size,
+		Version:    version,
+		ModifiedAt: docModifiedMillis(info.ModTime()),
+		Data:       data,
+	}, nil
 }
 
 // handleDocImage serves a validated image file inside a session's working

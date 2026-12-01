@@ -308,6 +308,8 @@ const (
 	// it when the session id names another source, as the image routes do
 	// through MethodEvenerSessionImage. See SessionDocumentParams.
 	MethodEvenerSessionDocument = "evener/session/document"
+	// MethodEvenerSessionDocumentChunk serves one bounded window of a document.
+	MethodEvenerSessionDocumentChunk = "evener/session/documentDownloadChunk"
 )
 
 const (

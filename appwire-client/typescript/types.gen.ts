@@ -4313,6 +4313,21 @@ export interface SessionDiscovery {
   builtAt: number;
 }
 
+export interface SessionDocumentChunkParams {
+  sessionId: string;
+  path: string;
+  offset?: number;
+  length?: number;
+}
+
+export interface SessionDocumentChunkResponse {
+  offset: number;
+  totalSize: number;
+  version: string;
+  modifiedAt?: number;
+  data?: string;
+}
+
 export interface SessionDocumentParams {
   sessionId: string;
   path: string;
@@ -6559,6 +6574,7 @@ export const METHOD_NAMES = [
   "evener/host/pushCredentials",
   "evener/session/image",
   "evener/session/document",
+  "evener/session/documentDownloadChunk",
 ] as const;
 
 export type MethodName = (typeof METHOD_NAMES)[number];
@@ -7250,6 +7266,7 @@ export interface MethodTypes {
   "evener/host/pushCredentials": { params: HostPushCredentialsParams; result: HostPushCredentialsResponse };
   "evener/session/image": { params: SessionImageParams; result: SessionImageResponse };
   "evener/session/document": { params: SessionDocumentParams; result: SessionDocumentResponse };
+  "evener/session/documentDownloadChunk": { params: SessionDocumentChunkParams; result: SessionDocumentChunkResponse };
 }
 
 export interface NotificationTypes {
