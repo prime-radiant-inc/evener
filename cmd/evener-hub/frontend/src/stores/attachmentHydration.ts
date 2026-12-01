@@ -25,11 +25,6 @@ export function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(binary);
 }
 
-/** The bytes of a staged Blob as the wire's base64. */
-export async function blobToBase64(blob: Blob): Promise<string> {
-  return arrayBufferToBase64(await blob.arrayBuffer());
-}
-
 export function base64ToBytes(data: string): Uint8Array<ArrayBuffer> {
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
@@ -110,7 +105,7 @@ export async function hydrateInputAttachmentsForWire(
         throw new HydrationError("permanent", "Attachment bytes are not available");
       }
       try {
-        data = await blobToBase64(attachment.blob);
+        data = arrayBufferToBase64(await attachment.blob.arrayBuffer());
       } catch {
         throw new HydrationError("permanent", "Attachment bytes could not be read");
       }
