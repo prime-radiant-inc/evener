@@ -2769,3 +2769,35 @@ func TestManagedDarwinOwnerResolvesBareArgvViaMappedTxt(t *testing.T) {
 		}
 	})
 }
+
+type fakeExitCodeError int
+
+func (e fakeExitCodeError) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+func (e fakeExitCodeError) ExitCode() int { return int(e) }
+
+func TestResolveRemotePathClassifiesMissingExitDistinctFromOtherErrors(t *testing.T) {
+	host := hostreg.Host{Name: "m5max", SSH: "jesse@m5max.example"}
+	for _, tc := range []struct {
+		name        string
+		out         []byte
+		err         error
+		wantMissing bool
+	}{
+		{name: "missing exit 42 with empty stdout", err: fakeExitCodeError(resolvePathMissingExitCode), wantMissing: true},
+		{name: "missing exit 42 wrapped in RunError", err: &RunError{Err: fakeExitCodeError(resolvePathMissingExitCode)}, wantMissing: true},
+		{name: "exit 42 with unexpected stdout", out: []byte("noise\n"), err: fakeExitCodeError(resolvePathMissingExitCode), wantMissing: false},
+		{name: "symlink cycle exit 1", err: fakeExitCodeError(1), wantMissing: false},
+		{name: "ssh transport exit 255", err: fakeExitCodeError(255), wantMissing: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fr := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+				return tc.out, tc.err
+			}}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{})
+			_, err := m.resolveRemotePath(context.Background(), host, "/opt/missing/evener")
+			if errors.Is(err, ErrRemotePathMissing) != tc.wantMissing {
+				t.Fatalf("resolveRemotePath err = %v, want ErrRemotePathMissing=%v", err, tc.wantMissing)
+			}
+		})
+	}
+}

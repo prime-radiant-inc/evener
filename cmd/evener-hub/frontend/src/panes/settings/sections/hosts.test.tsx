@@ -4174,3 +4174,85 @@ test("update-controller heal keeps Update this hub and installs latest when an o
   await waitFor(() => expect(rpcOrder).toEqual(["check", "upgrade", "restart"]));
   act(() => resetHubUpdateStoreForTests());
 });
+
+test("plan target-path-mismatch offers one-click Adopt running path and re-plans after updating evener_path", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let evenerPath = "/Users/jesse/git/prime-radiant/evener/evener";
+  let currentGeneration = 1;
+  let updatedEvenerPath: string | undefined;
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5max.ts.net",
+        attached: true,
+        generation: currentGeneration,
+        evenerPath,
+      }),
+    ],
+  }));
+  fake.on("evener/host/operations", () => ({ operations: [] }));
+  fake.on("evener/host/attach", () => ({ attached: true, host: "m5max" }));
+  fake.on("evener/host/plan", () => {
+    if (evenerPath !== "/Users/jesse/.local/bin/evener") {
+      return {
+        outcome: "no-token",
+        staleFacts: {
+          reason: "target-path-mismatch",
+          attached: true,
+          message:
+            'host "m5max" is running a hub from "/Users/jesse/.local/bin/evener", but its configured evener_path is "/Users/jesse/git/prime-radiant/evener/evener"',
+        },
+        terminal: false,
+        diagnostic: {
+          code: "evener-path-mismatch",
+          summary:
+            'host "m5max" is running a hub from "/Users/jesse/.local/bin/evener", but its configured evener_path is "/Users/jesse/git/prime-radiant/evener/evener"',
+          heal: {
+            kind: "adopt-running-path",
+            targetPath: "/Users/jesse/.local/bin/evener",
+          },
+        },
+      };
+    }
+    return {
+      outcome: "planned",
+      token: "tok-adopted",
+      plan: planFixture({
+        host: "m5max",
+        generation: currentGeneration,
+        targetPath: evenerPath,
+        strategy: "remote-installer",
+        channel: "release",
+      }),
+    };
+  });
+  fake.on("evener/host/update", (params) => {
+    updatedEvenerPath = params.entry.evenerPath;
+    evenerPath = params.entry.evenerPath ?? "";
+    currentGeneration += 1;
+    return {
+      outcome: "committed",
+      host: row({
+        name: "m5max",
+        address: params.entry.address,
+        attached: true,
+        generation: currentGeneration,
+        evenerPath,
+      }),
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  const adoptButton = await within(dialog).findByRole("button", { name: "Adopt running path" });
+  await user.click(adoptButton);
+
+  await waitFor(() => expect(updatedEvenerPath).toBe("/Users/jesse/.local/bin/evener"));
+  await within(dialog).findByText("/Users/jesse/.local/bin/evener");
+  await within(dialog).findByRole("button", { name: "Deploy" });
+});

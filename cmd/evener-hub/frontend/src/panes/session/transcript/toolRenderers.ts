@@ -5,7 +5,7 @@
 // patch/web fetch+search/delegate/job_*/ask_user/sandbox escalation).
 
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
-import { hasItemFailure, toolStepSummary } from "@evener/appwire-client";
+import { hasItemFailure, parseArgs, prettyJSON, toolStepSummary } from "@evener/appwire-client";
 import { type ComponentType, createElement, Fragment } from "react";
 import type { ToolIconKind } from "../../../widgets";
 import { MCPToolArguments } from "./MCPToolArguments";
@@ -276,6 +276,31 @@ function hasSummary(d: ToolRendererDescriptor): d is ResolvedToolRendererDescrip
 
 export function defaultToolBody(props: ToolRenderProps) {
   return createElement(Fragment, null, createElement(MCPToolArguments, props), createElement(RawToolOutput, props));
+}
+
+// The texts the generic body paints: its pretty-printed output (else the raw
+// output), and the string values inside the call's arguments however nested -
+// field names are plumbing and never collected. Find reads this for an
+// unregistered tool, and for a descriptor whose body falls back to the generic
+// one, so both paths index the same words.
+export function defaultToolBodyTexts(item: ItemModel): readonly string[] {
+  const texts: string[] = [];
+  const output = item.output ?? "";
+  const pretty = prettyJSON(output);
+  if (pretty !== undefined) texts.push(pretty);
+  else if (output !== "") texts.push(output);
+  collectArgStrings(parseArgs(item.argumentsJSON), texts);
+  return texts;
+}
+
+function collectArgStrings(value: unknown, into: string[]): void {
+  if (typeof value === "string") {
+    if (value !== "") into.push(JSON.stringify(value).slice(1, -1));
+  } else if (Array.isArray(value)) {
+    for (const each of value) collectArgStrings(each, into);
+  } else if (value !== null && typeof value === "object") {
+    for (const each of Object.values(value)) collectArgStrings(each, into);
+  }
 }
 
 // toolRendererFor mirrors legacy renderer-tools.js's own toolRendererFor

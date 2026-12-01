@@ -279,6 +279,7 @@ export function planNoTokenAction(reason: string, terminal: boolean, attached = 
     case "refresh-failed":
     case "probe-failed":
     case "handler-absent":
+    case "target-path-mismatch":
     case "controller-restart-required":
       return "replan";
     case "remnant-open":
