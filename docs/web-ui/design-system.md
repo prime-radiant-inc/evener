@@ -589,8 +589,9 @@ status bar sits on the pane's own surface, and each activity counter is a
 
 Compact shows the indicator, title, and age/actions on the top line, with any
 Live reason or quota wait spanning the full row width below. When a session has
-unread replies, its title reads semibold; the row carries no unread glyph, and
-timestamps stay right-aligned.
+unread replies, its title reads one weight rung above the row's baseline:
+semibold on Compact, and bold where the baseline is already semibold (Three
+lines, phone). The row carries no unread glyph, and timestamps stay right-aligned.
 The full title and facts are available in a shared `HoverCard` on
 the title. Hovering the title or focusing the owning tree row exposes it; on a hoverless device a
 long press on the title exposes it and a tap activates the row. Session pin stars

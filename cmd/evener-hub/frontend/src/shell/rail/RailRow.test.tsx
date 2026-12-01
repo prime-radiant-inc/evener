@@ -1380,6 +1380,7 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
       expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
       expect(within(panel).getByText("3m")).toBeTruthy();
+      expect(within(panel).getByRole("region", { name: "Notes" })).toBeTruthy();
 
       // Secondary accounting and deep identity stay in Overview About on short viewports.
       expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
@@ -1427,6 +1428,7 @@ describe("session context card hydration", () => {
       expect(within(panel).queryByTestId("rail-context-jobs")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-tasks")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-current-task")).toBeNull();
+      expect(within(panel).queryByRole("region", { name: "Notes" })).toBeNull();
       expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
       expect(within(panel).queryByTestId("session-details-cwd")).toBeNull();
       expect(within(panel).queryByTestId("session-details-id")).toBeNull();
@@ -1642,6 +1644,32 @@ describe("row alignment", () => {
 
   test("the title's block presentation comes from HoverCard, not a rail-side reach-in", () => {
     expect(RAIL_CSS).not.toMatch(/\.sessionTitle(?![A-Za-z])/);
+  });
+});
+
+describe("unread title weight (RailRow.module.css)", () => {
+  // jsdom evaluates no cascade, so these source assertions pin the weight
+  // ladder itself: unread sits one rung above the row's baseline - semibold on
+  // Compact, bold wherever the row's own baseline is already semibold.
+  test("an unread title steps the regular baseline to semibold", () => {
+    expect(topRuleBlock(RAIL_CSS, ".unreadTitle")).toContain("font-weight: var(--font-weight-semibold)");
+  });
+
+  test("an unread title on a flat row steps the semibold baseline to bold", () => {
+    expect(topRuleBlock(RAIL_CSS, ".flatSession .sessionTitleButton.unreadTitle")).toContain(
+      "font-weight: var(--font-weight-bold)",
+    );
+  });
+
+  test("an unread title on the phone/tablet rail steps the semibold baseline to bold", () => {
+    // RailRow.module.css carries two max-width: 899px blocks and mediaBlock
+    // returns the first; the weight ladder lives in the later one.
+    const at = RAIL_CSS.lastIndexOf("@media (max-width: 899px)");
+    expect(at).toBeGreaterThanOrEqual(0);
+    const phoneBlock = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", at));
+    expect(nestedRuleBlock(phoneBlock, ".railRow .sessionTitleButton.unreadTitle")).toContain(
+      "font-weight: var(--font-weight-bold)",
+    );
   });
 });
 
@@ -3245,11 +3273,23 @@ describe("unread title", () => {
   });
 
   test("a session with nothing new to read shows no unread title", () => {
-    render(<RailRow node={sessionRailNode(apiNode())} info={info()} actions={actions()} />);
-    const title = screen.getByTestId("rail-row-title");
-    expect(title.hasAttribute("data-unread")).toBe(false);
-    expect(within(title).queryByTestId("rail-row-unread-label")).toBeNull();
-    expect(title.classList.contains(railStyles.unreadTitle as string)).toBe(false);
+    const node = sessionRailNode(apiNode());
+    const { rerender } = render(<RailRow node={node} info={info()} actions={actions()} />);
+    const compactTitle = screen.getByTestId("rail-row-title");
+    expect(compactTitle.hasAttribute("data-unread")).toBe(false);
+    expect(within(compactTitle).queryByTestId("rail-row-unread-label")).toBeNull();
+    expect(compactTitle.classList.contains(railStyles.unreadTitle as string)).toBe(false);
+    expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+
+    rerender(
+      <RailFlatContext.Provider value={true}>
+        <RailRow node={node} info={info()} actions={actions()} />
+      </RailFlatContext.Provider>,
+    );
+    const flatTitle = screen.getByTestId("rail-row-title");
+    expect(flatTitle.hasAttribute("data-unread")).toBe(false);
+    expect(within(flatTitle).queryByTestId("rail-row-unread-label")).toBeNull();
+    expect(flatTitle.classList.contains(railStyles.unreadTitle as string)).toBe(false);
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
   });
 
