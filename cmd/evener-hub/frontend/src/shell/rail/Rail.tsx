@@ -67,7 +67,7 @@ import {
   setFavorite,
   unpinSession,
 } from "./actions";
-import { holdLiveBands, liveBandNodes, railLiveBands } from "./liveBands";
+import { holdLiveBands, liveBandNodes, railLiveBands, railUnreadClassifier } from "./liveBands";
 import { comparePinSections } from "./PinSectionPicker";
 import styles from "./Rail.module.css";
 import { RailCreateButton } from "./RailCreateButton";
@@ -98,6 +98,7 @@ import {
   type RailPinSection,
   type RailProject,
   type RailSession,
+  type RailUnreadOf,
   sectionOverflowNode,
   sessionNodes,
 } from "./railNodes";
@@ -364,19 +365,20 @@ function projectsTierFor(
   projects: readonly RailProject[],
   sources: readonly Source[],
   isExpanded: IsExpanded,
+  unreadOf: RailUnreadOf,
 ): { title: string; nodes: RailNode[] } {
   switch (mode) {
     case "host-project":
-      return { title: "Hosts", nodes: hostProjectNodes(projects, sources, isExpanded) };
+      return { title: "Hosts", nodes: hostProjectNodes(projects, sources, isExpanded, unreadOf) };
     case "project-host":
-      return { title: "Projects", nodes: projectNodesWithHostBranches(projects, sources, isExpanded) };
+      return { title: "Projects", nodes: projectNodesWithHostBranches(projects, sources, isExpanded, unreadOf) };
     default:
       // Flat rows name their launch host too: the display sources resolve
       // it (a local project to this hub, a remote-owned one to its host),
       // so a stale spawn draft cannot redirect the click and a host the
       // manifest has not named cannot fall back to this hub with the
       // remote working_dir.
-      return { title: "Projects", nodes: projectNodes(projects, isExpanded, sources) };
+      return { title: "Projects", nodes: projectNodes(projects, isExpanded, sources, unreadOf) };
   }
 }
 
@@ -399,12 +401,13 @@ function RailSection({ title, nodes, open, onToggleOpen, ...rest }: RailSectionP
 interface PinnedRailSectionProps extends Omit<RailSectionProps, "title" | "nodes"> {
   section: RailPinSection;
   nodes?: RailNode[];
+  unreadOf: RailUnreadOf;
   onRename: () => void;
   onDelete: () => void;
   projectRetryCallback: (key: string) => () => void;
 }
 function PinnedRailSection(props: PinnedRailSectionProps) {
-  const { section, nodes, open, onToggleOpen, onRename, onDelete, ...tree } = props;
+  const { section, nodes, unreadOf, open, onToggleOpen, onRename, onDelete, ...tree } = props;
   return (
     <RailSectionShell
       label={section.name}
@@ -422,7 +425,7 @@ function PinnedRailSection(props: PinnedRailSectionProps) {
       nodes={
         open
           ? (nodes ?? [
-              ...sessionNodes(section.sessions ?? []),
+              ...sessionNodes(section.sessions ?? [], unreadOf),
               ...pinSectionOverflowNode(
                 `pinsection:${section.id}`,
                 section.id,
@@ -625,6 +628,13 @@ function NavigationRail({
     () => railLiveBands(resources.live, resources.needsYou, seen.isSeen),
     [resources.live, resources.needsYou, seen],
   );
+  // Every section reads unread through this one classifier, the same rule
+  // Live's bands are stamped with, so a session bolds under a project or pin
+  // exactly as it does in a band.
+  const unreadOf = useMemo(() => {
+    const classify = railUnreadClassifier(resources.needsYou, seen.isSeen);
+    return (row: NavigationSessionSummary) => classify(row).unseen === true;
+  }, [resources.needsYou, seen]);
   // A row that changes band is unmounted and mounted again under its new
   // fold, which would close a dialog opened from its menu and discard what
   // the reader typed there. While a row's own dialog is open the bands hold
@@ -1012,7 +1022,7 @@ function NavigationRail({
       ...catalogOverflowNode("catalog:archived_projects", "archived_projects", ov.remaining, ov.offset, ov.limit),
     );
   }
-  const projectsTier = projectsTierFor(groupingMode, resources.projects, displaySources, isExpanded);
+  const projectsTier = projectsTierFor(groupingMode, resources.projects, displaySources, isExpanded, unreadOf);
   const projectsSectionNodes = withCatalogOverflow(
     projectsTier.nodes,
     resources.catalogOverflow?.projects,
@@ -1099,14 +1109,14 @@ function NavigationRail({
   const visibleLiveNodes = filterNodes(liveNodes);
   const visiblePinSections = filterCtx
     ? pinSections.flatMap((section) => {
-        const nodes = filterRailNodes(sessionNodes(section.sessions ?? []), filterCtx);
+        const nodes = filterRailNodes(sessionNodes(section.sessions ?? [], unreadOf), filterCtx);
         return nodes.length > 0 ? [{ section, nodes }] : [];
       })
     : pinSections.map((section) => ({ section, nodes: undefined as RailNode[] | undefined }));
   const visibleProjectsNodes = filterNodes(projectsSectionNodes);
   const visibleTestRunNodes = filterNodes(
     withCatalogOverflow(
-      projectNodes(resources.testRuns, isExpanded, displaySources),
+      projectNodes(resources.testRuns, isExpanded, displaySources, unreadOf),
       resources.catalogOverflow?.test_runs,
       "catalog:test_runs",
       "test_runs",
@@ -1207,9 +1217,9 @@ function NavigationRail({
         </div>
       )}
       {/* The rail's clock (railNow.tsx): rows derive their relative stamps from
-          it. It wraps the tree only - the header and the dialogs render no
-          clock-derived value - so clock-derived chrome added later has to move
-          inside this boundary to tick. */}
+        it. It wraps the tree only - the header and the dialogs render no
+        clock-derived value - so clock-derived chrome added later has to move
+        inside this boundary to tick. */}
       <RailTickProvider>
         <div className={parentOwnsScroll ? `${CLASS.body} ${CLASS.parentScrollBody}` : CLASS.body} ref={bodyRef}>
           {loading && !displayed && <Skeleton lines={6} />}
@@ -1260,6 +1270,7 @@ function NavigationRail({
                   key={section.id}
                   section={section}
                   nodes={nodes}
+                  unreadOf={unreadOf}
                   open={sectionOpen(pinSectionDisclosureID(section.id), true)}
                   onToggleOpen={() => toggleSection(pinSectionDisclosureID(section.id), true)}
                   onRename={() => pinSectionDialogs.openRename(section)}
@@ -1315,9 +1326,9 @@ function NavigationRail({
             </>
           )}
           {/* The session list's floating New-session action. Last child of the
-              scroll body across desktop, tablet, and mobile so its sticky row
-              pins to whichever box owns scrolling while rows scroll beneath it
-              and clear it at maximum scroll. */}
+            scroll body across desktop, tablet, and mobile so its sticky row
+            pins to whichever box owns scrolling while rows scroll beneath it
+            and clear it at maximum scroll. */}
           {!hideCreateAction && (
             <div className={CLASS.newSessionRow}>
               <RailCreateButton

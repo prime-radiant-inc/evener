@@ -74,9 +74,12 @@ import {
 	toolFamily,
 	toolExitCode,
 	toolStepWords,
+	housekeepingAction,
+	agentNoteBody,
 	warningWords,
 } from "@evener/appwire-client";
 import type {
+	AgentNoteBody,
 	DelegateSendEarlierResponse,
 	ItemImage,
 	ItemModel,
@@ -141,6 +144,13 @@ export interface ActivityDetail {
 	output?: string;
 	error?: string;
 	exitCode?: number;
+	// What a housekeeping call did, in a run's words (the package's
+	// housekeepingAction, read here from the whole item): "cleared its note"
+	// against "updated its note". A run's line reads it rather than re-deriving
+	// the same decision from the fields below, so a step and its run never
+	// disagree. Absent for every other tool, and for a summary-only row, which
+	// no longer carries what the decision reads.
+	action?: string;
 	durationMs?: number;
 	callId?: string;
 	// The item's startedAt/completedAt parsed to epoch milliseconds, the same
@@ -152,6 +162,13 @@ export interface ActivityDetail {
 	// state), read once here like summary. Absent for every other tool, and
 	// for a call from a daemon that didn't return one.
 	tasks?: readonly DetailTask[];
+	// What a notes_agent_set step's body shows, decided once here from the
+	// whole item (the package's agentNoteBody, which the web's body reads too):
+	// the note the call left, as written, and the confirmation its body paints
+	// only when the note itself is not shown. A result-only row still shows
+	// what the note now says, since the stored note rides the result. Absent
+	// for every other tool.
+	agentNote?: AgentNoteBody;
 	// What a job_watch step shows when opened, in words (the package's
 	// jobWatchEvidence): "" when its line says it all. Absent for every other
 	// step, and for a watch result this build can't read.
@@ -691,10 +708,12 @@ export function activityDetail(it: ItemModel): ActivityDetail {
 			? parseTaskListData(it.raw)?.map(({ id, status, description }) => ({ id, status, description }))
 			: undefined;
 	const watchEvidence = it.toolName === "job_watch" ? jobWatchEvidence(it) : undefined;
+	const noteBody = it.toolName === "notes_agent_set" ? agentNoteBody(it) : undefined;
 	const send = toolFamily(it.toolName ?? "") === "message";
 	const sendReply = send ? delegateSendResponse(it) : undefined;
 	const sendEarlierReplies = send ? delegateSendEarlierResponses(it) : [];
 	const sendWaitIgnored = send ? delegateSendWaitIgnoredReason(it) : undefined;
+	const action = housekeepingAction(it.toolName ?? "", it);
 	return {
 		description: activityDescription(it),
 		arguments: it.argumentsJSON,
@@ -711,9 +730,11 @@ export function activityDetail(it: ItemModel): ActivityDetail {
 		endedAtMs: end,
 		...(tasks ? { tasks } : {}),
 		...(watchEvidence !== undefined ? { watchEvidence } : {}),
+		...(noteBody !== undefined ? { agentNote: noteBody } : {}),
 		...(sendReply !== undefined ? { sendReply } : {}),
 		...(sendEarlierReplies.length > 0 ? { sendEarlierReplies } : {}),
 		...(sendWaitIgnored !== undefined ? { sendWaitIgnored } : {}),
+		...(action !== undefined ? { action } : {}),
 	};
 }
 
@@ -1508,6 +1529,7 @@ function truncateActivityDetail(detail: ActivityDetail, bound: BoundText): Activ
 			})
 		: detail.sendEarlierReplies;
 	const sendWaitIgnored = detail.sendWaitIgnored ? bound(detail.sendWaitIgnored) : detail.sendWaitIgnored;
+	const action = detail.action ? bound(detail.action) : detail.action;
 	// Nothing was cut: hand back the source detail so a settled row keeps its
 	// identity across publishes (see truncateItem).
 	if (
@@ -1520,7 +1542,8 @@ function truncateActivityDetail(detail: ActivityDetail, bound: BoundText): Activ
 		watchEvidence === detail.watchEvidence &&
 		sendReply === detail.sendReply &&
 		sendEarlierReplies === detail.sendEarlierReplies &&
-		sendWaitIgnored === detail.sendWaitIgnored
+		sendWaitIgnored === detail.sendWaitIgnored &&
+		action === detail.action
 	) {
 		return detail;
 	}
@@ -1536,6 +1559,7 @@ function truncateActivityDetail(detail: ActivityDetail, bound: BoundText): Activ
 		sendReply,
 		sendEarlierReplies,
 		sendWaitIgnored,
+		action,
 	};
 }
 

@@ -477,6 +477,8 @@ describe("a step's evidence", () => {
 			sendReply: "Yes, drain ordering is safe.",
 			sendEarlierReplies: [{ text: "The first pass found the race.", status: "completed" }],
 			sendWaitIgnored: "delegate is already running",
+			action: "updated its note",
+			agentNote: { known: true, note: "Drain first.", output: "Agent note recorded." },
 		};
 		const full: Run = { kind: "run", id: "run:full", turnId: "t1", steps: [{ ...step("f", "job_watch", {}), detail }] };
 		render(<RunRow run={full} live={false} expanded onToggle={() => {}} hubId="hub-1" sessionRef="ref-full" />);

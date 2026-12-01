@@ -2,6 +2,7 @@ package sshconn
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -75,6 +76,38 @@ func TestPathConsumerBytes(t *testing.T) {
 			got, err := tc.read()
 			if err != nil || got != tc.want {
 				t.Fatalf("path=%q err=%v want=%q", got, err, tc.want)
+			}
+		})
+	}
+	dangling := filepath.Join(home, ".local", "bin", "dangling")
+	if err := os.Symlink(filepath.Join(root, "vanished"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	loopA := filepath.Join(root, "loop-a")
+	loopB := filepath.Join(root, "loop-b")
+	if err := os.Symlink(loopB, loopA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loopA, loopB); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name        string
+		target      string
+		wantMissing bool
+	}{
+		{"missing-regular-file", filepath.Join(home, "missing-evener"), true},
+		{"dangling-symlink", dangling, true},
+		{"tilde-dangling-symlink", "~/.local/bin/dangling", true},
+		{"symlink-cycle", loopA, false},
+	} {
+		t.Run("remote-missing-"+tc.name, func(t *testing.T) {
+			_, err := m.resolveRemotePath(t.Context(), host, tc.target)
+			if err == nil {
+				t.Fatalf("resolveRemotePath(%q) succeeded, want error", tc.target)
+			}
+			if errors.Is(err, ErrRemotePathMissing) != tc.wantMissing {
+				t.Fatalf("resolveRemotePath(%q) err = %v, want ErrRemotePathMissing=%v", tc.target, err, tc.wantMissing)
 			}
 		})
 	}

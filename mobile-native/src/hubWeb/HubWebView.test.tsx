@@ -1036,6 +1036,78 @@ it("streams a file-bearing share in chunks and completes it only after placement
 	act(() => tree.unmount());
 });
 
+it("streams a file-bearing share again for a different conversation and once there", async () => {
+	const profile = { id: "desk", name: "Desk", origin: "https://desk.example" };
+	const staged = {
+		id: "retargeted-files",
+		hubId: profile.id,
+		path: "/s/local%3Aone",
+		text: "shared-sentinel",
+		createdAt: new Date(1).toISOString(),
+		files: [{ relPath: "share-files/retargeted-files/a.txt", name: "a.txt", mediaType: "text/plain", size: 3 }],
+	};
+	const port = sharePort([staged], { "share-files/retargeted-files/a.txt": "aGk=" });
+	const onSharePlaced = vi.fn();
+	const postMessage = vi.fn();
+	const workspace = (path: string) => (
+		<HubWebView
+			profile={profile}
+			token=""
+			initialPath={path}
+			onPath={vi.fn()}
+			onHubMenu={vi.fn()}
+			share={{ ...staged, path }}
+			onSharePlaced={onSharePlaced}
+			sharePort={port}
+		/>
+	);
+	const tree = render(workspace(staged.path), {
+		createNodeMock: (node) => (node.type === "WebView" ? { postMessage } : null),
+	});
+	const view = () => tree.root.findByType("WebView" as never);
+	const message = (data: object, path: string) =>
+		act(() => view().props.onMessage({ nativeEvent: { url: profile.origin + path, data: JSON.stringify(data) } }));
+	const frames = () => postMessage.mock.calls.map(([raw]) => JSON.parse(raw));
+	const begins = () => frames().filter((frame) => frame.type === "shareBegin");
+
+	message({ type: "ready", capabilities: ["incomingShare", "incomingShareFiles"] }, staged.path);
+	message({ type: "shareTarget", path: staged.path }, staged.path);
+	await settle();
+	expect(begins()).toEqual([{ type: "shareBegin", path: staged.path, id: staged.id, text: staged.text, fileCount: 1 }]);
+
+	// The person leaves the staged conversation unsent, which is what keeps a
+	// file share unacknowledged. iOS offers the still-pending share again in
+	// this document, and they pick another conversation instead.
+	const conversation = "/s/local%3Atwo";
+	act(() => tree.update(workspace(conversation)));
+	message({ type: "shareTarget", path: conversation }, conversation);
+	await settle();
+	expect(begins().map((frame) => frame.path)).toEqual([staged.path, conversation]);
+	expect(frames()).toContainEqual({ type: "shareCommit", path: conversation, id: staged.id });
+
+	// A repeat delivery of that share to the conversation it already reached
+	// still needs no second stream.
+	message({ type: "shareTarget", path: null, from: conversation }, conversation);
+	message({ type: "shareTarget", path: conversation }, conversation);
+	await settle();
+	expect(begins()).toHaveLength(2);
+
+	// Placing it in the second conversation retires only that delivery: the
+	// first conversation keeps its files and needs no second stream.
+	message({ type: "sharePlaced", path: conversation, id: staged.id }, conversation);
+	await settle();
+	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(staged.id);
+	message({ type: "shareTarget", path: null, from: conversation }, conversation);
+	message({ type: "shareTarget", path: conversation }, conversation);
+	await settle();
+	expect(begins()).toHaveLength(3);
+	message({ type: "shareTarget", path: null, from: staged.path }, staged.path);
+	message({ type: "shareTarget", path: staged.path }, staged.path);
+	await settle();
+	expect(begins()).toHaveLength(3);
+	act(() => tree.unmount());
+});
+
 it("leaves a file-bearing share pending on a hub without file support and still delivers text", async () => {
 	const profile = { id: "desk", name: "Desk", origin: "https://desk.example" };
 	const share = {

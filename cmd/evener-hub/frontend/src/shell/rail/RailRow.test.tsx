@@ -33,6 +33,7 @@ import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../acti
 import { registerPaneForTests } from "../paneRegistry";
 import { MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
+import { railUnreadClassifier } from "./liveBands";
 import {
   watchGloss as domainWatchGloss,
   RailFlatContext,
@@ -42,15 +43,16 @@ import {
   watchDurationLabel,
 } from "./RailRow";
 import railStyles from "./RailRow.module.css";
-import type {
-  BandRailNode,
-  HostRailNode,
-  LoadingRailNode,
-  OverflowRailNode,
-  ProjectRailNode,
-  RailProject,
-  RailSession,
-  SessionRailNode,
+import {
+  type BandRailNode,
+  type HostRailNode,
+  type LoadingRailNode,
+  type OverflowRailNode,
+  type ProjectRailNode,
+  type RailProject,
+  type RailSession,
+  type SessionRailNode,
+  sessionNodes,
 } from "./railNodes";
 import { RailTickProvider } from "./railNow";
 import { RailRenderObserver } from "./railRenderObserver";
@@ -1122,7 +1124,10 @@ describe("compact session status", () => {
   });
 });
 
-function detailedThread(ref: string): ThreadReadResponse {
+function detailedThread(
+  ref: string,
+  notes: { humanNote?: string; agentNote?: string; sharedNotes?: boolean } = {},
+): ThreadReadResponse {
   const read = activityDetailsThread(ref);
   return {
     thread: {
@@ -1130,6 +1135,9 @@ function detailedThread(ref: string): ThreadReadResponse {
       gitInfo: { ...read.thread.gitInfo, originUrl: "git@github.com:source-owner/session-repo.git" },
       evener: {
         ...read.thread.evener,
+        capabilities: { ...read.thread.evener.capabilities, sharedNotes: notes.sharedNotes ?? true },
+        humanNote: notes.humanNote ?? "ship the rail change\nthen the card",
+        agentNote: notes.agentNote ?? "bold titles landed",
         goal: { objective: "Ship the session hover card", status: "active", iterations: 1 },
         manager: true,
         reasoningEffort: "high",
@@ -1217,7 +1225,8 @@ describe("session context card hydration", () => {
   test("hovering an unopened session reads metadata via evener/thread/metadata/read without subscribing or touching threadsStore", async () => {
     const ref = "local:a";
     const client = new FakeClient();
-    client.on("evener/thread/metadata/read", ({ ref: readRef }) => detailedThread(readRef));
+    // One note preview keeps the full usage rows this test reads.
+    client.on("evener/thread/metadata/read", ({ ref: readRef }) => detailedThread(readRef, { agentNote: "" }));
     client.on("evener/git/head", () => switchedCheckout);
     connectionStore.setState({ state: "ready", client });
     renderRow({ tasks: { total: 2, done: 1 } });
@@ -1332,7 +1341,9 @@ describe("session context card hydration", () => {
     const client = new FakeClient();
     client.on("evener/git/head", () => switchedCheckout);
     connectionStore.setState({ state: "ready", client });
-    threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
+    threadsStore.setState({
+      threads: new Map([[ref, hydrateThread(detailedThread(ref, { agentNote: "" }), ref, Date.now())]]),
+    });
     renderRow({ tasks: { total: 2, done: 1 } });
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
@@ -1462,6 +1473,7 @@ describe("session context card hydration", () => {
       threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
       renderRow({
         project: "prime-radiant",
+        pin_section_id: "sec_1",
         updated_at: minutesAgo(3),
         tasks: { total: 4, done: 2, current_id: 3, current: "Keep hover card inside 500px" },
       });
@@ -1474,13 +1486,18 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("rail-context-current-task").textContent).toContain(
         "Keep hover card inside 500px",
       );
-      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
-      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
-      expect(within(panel).getByTestId("session-details-repo").textContent).toBe("source-owner/session-repo");
       expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
       expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
       expect(within(panel).getByTestId("session-details-updated").textContent?.match(/\d+/g)).toEqual(["3"]);
+      expect(within(panel).getByRole("region", { name: "Notes" })).toBeTruthy();
 
+      // Workspace identity and pin placement are machine details: they drop at
+      // the short rung with the rest of the family, while the title, state,
+      // goal, notes, and Updated stay in the card.
+      expect(within(panel).queryByText("prime-radiant")).toBeNull();
+      expect(within(panel).queryByText("Pinned")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-repo")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-branch")).toBeNull();
       // Secondary accounting and deep identity stay in Overview About on short viewports.
       expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
       expect(within(panel).queryByTestId("session-details-tokens")).toBeNull();
@@ -1495,13 +1512,14 @@ describe("session context card hydration", () => {
   });
 
   test("a landscape phone viewport keeps an enriched card to title, status, context ring, and core facts", () => {
-    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY]);
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY, MOBILE_QUERY]);
     try {
       const ref = "local:a";
       threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
       renderRow({
         state: "active",
         project: "prime-radiant",
+        pin_section_id: "sec_1",
         updated_at: minutesAgo(3),
         running_job_count: 1,
         running_job_intent: "Running short-viewport browser checks",
@@ -1521,20 +1539,152 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
       expect(within(panel).getByTestId("session-details-updated").textContent?.match(/\d+/g)).toEqual(["3"]);
 
-      // Goal, Activity grid, secondary workspace/pin rows, and deep accounting
-      // stay in Overview About on tight viewports so full titles remain unclipped.
+      // Goal, Activity grid, project and pin placement, and deep accounting
+      // stay in Overview About on tight viewports so full titles remain
+      // unclipped; Branch stays in the card.
       expect(within(panel).queryByText("prime-radiant")).toBeNull();
+      expect(within(panel).queryByText("Pinned")).toBeNull();
       expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-detail")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-jobs")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-tasks")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-current-task")).toBeNull();
+      expect(within(panel).queryByRole("region", { name: "Notes" })).toBeNull();
       expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
       expect(within(panel).queryByTestId("session-details-cwd")).toBeNull();
       expect(within(panel).queryByTestId("session-details-id")).toBeNull();
     } finally {
       restoreViewport();
     }
+  });
+
+  test("a short phone drawer keeps the workspace and pin rows a short desktop card trims", () => {
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY, MOBILE_QUERY]);
+    try {
+      const ref = "local:a";
+      threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
+      renderRow({ project: "prime-radiant", pin_section_id: "sec_1", updated_at: minutesAgo(3) });
+
+      const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+      // A phone drawer is short at its normal shape, so its card keeps the
+      // workspace facts and pin placement a short desktop card drops for room.
+      expect(within(panel).getByTestId("session-details-repo").textContent).toBe("source-owner/session-repo");
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
+      expect(within(panel).getByText("Client")).toBeTruthy();
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  test("a short desktop card with no note preview keeps the project, pinned, and branch rows", () => {
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY]);
+    try {
+      const ref = "local:a";
+      threadsStore.setState({
+        threads: new Map([
+          [ref, hydrateThread(detailedThread(ref, { humanNote: "", agentNote: "" }), ref, Date.now())],
+        ]),
+      });
+      renderRow({ project: "prime-radiant", pin_section_id: "sec_1", updated_at: minutesAgo(3) });
+
+      const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+      // With nothing to preview, the card keeps the project-location rows.
+      expect(within(panel).getByTestId("session-details-repo").textContent).toBe("source-owner/session-repo");
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
+      expect(within(panel).getByText("Client")).toBeTruthy();
+      expect(within(panel).queryByRole("region", { name: "Notes" })).toBeNull();
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  test("a tight desktop card keeps its branch row", () => {
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY]);
+    try {
+      const ref = "local:a";
+      threadsStore.setState({
+        threads: new Map([
+          [ref, hydrateThread(detailedThread(ref, { humanNote: "", agentNote: "" }), ref, Date.now())],
+        ]),
+      });
+      renderRow({ project: "prime-radiant", pin_section_id: "sec_1", updated_at: minutesAgo(3) });
+
+      const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+      // The very-short card trades goal, detail and progress for room while
+      // keeping the Git pair.
+      expect(within(panel).getByTestId("session-details-repo").textContent).toBe("source-owner/session-repo");
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).queryByText("prime-radiant")).toBeNull();
+      expect(within(panel).queryByText("Pinned")).toBeNull();
+    } finally {
+      restoreViewport();
+    }
+  });
+});
+
+describe("session context card notes", () => {
+  async function hoverHydratedCard(thread: (ref: string) => ThreadReadResponse) {
+    const client = new FakeClient();
+    client.on("evener/thread/metadata/read", ({ ref }) => thread(ref));
+    connectionStore.setState({ state: "ready", client });
+    renderRow();
+    const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+    await waitFor(() => expect(within(panel).getByTestId("session-details-goal")).toBeTruthy());
+    return panel;
+  }
+
+  test("the hover card lists the human and agent notes", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref));
+
+    const notes = within(panel).getByRole("region", { name: "Notes" });
+    const humanNote = within(notes).getByTestId("rail-context-human-note");
+    expect(humanNote.textContent).toContain("ship the rail change");
+    expect(humanNote.textContent).toContain("then the card");
+    expect(within(notes).getByTestId("rail-context-agent-note").textContent).toContain("bold titles landed");
+  });
+
+  test("a session without the shared-notes capability shows no notes group", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref, { sharedNotes: false }));
+
+    expect(within(panel).queryByRole("region", { name: "Notes" })).toBeNull();
+  });
+
+  test("blank notes drop the group", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref, { humanNote: "  \n", agentNote: "\t " }));
+
+    expect(within(panel).queryByRole("region", { name: "Notes" })).toBeNull();
+  });
+
+  test("an agent-only note renders one row", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref, { humanNote: "" }));
+
+    const notes = within(panel).getByRole("region", { name: "Notes" });
+    expect(within(notes).getByTestId("rail-context-agent-note")).toBeTruthy();
+    expect(within(notes).queryByTestId("rail-context-human-note")).toBeNull();
+  });
+
+  test("both note previews compact the usage group to its summary line", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref));
+
+    // Two previews are the card's densest addition, so the usage group drops
+    // its full metric rows and keeps the context line.
+    const usage = within(panel).getByRole("region", { name: "Usage" });
+    expect(within(usage).getByTestId("session-details-context")).toBeTruthy();
+    expect(within(usage).queryByTestId("session-details-cost")).toBeNull();
+    expect(within(usage).queryByTestId("session-details-tokens")).toBeNull();
+    expect(within(usage).queryByTestId("session-details-work-time")).toBeNull();
+    expect(within(usage).queryByTestId("session-details-failed-tool-calls")).toBeNull();
+    expect(within(usage).queryByTestId("session-details-queue")).toBeNull();
+  });
+
+  test("a single note preview leaves the full usage rows in the card", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref, { agentNote: "" }));
+
+    const usage = within(panel).getByRole("region", { name: "Usage" });
+    expect(within(usage).getByTestId("session-details-cost").textContent).toBe("~$1.00");
+    expect(within(usage).getByTestId("session-details-tokens")).toBeTruthy();
   });
 });
 
@@ -1702,6 +1852,57 @@ describe("row alignment", () => {
 
   test("the title's block presentation comes from HoverCard, not a rail-side reach-in", () => {
     expect(RAIL_CSS).not.toMatch(/\.sessionTitle(?![A-Za-z])/);
+  });
+});
+
+describe("unread title weight (RailRow.module.css)", () => {
+  // jsdom evaluates no cascade, so these source assertions pin the weight
+  // ladder itself: unread sits one rung above the row's baseline - semibold on
+  // Compact, bold wherever the row's own baseline is already semibold.
+  test("an unread title steps the regular baseline to semibold", () => {
+    expect(topRuleBlock(RAIL_CSS, '.sessionTitleButton[data-unread="true"]')).toContain(
+      "font-weight: var(--font-weight-semibold)",
+    );
+  });
+
+  test("an unread title on a flat row steps the semibold baseline to bold", () => {
+    expect(topRuleBlock(RAIL_CSS, '.flatSession .sessionTitleButton[data-unread="true"]')).toContain(
+      "font-weight: var(--font-weight-bold)",
+    );
+  });
+
+  test("an unread title on the phone/tablet rail steps the semibold baseline to bold", () => {
+    // RailRow.module.css carries two max-width: 899px blocks and mediaBlock
+    // returns the first; the weight ladder lives in the later one.
+    const at = RAIL_CSS.lastIndexOf("@media (max-width: 899px)");
+    expect(at).toBeGreaterThanOrEqual(0);
+    const phoneBlock = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", at));
+    expect(nestedRuleBlock(phoneBlock, '.railRow .sessionTitleButton[data-unread="true"]')).toContain(
+      "font-weight: var(--font-weight-bold)",
+    );
+  });
+
+  test("an unread title inside a selected row steps the selected semibold baseline to bold", () => {
+    // Selection already prints semibold on the row, so the rule must demand
+    // both the selected ARIA state and the unread attribute: a read selected
+    // row keeps the selectable-row recipe's semibold, and an unread
+    // unselected row keeps the base semibold rung.
+    const selectedUnread = topRuleBlock(
+      RAIL_CSS,
+      ':is([aria-selected="true"], [aria-current]:not([aria-current="false"])) .sessionTitleButton[data-unread="true"]',
+    );
+    expect(selectedUnread).toContain("font-weight: var(--font-weight-bold)");
+  });
+});
+
+describe("flat session actions (RailRow.module.css)", () => {
+  // A Three-lines row keeps its menu visible at rest on every surface,
+  // matching the phone drawer; hover never gates it. jsdom evaluates no
+  // cascade, so the pin is on the source.
+  test("a flat session row keeps its actions visible without hover", () => {
+    const flatActions = topRuleBlock(RAIL_CSS, ".railRow.flatSession .actions");
+    expect(flatActions).toContain("opacity: 1");
+    expect(flatActions).toContain("visibility: visible");
   });
 });
 
@@ -3277,34 +3478,98 @@ describe("host group row", () => {
   });
 });
 
-// The unread marker is a read signal, not a status: a session can need you with
-// nothing new to read, or carry new replies that need nothing from you.
-describe("unread marker", () => {
-  test("an unread session leads its age with the marker in both Compact and Three lines", () => {
+// A section row built the way Rail builds one: the shared rule's verdict is
+// stamped on the node, not read from a context at render time.
+function sharedRuleSectionNode(session: RailSession): SessionRailNode {
+  const classify = railUnreadClassifier([], () => false);
+  const [node] = sessionNodes([session], (row) => classify(row).unseen === true);
+  if (!node) throw new Error("sessionNodes returned no row");
+  return node;
+}
+
+// Unread is a read signal, not a status: a session can need you with nothing
+// new to read, or carry new replies that need nothing from you. The title's
+// weight carries it; the row has no glyph of its own.
+describe("unread title", () => {
+  test("an unread session renders a semibold title instead of a dot in Compact and flat", () => {
     const node = sessionRailNode(apiNode({ updated_at: new Date(Date.now() - 60_000).toISOString() }), {
       unseen: true,
     });
     const { rerender } = render(<RailRow node={node} info={info()} actions={actions()} />);
-    const compactUnread = screen.getByTestId("rail-row-unread");
-    const compactAge = screen.getByTestId("rail-row-time");
-    expect(Boolean(compactUnread.compareDocumentPosition(compactAge) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const compactTitle = screen.getByTestId("rail-row-title");
+    expect(compactTitle.getAttribute("data-unread")).toBe("true");
+    expect(within(compactTitle).getByTestId("rail-row-unread-label")).toBeTruthy();
+    expect(screen.queryByTestId("rail-row-unread")).toBeNull();
 
     rerender(
       <RailFlatContext.Provider value={true}>
         <RailRow node={node} info={info()} actions={actions()} />
       </RailFlatContext.Provider>,
     );
-    const flatUnread = screen.getByTestId("rail-row-unread");
-    const flatAge = screen.getByTestId("rail-row-time");
-    expect(Boolean(flatUnread.compareDocumentPosition(flatAge) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-  });
-
-  test("a session with nothing new to read shows no marker", () => {
-    render(<RailRow node={sessionRailNode(apiNode())} info={info()} actions={actions()} />);
+    const flatTitle = screen.getByTestId("rail-row-title");
+    expect(flatTitle.getAttribute("data-unread")).toBe("true");
+    expect(within(flatTitle).getByTestId("rail-row-unread-label")).toBeTruthy();
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+    // A stacked row keeps the hidden label inside its one title span, so the
+    // label adds no grid track (and no gap) to the title button's layout.
+    const titleSpan = flatTitle.querySelector<HTMLElement>(`:scope > span.${railStyles.label}`);
+    expect(titleSpan).not.toBeNull();
+    expect(within(titleSpan as HTMLElement).getByTestId("rail-row-unread-label")).toBeTruthy();
+    expect(flatTitle.querySelector(':scope > [data-testid="rail-row-unread-label"]')).toBeNull();
   });
 
-  test("a row that needs you but has been read shows the needs-you dot and no unread marker", () => {
+  // The hidden label joins the title button's content, so its accessible name
+  // needs an explicit space between the two parts; without one a screen
+  // reader runs them together as a single word.
+  test("names the unread label apart from the title in Compact and flat", () => {
+    const node = sessionRailNode(apiNode({ updated_at: new Date(Date.now() - 60_000).toISOString() }), {
+      unseen: true,
+    });
+    const { rerender } = render(<RailRow node={node} info={info()} actions={actions()} />);
+    const compactTitle = screen.getByTestId("rail-row-title");
+    const compactLabel = within(compactTitle).getByTestId("rail-row-unread-label");
+    expect(accessibleName(compactTitle)).toContain(`${node.session.title} ${compactLabel.textContent?.trim()}`);
+
+    rerender(
+      <RailFlatContext.Provider value={true}>
+        <RailRow node={node} info={info()} actions={actions()} />
+      </RailFlatContext.Provider>,
+    );
+    const flatTitle = screen.getByTestId("rail-row-title");
+    const flatLabel = within(flatTitle).getByTestId("rail-row-unread-label");
+    expect(accessibleName(flatTitle)).toContain(`${node.session.title} ${flatLabel.textContent?.trim()}`);
+  });
+
+  test("a session with nothing new to read shows no unread title", () => {
+    const node = sessionRailNode(apiNode());
+    const { rerender } = render(<RailRow node={node} info={info()} actions={actions()} />);
+    const compactTitle = screen.getByTestId("rail-row-title");
+    expect(compactTitle.hasAttribute("data-unread")).toBe(false);
+    expect(within(compactTitle).queryByTestId("rail-row-unread-label")).toBeNull();
+    expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+    // A read row carries no label, so it carries no separator either: the
+    // button's own text nodes are exactly the title, with no space left over
+    // for text extraction to pick up.
+    const ownText = Array.from(compactTitle.childNodes)
+      .filter((child) => child.nodeType === Node.TEXT_NODE)
+      .map((child) => child.textContent)
+      .join("");
+    expect(ownText).toBe(node.session.title);
+
+    rerender(
+      <RailFlatContext.Provider value={true}>
+        <RailRow node={node} info={info()} actions={actions()} />
+      </RailFlatContext.Provider>,
+    );
+    const flatTitle = screen.getByTestId("rail-row-title");
+    expect(flatTitle.hasAttribute("data-unread")).toBe(false);
+    expect(within(flatTitle).queryByTestId("rail-row-unread-label")).toBeNull();
+    expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+    const flatTitleSpan = flatTitle.querySelector<HTMLElement>(`:scope > span.${railStyles.label}`);
+    expect(flatTitleSpan?.textContent).toBe(node.session.title);
+  });
+
+  test("a row that needs you but has been read shows the needs-you dot and no unread title", () => {
     render(
       <RailRow
         node={sessionRailNode(apiNode({ state: "awaiting", ask_pending: true }))}
@@ -3312,11 +3577,11 @@ describe("unread marker", () => {
         actions={actions()}
       />,
     );
-    expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+    expect(screen.getByTestId("rail-row-title").hasAttribute("data-unread")).toBe(false);
     expect(within(screen.getByTestId("rail-row-signal")).getByRole("img", { name: "Needs you" })).toBeTruthy();
   });
 
-  test("a finished row with new replies shows the unread marker and no status dot", () => {
+  test("a finished row with new replies shows the unread title and no status dot", () => {
     render(
       <RailRow
         node={sessionRailNode(apiNode({ state: "idle" }), { unseen: true })}
@@ -3324,8 +3589,42 @@ describe("unread marker", () => {
         actions={actions()}
       />,
     );
-    expect(screen.getByTestId("rail-row-unread")).toBeTruthy();
+    expect(screen.getByTestId("rail-row-title").getAttribute("data-unread")).toBe("true");
     expect(screen.queryByTestId("rail-row-signal")).toBeNull();
+  });
+
+  test("a section row the shared rule reads as unread bolds too", () => {
+    // No Live stamp on the node: only the shared rule's verdict can mark this
+    // row, so the node the section builders hand over has to carry it.
+    const node = sharedRuleSectionNode(
+      apiNode({ state: "idle", turn_ended_at: new Date(Date.now() - 60_000).toISOString() }),
+    );
+    render(<RailRow node={node} info={info()} actions={actions()} />);
+    expect(screen.getByTestId("rail-row-title").getAttribute("data-unread")).toBe("true");
+  });
+
+  test("the shared rule never bolds archived, dormant, or working-without-turn-end rows", () => {
+    const classify = railUnreadClassifier([], () => false);
+    const nodes = sessionNodes(
+      [
+        apiNode({ row_id: "project:p1:local:archived", ref: "local:archived", archived: true }),
+        apiNode({ row_id: "project:p1:local:dormant", ref: "local:dormant", dormant: true }),
+        apiNode({ row_id: "project:p1:local:active", ref: "local:active", state: "active" }),
+      ],
+      (row) => classify(row).unseen === true,
+    );
+    const { container } = render(
+      nodes.map((node) => <RailRow key={node.id} node={node} info={info()} actions={actions()} />),
+    );
+    for (const node of nodes) {
+      const row = container.querySelector(`[data-session-ref="${node.session.ref}"]`);
+      expect(row).not.toBeNull();
+      expect(
+        within(row as HTMLElement)
+          .getByTestId("rail-row-title")
+          .hasAttribute("data-unread"),
+      ).toBe(false);
+    }
   });
 });
 

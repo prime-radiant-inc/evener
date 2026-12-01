@@ -19,11 +19,12 @@
 // here.
 
 import type { ItemModel } from "./model";
+import { isPlainObject } from "./plainObject";
 import type { StepWords } from "./stepWords";
-import { capitalized, parseArgs, str } from "./toolCallText";
+import { capitalized, nonblank, parseArgs, str } from "./toolCallText";
 
 /** The parts of a housekeeping step its words read. */
-export type HousekeepingStep = Pick<ItemModel, "argumentsJSON" | "output">;
+export type HousekeepingStep = Pick<ItemModel, "argumentsJSON" | "output" | "error" | "raw">;
 
 type StepArgs = Pick<HousekeepingStep, "argumentsJSON">;
 
@@ -36,15 +37,81 @@ interface HousekeepingTool {
   action: string;
   actionFor?: (step: HousekeepingStep) => string | undefined;
   words: (step: HousekeepingStep, did: string) => StepWords;
-  progress: (step: StepArgs) => string;
+  progress: (step: HousekeepingStep, action: string) => string;
 }
 
-// Whether a notes_agent_set call cleared the note: an empty note. Only
-// arguments that are here can say so; a step without them (a summary-only
-// row, or a running call the hub sent none for) reads as the tool's usual
-// action, in its step, run and running lines alike.
-const noteCleared = (step: StepArgs) =>
-  step.argumentsJSON !== undefined && (str(parseArgs(step.argumentsJSON), "note") ?? "").trim() === "";
+/**
+ * The agent's stored whiteboard a notes result carries: the State
+ * (`{"agentNote": stored}` from notes_agent_set and notes_read,
+ * agent/session_tools_notes.go), which is also the value the Notes panel shows.
+ */
+function storedAgentNote(raw: unknown): string | undefined {
+  return isPlainObject(raw) ? str(raw, "agentNote") : undefined;
+}
+
+/**
+ * The note a notes_agent_set call left, when its row can say: the stored
+ * whiteboard its result carried, else the `note` it asked to store. Undefined
+ * for a call that failed (it stored nothing) and for a row that carries
+ * neither, so a rejected or wrong-typed `note` never reads as a clear.
+ */
+export function noteLeft(step: Pick<ItemModel, "argumentsJSON" | "error" | "raw">): string | undefined {
+  if (step.error !== undefined) return undefined;
+  const stored = storedAgentNote(step.raw);
+  if (stored !== undefined) return stored;
+  return step.argumentsJSON === undefined ? undefined : str(parseArgs(step.argumentsJSON), "note");
+}
+
+const CLEARED_NOTE = "cleared its note";
+
+// Whether a notes_agent_set call cleared the note: the note it left is blank.
+// A row that can't say (see noteLeft) reads as the tool's usual action, in its
+// step, run and running lines alike.
+const noteCleared = (step: HousekeepingStep) => {
+  const note = noteLeft(step);
+  return note !== undefined && nonblank(note) === undefined;
+};
+
+// The confirmation a notes_agent_set step's body paints. The routine
+// confirmation repeats what a shown note says, so a known note hides it. The
+// registry appends its repetition nudge after a blank line when the agent
+// makes the same call again (agent/internal/tool/breaker.go's
+// appendIntervention); that diagnostic stays painted, since it says something
+// the note does not.
+function paintedConfirmation(output: string | undefined, noteKnown: boolean): string | undefined {
+  if (output === undefined || output === "") return undefined;
+  if (!noteKnown) return output;
+  const cut = output.indexOf("\n\n");
+  if (cut < 0) return undefined;
+  return output.slice(cut + 2).trim() || undefined;
+}
+
+/**
+ * What a notes_agent_set step's body shows: the note the call left, as
+ * written, when it has text, and the tool's confirmation only when the body
+ * does not already show the note. Both clients read this one decision (the
+ * web's NotesAgentSetBody and the phone's step evidence), so the two bodies
+ * cannot tell different stories.
+ */
+export interface AgentNoteBody {
+  /** Whether the call's note is known at all; a cleared note is known. */
+  known: boolean;
+  /** The note the call left, as written, when it has text. */
+  note?: string;
+  /** The confirmation to paint; absent when the note itself is shown. */
+  output?: string;
+}
+
+/** What a notes_agent_set step's body shows, from the step's note, arguments and output. */
+export function agentNoteBody(step: HousekeepingStep): AgentNoteBody {
+  const left = noteLeft(step);
+  const known = left !== undefined;
+  return {
+    known,
+    note: nonblank(left),
+    output: paintedConfirmation(step.output, known),
+  };
+}
 
 // A link is named by its label, else its URL.
 const linkName = (step: StepArgs) => {
@@ -58,19 +125,28 @@ const goalStatus = (step: StepArgs) => {
   return status === "complete" || status === "blocked" ? status : undefined;
 };
 
+// The note a compact_context call passed for key, as its schema declares it:
+// the string it sent; "" for an absent or null argument, the zero value the
+// tool reads; and undefined for anything else, which is a value the registry
+// rejected before the tool ran, so the call cleared nothing.
+const compactNoteArg = (args: Record<string, unknown>, key: string): string | undefined => {
+  const value = args[key];
+  return value === undefined || value === null ? "" : str(args, key);
+};
+
 // Whether a compact_context call only clears its note, as the tool decides it
 // before it prints anything: an empty note, no compaction instructions, and no
 // reload_skills selection (absent or null; any other value, an empty array
-// included, asks for a compaction). As with noteCleared, only arguments that
-// are here can say so.
-const onlyClearsNote = (step: StepArgs) => {
-  if (step.argumentsJSON === undefined) return false;
+// included, asks for a compaction). As with noteCleared, a row that cannot say
+// (no arguments, a wrong-typed note, or a call that failed) reads as the tool's
+// usual action. The tool compares notes with "", not with blank, so a
+// whitespace-only note still asks for a compaction.
+const onlyClearsNote = (step: HousekeepingStep) => {
+  if (step.error !== undefined || step.argumentsJSON === undefined) return false;
   const args = parseArgs(step.argumentsJSON);
-  return (
-    (str(args, "note_to_self") ?? "") === "" &&
-    (str(args, "compaction_instructions") ?? "") === "" &&
-    (args.reload_skills ?? null) === null
-  );
+  const note = compactNoteArg(args, "note_to_self");
+  const instructions = compactNoteArg(args, "compaction_instructions");
+  return note === "" && instructions === "" && (args.reload_skills ?? null) === null;
 };
 
 // Whether a compact_context call only cleared its note: what the tool
@@ -92,9 +168,9 @@ const selectorOf = (step: StepArgs) => str(parseArgs(step.argumentsJSON), "selec
 const HOUSEKEEPING: Record<string, HousekeepingTool> = {
   notes_agent_set: {
     action: "updated its note",
-    actionFor: (step) => (noteCleared(step) ? "cleared its note" : undefined),
+    actionFor: (step) => (noteCleared(step) ? CLEARED_NOTE : undefined),
     words: (_step, did) => ({ verb: did }),
-    progress: (step) => (noteCleared(step) ? "Clearing its note" : "Updating its note"),
+    progress: (_step, action) => (action === CLEARED_NOTE ? "Clearing its note" : "Updating its note"),
   },
   notes_read: {
     action: "read the session notes",
@@ -196,6 +272,7 @@ export function housekeepingWords(step: Pick<ItemModel, "toolName"> & Housekeepi
 }
 
 /** What a running housekeeping step is doing; undefined for any other tool. */
-export function housekeepingProgress(step: Pick<ItemModel, "toolName" | "argumentsJSON">): string | undefined {
-  return housekeepingTool(step.toolName)?.progress(step);
+export function housekeepingProgress(step: Pick<ItemModel, "toolName"> & HousekeepingStep): string | undefined {
+  const tool = housekeepingTool(step.toolName);
+  return tool?.progress(step, actionOf(tool, step));
 }

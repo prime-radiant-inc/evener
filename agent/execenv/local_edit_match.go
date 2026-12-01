@@ -141,8 +141,16 @@ func findFuzzyMatchSpans(content, oldString string, replaceAll bool, maxSpans in
 // findBlankTolerantMatchSpan is the last-resort unique-match fallback when
 // exact and fixed-window fuzzy matching find nothing. It streams content in
 // O(len(patNonBlank)) memory, skipping blank lines between non-blank lines;
-// boundary blank lines in oldLines disable it.
+// boundary blank lines in oldLines disable it. A single trailing line
+// terminator is not a boundary blank line: it is matched (and required in the
+// file) as part of the span. It runs only in single-match mode and returns at
+// most one span.
 func findBlankTolerantMatchSpan(content string, oldLines []string, maxSpans int) (spans []byteSpan, ambigLines []int, limitExceeded bool) {
+	terminator := false
+	if n := len(oldLines); n > 1 && oldLines[n-1] == "" {
+		terminator = true
+		oldLines = oldLines[:n-1]
+	}
 	if len(oldLines) < 2 || normalizeWS(oldLines[0]) == "" || normalizeWS(oldLines[len(oldLines)-1]) == "" {
 		return nil, nil, false
 	}
@@ -181,13 +189,20 @@ func findBlankTolerantMatchSpan(content string, oldLines []string, maxSpans int)
 			}
 		}
 		first, last := ring[head], ring[(head+m-1)%m]
+		if terminator && (last.end >= len(content) || content[last.end] != '\n') {
+			return false
+		}
 		if len(spans) == 0 {
 			if maxSpans < 1 {
 				limitExceeded = true
 				return true
 			}
 			firstLine = first.lineNo
-			spans = []byteSpan{{start: first.start, end: last.end}}
+			end := last.end
+			if terminator {
+				end++
+			}
+			spans = []byteSpan{{start: first.start, end: end}}
 			return false
 		}
 		if len(ambigLines) == 0 {

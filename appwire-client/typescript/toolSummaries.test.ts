@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { expect, test } from "vitest";
-import { housekeepingAction } from "./housekeepingSteps";
+import { agentNoteBody, housekeepingAction } from "./housekeepingSteps";
 import { type ToolWireCall, toolWireCwd, toolWireStep } from "./testing/toolWireFixtures";
 import {
   filePathArg,
@@ -530,9 +530,44 @@ test.each<[string, ToolStep, string, string]>([
     "Updated its note",
     "Updating its note",
   ],
+  // A note the schema rejected clears nothing: `note` is declared a string, so
+  // the call never ran, and a row that cannot say falls back to the tool's
+  // usual action while its body shows the offending argument.
+  [
+    "a note set to a wrong-typed value",
+    housekeeping("notes_agent_set", { note: 42 }, "invalid arguments"),
+    "Updated its note",
+    "Updating its note",
+  ],
+  // A call that failed after the schema let its arguments through stored
+  // nothing, so it reads as the tool's usual action however they look.
+  [
+    "a note cleared by a call that failed",
+    {
+      toolName: "notes_agent_set",
+      argumentsJSON: JSON.stringify({ note: "", bogus: 1 }),
+      error: "invalid arguments: additional properties 'bogus' not allowed",
+    },
+    "Updated its note",
+    "Updating its note",
+  ],
   // The cases a change to what a tool prints must break: each reads a real
   // recording (agent/testdata/toolwire/calls.json) rather than hand-built text.
   ["a note cleared", toolWireStep("call_notes_agent_set"), "Cleared its note", "Clearing its note"],
+  // A row whose call's arguments were not retained reads the stored note its
+  // result carried, the value the Notes panel shows.
+  [
+    "a result-only note cleared",
+    { toolName: "notes_agent_set", output: "Agent note recorded.", raw: { agentNote: "" } },
+    "Cleared its note",
+    "Clearing its note",
+  ],
+  [
+    "a result-only note set",
+    { toolName: "notes_agent_set", output: "Agent note recorded.", raw: { agentNote: "Drain first." } },
+    "Updated its note",
+    "Updating its note",
+  ],
   ["the notes read", toolWireStep("call_notes_read"), "Read the session notes", "Reading the session notes"],
   ["a labelled link added", toolWireStep("call_urls_add"), "Added link CI run", "Adding link CI run"],
   [
@@ -588,6 +623,58 @@ test.each<[string, ToolStep, string, string]>([
     "Clearing its compaction note",
   ],
   [
+    // An explicit null note is the tool's zero value: an empty note.
+    "a compaction note cleared with a null note",
+    housekeeping("compact_context", { note_to_self: null }, "Note cleared. No compaction requested."),
+    "Cleared its compaction note",
+    "Clearing its compaction note",
+  ],
+  [
+    "a compaction note cleared with a null instructions",
+    housekeeping(
+      "compact_context",
+      { note_to_self: "", compaction_instructions: null },
+      "Note cleared. No compaction requested.",
+    ),
+    "Cleared its compaction note",
+    "Clearing its compaction note",
+  ],
+  [
+    // The tool compares the note with "", not with blank: a whitespace-only
+    // note still asks for a compaction (agent/session_tools_compact.go).
+    "a whitespace-only note",
+    housekeeping("compact_context", { note_to_self: "   " }),
+    "Asked for a context compaction",
+    "Asking for a context compaction",
+  ],
+  // The schema declares both notes strings, so a wrong-typed one is a call the
+  // registry rejected: it cleared nothing, and a row that cannot say reads as
+  // the tool's usual action while its body shows the offending argument.
+  [
+    "a compaction note set to a wrong-typed value",
+    housekeeping("compact_context", { note_to_self: 42 }),
+    "Asked for a context compaction",
+    "Asking for a context compaction",
+  ],
+  [
+    "wrong-typed compaction instructions",
+    housekeeping("compact_context", { note_to_self: "", compaction_instructions: 42 }),
+    "Asked for a context compaction",
+    "Asking for a context compaction",
+  ],
+  // A call that failed after the schema let its arguments through cleared
+  // nothing, however empty its note looks.
+  [
+    "a compaction note cleared by a call that failed",
+    {
+      toolName: "compact_context",
+      argumentsJSON: JSON.stringify({ note_to_self: "", bogus: 1 }),
+      error: "invalid arguments: additional properties 'bogus' not allowed",
+    },
+    "Asked for a context compaction",
+    "Asking for a context compaction",
+  ],
+  [
     // The registry's repetition note after a repeated identical call doesn't
     // hide what the call did.
     "a repeated compaction note clear",
@@ -598,6 +685,18 @@ test.each<[string, ToolStep, string, string]>([
     ),
     "Cleared its compaction note",
     "Clearing its compaction note",
+  ],
+  [
+    "an empty reload_skills selection, which still compacts",
+    housekeeping("compact_context", { note_to_self: "", reload_skills: [] }),
+    "Asked for a context compaction",
+    "Asking for a context compaction",
+  ],
+  [
+    "a wrong-typed reload_skills selection",
+    housekeeping("compact_context", { note_to_self: "", reload_skills: 42 }),
+    "Asked for a context compaction",
+    "Asking for a context compaction",
   ],
   [
     "an empty note that reloads skills, which still compacts",
@@ -647,8 +746,25 @@ test("phrases a housekeeping call as its step line does", () => {
     "updated its note",
   );
   expect(housekeepingAction("notes_agent_set", toolWireStep("call_notes_agent_set"))).toBe("cleared its note");
+  // A wrong-typed note is a rejected call, so the run's line says what the tool
+  // usually does, as the step's own line does.
+  expect(housekeepingAction("notes_agent_set", housekeeping("notes_agent_set", { note: 42 }))).toBe("updated its note");
+  expect(housekeepingAction("notes_agent_set", { raw: { agentNote: "" } })).toBe("cleared its note");
+  expect(housekeepingAction("notes_agent_set", { raw: { agentNote: "Drain first." } })).toBe("updated its note");
+  // A failed call cleared nothing: its step and run lines say the usual action.
+  expect(
+    housekeepingAction("notes_agent_set", {
+      argumentsJSON: JSON.stringify({ note: "" }),
+      error: "invalid arguments",
+    }),
+  ).toBe("updated its note");
   expect(housekeepingAction("compact_context", toolWireStep("call_compact_context"))).toBe(
     "cleared its compaction note",
+  );
+  // A wrong-typed note is a rejected call, so the run's line says what the tool
+  // usually does, as the step's own line does.
+  expect(housekeepingAction("compact_context", housekeeping("compact_context", { note_to_self: 42 }))).toBe(
+    "asked for a context compaction",
   );
   expect(
     housekeepingAction(
@@ -662,6 +778,62 @@ test("phrases a housekeeping call as its step line does", () => {
   // tell a clear from a set, so it says what the tool usually does.
   expect(housekeepingAction("notes_agent_set", {})).toBe("updated its note");
   expect(housekeepingAction("compact_context", {})).toBe("asked for a context compaction");
+});
+
+// What a notes_agent_set body shows: the note the call left, as written, and
+// the tool's confirmation only when the body does not already show the note.
+// Both surfaces read this one decision (the web's NotesAgentSetBody and the
+// phone's step evidence), so the two bodies cannot tell different stories.
+test("decides what a notes_agent_set body shows", () => {
+  const note = "Mission.\nNow: working.";
+  const nudge = "You have now made this same call and received the identical result 2 times in a row.";
+
+  // The stored whiteboard leads; the argument copy and the routine
+  // confirmation fall away.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note: "older argument copy" }),
+      output: "Agent note recorded.",
+      raw: { agentNote: note },
+    }),
+  ).toEqual({ known: true, note });
+  // A row whose arguments were not retained still shows what the note says.
+  expect(agentNoteBody({ output: "Agent note recorded.", raw: { agentNote: note } })).toEqual({ known: true, note });
+  // Before the result, the note the call asked to store.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note }) })).toEqual({ known: true, note });
+  // A known note hides the routine confirmation, but not the registry's
+  // repetition nudge after the blank line.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note }),
+      output: `Agent note recorded.\n\n${nudge}`,
+      raw: { agentNote: note },
+    }),
+  ).toEqual({ known: true, note, output: nudge });
+  // A cleared note is a known blank: the row's own words say it, and the body
+  // shows no note and no confirmation.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note: "" }),
+      output: "Agent note recorded.",
+      raw: { agentNote: "" },
+    }),
+  ).toEqual({ known: true });
+  // A whitespace-only note is the clearing value the server normalizes to.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note: "  " }), raw: { agentNote: "" } })).toEqual({
+    known: true,
+  });
+  // An unknown note paints the confirmation, and only that: neither arguments
+  // nor a stored note says what the note now is.
+  expect(agentNoteBody({ output: "Agent note recorded." })).toEqual({
+    known: false,
+    output: "Agent note recorded.",
+  });
+  // A failed call stored nothing, so the note it asked to store is not what
+  // the note now says.
+  expect(
+    agentNoteBody({ argumentsJSON: JSON.stringify({ note: "Drain first." }), error: "invalid arguments" }),
+  ).toEqual({ known: false });
 });
 
 test("update_goal produces distinct summaries across active, unconfigured, and terminal states", () => {

@@ -261,7 +261,12 @@ func (s *RemoteHubSource) MutationStatus(ctx context.Context, params appwire.Mut
 	}
 	remote := params
 	remote.Ref = ref.String()
-	remote.ThreadID = ref.ThreadID
+	// Preserve the caller's ThreadID, empty included: the remote hub resolves a
+	// non-empty ThreadID in preference to the ref, and the translated ref's
+	// suffix is this hub's routing key — possibly the pre-Clear session once an
+	// identity replacement moved the live thread ID. An empty ThreadID lets the
+	// remote resolve the ref, which is stable-aware.
+	remote.ThreadID = params.ThreadID
 	var out appwire.MutationStatusResponse
 	err = s.call(ctx, appwire.MethodEvenerMutationStatus, remote, &out)
 	return out, err

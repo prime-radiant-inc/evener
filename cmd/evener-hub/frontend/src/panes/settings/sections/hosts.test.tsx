@@ -1560,6 +1560,53 @@ test("a failed operation's structured diagnostic hides its raw detail until Tech
   }
 });
 
+test("a replacement failure starts its Technical details collapsed and an identical re-render keeps it open", async () => {
+  const fake = connectReadyFakeClient();
+  const first = {
+    code: "restart-failed",
+    summary: 'restarting the hub on host "beta" failed',
+    detail: "sshconn: hub restart failed: exit status 1: the process did not come back",
+  };
+  const second = {
+    code: "ssh-host-key",
+    summary: 'host "beta"\'s SSH host key could not be verified',
+    detail: "sshconn: run failed: exit status 255: Host key verification failed.",
+  };
+  let diagnostic = first;
+  let address = "b.example";
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "beta",
+        address,
+        attached: false,
+        lastAttachError: diagnostic.summary,
+        lastAttachDiagnostic: diagnostic,
+      }),
+    ],
+  }));
+  render(<HostsSection sectionId="hosts" />);
+  const betaSheet = await openHost("beta");
+  const disclosure = () => betaSheet.querySelector('[data-testid="host-attach-diagnostic:beta"]') as HTMLDetailsElement;
+  await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(first.summary));
+  fireEvent.click(disclosure().querySelector("summary")!);
+  await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(first.detail));
+  expect(disclosure().open).toBe(true);
+
+  diagnostic = second;
+  await act(async () => hostsStore.getState().refresh());
+  await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(second.summary));
+  expect(disclosure().open).toBe(false);
+  expect(betaSheet.querySelector("pre code")).toBeNull();
+
+  fireEvent.click(disclosure().querySelector("summary")!);
+  await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(second.detail));
+  address = "b2.example";
+  await act(async () => hostsStore.getState().refresh());
+  await waitFor(() => expect(betaSheet.querySelector('[data-field="address"] dd')?.textContent).toBe("b2.example"));
+  expect(disclosure().open).toBe(true);
+});
+
 test("a legacy raw operation message folds behind Technical details without a structured diagnostic", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
@@ -4126,4 +4173,86 @@ test("update-controller heal keeps Update this hub and installs latest when an o
   await user.click(await within(sheet).findByRole("button", { name: "Update this hub" }));
   await waitFor(() => expect(rpcOrder).toEqual(["check", "upgrade", "restart"]));
   act(() => resetHubUpdateStoreForTests());
+});
+
+test("plan target-path-mismatch offers one-click Adopt running path and re-plans after updating evener_path", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let evenerPath = "/Users/jesse/git/prime-radiant/evener/evener";
+  let currentGeneration = 1;
+  let updatedEvenerPath: string | undefined;
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5max.ts.net",
+        attached: true,
+        generation: currentGeneration,
+        evenerPath,
+      }),
+    ],
+  }));
+  fake.on("evener/host/operations", () => ({ operations: [] }));
+  fake.on("evener/host/attach", () => ({ attached: true, host: "m5max" }));
+  fake.on("evener/host/plan", () => {
+    if (evenerPath !== "/Users/jesse/.local/bin/evener") {
+      return {
+        outcome: "no-token",
+        staleFacts: {
+          reason: "target-path-mismatch",
+          attached: true,
+          message:
+            'host "m5max" is running a hub from "/Users/jesse/.local/bin/evener", but its configured evener_path is "/Users/jesse/git/prime-radiant/evener/evener"',
+        },
+        terminal: false,
+        diagnostic: {
+          code: "evener-path-mismatch",
+          summary:
+            'host "m5max" is running a hub from "/Users/jesse/.local/bin/evener", but its configured evener_path is "/Users/jesse/git/prime-radiant/evener/evener"',
+          heal: {
+            kind: "adopt-running-path",
+            targetPath: "/Users/jesse/.local/bin/evener",
+          },
+        },
+      };
+    }
+    return {
+      outcome: "planned",
+      token: "tok-adopted",
+      plan: planFixture({
+        host: "m5max",
+        generation: currentGeneration,
+        targetPath: evenerPath,
+        strategy: "remote-installer",
+        channel: "release",
+      }),
+    };
+  });
+  fake.on("evener/host/update", (params) => {
+    updatedEvenerPath = params.entry.evenerPath;
+    evenerPath = params.entry.evenerPath ?? "";
+    currentGeneration += 1;
+    return {
+      outcome: "committed",
+      host: row({
+        name: "m5max",
+        address: params.entry.address,
+        attached: true,
+        generation: currentGeneration,
+        evenerPath,
+      }),
+    };
+  });
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+  const adoptButton = await within(dialog).findByRole("button", { name: "Adopt running path" });
+  await user.click(adoptButton);
+
+  await waitFor(() => expect(updatedEvenerPath).toBe("/Users/jesse/.local/bin/evener"));
+  await within(dialog).findByText("/Users/jesse/.local/bin/evener");
+  await within(dialog).findByRole("button", { name: "Deploy" });
 });

@@ -15,10 +15,9 @@
 // when it disagrees with the row or the row has none.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { clip, isPlainObject, parseArgs, prettyJSON, str } from "@evener/appwire-client";
+import { agentNoteBody, clip, parseArgs, prettyJSON, str } from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { hasNoteText } from "../../chrome/NotesPanel";
 import { MCPToolArguments } from "../MCPToolArguments";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import { TOOL_BODY_MAX_CHARS } from "./bodies";
@@ -48,17 +47,13 @@ interface NotesParts {
   hasBody: boolean;
 }
 
-// The stored note, when the result carried the tool's own state object.
-function storedNote(raw: unknown): string | undefined {
-  return isPlainObject(raw) ? str(raw, "agentNote") : undefined;
-}
-
-function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "raw">): NotesParts {
+function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "error" | "raw">): NotesParts {
   const args = parseArgs(item.argumentsJSON);
-  const rawNote = storedNote(item.raw);
   const argNote = str(args, "note");
-  const noteKnown = rawNote !== undefined || argNote !== undefined;
-  const note = rawNote ?? argNote ?? "";
+  // The note the body shows, and the confirmation it keeps, by the same
+  // decision the row's words and the phone's evidence read (the shared
+  // agentNoteBody over noteLeft), so no surface can tell another story.
+  const noteBody = agentNoteBody(item);
   const intent = str(args, "intent");
 
   const consumed = new Set<string>();
@@ -69,39 +64,23 @@ function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "o
   // unconsumed and surfaces there.
   if (intent !== undefined) consumed.add("intent");
 
-  // The server normalizes a whitespace-only note to the empty (clearing)
-  // value, and the Notes panel judges emptiness with the same predicate.
-  const noteText = hasNoteText(note) ? note : undefined;
   const intentText = intentTextOf(item, intent);
   const leftovers = leftoverArgs(args, consumed);
   const rawArgs = rawArgsText(item.argumentsJSON, args);
-  const output = outputToPaint(item.output, noteKnown);
 
   return {
-    noteText,
+    noteText: noteBody.note,
     intentText,
     leftovers,
     rawArgs,
-    output,
+    output: noteBody.output,
     hasBody:
-      noteText !== undefined ||
+      noteBody.note !== undefined ||
       intentText !== undefined ||
       rawArgs !== undefined ||
       Object.keys(leftovers).length > 0 ||
-      output !== undefined,
+      noteBody.output !== undefined,
   };
-}
-
-// The routine confirmation repeats what the note already says, so a known
-// note hides it. The registry appends its repetition nudge after a blank line
-// when the agent makes the same call again (agent/internal/tool/breaker.go's
-// appendIntervention), and that diagnostic stays painted.
-function outputToPaint(output: string | undefined, noteKnown: boolean): string | undefined {
-  if (output === undefined || output === "") return undefined;
-  if (!noteKnown) return output;
-  const cut = output.indexOf("\n\n");
-  if (cut < 0) return undefined;
-  return output.slice(cut + 2).trim() || undefined;
 }
 
 const notesParts = weakMemo(computeParts);
@@ -110,7 +89,9 @@ const notesParts = weakMemo(computeParts);
 // it: the argument blocks, the note (stored or argument), a differing intent,
 // and the output when it is painted at all (an unknown note's confirmation, or
 // the repetition nudge a known note keeps).
-function notesBodyTexts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "raw">): readonly string[] {
+function notesBodyTexts(
+  item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "error" | "raw">,
+): readonly string[] {
   const { noteText, intentText, leftovers, rawArgs, output } = notesParts(item);
   const texts: string[] = [];
   if (rawArgs !== undefined) texts.push(prettyJSON(rawArgs) ?? rawArgs);

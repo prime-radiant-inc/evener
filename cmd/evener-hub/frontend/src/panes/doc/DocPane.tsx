@@ -90,7 +90,10 @@ function DocFileView({ content, path, downloadURL }: { content: DocFileContent; 
   if (content.binary) {
     return (
       <>
-        <EmptyState title="Binary file not shown" hint={`${filenameOf(path)} (${formatDocBytes(content.sizeBytes)})`} />
+        <EmptyState
+          title="Binary file not shown"
+          hint={`${filenameOf(path)} (${formatDocBytes(content.totalBytes ?? content.sizeBytes)})`}
+        />
         {inlineDownload}
       </>
     );

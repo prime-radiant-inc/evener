@@ -2251,6 +2251,9 @@ func enrichThreadFileBackedOutputImages(thread appwire.Thread) appwire.Thread {
 			if item.CallID != "" && item.ArgumentsJSON != "" {
 				argsByCallID[item.CallID] = item.ArgumentsJSON
 			}
+			if clearNonProducingOutlineImagePaths(&item) {
+				thread.Turns[ti].Items[ii] = item
+			}
 			if item.Status != appwire.TurnStatusCompleted {
 				continue
 			}
