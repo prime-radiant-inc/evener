@@ -236,6 +236,51 @@ describe("the agent's note", () => {
 		expect(painted.join("\n")).not.toContain("Agent note recorded.");
 		expect(painted.join("\n")).not.toContain("{");
 	});
+
+	it("paints a differing intent and the arguments the note body does not consume", () => {
+		const note = "Mission: fix the importer.\nNow: checking the exporter.";
+		const intent = "Because the two row counts disagree.";
+		const detail = activityDetail({
+			id: "note-3",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			description: "Row words.",
+			argumentsJSON: JSON.stringify({ note, intent, extra: "leftover-value" }),
+			output: "Agent note recorded.",
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const painted = texts(tree.root).map(textOf);
+		expect(painted).toContain(note);
+		// The body paints, in the web body's order, a differing intent as
+		// markdown, the note, and the arguments neither consumes. The intent
+		// reaches the markdown view as it was written, because the row's line
+		// says something else.
+		expect(stepEvidence(noted).map((item) => item.kind)).toEqual(["markdown", "agentNote", "json"]);
+		expect(tree.root.findAll((node) => node.props.markdown === intent)).not.toHaveLength(0);
+		expect(painted.join("\n")).toContain("leftover-value");
+		expect(painted.join("\n")).not.toContain("Agent note recorded.");
+	});
+
+	it("paints no intent or additional arguments for a result-only row", () => {
+		const note = "Mission: the call's arguments are on an earlier page.";
+		const detail = activityDetail({
+			id: "note-4",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			description: "Row words.",
+			output: "Agent note recorded.",
+			raw: { agentNote: note },
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		expect(texts(tree.root).map(textOf)).toContain(note);
+		expect(stepEvidence(noted).map((item) => item.kind)).toEqual(["agentNote"]);
+	});
 });
 
 describe("a step's images", () => {

@@ -74,6 +74,7 @@ const ROW_ICON_SIZE = 14;
 //
 // A row with no intent is a single line: summary, then affordances, then
 // the chevron if there is something to expand.
+import { statedIntentOf } from "@evener/appwire-client";
 import { type ComponentProps, Fragment, type ReactNode, useId, useMemo } from "react";
 import { MIDDLE_TRUNCATION_HEAD_SHARE, walkTruncationCut } from "../../../transcriptDisplay/middleTruncate";
 import { Chevron, FailureGlyph, Skeleton, ToolIcon, type ToolIconKind } from "../../../widgets";
@@ -82,6 +83,11 @@ import { EntityRef } from "./EntityRef";
 import { type EntityTextSegment, type ProtectedSpan, segmentEntityIds } from "./entitySegments";
 import { splitTrailingWord } from "./tailWord";
 import styles from "./toolcallitem.module.css";
+
+// The row's stated-intent rule lives in the package beside the body's intent
+// decision (toolCallText.ts), so the two cannot drift; the row's own field,
+// the subagent feed and the descriptors all read that one rule.
+export { statedIntentOf };
 
 /**
  * The body slot's house placeholder while an outlined disclosure hydrates.
@@ -260,17 +266,6 @@ function TailUnit({
       </span>
     </>
   );
-}
-
-/** The one rule for reading a tool call's stated intent (ItemModel.description):
- * trimmed, and blank means ABSENT. Shared with the subagent activity feed
- * (tools/subagentModule.tsx), which presents the same field very differently
- * (a numbered feed of a child's steps) but must agree on when it exists at all -
- * otherwise a whitespace-only description is a line in one surface and nothing
- * in the other. */
-export function statedIntentOf(item: { description?: string }): string | undefined {
-  const trimmed = item.description?.trim();
-  return trimmed === undefined || trimmed === "" ? undefined : trimmed;
 }
 
 /** A summary renders as an ordered sequence of ATOMIC segments: plain text

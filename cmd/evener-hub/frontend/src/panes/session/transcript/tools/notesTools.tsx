@@ -15,14 +15,14 @@
 // when it disagrees with the row or the row has none.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { agentNoteBody, clip, parseArgs, prettyJSON, str } from "@evener/appwire-client";
+import { agentNoteBody, clip, parseArgs, prettyJSON } from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MCPToolArguments } from "../MCPToolArguments";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import { TOOL_BODY_MAX_CHARS } from "./bodies";
 import styles from "./notestools.module.css";
-import { Field, intentTextOf, leftoverArgs, rawArgsText, weakMemo } from "./toolFields";
+import { Field, rawArgsText, weakMemo } from "./toolFields";
 
 const CLASS = {
   note: requireClass(styles.note, "notestools.module.css", "note"),
@@ -36,7 +36,9 @@ interface NotesParts {
   // clearing request and renders nothing.
   noteText: string | undefined;
   intentText: string | undefined;
-  leftovers: Record<string, unknown>;
+  // The arguments neither the note nor the intent consumes; absent when there
+  // are none.
+  leftovers: Record<string, unknown> | undefined;
   // Untouched argument text when it decoded to no fields at all (malformed
   // JSON, or not an object - parseArgs degrades both to an empty map), so the
   // body never hides evidence the generic renderer would show.
@@ -48,37 +50,25 @@ interface NotesParts {
 }
 
 function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "output" | "error" | "raw">): NotesParts {
-  const args = parseArgs(item.argumentsJSON);
-  const argNote = str(args, "note");
-  // The note the body shows, and the confirmation it keeps, by the same
-  // decision the row's words and the phone's evidence read (the shared
-  // agentNoteBody over noteLeft), so no surface can tell another story.
+  // The note the body shows, the call's intent when the row's line does not
+  // already say it, and the arguments neither consumes: one decision the
+  // row's words and the phone's evidence read too (the shared agentNoteBody),
+  // so no surface can tell another story.
   const noteBody = agentNoteBody(item);
-  const intent = str(args, "intent");
-
-  const consumed = new Set<string>();
-  if (argNote !== undefined) consumed.add("note");
-  // The intent key is consumed whether its value rendered here or already
-  // rides the row's intent line - either way it must not also land in the
-  // additional-arguments block. A wrong-typed (non-string) intent stays
-  // unconsumed and surfaces there.
-  if (intent !== undefined) consumed.add("intent");
-
-  const intentText = intentTextOf(item, intent);
-  const leftovers = leftoverArgs(args, consumed);
-  const rawArgs = rawArgsText(item.argumentsJSON, args);
+  const rawArgs = rawArgsText(item.argumentsJSON, parseArgs(item.argumentsJSON));
+  const leftovers = noteBody.leftovers;
 
   return {
     noteText: noteBody.note,
-    intentText,
+    intentText: noteBody.intent,
     leftovers,
     rawArgs,
     output: noteBody.output,
     hasBody:
       noteBody.note !== undefined ||
-      intentText !== undefined ||
+      noteBody.intent !== undefined ||
       rawArgs !== undefined ||
-      Object.keys(leftovers).length > 0 ||
+      leftovers !== undefined ||
       noteBody.output !== undefined,
   };
 }
@@ -97,7 +87,7 @@ function notesBodyTexts(
   if (rawArgs !== undefined) texts.push(prettyJSON(rawArgs) ?? rawArgs);
   if (intentText !== undefined) texts.push(clip(intentText, TOOL_BODY_MAX_CHARS));
   if (noteText !== undefined) texts.push(clip(noteText, TOOL_BODY_MAX_CHARS));
-  if (Object.keys(leftovers).length > 0) texts.push(JSON.stringify(leftovers, null, 2));
+  if (leftovers !== undefined) texts.push(JSON.stringify(leftovers, null, 2));
   if (output !== undefined) texts.push(output);
   return texts;
 }
@@ -119,7 +109,7 @@ function NotesAgentSetBody({ item, live }: ToolRenderProps) {
           </p>
         </section>
       )}
-      {Object.keys(leftovers).length > 0 && (
+      {leftovers !== undefined && (
         <section aria-label="Additional arguments">
           <CodeBlock text={JSON.stringify(leftovers, null, 2)} copyLabel="Copy arguments" fold={false} />
         </section>
