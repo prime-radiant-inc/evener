@@ -7,15 +7,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/appserver"
@@ -51,8 +54,24 @@ func savedACPThread(t *testing.T) (cfg hubcore.WebConfig, id, cwd string) {
 	return
 }
 
+func setSavedACPLaunchLayers(t *testing.T, cfg *hubcore.WebConfig, cwd string, host, project launchconfig.Layer) {
+	t.Helper()
+	cfg.LaunchConfigRoot = t.TempDir()
+	paths, err := launchconfig.PathsFor(cfg.LaunchConfigRoot, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launchconfig.SaveLayer(paths.Global, host); err != nil {
+		t.Fatal(err)
+	}
+	if err := launchconfig.SaveLayer(paths.ProjectFile, project); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSavedACPHistoryIsReadOnly(t *testing.T) {
-	cfg, id, _ := savedACPThread(t)
+	cfg, id, cwd := savedACPThread(t)
+	setSavedACPLaunchLayers(t, &cfg, cwd, launchconfig.Layer{Sandbox: "restricted"}, launchconfig.Layer{})
 	ref := localAppRef(id)
 	hub := newHubRPCTestServer(t, cfg)
 	defer hub.Close()
@@ -78,6 +97,45 @@ func TestSavedACPHistoryIsReadOnly(t *testing.T) {
 	}
 	if err := client.Request(t.Context(), appwire.MethodThreadFork, appwire.ThreadForkParams{Ref: ref, Aside: true}, &appwire.ThreadForkResponse{}); err == nil {
 		t.Error("archive forked into native session")
+	}
+}
+
+func TestSavedACPReplacementSandboxAdmission(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	netOff := false
+	for _, tc := range []struct {
+		name          string
+		host, project launchconfig.Layer
+		allow         bool
+	}{
+		{"host confinement", launchconfig.Layer{Sandbox: "restricted"}, launchconfig.Layer{Sandbox: "off"}, false},
+		{"saved workspace confinement", launchconfig.Layer{Sandbox: "off"}, launchconfig.Layer{Sandbox: "read-only"}, false},
+		{"network preference only", launchconfig.Layer{Sandbox: "off"}, launchconfig.Layer{SandboxNet: &netOff}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, id, cwd := savedACPThread(t)
+			setSavedACPLaunchLayers(t, &cfg, cwd, tc.host, tc.project)
+			cfg.Spawner = &HubSpawner{EvenerBinary: filepath.Join(t.TempDir(), "no-executable"), RunDir: cfg.RunDir}
+			// Observe admission without starting a process, even if the policy regresses.
+			var admitted atomic.Bool
+			original := startResumeChild
+			t.Cleanup(func() { startResumeChild = original })
+			startResumeChild = func(*exec.Cmd) (resumeChild, error) {
+				admitted.Store(true)
+				return resumeChild{}, os.ErrNotExist
+			}
+			hub := newHubRPCTestServer(t, cfg)
+			defer hub.Close()
+			err := dialHubRPCInitialized(t, hub).Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: localAppRef(id)}, &appwire.ThreadResumeResponse{})
+			if tc.allow {
+				assertWireCode(t, err, appwire.CodeUnavailable)
+			} else {
+				assertWireCode(t, err, appwire.CodeInvalidParams)
+			}
+			if admitted.Load() != tc.allow {
+				t.Errorf("replacement admitted = %t, want %t", admitted.Load(), tc.allow)
+			}
+		})
 	}
 }
 
@@ -173,7 +231,8 @@ func TestSavedACPUnindexedHistoryPaging(t *testing.T) {
 }
 
 func TestSavedACPReattachLiveOwner(t *testing.T) {
-	cfg, id, _ := savedACPThread(t)
+	cfg, id, cwd := savedACPThread(t)
+	setSavedACPLaunchLayers(t, &cfg, cwd, launchconfig.Layer{Sandbox: "restricted"}, launchconfig.Layer{})
 	thread := appwire.Thread{ID: id, SessionID: id, Source: "local", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}, Evener: appwire.EvenerThread{Ref: localAppRef(id), Harness: "fixture", InstanceID: "detached-owner", Capabilities: appwire.ThreadCapabilities{Send: true}}}
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "owner", SourceID: "local"})
 	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadList, func(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
