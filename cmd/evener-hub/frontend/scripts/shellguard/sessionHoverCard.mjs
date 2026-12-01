@@ -348,11 +348,30 @@ async function shortViewportJourney(driver, viewport) {
     const effortBox = effort?.getBoundingClientRect();
     const sessionRegion = card.querySelector('[aria-label="Session"]');
     const lastSessionValue = [...(sessionRegion?.querySelectorAll('dd') ?? [])].at(-1);
+    // A clamped preview's box height is its line count times its line height,
+    // so this reads the rung the card chose without naming the class.
+    const noteLines = (value) => {
+      if (!value) return null;
+      const box = value.getBoundingClientRect();
+      const lineHeight = Number.parseFloat(getComputedStyle(value).lineHeight);
+      if (!(box.height > 0) || !Number.isFinite(lineHeight) || lineHeight <= 0) return null;
+      return Math.round(box.height / lineHeight);
+    };
+    const notes = card.querySelector('[aria-label="Notes"]');
+    const humanNote = card.querySelector('[data-testid="rail-context-human-note"]');
+    const agentNote = card.querySelector('[data-testid="rail-context-agent-note"]');
     return {
       hasStatus: Boolean(card.querySelector('[data-testid="rail-context-status"]')),
       hasGoal: Boolean(card.querySelector('[data-testid="session-details-goal"]')),
       hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
       hasTasks: Boolean(card.querySelector('[data-testid="rail-context-tasks"]')),
+      hasNotes: Boolean(notes),
+      hasHumanNote: Boolean(humanNote),
+      hasAgentNote: Boolean(agentNote),
+      humanNoteLines: noteLines(humanNote),
+      agentNoteLines: noteLines(agentNote),
+      humanNoteBottom: humanNote?.getBoundingClientRect().bottom ?? null,
+      agentNoteBottom: agentNote?.getBoundingClientRect().bottom ?? null,
       hasBranch: Boolean(branch),
       branchClipped: Boolean(branch && branch.scrollHeight > branch.clientHeight + 1),
       hasModel: Boolean(model),
@@ -384,13 +403,34 @@ async function shortViewportJourney(driver, viewport) {
     throw new Error(`short-viewport hover card dropped primary facts: ${JSON.stringify(facts)}`);
   }
   if (viewport.ref === "local:p0-s2") {
+    if (!facts.hasNotes || !facts.hasHumanNote || !facts.hasAgentNote) {
+      throw new Error(`short-viewport hover card dropped a note preview: ${JSON.stringify(facts)}`);
+    }
+    if (facts.humanNoteBottom > measured.viewport.height - 7 || facts.agentNoteBottom > measured.viewport.height - 7) {
+      throw new Error(`short-viewport hover card pushed a note preview off-screen: ${JSON.stringify(facts)}`);
+    }
+    // The card halves each preview's clamp on a short viewport; the geometry
+    // above then has to hold with both previews rendered.
+    if (
+      measured.viewport.height <= 860 &&
+      (facts.humanNoteLines === null ||
+        facts.agentNoteLines === null ||
+        facts.humanNoteLines > 1 ||
+        facts.agentNoteLines > 1)
+    ) {
+      throw new Error(`short-viewport hover card did not halve a note clamp: ${JSON.stringify(facts)}`);
+    }
     if (facts.branchClipped) {
       throw new Error(`desktop hover card clipped branch suffix: ${JSON.stringify(facts)}`);
     }
     if (facts.modelClipped || !facts.hasEffort || !facts.effortVisible) {
       throw new Error(`short-viewport hover card clipped model version or effort: ${JSON.stringify(facts)}`);
     }
-    if (!facts.hasUpdated || facts.modelBottom > measured.viewport.height - 7 || facts.updatedBottom > measured.viewport.height - 7) {
+    if (
+      !facts.hasUpdated ||
+      facts.modelBottom > measured.viewport.height - 7 ||
+      facts.updatedBottom > measured.viewport.height - 7
+    ) {
       throw new Error(`populated hover card pushed Model or Updated off-screen: ${JSON.stringify(facts)}`);
     }
   }

@@ -703,6 +703,9 @@ function SessionContextCard({
   const now = useRailNow();
   const tightViewport = useMediaQuery(TIGHT_VIEWPORT_QUERY);
   const shortViewport = useMediaQuery(SHORT_VIEWPORT_QUERY) || tightViewport;
+  // Short viewports halve each note preview's clamp so the notes group fits
+  // the space the card already trims its other details to.
+  const noteClamp: 1 | 2 = shortViewport ? 1 : 2;
   const hydrated = useHoverThreadModel(session.ref, session.offline !== true && host?.online !== false);
   const notesReadable = hydrated !== undefined && canReadSharedNotes(hydrated);
   const humanNote = notesReadable && hasNoteText(hydrated.humanNote) ? hydrated.humanNote : "";
@@ -785,13 +788,13 @@ function SessionContextCard({
             humanNote !== ""
               ? sessionDetailRow("Your note", <span className={CLASS.proseLines}>{humanNote}</span>, {
                   testId: "rail-context-human-note",
-                  clampLines: 2,
+                  clampLines: noteClamp,
                 })
               : null,
             agentNote !== ""
               ? sessionDetailRow("Agent note", <span className={CLASS.proseLines}>{agentNote}</span>, {
                   testId: "rail-context-agent-note",
-                  clampLines: 2,
+                  clampLines: noteClamp,
                 })
               : null,
           ]}

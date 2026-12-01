@@ -484,9 +484,17 @@ function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: bo
               reasoningEffortLevels: ["low", "medium", "high"],
               supportsReasoning: true,
               manager: true,
+              // Both previews, long enough to wrap: the short-viewport card
+              // has to keep them, and the rows below them, inside the
+              // viewport it already trims other details for.
+              humanNote: "Keep the note preview inside the card's short viewport.\nIt clamps to one line here.",
+              agentNote: "The agent's note is the second preview.\nIt clamps the same way.",
             }
           : {}),
-        capabilities: { ...response.thread.evener.capabilities, sharedNotes: ref === "local:p0-s1" },
+        capabilities: {
+          ...response.thread.evener.capabilities,
+          sharedNotes: ref === "local:p0-s1" || ref === "local:p0-s2",
+        },
         sessionUrls: [
           {
             id: "guard-web-link",
