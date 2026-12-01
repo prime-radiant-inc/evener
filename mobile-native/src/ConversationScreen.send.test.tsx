@@ -10,7 +10,7 @@ import { act, type ReactTestInstance, type ReactTestRenderer } from "react-test-
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AnyNotification, type SessionDelegatesResponse, type Thread } from "@evener/appwire-client";
 import { hasTestID, markers } from "./markerTestUtils";
-import { nativeDrafts } from "./nativeDrafts";
+import { drafts, nativeDrafts } from "./nativeDrafts";
 import { getNativeMutationRuntime, nativeMutationTargetKey } from "./nativeMutationRuntime";
 import {
 	flatListCalls,
@@ -34,7 +34,7 @@ import {
 	useNativeConversationSessions,
 } from "./session/NativeConversationSessionsProvider";
 import { QuestionDock } from "./session/QuestionDock";
-import { Platform } from "react-native";
+import { ActionSheetIOS, Platform } from "react-native";
 import type {
 	NativeStackHeaderItemMenu,
 	NativeStackHeaderItemMenuAction,
@@ -519,6 +519,62 @@ async function type(tree: ReactTestRenderer, text: string) {
 	act(() => input.props.onChangeText(text));
 	await settle();
 }
+
+function acpThread(ref: string): Thread {
+	const served = thread(ref, "idle");
+	served.evener.harness = "pi";
+	served.evener.capabilities = { ...CAPABILITIES, queue: false, steer: false };
+	return served;
+}
+
+it("offers only the commands destination in the ACP composer's Add menu", async () => {
+	const ref = "acp-add";
+	const { tree } = await mount(acpThread(ref));
+	const sheet = vi.mocked(ActionSheetIOS.showActionSheetWithOptions);
+	sheet.mockClear();
+	await press(tree, "Add");
+	const [options, choose] = sheet.mock.calls[0]!;
+	expect(options.options).toHaveLength(2);
+	expect(options.cancelButtonIndex).toBe(1);
+	act(() => choose(0));
+	expect(navigation.navigate).toHaveBeenCalledWith("CommandsSheet", { hubId: "hub-1", ref });
+});
+
+it("keeps an ACP draft's image on a stale Send and sends only its text after removal", async () => {
+	const ref = "acp-retained";
+	const destination = { hubId: "hub-1", sessionRef: ref };
+	const caption = "keep this text";
+	const { tree, hub } = await mount(acpThread(ref));
+	await type(tree, caption);
+	const send = pressable(tree, "Send")!;
+	expect(send.props.disabled).toBe(false);
+	const priorPress = send.props.onPress;
+	const image = { id: "kept-image", marker: 1, name: "kept.png", mediaType: "image/png", data: "AQID" };
+	act(() => drafts.open(destination).addImage(image));
+	act(() => priorPress());
+	await settle();
+	expect(hub.mutations()).toEqual([]);
+	expect((await getNativeMutationRuntime().read(nativeMutationTargetKey(destination.hubId, ref))).outbox).toEqual([]);
+	expect(nativeDrafts().read(destination).images).toMatchObject([{ id: image.id }]);
+	expect(nativeDrafts().imageInputs(destination, [image])).toMatchObject([{ data: image.data }]);
+	expect(pressable(tree, "Send")?.props.disabled).toBe(true);
+	await press(tree, `Remove image ${image.marker}: ${image.name}`);
+	await press(tree, "Send");
+	expect(hub.requests.filter(({ method }) => method.startsWith("turn/"))).toMatchObject([
+		{ method: "turn/start", params: { input: [{ type: "text", text: caption }] } },
+	]);
+});
+
+it("still sends a staged photo from an Evener composer", async () => {
+	const ref = "evener-photo";
+	const { tree, hub } = await mount(thread(ref, "idle"));
+	const image = { id: "send-image", marker: 1, name: "photo.png", mediaType: "image/png", data: "BAUG" };
+	act(() => drafts.open({ hubId: "hub-1", sessionRef: ref }).addImage(image));
+	await press(tree, "Send");
+	expect(hub.requests.find(({ method }) => method === "turn/start")?.params.input).toContainEqual(
+		expect.objectContaining({ type: "image", mediaType: image.mediaType, data: image.data }),
+	);
+});
 
 it("queues a message while the agent works", async () => {
 	const { tree, hub } = await mount(thread("ref-queue", "active"));

@@ -36,6 +36,7 @@ import { readModuleCss, topRuleBlock } from "../../../styles/cssBlock";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
+import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import statusRowStyles from "../chrome/statusrow.module.css";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
@@ -45,6 +46,7 @@ import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import * as ImageEncoding from "./attachments/encodeImage";
 import { requestComposerFocus, resetComposerFocusStoreForTests } from "./composerFocus";
 import {
+  acpThread,
   Composer,
   currentWorkEvener,
   installCanvasStubs,
@@ -952,6 +954,32 @@ function deliverShareFiles(
   });
   deliver({ type: "shareCommit", path, id });
 }
+
+test("an ACP composer leaves a file-bearing iPhone share on the phone without merging its caption", async () => {
+  const ref = "local:one";
+  const path = "/s/local%3Aone";
+  const previous = window.location.href;
+  window.history.replaceState({}, "", path);
+  onTestFinished(() => window.history.replaceState({}, "", previous));
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  const source = createTestComposerSource(ref);
+  await mountComposerWithHandle(ref, acpThread(ref), { focused: true, source });
+  replaceEditorText(textarea(), "original");
+  deliverShareFile(path, "acp-file-share", "shared caption", {
+    name: "notes.txt",
+    mediaType: "text/plain",
+    data: btoa("bytes"),
+  });
+  await waitFor(() => expect(source.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+  expect(textarea().textContent).toBe("original");
+  expect(screen.queryByTestId("attachment-file")).toBeNull();
+  expect(toastKinds()).toEqual(["error"]);
+  expect(
+    postMessage.mock.calls.map(([raw]) => JSON.parse(raw)).filter((message) => message.type === "sharePlaced"),
+  ).toEqual([]);
+});
 
 test("a file-bearing iPhone share stages tiles, ignores redelivery, and acknowledges only after the turn commits", async () => {
   const path = "/s/local%3Aone";
