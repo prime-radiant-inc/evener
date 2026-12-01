@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"testing"
 	"time"
 
@@ -115,7 +114,7 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 	if !slices.ContainsFunc(offer.Options, func(o appwire.ACPPermissionOption) bool { return o.OptionID == approve }) {
 		t.Fatalf("vendor did not offer %q: %+v", approve, offer.Options)
 	}
-	if err := syscall.Kill(stack.pid, syscall.SIGKILL); err != nil {
+	if err := daemonRetirementKillPID(stack.pid); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "old hub listener closed", func() bool {
