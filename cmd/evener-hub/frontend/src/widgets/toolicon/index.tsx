@@ -40,6 +40,7 @@ export type ToolIconKind =
   | "search"
   | "folder"
   | "globe"
+  | "link"
   | "ask"
   | "tasks"
   | "delegate"
@@ -82,6 +83,10 @@ export const PATHS: Record<ToolIconKind, string> = {
   // A globe: circle, equator, two meridians.
   globe:
     "M13.5 8 A5.5 5.5 0 1 1 2.5 8 A5.5 5.5 0 1 1 13.5 8 M2.7 8 H13.3 M8 2.6 C6.1 5 6.1 11 8 13.4 M8 2.6 C9.9 5 9.9 11 8 13.4",
+  // A chain link: two interlocking open loops on the diagonal (the session's
+  // shared URL list: urls_add and urls_remove). Lucide's link path scaled
+  // 24 -> 16 (x2/3), the same scale the wrench glyph uses.
+  link: "M6.67 8.67 A3.33 3.33 0 0 0 11.7 9.03 L13.7 7.03 A3.33 3.33 0 0 0 8.99 2.32 L7.84 3.46 M9.33 7.33 A3.33 3.33 0 0 0 4.3 6.97 L2.3 8.97 A3.33 3.33 0 0 0 7.01 13.68 L8.15 12.54",
   // A speech bubble with a question mark (ask_user).
   ask: "M2.5 3.5 H13.5 V10.5 H7.2 L4.2 13 V10.5 H2.5 Z M7 6.1 A1.1 1.1 0 1 1 8.5 7.2 C8.1 7.5 8 7.8 8 8.3 M8 9.3 L8.01 9.3",
   // A checklist: three ticks beside three lines (task_list).

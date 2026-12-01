@@ -204,6 +204,9 @@ describe("refusal recovery actions", () => {
     expect(planNoTokenAction("refresh-failed", false)).toBe("replan");
     expect(planNoTokenAction("probe-failed", false)).toBe("replan");
     expect(planNoTokenAction("handler-absent", false)).toBe("replan");
+    expect(planNoTokenAction("target-path-mismatch", false)).toBe("replan");
+    expect(planNoTokenAction("endpoint-migration", false, true)).toBe("replan");
+    expect(planNoTokenAction("endpoint-migration", false, false)).toBe("connect");
     // remnant-open never re-plans and never connects: a re-plan mints nothing
     // while the remnant is open (registry spec 08 §13).
     expect(planNoTokenAction("remnant-open", false)).toBe("none");
@@ -1069,6 +1072,7 @@ describe("operations polling (S15)", () => {
       code: "ssh-host-key",
       summary: diagnostic.summary,
       detail: diagnostic.detail,
+      heal: null,
     });
   });
 
@@ -1087,6 +1091,7 @@ describe("operations polling (S15)", () => {
       code: "unknown",
       summary: "Host key verification failed.",
       detail: raw,
+      heal: null,
     });
   });
 
@@ -2261,5 +2266,118 @@ describe("the refusal vocabulary is bound to appwire/errors.go", () => {
       const refusal = hostOpRefusal(new WireError("refused", -32013, { evenerErrorInfo: info }));
       expect(refusal.kind).toBe(kind);
     }
+  });
+});
+
+describe("healing actions and plan diagnostics", () => {
+  test("plan retains noToken diagnostic and preserves allowLegacyUpgrade across re-plans until cleared", async () => {
+    const fake = connectReadyFakeClient();
+    const seenParams: Array<{ name: string; allowLegacyUpgrade?: boolean }> = [];
+    fake.on("evener/host/plan", (params) => {
+      seenParams.push(params);
+      if (params.allowLegacyUpgrade) {
+        return {
+          outcome: "planned",
+          token: "tok-legacy-1",
+          plan: plan({ host: "beta", strategy: "legacy-ssh-upgrade" }),
+        };
+      }
+      return {
+        outcome: "no-token",
+        terminal: false,
+        staleFacts: { reason: "endpoint-migration", attached: true, message: "legacy binary" },
+        diagnostic: {
+          code: "old-remote-binary",
+          summary: "legacy binary",
+          heal: { kind: "upgrade-legacy-binary" },
+        },
+      };
+    });
+
+    await hostOpsStore.getState().plan("beta");
+    const first = hostOpsStore.getState().plans.beta;
+    expect(first?.phase).toBe("no-token");
+    if (first?.phase === "no-token") {
+      expect(first.diagnostic?.code).toBe("old-remote-binary");
+      expect(first.diagnostic?.heal?.kind).toBe("upgrade-legacy-binary");
+    }
+
+    await hostOpsStore.getState().plan("beta", { allowLegacyUpgrade: true });
+    await hostOpsStore.getState().plan("beta");
+    expect(seenParams[1]?.allowLegacyUpgrade).toBe(true);
+    expect(seenParams[2]?.allowLegacyUpgrade).toBe(true);
+
+    hostOpsStore.getState().clearLegacyUpgrade("beta");
+    await hostOpsStore.getState().plan("beta");
+    expect(seenParams[3]?.allowLegacyUpgrade).toBeUndefined();
+  });
+
+  test("adoptRunningPath updates only evenerPath, connects, and re-plans when requested", async () => {
+    const fake = connectReadyFakeClient();
+    const hostRow = {
+      ...row("beta"),
+      address: "beta.example",
+      user: "ops",
+      keyPath: "/keys/id_ed25519",
+      evenerPath: "/old/evener",
+      configPath: "/etc/evener/hub.toml",
+      addr: "127.0.0.1:9180",
+      roots: ["/srv/a"],
+      generation: 4,
+      incarnationId: "inc-4",
+    };
+    const updateCalls: Array<{
+      name: string;
+      entry: unknown;
+      expectedGeneration: number;
+      expectedIncarnationId: string;
+    }> = [];
+    const callOrder: string[] = [];
+    fake.on("evener/host/list", () => ({ hosts: [hostRow] }));
+    fake.on("evener/host/update", (params) => {
+      callOrder.push("update");
+      updateCalls.push({
+        name: params.name,
+        entry: params.entry,
+        expectedGeneration: params.expectedGeneration,
+        expectedIncarnationId: params.expectedIncarnationId,
+      });
+      return {
+        outcome: "committed",
+        host: { ...hostRow, evenerPath: params.entry.evenerPath, generation: 5 },
+      };
+    });
+    fake.on("evener/host/attach", () => {
+      callOrder.push("attach");
+      return { attached: true, host: "beta" };
+    });
+    fake.on("evener/host/plan", () => {
+      callOrder.push("plan");
+      return {
+        outcome: "planned",
+        token: "tok-after-adopt",
+        plan: plan({ host: "beta", targetPath: "/Users/jesse/.local/bin/evener" }),
+      };
+    });
+
+    await hostOpsStore.getState().adoptRunningPath(hostRow, "/Users/jesse/.local/bin/evener", true);
+
+    expect(callOrder).toEqual(["update", "attach", "plan"]);
+    expect(updateCalls).toEqual([
+      {
+        name: "beta",
+        expectedGeneration: 4,
+        expectedIncarnationId: "inc-4",
+        entry: {
+          address: "beta.example",
+          user: "ops",
+          keyPath: "/keys/id_ed25519",
+          evenerPath: "/Users/jesse/.local/bin/evener",
+          configPath: "/etc/evener/hub.toml",
+          addr: "127.0.0.1:9180",
+          roots: ["/srv/a"],
+        },
+      },
+    ]);
   });
 });

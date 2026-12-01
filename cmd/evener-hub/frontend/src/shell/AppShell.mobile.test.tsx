@@ -149,6 +149,19 @@ test("mobile: the shared shell follows the visible viewport while retaining a vh
   expect(supportsShellRule![0]).not.toContain("height: 100vh");
 });
 
+test("standalone mobile shell sizes to 100dvh (with 100vh fallback) so black-translucent portrait reaches the bottom", () => {
+  const css = readModuleCss(import.meta.url, "AppShell.module.css");
+  const standaloneBlock = css.match(/@media \(display-mode: standalone\) \{([\s\S]*?)\n\}/);
+  expect(standaloneBlock).not.toBeNull();
+  const body = standaloneBlock![1]!;
+  expect(body).toMatch(/:global\(:root\)\s*\{[^}]*min-height:\s*100vh;/);
+  expect(body).toMatch(/\.shell\[data-mobile\]\s*\{[^}]*bottom:\s*auto;[^}]*height:\s*100vh;/);
+  const standaloneDvh = body.match(/@supports \(height: 100dvh\) \{([\s\S]*?)\n[ ]{2}\}/);
+  expect(standaloneDvh).not.toBeNull();
+  expect(standaloneDvh![1]).toMatch(/:global\(:root\)\s*\{[^}]*min-height:\s*100dvh;/);
+  expect(standaloneDvh![1]).toMatch(/\.shell\[data-mobile\]\s*\{[^}]*height:\s*100dvh;/);
+});
+
 // --- useKeyboardInset wiring (pins the AppShell -> hook call) --------------
 // The hook's own tests pin that it sets --keyboard-inset given a visualViewport,
 // and the CSS test above pins that the mobile .shell rule consumes it, but
@@ -156,15 +169,21 @@ test("mobile: the shared shell follows the visible viewport while retaining a vh
 // visualViewport, so every AppShell render in this file never exercises it.
 // This test stubs one and renders the real AppShell to close that gap.
 
-test("AppShell mounts useKeyboardInset, so a visualViewport resize sets --keyboard-inset on the root", async () => {
-  // A real EventTarget so the hook's add/removeEventListener round-trips; the
-  // hook reads height/offsetTop/scale off the same object.
-  class FakeVisualViewport extends EventTarget {
-    height = 768;
-    offsetTop = 0;
-    scale = 1;
+// A real EventTarget so the hook's add/removeEventListener round-trips; the
+// hook reads height/offsetTop/scale off the same object.
+class FakeVisualViewport extends EventTarget {
+  height: number;
+  offsetTop = 0;
+  scale = 1;
+
+  constructor(height = 768) {
+    super();
+    this.height = height;
   }
-  const fake = new FakeVisualViewport();
+}
+
+test("AppShell mounts useKeyboardInset, so a visualViewport resize sets --keyboard-inset on the root", async () => {
+  const fake = new FakeVisualViewport(768);
   vi.stubGlobal("visualViewport", fake);
   Object.defineProperty(window, "innerHeight", { value: 768, configurable: true, writable: true });
   const { unmount } = render(<AppShell client={new FakeClient("ready")} />);
@@ -176,6 +195,32 @@ test("AppShell mounts useKeyboardInset, so a visualViewport resize sets --keyboa
   expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("368px");
   unmount();
   vi.unstubAllGlobals();
+});
+
+test("AppShell passes its mobile shell ref to useKeyboardInset so 100dvh standalone height beats a shorter clientHeight", () => {
+  const fake = new FakeVisualViewport(951);
+  vi.stubGlobal("visualViewport", fake);
+  vi.stubGlobal("innerWidth", 669);
+  installMobileViewport();
+  Object.defineProperty(window, "innerHeight", { value: 951, configurable: true, writable: true });
+  Object.defineProperty(document.documentElement, "clientHeight", { value: 869, configurable: true });
+  const { container, unmount } = render(<AppShell client={new FakeClient("ready")} />);
+  try {
+    const shell = container.querySelector<HTMLElement>("[data-mobile]");
+    expect(shell).not.toBeNull();
+    vi.spyOn(shell!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 669, 951));
+
+    // Under iOS Duo black-translucent portrait, the 100dvh mobile shell is 951px
+    // while documentElement.clientHeight stays 869px. Keyboard shrinking
+    // visualViewport to 600px must report 351px (951 - 600), not 269px (869 - 600).
+    fake.height = 600;
+    fake.dispatchEvent(new Event("resize"));
+    expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("351px");
+  } finally {
+    unmount();
+    Reflect.deleteProperty(document.documentElement, "clientHeight");
+    vi.unstubAllGlobals();
+  }
 });
 
 test("ordinary mobile Sessions opens the panel without publishing a route transition", async () => {

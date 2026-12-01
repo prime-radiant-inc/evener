@@ -753,3 +753,95 @@ func TestManagerQueueInputAwaitsStaleBindingRedial(t *testing.T) {
 		t.Fatal("stale binding still published after the relay re-dial")
 	}
 }
+
+// TestSessionToolsRetainedRelayRetriesFirstDialFailure pins the retained
+// relay's recovery when the connection that serves it never arrives. Recovery
+// resumes the target a read demanded, and a read whose connection failed has
+// none of its own: it must still leave recovery that target, or the retained
+// relay plans nothing, never redials, and the binding is never renegotiated.
+func TestSessionToolsRetainedRelayRetriesFirstDialFailure(t *testing.T) {
+	entry := rendezvous.Entry{
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		ThreadID: "thread", SessionID: "instance", InstanceID: "instance", WorkspaceRef: "local:thread",
+	}
+	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
+		return []LocalDaemonEntry{{Entry: entry}}
+	}, nil)
+	source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) {
+		return bindingTestOwner{}, nil
+	}, func() (string, error) { return "hub-local", nil })
+	var dials atomic.Int32
+	recoveredBind := make(chan struct{}, 1)
+	recoveredRead := make(chan struct{}, 1)
+	source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
+		if dials.Add(1) == 1 {
+			return nil, appwire.Unavailable("transient dial failure")
+		}
+		transport := newScriptedAppwireTransport(nil)
+		transport.send = func(_ context.Context, message appwire.Message) error {
+			if message.Request == nil {
+				return nil
+			}
+			var response any
+			switch message.Request.Method {
+			case appwire.MethodInitialize:
+				response = appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, Features: appwire.FeatureSet{SessionTools: true}}
+			case appwire.MethodRuntimeSessionBind:
+				var binding appwire.SessionBinding
+				if err := json.Unmarshal(message.Request.Params, &binding); err != nil {
+					return err
+				}
+				response = binding
+				select {
+				case recoveredBind <- struct{}{}:
+				default:
+				}
+			case appwire.MethodThreadRead:
+				response = appwire.ThreadReadResponse{Thread: appwire.Thread{
+					ID: "instance", Source: "local",
+					Evener: appwire.EvenerThread{Ref: "local:thread", InstanceID: "instance"},
+				}}
+				select {
+				case recoveredRead <- struct{}{}:
+				default:
+				}
+			default:
+				return errors.New("unexpected AppWire method")
+			}
+			transport.recv <- appwire.ResponseMessage(message.Request.ID, response)
+			return nil
+		}
+		return transport, nil
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		source.RunSessionTools(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		// TRIPWIRE: every exit cancels and joins the RunSessionTools owner.
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("RunSessionTools did not stop during cleanup")
+		}
+	})
+	// TRIPWIRE: bound event waits; no sleeps or widened deadlines.
+	select {
+	case <-recoveredBind:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunSessionTools did not attempt recovery after the initial dial failed")
+	}
+	select {
+	case <-recoveredRead:
+	case <-time.After(5 * time.Second):
+		t.Fatal("recovery dial did not read the session it recovered")
+	}
+	if got := dials.Load(); got < 2 {
+		t.Fatalf("dial attempts = %d, want the failed dial and its recovery", got)
+	}
+}

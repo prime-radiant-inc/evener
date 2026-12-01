@@ -944,22 +944,46 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 		return ItemCandidateResult{}, err
 	}
 	key := remoteItemPagingKey(s.id, ref.ThreadID)
-	client, err := s.clientForCall(ctx)
-	if err != nil {
-		return ItemCandidateResult{}, err
-	}
-	if outlineUnsupportedForPeer(client.Features(), params.ItemsView) {
-		return ItemCandidateResult{}, appwire.OutlineUnsupported()
-	}
-	params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
 	if params.ItemsView == appwire.ItemsViewOutline {
+		client, err := s.clientForCall(ctx)
+		if err != nil {
+			return ItemCandidateResult{}, err
+		}
+		if outlineUnsupportedForPeer(client.Features(), params.ItemsView) {
+			return ItemCandidateResult{}, appwire.OutlineUnsupported()
+		}
 		return s.remoteHubOutlineListItemCandidates(ctx, client, ref, key, params)
 	}
 	// Hold the per-thread paging lock from the retained-state peek through the
 	// remote page and its put, exactly as LocalDaemonSource does: the retained
 	// remote cursor and its controller identity are one read-modify-write unit.
+	// Every writer of this key's state takes the same lock, so one peek answers
+	// this call.
 	unlock := s.itemPagingLocks.lock(key)
 	defer unlock()
+	state, hasState := s.itemPaging.peek(key)
+	// A complete page's continuation is answered from the retained window alone,
+	// so it never resolves a client: a host that disconnected after the page was
+	// read keeps its retained page continuable (#8069).
+	if params.Cursor != "" && hasState && state.complete {
+		if err := ctx.Err(); err != nil {
+			return ItemCandidateResult{}, err
+		}
+		// The view's own limit applies: the retained window bounds the page, and
+		// there is no connection here to ask for the peer's legacy cap.
+		itemLimit, err := appwire.NormalizeTranscriptItemLimitForView(params.ItemLimit, params.ItemsView)
+		if err != nil {
+			return ItemCandidateResult{}, err
+		}
+		return continueCompleteRemoteItemPage(params.Cursor, state, params.ItemsView, itemLimit)
+	}
+	// Everything below forwards to the remote hub, so the client is resolved here,
+	// immediately before the request that needs it.
+	client, err := s.clientForCall(ctx)
+	if err != nil {
+		return ItemCandidateResult{}, err
+	}
+	params.ItemLimit = clampLegacyItemLimit(client.Features(), params.ItemLimit)
 	itemLimit, err := appwire.NormalizeTranscriptItemLimitForView(params.ItemLimit, params.ItemsView)
 	if err != nil {
 		return ItemCandidateResult{}, err
@@ -990,12 +1014,8 @@ func (s *RemoteHubSource) ListItemCandidates(ctx context.Context, params appwire
 		return s.recordRemoteItemPage(key, identity, candidates, native, history, head, hasHead, nil)
 	}
 
-	state, ok := s.itemPaging.peek(key)
-	if !ok {
+	if !hasState {
 		return ItemCandidateResult{}, appwire.TranscriptItemCursorStale()
-	}
-	if state.complete {
-		return continueCompleteRemoteItemPage(params.Cursor, state, params.ItemsView, itemLimit)
 	}
 	before, err := appitempaging.DecodeCursor(params.Cursor, state.identity)
 	if err != nil {

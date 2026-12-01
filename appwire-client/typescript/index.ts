@@ -371,6 +371,7 @@ export type { HistoryServingFacts } from "./historyServing";
 export { historyFallback, historyReplacesWindow, historyServingFacts } from "./historyServing";
 export type { NormalizedHostDiagnostic } from "./hostDiagnostic";
 export {
+  hostEntryWithEvenerPath,
   latestOperationFromPage,
   normalizeHostDiagnostic,
   operationShownInIncarnation,
@@ -399,7 +400,7 @@ export {
 } from "./hostMutations";
 export type { HostDependentDiscoveryMethod } from "./hostRouting";
 export { HOST_DEPENDENT_DISCOVERY_METHODS, hostRequest, isLocalHost, LOCAL_HOST, normalizeHost } from "./hostRouting";
-export { housekeepingAction } from "./housekeepingSteps";
+export { housekeepingAction, noteLeft } from "./housekeepingSteps";
 export type { HubOverviewClient, HubOverviewListener, HubOverviewState, HubOverviewStore } from "./hubOverview";
 export { createHubOverviewStore } from "./hubOverview";
 export type {
@@ -590,6 +591,16 @@ export {
 } from "./memorySteps";
 export { MERMAID_FORBID_TAGS, MERMAID_SANITIZE_CONFIG } from "./mermaidSecurity";
 export type {
+  CachedItemBody,
+  CachedOutlineItem,
+  CachedSessionHeader,
+  CachedSessionMeta,
+  CachedSessionOutline,
+  CachedTurnScalars,
+  CacheFence,
+  CacheResolvedIdentity,
+  CacheSourceAuthority,
+  CacheWriteOutcome,
   CapabilitySource,
   HistoryState,
   ItemFile,
@@ -597,6 +608,8 @@ export type {
   ItemModel,
   ModelRetryState,
   OlderFrontier,
+  OutlineCacheWrite,
+  OutlineWriteMode,
   ThreadDiagnostics,
   ThreadModel,
   TurnModel,

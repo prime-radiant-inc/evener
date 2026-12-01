@@ -50,3 +50,12 @@ test("the viewport meta resizes content around the on-screen keyboard", () => {
   // (Chromium/Android, Safari 27.3+); others fall back to useKeyboardInset.
   expect(viewportContent()).toContain("interactive-widget=resizes-content");
 });
+
+test("index.html opts standalone iOS Home Screen windows into black-translucent status bars", () => {
+  // Reclaims the 82pt landscape top band on iPhone Duo Home Screen standalone
+  // windows while letting portrait paint seamlessly behind the top-right status
+  // cluster via env(safe-area-inset-top), keeping manifest.webmanifest on
+  // display: standalone for Android and desktop PWAs.
+  expect(INDEX_HTML).toMatch(/<meta name="apple-mobile-web-app-capable" content="yes"\s*\/>/);
+  expect(INDEX_HTML).toMatch(/<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"\s*\/>/);
+});

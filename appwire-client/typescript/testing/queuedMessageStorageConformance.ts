@@ -244,6 +244,12 @@ export function describeQueuedMessageStorage(name: string, create: () => QueuedS
       { method: "turn/drainAsSteer", input: [], editable: false, removable: true },
       { method: "turn/drainAsSteer", input: [{ type: "command", name: "inspect" }], editable: true, removable: true },
       {
+        method: "turn/drainAsSteer",
+        input: [{ type: "file", mediaType: "application/pdf", name: "report.pdf" }],
+        editable: true,
+        removable: true,
+      },
+      {
         method: "turn/queue",
         input: [{ type: "image", data: "AP8H", mediaType: "image/png" }],
         editable: true,

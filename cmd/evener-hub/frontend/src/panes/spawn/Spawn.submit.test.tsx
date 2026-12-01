@@ -244,7 +244,11 @@ test("successful submitted snapshot clears only its images and preserves newer e
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
   mounted.unmount();
   renderSpawn(fake);
-  await user.type(promptField(), "-newer");
+  // Sync ProseMirror's selection to the end before typing so its 20ms
+  // mount-focus selection sync cannot outrace user.type()'s async click
+  // selectionchange in jsdom and snap the caret back to offset 0.
+  selectEditorText(promptField(), promptField().textContent?.length ?? 0);
+  await user.type(promptField(), "-newer", { skipClick: true });
   act(() => pastePngInto(promptField(), "newer.png"));
   await screen.findByRole("button", { name: "View newer.png" });
   fireEvent.change(effortControl(), { target: { value: "high" } });

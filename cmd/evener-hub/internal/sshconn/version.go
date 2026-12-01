@@ -708,11 +708,32 @@ func (m *Manager) resolveSymlinkAlias(ctx context.Context, host hostreg.Host, p 
 	return resolved, nil
 }
 
+// isResolvePathMissing reports whether err came from resolvePathScript's
+// distinct missing-file exit status (with no stdout), separating definite
+// filesystem absence from symlink loops, shell parse errors, and SSH transport
+// failures.
+func isResolvePathMissing(err error, out []byte) bool {
+	exitErr, ok := errors.AsType[interface {
+		error
+		ExitCode() int
+	}](err)
+	if !ok || exitErr.ExitCode() != resolvePathMissingExitCode {
+		return false
+	}
+	if runErr, ok := errors.AsType[*RunError](err); ok {
+		return len(runErr.Stdout) == 0
+	}
+	return len(out) == 0
+}
+
 // resolveRemotePath canonicalizes a remote path, following symlinks, with the
 // resolver deployTarget uses.
 func (m *Manager) resolveRemotePath(ctx context.Context, host hostreg.Host, p string) (string, error) {
 	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, resolveDeployCommand(p)), nil)
 	if err != nil {
+		if isResolvePathMissing(err, out) {
+			return "", fmt.Errorf("%w: %w: host %q path %q", ErrRestart, ErrRemotePathMissing, host.Name, p)
+		}
 		return "", fmt.Errorf("%w: host %q resolve %q: %w: %s", ErrRestart, host.Name, p, err, tail(out))
 	}
 	resolved, err := ownerPathOutput(out)

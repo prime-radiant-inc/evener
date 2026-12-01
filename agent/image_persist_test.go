@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"mime"
 	"os"
 	"path/filepath"
 	"slices"
@@ -124,10 +125,11 @@ func expectedUploadsDir(t *testing.T, sess *Session) string {
 }
 
 // expectedAttachmentPath derives the contract path for an attachment: the
-// sanitized original name under <scratchDir>/uploads/.
+// sanitized stored name under <scratchDir>/uploads/.
 func expectedAttachmentPath(t *testing.T, sess *Session, img ImageAttachment) string {
 	t.Helper()
-	return filepath.Join(expectedUploadsDir(t, sess), sanitizeAttachmentFilename(img.Name, img.MediaType))
+	stored := inlineImageStoredName(img.Name, img.MediaType, img.Data)
+	return filepath.Join(expectedUploadsDir(t, sess), sanitizeAttachmentFilename(stored, img.MediaType))
 }
 
 // collisionPathFor derives the SHA fallback path a promotion takes when the
@@ -290,6 +292,118 @@ func TestProcessInput_PersistsImageAttachmentToDisk(t *testing.T) {
 	note2, ok := findSystemNotificationPart(second.Message)
 	if !ok || !strings.Contains(note2, wantPath) {
 		t.Errorf("second turn's system-notification part missing or wrong path: %q", note2)
+	}
+}
+
+// TestProcessInput_StoredNameFollowsEncodedMediaType pins the rename half of
+// the storage contract: the browser composer downsizes an oversized image and
+// re-encodes it before it reaches the session, so the attachment's bytes and
+// media type are authoritative while the name still carries the type it was
+// read from ("shot.png" for bytes now encoded as image/jpeg). The stored
+// extension must follow the encoded type, because the document route derives a
+// download's filename and Content-Type from that extension; a name that
+// already agrees is kept verbatim.
+func TestProcessInput_StoredNameFollowsEncodedMediaType(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		label     string
+		mediaType string
+		fileName  string
+		wantFile  string
+		wantMedia string
+		staleFile string
+		wantNote  bool
+	}{
+		{
+			label:     "re-encoded image takes the encoded type's extension",
+			mediaType: "image/jpeg",
+			fileName:  "shot.png",
+			wantFile:  "shot.jpg",
+			wantMedia: "image/jpeg",
+			staleFile: "shot.png",
+			wantNote:  true,
+		},
+		{
+			// A client that omits the media type leaves detection to the name's
+			// extension unless the bytes themselves are consulted.
+			label:     "undeclared type follows the bytes",
+			fileName:  "shot.png",
+			wantFile:  "shot.jpg",
+			wantMedia: "image/jpeg",
+			staleFile: "shot.png",
+		},
+		{
+			label:     "agreeing name is kept verbatim",
+			mediaType: "image/jpeg",
+			fileName:  "photo.jpeg",
+			wantFile:  "photo.jpeg",
+			wantMedia: "image/jpeg",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			t.Parallel()
+			sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+			jpeg := validJPEGFixture(t)
+			img := ImageAttachment{MediaType: tc.mediaType, Data: jpeg, Name: tc.fileName}
+
+			if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
+				t.Fatalf("ProcessInput: %v", err)
+			}
+
+			uploads := expectedUploadsDir(t, sess)
+			wantPath := filepath.Join(uploads, tc.wantFile)
+			if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, jpeg) {
+				t.Fatalf("attachment not persisted under %q: %v", wantPath, err)
+			}
+			if media := mime.TypeByExtension(filepath.Ext(wantPath)); media != tc.wantMedia {
+				t.Errorf("stored name %q maps to media type %q, want %q", filepath.Base(wantPath), media, tc.wantMedia)
+			}
+			if tc.staleFile != "" {
+				if _, err := os.Stat(filepath.Join(uploads, tc.staleFile)); !os.IsNotExist(err) {
+					t.Errorf("the stale %q name survived the write: %v", tc.staleFile, err)
+				}
+			}
+			if tc.wantNote {
+				turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
+				note, ok := findSystemNotificationPart(turn.Message)
+				if !ok || !strings.Contains(note, wantPath) {
+					t.Errorf("the turn must announce the stored path %q: note=%q", wantPath, note)
+				}
+			}
+		})
+	}
+}
+
+// TestInlineImageStoredName pins the naming decision itself, including the
+// degenerate names the end-to-end test does not carry.
+func TestInlineImageStoredName(t *testing.T) {
+	t.Parallel()
+	jpeg := validJPEGFixture(t)
+	png := validPNGFixture(t)
+	cases := []struct {
+		label     string
+		origName  string
+		mediaType string
+		data      []byte
+		want      string
+	}{
+		{label: "re-encoded name takes the encoded extension", origName: "shot.png", mediaType: "image/jpeg", data: jpeg, want: "shot.jpg"},
+		{label: "agreeing extension is kept", origName: "photo.jpeg", mediaType: "image/jpeg", data: jpeg, want: "photo.jpeg"},
+		{label: "name without an extension gains one", origName: "screenshot", mediaType: "image/jpeg", data: jpeg, want: "screenshot.jpg"},
+		{label: "all-extension name that agrees is kept", origName: ".png", mediaType: "image/png", data: png, want: ".png"},
+		{label: "all-extension name that disagrees falls back", origName: ".png", mediaType: "image/jpeg", data: jpeg, want: "attachment.jpg"},
+		{label: "no name falls back", origName: "", mediaType: "image/jpeg", data: jpeg, want: "attachment.jpg"},
+		{label: "undeclared type follows the bytes", origName: "shot.png", data: jpeg, want: "shot.jpg"},
+		{label: "opaque bytes keep the original name", origName: "notes.bin", mediaType: "application/octet-stream", data: []byte("plain text"), want: "notes.bin"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			t.Parallel()
+			if got := inlineImageStoredName(tc.origName, tc.mediaType, tc.data); got != tc.want {
+				t.Errorf("inlineImageStoredName(%q, %q) = %q, want %q", tc.origName, tc.mediaType, got, tc.want)
+			}
+		})
 	}
 }
 

@@ -340,6 +340,24 @@ func validateResult(result *Result, what string) error {
 				ErrInvalidRecord, what, len(text.value), text.field, MaxOperationMessageBytes)
 		}
 	}
+	if heal := result.Diagnostic.Heal; heal != nil {
+		for _, text := range []struct {
+			value string
+			field string
+		}{
+			{heal.Kind, "heal.kind"},
+			{heal.TargetPath, "heal.targetPath"},
+		} {
+			if !utf8.ValidString(text.value) {
+				return fmt.Errorf("%w: %s carries a diagnostic %s that is not valid UTF-8",
+					ErrInvalidRecord, what, text.field)
+			}
+			if len(text.value) > MaxOperationMessageBytes {
+				return fmt.Errorf("%w: %s carries a %d-byte diagnostic %s, over the %d-byte bound",
+					ErrInvalidRecord, what, len(text.value), text.field, MaxOperationMessageBytes)
+			}
+		}
+	}
 	return nil
 }
 

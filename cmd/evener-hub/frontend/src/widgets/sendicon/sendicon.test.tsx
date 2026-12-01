@@ -19,6 +19,8 @@ test("is decorative - no accessible name of its own", () => {
 test("draws an SVG stroked with currentColor", () => {
   const { container } = render(<SendIcon />);
   const svg = container.querySelector("svg");
+  const [, , width = NaN, height = NaN] = (svg?.getAttribute("viewBox") ?? "").split(" ").map(Number);
+  expect(width).toBeGreaterThan(height);
   expect(svg?.getAttribute("fill")).toBe("none");
   expect(svg?.getAttribute("stroke")).toBe("currentColor");
 });

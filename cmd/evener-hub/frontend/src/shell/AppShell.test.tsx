@@ -87,6 +87,14 @@ test("anchors collapsed sidebar chips in top chrome without squeezing workspace 
     /@media\s*\(max-width:\s*899px\),\s*\(any-pointer:\s*coarse\)\s*\{\s*\.header\s*\{[^}]*padding-top:\s*var\(--space-2\);/,
   );
   expect(activityBarCss).toMatch(/\.chipBar\s*\{[^}]*right:\s*0;/);
+  expect(activityBarCss).toMatch(
+    /\.sidebarMobile\s+\.head\s*\{[^}]*padding-top:\s*calc\(var\(--space-2\)\s*\+\s*env\(safe-area-inset-top,\s*0px\)\);/,
+  );
+  const activityStandalone = activityBarCss.match(/@media \(display-mode: standalone\) \{([\s\S]*?)\n\}/);
+  expect(activityStandalone?.[1]).toMatch(/\.mobilePortal\s*\{[^}]*bottom:\s*auto;[^}]*height:\s*100vh;/);
+  expect(activityStandalone?.[1]).toMatch(
+    /@supports \(height: 100dvh\)[\s\S]*\.mobilePortal\s*\{[^}]*height:\s*100dvh;/,
+  );
 
   expect(appShellCss).toMatch(
     /\.content\s*\{[^}]*--collapsed-chip-inset:\s*calc\(var\(--space-3\)\s*\*\s*2\s*\+\s*var\(--space-6\)\);/,

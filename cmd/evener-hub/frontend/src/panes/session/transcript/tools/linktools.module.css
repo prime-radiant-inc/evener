@@ -1,0 +1,38 @@
+/* urls_add / urls_remove's expanded body: one link row plus any argument the
+   tool's own schema did not consume. Token colors and spacing only. */
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* The destination stays visible beside a label, the Notes panel's own
+   anti-phishing rule. */
+.linkRow {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-ui);
+  color: var(--ink-hi);
+  overflow-wrap: anywhere;
+}
+
+.url {
+  color: var(--ink-mid);
+  font-size: var(--font-size-caption);
+}
+
+/* The entry id is the machine identifier urls_remove takes, so it uses the
+   mono face. */
+.id {
+  color: var(--ink-mid);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+}
+
+.fieldLabel {
+  font-size: var(--font-size-caption);
+  color: var(--ink-mid);
+}

@@ -9,8 +9,8 @@
 //     custom body without bodyTexts contributes its output text as before. A
 //     landing opens the body; whatever the body's own fold or clip keeps off
 //     screen is shown by ToolCallItem's excerpt.
-import { type ItemModel, parseAnsiLines, parseArgs, prettyJSON, textMatchesFind } from "@evener/appwire-client";
-import { defaultToolBody, toolRendererFor } from "../transcript/toolRenderers";
+import { type ItemModel, parseAnsiLines, textMatchesFind } from "@evener/appwire-client";
+import { defaultToolBody, defaultToolBodyTexts, toolRendererFor } from "../transcript/toolRenderers";
 
 export interface ToolCallTexts {
   /** The row's intent line: always on screen, empty where it shows none. */
@@ -49,19 +49,6 @@ function outputAsShown(text: string): string {
     .join("\n");
 }
 
-// The string values inside a call's arguments, however nested, as the
-// arguments body paints them: JSON-escaped, without the quotes around them.
-// Field names are plumbing and are never collected.
-function collectStrings(value: unknown, into: string[]): void {
-  if (typeof value === "string") {
-    if (value !== "") into.push(JSON.stringify(value).slice(1, -1));
-  } else if (Array.isArray(value)) {
-    for (const each of value) collectStrings(each, into);
-  } else if (value !== null && typeof value === "object") {
-    for (const each of Object.values(value)) collectStrings(each, into);
-  }
-}
-
 /** The texts one tool call shows, or null where its descriptor suppresses the
  * whole row: nothing it holds could be landed on. */
 export function toolCallTexts(item: ItemModel, context: ToolCallContext = {}): ToolCallTexts | null {
@@ -76,10 +63,7 @@ export function toolCallTexts(item: ItemModel, context: ToolCallContext = {}): T
   // arguments, and it pretty-prints JSON output; every other descriptor paints
   // its own view of the output (a tail fold, a line clip, a preview).
   if (descriptor.body === defaultToolBody) {
-    const pretty = prettyJSON(output);
-    if (pretty !== undefined) body.push(pretty);
-    else if (output !== "") body.push(output);
-    collectStrings(parseArgs(item.argumentsJSON), body);
+    body.push(...defaultToolBodyTexts(item));
   } else if (descriptor.bodyTexts !== undefined) {
     for (const text of descriptor.bodyTexts(item)) {
       if (text !== "") body.push(text);

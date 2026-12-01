@@ -2394,6 +2394,32 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
     expect(JSON.stringify(record?.optimisticDisplay)).not.toContain("base64");
   });
 
+  test("promoteQueuedAsSteer keeps a daemon-supplied image preview in the optimistic input", async () => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-preview" });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    // Hold the dispatch so the promoted row stays readable in the outbox.
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+    const preview = "data:image/png;base64,AQID";
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+      text: "",
+      images: [{ src: preview, name: "queued.png" }],
+    });
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    const [record] = await storage.listOutbox("ref_a");
+    // The queue row was staged on another client, so this one holds no outbox
+    // Blob to hydrate from: the daemon's preview bytes ride the promoted input.
+    expect(record?.attachments).toEqual([]);
+    const input =
+      (record?.optimisticDisplay as { input?: { type: string; mediaType?: string; data?: string }[] } | undefined)
+        ?.input ?? [];
+    const image = input.find((item) => item.type === "image");
+    expect(image && `data:${image.mediaType};base64,${image.data}`).toBe(preview);
+  });
+
   test("cancelQueued durably enqueues turn/cancelQueued with {ref, index, expectedEntryId}", async () => {
     const fake = connectMutationClient();
     fake.on("turn/cancelQueued", (params) => ({
@@ -2442,4 +2468,51 @@ test("promoteQueuedAsSteer keeps an already-translated marker literal in its opt
   const input = (record?.optimisticDisplay as { input?: { type: string; text?: string }[] } | undefined)?.input;
   expect(input?.[0]).toEqual({ type: "text", text });
   expect(input?.[1]).toMatchObject({ type: "image", metadata: { marker: "1", attachmentRefId: "image-1" } });
+});
+
+test("a reconnect asks the journal for a saved session's retained copy", async () => {
+  const storage = new MutationOutboxIndexedDB({ createMutationId: () => "m1" });
+  const outbox = await storage.enqueueIntent({
+    targetRef: "ref_a",
+    threadId: "thr_replacement",
+    method: "turn/start",
+    payload: { ref: "ref_a", clientMutationId: "m1", input: [{ type: "text", text: "after clear" }] },
+    attachments: [],
+    optimisticDisplay: { method: "turn/start", input: [{ type: "text", text: "after clear" }] },
+  });
+  await storage.markAttempted(outbox.clientMutationId);
+  await storage.settleApplied(outbox.clientMutationId, { retainDisplayCopy: true });
+  setMutationStorageForTests(storage);
+  const fake = connectMutationClient();
+  // A retired replacement answers from its saved journal, which publishes no
+  // live mutation authority: the read alone cannot prove the copy was delivered.
+  fake.on("thread/read", (params) => {
+    const ref = params.ref ?? "ref_a";
+    return readResponse(ref, {
+      evener: { ref, capabilities: CAPABILITIES, queue: {}, mutationStateAuthoritative: false },
+    });
+  });
+  const initialize = fake.initializeResult;
+  if (!initialize) throw new Error("FakeClient has no initialize result");
+  fake.scriptHandshake({ ...initialize, features: { ...initialize.features, mutationStatusV1: true } });
+  fake.on("evener/mutation/status", (params) => ({
+    receipts: params.clientMutationIds.map((id) => ({ ...mutationReceipt(id), projectionState: "reflected" })),
+  }));
+
+  await threadsStore.getState().ensureThread("ref_a");
+  expect(threadsStore.getState().mutationAuthorityRefs.has("ref_a")).toBe(false);
+  expect(await storage.getOptimistic("m1")).toBeDefined();
+
+  fake.emitStateChange("reconnecting");
+  fake.emitStateChange("ready");
+
+  await flushIndexedDBUntil(async () => (await storage.getOptimistic("m1")) === undefined);
+  expect(await storage.getOptimistic("m1")).toBeUndefined();
+  const statusCalls = fake.calls.filter((call) => call.method === "evener/mutation/status");
+  expect(statusCalls).toHaveLength(1);
+  // The copy names the replacement session, so the ask does too.
+  expect(statusCalls[0]?.params).toMatchObject({ ref: "ref_a", threadId: "thr_replacement" });
+  // Only the read-only ask ran: the saved read proved no payload replay.
+  expect(fake.calls.filter((call) => call.method === "turn/start")).toEqual([]);
+  storage.close();
 });

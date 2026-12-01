@@ -201,16 +201,43 @@ type HostUpdateParams struct {
 	ExpectedIncarnationID string    `json:"expectedIncarnationId"`
 }
 
+// HostHealAction names one concrete repair a client may offer beside a
+// HostDiagnostic. Kind is the closed repair class below; TargetPath is
+// populated for adopt-running-path.
+type HostHealAction struct {
+	Kind       string `json:"kind"`
+	TargetPath string `json:"targetPath,omitempty"`
+}
+
+// The closed HostHealAction.Kind vocabulary.
+const (
+	// HostHealKindAdoptRunningPath updates evener_path to TargetPath (the
+	// running hub's absolute launch path) and reconnects/re-plans.
+	HostHealKindAdoptRunningPath = "adopt-running-path"
+	// HostHealKindRestartController restarts the controller hub onto the binary
+	// already staged on disk.
+	HostHealKindRestartController = "restart-controller"
+	// HostHealKindUpdateController checks for and installs a controller update.
+	HostHealKindUpdateController = "update-controller"
+	// HostHealKindUpgradeLegacyBinary opens/plans an explicit legacy SSH upgrade
+	// for a pre-endpoint or handler-absent remote hub.
+	HostHealKindUpgradeLegacyBinary = "upgrade-legacy-binary"
+	// HostHealKindEditHost opens the host configuration editor.
+	HostHealKindEditHost = "edit-host"
+)
+
 // HostDiagnostic separates a concise human-readable failure summary from the
 // raw technical output behind it. Code is the closed classification below;
 // Summary is one plain sentence with no Go package prefixes or raw stderr;
-// Detail is the verbatim raw error or stderr, bounded before persistence.
+// Detail is the verbatim raw error or stderr, bounded before persistence;
+// Heal, when present, names a concrete one-click recovery action.
 // Every attachment point is additive and omitempty, so older clients and
 // records stay readable.
 type HostDiagnostic struct {
-	Code    string `json:"code"`
-	Summary string `json:"summary"`
-	Detail  string `json:"detail,omitempty"`
+	Code    string          `json:"code"`
+	Summary string          `json:"summary"`
+	Detail  string          `json:"detail,omitempty"`
+	Heal    *HostHealAction `json:"heal,omitempty"`
 }
 
 // The closed HostDiagnostic.Code vocabulary.
@@ -450,15 +477,21 @@ type HostPlanPlanned struct {
 
 // HostPlanNoToken is evener/host/plan's no-token arm (deploy pipeline 08b §10):
 // nothing was minted. `terminal` is true exactly on the arms a retry cannot
-// clear on its own (controller-dirty, target-unwritable, target-missing-prereq,
-// target-unit-findings) and false on the retryable ones (unattached,
-// refresh-failed, probe-failed, handler-absent, remnant-open). `remnantId` is
-// present — never null — exactly on the remnant-open arm.
+// clear on its own (controller-dirty, deploy-disabled, cross-platform-no-source,
+// target-unwritable, target-missing-prereq, target-unit-findings) and false on
+// the retryable/healable ones (unattached, refresh-failed, probe-failed,
+// handler-absent, endpoint-migration, remnant-open,
+// controller-restart-required). `remnantId` is present — never null — exactly
+// on the remnant-open arm.
 type HostPlanNoToken struct {
 	Outcome    string             `json:"outcome"`
 	StaleFacts HostPlanStaleFacts `json:"staleFacts"`
 	Terminal   bool               `json:"terminal"`
 	RemnantID  string             `json:"remnantId,omitempty"`
+	// Diagnostic is the structured reason the plan minted no token; StaleFacts
+	// carries its Summary. Present only for reasons in the closed diagnostic
+	// vocabulary; absent on remaining arms and on hubs that predate the field.
+	Diagnostic *HostDiagnostic `json:"diagnostic,omitempty"`
 }
 
 // HostPlanResult is evener/host/plan's result union (deploy pipeline 08b §10):
@@ -539,9 +572,19 @@ const (
 	HostPlanReasonTargetUnwritable    = "target-unwritable"
 	HostPlanReasonTargetMissingPrereq = "target-missing-prereq"
 	HostPlanReasonTargetUnitFindings  = "target-unit-findings"
+	// HostPlanReasonControllerRestartRequired is the healable arm for a
+	// controller whose own on-disk executable drifted from the running build.
+	HostPlanReasonControllerRestartRequired = "controller-restart-required"
+	// HostPlanReasonDeployDisabled is the terminal arm for a controller started
+	// with -no-deploy.
+	HostPlanReasonDeployDisabled = "deploy-disabled"
 	// HostPlanReasonCrossPlatformNoSource is the terminal arm for a host whose
 	// OS/architecture no configured deploy source can serve.
 	HostPlanReasonCrossPlatformNoSource = "cross-platform-no-source"
+	// HostPlanReasonTargetPathMismatch is the healable arm when the host's
+	// configured evener_path resolves to a different executable than the
+	// running hub reports on evener/host/running.
+	HostPlanReasonTargetPathMismatch = "target-path-mismatch"
 )
 
 // FencingEpoch is the epoch wire shape (deploy pipeline 08b §10): the controller

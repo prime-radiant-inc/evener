@@ -508,4 +508,16 @@ test("scrimFloat and dialog variants reserve keyboard and safe-area vertical gut
   expect(css).toContain("var(--keyboard-inset, 0px)");
   expect(css).toContain("max-height: calc(100dvh - var(--dialog-vertical-gutters, var(--space-8)))");
   expect(css).toContain("@media (max-height: 420px)");
+
+  // In standalone mode, size .scrim to 100dvh (with 100vh fallback) so dialogs
+  // and bottom sheets reach the physical bottom on Duo black-translucent portrait
+  // while keeping top-level .scrim inset: 0 untouched for browser tabs.
+  const scrimRule = css.match(/(^|\n)\.scrim \{([\s\S]*?)\n\}/);
+  expect(scrimRule?.[0]).toContain("inset: 0;");
+  const standaloneBlock = css.match(/@media \(display-mode: standalone\) \{([\s\S]*?)\n\}/);
+  expect(standaloneBlock).not.toBeNull();
+  const body = standaloneBlock![1]!;
+  expect(body).toMatch(/\.scrim\s*\{[^}]*bottom:\s*auto;[^}]*height:\s*100vh;/);
+  const standaloneDvh = body.match(/@supports \(height: 100dvh\) \{([\s\S]*?)\n[ ]{2}\}/);
+  expect(standaloneDvh?.[1]).toMatch(/\.scrim\s*\{[^}]*height:\s*100dvh;/);
 });

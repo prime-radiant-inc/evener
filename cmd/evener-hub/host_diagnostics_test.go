@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -23,11 +25,25 @@ import (
 
 // TestClassifyHostError pins every error class the wire vocabulary maps onto.
 func TestClassifyHostError(t *testing.T) {
-	const runningPath = "/home/ops/.local/share/evener/bin/evener"
+	const runningPath = "/home/ops/.local/bin/evener"
 	absoluteMismatch := &sshconn.ExecutableMismatchError{
 		Host:                   "m4",
 		RunningPath:            runningPath,
-		ResolvedRunningPath:    runningPath,
+		ResolvedRunningPath:    "/home/ops/.local/share/evener/bin/evener",
+		ConfiguredPath:         "/opt/evener/bin/evener",
+		ResolvedConfiguredPath: "/opt/evener/bin/evener",
+	}
+	managedBackingMismatch := &sshconn.ExecutableMismatchError{
+		Host:                   "m4",
+		RunningPath:            "/home/ops/.local/share/evener/bin/evener",
+		ResolvedRunningPath:    "/home/ops/.local/share/evener/bin/evener",
+		ConfiguredPath:         "/opt/evener/bin/evener",
+		ResolvedConfiguredPath: "/opt/evener/bin/evener",
+	}
+	nonUTF8Mismatch := &sshconn.ExecutableMismatchError{
+		Host:                   "m4",
+		RunningPath:            "/opt/\xff/evener",
+		ResolvedRunningPath:    "/opt/\xff/evener",
 		ConfiguredPath:         "/opt/evener/bin/evener",
 		ResolvedConfiguredPath: "/opt/evener/bin/evener",
 	}
@@ -37,25 +53,55 @@ func TestClassifyHostError(t *testing.T) {
 		ConfiguredPath:         "/opt/evener/bin/evener",
 		ResolvedConfiguredPath: "/opt/evener/bin/evener",
 	}
+	customBasenameMismatch := &sshconn.ExecutableMismatchError{
+		Host:                   "m4",
+		RunningPath:            "/opt/custom/evener-hub",
+		ResolvedRunningPath:    "/opt/custom/evener-hub",
+		ConfiguredPath:         "/opt/evener/bin/evener",
+		ResolvedConfiguredPath: "/opt/evener/bin/evener",
+	}
 	// The executable mismatch travels wrapped in ErrRestart at the restart
 	// boundary (sshconn/version.go), so the classifier must prefer the typed
 	// mismatch over the restart sentinel.
 	restartWrappedMismatch := fmt.Errorf("%w: %w", sshconn.ErrRestart, absoluteMismatch)
 
 	cases := []struct {
-		name string
-		err  error
-		code string
+		name           string
+		err            error
+		code           string
+		healKind       string
+		healTargetPath string
 	}{
 		{
-			name: "executable mismatch with an absolute running path",
-			err:  restartWrappedMismatch,
-			code: appwire.HostDiagnosticCodeEvenerPathMismatch,
+			name:           "executable mismatch with an absolute adoptable evener path",
+			err:            restartWrappedMismatch,
+			code:           appwire.HostDiagnosticCodeEvenerPathMismatch,
+			healKind:       appwire.HostHealKindAdoptRunningPath,
+			healTargetPath: runningPath,
 		},
 		{
-			name: "executable mismatch with a relative running path",
-			err:  relativeMismatch,
-			code: appwire.HostDiagnosticCodeEvenerPathMismatch,
+			name:     "executable mismatch with a relative running path falls back to edit-host",
+			err:      relativeMismatch,
+			code:     appwire.HostDiagnosticCodeEvenerPathMismatch,
+			healKind: appwire.HostHealKindEditHost,
+		},
+		{
+			name:     "executable mismatch with custom non-evener basename never offers un-deployable adopt-running-path",
+			err:      customBasenameMismatch,
+			code:     appwire.HostDiagnosticCodeEvenerPathMismatch,
+			healKind: appwire.HostHealKindEditHost,
+		},
+		{
+			name:     "executable mismatch running directly from managed share/evener/bin/evener falls back to edit-host",
+			err:      managedBackingMismatch,
+			code:     appwire.HostDiagnosticCodeEvenerPathMismatch,
+			healKind: appwire.HostHealKindEditHost,
+		},
+		{
+			name:     "executable mismatch with invalid UTF-8 running path falls back to edit-host",
+			err:      nonUTF8Mismatch,
+			code:     appwire.HostDiagnosticCodeEvenerPathMismatch,
+			healKind: appwire.HostHealKindEditHost,
 		},
 		{
 			name: "pending launch drift wraps the version mismatch",
@@ -69,29 +115,34 @@ func TestClassifyHostError(t *testing.T) {
 			code: appwire.HostDiagnosticCodeSnapshotChannelMoved,
 		},
 		{
-			name: "controller binary changed on disk",
-			err:  fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrControllerRestartRequired),
-			code: appwire.HostDiagnosticCodeControllerRestartRequired,
+			name:     "controller binary changed on disk",
+			err:      fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrControllerRestartRequired),
+			code:     appwire.HostDiagnosticCodeControllerRestartRequired,
+			healKind: appwire.HostHealKindRestartController,
 		},
 		{
-			name: "endpoint migration",
-			err:  fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrEndpointMigration),
-			code: appwire.HostDiagnosticCodeOldRemoteBinary,
+			name:     "endpoint migration",
+			err:      fmt.Errorf("%w: %w", sshconn.ErrRestart, sshconn.ErrEndpointMigration),
+			code:     appwire.HostDiagnosticCodeOldRemoteBinary,
+			healKind: appwire.HostHealKindUpgradeLegacyBinary,
 		},
 		{
-			name: "plan handler absent",
-			err:  fmt.Errorf("probing the running state: %w", PlanHandlerAbsentError{}),
-			code: appwire.HostDiagnosticCodeOldRemoteBinary,
+			name:     "plan handler absent",
+			err:      fmt.Errorf("probing the running state: %w", PlanHandlerAbsentError{}),
+			code:     appwire.HostDiagnosticCodeOldRemoteBinary,
+			healKind: appwire.HostHealKindUpgradeLegacyBinary,
 		},
 		{
-			name: "launch contract not satisfied",
-			err:  fmt.Errorf("%w: api-log", sshconn.ErrLaunchContract),
-			code: appwire.HostDiagnosticCodeOldRemoteBinary,
+			name:     "launch contract not satisfied",
+			err:      fmt.Errorf("%w: api-log", sshconn.ErrLaunchContract),
+			code:     appwire.HostDiagnosticCodeOldRemoteBinary,
+			healKind: appwire.HostHealKindUpgradeLegacyBinary,
 		},
 		{
-			name: "host protocol newer",
-			err:  sshconn.ErrHostProtocolNewer,
-			code: appwire.HostDiagnosticCodeProtocolNewer,
+			name:     "host protocol newer",
+			err:      sshconn.ErrHostProtocolNewer,
+			code:     appwire.HostDiagnosticCodeProtocolNewer,
+			healKind: appwire.HostHealKindUpdateController,
 		},
 		{
 			name: "host protocol incompatible",
@@ -109,14 +160,16 @@ func TestClassifyHostError(t *testing.T) {
 			code: appwire.HostDiagnosticCodeExecutableMissing,
 		},
 		{
-			name: "unusable host address",
-			err:  sshconn.ErrHostAddr,
-			code: appwire.HostDiagnosticCodeInvalidHostConfig,
+			name:     "unusable host address",
+			err:      sshconn.ErrHostAddr,
+			code:     appwire.HostDiagnosticCodeInvalidHostConfig,
+			healKind: appwire.HostHealKindEditHost,
 		},
 		{
-			name: "unservable run target",
-			err:  fmt.Errorf("%w: %q", sshconn.ErrRunTargetUnservable, "/usr/local/bin/evener"),
-			code: appwire.HostDiagnosticCodeInvalidHostConfig,
+			name:     "unservable run target",
+			err:      fmt.Errorf("%w: %q", sshconn.ErrRunTargetUnservable, "/usr/local/bin/evener-dev"),
+			code:     appwire.HostDiagnosticCodeInvalidHostConfig,
+			healKind: appwire.HostHealKindEditHost,
 		},
 		{
 			name: "unparseable preflight output",
@@ -161,24 +214,28 @@ func TestClassifyHostError(t *testing.T) {
 			code: appwire.HostDiagnosticCodeSSHHostKey,
 		},
 		{
-			name: "ssh authentication refused",
-			err:  fmt.Errorf("%w: %s", sshconn.ErrSSHStart, "Permission denied (publickey)."),
-			code: appwire.HostDiagnosticCodeSSHAuth,
+			name:     "ssh authentication refused",
+			err:      fmt.Errorf("%w: %s", sshconn.ErrSSHStart, "Permission denied (publickey)."),
+			code:     appwire.HostDiagnosticCodeSSHAuth,
+			healKind: appwire.HostHealKindEditHost,
 		},
 		{
-			name: "ssh authentication sentinel refused",
-			err:  fmt.Errorf("%w: Too many authentication failures", sshconn.ErrSSHAuth),
-			code: appwire.HostDiagnosticCodeSSHAuth,
+			name:     "ssh authentication sentinel refused",
+			err:      fmt.Errorf("%w: Too many authentication failures", sshconn.ErrSSHAuth),
+			code:     appwire.HostDiagnosticCodeSSHAuth,
+			healKind: appwire.HostHealKindEditHost,
 		},
 		{
-			name: "ssh connection refused",
-			err:  fmt.Errorf("%w: ssh: connect to host 10.0.0.5 port 22: Connection refused", sshconn.ErrSSHStart),
-			code: appwire.HostDiagnosticCodeSSHUnreachable,
+			name:     "ssh connection refused",
+			err:      fmt.Errorf("%w: ssh: connect to host 10.0.0.5 port 22: Connection refused", sshconn.ErrSSHStart),
+			code:     appwire.HostDiagnosticCodeSSHUnreachable,
+			healKind: appwire.HostHealKindEditHost,
 		},
 		{
-			name: "ssh no route to host",
-			err:  fmt.Errorf("%w: ssh: connect to host 10.0.0.5 port 22: No route to host", sshconn.ErrSSHStart),
-			code: appwire.HostDiagnosticCodeSSHUnreachable,
+			name:     "ssh no route to host",
+			err:      fmt.Errorf("%w: ssh: connect to host 10.0.0.5 port 22: No route to host", sshconn.ErrSSHStart),
+			code:     appwire.HostDiagnosticCodeSSHUnreachable,
+			healKind: appwire.HostHealKindEditHost,
 		},
 		{
 			name: "hub restart failed",
@@ -230,8 +287,46 @@ func TestClassifyHostError(t *testing.T) {
 			if diag.Detail != tc.err.Error() {
 				t.Fatalf("detail = %q, want the verbatim error %q", diag.Detail, tc.err.Error())
 			}
+			gotHealKind := ""
+			gotHealTarget := ""
+			if diag.Heal != nil {
+				gotHealKind = diag.Heal.Kind
+				gotHealTarget = diag.Heal.TargetPath
+			}
+			if gotHealKind != tc.healKind || gotHealTarget != tc.healTargetPath {
+				t.Fatalf("heal = (%q, %q), want (%q, %q)", gotHealKind, gotHealTarget, tc.healKind, tc.healTargetPath)
+			}
 		})
 	}
+
+	t.Run("protocol-newer keeps update-controller even when controller binary drifted on disk", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		launchBin := filepath.Join(tmpDir, "evener")
+		if err := os.WriteFile(launchBin, []byte("older-staged-build"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		prevEntry := hubLaunchEntrypoint
+		prevSHA := hubLaunchBinarySHA256
+		prevErr := errHubLaunchEntrypoint
+		hubLaunchEntrypoint = launchBin
+		hubLaunchBinarySHA256 = strings.Repeat("a", 64)
+		errHubLaunchEntrypoint = nil
+		t.Cleanup(func() {
+			hubLaunchEntrypoint = prevEntry
+			hubLaunchBinarySHA256 = prevSHA
+			errHubLaunchEntrypoint = prevErr
+		})
+		if !controllerLaunchDrift() {
+			t.Fatal("precondition: controllerLaunchDrift() = false, want true for drifted binary")
+		}
+		diag := classifyHostError("m4", sshconn.ErrHostProtocolNewer)
+		if diag.Code != appwire.HostDiagnosticCodeProtocolNewer {
+			t.Fatalf("code = %q, want %q", diag.Code, appwire.HostDiagnosticCodeProtocolNewer)
+		}
+		if diag.Heal == nil || diag.Heal.Kind != appwire.HostHealKindUpdateController {
+			t.Fatalf("heal = %+v, want update-controller", diag.Heal)
+		}
+	})
 
 	// ErrDeployArtifactUnusable and ErrOwnExecutableCannotServe must not share
 	// the same summary: an unusable operator-supplied artifact points at

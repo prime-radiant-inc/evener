@@ -43,6 +43,7 @@ import {
   applyReadResponse,
   buildDehydratedComposerInput,
   buildDehydratedInput,
+  buildInput,
   ClientNotReadyError,
   canonicalSkillNames,
   collectAuthoritativeMutationIds,
@@ -4763,6 +4764,25 @@ function dehydratedAttachmentRefs(
   }));
 }
 
+// A queue preview's image, as the promoted row's own attachment. A row staged
+// on another client has no outbox Blob here, so the preview's data URL is the
+// only copy of its bytes: those bytes ride the promoted input (an item's
+// `data`) so the projection keeps the thumbnail through the promotion's
+// in-flight and refused states. A preview that is not base64-encoded carries
+// no recoverable bytes and keeps its count only.
+function previewImageRef(image: PendingMessageImage, marker: number): InputAttachment {
+  const comma = image.src.startsWith("data:") ? image.src.indexOf(",") : -1;
+  const header = comma < 0 ? "" : image.src.slice(5, comma);
+  const [mediaType = "", ...parameters] = header.split(";");
+  return {
+    marker,
+    kind: "image",
+    mediaType: mediaType || "image/png",
+    ...(image.name === undefined ? {} : { name: image.name }),
+    ...(comma >= 0 && parameters.includes("base64") ? { data: image.src.slice(comma + 1) } : {}),
+  };
+}
+
 function trackedThreadModel(ref: string): ThreadModel | undefined {
   const state = threadsStore.getState();
   return state.threads.get(ref) ?? state.watchedThreads.get(ref);
@@ -6266,6 +6286,24 @@ function replayEntryHydrationNotifications(
   return { model: hydrated, appliedAt };
 }
 
+// The clientMutationIds a published model holds. A delta read names only the
+// rows that changed, so the rows held before it are still present even though
+// the response does not repeat them.
+function heldTranscriptMutationIds(model: ThreadModel | undefined): Set<string> {
+  return transcriptMutationIds(model, model?.history?.turns);
+}
+
+// The mutation identities a tracked hydration's response proves present. A
+// delta response proves nothing about rows it did not repeat, so the held
+// identities join it; a full read's own set stands alone.
+function authoritativeMutationIds(response: ThreadReadResponse, published: ThreadModel): Set<string> {
+  const ids = collectAuthoritativeMutationIds(response);
+  if (response.deltaOnly === true) {
+    for (const id of heldTranscriptMutationIds(published)) ids.add(id);
+  }
+  return ids;
+}
+
 // A snapshot may publish only for the client and ready generation that own
 // its hydration. Retired connections cannot overwrite replacement state.
 function publishThreadHydration(
@@ -6552,13 +6590,19 @@ async function publishAndReconcileThreadHydration(
           (published.status.type === "restartRequired" ||
             (pending.epoch === getReadyEpoch() && pending.client === getWiredClient()));
         if (!current()) return;
-        const authoritativeIds = collectAuthoritativeMutationIds(hydration.response);
         const mutationStateAuthoritative = hydration.response.thread.evener.mutationStateAuthoritative === true;
+        const authoritativeIds = authoritativeMutationIds(
+          hydration.response,
+          published ?? threadsStore.getState().threads.get(ref),
+        );
         const responseTranscriptIds = new Set<string>();
         for (const turn of hydration.response.thread.turns ?? []) {
           for (const item of turn.items ?? []) {
             if (item.clientMutationId) responseTranscriptIds.add(item.clientMutationId);
           }
+        }
+        if (hydration.response.deltaOnly === true) {
+          for (const id of heldTranscriptMutationIds(published)) responseTranscriptIds.add(id);
         }
         const responsePendingIds = new Set(
           (hydration.response.thread.evener.pendingMutations ?? []).map((entry) => entry.clientMutationId),
@@ -6740,7 +6784,7 @@ async function publishAndReconcileThreadHydration(
       if (pendingMutationReconciliations.get(ref) === reconciliation) pendingMutationReconciliations.delete(ref);
     }
     if (snapshotCurrent && hydration.response.thread.evener.mutationStateAuthoritative === true) {
-      const recorded = new Set<string>();
+      const recorded = hydration.response.deltaOnly === true ? heldTranscriptMutationIds(published) : new Set<string>();
       for (const turn of hydration.response.thread.turns ?? []) {
         for (const item of turn.items ?? []) if (item.clientMutationId) recorded.add(item.clientMutationId);
       }
@@ -6750,7 +6794,7 @@ async function publishAndReconcileThreadHydration(
       // retire alongside the projection.
       if (recorded.size > 0) {
         void runtime.dispatcher
-          .reconcileAcceptedCopies(ref, collectAuthoritativeMutationIds(hydration.response))
+          .reconcileAcceptedCopies(ref, authoritativeMutationIds(hydration.response, published))
           .catch(() => acceptedCopyReplayKeys.delete(ref));
       }
     }
@@ -7911,9 +7955,16 @@ async function handleReady(
     await runtime.outbox.connectionReady();
     if (options?.replayAcceptedCopies) {
       for (const ref of replayRefs) {
-        if (!authoritativePublishedRefs.has(ref)) continue;
-        acceptedCopyReplayRefs.add(ref);
-        void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
+        if (authoritativePublishedRefs.has(ref)) {
+          acceptedCopyReplayRefs.add(ref);
+          void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set());
+          continue;
+        }
+        // A saved session publishes no live mutation authority, so nothing there
+        // proves a payload replay is safe (a peer's queue verb resumes a retired
+        // daemon): ask the journal for its retained copies instead, naming each
+        // copy's own threadId, and leave them when the hub cannot answer.
+        void runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly: true });
       }
     }
   } else if (targetRef && dispatchableMutationRefs.has(targetRef) && (options?.suppressTargetDispatch?.() ?? true)) {
@@ -9338,11 +9389,15 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // text-only input would zero the merged row's image count for exactly the
     // window in which the entry's Edit must stay refused.
     // The optimistic input previews the composition the promoted message
-    // becomes. It is dehydrated exactly like a composer send's: the bytes stay
-    // in the outbox attachments, and only the markers and identity ride the
-    // payload. A queue row this client no longer holds bytes for keeps its
-    // count through a placeholder built from the projection's own images and
-    // files - never by parsing a preview URL's base64.
+    // becomes. Locally staged attachments are dehydrated exactly like a
+    // composer send's: the bytes stay in the outbox attachments, and only the
+    // markers and identity ride the payload. A queue row staged on another
+    // client has no outbox Blob here, so the daemon's own preview is the only
+    // copy of its bytes this client holds: an inline data URL's bytes ride the
+    // input itself, because the projection renders the promoted row from this
+    // input through every in-flight and refused state. Without them the row
+    // keeps its counts but loses its thumbnails until the daemon publishes the
+    // promoted turn.
     const durable = (display.attachments ?? []).map((attachment) => ({
       ...attachment,
       kind: attachment.kind ?? "image",
@@ -9356,25 +9411,25 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       contentSha: attachment.contentSha,
       attachmentRefId: attachment.presentationId,
     }));
+    let nextMarker = refs.length + 1;
+    const previewRefs: InputAttachment[] = [];
     if (!durable.some((attachment) => (attachment.kind ?? "image") === "image")) {
       for (const image of display.images ?? []) {
-        refs.push({
-          marker: refs.length + 1,
-          kind: "image",
-          mediaType: image.src.startsWith("data:") ? image.src.slice(5, image.src.indexOf(";")) : "image/png",
-          ...(image.name === undefined ? {} : { name: image.name }),
-        });
+        previewRefs.push(previewImageRef(image, nextMarker));
+        nextMarker += 1;
       }
     }
+    const fileRefs: InputAttachment[] = [];
     if (!durable.some((attachment) => attachment.kind === "file")) {
       for (const file of display.files ?? []) {
-        refs.push({
-          marker: refs.length + 1,
+        fileRefs.push({
+          marker: nextMarker,
           kind: "file",
           mediaType: file.mediaType ?? "application/octet-stream",
           name: file.name,
           ...(file.size === undefined ? {} : { size: file.size }),
         });
+        nextMarker += 1;
       }
     }
     await enqueueMutation(
@@ -9390,8 +9445,13 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         // ownership mapping no longer exists.
         ...(sourceMutationId !== undefined ? { sourceMutationId } : {}),
         // display.text is already wire-translated; only the composer's own text
-        // needs the marker translator.
-        input: buildDehydratedInput(display.text, refs, display.skillNames, display.commandNames),
+        // needs the marker translator. Local attachments stay dehydrated; a
+        // daemon-supplied preview's inline bytes ride their own items.
+        input: [
+          ...buildDehydratedInput(display.text, refs),
+          ...buildInput("", previewRefs),
+          ...buildDehydratedInput("", fileRefs, display.skillNames, display.commandNames),
+        ],
       },
       durable,
     );

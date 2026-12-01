@@ -573,14 +573,11 @@ func TestRemoteBridgeMutationStatusReturnsCommittedReceiptWhileUploadRuns(t *tes
 	}
 }
 
-// The persisted journal shape is the module's own strict format: a terminal
-// applied record with a hashed payload. A cold session must answer from it with
-// no daemon and no spawn.
-func TestMutationStatusColdLocalSessionReadsPersistedJournal(t *testing.T) {
-	t.Parallel()
-	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-cold-0000000000")
+// writeColdMutationSession persists a saved session whose mutation journal is
+// the module's own strict format: a terminal applied record with a hashed
+// payload. A cold status query answers from it with no daemon and no spawn.
+func writeColdMutationSession(t *testing.T, stateDir, sessionID, clientMutationID string) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -593,8 +590,8 @@ func TestMutationStatusColdLocalSessionReadsPersistedJournal(t *testing.T) {
 	payload := json.RawMessage(`{"k":"v"}`)
 	sum := sha256.Sum256(payload)
 	journal := map[string]any{
-		"cm_cold": map[string]any{
-			"client_mutation_id": "cm_cold",
+		clientMutationID: map[string]any{
+			"client_mutation_id": clientMutationID,
 			"method":             "turn/start",
 			"payload":            payload,
 			"payload_hash":       hex.EncodeToString(sum[:]),
@@ -627,6 +624,14 @@ func TestMutationStatusColdLocalSessionReadsPersistedJournal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stateDir, "mutations", sessionID+".json"), encoded, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestMutationStatusColdLocalSessionReadsPersistedJournal(t *testing.T) {
+	t.Parallel()
+	sessionID := "02wMz5Txv1C3Hut0M8GCeB"
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-cold-0000000000")
+	writeColdMutationSession(t, stateDir, sessionID, "cm_cold")
 	cfg := hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}
 	registry := appsource.NewRegistry()
 	registry.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry {
@@ -659,5 +664,40 @@ func TestMutationStatusColdLocalSessionReadsPersistedJournal(t *testing.T) {
 	}
 	if got, want := string(encodedEmpty), `{"receipts":[]}`; got != want {
 		t.Fatalf("empty mutation status = %s, want %s", got, want)
+	}
+}
+
+// A ref can outlive the session it names: Clear answers with the workspace ref
+// the client already holds while the replacement session has a new id. A
+// reconnecting client that passes that ref together with the replacement's
+// threadId must settle against the replacement's journal — the receipts it was
+// actually sent — not the pre-Clear session's journal the ref still names.
+func TestMutationStatusColdReplacementThreadIDReadsReplacementJournal(t *testing.T) {
+	t.Parallel()
+	const originalID = "02wMz5Txv1C3Hut0M8GCeB"
+	const replacementID = "02wMz5Txv1C3Hut0M8GCeC"
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-cold-0000000001")
+	writeColdMutationSession(t, stateDir, originalID, "cm_before_clear")
+	writeColdMutationSession(t, stateDir, replacementID, "cm_after_clear")
+	cfg := hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}
+	registry := appsource.NewRegistry()
+	registry.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry {
+		return nil
+	}, nil))
+
+	resp, err := hubMutationStatus(t.Context(), cfg, registry, appwire.MutationStatusParams{
+		Ref:               "local:" + originalID,
+		ThreadID:          replacementID,
+		ClientMutationIDs: []string{"cm_after_clear", "cm_before_clear"},
+	})
+	if err != nil {
+		t.Fatalf("hubMutationStatus: %v", err)
+	}
+	if len(resp.Receipts) != 1 || resp.Receipts[0].ClientMutationID != "cm_after_clear" {
+		t.Fatalf("receipts = %+v, want exactly the replacement session's cm_after_clear", resp.Receipts)
+	}
+	if resp.Receipts[0].ThreadID != replacementID {
+		t.Fatalf("receipt threadId = %q, want the replacement session %q", resp.Receipts[0].ThreadID, replacementID)
 	}
 }

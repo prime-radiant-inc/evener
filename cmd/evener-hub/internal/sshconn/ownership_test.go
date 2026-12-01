@@ -408,12 +408,16 @@ func TestRemoteOwnerStartingStateResolvesLiveOwnerBeforeStoppedFallback(t *testi
 		}
 
 		// A process whose /proc/<pid>/exe points to a different binary must still be refused.
-		mismatchCmds := buildPass("/opt/other/bin/evener (deleted)\n")[:9]
+		mismatchCmds := append(append([]ownerCommand(nil), buildPass("/opt/other/bin/evener (deleted)\n")[:9]...),
+			ownerCommand{"command -v evener", ""},
+		)
 		mismatchCmds[7] = ownerCommand{resolveDeployCommand("/opt/other/bin/evener"), "/opt/other/bin/evener\n"}
-		frBad, _ := ownerRunner(t, mismatchCmds)
+		frBad, idxBad := ownerRunner(t, mismatchCmds)
 		mBad := newTestManager(t, testRegistry(t, host), frBad, Options{})
-		if _, err := mBad.resolveOwnedEndpointLegacy(t.Context(), host, facts); !errors.Is(err, errOwnerEvidence) {
-			t.Fatalf("mismatched /proc/pid/exe legacy owner = %v, want errOwnerEvidence", err)
+		_, err = mBad.resolveOwnedEndpointLegacy(t.Context(), host, facts)
+		var mismatch *ExecutableMismatchError
+		if !errors.Is(err, errOwnerEvidence) || !errors.As(err, &mismatch) || mismatch.RunningPath != "/opt/other/bin/evener" || *idxBad != len(mismatchCmds) {
+			t.Fatalf("mismatched /proc/pid/exe legacy owner = (%v, cmds=%d/%d), want errOwnerEvidence + *ExecutableMismatchError(/opt/other/bin/evener)", err, *idxBad, len(mismatchCmds))
 		}
 	})
 }
