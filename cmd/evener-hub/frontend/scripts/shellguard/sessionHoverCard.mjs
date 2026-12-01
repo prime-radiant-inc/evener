@@ -397,6 +397,10 @@ async function summaryJourney(driver, viewport) {
     label: "hydrated About",
   });
   await settleAnimations(driver);
+  // Motion updates the drawer's transform outside document.getAnimations().
+  await driver.waitPage(`${aside}?.getBoundingClientRect().right <= document.documentElement.clientWidth`, {
+    label: "Overview finishes sliding into the viewport",
+  });
   const about = await measure(aside);
   if (process.env.EVENER_SCRATCH_DIR) {
     const height = viewport.height + about.extraHeight;
