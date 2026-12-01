@@ -13,7 +13,11 @@ content hash, media type and size rather than the bytes, so a replay is
 recognised by the content the user sent and a reconnect can settle the mutation
 without retransmitting it. The committed turn projects the attachments as
 `ThreadItem.Files`; the model sees a bounded system-notification manifest that
-names each file and its scratch path beside the user text.
+names each file and its scratch path beside the user text. The staged path
+belongs to that session's scratch, so a transcript row a fork inherited from an
+ancestor names the ancestor's scratch: the descendant's session-scoped document
+read cannot serve it, and the row shows the file as a non-opening marker rather
+than a control that would open an unreadable document.
 
 Hub ingress enforces the shared attachment caps before anything is forwarded or
 spawned: at most 8 attachment items, 8 MiB per image, 20 MiB per file and
