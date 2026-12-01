@@ -122,8 +122,13 @@ func outputImagesForOutlineItem(sessionID, cwd, toolName, argumentsJSON, output 
 	if outputImageHasSupportedExtension(meta.SummaryTarget) {
 		extra = append(extra, outputImageCandidate{path: meta.SummaryTarget, source: source})
 	}
-	for _, path := range meta.OutputImagePaths {
-		extra = append(extra, outputImageCandidate{path: path, source: source})
+	// A daemon from before output scanning is scoped to result-producing
+	// tools stores a file's textual mention in outputImagePaths; only a tool
+	// that produces files contributes output-derived paths.
+	if apptranscript.ProducesOutputImages(toolName) {
+		for _, path := range meta.OutputImagePaths {
+			extra = append(extra, outputImageCandidate{path: path, source: source})
+		}
 	}
 	if len(extra) == 0 {
 		return images

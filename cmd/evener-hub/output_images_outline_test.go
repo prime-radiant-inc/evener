@@ -131,4 +131,23 @@ func TestEnrichThreadFileBackedOutputImagesResolvesOutlineSummaryTarget(t *testi
 	if got := plain.Turns[0].Items[0].OutputImages; len(got) != 0 {
 		t.Fatalf("output images=%#v, want no image for a non-image summary target", got)
 	}
+
+	// An outline minted by a daemon before output scanning was scoped to
+	// result-producing tools stores a mention from the read file's text in
+	// outputImagePaths. The path was never an output of the call.
+	mention := enrichThreadFileBackedOutputImages(outlineThread(cwd, outlineCommandItem("read_file", &appwire.ThreadItemOutlineMeta{
+		OutputImagePaths: []string{"read-shot.png"},
+	})))
+	if got := mention.Turns[0].Items[0].OutputImages; len(got) != 0 {
+		t.Fatalf("output images=%#v, want a read_file mention dropped", got)
+	}
+
+	// The same item's own summary target still previews the file it read.
+	both := enrichThreadFileBackedOutputImages(outlineThread(cwd, outlineCommandItem("read_file", &appwire.ThreadItemOutlineMeta{
+		SummaryTarget:    "read-shot.png",
+		OutputImagePaths: []string{"read-shot.png"},
+	})))
+	if got := both.Turns[0].Items[0].OutputImages; len(got) != 1 || got[0].Path != "read-shot.png" {
+		t.Fatalf("output images=%#v, want the summary target preview kept", got)
+	}
 }
