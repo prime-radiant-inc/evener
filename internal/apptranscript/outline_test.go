@@ -346,6 +346,38 @@ func TestStripToOutlineAskUserKeepsMultiSelect(t *testing.T) {
 	}
 }
 
+func TestStripToOutlineAskUserNormalizesShorthand(t *testing.T) {
+	args := map[string]any{
+		"header":       "Pick",
+		"question":     "Which ones?",
+		"multi_select": true,
+		"options":      []map[string]string{{"label": "A"}, {"label": "B"}},
+		"padding":      strings.Repeat("p", 17<<10),
+	}
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := appwire.ThreadItem{Type: "commandExecution", ToolName: "ask_user", ArgumentsJSON: string(encoded)}
+	got := StripToOutline(item)
+	if !got.BodyOmitted {
+		t.Fatal("BodyOmitted = false, want true for oversized ask_user arguments")
+	}
+	if got.OutlineMeta == nil || got.OutlineMeta.AskUser == nil || len(got.OutlineMeta.AskUser.Questions) != 1 {
+		t.Fatalf("AskUser meta = %+v, want the shorthand wrapped as one question", got.OutlineMeta)
+	}
+	q := got.OutlineMeta.AskUser.Questions[0]
+	if q.Header != "Pick" || q.Question != "Which ones?" {
+		t.Fatalf("question = %+v", q)
+	}
+	if !q.MultiSelect {
+		t.Fatalf("MultiSelect = false, want true for %+v", q)
+	}
+	if len(q.OptionLabels) != 2 || q.OptionLabels[0] != "A" {
+		t.Fatalf("option labels = %+v", q.OptionLabels)
+	}
+}
+
 func TestStripToOutlinePromotesLegacyExitCode(t *testing.T) {
 	for _, output := range []string{"some output\n[exit 3]", "some output\n[exit 0 · output windowed to 40 lines]"} {
 		item := appwire.ThreadItem{Type: "commandExecution", ToolName: "shell", Output: output}

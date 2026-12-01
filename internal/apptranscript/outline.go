@@ -843,7 +843,20 @@ func webFetchByteCount(output string) int {
 func outlineAskUser(args map[string]any) *appwire.OutlineAskUserMeta {
 	rawQuestions, ok := args["questions"].([]any)
 	if !ok || len(rawQuestions) == 0 {
-		return nil
+		// The tool also accepts a one-question shorthand with question and
+		// options at the top level (NormalizeAskUserArgs); wrap it the same
+		// way so an oversized shorthand call still reaches the dock.
+		question, hasQuestion := args["question"].(string)
+		options, hasOptions := args["options"].([]any)
+		if !hasQuestion || !hasOptions {
+			return nil
+		}
+		rawQuestions = []any{map[string]any{
+			"header":       args["header"],
+			"question":     question,
+			"multi_select": args["multi_select"],
+			"options":      options,
+		}}
 	}
 	questions := make([]appwire.OutlineAskUserQuestion, 0, len(rawQuestions))
 	for _, raw := range rawQuestions {
