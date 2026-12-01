@@ -168,26 +168,18 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
     upsertSubagentRow(delegateScopeKey, { rowKey, ...row }, migrateFromRowKey);
   }, [delegateScopeKey, isDelegate, item, live]);
 
-  // A file-referencing tool (read_file/edit_file/write_file) exposes the file it
-  // touches via descriptor.openBesidePath; fileBesideReference binds it to the
-  // served root that contains it, and ToolCallItem turns that into an "open
-  // beside" control (floor §3.7). The check is hoisted HERE so ToolRow never
-  // sees a truthy trailing/trailingAfter for a path the button renders nothing
-  // for, which would build a dead anchor-split wrapper (kata ledger #96).
+  // Bind the referenced path once for both the row gate and the control, so
+  // ToolRow never sees a trailing anchor for a control that renders nothing.
   const openBesidePath = descriptor.openBesidePath?.(item);
-  // cwd is snapshot-only ThreadModel state (fileOpenBeside.tsx's DECISION B),
-  // stable for the pane's life. ONE by-ref subscription serves both readers:
-  // the open-beside presence check just below, and summary()'s
-  // ToolSummaryContext further down, which shell's own descriptor uses to
-  // strip a redundant "cd <cwd> && " prefix from its summary.
+  // Snapshot-only ThreadModel state; one by-ref subscription serves binding and summary().
   const cwd = thread?.cwd;
   const served = { artifactsDir: thread?.artifactsDir, scratchDir: thread?.scratchDir };
-  const canOpenBeside = fileBesideReference(openBesidePath, cwd, served) !== undefined && sessionRef !== undefined;
-  // Re-check narrows the type rather than asserting it, so absPath needs no cast.
+  const openBesideReference = fileBesideReference(openBesidePath, cwd, served);
   const openBesideButton =
-    canOpenBeside && openBesidePath !== undefined && sessionRef !== undefined ? (
-      <FileOpenBesideButton absPath={openBesidePath} sessionRef={sessionRef} cwd={cwd} served={served} />
+    openBesideReference !== undefined && sessionRef !== undefined ? (
+      <FileOpenBesideButton reference={openBesideReference} sessionRef={sessionRef} />
     ) : null;
+  const canOpenBeside = openBesideButton !== null;
   // read_file (openBesideInline) quotes its path verbatim inside the summary,
   // so the control rides INLINE between the file name and the line range
   // rather than at the end of the line; openBesideInline hands ToolRow the

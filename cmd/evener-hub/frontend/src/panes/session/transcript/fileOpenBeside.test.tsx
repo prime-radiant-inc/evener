@@ -50,9 +50,8 @@ test("fileBesideReference binds a retained artifacts or scratch path and keeps i
   });
 });
 
-// --- FileOpenBesideButton: reads the session cwd from the threads store (by
-// ref) and routes a click through openDocBeside; renders nothing (no
-// affordance) for an out-of-cwd path. --------------------------------------
+// --- FileOpenBesideButton: routes a supplied reference through openDocBeside
+// under the owning source pane; renders nothing without that owner. --------
 
 function seedThreadCwd(ref: string, cwd: string, served: { artifactsDir?: string; scratchDir?: string } = {}): void {
   const model = { ref, cwd, ...served, turns: [] } as unknown as ThreadModel;
@@ -68,9 +67,11 @@ test("renders an accessible Open beside button that opens a bound doc owned by t
   seedThreadCwd("ref_a", "/home/proj");
   const sourcePaneId = workspaceStore.getState().openPane("transcript", { ref: "ref_a" });
   const model = threadsStore.getState().threads.get("ref_a");
+  const reference = fileBesideReference("/home/proj/src/a.ts", "/home/proj");
+  if (reference === undefined) throw new Error("test path did not bind");
   render(
     <TranscriptRenderProvider thread={model} sourcePaneId={sourcePaneId}>
-      <FileOpenBesideButton absPath="/home/proj/src/a.ts" sessionRef="ref_a" />
+      <FileOpenBesideButton reference={reference} sessionRef="ref_a" />
     </TranscriptRenderProvider>,
   );
   const button = screen.getByRole("button", { name: "Open beside: src/a.ts" });
@@ -88,18 +89,14 @@ test("renders an accessible Open beside button that opens a bound doc owned by t
   });
 });
 
-// kata 3qnd: an icon-only control (surrounding pane chrome - Pop out, Fork
-// from here - is all icons; this was the one text label among them). The
-// accessible name and native tooltip carry what the visible text used to
-// (including the path, the way the old title already did) now that there is
-// no visible text to read it from - not the drawn glyph, which is
-// decorative (aria-hidden, per ForkGlyph's own precedent).
 test("Open beside is icon-only: no visible text label, but keeps its accessible name and a title tooltip", () => {
   seedThreadCwd("ref_a", "/home/proj");
   const sourcePaneId = workspaceStore.getState().openPane("transcript", { ref: "ref_a" });
+  const reference = fileBesideReference("/home/proj/src/a.ts", "/home/proj");
+  if (reference === undefined) throw new Error("test path did not bind");
   render(
     <TranscriptRenderProvider thread={threadsStore.getState().threads.get("ref_a")} sourcePaneId={sourcePaneId}>
-      <FileOpenBesideButton absPath="/home/proj/src/a.ts" sessionRef="ref_a" />
+      <FileOpenBesideButton reference={reference} sessionRef="ref_a" />
     </TranscriptRenderProvider>,
   );
   const button = screen.getByRole("button", { name: "Open beside: src/a.ts" });
@@ -110,35 +107,21 @@ test("Open beside is icon-only: no visible text label, but keeps its accessible 
   expect(title).not.toContain("src/a.ts");
 });
 
-test("renders nothing for an out-of-cwd path (no affordance)", () => {
-  seedThreadCwd("ref_a", "/home/proj");
-  const { container } = render(<FileOpenBesideButton absPath="/etc/passwd" sessionRef="ref_a" />);
-  expect(container.firstChild).toBeNull();
-});
-
-test("renders nothing until the thread's cwd has hydrated", () => {
-  const { container } = render(<FileOpenBesideButton absPath="/home/proj/a.ts" sessionRef="ref_unhydrated" />);
+test("renders nothing without an owning source pane", () => {
+  const reference = fileBesideReference("/home/proj/a.ts", "/home/proj");
+  if (reference === undefined) throw new Error("test path did not bind");
+  const { container } = render(<FileOpenBesideButton reference={reference} sessionRef="ref_a" />);
   expect(container.firstChild).toBeNull();
 });
 
 test("a scratch-bound reference opens under its scratch root, keeping the recorded target", () => {
   const scratchDir = "/tmp/evener-scratch-sess/sess";
-  seedThreadCwd("ref_a", "/home/proj", { scratchDir });
   const sourcePaneId = workspaceStore.getState().openPane("transcript", { ref: "ref_a" });
   // The working directory has a same-named file; the absolute scratch path
   // must still bind under scratch, never reinterpreted as workspace-relative.
   const reference = fileBesideReference(`${scratchDir}/report.md`, "/home/proj", { scratchDir });
   if (reference === undefined) throw new Error("scratch path did not bind");
-  render(
-    <TranscriptRenderProvider thread={threadsStore.getState().threads.get("ref_a")} sourcePaneId={sourcePaneId}>
-      <FileOpenBesideButton
-        absPath={`${scratchDir}/report.md`}
-        sessionRef="ref_a"
-        cwd="/home/proj"
-        served={{ scratchDir }}
-      />
-    </TranscriptRenderProvider>,
-  );
+  render(<FileOpenBesideButton reference={reference} sessionRef="ref_a" sourcePaneId={sourcePaneId} />);
   fireEvent.click(screen.getByRole("button", { name: "Open beside: report.md" }));
 
   const document = workspaceStore.getState().panes.find((pane) => pane.type === "doc");

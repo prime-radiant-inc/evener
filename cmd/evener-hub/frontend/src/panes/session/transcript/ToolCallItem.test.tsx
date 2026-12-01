@@ -1189,11 +1189,9 @@ test("live -> settled transition applies autoExpand exactly once", () => {
   expect(autoExpand).toHaveBeenCalledTimes(1);
 });
 
-// --- file "open beside" affordance (floor §3.7 / PIN-A): a file-referencing
-// tool card (read_file/edit_file/write_file) exposes descriptor.openBesidePath,
-// which ToolCallItem turns into an "Open beside" control that routes through
-// openDocBeside with the cwd-relativized path. Non-file tools (grep/ls/glob)
-// opt out; out-of-cwd paths and a missing ref get no control. -------------
+// --- file "open beside" affordance: a file-referencing tool card exposes
+// descriptor.openBesidePath, bound to cwd, retained artifacts, or scratch.
+// Non-file tools opt out; unserved paths and a missing ref get no control. ---
 
 function seedThreadCwd(
   ref: string,

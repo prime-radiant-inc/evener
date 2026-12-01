@@ -18,6 +18,7 @@ import {
   editOperationsOf,
   filePathOf,
   hasItemFailure,
+  isInProgressStatus,
   parseArgs,
   str,
   tailFold,
@@ -85,13 +86,16 @@ export function WriteFileBody({ item }: ToolRenderProps) {
   return <div>{output}</div>;
 }
 
-// WriteFileSourceBody renders the literal content a settled successful write_file
-// submitted (args.content): the wire carries no diff and the file may have
-// changed since. Missing content keeps the receipt body; pending/failed input is
-// never presented as saved source, and over-budget source clips visibly.
+// WriteFileSourceBody renders a settled success's literal args.content, never
+// disk. Missing or unsettled input keeps the receipt body; empty source is
+// marked; over-budget source clips visibly.
 export function WriteFileSourceBody({ item, live }: ToolRenderProps) {
   const content = str(parseArgs(item.argumentsJSON), "content");
-  if (content === undefined || live || hasItemFailure(item)) return <WriteFileBody item={item} live={live} />;
+  if (content === undefined || live || isInProgressStatus(item.status) || hasItemFailure(item)) {
+    return <WriteFileBody item={item} live={live} />;
+  }
   if (content === "") return <div data-empty-source="">Empty file</div>;
-  return <CodeBlock text={clip(content, TOOL_BODY_MAX_CHARS)} copyText={content} copyLabel="Copy source" />;
+  return (
+    <CodeBlock text={clip(content, TOOL_BODY_MAX_CHARS)} copyText={content} copyLabel="Copy source" fold={false} />
+  );
 }
