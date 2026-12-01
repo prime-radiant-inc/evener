@@ -91,14 +91,14 @@ transport recovery remain owned by their existing subsystems.
 A transcript read can ask for outline rows with `itemsView: "outline"` on
 `evener/thread/history/read` and `evener/thread/history/turns/list`. The
 serving peer advertises `HistoryOutlineV1` in its initialize response features,
-and a client uses that flag to choose the requested view; an explicit outline
-request to a peer that does not advertise it fails with a typed unsupported
-error. A hub forwarding a full or fragment read to a source without the feature
-clamps it to the 40-item page limit. An outline row keeps its identity,
-lifecycle and scalar fields, replaces stripped bodies with `bodyOmitted` and
-`bodyBytes`, and carries `outlineMeta` with the display summary the collapsed
-row needs (`summaryTarget`, `summaryDetail`, watch records, first substantive
-line).
+and a client uses that flag to choose the requested view; a hub forwarding an
+explicit outline request to a source that does not advertise it fails with a
+typed unsupported error. A hub forwarding a full or fragment read to a source
+without the feature clamps it to the 40-item page limit. An outline row keeps
+its identity, lifecycle and scalar fields, replaces stripped bodies with
+`bodyOmitted` and `bodyBytes`, and carries `outlineMeta` with the display
+summary the collapsed row needs (`summaryTarget`, `summaryDetail`, watch
+records, first substantive line).
 
 `evener/thread/history/items/fetch` returns the bodies of the rows the view
 stripped. A successful fetch reports a row the snapshot no longer holds in
@@ -119,10 +119,12 @@ every read and are never persisted; a read that advances the snapshot drops
 the previous copy.
 
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
-Version skew is explicit: a client that does not advertise `HistoryOutlineV1`
-receives the legacy full view with the historical 40-item window clamp, and a
-client that asks an older daemon for outlined reads receives a typed
-unsupported error rather than a silently full payload.
+When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
+fragment read instead of an outline view. A hub forwarding an outline request
+to a source without the feature fails with a typed unsupported error rather
+than a silently full payload, and it clamps full or fragment forwards to the
+historical 40-item window; a direct legacy daemon without the feature serves a
+full window.
 
 ## Manager bounded transcript reads
 
