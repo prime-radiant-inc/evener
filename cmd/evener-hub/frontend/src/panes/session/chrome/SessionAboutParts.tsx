@@ -7,8 +7,10 @@
 
 import { formatTokenCount, normalizeWireState, type SessionHost, type ThreadModel } from "@evener/appwire-client";
 import type { ReactNode } from "react";
+import type { GitLocation } from "../../../shell/gitLocation";
 import { type CadenceState, Meter, PropertyList, type PropertyListRow, StatusDot } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
+import { parseRepoRemote } from "../composer/repoRemote";
 import { sessionTokens, tokenUnitLabel } from "./detailsAccounting";
 import styles from "./sessionaboutparts.module.css";
 import {
@@ -381,6 +383,38 @@ export function sessionDetailRow(
       </span>
     ),
   };
+}
+
+/** A view-time checkout can fill a missing fact only if it agrees with the
+ * session's known branch and origin. The directory may have changed hands. */
+export function sessionGitRows(
+  branch: string | undefined,
+  originUrl: string | undefined,
+  local?: GitLocation,
+  compact = false,
+) {
+  const wireRepo = parseRepoRemote(originUrl ?? "");
+  const localRepo = parseRepoRemote(local?.originUrl ?? "");
+  const agrees =
+    (!branch || branch === local?.branch) &&
+    (!originUrl || originUrl === local?.originUrl || (wireRepo !== null && wireRepo.repoUrl === localRepo?.repoUrl));
+  const repo = wireRepo ?? (agrees ? localRepo : null);
+  const head = branch || (agrees ? local?.branch : undefined);
+  if (!repo && !head) return [];
+  return [
+    sessionDetailRow("Repo", repo ? `${repo.owner}/${repo.repo}` : "Unavailable", {
+      testId: "session-details-repo",
+      mono: !!repo,
+      clampLines: compact ? 1 : undefined,
+    }),
+    head
+      ? sessionDetailRow("Branch", head, {
+          testId: "session-details-branch",
+          mono: true,
+          clampLines: compact ? 2 : undefined,
+        })
+      : null,
+  ];
 }
 
 const TONE_CLASS = {
