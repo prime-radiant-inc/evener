@@ -570,12 +570,7 @@ func ownBuildRevision() string {
 	if !ok {
 		return ""
 	}
-	for _, s := range info.Settings {
-		if s.Key == "vcs.revision" {
-			return s.Value
-		}
-	}
-	return ""
+	return buildSetting(info, "vcs.revision")
 }
 
 // launchBinaryDrift reports whether data is no longer the executable this
@@ -647,7 +642,7 @@ func launchPathDrifted(rawPath string) bool {
 	return false
 }
 
-// buildSetting reads one buildinfo setting (GOOS/GOARCH) from a Go artifact.
+// buildSetting reads one buildinfo setting from a Go artifact.
 func buildSetting(info *stdbuildinfo.BuildInfo, key string) string {
 	for _, s := range info.Settings {
 		if s.Key == key {

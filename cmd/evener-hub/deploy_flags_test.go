@@ -185,9 +185,21 @@ func TestShortBuildStampNamesOneCommit(t *testing.T) {
 
 	t.Run("a four-character stamp naming the running revision deploys", func(t *testing.T) {
 		out := withLaunchState(t, "", stamp)
+		// The artifact sits outside any checkout, so this is also the build whose
+		// checkout has since moved: the embedded revisions still agree.
 		withRunningRevision(t, revision)
 		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
 			t.Fatalf("ownExecutableBuild with the %d-character stamp %q naming the running revision failed: %v", minStampLen, stamp, err)
+		}
+	})
+
+	t.Run("a short stamp deploys when its digest is the startup pin", func(t *testing.T) {
+		out := withLaunchState(t, artifactDigest(t, artifact), stamp)
+		// The pin attests the bytes, so a foreign running revision sharing the
+		// stamp cannot refuse them.
+		withRunningRevision(t, nearMissRevision(revision))
+		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+			t.Fatalf("ownExecutableBuild with the %d-character stamp %q and a matching startup pin failed: %v", minStampLen, stamp, err)
 		}
 	})
 
@@ -207,6 +219,16 @@ func withRunningRevision(t *testing.T, revision string) {
 	orig := hubBuildRevision
 	t.Cleanup(func() { hubBuildRevision = orig })
 	hubBuildRevision = revision
+}
+
+// artifactDigest returns the digest the startup pin records for artifact.
+func artifactDigest(t *testing.T, artifact string) string {
+	t.Helper()
+	digest, err := launchBinaryDigest(artifact)
+	if err != nil {
+		t.Fatalf("hash the artifact: %v", err)
+	}
+	return digest
 }
 
 // nearMissRevision returns a revision sharing revision's first four characters
