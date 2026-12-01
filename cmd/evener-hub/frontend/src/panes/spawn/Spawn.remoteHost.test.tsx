@@ -1343,12 +1343,62 @@ test("switching hosts with the same directory drops the previous host's default-
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
-// The draft's launch config is chosen from the SELECTED host's catalogs, and the
-// draft store carries it across a host switch. Left alone, a harness that exists
-// only on the host that produced it still rides thread/start - and the form
-// cannot even show the mismatch, because an empty harness catalog renders the
-// "evener" fallback label. buildbox offers only "evener".
-test("switching to a host that does not offer the draft's harness drops it from the launch", async () => {
+test("an ACP draft uses the remote harness's ID, plain text and no native launch settings", async () => {
+  const acp = { id: "writer-alpha", label: "Writer", kind: "acp" };
+  const user = setupUser();
+  seedSources(REMOTE_SOURCES.map((source) => ({ ...source, threadStartIdempotency: true })));
+  const fake = readyClient((f) => {
+    readyRemoteHost(f, { "evener/harnesses/list": { data: [acp] } });
+    const init = f.initializeResult!;
+    f.scriptHandshake({ ...init, features: { ...init.features, threadStartIdempotency: true } });
+  });
+  connectionStore.getState().connect(fake);
+  const cwd = "/srv/writing";
+  const prompt = "  /review the draft  ";
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({
+    source: "buildbox",
+    harness: acp.id,
+    model: "openai/gpt-4o",
+    reasoningEffort: "high",
+    accessMode: "read-only",
+    manager: true,
+    advancedOverrides: { maxRounds: 7 },
+    prompt,
+    skillNames: ["review"],
+  });
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  renderSpawn(fake);
+  await settled();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(400);
+  });
+  const routed = fake.calls
+    .filter((call) => call.method === "evener/host/request")
+    .map((call) => call.params as HostRequestParams);
+  expect(routed).toContainEqual({ host: "buildbox", method: "evener/harnesses/list", params: {} });
+  const native = [
+    "model/list",
+    "evener/launch/schema",
+    "evener/launch/resolve",
+    "evener/plugin/preview",
+    "evener/spawn/slashCatalog",
+    "evener/instance/list",
+  ];
+  expect.soft(routed.filter((call) => native.includes(call.method))).toEqual([]);
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      source: "buildbox",
+      harness: acp.id,
+      cwd,
+      input: [{ type: "text", text: prompt }],
+      clientMutationId: expect.any(String),
+    }),
+  );
+});
+
+test("switching to a host missing the chosen harness holds Start until a runtime is picked", async () => {
   const user = setupUser();
   seedSources(REMOTE_SOURCES);
   const fake = readyClient((f) => readyRemoteHost(f));
@@ -1362,17 +1412,20 @@ test("switching to a host that does not offer the draft's harness drops it from 
 
   await chooseHost("buildbox");
   await waitFor(() => expect(selectedHost()).toBe("Host: buildbox"));
-  // The controller offered "external"; buildbox does not, so the draft's
-  // selection drops back to the host's own default.
-  await waitFor(() => expect(draft.fields.getState().harness).toBe(""));
-
-  // And the launch carries no harness: the host resolves its own default rather
-  // than being handed a harness only the controller has.
+  await user.click(screen.getByText("Advanced"));
+  const picker = screen.getByLabelText("Harness") as HTMLSelectElement;
+  expect(picker.value).toBe("external");
+  expect(draft.fields.getState().harness).toBe("external");
+  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+  await settled();
+  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  await user.selectOptions(picker, "evener");
+  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
   const started = fake.calls.find((entry) => entry.method === "thread/start");
-  expect(started?.params).toMatchObject({ model: "openai/gpt-4o" });
-  expect(started?.params).not.toHaveProperty("harness");
+  expect(started?.params).toMatchObject({ source: "buildbox", harness: "evener" });
 });
 
 // The same defect class for Advanced options: the override map is keyed by the
@@ -2161,31 +2214,22 @@ test("a remote directory picker does not start from the controller's last workin
 
 // --- round six -------------------------------------------------------------
 
-// A host's two catalogs answer and fail independently. Round five separated
-// "the request settled" from "the answer arrived", but stamped one shared "host
-// settled" value and only when BOTH answered - so a host that answered one
-// catalog and refused the other reconciled NEITHER half, and the draft's
-// harness rode thread/start to a host whose own harness list omits it
-// (component 07b review, round six). Here buildbox answers
-// evener/harnesses/list (with only "evener") and refuses evener/launch/schema:
-// the answered harness half must drop "external", while the half whose request
-// never answered leaves the Advanced-options maps alone (the round-five rule).
-test("a host that answers its harness list reconciles the draft even when its schema rejects", async () => {
+test("a host can start its confirmed native runtime even when its schema rejects", async () => {
   const user = setupUser();
   seedSources(REMOTE_SOURCES);
   const fake = readyClient((f) =>
     answerRemoteHost(f, {
-      // buildbox's own evener/harnesses/list answers with only "evener"; its
-      // evener/launch/schema never answers at all.
       fail: ["evener/launch/schema"],
-      // A credentialed registry, so nothing but the catalog gate can hold Start.
-      overrides: { "evener/instance/list": { instances: [REMOTE_CREDENTIALED_INSTANCE], availableProviders: [] } },
+      overrides: {
+        "evener/harnesses/list": { data: [{ id: "custom", kind: "evener", label: "Custom" }] },
+        "evener/instance/list": { instances: [REMOTE_CREDENTIALED_INSTANCE], availableProviders: [] },
+      },
     }),
   );
   connectionStore.getState().connect(fake);
   const draft = selectSpawnDirectory("/srv/partial-harness");
   setDraftField(draft, "source", "buildbox");
-  setDraftField(draft, "harness", "external");
+  setDraftField(draft, "harness", "custom");
   setDraftField(draft, "model", "openai/gpt-4o");
   setDraftField(draft, "advancedOverrides", { agent: "controller-agent" });
   setDraftField(draft, "advancedValues", { agent: { value: "controller-agent" } });
@@ -2193,20 +2237,19 @@ test("a host that answers its harness list reconciles the draft even when its sc
   renderSpawn(fake);
   await settled();
 
-  // The answered catalog does not offer "external", so the draft drops it...
-  await waitFor(() => expect(draft.fields.getState().harness).toBe(""));
-  // ...while the half whose request never answered is untouched.
+  await screen.findByTestId("spawn-host-catalog-error");
   expect(draft.fields.getState().advancedOverrides).toEqual({ agent: "controller-agent" });
   expect(draft.fields.getState().advancedValues).toEqual({ agent: { value: "controller-agent" } });
 
-  // Start is released by the settlement (round five), and the launch now
-  // carries no harness that only the controller offers.
   await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
   const started = fake.calls.find((entry) => entry.method === "thread/start");
-  expect(started?.params).toMatchObject({ source: "buildbox" });
-  expect(started?.params).not.toHaveProperty("harness");
+  expect(started?.params).toMatchObject({
+    source: "buildbox",
+    harness: "custom",
+    launchOverrides: { agent: "controller-agent" },
+  });
 });
 
 // The mirror case: the schema answers without the draft's Advanced-options
@@ -2235,7 +2278,7 @@ test("a host that answers its schema reconciles the advanced options even when i
   connectionStore.getState().connect(fake);
   const draft = selectSpawnDirectory("/srv/partial-schema");
   setDraftField(draft, "source", "buildbox");
-  setDraftField(draft, "harness", "external");
+  setDraftField(draft, "harness", "evener");
   setDraftField(draft, "model", "openai/gpt-4o");
   setDraftField(draft, "advancedOverrides", { agent: "controller-agent", maxRounds: 7 });
   setDraftField(draft, "advancedValues", {
@@ -2250,7 +2293,8 @@ test("a host that answers its schema reconciles the advanced options even when i
   await waitFor(() => expect(draft.fields.getState().advancedOverrides).toEqual({ maxRounds: 7 }));
   expect(draft.fields.getState().advancedValues).toEqual({ maxRounds: { value: "7" } });
   // ...while the harness whose request never answered stays put.
-  expect(draft.fields.getState().harness).toBe("external");
+  expect(draft.fields.getState().harness).toBe("evener");
+  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
 });
 
 // --- round seven -----------------------------------------------------------

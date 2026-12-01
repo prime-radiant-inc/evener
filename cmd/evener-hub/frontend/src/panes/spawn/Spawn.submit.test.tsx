@@ -77,6 +77,42 @@ test("a staged file holds Start when the selected harness does not take files", 
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
 });
 
+test("choosing an ACP harness keeps a staged image removable and starts with text only", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+  await act(async () => pastePngInto(promptField(), "notes.png"));
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  expect(draft.fields.getState().harness).toBe(acp.id);
+  expect(screen.queryByTestId("spawn-model-trigger")).toBeNull();
+  expect(screen.queryByTestId("spawn-attach")).toBeNull();
+  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+  await settled();
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Remove notes.png" }));
+  await fillPrompt(user, "review");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() =>
+    expect(fake.calls.find((call) => call.method === "thread/start")?.params).toEqual({
+      cwd,
+      harness: acp.id,
+      input: [{ type: "text", text: "review" }],
+    }),
+  );
+});
+
 test("a staged file starts on a target that accepts it and rides thread/start", async () => {
   const fake = readyClient();
   renderSpawn(fake);
