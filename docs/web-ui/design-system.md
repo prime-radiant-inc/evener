@@ -1468,8 +1468,11 @@ Enter acts on the highlighted row only after the
 reader has picked one — arrowed, clicked, or typed a name — and only in the
 `/`-prefixed command-filter mode; a bare `/` with the highlight untouched falls
 through rather than firing row 0 (`enterPressed`'s `picked` gate). In plain
-search mode Enter activates the highlighted row (the first result in ordinary
-search mode, or the initial `In session` highlight in `searchFirst` mode below).
+search mode Enter activates the highlighted row: for a non-empty ordinary search,
+`pickDefaultActiveIndex` prefers an exact command match (`id` or `title`), then
+the first non-command result (`Live`, `Past`, or `In session`), then `Search
+older messages in this session` when available; a partial command match with no
+session result leaves selection empty so Enter never fires an unpicked command.
 
 **Touch search triggers, inline older-history paging, and Find handoff.** Ordinary touch
 layouts (mobile session headers, Welcome/workspace top bars, Duo edge gutters, and native
@@ -1479,9 +1482,10 @@ to the command palette in `searchFirst` mode via `openSearchPaletteFromTrigger` 
 do not move `document.activeElement`. In `searchFirst` mode, unmatched slash paths (such as
 `/home/jesse/file`) and bare `?` stay literal search text instead of falling through to
 command or help modes. Display order still lists matching global commands above Live, Past,
-and `In session` sections, while `pickDefaultActiveIndex` initially highlights the first
-`In session` match when available (even when matching commands appear above it) so pressing
-Enter activates that highlighted transcript row and lands on the active conversation first.
+and `In session` sections, while `pickDefaultActiveIndex` prefers the first `In session`
+match, then the first direct `Live` or `Past` result, waiting while a hub search is still
+pending before falling back to an exact command or older-history row so pressing Enter lands
+on the active conversation first.
 Desktop session headers and single-pane `/thread/{ref}` share links keep direct `Find in
 session`.
 
@@ -1894,8 +1898,8 @@ on native) or opens the `Sessions` drawer in single-pane mode. `Overview` stacks
 directly above it in conversation and Overview modes, `Search` stacks above
 that, and `Back` stacks above `Search` whenever the pane has a return
 destination so `Back` and `Search` appear together in the gutter. See
-[iPhone Duo support](../design/mobile/iphone-duo.md) for the complete per-pose
-edge map and native bridge behavior.
+[iPhone Duo support](../design/mobile/iphone-duo.md) for Duo pose coverage,
+Home Screen standalone viewport behavior, and native saved-hub integration.
 
 ### Overlays, stacking order, touch chrome, and standalone viewport
 

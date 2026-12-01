@@ -216,18 +216,20 @@ history recovery remain owned by the existing reader and virtual viewport.
 
 Find searches the rendered conversation in a session pane or a cascade's active
 column. On desktop headers and single-pane `/thread/{ref}` share links, the
-magnifying-glass trigger opens `FindBar` directly; it also opens from ⌘F / Ctrl+F
-while that conversation holds the keyboard, from **Find in session…** in the
-session menu, from `/find` in the composer, and from the command palette's **In
-session** results or **Find in session** header action. Ordinary touch layouts
-route their magnifying-glass `Search` trigger to the command palette in
-`searchFirst` mode; see
+magnifying-glass trigger opens `FindBar` directly; ordinary touch layouts route
+their session-header and edge-gutter `Search` trigger to the command palette in
+`searchFirst` mode (see
 [Command surfaces](design-system.md#9-command-surfaces-palette-vs-composer) for
-selection rules, inline older-history paging, and `FindBar` handoff. `/find` is
-a session command, so the palette does not run it: typing it there hands it to
-the composer, as for every session command. The menu row is left out where the
-viewport is too short for the menu to hold it without scrolling (a landscape
-phone); `/find` and the chord remain.
+selection rules, inline older-history paging, and `FindBar` handoff). Find also
+opens from ⌘F / Ctrl+F while that conversation holds the keyboard, from `/find`
+in the composer, from the command palette's **In session** results or **Find in
+session** header action, and from **Find in session…** in embedded cascade
+column menus (ordinary session composers omit Find from `Session actions` at
+every viewport height because the header owns inspection, and cascade menus also
+omit it when the viewport is too short for the menu to hold it without
+scrolling; `/find` and the chord remain). `/find` is a session command, so the
+palette does not run it: typing it there hands it to the composer, as for every
+session command.
 
 - **What matches.** A hit is one projected conversation entry the active view
   renders (`src/panes/session/find/findHits.ts`): user and agent messages,
@@ -447,8 +449,12 @@ available until that read lands.
 
 ## Session Overview
 
-Both session action menus offer **Overview** for inspection. It opens the shared
-sidebar on the intended session, retaining that session's category choice.
+Ordinary sessions open **Overview** from the desktop sidebar toggle or footer
+counters and from the touch header or Duo edge-gutter `Overview` control; rail
+row menus and embedded cascade column menus also offer **Overview** (ordinary
+session composers omit Overview from `Session actions` at every viewport height
+because the header and sidebar own inspection). Opening Overview targets the
+intended session and retains that session's category choice.
 The categories are About, Links, Agents, Jobs, Watches and Tasks. About shows session
 details through the shared Details renderer and adds no footer counter; Links lists saved
 session links with Recent/Grouped filtering and local-file Open beside.
@@ -457,7 +463,7 @@ session links with Recent/Grouped filtering and local-file Open beside.
 “Show session details in Overview” and remains searchable by details and info.
 Saved standalone Details panes remain available. `/tasks` retains its existing
 standalone pane toggle. Footer counters still focus their owning pane
-before selecting their category. A checked desktop session-menu Overview action
+before selecting their category. A checked cascade-menu Overview action
 closes that session's sidebar; the rail action opens the requested session.
 Desktop toggle placement, compact-desktop sizing and rail yield, and mobile or
 Duo edge-gutter Overview presentation follow
