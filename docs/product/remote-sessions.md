@@ -59,6 +59,10 @@ reconnection. A forwarded mutation whose response is lost is reported as
 outcome unknown rather than retried blindly, because the controller cannot tell
 whether the host applied it.
 
+A page the controller has already read in full is served from its retained
+window, so continuing that page keeps working while the host is detached; only
+a page outside the retained window needs the connection back.
+
 ## Related
 
 - [Remote operations](../evener-hub-remote-operations.md): connecting to a
