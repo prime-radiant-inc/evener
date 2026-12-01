@@ -1564,12 +1564,45 @@ describe("MutationDispatcher", () => {
       expect(statusCalls).toHaveLength(1);
       expect(statusCalls[0]?.params).toEqual({
         ref: "ref-a",
+        threadId: "thread-a",
         clientMutationIds: [removed.clientMutationId, reflected.clientMutationId, pendingCopy.clientMutationId],
       });
       // No attachment bytes ride the status question, and no legacy replay
       // ever reaches the turn verb.
       expect(JSON.stringify(statusCalls[0]?.params)).not.toContain("AAAA");
       expect(client.calls.filter((call) => call.method === "turn/queue")).toEqual([]);
+      outbox.close();
+    });
+
+    test("asks each session's journal, not the session the ref still names", async () => {
+      const outbox = storage(new IDBFactory(), "status-replacement", ["pre-clear", "replacement"]);
+      const beforeClear = await outbox.enqueueIntent({
+        ...queueIntentWithInput([{ type: "text", text: "before" }]),
+        threadId: "session-before-clear",
+      });
+      const replacement = await outbox.enqueueIntent({
+        ...queueIntentWithInput([{ type: "text", text: "after" }]),
+        threadId: "session-after-clear",
+      });
+      for (const record of [beforeClear, replacement]) {
+        await outbox.settleApplied(record.clientMutationId, { retainDisplayCopy: true });
+      }
+      const client = withMutationStatus(new FakeClient());
+      client.on("evener/mutation/status", (params) => ({
+        receipts: params.clientMutationIds.map((id) => ({ ...receipt(id, "replayed"), projectionState: "pending" })),
+      }));
+      const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
+
+      await dispatcher.reconcileAcceptedCopies("ref-a", new Set());
+
+      // Clear keeps the client's ref while the replacement session gets a new
+      // ID, so a ref-only query names the pre-Clear session. Each call names
+      // the session whose journal holds the receipt it asks about.
+      const statusCalls = client.calls.filter((call) => call.method === "evener/mutation/status");
+      expect(statusCalls.map((call) => call.params)).toEqual([
+        { ref: "ref-a", threadId: "session-before-clear", clientMutationIds: [beforeClear.clientMutationId] },
+        { ref: "ref-a", threadId: "session-after-clear", clientMutationIds: [replacement.clientMutationId] },
+      ]);
       outbox.close();
     });
 
