@@ -540,9 +540,10 @@ records — never tool-call names or history text — and the runtime presents
 that inventory (names and descriptions) when asking.
 
 - **Explicit:** `compact_context` accepts an optional `reload_skills` array of
-  strings. `note_to_self` remains required, and array elements validate as
-  strings; a schema-invalid call is rejected by normal argument validation and
-  schedules nothing.
+  strings (`null` or omitted makes no selection) and an optional
+  `note_to_self` (omitted or `null` is the empty note); array elements validate
+  as strings, and a schema-invalid call is rejected by normal argument
+  validation and schedules nothing.
 - **Automatic:** note elicitation asks for the same selection in exactly one
   `<skill-reload-selection>` block containing a JSON object with a
   `reload_skills` field, alongside its free-text note. Only a valid block is
