@@ -79,6 +79,9 @@ func TestServeACPWirePeer(t *testing.T) {
 			case "hold":
 				active = msg.ID
 			case "crash":
+				if os.Rename("tool-marker", "edited-before-exit") != nil {
+					os.Exit(11)
+				}
 				os.Exit(8)
 			default:
 				reply(msg.ID, map[string]string{"stopReason": "end_turn"})
@@ -295,6 +298,14 @@ func TestServeACPWireConversation(t *testing.T) {
 	})
 	checkArchive := func() {
 		t.Helper()
+		b, err := os.ReadFile(filepath.Join(wd, "edited-before-exit"))
+		if err != nil || string(b) != "from-vendor" {
+			t.Fatalf("last workspace edit: %q %v", b, err)
+		}
+		retried, err := prompt("start-c", "crash")
+		if err != nil || retried.Turn.ID != crashed.Turn.ID || retried.Turn.Status != appwire.TurnStatusInterrupted || retried.Receipt.Disposition != appwire.MutationDispositionReplayed {
+			t.Fatalf("retry after unconfirmed edit: %+v %v", retried, err)
+		}
 		r, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull)})
 		if err != nil {
 			t.Fatal(err)
