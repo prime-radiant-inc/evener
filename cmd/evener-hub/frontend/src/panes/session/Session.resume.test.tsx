@@ -629,8 +629,8 @@ test("a saved harness reconnects without sending the parked prompt", async ({ on
   canSend = true;
   await act(async () => {
     await threadsStore.getState().refreshThread(ref);
-    await flushPendingTurnsProjectionForTests();
   });
+  await flushPendingTurnsProjectionForTests();
   expect(await screen.findByTestId("composer-submit")).not.toBeNull();
   expect((await mutationStorage.getOutbox(parked))?.state).toBe("canceled");
   expect(fake.calls.filter((c) => ["turn/start", "turn/queue"].includes(c.method))).toHaveLength(0);
