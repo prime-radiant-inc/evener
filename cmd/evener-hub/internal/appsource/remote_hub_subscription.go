@@ -66,6 +66,13 @@ type remoteHubSubscription struct {
 	// different thread, and is claimed on that possibility alone. See
 	// refClaimLocked.
 	provisionalRef string
+	// forwardedRef is the ref the attach request carried to the remote
+	// ("<host>:<thread>"), retained so a subscription the remote served from
+	// saved history is torn down by the identity that hub admitted. A saved
+	// read is admitted under the ref the request named, not under the journal
+	// the response names, so the snapshot's own ref would name a subscription
+	// the remote never opened.
+	forwardedRef string
 	// settled reports whether the subscribe request answered and remoteRef is the
 	// canonical identity the remote keyed. A subscription that has not settled is
 	// still attaching: it may adopt (or abandon) the remote ref a retiring
@@ -200,13 +207,14 @@ func (s *RemoteHubSource) SubscribeThread(ctx context.Context, params appwire.Th
 		// name that same identity or it unsubscribes a ref the remote never
 		// subscribed, so the effective target — the caller's threadId when it sent
 		// one — is what is recorded here.
-		remoteRef: target,
-		client:    client,
-		ctx:       subCtx,
-		in:        make(chan appwire.Notification, remoteHubSubBuffer),
-		out:       make(chan appwire.Notification, remoteHubSubBuffer),
-		pumpDone:  make(chan struct{}),
-		cancel:    cancel,
+		remoteRef:    target,
+		forwardedRef: ref.String(),
+		client:       client,
+		ctx:          subCtx,
+		in:           make(chan appwire.Notification, remoteHubSubBuffer),
+		out:          make(chan appwire.Notification, remoteHubSubBuffer),
+		pumpDone:     make(chan struct{}),
+		cancel:       cancel,
 		// The relay this attach belongs to, when the hub's relay supervisor is
 		// the caller. A source that keys remote subscriptions by remote thread
 		// identity uses it to recognize its own relay's re-attach.
@@ -373,15 +381,16 @@ func (s *RemoteHubSource) requestSubscribe(subCtx context.Context, client *appwi
 // concurrently, so an unsubscribe issued while the subscribe is still in flight
 // can land first and leave the later subscribe active with no local owner.
 //
-// A subscribe that completed successfully reveals the canonical ref the remote
-// keyed, and cleanup must unsubscribe that identity rather than the caller's
-// provisional target: the remote canonicalizes a current root thread ID to its
-// stable ref, so unsubscribing the caller's threadId names a subscription the
-// remote never held and leaks the one it did.
+// A subscribe that completed successfully reveals the identity the remote keyed
+// (savedTeardownRef), and cleanup must unsubscribe that identity rather than the
+// caller's provisional target: a live remote canonicalizes a current root thread
+// ID to its stable ref and admits a saved read under the forwarded ref, so
+// unsubscribing the caller's threadId names a subscription the remote never held
+// and leaks the one it did.
 func (s *RemoteHubSource) retireCanceledSubscribe(sub, previous *remoteHubSubscription, outcome <-chan subscribeOutcome) {
 	result := <-outcome
 	if result.err == nil {
-		s.canonicalizeRemoteRef(sub, result.snapshot.Thread.Evener.Ref)
+		s.canonicalizeRemoteRef(sub, savedTeardownRef(sub, result.snapshot))
 	}
 	s.discardSubscriber(sub, previous)
 }
@@ -455,7 +464,7 @@ func remoteSubscriptionTarget(ref appwire.Ref, threadID string) string {
 // subscription its live replacement had just adopted.
 func (s *RemoteHubSource) settleSubscriber(sub *remoteHubSubscription, snapshot appwire.ThreadReadResponse) (bool, error) {
 	degenerate := snapshot.Thread.ID == "" && snapshot.Thread.Evener.Ref == ""
-	canonical := strings.TrimSpace(snapshot.Thread.Evener.Ref)
+	canonical := savedTeardownRef(sub, snapshot)
 	key := ""
 	if !degenerate {
 		key = s.snapshotRoutingKey(snapshot)
@@ -557,17 +566,32 @@ func (s *RemoteHubSource) settleSubscriber(sub *remoteHubSubscription, snapshot 
 	return true, nil
 }
 
-// canonicalizeRemoteRef records the remote-namespace ref a completed subscribe
-// named as sub's remote identity. It is the identity the remote hub keyed the
-// subscription under, so it is what ownership and teardown must name. Unlike the
-// settlement path it does not require sub to still be the installed routing
+// savedTeardownRef is the ref a subscription's teardown names. A snapshot the
+// remote served from saved history names the journal it answered from, while the
+// owning hub admitted the subscription under the ref the attach request
+// forwarded, so teardown names the forwarded ref. A live snapshot keeps the
+// canonical ref the remote keyed, which is the identity live alias resolution
+// compares. Every teardown path selects through here, settled or canceled, so a
+// saved subscription cannot be released by an identity the remote never
+// admitted.
+func savedTeardownRef(sub *remoteHubSubscription, snapshot appwire.ThreadReadResponse) string {
+	canonical := strings.TrimSpace(snapshot.Thread.Evener.Ref)
+	if snapshot.BootGeneration == appwire.DaemonlessBootGeneration && canonical != "" && sub.forwardedRef != "" {
+		return sub.forwardedRef
+	}
+	return canonical
+}
+
+// canonicalizeRemoteRef records the teardown identity a completed subscribe
+// revealed as sub's remote identity, so ownership and teardown name it. Unlike
+// the settlement path it does not require sub to still be the installed routing
 // target: cleanup has to unsubscribe the identity the remote actually created
 // even when a replacement has since taken sub's slot. An empty ref leaves the
 // caller-derived provisional target in place, the best identity available when
 // the attach revealed none.
 //
 // remoteMu serializes it against retireSubscription's check-then-unsubscribe so a
-// predecessor observes the canonical ref; subMu orders the write against
+// predecessor observes the teardown identity; subMu orders the write against
 // refClaimLocked's read.
 func (s *RemoteHubSource) canonicalizeRemoteRef(sub *remoteHubSubscription, remoteRef string) {
 	remoteRef = strings.TrimSpace(remoteRef)

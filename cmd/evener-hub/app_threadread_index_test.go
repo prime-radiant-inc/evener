@@ -31,26 +31,22 @@ func seedIndexedPastSession(t *testing.T, entries ...schema.Turn) (hubcore.WebCo
 	return seedIndexedPastSessionWithSystemPrompt(t, "", entries...)
 }
 
-// seedIndexedPastSessionWithSystemPrompt is seedIndexedPastSession with a
-// system prompt in the transcript header, so a read can exercise the
-// header-derived prelude turn.
-func seedIndexedPastSessionWithSystemPrompt(t *testing.T, systemPrompt string, entries ...schema.Turn) (hubcore.WebConfig, hubcore.PastEntry, string) {
+// seedPastJournal writes one daemonless session's metadata and transcript,
+// then builds the index sidecar the hub's read path answers from. The
+// transcript header takes its identity from meta, so a read and the journal it
+// serves agree on which session this is.
+func seedPastJournal(t *testing.T, stateDir, sessionID, systemPrompt string, meta schema.SessionMeta, entries ...schema.Turn) {
 	t.Helper()
-	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", "project-indexed-0000000000")
-	sessionID := "02wMz5Txv5aIxgf9yVdd0N"
 	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Unix(1700000000, 0).UTC()
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID: sessionID, ProfileID: "openai", Model: "gpt-5",
-		EnvInfo: schema.EnvironmentInfo{WorkingDir: t.TempDir()}, CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
+	meta.ID = sessionID
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl")
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID, CreatedAt: now, ProfileID: "openai", Model: "gpt-5", SystemPrompt: systemPrompt})
+	writer, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
+		SessionID: sessionID, CreatedAt: meta.CreatedAt, ProfileID: meta.ProfileID, Model: meta.Model, SystemPrompt: systemPrompt,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,12 +59,26 @@ func seedIndexedPastSessionWithSystemPrompt(t *testing.T, systemPrompt string, e
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Build the transcript's index sidecar up front: the hub's read path
-	// answers a never-indexed session with the rebuilding state while a
-	// repair builds it, and the existing tests read the session's data
-	// directly. These tests depend on the sidecar existing, so a build that
-	// silently did not happen fails here rather than confusing them later.
 	indexPastTranscriptForTest(t, stateDir, sessionID)
+}
+
+// seedIndexedPastSessionWithSystemPrompt is seedIndexedPastSession with a
+// system prompt in the transcript header, so a read can exercise the
+// header-derived prelude turn.
+func seedIndexedPastSessionWithSystemPrompt(t *testing.T, systemPrompt string, entries ...schema.Turn) (hubcore.WebConfig, hubcore.PastEntry, string) {
+	t.Helper()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-indexed-0000000000")
+	sessionID := "02wMz5Txv5aIxgf9yVdd0N"
+	now := time.Unix(1700000000, 0).UTC()
+	seedPastJournal(t, stateDir, sessionID, systemPrompt, schema.SessionMeta{
+		ProfileID: "openai", Model: "gpt-5",
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: t.TempDir()}, CreatedAt: now, UpdatedAt: now,
+	}, entries...)
+	path := filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl")
+	// These tests read the session's data directly rather than through the
+	// hub's rebuilding state, so a sidecar that silently did not build fails
+	// here rather than confusing them later.
 	if _, err := os.Stat(filepath.Join(transcriptindex.DirFor(path), "CURRENT")); err != nil {
 		t.Fatal("seeded session's sidecar did not build")
 	}
