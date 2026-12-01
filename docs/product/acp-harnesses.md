@@ -1,0 +1,98 @@
+# Run an ACP harness on a workspace host
+
+Choose the **host** that owns the workspace, then choose an installed **harness** on that host. The vendor's program runs the conversation and chooses its model and tools. Evener carries your text, displays the activity it observes, and routes Stop and permission answers to the running session.
+
+```mermaid
+flowchart LR
+  Client[Web or phone] -->|AppWire| Hub[Workspace host's hub]
+  Hub -->|AppWire| Owner[Detached Evener session owner]
+  Owner <-->|ACP v1 over stdio| Agent[Installed harness]
+```
+
+## Register a harness
+
+Install and configure the program **on the chosen host**, under the account that runs it. Evener neither installs packages nor logs in to vendor accounts. Add a table for each harness you want to offer in `${XDG_STATE_HOME:-$HOME/.local/state}/evener/acp-harnesses.toml`. This is the host's [default state root](../../envvars/userdirs/userdirs.go), independent of the project and `EVENER_STATE_DIR`.
+
+```toml
+[[harness]]
+id = "opencode"
+
+[[harness]]
+id = "pi"
+```
+
+A built-in recipe resolves its executable on the host process's absolute `PATH` entries. A missing executable omits that profile from discovery; listing profiles starts no harness and proves neither login nor model access. For an installation outside that path, specify the absolute executable and its **complete** argument list. `env` names host environment variables to pass, not values to store in the file:
+
+```toml
+[[harness]]
+id = "office-claude"
+label = "Office Claude"
+command = "/opt/agents/bin/claude-agent-acp"
+args = []
+env = ["ANTHROPIC_API_KEY"]
+```
+
+A custom ID needs an explicit command. The same override works for a built-in ID (for OpenCode, include `args = ["acp"]`). The profile passes eligible path, home, XDG, temp, and locale settings; extra variables need an explicit name. `EVENER_*` variables stay out of the child environment. Protect the registry as executable configuration. Set up a dedicated OS account or isolation outside Evener if the harness should not see your normal workspace, home, network, or credentials. The bridge provides no default sandbox for the vendor process tree.
+
+### Launch recipes and observed results
+
+Each ID below works with a single `[[harness]]` table and no `command` override. Run the setup commands yourself, in a terminal on the host. They do **not** belong in `args`.
+
+| ID | Program and fixed arguments | Setup for model work | Empty-home Evener `session/new` |
+| --- | --- | --- | --- |
+| `opencode` | `opencode acp` (native, 1.19.6) | Use `opencode auth login` to configure a provider that needs a login. | Created a session. |
+| `pi` | `pi-acp` ([community adapter](https://github.com/svkozak/pi-acp/tree/41fb17a54f4599a0ca4723887cce0f40aaea325a), 0.0.35), with `pi` 0.85.1 on the child's `PATH` | `pi-acp --terminal-login` opens interactive Pi setup. The adapter drives Pi's RPC interface. | Failed at new; Pi requested a provider key or OAuth login. |
+| `antigravity` | `agy acp` ([native Google Antigravity CLI](https://antigravity.google/docs/cli/acp), 1.5.20) | Run `agy acp --login` separately for interactive authentication. | Failed at new; Antigravity requested authentication. |
+| `claude` | `claude-agent-acp` ([`@agentclientprotocol/claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp/tree/764fb84f9f668dc1b490aa726ee982c1e53ccd7e), 0.113.0) | Use `claude auth login` or allowlist `ANTHROPIC_API_KEY` for a configured account. | Created a session. A session ID does not prove an authenticated turn. |
+| `codex` | `codex-acp` ([`@agentclientprotocol/codex-acp`](https://github.com/agentclientprotocol/codex-acp/tree/5fa267a01c4a6eae1b26d3852ee2bab84bd37354), 2.12.1 with `@openai/codex` 0.172.0) | Set up the host account with `codex login`. The adapter also supports a preconfigured gateway; see the loopback check below. | Failed at new; Codex requested authentication. |
+
+All five versions negotiated ACP v1. The Evener transport distinguishes a vendor's authentication requirement from other startup failures without exposing vendor diagnostics. Only Codex has a measured text turn here: the real adapter and CLI streamed assistant text and returned `end_turn` through Evener against a scripted loopback **provider**. The adapter's [own shell-approval tests](https://github.com/agentclientprotocol/codex-acp/blob/5fa267a01c4a6eae1b26d3852ee2bab84bd37354/src/__tests__/integration/shell-approval.test.ts) exercised allow and deny with a real shell command. Those tests used the upstream client. Neither test demonstrates paid inference, tool approval through Evener with a real vendor, or cold restoration for any harness.
+
+## Qualify one installation
+
+From an Evener source checkout, run the [transport test](../../internal/acpclient/live_profile_test.go) with the selected host's registry and executable path:
+
+```sh
+EVENER_LIVE_TESTS=1 go test -p 2 -count=1 -v ./internal/acpclient \
+  -run '^TestLiveProfile$' -args -acp-profile=opencode
+```
+
+This requests a new session in a temporary workspace with an empty home and no account variables. It sends no prompt. For Pi, Antigravity, or Codex, use that profile ID and append `-acp-expect-auth` to test the expected sign-in requirement. This passes only on the typed ACP authentication error; it does **not** create a session. Any other startup failure remains an error.
+
+**A model turn can spend credits.** Only add `-acp-prompt` when you want the test to use the profile's normal home and allowed environment, ask for a one-word answer, and check for assistant text and `end_turn`. The qualification observer cancels permission requests; a harness may still use its own tools under its own policies. Neither a credential nor `EVENER_LIVE_TESTS=1` alone launches a harness.
+
+### Repeat the Codex text check without an account
+
+Use the adapter and CLI versions above, Node 22.23.3, and the pinned upstream fixture. This substitutes only the provider's HTTP responses. In a terminal in the Evener checkout:
+
+```sh
+lab=$(mktemp -d)
+go test -p 2 -c -o "$lab/qualification.test" ./internal/acpclient
+mkdir -p "$lab/home" "$lab/state/evener"
+printf '[[harness]]\nid="codex"\nenv=["DEFAULT_AUTH_REQUEST","NO_PROXY","HTTPS_PROXY","HTTP_PROXY"]\n' \
+  > "$lab/state/evener/acp-harnesses.toml"
+curl -fsSLo "$lab/provider.ts" https://raw.githubusercontent.com/agentclientprotocol/codex-acp/5fa267a01c4a6eae1b26d3852ee2bab84bd37354/src/__tests__/integration/mock-responses-server.ts
+cd "$lab"
+printf 'Lab directory: %s\n' "$lab"
+node --input-type=module -e 'import {startMockResponsesServer,textResponse} from "./provider.ts"; const s=await startMockResponsesServer(); s.enqueue(textResponse("Qualification")); console.log(s.baseUrl)'
+```
+
+In a second terminal, set `lab` to the printed directory and `url` to the printed `http://127.0.0.1:<port>/v1`. Put the installed `codex-acp` and Node on `PATH`. Run once per fixture reply:
+
+```sh
+env -i PATH="$PATH" HOME="$lab/home" XDG_STATE_HOME="$lab/state" \
+  NO_PROXY=127.0.0.1,localhost HTTPS_PROXY=http://127.0.0.1:1 HTTP_PROXY=http://127.0.0.1:1 \
+  DEFAULT_AUTH_REQUEST="{\"methodId\":\"gateway\",\"_meta\":{\"gateway\":{\"baseUrl\":\"$url\",\"headers\":{}}}}" \
+  EVENER_LIVE_TESTS=1 "$lab/qualification.test" -test.v -test.run '^TestLiveProfile$' \
+  -acp-profile=codex -acp-prompt
+```
+
+Expect `received assistant text and end_turn`. Stop the fixture with Ctrl-C. The temporary directory contains the compiled test and disposable harness state.
+
+## Route and recover a thread
+
+In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`, `source` names the host and `harness` names a profile on that host. For example, `{"source":"buildbox","harness":"pi","cwd":"/work/widget"}` requests Pi on buildbox. Clients select IDs, never arbitrary commands or environment values. A missing profile does not select native Evener or another host.
+
+Foreign threads support text turns, observed text and tool activity, Stop, and permission choices the harness actually offers. Closing a client never grants permission. Native goals, steering, jobs, delegates, Evener tools, and file attachments are outside this contract. Evener does not implement ACP client filesystem, terminal, or credential callbacks for the harness.
+
+The detached owner can keep running while a hub reconnects. If that process is gone, only an advertised, successful stable ACP `session/resume` can restore the vendor session. History records what Evener observed; it cannot reconstruct the vendor's model context. If a send reached disk but delivery or its outcome is uncertain, Evener never replays it automatically. Read the thread, inspect any workspace side effects, and start a distinct thread when the old session cannot resume.
