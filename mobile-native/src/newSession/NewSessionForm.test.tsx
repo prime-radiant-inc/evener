@@ -76,7 +76,7 @@ const SCHEMA_WITH_MEMORY = launchSchemaOf(["contextStrategy", "memoryEnabled"]);
 const SCHEMA_WITHOUT_MEMORY = launchSchemaOf(["contextStrategy"]);
 
 interface Options {
-	harnesses?: Record<string, HarnessDescriptor[]>;
+	harnesses?: Record<string, HarnessDescriptor[] | Error>;
 	hosts?: HostRow[];
 	draft?: Partial<CreationDraft>;
 	/** How thread/start answers: a refusal, or the thread it made. */
@@ -126,12 +126,11 @@ async function mount(options: Options = {}) {
 		request: async (method: string, params: unknown) => {
 			calls.push({ method, params });
 			const forwarded = method === "evener/host/request" ? (params as { method: string }).method : method;
-			if (forwarded === "evener/harnesses/list")
-				return {
-					data: options.harnesses?.[(params as { host?: string }).host ?? "local"] ?? [
-						{ id: "evener", label: "Evener", kind: "evener" },
-					],
-				};
+			if (forwarded === "evener/harnesses/list") {
+				const answer = options.harnesses?.[(params as { host?: string }).host ?? "local"];
+				if (answer instanceof Error) throw answer;
+				return { data: answer ?? [nativeHarness] };
+			}
 			if (forwarded === "evener/projects/recent") return { data: ["/home/jesse/git/evener"] };
 			if (forwarded === "model/list") {
 				if (options.refuseModels) throw new Error("models unavailable");
@@ -1270,6 +1269,41 @@ it("opens Start again, the draft intact, after a hub switch cut off a start the 
 
 const nativeHarness = { id: "evener", label: "Evener", kind: "evener" };
 const otherHarness = { id: "custom-agent", label: "Lab assistant", kind: "external" };
+
+it.each([
+	["evener", false, "header", "refused", true],
+	["evener", false, "store", "refused", true],
+	["", false, "header", "refused", true],
+	["opencode", false, "header", "refused", false],
+	["opencode", false, "header", "native-only", false],
+	["evener", false, "header", "foreign-only", false],
+	["evener", true, "header", "refused", false],
+] as const)(
+	"starting a saved %j draft (photo: %s) from the %s with a %s catalog",
+	async (harness, photo, via, catalog, starts) => {
+		const source = "rack";
+		const cwd = "/repo";
+		const prompt = photo ? "saved task [image 1]" : "saved task";
+		const images = photo ? [{ id: "saved", marker: 1, mediaType: "image/png", data: "AQID" }] : [];
+		const draft = { source, cwd, prompt, harness, images };
+		const answer =
+			catalog === "refused" ? new Error("unavailable") : [catalog === "native-only" ? nativeHarness : otherHarness];
+		const form = await mount({ hosts: [hostRow(source, { attached: true })], harnesses: { [source]: answer }, draft });
+		expect(form.store.getState()).toMatchObject({ harnessError: catalog === "refused", ...draft });
+		const start = form.header("headerRight");
+		expect.soft(start.props.disabled).toBe(!starts);
+		if (via === "header") await act(async () => start.props.onPress());
+		if (via === "store" || !starts) {
+			await act(async () =>
+				expect.soft((await form.store.getState().submit()).status).toBe(starts ? "created" : "blocked"),
+			);
+		}
+		const params = { source, cwd, ...(harness && { harness }), input: [{ type: "text", text: prompt }] };
+		expect(form.calls.filter((c) => c.method === "thread/start").map((c) => c.params)).toEqual(starts ? [params] : []);
+		if (!starts) expect(form.drafts.get("hub-1")).toMatchObject(draft);
+		form.dispose();
+	},
+);
 
 it("starts the advertised harness on its owner without sending hidden native settings", async () => {
 	const form = await mount({

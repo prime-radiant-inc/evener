@@ -425,7 +425,6 @@ function SpawnForm({
     harnessesHostSettled === submittedSource
       ? harnesses.find((candidate) => candidate.id === (harness || "evener"))
       : undefined;
-  const harnessUnavailable = harness !== "" && !selectedHarness;
   // A custom ID is opaque until this host describes it. Only legacy and
   // native runtimes take Evener launch settings; ACP takes plain text.
   const nativeSettings = selectedHarness ? selectedHarness.kind !== "acp" : harness === "" || harness === "evener";
@@ -1644,10 +1643,21 @@ function SpawnForm({
   // until the host changes. Retry bumps catalogRetryRevision, which re-runs the
   // load below without the host-change reset, so the draft keeps what it has.
   // Each catalog's failure is kept on its own, so a host refusing both says both.
-  const [hostCatalogErrors, setHostCatalogErrors] = useState<{ harnesses?: string; schema?: string }>({});
+  const [hostCatalogErrors, setHostCatalogErrors] = useState<{
+    harnesses?: { host: string; message: string };
+    schema?: string;
+  }>({});
+  const harnessError = hostCatalogErrors.harnesses;
+  // Native text needs no discovered profile. A saved attachment still needs this host's answer.
+  const nativeTextWithoutCatalog =
+    harness === "evener" &&
+    harnessError?.host === submittedSource &&
+    harnessesHostSettled !== submittedSource &&
+    attachments.items.length === 0;
+  const harnessUnavailable = harness !== "" && !selectedHarness && !nativeTextWithoutCatalog;
   const hostCatalogErrorText = [
-    hostCatalogErrors.harnesses !== undefined
-      ? `Couldn't load this host's harnesses: ${hostCatalogErrors.harnesses}.`
+    harnessError?.host === submittedSource
+      ? `Couldn't load this host's harnesses: ${harnessError.message}.`
       : harnessUnavailable &&
         harness !== "evener" &&
         harnessesHostSettled === submittedSource &&
@@ -1699,7 +1709,10 @@ function SpawnForm({
       },
       (err: unknown) => {
         if (!active) return;
-        setHostCatalogErrors((errors) => ({ ...errors, harnesses: errorText(err) }));
+        setHostCatalogErrors((errors) => ({
+          ...errors,
+          harnesses: { host: submittedSource, message: errorText(err) },
+        }));
         setHarnessReadPending(false);
       },
     );

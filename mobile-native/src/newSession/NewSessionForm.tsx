@@ -19,7 +19,7 @@ import { useOptionalSnapshot } from "../hosts/useHubFleet";
 import { ImageAttachments } from "../ImageAttachments";
 import { ImageSelection } from "../imageSelection";
 import { nativeImagePicker } from "../nativeImagePicker";
-import { creationModel, startedSetup } from "../newSession";
+import { creationHarnessUnavailable, creationModel, startedSetup } from "../newSession";
 import { Group, GroupedPage, GroupFooter, Row, RowValue, Segmented } from "../sheet/Grouped";
 import { HeaderButton } from "../sheet/HeaderButton";
 import { SheetStatus } from "../sheet/SheetStatus";
@@ -51,7 +51,7 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 	const { harness, harnesses, loadHarnesses, source } = form;
 	const native = harnessUsesEvenerModels(harness, harnesses);
 	const showPlugins = harnessSupportsPluginSelection(harness, harnesses);
-	const missingHarness = harness !== "" && !harnesses.some((candidate) => candidate.id === harness);
+	const missingHarness = creationHarnessUnavailable(form);
 	const missingProfile = missingHarness && harness !== "evener" && harnesses.length > 0;
 	const harnessBlock = missingHarness
 		? {

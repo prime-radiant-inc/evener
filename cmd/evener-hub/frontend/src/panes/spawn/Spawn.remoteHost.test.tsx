@@ -1821,6 +1821,61 @@ test("a failed catalog load leaves the draft's harness and advanced options alon
   expect(draft.fields.getState().advancedValues).toEqual({ agent: { value: "controller-agent" } });
 });
 
+test.each([
+  ["evener", null, "refused", true],
+  ["", null, "refused", true],
+  ["opencode", null, "refused", false],
+  ["opencode", null, "native-only", false],
+  ["evener", null, "foreign-only", false],
+  ["evener", "image", "refused", false],
+  ["evener", "file", "refused", false],
+  ["evener", "file", "no-files", false],
+] as const)("starting a saved %j draft with %j attachment and %s catalog", async (harness, kind, catalog, starts) => {
+  const user = setupUser();
+  const source = "buildbox";
+  const cwd = "/srv/held-draft";
+  const prompt = kind ? `saved task [${kind} 1]` : "saved task";
+  seedSources(REMOTE_SOURCES);
+  const fake = readyClient((f) =>
+    f.on("evener/host/request", ({ method }) => {
+      if (method !== "evener/harnesses/list") return routedDiscoveryDefault(method);
+      if (catalog === "refused") throw new WireError("catalog unavailable", -32014);
+      if (catalog === "foreign-only") return { data: [{ id: "opencode", label: "OpenCode", kind: "acp" }] };
+      return { data: [{ id: "evener", label: "Evener", kind: "evener", fileInput: catalog !== "no-files" }] };
+    }),
+  );
+  localStorage.setItem(`evener-hub.spawn-defaults.${cwd}`, JSON.stringify({ harness, model: "openai/gpt-5" }));
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({ source, prompt });
+  if (kind) {
+    const mediaType = kind === "file" ? "application/pdf" : "image/png";
+    draft.attachments.setState({
+      items: [{ kind, mediaType, marker: 1, name: "notes", data: "AQID", pending: false }],
+    });
+  }
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  renderSpawn(fake);
+  await settled();
+  expect(routedHostCalls(fake, "evener/harnesses/list", source)).toHaveLength(1);
+  const start = screen.getByTestId("spawn-submit") as HTMLButtonElement;
+  expect.soft(start.disabled).toBe(!starts);
+  if (starts) await user.click(start);
+  else fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+  await settled();
+  const params = {
+    source,
+    cwd,
+    ...(harness && { harness }),
+    model: "openai/gpt-5",
+    input: [{ type: "text", text: prompt }],
+  };
+  expect(fake.calls.filter((c) => c.method === "thread/start").map((c) => c.params)).toEqual(starts ? [params] : []);
+  if (!starts) {
+    expect(draft.fields.getState()).toMatchObject({ source, prompt, harness });
+    expect(draft.attachments.getState().items).toHaveLength(kind ? 1 : 0);
+  }
+});
+
 test.each(["fixture", "evener"])("an unavailable ACP draft starts on %s only after recovery", async (chosen) => {
   const user = setupUser();
   seedSources(REMOTE_SOURCES);

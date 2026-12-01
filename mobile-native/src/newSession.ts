@@ -102,6 +102,12 @@ interface Form {
 	retired: boolean;
 	retire(): void;
 }
+
+export function creationHarnessUnavailable({ harness, harnesses, harnessError, images }: Form): boolean {
+	if (harness === "" || (harness === "evener" && harnessError && images.length === 0)) return false;
+	return !harnesses.some((candidate) => candidate.id === harness);
+}
+
 /** The place a model list answers for. */
 function modelContext(source: string, cwd: string): string {
 	return JSON.stringify([source, cwd.trim()]);
@@ -509,7 +515,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 				get().startMayRepeat() ||
 				get().movingHost ||
 				(native && refreshingModels) ||
-				(harness && !harnesses.some((h) => h.id === harness)) ||
+				creationHarnessUnavailable(get()) ||
 				(!native && get().images.length > 0) ||
 				!cwd.trim() ||
 				!get().storageLoaded ||
