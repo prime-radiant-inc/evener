@@ -4,13 +4,11 @@
 // an error, and the images the step produced.
 import {
 	classifyDiffLineKinds,
-	clip,
 	type DiffLineKind,
 	formatByteCount,
 	isKnownTaskStatus,
 	lineCount,
 	splitDiffLines,
-	TOOL_BODY_MAX_CHARS,
 } from "@evener/appwire-client";
 import { type ReactNode, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -280,16 +278,13 @@ export function EvidenceView({ evidence, title }: { evidence: Evidence; title: s
 		case "tasks":
 			return <Checklist tasks={evidence.tasks} />;
 		case "agentNote":
-			// The web's whiteboard body clips the same note at the shared
-			// tool-body budget, so the phone paints the same head rather than an
-			// unbounded tall row.
 			return (
 				<Text
 					allowFontScaling={allowFontScaling}
 					selectable
 					style={{ fontSize: 15 * scale, lineHeight: 20 * scale, color: palette.inkHi }}
 				>
-					{clip(evidence.text, TOOL_BODY_MAX_CHARS)}
+					{evidence.text}
 				</Text>
 			);
 		case "json":

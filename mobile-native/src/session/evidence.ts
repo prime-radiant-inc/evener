@@ -249,11 +249,13 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 // its row's own words saying it.
 function notesEvidence(detail: ActivityDetail, agentNote: AgentNoteBody): Evidence[] {
 	const evidence: Evidence[] = [];
-	// The web's Intent field clips at the shared body budget; the same head here
-	// keeps the notes row bounded on both surfaces.
+	// The web's whiteboard body clips its Intent and Agent note fields at the
+	// shared body budget; the same heads here keep the notes row bounded on both
+	// surfaces.
 	if (agentNote.intent !== undefined)
 		evidence.push({ kind: "markdown", title: "Intent", markdown: clip(agentNote.intent, TOOL_BODY_MAX_CHARS) });
-	if (agentNote.note !== undefined) evidence.push({ kind: "agentNote", text: agentNote.note });
+	if (agentNote.note !== undefined)
+		evidence.push({ kind: "agentNote", text: clip(agentNote.note, TOOL_BODY_MAX_CHARS) });
 	if (agentNote.leftovers !== undefined)
 		evidence.push({
 			kind: "json",
