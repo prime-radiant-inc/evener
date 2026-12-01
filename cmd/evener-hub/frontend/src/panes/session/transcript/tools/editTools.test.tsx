@@ -214,10 +214,10 @@ test("write_file: a successful empty write is marked empty, distinct from a miss
   expect(legacy.container.textContent).toBe("wrote 0 bytes to empty.txt");
 });
 
-test("write_file: source past the inline budget is clipped visibly", () => {
+test("write_file: source past the inline budget is clipped visibly without splitting a code point", () => {
   const Body = toolRendererFor("write_file").body!;
   const content = "x".repeat(8_001);
-  const { container } = render(
+  const { container, unmount } = render(
     <Body
       item={item({
         toolName: "write_file",
@@ -230,6 +230,22 @@ test("write_file: source past the inline budget is clipped visibly", () => {
   );
 
   expect(container.querySelector("pre code")?.textContent).toBe(`${"x".repeat(8_000)}…`);
+  unmount();
+
+  const boundary = `${"a".repeat(7_999)}🦊z`;
+  const { container: boundaryContainer } = render(
+    <Body
+      item={item({
+        toolName: "write_file",
+        argumentsJSON: JSON.stringify({ file_path: "long.txt", content: boundary }),
+        output: "wrote 8001 code points to long.txt",
+        status: "completed",
+      })}
+      live={false}
+    />,
+  );
+
+  expect(boundaryContainer.querySelector("pre code")?.textContent).toBe(`${"a".repeat(7_999)}🦊…`);
 });
 
 test("write_file: a long multiline source shows its first and last lines without a second reveal", () => {
