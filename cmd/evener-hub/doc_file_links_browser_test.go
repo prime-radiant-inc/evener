@@ -66,6 +66,7 @@ func TestBrowserFixtureEndpointEnvironment(t *testing.T) {
 
 const documentFileLinksMissingPath = "docs/recovered.md"
 const documentFileLinksRecoveredContents = "Q1 RECOVERED CURRENT FILE\n"
+const documentFileActionsMarkdown = "# Acceptance heading\n\nParagraph with **bold** and `literal` text.\n"
 
 func documentFileLinksCreateHandler(cwd string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -168,9 +169,10 @@ func TestDocumentFileLinksFixtureDistinctOwner(t *testing.T) {
 // Only the daemon read boundary is scripted, with independent owner identities.
 type documentFileLinksSource struct {
 	*retirementBrowserRelaySource
-	cwd      string
-	child    *retirementBrowserRelaySource
-	childCWD string
+	cwd       string
+	child     *retirementBrowserRelaySource
+	childCWD  string
+	extraLink string
 }
 
 func (s *documentFileLinksSource) AcquireRelaySession(ref appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
@@ -193,7 +195,7 @@ func (s *documentFileLinksSource) AcquireRelaySession(ref appwire.Ref) (appsourc
 			}
 			thread.Turns = []appwire.Turn{{ID: "links", Status: "completed", ItemsView: appwire.TurnItemsViewFragment, Items: []appwire.ThreadItem{{
 				Type: "agentMessage", ID: "links-item", TurnID: "links", Status: "completed", TranscriptKey: "links/0", Position: &appwire.ThreadItemPosition{},
-				Text: strings.Repeat(paragraph, 45) + "Reading checkpoint: docs/joined-return.md\n\n" + strings.Repeat(paragraph, 15) + "Spec: docs/superpowers/specs/2026-10-02-web-session-overview-design.md\n\nReview: docs/superpowers/specs/2026-10-02-web-session-overview-review.md\n\nImage: docs/current.png\n\nMissing: docs/recovered.md",
+				Text: strings.Repeat(paragraph, 45) + "Reading checkpoint: docs/joined-return.md\n\n" + strings.Repeat(paragraph, 15) + "Spec: docs/superpowers/specs/2026-10-02-web-session-overview-design.md\n\nReview: docs/superpowers/specs/2026-10-02-web-session-overview-review.md\n\nImage: docs/current.png\n\nMissing: docs/recovered.md" + s.extraLink,
 			}}}}
 			return appsource.RelayReadResult{Response: appwire.ThreadReadResponse{Thread: thread}, Handoff: &guardedRelayHandoff{prepareAllowed: true, commitAllowed: true}}, nil
 		}, deliveries: owner.gen1.deliveries,
@@ -208,8 +210,19 @@ func TestDocumentFileLinksBrowser(t *testing.T) {
 	runDocumentFileLinksBrowser(t, "frontend/scripts/documentfilelinksguard/run.mjs")
 }
 
-func runDocumentFileLinksBrowser(t *testing.T, runner string) {
+func TestDocumentFileActionsAcceptanceBrowser(t *testing.T) {
+	if !*documentFileLinksBrowser {
+		t.Skip("run with -document-file-links-browser")
+	}
+	runDocumentFileLinksBrowser(t, "frontend/scripts/documentfilelinksguard/documentActions.mjs", "\n\nAcceptance view: docs/acceptance-view.md")
+}
+
+func runDocumentFileLinksBrowser(t *testing.T, runner string, extraLink ...string) {
 	t.Helper()
+	link := ""
+	if len(extraLink) > 0 {
+		link = extraLink[0]
+	}
 	web, cwd, sessionID := docServeTestServer(t)
 	const childID = "02wMz5TxvEMoJEDTDGOTil"
 	childCWD := t.TempDir()
@@ -275,10 +288,13 @@ func runDocumentFileLinksBrowser(t *testing.T, runner string) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(cwd, "docs", "acceptance-view.md"), []byte(documentFileActionsMarkdown), 0600); err != nil {
+		t.Fatal(err)
+	}
 	ref := "local:" + sessionID
 	childRef := "local:" + childID
 	source := &documentFileLinksSource{retirementBrowserRelaySource: newRetirementBrowserRelaySource(sessionID, ref), cwd: cwd,
-		child: newRetirementBrowserRelaySource(childID, childRef), childCWD: childCWD}
+		child: newRetirementBrowserRelaySource(childID, childRef), childCWD: childCWD, extraLink: link}
 	sources := appsource.NewRegistry()
 	sources.Add(source)
 	navSource := newTestNavigationSource(time.Unix(1700000000, 0).UTC())
