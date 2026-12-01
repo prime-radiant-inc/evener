@@ -4,7 +4,7 @@
 
 **Goal:** Replace the rail's blue unread dot with semibold session titles (every session row, one shared unread rule) and show the human and agent whiteboard notes in the session hover card.
 
-**Architecture:** All work is `cmd/evener-hub/frontend`. The unread fact already reaches Live-band rows as `node.unseen` (stamped from the shared `rowClassifier`); Rail will additionally provide that same classifier through a context so project/pinned section rows read it too, and the row renders semibold instead of a dot. The hover card already hydrates a thread model once per open (`useHoverThreadModel` → `evener/thread/metadata/read`); that response already carries `humanNote`/`agentNote`, so the notes are a rendering change only.
+**Architecture:** All work is `cmd/evener-hub/frontend`. The unread verdict is stamped on the row node at build time (`node.unseen`) in every placement: `Rail` builds one verdict function with `railUnreadClassifier` and hands it to the project and pin builders, and the row renders a weight rung keyed on `data-unread` instead of a dot. The hover card already hydrates a thread model once per open (`useHoverThreadModel` → `evener/thread/metadata/read`); that response already carries `humanNote`/`agentNote`, so the notes are a rendering change only.
 
 **Tech Stack:** React 19 + TypeScript, vitest + testing-library (jsdom), CSS modules with design tokens, Biome for formatting.
 
@@ -24,9 +24,9 @@
 
 Failure modes the tasks' tests must pin:
 
-1. A read session must not bold: the Live stamp and the context classifier come from one store revision, and the converted tests cover the read row in both Compact and flat layouts. — Task 1 tests.
+1. A read session must not bold: the stamped verdict comes from the same rule and store revision the Live bands read, and the converted tests cover the read row in both Compact and flat layouts. — Task 1 tests.
 2. A session needing attention that has been read keeps its needs-you signal dot and gains no bold. — Task 1 converted test.
-3. The shared rule's suppressions must hold for section rows too: archived, dormant, offline (shutDown), and not-live rows never bold; a working row only reads the hub's turn-end word, never device marks. — Task 1 provider test using the real `rowClassifier`.
+3. The shared rule's suppressions must hold for section rows too: archived, dormant, offline (shutDown), and not-live rows never bold; a working row only reads the hub's turn-end word, never device marks. — Task 1 section-node test using the real `rowClassifier`.
 4. Notes must follow the shared-notes read capability: no capability means no notes group at all (no blank reader). — Task 2 tests.
 5. Blank notes never paint: whitespace-only or absent notes drop their row, and both-blank drops the group. — Task 2 tests.
 
@@ -45,40 +45,39 @@ Failure modes the tasks' tests must pin:
 
 **Interfaces:**
 
-- Consumes (already exported): `rowClassifier` from `@evener/appwire-client/state/navigation`; `useSessionSeen` from `../../stores/readProgress`; `NavigationSessionSummary` from `@evener/appwire-client`.
-- Produces: `export const RailUnreadContext: Context<(row: NavigationSessionSummary) => boolean>` in `RailRow.tsx`, default value `() => false`. `Rail.tsx` provides `useMemo(() => { const classify = rowClassifier(resources.needsYou, seen.isSeen, () => false); return (row: NavigationSessionSummary) => classify(row).unseen; }, [resources.needsYou, seen])` where `resources.needsYou` and `seen = useSessionSeen()` already exist in the Rail component; wrap the same tree that `RailFlatContext.Provider` wraps (~line 1353).
-- Produces (row contract for Task 2 and tests): when a session row is unread, its title button (`data-testid="rail-row-title"`) carries `data-unread="true"` and a visually-hidden `<span data-testid="rail-row-unread-label">Unread</span>` inside the button; the button's className additionally has the `.unreadTitle` class. The elements `UnreadMarker`, `data-testid="rail-row-unread"`, and the CSS class `.unreadDot` no longer exist.
+- Consumes (already exported): `rowClassifier` from `@evener/appwire-client/state/navigation`; `railUnreadClassifier` from `./liveBands`; `useSessionSeen` from `../../stores/readProgress`; `NavigationSessionSummary` from `@evener/appwire-client`.
+- Produces (the sole unread source): the build-time stamp `node.unseen`. `Rail.tsx` builds one verdict function with `railUnreadClassifier(resources.needsYou, seen.isSeen)` and passes `(row) => classify(row).unseen === true` to `projectsTierFor`, `PinnedRailSection`, and the filter path; the row builders stamp the verdict onto each session node. No context exists. Authority: the "Unread verdict stamped on the row node" paragraph of the design's Approaches considered, and its Decisions bullets.
+- Produces (row contract for Task 2 and tests): when a session row is unread, its title button (`data-testid="rail-row-title"`) carries `data-unread="true"`; the title's weight comes from rules keyed on that attribute (semibold, one rung above the layout's baseline); a visually-hidden `<span data-testid="rail-row-unread-label">Unread</span>` sits inside the button (inside the title's text span in the stacked layout). The elements `UnreadMarker`, `data-testid="rail-row-unread"`, and the CSS class `.unreadDot` no longer exist.
 - Produces (classifier shape): `rowClassifier(needsYouSection, isSeen, movedSinceSeen)` returns `(row) => { row, state, unseen }` — `unseen` is the unread verdict.
 
 - [ ] **Step 1: Write the failing tests**
 
-Convert the `describe("unread marker")` block in `RailRow.test.tsx` to `describe("unread title")` and rewrite its tests, keeping the same fixtures (`sessionRailNode(apiNode(...), { unseen: true })`, `RailFlatContext.Provider` rerender pattern) and adding a provider case. All tests assert structure only:
+Convert the `describe("unread marker")` block in `RailRow.test.tsx` to `describe("unread title")` and rewrite its tests, keeping the same fixtures (`sessionRailNode(apiNode(...), { unseen: true })`, `RailFlatContext.Provider` rerender pattern). The stamp is the row's only unread input, so the shared-rule tests build their nodes through the real builders rather than through a context. All tests assert structure only:
 
-- "an unread session renders a semibold title instead of a dot in Compact and flat": render the unseen node; assert `rail-row-title` has `data-unread="true"`, `rail-row-unread-label` exists inside it, and `queryByTestId("rail-row-unread")` is null; rerender flat and assert the same three facts.
+- "an unread session renders a semibold title instead of a dot in Compact and flat": render the unseen node; assert `rail-row-title` has `data-unread="true"`, `rail-row-unread-label` exists inside it, and `queryByTestId("rail-row-unread")` is null; rerender flat and assert the same facts plus that the label sits inside the title's text span, not in the button's grid.
 - "a session with nothing new to read shows no unread title": read node; assert `rail-row-title` has no `data-unread` attribute and no `rail-row-unread-label`, and `rail-row-unread` is null.
 - "a row that needs you but has been read shows the needs-you dot and no unread title": assert `rail-row-signal` still holds the needs-you img (existing assertion) plus no `data-unread`.
 - "a finished row with new replies shows the unread title and no status dot": unseen idle node; assert `data-unread="true"` and `rail-row-signal` is null.
-- "a section row the shared rule reads as unread bolds too": render a node built without the Live stamp (call `sessionRailNode(apiNode({ state: "idle", turn_ended_at: <recent ISO>, unseen: true }))` with NO second argument, so `node.unseen` is unset while the summary carries the hub's fields), wrapped in a provider whose value comes from the real `rowClassifier([], () => false, () => false)` mapped to its `unseen` verdict; assert `data-unread="true"`.
-- "the shared rule never bolds archived, dormant, or working-without-turn-end rows": one test rendering three rows through the same real-classifier provider with `isSeen: () => false` — a row with `archived: true`, a row with `dormant: true`, and a row with `state: "active"` and no `turn_ended_at` — asserting none carries `data-unread`.
+- "a section row the shared rule reads as unread bolds too": build the node through the real `sessionNodes` with the real rule's verdict (`rowClassifier([], () => false, () => false)` mapped to `unseen`) and no Live stamp; the builder stamps `node.unseen`, and the row reads it for `data-unread="true"`.
+- "the shared rule never bolds archived, dormant, or working-without-turn-end rows": one test building three rows through the same real rule with `isSeen: () => false` — a row with `archived: true`, a row with `dormant: true`, and a row with `state: "active"` and no `turn_ended_at` — asserting none carries `data-unread`.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `cd cmd/evener-hub/frontend && npx vitest run src/shell/rail/RailRow.test.tsx`
-Expected: the new describe's tests FAIL (no `data-unread`, `rail-row-unread` still present, no `rail-row-unread-label`, no `RailUnreadContext`).
+Expected: the new describe's tests FAIL (no `data-unread`, `rail-row-unread` still present, no `rail-row-unread-label`).
 
 - [ ] **Step 3: Implement**
 
 In `RailRow.tsx`:
 
 - Delete the `UnreadMarker` function, its `CLASS.unreadDot` entry, and both render sites (`const unread = ...` in `SessionRow` and the `{unread}` in the flat `metadata` and desktop `right` slots).
-- Add `RailUnreadContext` with the default from the Interfaces block, exported (place it beside `RailFlatContext`'s definition, which lives in this file).
-- In `SessionRow`: `const rowUnread = useContext(RailUnreadContext);` and `const unread = !notStarted && (node.unseen === true || rowUnread(session));`. Pass `unread` to `SessionTitle` as a new prop.
-- In `SessionTitle`'s button: `data-unread={unread ? "true" : undefined}`, append ` ${CLASS.unreadTitle}` to the className when unread (add `unreadTitle` to the `CLASS` table), and render the visually-hidden span inside the button after the title text when unread. Reuse the shared recipe by importing `widgets/visuallyhidden/visuallyhidden.module.css` and its `.visuallyHidden` class the way `widgets/dialog/OverlayPanel.tsx` does; give the span `data-testid="rail-row-unread-label"`. Its text is the word `Unread` (the fact the removed dot's `aria-label` used to carry; no test asserts the text).
-- Add the CSS rule in `RailRow.module.css` where `.unreadDot` was (delete `.unreadDot`): `.unreadTitle { font-weight: var(--font-weight-semibold); }` with a one-line comment stating the invariant (unread is carried by the title's weight).
+- In `SessionRow`: `const unread = !notStarted && node.unseen === true;`. Pass `unread` to `SessionTitle` as a new prop.
+- In `SessionTitle`'s button: `data-unread={unread ? "true" : undefined}`, and render the visually-hidden span inside the button when unread (inside the title's text span in the stacked layout, so it adds no grid track). Reuse the shared recipe by importing `widgets/visuallyhidden/visuallyhidden.module.css` and its `.visuallyHidden` class the way `widgets/dialog/OverlayPanel.tsx` does; give the span `data-testid="rail-row-unread-label"`. Its text is the word `Unread` (the fact the removed dot's `aria-label` used to carry; no test asserts the text).
+- Add the weight rules in `RailRow.module.css` where `.unreadDot` was (delete `.unreadDot`), keyed on the title button's `data-unread`: semibold on Compact, and one rung up (`var(--font-weight-bold)`) wherever the layout's baseline is already semibold (flat rows, phone width); a comment states that the delta, not the absolute rung, names unread.
 
 In `Rail.tsx`:
 
-- Build and provide the classifier context value per the Interfaces block, wrapping the existing `RailFlatContext.Provider` tree.
+- Build the verdict function per the Interfaces block with `railUnreadClassifier` and pass it to `projectsTierFor`, `PinnedRailSection`, and the filter path; the builders stamp `node.unseen`. No provider wrap.
 
 In `scripts/layoutguard/cases/rail-live-band-rows/harness.html`:
 
@@ -86,7 +85,7 @@ In `scripts/layoutguard/cases/rail-live-band-rows/harness.html`:
 
 In `docs/web-ui/design-system.md`:
 
-- Replace the sentence "When a session has unread replies, the accent dot sits to the left of the age (and to the left of the metadata line in Three lines) so timestamps stay right-aligned." with one that states the new invariant: an unread session's title reads semibold, the row carries no unread glyph, and timestamps stay right-aligned. Keep the surrounding paragraphs intact.
+- Replace the sentence "When a session has unread replies, the accent dot sits to the left of the age (and to the left of the metadata line in Three lines) so timestamps stay right-aligned." with one that states the new invariant: an unread session's title reads one weight rung above the row's baseline (semibold on Compact, bold where the baseline is already semibold), the row carries no unread glyph, and timestamps stay right-aligned. Keep the surrounding paragraphs intact.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
