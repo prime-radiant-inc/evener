@@ -211,10 +211,11 @@ paces retries while the reader is visible and connected. Hidden or disconnected
 readers preserve demand for re-entry. A text HTTP 404 ends the current paced
 retry series. Reload, reopen, visibility or connection re-entry, and reader
 refresh triggers start a new series. Image load callbacks do not expose HTTP
-status. A failed first probe falls back to the bounded raw read: a file that
-route confirms shows its binary file and whole-file download, a missing one
-keeps its paced retries, and an image already on screen is kept through a
-failed refresh.
+status. A failed first probe falls back to the bounded raw read: a readable
+ordinary image within the image route's limit keeps its binary file and
+whole-file download while paced probes continue; a known total past that limit
+settles on the download. A missing file keeps paced retries, and an image
+already on screen is kept through a failed refresh.
 
 `/doc/file?format=download` serves the whole regular file through the same
 three roots as a raw read. It supplies the filename in `Content-Disposition`,
