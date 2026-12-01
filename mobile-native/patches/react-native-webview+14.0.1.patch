@@ -78,7 +78,7 @@ index 547b95f..2fba624 100644
  
  #import "RNCWebViewDecisionManager.h"
  
-@@ -10,6 +11,44 @@ @implementation RNCWebViewModule
+@@ -10,6 +11,51 @@ @implementation RNCWebViewModule
  
  RCT_EXPORT_MODULE(RNCWebViewModule)
  
@@ -115,6 +115,13 @@ index 547b95f..2fba624 100644
 +    }
 +    if (![directory setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:&error]) {
 +        reject(@"transcript_cache_directory", @"The transcript cache directory could not be excluded from backup.", error);
++        return;
++    }
++    // The resource value is the authority: a set that did not take would
++    // leave the transcript cache eligible for iCloud backup.
++    id excluded = nil;
++    if (![directory getResourceValue:&excluded forKey:NSURLIsExcludedFromBackupKey error:&error] || ![excluded boolValue]) {
++        reject(@"transcript_cache_directory", @"The transcript cache directory is not excluded from backup.", error);
 +        return;
 +    }
 +    resolve(directory.path);

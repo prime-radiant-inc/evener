@@ -123,6 +123,10 @@ final class EvenerQualificationUITests: XCTestCase {
 	/// the foreground from the background (warm) and from a terminated state
 	/// (cold), and ordinary controls must keep working after activation.
 	/// Delivery through Safari's share sheet is a separate, unclaimed journey.
+	/// This last journey also removes the saved hub through its ordinary
+	/// details sheet, which opens and deletes the hub's transcript cache
+	/// through the production native directory before the app returns to
+	/// first run.
 	func testWarmAndColdShareSchemeActivation() {
 		let app = XCUIApplication()
 		app.launch()
@@ -156,6 +160,7 @@ final class EvenerQualificationUITests: XCTestCase {
 			showSessions(app)
 			tap(app.buttons["workspace-new-session"], "scheme activation lost the workspace controls")
 			XCTAssertTrue(app.webViews.descendants(matching: .any)["Prompt"].waitForExistence(timeout: tripwire))
+			removeSavedHub(app)
 		}
 	}
 
@@ -271,6 +276,26 @@ final class EvenerQualificationUITests: XCTestCase {
 		XCTAssertTrue(
 			app.webViews.firstMatch.waitForExistence(timeout: tripwire),
 			"the workspace never appeared after onboarding"
+		)
+	}
+
+	/// Removes the saved hub through its ordinary details sheet. The removal
+	/// opens the hub's transcript cache through the production native
+	/// directory, deletes its rows, and leaves the app at first run. The
+	/// qualification runner then checks the database exists under the
+	/// backup-excluded directory.
+	private func removeSavedHub(_ app: XCUIApplication) {
+		showSessions(app)
+		tap(app.buttons["Hubs on this iPhone"], "the saved hubs sheet was unreachable")
+		let hubName = URL(string: hubOrigin)?.host ?? ""
+		tap(app.buttons["Details for \(hubName)"], "the saved hub's details were unreachable")
+		tap(app.buttons["Remove this hub"], "the saved hub offered no removal")
+		let confirmation = app.alerts.firstMatch
+		XCTAssertTrue(confirmation.waitForExistence(timeout: tripwire), "the removal confirmation never appeared")
+		tap(confirmation.buttons["Remove"], "the removal confirmation could not be accepted")
+		XCTAssertTrue(
+			app.descendants(matching: .any)["add-hub:address"].waitForExistence(timeout: tripwire),
+			"removing the only saved hub did not return the app to first run"
 		)
 	}
 
