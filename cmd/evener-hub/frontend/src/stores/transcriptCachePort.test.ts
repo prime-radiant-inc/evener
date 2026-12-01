@@ -9,7 +9,7 @@ import type {
   ThreadItemPosition,
 } from "@evener/appwire-client";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { IndexedDBTranscriptCachePort, TRANSCRIPT_CACHE_DATABASE_VERSION } from "./indexedDBTranscriptCache";
 import {
   ENTRY_COVERAGE_STORE,
@@ -17,7 +17,7 @@ import {
   SESSION_CACHE_DATABASE_VERSION,
   upgradeSessionCache,
 } from "./sessionCacheSchema";
-import { holdNextTransaction } from "./testing/stalledIndexedDB";
+import { holdNextTransaction, neverSettlingFactory } from "./testing/stalledIndexedDB";
 import { MemoryTranscriptCachePort, type TranscriptCachePort, transcriptCacheKey } from "./transcriptCachePort";
 
 const HUB = "hub-1";
@@ -629,6 +629,60 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     );
     expect((await cache.getBodies(HUB, key, ["a-1"])).size).toBe(0);
   });
+
+  it("evicts a whole non-active session to fit a body write", async () => {
+    const maxBytes = 4_000;
+    const cache = port({ maxBytes });
+    const keyA = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+    const keyB = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
+    expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+    expect(
+      await cache.putOutline({
+        hubScope: HUB,
+        cacheKey: keyB,
+        mode: "replace",
+        fence: await cache.readFence(HUB, ["ref-2"]),
+        sourceAuthority: authority({ incarnation: "inc-2" }),
+        meta: sessionMeta("inc-2", {
+          cacheKey: keyB,
+          sessionId: "session-2",
+          requestedRefs: ["ref-2"],
+          resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-2", incarnation: "inc-2" },
+        }),
+        items: [outlineItem(1)],
+        turns: [],
+      }),
+    ).toBe("applied");
+    const outlineBytesA = (await cache.getSession(HUB, keyA)).session?.meta.outlineBytes ?? 0;
+    // This body fits only once the other session's outline is gone.
+    const size = maxBytes - outlineBytesA;
+    expect(size).toBeGreaterThan(0);
+    expect(await cache.putBodies(HUB, keyA, [body("a-1", 1, size)], await cache.readFence(HUB, [REF]), [REF])).toBe(
+      "applied",
+    );
+    expect((await cache.getSession(HUB, keyB)).session).toBeUndefined();
+    expect((await cache.getBodies(HUB, keyA, ["a-1"])).has("a-1")).toBe(true);
+  });
+
+  it("keeps a replaced body out of eviction and skips net growth that still exceeds the cap", async () => {
+    const maxBytes = 4_000;
+    const cache = port({ maxBytes });
+    const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+    expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+    const outlineBytes = (await cache.getSession(HUB, key)).session?.meta.outlineBytes ?? 0;
+    expect(await cache.putBodies(HUB, key, [body("a-1", 1, 50)], await cache.readFence(HUB, [REF]), [REF])).toBe(
+      "applied",
+    );
+    const grown = maxBytes - outlineBytes + 10;
+    expect(grown).toBeGreaterThan(50);
+    expect(grown).toBeLessThanOrEqual(maxBytes);
+    expect(await cache.putBodies(HUB, key, [body("a-1", 2, grown)], await cache.readFence(HUB, [REF]), [REF])).toBe(
+      "skipped",
+    );
+    const stored = (await cache.getBodies(HUB, key, ["a-1"])).get("a-1");
+    expect(stored?.version).toBe(1);
+    expect(stored?.encodedBytes).toBe(50);
+  });
 });
 
 describe("IndexedDBTranscriptCachePort", () => {
@@ -716,6 +770,32 @@ describe("IndexedDBTranscriptCachePort", () => {
       hold.release();
       cache.close();
       await deleteDatabase(indexedDB, name);
+    }
+  });
+
+  it("applies the lookup deadline while the database open is stalled", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const cache = new IndexedDBTranscriptCachePort({
+      indexedDB: neverSettlingFactory(),
+      keyRange: IDBKeyRange,
+      databaseName: `transcript-cache-open-deadline-${crypto.randomUUID()}`,
+      lookupDeadlineMs: 25,
+    });
+    let settled: unknown;
+    try {
+      void cache.readFence(HUB, [REF]).then(
+        () => {
+          settled = "resolved";
+        },
+        (error: unknown) => {
+          settled = error;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(25);
+      expect(settled).toBeInstanceOf(Error);
+    } finally {
+      cache.close();
+      vi.useRealTimers();
     }
   });
 });

@@ -184,28 +184,33 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     timeoutMs: number,
     operation: (transaction: IDBTransaction, complete: Promise<void>) => Promise<T>,
   ): Promise<T> {
-    const database = await this.#connection.open();
-    const transaction = database.transaction([...stores], mode);
-    const complete = transactionCompletion(transaction, "abort");
-    void complete.catch(() => {});
+    let database: IDBDatabase | undefined;
+    let transaction: IDBTransaction | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        reject(new Error("transcript cache transaction timed out; durable outcome is unknown"));
-        tryAbortTransaction(transaction);
-        this.#connection.retire(database);
+        reject(new Error("transcript cache operation timed out; durable outcome is unknown"));
+        if (transaction !== undefined) {
+          tryAbortTransaction(transaction);
+          if (database !== undefined) this.#connection.retire(database);
+        }
       }, timeoutMs);
     });
-    const work = (async () => {
-      try {
-        return await operation(transaction, complete);
-      } catch (error) {
-        tryAbortTransaction(transaction);
-        await complete.catch(() => {});
-        throw error;
-      }
-    })();
     try {
+      database = await Promise.race([this.#connection.open(), deadline]);
+      const opened = database.transaction([...stores], mode);
+      transaction = opened;
+      const complete = transactionCompletion(opened, "abort");
+      void complete.catch(() => {});
+      const work = (async () => {
+        try {
+          return await operation(opened, complete);
+        } catch (error) {
+          tryAbortTransaction(opened);
+          await complete.catch(() => {});
+          throw error;
+        }
+      })();
       return await Promise.race([work, deadline]);
     } finally {
       clearTimeout(timer);
@@ -307,6 +312,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     incomingBytes: number,
     maxBytes: number,
     now: number,
+    replaced: readonly string[] = [],
   ): Promise<EvictionPlan> {
     const metaStore = transaction.objectStore(SESSION_META_STORE);
     const bodyStore = transaction.objectStore(ITEM_BODY_STORE);
@@ -332,6 +338,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
       maxBytes,
       ttlMs: this.#ttlMs,
       now,
+      replacedBodies: replaced.map((transcriptKey) => ({ cacheKey: activeCacheKey, transcriptKey })),
     });
     for (const row of plan.deleteBodies) {
       await requestResult(bodyStore.delete([row.cacheKey, row.transcriptKey]));
@@ -493,7 +500,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     const maxBytes = await this.#budget();
     try {
       const outcome = await this.#run(
-        [CACHE_STATE_STORE, REF_GENERATION_STORE, ITEM_BODY_STORE, SESSION_META_STORE],
+        TRANSCRIPT_CACHE_STORES,
         "readwrite",
         TRANSCRIPT_CACHE_WRITE_DEADLINE_MS,
         async (transaction, complete) => {
@@ -536,6 +543,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
             Math.max(0, bodyPlan.addedBytes),
             maxBytes,
             now,
+            bodyPlan.replaced,
           );
           if (eviction.used + Math.max(0, bodyPlan.addedBytes) > maxBytes) {
             await complete;

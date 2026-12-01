@@ -330,6 +330,8 @@ export interface EvictionPlanInput {
   readonly maxBytes: number;
   readonly ttlMs: number;
   readonly now: number;
+  /** Stored rows the incoming write replaces; never evict them. */
+  readonly replacedBodies?: readonly { readonly cacheKey: string; readonly transcriptKey: string }[];
 }
 
 export interface EvictionPlan {
@@ -377,9 +379,16 @@ export function planEviction(input: EvictionPlanInput): EvictionPlan {
     if (!state.deleted) used += state.outlineBytes + state.bodyBytes;
   }
   const deleteBodies: { cacheKey: string; transcriptKey: string }[] = [];
+  const replaced = new Set(
+    (input.replacedBodies ?? []).map((row) => JSON.stringify([row.cacheKey, row.transcriptKey])),
+  );
   if (used + input.incomingBytes > input.maxBytes) {
     const bodies = input.bodies
-      .filter((row) => states.get(row.cacheKey)?.deleted === false)
+      .filter(
+        (row) =>
+          states.get(row.cacheKey)?.deleted === false &&
+          !replaced.has(JSON.stringify([row.cacheKey, row.transcriptKey])),
+      )
       .sort((left, right) => {
         const leftActive = left.cacheKey === input.activeCacheKey ? 1 : 0;
         const rightActive = right.cacheKey === input.activeCacheKey ? 1 : 0;
@@ -426,7 +435,13 @@ export interface BodyWritePlanInput {
 export type BodyWritePlan =
   | { readonly outcome: "skipped" }
   | { readonly outcome: "noop" }
-  | { readonly outcome: "write"; readonly effective: readonly CachedItemBody[]; readonly addedBytes: number };
+  | {
+      readonly outcome: "write";
+      readonly effective: readonly CachedItemBody[];
+      readonly addedBytes: number;
+      /** Stored rows this write replaces, which the fit check already counts. */
+      readonly replaced: readonly string[];
+    };
 
 /**
  * Plans which bodies a write actually changes. A body larger than the whole
@@ -439,14 +454,16 @@ export function planBodyWrite(input: BodyWritePlanInput): BodyWritePlan {
   if (candidates.length === 0) return { outcome: "skipped" };
   let addedBytes = 0;
   const effective: CachedItemBody[] = [];
+  const replaced: string[] = [];
   for (const candidate of candidates) {
     const existing = input.stored.get(candidate.transcriptKey);
     if (existing !== undefined && existing.version >= candidate.version) continue;
     addedBytes += candidate.encodedBytes - (existing?.encodedBytes ?? 0);
     effective.push(candidate);
+    if (existing !== undefined) replaced.push(candidate.transcriptKey);
   }
   if (effective.length === 0) return { outcome: "noop" };
-  return { outcome: "write", effective, addedBytes };
+  return { outcome: "write", effective, addedBytes, replaced };
 }
 
 interface MemorySession {
@@ -520,7 +537,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     }
   }
 
-  #applyEviction(activeCacheKey: string, incomingBytes: number): EvictionPlan {
+  #applyEviction(activeCacheKey: string, incomingBytes: number, replaced: readonly string[] = []): EvictionPlan {
     const sessions: EvictionSession[] = [];
     const bodies: EvictionBody[] = [];
     for (const session of this.#sessions.values()) {
@@ -547,6 +564,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
       maxBytes: this.#maxBytes,
       ttlMs: this.#ttlMs,
       now: this.#now(),
+      replacedBodies: replaced.map((transcriptKey) => ({ cacheKey: activeCacheKey, transcriptKey })),
     });
     for (const row of plan.deleteBodies) this.#sessions.get(row.cacheKey)?.bodies.delete(row.transcriptKey);
     for (const cacheKey of plan.deleteSessions) this.#deleteSession(cacheKey);
@@ -668,7 +686,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     const bodyPlan = planBodyWrite({ bodies, stored, maxBytes: this.#maxBytes });
     if (bodyPlan.outcome === "skipped") return "skipped";
     if (bodyPlan.outcome === "noop") return "applied";
-    const eviction = this.#applyEviction(cacheKey, Math.max(0, bodyPlan.addedBytes));
+    const eviction = this.#applyEviction(cacheKey, Math.max(0, bodyPlan.addedBytes), bodyPlan.replaced);
     if (eviction.used + Math.max(0, bodyPlan.addedBytes) > this.#maxBytes) return "skipped";
     for (const candidate of bodyPlan.effective) {
       session.bodies.set(candidate.transcriptKey, { ...candidate, cacheKey, accessedAt: now });
