@@ -747,6 +747,34 @@ test("a user message renders its files as openable controls beside the image gal
   });
 });
 
+test("an inherited (fork-copied) message renders its file as a non-opening marker", async () => {
+  const user = userEvent.setup();
+  sourcePaneFor("local:sess_child");
+  const file = { name: "report.pdf", size: 2048, path: "/scratch/parent/uploads/report.pdf" };
+  render(
+    <TranscriptRenderProvider sessionRef="local:sess_child" sourcePaneId="source">
+      <UserMessageItem
+        item={item({
+          text: "see attached",
+          files: [file],
+          authorship: { author: { kind: "human" }, inherited: true },
+        })}
+        turn={turn}
+        live={false}
+        sessionRef="local:sess_child"
+      />
+    </TranscriptRenderProvider>,
+  );
+
+  const marker = screen.getByTestId("file-attachment-chip");
+  expect(marker.dataset.kind).toBe("inherited");
+  expect(marker.textContent).toContain(file.name);
+  expect(screen.queryByTestId("file-attachment-button")).toBeNull();
+
+  await user.click(marker);
+  expect(workspaceStore.getState().panes.filter((pane) => pane.type === "doc")).toHaveLength(0);
+});
+
 test("a user-sourced steering item renders the same file controls", () => {
   sourcePaneFor("local:sess_1");
   const file = { name: "notes.txt", size: 1024, path: "/scratch/uploads/notes.txt" };
