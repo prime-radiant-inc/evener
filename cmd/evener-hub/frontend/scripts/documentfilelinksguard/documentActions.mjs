@@ -71,10 +71,14 @@ try {
   assert.deepEqual(readdirSync(downloads).sort(), ["acceptance-view.md"], "Download keeps the original filename");
   assert(!original.equals(Buffer.from(await evaluate(page.send, `document.querySelector(${JSON.stringify(viewer)}).textContent`))), "the saved file is not the rendered pane text");
   await applyViewport(page.send, { width: 390, height: 844 });
-  await until(`document.querySelectorAll(".dv-groupview").length === 0 && !!document.querySelector(${JSON.stringify(viewer)})`);
+  await until(`(() => {
+    const v = document.querySelector(${JSON.stringify(viewer)});
+    return document.querySelectorAll(".dv-groupview").length === 0 && !!v?.querySelector("h1") && !!v.querySelector("strong")
+      && !!v.querySelector('[data-testid="doc-actions"] [role="radiogroup"] [role="radio"][aria-checked="true"]')
+      && !!v.querySelector('[data-testid="doc-download"]'); })()`);
   const phoneRadio = await point(`${group} [role="radio"][aria-checked="true"]`), phoneDownload = await point(download);
   await click(`${group} [role="radio"][aria-checked="false"]`);
-  await until(`!document.querySelector(${JSON.stringify(viewer)}).querySelector("h1")`);
+  await until(`(() => { const v = document.querySelector(${JSON.stringify(viewer)}); return !v.querySelector("h1") && v.textContent.includes("# Acceptance heading") && v.textContent.includes("**bold**"); })()`);
   const record = { paneId, desktop: { radio: desktopRadio, download: desktopDownload }, phone: { radio: phoneRadio, download: phoneDownload }, download: { name: "acceptance-view.md", bytes: original.length } };
   writeFileSync(path.join(artifacts, "document-actions-result.json"), JSON.stringify(record, null, 2));
   writeFileSync(path.join(artifacts, "result.json"), JSON.stringify({ assertions: "pass" }, null, 2));
