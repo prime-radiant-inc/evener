@@ -150,6 +150,14 @@ type Options struct {
 	// symlink-repointed launch entrypoints.
 	OwnExecutableDrifted func() bool
 
+	// CheckChannelTip resolves a published channel's current tip commit on this
+	// controller. Ensure's installer fallback uses it on a mutable published
+	// channel (the snapshot channel) so the commit install.sh fetched is
+	// verified against the channel's published metadata instead of being
+	// refused as unverifiable when the tip has moved past this controller.
+	// Nil leaves a moved tip unverified, keeping the strict refusal.
+	CheckChannelTip func(ctx context.Context, channel string) (string, error)
+
 	// DeployArtifactTarget reads the current GOOS/GOARCH of a fixed artifact
 	// supplied through BuildBinary (an operator's -deploy-binary) at plan time,
 	// so replacing the artifact on disk takes effect without restarting the

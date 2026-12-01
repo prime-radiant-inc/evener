@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/internal/hubendpoint"
@@ -771,15 +772,17 @@ func (a *ensureAttempt) runDeployLeg() error {
 	if !intent.deployment {
 		intent = m.deploymentIntent(a.restart, a.running)
 	}
-	resolvedTarget, err := m.deploySelected(deployCtx, host, a.facts, deployOpts{
+	spec := m.ensureDeploySpec(a.facts)
+	outcome, err := m.deploySelectedWithOutcome(deployCtx, host, a.facts, deployOpts{
 		realEndpointAuthority: a.liveIncompatible || (intent.deployment && intent.selected != nil),
 		record:                m.deploymentRecorder(host.Name, intent),
+		spec:                  spec,
 	})
 	cancelDeploy()
 	if err != nil {
 		return err
 	}
-	a.facts, err = m.completeDeployLeg(a.ctx, &a.host, a.facts, resolvedTarget, intent.expectedVersion, a.restart)
+	a.facts, err = m.completeDeployLegWithSpec(a.ctx, &a.host, a.facts, outcome.target, intent.expectedVersion, a.restart, &spec, outcome.acceptedTip)
 	if err != nil {
 		return err
 	}
@@ -789,6 +792,24 @@ func (a *ensureAttempt) runDeployLeg() error {
 		a.finishRecord(nil)
 	}
 	return nil
+}
+
+// ensureDeploySpec narrows an Ensure-triggered deploy to the published channel
+// the installer will fetch. A push path, a controller with no tip checker, or a
+// non-snapshot channel keeps the zero spec: the deployed build must then be
+// this controller's own stamp. On a snapshot-channel installer fallback the
+// installer follows the mutable channel, so the installed commit is accepted
+// when the published channel metadata verifies it.
+func (m *Manager) ensureDeploySpec(facts Preflight) DeployTargetSpec {
+	channel := buildinfo.BuildChannel()
+	if m.WillPush(facts) || m.opts.CheckChannelTip == nil || !buildinfo.ChannelAllowsTipMove(channel) {
+		return DeployTargetSpec{}
+	}
+	return DeployTargetSpec{
+		AllowChannelTip: true,
+		Channel:         channel,
+		CheckChannelTip: m.opts.CheckChannelTip,
+	}
 }
 
 // runRestartLeg replaces or starts the hub under a durable operation record: the
@@ -1014,7 +1035,7 @@ func (m *Manager) reReadLaunchContract(ctx context.Context, host hostreg.Host, f
 	return m.refreshLaunchContract(refreshCtx, host, facts)
 }
 
-// completeDeployLeg finishes a deploy leg whose install write succeeded: it
+// completeDeployLegWithSpec finishes a deploy leg whose install write succeeded: it
 // acknowledges the write, remembers where the build landed (so the restart,
 // health re-probe, attach and later attempts address that binary), re-reads the
 // launch contract and judges the build. The judgement comes before any restart
@@ -1022,10 +1043,6 @@ func (m *Manager) reReadLaunchContract(ctx context.Context, host hostreg.Host, f
 // onto it fails retryably in readiness, which would mask the terminal refusal and
 // leave the supervisor pushing and restarting forever without converging. A
 // deploy with no restart leg planned is over, so its pending intent is cleared.
-func (m *Manager) completeDeployLeg(ctx context.Context, host *hostreg.Host, facts Preflight, target, expectedVersion string, restart bool) (Preflight, error) {
-	return m.completeDeployLegWithSpec(ctx, host, facts, target, expectedVersion, restart, nil, "")
-}
-
 func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.Host, facts Preflight, target, expectedVersion string, restart bool, spec *DeployTargetSpec, acceptedTip string) (Preflight, error) {
 	m.acknowledgeDeployment(host.Name)
 	if target != "" {

@@ -1191,7 +1191,7 @@ func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host
 	if err != nil {
 		return deployOutcome{}, err
 	}
-	if spec.Channel != "" && runTarget != "" {
+	if !facts.ExecutableMissing && spec.Channel != "" && runTarget != "" {
 		// When an explicit evener_path is itself a symlink alias pointing to an
 		// evener executable in another physical directory (for example
 		// /usr/local/bin/evener -> ~/.local/share/evener/bin/evener), preserve
@@ -1200,6 +1200,7 @@ func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host
 		// from the serving hub. Regular executables reached through a symlinked
 		// parent directory (such as /var -> /private/var on Darwin) are excluded
 		// by resolveSymlinkAlias so EVENER_SHARE_BINDIR never collides with BINDIR.
+		// A fresh host has no target to resolve, so the round-trip is skipped.
 		if resolved, resolveErr := m.resolveSymlinkAlias(ctx, host, runTarget); resolveErr == nil &&
 			path.IsAbs(resolved) && path.Base(resolved) == "evener" && path.Dir(resolved) != bindir {
 			shareBindir = path.Dir(resolved)
