@@ -671,8 +671,16 @@ func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Hos
 	// Prefer per-PID backing executable evidence so live-repointed or removed
 	// symlinks and divergent SSH login PATHs cannot mask the actual running binary.
 	if procExe, procErr := m.processExecutablePath(ctx, host, facts.OS, pid, path.Base(rawExe), false); procErr == nil {
+		cleanProcExe := path.Clean(procExe)
 		backing, backingErr := m.resolveRemotePath(ctx, host, procExe)
 		if backingErr == nil {
+			if path.Clean(backing) != cleanProcExe {
+				// The running process's backing path was replaced on disk by a
+				// symlink to another installation. Preserve the original backing
+				// path only as drift-comparison evidence and exclude it from
+				// adoption and implicit target selection.
+				return "", cleanProcExe, fmt.Errorf("%w: %w: host %q backing path %q now resolves to %q", ErrRestart, ErrRemotePathMissing, host.Name, cleanProcExe, backing)
+			}
 			if launch, ok := m.verifyLaunchSpellingMatchesBacking(ctx, host, facts.OS, pid, rawExe, backing); ok {
 				return launch, backing, nil
 			}
@@ -682,7 +690,7 @@ func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Hos
 			// Preserve the deleted backing path as drift-comparison evidence
 			// while still returning ErrRemotePathMissing so callers exclude it
 			// from adoption and implicit target selection.
-			return "", path.Clean(procExe), backingErr
+			return "", cleanProcExe, backingErr
 		}
 	}
 	// Fallback when per-PID executable inspection is unavailable: resolve argv[0] directly.
@@ -853,7 +861,10 @@ func (m *Manager) processExecutablePath(ctx context.Context, host hostreg.Host, 
 			if path.IsAbs(match) {
 				return match, nil
 			}
-			if allowFirstFallback && len(mapped) > 0 && mapped[0] != "/usr/lib/dyld" {
+			// On Darwin, a versioned-symlink installation (for example
+			// bin/evener -> evener-v0.3.34) has a different backing basename
+			// than argv[0]; lsof lists the main Mach-O executable first.
+			if len(mapped) > 0 && mapped[0] != "/usr/lib/dyld" && !strings.HasSuffix(mapped[0], ".dylib") {
 				return mapped[0], nil
 			}
 			return "", errors.New("no mapped executable matches argv[0]")

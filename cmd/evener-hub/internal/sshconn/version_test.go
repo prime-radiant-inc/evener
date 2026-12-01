@@ -3184,4 +3184,73 @@ func TestResolveRunningExecutable(t *testing.T) {
 			t.Fatalf("got (%q, %q), want (%q, %q)", gotLaunch, gotResolved, customLink, customBacking)
 		}
 	})
+
+	t.Run("Linux backing file replaced by symlink to another installation preserves original backing path with ErrRemotePathMissing", func(t *testing.T) {
+		const (
+			origBacking = "/opt/old/evener"
+			otherTarget = "/opt/install-b/evener"
+		)
+		oldHost := host
+		oldHost.EvenerPath = origBacking
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "endpoint --json"):
+				return reportJSON, nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return []byte(origBacking + "\x00hub\x00"), nil
+			case remote == "readlink /proc/"+pid+"/exe":
+				return []byte(origBacking + " (deleted)\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, origBacking):
+				// Regular backing file was replaced by a symlink pointing at another installation.
+				return []byte(otherTarget + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, oldHost), fr, Options{})
+		gotLaunch, gotResolved, err := m.ResolveRunningExecutable(context.Background(), oldHost, Preflight{OS: "linux"})
+		if !errors.Is(err, ErrRemotePathMissing) {
+			t.Fatalf("ResolveRunningExecutable(backing replaced by symlink) err = %v, want ErrRemotePathMissing", err)
+		}
+		if gotLaunch != "" || gotResolved != origBacking {
+			t.Fatalf("got (%q, %q), want (\"\", %q)", gotLaunch, gotResolved, origBacking)
+		}
+	})
+
+	t.Run("Darwin versioned-symlink binary detects repointed bin/evener launcher via mapped txt fallback", func(t *testing.T) {
+		const (
+			versionedBacking = "/opt/evener/evener-v0.3.34"
+			otherTarget      = "/opt/install-b/evener"
+		)
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "endpoint --json"):
+				return reportJSON, nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return nil, errors.New("no procfs on darwin")
+			case strings.Contains(remote, "ps -p "+pid+" -ww -o command="):
+				return []byte(alias + " hub\n"), nil
+			case remote == "lsof -a -p "+pid+" -d txt -F pftn":
+				return []byte("p" + pid + "\nftxt\ntREG\nn" + versionedBacking + "\nftxt\ntREG\nn/usr/lib/dyld\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, versionedBacking):
+				return []byte(versionedBacking + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, alias):
+				return []byte(otherTarget + "\n"), nil
+			case strings.Contains(remote, "command -v evener"):
+				return []byte(alias + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		gotLaunch, gotResolved, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{OS: "darwin"})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable(darwin versioned binary) = %v", err)
+		}
+		if gotLaunch != versionedBacking || gotResolved != versionedBacking {
+			t.Fatalf("got (%q, %q), want (%q, %q)", gotLaunch, gotResolved, versionedBacking, versionedBacking)
+		}
+	})
 }

@@ -1367,4 +1367,62 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 			t.Fatalf("token.RunningLaunchPath = %q, want empty for deleted backing path", tok.RunningLaunchPath)
 		}
 	})
+
+	t.Run("older hub backing file replaced by symlink or Darwin versioned binary refuses drift with edit-host", func(t *testing.T) {
+		const (
+			origRegular      = "/opt/old/evener"
+			otherTarget      = "/opt/install-b/evener"
+			configuredLink   = "/Users/jesse/.local/bin/evener"
+			versionedBacking = "/opt/evener/evener-v0.3.34"
+		)
+		// Linux v0.3.34 regular file replaced by a symlink pointing to another installation.
+		linuxHost := planTestHost()
+		linuxHost.EvenerPath = origRegular
+		mLinux, _ := newPlanManager(t, linuxHost, hubcore.HostRuntimeProbe{
+			Version:        "v0.3.34",
+			RunningHealthy: true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == origRegular {
+				return otherTarget, nil
+			}
+			return "", sshconn.ErrRemotePathMissing
+		})
+		mLinux.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, _, _ string) (string, string, error) {
+			return "", origRegular, fmt.Errorf("%w: replaced by symlink", sshconn.ErrRemotePathMissing)
+		}
+		linuxRes, err := mLinux.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || linuxRes.HostPlanNoToken == nil || linuxRes.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan(backing replaced by symlink) = (%+v, %v), want target-path-mismatch", linuxRes, err)
+		}
+		if linuxRes.Diagnostic == nil || linuxRes.Diagnostic.Heal == nil || linuxRes.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+			t.Fatalf("heal(backing replaced by symlink) = %+v, want edit-host", linuxRes.Diagnostic)
+		}
+
+		// Darwin v0.3.34 versioned binary whose configured bin/evener symlink was repointed.
+		darwinHost := planTestHost()
+		darwinHost.EvenerPath = configuredLink
+		mDarwin, _ := newPlanManager(t, darwinHost, hubcore.HostRuntimeProbe{
+			Version:        "v0.3.34",
+			RunningHealthy: true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			switch p {
+			case configuredLink:
+				return otherTarget, nil
+			case versionedBacking:
+				return versionedBacking, nil
+			default:
+				return "", sshconn.ErrRemotePathMissing
+			}
+		})
+		mDarwin.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, _, _ string) (string, string, error) {
+			return versionedBacking, versionedBacking, nil
+		}
+		darwinRes, err := mDarwin.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || darwinRes.HostPlanNoToken == nil || darwinRes.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan(darwin versioned binary) = (%+v, %v), want target-path-mismatch", darwinRes, err)
+		}
+		if darwinRes.Diagnostic == nil || darwinRes.Diagnostic.Heal == nil || darwinRes.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+			t.Fatalf("heal(darwin versioned binary) = %+v, want edit-host (versioned basename is not adoptable)", darwinRes.Diagnostic)
+		}
+	})
 }
