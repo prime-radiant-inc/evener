@@ -141,3 +141,41 @@ Expected: PASS.
 
 Run: `cd cmd/evener-hub/frontend && npx biome check --write src/shell/rail/RailRow.tsx src/shell/rail/RailRow.test.tsx && npm run typecheck`
 Then: `git add cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx cmd/evener-hub/frontend/src/shell/rail/RailRow.test.tsx && git commit -m "feat(web): show the session whiteboard notes in the rail hover card"`
+
+### Task 3: Flat session rows show the "..." menu without hover
+
+Added 2026-12-01 from Jesse's follow-up request: "Make the desktop three line session row layout match the phone version." Recon established the two shapes already render identical DOM and heights (the flat harness measures byte-identical rows at 1024px and 360px); the visible difference is the actions menu, which the phone keeps always visible (its <900px fallback) while wide-desktop flat rows only reveal it on hover. Jesse confirmed the menu is the gap ("Desktop doesn't get the always visible menu"). Tap-floor trigger sizing stays pointer-keyed: this change is visibility, not touch sizing.
+
+**Files:**
+
+- Modify: `cmd/evener-hub/frontend/src/shell/rail/RailRow.module.css`
+- Modify: `cmd/evener-hub/frontend/src/shell/rail/RailRow.test.tsx`
+- Modify: `docs/web-ui/design-system.md` (the Three-lines paragraph in the Rail rows section)
+
+**Interfaces:**
+
+- Produces: a `.flatSession .actions` rule placed AFTER the hover/focus reveal rules in `RailRow.module.css` that sets `opacity: 1; visibility: visible; transition-delay: 0s;` (flat session rows carry the always-visible menu on every surface); the `.actions` comment block states the flat exception beside the hover-reveal design bar; a cssBlock source pin asserting the rule exists with `opacity: 1` and `visibility: visible`; the doc sentence stating the Three-lines row menu is always visible, matching the phone drawer.
+
+- [ ] **Step 1: Write the failing source-pin test**
+
+In `RailRow.test.tsx`, beside the "unread title weight" source-pin describe: a test asserting `topRuleBlock(RAIL_CSS, ".flatSession .actions")` contains `opacity: 1` and `visibility: visible` (jsdom evaluates no cascade; the pin is on the source).
+
+- [ ] **Step 2: Run it to verify it fails**
+
+Run: `cd cmd/evener-hub/frontend && npx vitest run src/shell/rail/RailRow.test.tsx`
+Expected: FAIL (no `.flatSession .actions` rule exists).
+
+- [ ] **Step 3: Implement**
+
+In `RailRow.module.css`, after the `.railRow:hover .actions` reveal block: `.flatSession .actions { opacity: 1; visibility: visible; transition-delay: 0s; }` with a one-line invariant comment (a Three-lines row keeps its menu visible like the phone drawer; hover never gates it). Update the `.actions` comment's design-bar paragraph to name the flat exception. In `docs/web-ui/design-system.md`, extend the Three-lines paragraph ("The menu and disclosure remain separate controls.") to state the menu is always visible in Three lines, matching the phone drawer.
+
+- [ ] **Step 4: Run the tests to verify they pass**
+
+Run: `cd cmd/evener-hub/frontend && npx vitest run src/shell/rail/RailRow.test.tsx src/styles/token-contract.test.ts`
+Expected: PASS.
+
+- [ ] **Step 5: Format, typecheck, commit**
+
+Run: `cd cmd/evener-hub/frontend && npx biome check --write src/shell/rail/RailRow.module.css src/shell/rail/RailRow.test.tsx && npm run typecheck`
+Then: `git add cmd/evener-hub/frontend/src/shell/rail/RailRow.module.css cmd/evener-hub/frontend/src/shell/rail/RailRow.test.tsx docs/web-ui/design-system.md && git commit -m "feat(web): keep the flat session row's menu visible like the phone"`
+
