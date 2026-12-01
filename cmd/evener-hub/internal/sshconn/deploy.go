@@ -1191,7 +1191,7 @@ func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host
 	if err != nil {
 		return deployOutcome{}, err
 	}
-	if spec.Channel != "" && runTarget != "" {
+	if !facts.ExecutableMissing && spec.Channel != "" && runTarget != "" {
 		// When an explicit evener_path is itself a symlink alias pointing to an
 		// evener executable in another physical directory (for example
 		// /usr/local/bin/evener -> ~/.local/share/evener/bin/evener), preserve
@@ -1200,6 +1200,7 @@ func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host
 		// from the serving hub. Regular executables reached through a symlinked
 		// parent directory (such as /var -> /private/var on Darwin) are excluded
 		// by resolveSymlinkAlias so EVENER_SHARE_BINDIR never collides with BINDIR.
+		// A fresh host has no target to resolve, so the round-trip is skipped.
 		if resolved, resolveErr := m.resolveSymlinkAlias(ctx, host, runTarget); resolveErr == nil &&
 			path.IsAbs(resolved) && path.Base(resolved) == "evener" && path.Dir(resolved) != bindir {
 			shareBindir = path.Dir(resolved)
@@ -1243,11 +1244,18 @@ func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host
 	// is told how to stop depending on the moved channel.
 	acceptedTip := ""
 	if want := m.opts.controllerVersion(); lc.Version != want {
-		// A confirmed channel plan may be ahead of this controller: accept the
-		// installed commit when it matches the planned commit, the pre-install
-		// tip, or the channel's current tip, then stamp that commit on the
-		// pending intent and return it for completeDeployLegWithSpec.
-		if !m.channelTipMatches(ctx, &spec, lc.Version, preInstallTip) {
+		// A confirmed channel plan or Ensure snapshot fallback may be ahead of
+		// this controller: accept the installed commit when it matches the
+		// planned commit, the pre-install tip, or the channel's current tip,
+		// then stamp that commit on the pending intent and return it for
+		// completeDeployLegWithSpec. A failed metadata lookup is retryable
+		// (ErrDeploy); only a completed comparison that rules out the installed
+		// commit is a terminal ErrVersionMismatch.
+		matched, checkErr := m.channelTipMatches(ctx, &spec, lc.Version, preInstallTip)
+		if checkErr != nil {
+			return deployOutcome{}, fmt.Errorf("%w: host %q verify installed %s channel commit %q: %w", ErrDeploy, host.Name, spec.Channel, lc.Version, checkErr)
+		}
+		if !matched {
 			return deployOutcome{}, fmt.Errorf("%w: host %q installer installed version %q, want %q (the pinned artifact %q does not match the controller's build; a moved channel cannot be resolved by retrying); %s", ErrVersionMismatch, host.Name, lc.Version, want, ref, m.installerRemedy())
 		}
 		acceptedTip = lc.Version

@@ -867,6 +867,28 @@ func otherTarget(goos, goarch string) (string, string) {
 	return goos, "amd64"
 }
 
+// TestRunMainWiresCheckChannelTipToTheSSHManager pins the wiring Ensure's
+// installer fallback depends on: a snapshot-channel controller must be able to
+// verify the installed commit against the published channel's moved tip instead
+// of refusing it as unstamped. The manager is captured through the deps seam, so
+// this fails if main.go stops passing the checker even though the hub's own
+// planner still has it.
+func TestRunMainWiresCheckChannelTipToTheSSHManager(t *testing.T) {
+	_, cfg, deps := newTraceMainTestDeps(t)
+	var got sshconn.Options
+	deps.newSSHManager = func(reg *hostreg.Registry, opts sshconn.Options) *sshconn.Manager {
+		got = opts
+		return sshconn.New(reg, opts)
+	}
+	var stderr bytes.Buffer
+	if err := runMain([]string{"-addr", cfg.Addr, "-evener", "/bin/evener"}, &stderr, deps); err != nil {
+		t.Fatalf("runMain: %v, stderr=%s", err, stderr.String())
+	}
+	if got.CheckChannelTip == nil {
+		t.Fatal("sshconn.Options.CheckChannelTip is nil, so Ensure cannot verify a moved snapshot channel tip")
+	}
+}
+
 // TestRunMainLogsTheDeployPathItWasGiven pins acceptance criterion 10 as landed:
 // the hub logs, at startup, which deploy path it was started with — the
 // -deploy-binary / -build-source value, and which one wins when both are set.
