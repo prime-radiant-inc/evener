@@ -15,9 +15,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   applyViewport,
-  clearViewportOverride,
-  connectBrowser,
-  connectPage,
   createStartupDeadline,
   evaluate,
   forcePseudoStates,
@@ -3772,15 +3769,9 @@ async function measureActivityRowPadding(send, viewport) {
 
 // Browser regressions may prepare real page input without replacing the flow.
 export async function overviewOnPage(cdpEndpoint, vitePort, viewport, theme, childGesture, preparePage) {
-  const browser = await connectBrowser(cdpEndpoint);
-  let browserContextId;
-  let page;
-  try {
-    // Clearing a shared origin races with outgoing fixtures' pagehide saves.
-    // Each journey needs a genuinely fresh reader, not a saved closed child.
-    ({ browserContextId } = (await browser.send("Target.createBrowserContext", { disposeOnDetach: true })).result);
-    const { targetId } = (await browser.send("Target.createTarget", { url: "about:blank", browserContextId })).result;
-    page = await connectPage(cdpEndpoint, targetId);
+  // Clearing a shared origin races with outgoing fixtures' pagehide saves.
+  // Each journey needs a genuinely fresh reader, not a saved closed child.
+  return withFreshPage(cdpEndpoint, async (page) => {
     const { send } = page;
     await applyViewport(send, viewport);
     await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, BOOT);
@@ -3832,23 +3823,7 @@ export async function overviewOnPage(cdpEndpoint, vitePort, viewport, theme, chi
     result.errors = await evaluate(send, "window.__shellGuardErrors || []");
     failures.push(...result.errors.map((error) => `page error: ${error}`));
     return { result, failures };
-  } finally {
-    try {
-      if (page) {
-        try {
-          await clearViewportOverride(page.send);
-        } finally {
-          page.close();
-        }
-      }
-    } finally {
-      try {
-        if (browserContextId) await browser.send("Target.disposeBrowserContext", { browserContextId });
-      } finally {
-        browser.close();
-      }
-    }
-  }
+  });
 }
 
 async function measureDuoEdgeGutter(cdpEndpoint, vitePort) {
