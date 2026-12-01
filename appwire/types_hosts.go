@@ -581,6 +581,10 @@ const (
 	// HostPlanReasonCrossPlatformNoSource is the terminal arm for a host whose
 	// OS/architecture no configured deploy source can serve.
 	HostPlanReasonCrossPlatformNoSource = "cross-platform-no-source"
+	// HostPlanReasonTargetPathMismatch is the healable arm when the host's
+	// configured evener_path resolves to a different executable than the
+	// running hub reports on evener/host/running.
+	HostPlanReasonTargetPathMismatch = "target-path-mismatch"
 )
 
 // FencingEpoch is the epoch wire shape (deploy pipeline 08b §10): the controller

@@ -31,7 +31,7 @@ func isAdoptableRunningPath(hostName, p string) bool {
 		!utf8.ValidString(p) || len(p) > hostops.MaxOperationMessageBytes {
 		return false
 	}
-	if strings.HasSuffix(path.Clean(p), "/share/evener/bin/evener") {
+	if _, isManagedBacking := sshconn.ManagedBackingLauncher(p); isManagedBacking {
 		return false
 	}
 	_, err := sshconn.DeployRunTargetFor(hostreg.Host{Name: hostName, EvenerPath: p}, "")

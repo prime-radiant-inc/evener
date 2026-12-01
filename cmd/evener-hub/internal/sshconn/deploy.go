@@ -915,7 +915,14 @@ const resolvePathSuffix = `  d=$(evener_path_value dirname "$p") || return 1
 }
 evener_resolve `
 
-const resolvePathFunction = resolvePathPrefix + "  [ -f \"$p\" ] || return 1\n" +
+// resolvePathMissingExitCode is the distinct exit code evener_resolve returns
+// when the final target does not resolve to an existing regular file. It lets
+// resolveRemotePath separate definite filesystem absence (ErrRemotePathMissing)
+// from symlink cycles (exit 1), shell/parse failures, and SSH transport errors
+// (exit 255).
+const resolvePathMissingExitCode = 42
+
+const resolvePathFunction = resolvePathPrefix + "  [ -f \"$p\" ] || return 42\n" +
 	"  d=$(evener_path_value dirname \"$p\") || return 1\n" +
 	"  d=$(evener_path_value evener_directory \"$d\") || return 1\n" +
 	"  printf '%s\\n' \"$d/${p##*/}\"\n}\n"
@@ -986,6 +993,14 @@ func (m *Manager) resolveDeployOrCreateTarget(ctx context.Context, host hostreg.
 	if err == nil {
 		return resolved, nil
 	}
+	created, cerr := m.resolveCreateTarget(ctx, host, p, err)
+	if cerr != nil {
+		return "", cerr
+	}
+	return created, nil
+}
+
+func (m *Manager) resolveCreateTarget(ctx context.Context, host hostreg.Host, p string, resolveErr error) (string, error) {
 	out, cerr := m.runner.Run(ctx, rawCommandArgv(m.opts, host, createTargetCommand(p)), nil)
 	if cerr != nil {
 		// Surface the create attempt's own failure. Returning the resolve error
@@ -997,7 +1012,10 @@ func (m *Manager) resolveDeployOrCreateTarget(ctx context.Context, host hostreg.
 	}
 	created, decodeErr := ownerPathOutput(out)
 	if decodeErr != nil {
-		return "", fmt.Errorf("%w: host %q install target %q cannot be created (the parent directory may not exist): %w", ErrDeploy, host.Name, p, err)
+		if resolveErr != nil {
+			return "", fmt.Errorf("%w: host %q install target %q cannot be created (the parent directory may not exist): %w", ErrDeploy, host.Name, p, resolveErr)
+		}
+		return "", fmt.Errorf("%w: host %q install target %q cannot be created (the parent directory may not exist): %w", ErrDeploy, host.Name, p, decodeErr)
 	}
 	return created, nil
 }
@@ -1715,6 +1733,17 @@ func (m *Manager) discoverProcessExecutable(ctx context.Context, host hostreg.Ho
 	return m.procExePath(ctx, host, pid)
 }
 
+// ManagedBackingLauncher derives the managed installer launcher symlink
+// (<prefix>/bin/evener) when p names a managed backing binary
+// (<prefix>/share/evener/bin/evener).
+func ManagedBackingLauncher(p string) (string, bool) {
+	prefix, ok := strings.CutSuffix(path.Clean(p), "/share/evener/bin/evener")
+	if !ok {
+		return "", false
+	}
+	return prefix + "/bin/evener", true
+}
+
 func (m *Manager) discoverLaunchSymlinkForCanonical(ctx context.Context, host hostreg.Host, argv0, canonical string) string {
 	if !strings.Contains(argv0, "/") {
 		if pathNamed, err := m.resolveExecutableName(ctx, host, argv0); err == nil && path.IsAbs(pathNamed) && checkRunTarget(host.Name, pathNamed) == nil {
@@ -1723,8 +1752,7 @@ func (m *Manager) discoverLaunchSymlinkForCanonical(ctx context.Context, host ho
 			}
 		}
 	}
-	if prefix, ok := strings.CutSuffix(canonical, "/share/evener/bin/evener"); ok {
-		candidate := prefix + "/bin/evener"
+	if candidate, ok := ManagedBackingLauncher(canonical); ok {
 		if resolved, resolveErr := m.resolveRemotePath(ctx, host, candidate); resolveErr == nil && resolved == canonical && checkRunTarget(host.Name, candidate) == nil {
 			return candidate
 		}
