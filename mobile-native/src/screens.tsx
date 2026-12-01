@@ -71,7 +71,7 @@ import {
 	submitComposerCommand,
 } from "./composerCommand";
 import { canComposeFor, conversationControls, queueActionRefusal } from "./conversationControls";
-import { goalObjective, submitGoalCommand } from "./goalCommand";
+import { submitGoalCommand } from "./goalCommand";
 import type { HubRoutes } from "./hub/hubSheetContext";
 import { ImageAttachments } from "./ImageAttachments";
 import { projectNativeMutationRecovery, RecoveryFailure, useRecoveryPanel } from "./MutationRecoveryPanel";
@@ -1989,14 +1989,17 @@ function ConversationScreenView({
 	// What this conversation may be asked to do now (conversationControls.ts):
 	// every affordance and submission below reads it, never a raw capability.
 	const permitted = conversation ? conversationControls(conversation) : null;
-	const acceptsAttachments = conversation !== null && !hasForeignHarness(conversation);
+	const foreignHarness = conversation !== null && hasForeignHarness(conversation);
+	const acceptsAttachments = conversation !== null && !foreignHarness;
 	const reconnectHarness = conversation != null && needsHarnessReconnect(conversation);
 	const canCompose =
 		!reconnectHarness &&
 		(!conversation || conversation.status.type !== "restartRequired") &&
 		(!conversation || canComposeFor(conversation) || conversation.resumeRequired === true);
-	const goalCommand = goalObjective(draft.record.draft, draft.record.images?.length);
-	const command = composerCommand(draft.record.draft, draft.record.images?.length, draft.record.composer);
+	const command = foreignHarness
+		? null
+		: composerCommand(draft.record.draft, draft.record.images?.length, draft.record.composer);
+	const goalCommand = command?.command.id === "goal" ? command.argsText.trim() : null;
 	// The draft's whole shape, said once: how many images it holds. The composer
 	// can't see the attachments, so the screen answers both "may it rest" and
 	// "does Stop take the slot" from this.
@@ -3421,7 +3424,16 @@ function ConversationScreenView({
 		conversation !== undefined &&
 		!conversation.capabilities.send &&
 		!conversation.capabilities.queue;
-	const composerShown = canCompose && bottom.composer && !subagentBar;
+	const showStop = composerShowsStop({
+		connected,
+		canStop,
+		text: draft.record.draft,
+		images: imageCount,
+		hasSelections,
+	});
+	// A working ACP owner can offer Stop without accepting another message.
+	const acpStop = foreignHarness && !reconnectHarness && showStop;
+	const composerShown = (canCompose || acpStop) && bottom.composer && !subagentBar;
 	// "↓ 3 new": rows that arrived below while you read above the end.
 	const newCount = follow.away ? newRowCount(timelineRows, follow.away) : 0;
 	// Next shows while someone else needs you, unless this session asks you
@@ -4046,12 +4058,11 @@ function ConversationScreenView({
 						{composerShown ? (
 							<Composer
 								value={draft.record.draft}
-								editable={draft.loaded}
+								editable={canCompose && draft.loaded}
 								mayRest={draftMayRest}
 								onChangeText={(text) => {
-									// A "/" that starts an empty draft opens Commands and
-									// skills in its place (spec 8.5).
-									if (text === "/" && draft.record.draft === "" && commandsHost) {
+									// Native drafts use "/" as a shortcut. ACP drafts keep it as text.
+									if (!foreignHarness && text === "/" && draft.record.draft === "" && commandsHost) {
 										openCommands();
 										return;
 									}
@@ -4071,13 +4082,7 @@ function ConversationScreenView({
 								// The screen owns the whole emptiness test, since only it
 								// sees the images as well as the text.
 								stop={
-									composerShowsStop({
-										connected,
-										canStop,
-										text: draft.record.draft,
-										images: imageCount,
-										hasSelections,
-									})
+									showStop
 										? {
 												onStop: () => {
 													void stop();
@@ -4091,7 +4096,7 @@ function ConversationScreenView({
 								}}
 								onPhotoLibrary={acceptsAttachments ? () => choosePhoto("library") : undefined}
 								onCamera={acceptsAttachments ? () => choosePhoto("camera") : undefined}
-								onCommands={commandsHost ? openCommands : undefined}
+								onCommands={canCompose && commandsHost ? openCommands : undefined}
 								settings={bottom.modelChip ? composerSettings : null}
 								above={
 									<>
