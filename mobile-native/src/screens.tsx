@@ -99,6 +99,7 @@ import {
 import { BarFrame } from "./design/BarFrame";
 import { navBarGlassOptions, reservedUnderGlass, useSystemGlass } from "./design/systemGlass";
 import { listContentMinHeight, underBar, useBarHeight } from "./design/underBar";
+import { ACPPermissionDock } from "./session/ACPPermissionDock";
 import { ApprovalDock } from "./session/ApprovalDock";
 import { shrinkingScroller } from "./session/dockCard";
 import { answerWithText } from "./session/askDockCopy";
@@ -3396,8 +3397,9 @@ function ConversationScreenView({
 	useProvideSheetHost(queueHosts, sheetKey(route.params.hubId, route.params.ref), queueHost);
 	// The docks, the tray and the composer, by one rule (bottomStack.ts).
 	const approval = conversation?.pendingEscalations[0] ?? null;
+	const acpPermission = conversation?.pendingAcpPermissions?.[0];
 	const bottom = bottomStack({
-		approvalPending: approval !== null,
+		approvalPending: approval !== null || !!acpPermission,
 		questionPending: questionBatch !== null,
 		folded: questionFolded,
 		composerBack,
@@ -3416,7 +3418,8 @@ function ConversationScreenView({
 	// Next shows while someone else needs you, unless this session asks you
 	// something, or you are finding in it (spec 8.3); FloatingStack steps it
 	// aside while you type.
-	const nextTarget = approval === null && questionBatch === null && find === null ? (queue[0] ?? null) : null;
+	const nextTarget =
+		approval === null && !acpPermission && questionBatch === null && find === null ? (queue[0] ?? null) : null;
 	// What sits above the composer: failures only you can act on. While the
 	// composer is hidden (the dock is open) it sits in the composer's place.
 	const composerErrors = (
@@ -3957,6 +3960,22 @@ function ConversationScreenView({
 						    room left scrolls its body and keeps its answer controls on
 						    screen (spec 8.4); the tray and the composer keep theirs. */}
 						<View style={{ flexShrink: 1 }}>
+							{acpPermission && (
+								<ACPPermissionDock
+									key={`${route.params.ref}:${acpPermission.requestId}`}
+									card={acpPermission}
+									decide={
+										connected && client
+											? (optionId) =>
+													client.request("evener/acp/permission/resolve", {
+														ref: route.params.ref,
+														requestId: acpPermission.requestId,
+														optionId,
+													})
+											: null
+									}
+								/>
+							)}
 							{bottom.dock === "approval" && approval ? (
 								<ApprovalDock
 									// A new approval starts with nothing decided.

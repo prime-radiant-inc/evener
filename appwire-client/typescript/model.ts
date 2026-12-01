@@ -5,6 +5,7 @@
 
 import type { HistoryServingFacts } from "./historyServing";
 import type {
+  ACPPermission,
   CommandDescriptor,
   ConversationProvenanceState,
   EvenerDelegateInfo,
@@ -466,6 +467,7 @@ export interface ThreadModel {
   // model-visible projection." THREAD-level, never a turn item; always an
   // array (hydrateThread defaults an absent wire value to []).
   pendingEscalations: SandboxEscalationRequested[];
+  pendingAcpPermissions?: ACPPermission[];
   // The display structure every consumer reads. For a v6 read it is derived
   // from `history` and `overlay` (reducer.ts): recorded turns ordered by their
   // first item's position, tool state laid over in-progress items, notices at

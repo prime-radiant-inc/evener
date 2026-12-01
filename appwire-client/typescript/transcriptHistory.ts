@@ -1078,7 +1078,12 @@ export function applyReadResponse<M extends ThreadModel>(
     ...(disposition === "merge" && held.replacementScopes ? { replacementScopes: held.replacementScopes } : {}),
     turns,
   };
-  const { runningTurnId: _previous, servingFacts: _previousFacts, ...base } = model;
+  const {
+    runningTurnId: _previous,
+    servingFacts: _previousFacts,
+    pendingAcpPermissions: _previousPermissions,
+    ...base
+  } = model;
   // The spread keeps any field this read omits. A snapshot that no longer
   // advertises a served root (artifacts, scratch) must clear the previous
   // one, or link actions stay aimed at a directory the hub no longer serves.
@@ -1605,7 +1610,12 @@ export function applyReadModel<M extends ThreadModel>(
     runningTurnId: freshRunningTurnId,
     ...fields
   } = fresh;
-  const { runningTurnId: _previous, servingFacts: _previousFacts, ...base } = model;
+  const {
+    runningTurnId: _previous,
+    servingFacts: _previousFacts,
+    pendingAcpPermissions: _previousPermissions,
+    ...base
+  } = model;
   // Same rule as applyReadResponse: a freshly hydrated model that carries no
   // served root (artifacts, scratch) must clear the previous one, or the
   // spread keeps it and link actions stay aimed at a directory the snapshot

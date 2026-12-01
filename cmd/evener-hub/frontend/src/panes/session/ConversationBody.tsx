@@ -33,6 +33,7 @@ import { useThreadClaim } from "../../stores/useThreadModel";
 import { Button, Cadence, EmptyState, InlineNotice, type VirtualListHandle, VisuallyHidden } from "../../widgets";
 import { useOwnedDocument } from "../../widgets/internal/useOwnedDocument";
 import { zoomPaneCoversConversation } from "../zoom/cascadeCoverage";
+import { ACPPermissionCard } from "./ACPPermissionCard";
 import { SessionChrome } from "./chrome/SessionChrome";
 import { TopNotesPanel } from "./chrome/TopNotesPanel";
 import { ColdStartSkeleton, useColdStartSkeleton } from "./coldStart";
@@ -325,6 +326,7 @@ function LiveConversationBody({
   // transcript's trailing row below (scrollable content, not the footer).
   const askPending = useAskDockPending(ref);
   const askEpoch = useAskDockActivationEpoch(ref);
+  const acpPermission = model?.pendingAcpPermissions?.[0];
   const approvalPending = (model?.pendingEscalations.length ?? 0) > 0;
   // Editing is an in-progress IME composition, reported by the composer.
   // Editor focus never hides the floating control: a session open autofocuses
@@ -370,7 +372,7 @@ function LiveConversationBody({
   useEffect(() => {
     if (!attentionOwner) setOverlayHeight(0);
   }, [attentionOwner]);
-  const attentionHidden = editing || askPending || approvalPending;
+  const attentionHidden = editing || askPending || approvalPending || !!acpPermission;
   // Production panes borrow the shell's shared owner; a bare conversation
   // fixture outside AppShell has no floating control. The mount flag is one
   // subscribed boolean (see useNextNeedsYouMount), so queue churn re-renders
@@ -812,6 +814,9 @@ function LiveConversationBody({
           primaryModel={model.model}
         />
         <ConversationRecoveryNotices sessionRef={ref} />
+        {acpPermission && (
+          <ACPPermissionCard key={`${ref}:${acpPermission.requestId}`} sessionRef={ref} card={acpPermission} />
+        )}
         {/* Recovery keeps the composer and its menu mounted. Retain the
             fallback for other local snapshots with no Send surface, and for
             remote ones on a phone: the composer never mounts for a
