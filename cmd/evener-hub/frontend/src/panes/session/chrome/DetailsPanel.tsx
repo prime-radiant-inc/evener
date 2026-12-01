@@ -65,6 +65,8 @@ export interface DetailsPanelBodyProps {
   model: ThreadModel;
   now: number;
   progress?: SessionProgress;
+  branch?: string;
+  updatedAt?: string;
   /** Git facts observed together from a local session's cwd on this hub. */
   resolvedGit?: GitLocation;
 }
@@ -260,7 +262,14 @@ function GoalSection({
 
 /** Shared details body used by the Overview About tab, mobile Sheet, and
  * standalone Details pane. */
-export function DetailsPanelBody({ model, now, progress, resolvedGit }: DetailsPanelBodyProps) {
+export function DetailsPanelBody({
+  model,
+  now,
+  progress,
+  resolvedGit,
+  branch = model.gitBranch,
+  updatedAt = model.updatedAt,
+}: DetailsPanelBodyProps) {
   const [launchOpen, setLaunchOpen] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: model.ref resets the launch disclosure when switching sessions
   useEffect(() => {
@@ -278,7 +287,7 @@ export function DetailsPanelBody({ model, now, progress, resolvedGit }: DetailsP
       ? effortReadout(model.reasoningEffort ?? "", effortLevels, model.defaultReasoningEffort)
       : null;
   const workspaceRows = [
-    ...sessionGitRows(model.gitBranch, model.gitOriginUrl, resolvedGit),
+    ...sessionGitRows(branch, model.gitOriginUrl, resolvedGit),
     model.cwd
       ? sessionDetailRow("Directory", model.cwd, {
           testId: "session-details-cwd",
@@ -341,7 +350,7 @@ export function DetailsPanelBody({ model, now, progress, resolvedGit }: DetailsP
 
       <SessionUsageGroup model={model} />
 
-      <SessionTimingGroup createdAt={model.createdAt} updatedAt={model.updatedAt} work={model} now={now} />
+      <SessionTimingGroup createdAt={model.createdAt} updatedAt={updatedAt} work={model} now={now} />
 
       <SessionAboutPropertyGroup label="Workspace" rows={workspaceRows} />
 

@@ -66,6 +66,7 @@ afterEach(() => {
 
 test("About renders the explicit remote session's hydrated accounting", async () => {
   const current = "Review the release notes";
+  const updated = "2026-11-30T20:15:00.000Z";
   const client = activityClient();
   client.on("evener/thread/activity/read", (params) => {
     const summary = answerActivityRead(params);
@@ -97,6 +98,7 @@ test("About renders the explicit remote session's hydrated accounting", async ()
     summaryOf({
       ref,
       title: "Release",
+      updated_at: updated,
       subagents: { running: 1, done: 2, failed: 0 },
       tasks: { total: 7, done: 3, cancelled: 1, current_id: 5, current },
     }),
@@ -126,7 +128,7 @@ test("About renders the explicit remote session's hydrated accounting", async ()
   expect(screen.getByTestId("session-details-project").textContent).toContain("/work");
   expect(screen.getByTestId("session-details-branch").textContent).toContain("feature/overview");
   expect(screen.getByTestId("session-details-created")).toBeTruthy();
-  expect(screen.getByTestId("session-details-updated")).toBeTruthy();
+  expect(screen.getByTestId("session-details-updated").querySelector("time")?.dateTime).toBe(updated);
   expect(screen.getAllByRole("tab").map((el) => el.firstElementChild?.firstElementChild?.textContent)).toEqual([
     "About",
     "Links",
@@ -537,6 +539,11 @@ test("About resolves no branch for a source-backed session's cwd", async () => {
   await screen.findByText("about-owner");
   expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
   expect(screen.queryByTestId("session-details-branch")).toBeNull();
+  const branch = "release/navigation-only";
+  act(() => installFocusedScope(ref, summaryOf({ ref, title: "Release", branch })));
+  expect((await screen.findByTestId("session-details-branch")).textContent).toBe(branch);
+  expect(screen.getByTestId("session-details-repo").textContent?.trim()).toBeTruthy();
+  expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
 });
 
 test("About keeps the wire's full repo and branch and skips the local lookup", async () => {

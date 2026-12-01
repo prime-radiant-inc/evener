@@ -1,13 +1,10 @@
 // A git origin URL is the only place a session's forge identity lives: the
 // branch alone says where you are in the repo, but not which repo page to open.
-// This module turns the raw `git remote get-url origin` string into the pieces
-// the composer's location line needs, and returns null for anything it cannot
-// honestly resolve to a forge web page.
+// A network remote names a repo even on a private host. Building a web link
+// also requires knowing that forge's URL convention.
 //
-// Deliberately narrow: only the three forges whose repo page is a plain
-// `https://<host>/<owner>/<repo>` are recognized. A self-hosted forge or a
-// private server gets null - the location line then shows the branch unlinked,
-// rather than inventing a URL shape that host may not serve.
+// The location line links only the three forges whose repo page is a plain
+// `https://<host>/<owner>/<repo>`. It leaves other remotes unlinked.
 //
 // Three URL spellings reach here in practice:
 //   - scp-like:  git@github.com:owner/repo.git
@@ -18,12 +15,15 @@
 
 export type Forge = "github" | "gitlab" | "bitbucket";
 
-export interface RepoRemote {
-  forge: Forge;
+interface RepoIdentity {
   host: string;
   // owner may contain slashes: a GitLab subgroup path is `group/subgroup`.
   owner: string;
   repo: string;
+}
+
+export interface RepoRemote extends RepoIdentity {
+  forge: Forge;
   // The forge's repo page: https://<host>/<owner>/<repo>, `.git` stripped.
   repoUrl: string;
 }
@@ -73,11 +73,11 @@ function splitHostAndPath(origin: string): { host: string; path: string } | null
   } catch {
     return null;
   }
-  if (url.hostname === "") return null;
-  return { host: url.hostname, path: url.pathname };
+  if (!/^(?:git|https?|ssh):$/.test(url.protocol) || url.hostname === "") return null;
+  return { host: url.host, path: url.pathname };
 }
 
-export function parseRepoRemote(origin: string): RepoRemote | null {
+export function parseRepoIdentity(origin: string): RepoIdentity | null {
   const trimmed = origin.trim();
   if (trimmed === "") return null;
 
@@ -99,9 +99,6 @@ export function parseRepoRemote(origin: string): RepoRemote | null {
   if (!split) return null;
 
   const host = split.host.toLowerCase();
-  const forge = FORGE_HOSTS.get(host);
-  if (!forge) return null;
-
   const segments = split.path.split("/").filter((segment) => segment !== "");
   if (segments.length < 2) return null;
 
@@ -110,6 +107,15 @@ export function parseRepoRemote(origin: string): RepoRemote | null {
   const repo = stripGitSuffix(lastSegment);
   if (repo === "") return null;
   const owner = segments.slice(0, -1).join("/");
+  return { host, owner, repo };
+}
 
-  return { forge, host, owner, repo, repoUrl: `https://${host}/${owner}/${repo}` };
+export function parseRepoRemote(origin: string): RepoRemote | null {
+  const identity = parseRepoIdentity(origin);
+  if (!identity) return null;
+  const { owner, repo } = identity;
+  // The clone port is part of the checkout's identity, not the forge's web address.
+  const host = identity.host.replace(/:\d+$/, "");
+  const forge = FORGE_HOSTS.get(host);
+  return forge ? { host, owner, repo, forge, repoUrl: `https://${host}/${owner}/${repo}` } : null;
 }

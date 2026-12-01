@@ -237,6 +237,9 @@ floating layer owns the body portal, measurement and reveal/dismiss lifetime.
 It observes the visible card and its side-anchored row so placement follows
 sidebar resizing. Session cards float beside the rail
 with viewport-aware fallback; other floating descriptions keep their placement.
+The session title card and Overview About share the progress, usage, timing and
+Git presentation described in [session activity](session-activity.md). The card
+uses the hovered row's progress; About uses the selected activity scope.
 Three listener lifetimes stay distinct, and none grows with the number of
 mounted cards. One shared document-scoped tracker, one owner per Document,
 records whether a pointer is pressed or was lifted within the compatibility

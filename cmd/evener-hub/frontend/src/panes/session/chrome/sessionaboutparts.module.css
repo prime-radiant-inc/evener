@@ -1,5 +1,5 @@
 /* Shared About building blocks (SessionAboutParts.tsx): the hairline-divided
- * section stack, the 2x2 metric grid, and the value recipes the Overview About
+ * section stack, the two-column metric grid, and the value recipes the Overview About
  * pane and the sidebar session summary hover card both compose. Presentational
  * only, so the two surfaces cannot drift apart. */
 
@@ -293,9 +293,13 @@
   overflow: hidden;
 }
 
-/* Short viewports (matching SHORT_VIEWPORT_QUERY): tighten the goal clamp
- * further alongside the JS row trim so dense cards stay inside <= 860px. */
+/* Short viewports keep the Git pair and progress visible by tightening the
+ * section spacing and goal clamp alongside the JS row trim. */
 @media (max-height: 860px) {
+  .compact > .group {
+    padding-block: var(--space-1);
+  }
+
   .compact .goalReadOnlyClamp {
     -webkit-line-clamp: 1;
   }

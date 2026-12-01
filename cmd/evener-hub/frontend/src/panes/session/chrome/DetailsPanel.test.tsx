@@ -149,7 +149,7 @@ test("the details body omits the effort row when the model has no ladder", () =>
   expect(screen.queryByTestId("session-details-effort")).toBeNull();
 });
 
-// Queue depth rides the usage group beside work time, absent at zero like
+// Queue depth rides the usage group beside cost and tokens, absent at zero like
 // the status row's own figure: an empty queue is the normal case and a "0
 // queued" row would be noise on every session.
 test("the details body lists queue depth only while a queue holds work", () => {
@@ -175,12 +175,15 @@ test("details body keeps the wire's branch over a locally resolved one", () => {
 });
 
 test.each([
-  ["git@github.com:snapshot/source.git", true],
-  ["git@github.com:other/source.git", false],
-] as const)("details body uses a local HEAD only for the snapshot's known repo: %s", (originUrl, sameRepo) => {
+  ["github.com", "git@github.com:snapshot/source.git", true],
+  ["github.com", "git@github.com:other/source.git", false],
+  ["code.example.org", "git@code.example.org:snapshot/source.git", true],
+  ["code.example.org", "git@different.example.org:snapshot/source.git", false],
+  ["code.example.org", "ssh://git@code.example.org:2222/snapshot/source.git", false],
+] as const)("details body pairs %s only with its own checkout: %s", (host, originUrl, sameRepo) => {
   render(
     <DetailsPanelBody
-      model={testModel({ gitOriginUrl: "https://github.com/snapshot/source.git" })}
+      model={testModel({ gitOriginUrl: `https://reader@${host}/snapshot/source.git?ref=main` })}
       now={0}
       resolvedGit={{ branch: "current", originUrl }}
     />,
@@ -188,6 +191,17 @@ test.each([
   expect(screen.getByTestId("session-details-repo").textContent).toBe("snapshot/source");
   expect(screen.queryByTestId("session-details-branch")?.textContent).toBe(sameRepo ? "current" : undefined);
 });
+
+test.each(["/srv/git/work.git", "file://storage.example.org/srv/git/work.git"])(
+  "a file remote supplies no owner/repo label: %s",
+  (originUrl) => {
+    const { rerender } = render(<DetailsPanelBody model={testModel({ gitBranch: "main" })} now={0} />);
+    const unknown = screen.getByTestId("session-details-repo").textContent;
+    rerender(<DetailsPanelBody model={testModel({ gitBranch: "main", gitOriginUrl: originUrl })} now={0} />);
+    expect(screen.getByTestId("session-details-repo").textContent).toBe(unknown);
+    expect(screen.getByTestId("session-details-branch").textContent).toBe("main");
+  },
+);
 
 test("details body omits the branch row when neither wire nor lookup has one", () => {
   render(<DetailsPanelBody model={testModel()} now={0} />);

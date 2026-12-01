@@ -1,4 +1,4 @@
-// Shared About building blocks: the hairline-divided section stack, the 2x2
+// Shared About building blocks: the hairline-divided section stack, the two-column
 // metric grid, and the State/Host/Model value recipes that the Overview About
 // pane (DetailsPanelBody) and the sidebar session summary hover card compose.
 //
@@ -15,10 +15,9 @@ import {
 } from "@evener/appwire-client";
 import { taskLine } from "@evener/appwire-client/state/navigation";
 import type { ReactNode } from "react";
-import type { GitLocation } from "../../../shell/gitLocation";
+import { type GitLocation, sessionGitIdentity } from "../../../shell/gitLocation";
 import { type CadenceState, Meter, PropertyList, type PropertyListRow, StatusDot, Timestamp } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
-import { parseRepoRemote } from "../composer/repoRemote";
 import { formatTimestamp, sessionTokens, tokenUnitLabel } from "./detailsAccounting";
 import styles from "./sessionaboutparts.module.css";
 import {
@@ -208,7 +207,7 @@ export interface SessionMetricItem {
   capitalizeLabel?: boolean;
 }
 
-/** About's 2x2 metric grid; absent items are dropped and an all-absent list
+/** About's two-column metric grid; absent items are dropped and an all-absent list
  * renders nothing at all. */
 export function SessionMetricGrid({ items }: { items: readonly (SessionMetricItem | null | undefined | false)[] }) {
   const presentItems = present(items);
@@ -303,7 +302,7 @@ export function SessionTimingGroup({
   );
 }
 
-/** About's Usage section: the live context ring and readout above the 2x2
+/** About's Usage section: the live context ring and readout above the
  * accounting grid, or nothing at all for a session with neither. `summaryOnly`
  * keeps only the context ring for tight non-scrollable surfaces such as a
  * hover card in a short viewport. */
@@ -435,24 +434,16 @@ export function sessionDetailRow(
   };
 }
 
-/** A view-time checkout can fill a missing fact only if it agrees with the
- * session's known branch and origin. The directory may have changed hands. */
 export function sessionGitRows(
   branch: string | undefined,
   originUrl: string | undefined,
   local?: GitLocation,
   compact = false,
 ) {
-  const wireRepo = parseRepoRemote(originUrl ?? "");
-  const localRepo = parseRepoRemote(local?.originUrl ?? "");
-  const agrees =
-    (!branch || branch === local?.branch) &&
-    (!originUrl || originUrl === local?.originUrl || (wireRepo !== null && wireRepo.repoUrl === localRepo?.repoUrl));
-  const repo = wireRepo ?? (agrees ? localRepo : null);
-  const head = branch || (agrees ? local?.branch : undefined);
+  const { repo, head } = sessionGitIdentity(branch, originUrl, local);
   if (!repo && !head) return [];
   return [
-    sessionDetailRow("Repo", repo ? `${repo.owner}/${repo.repo}` : "Unavailable", {
+    sessionDetailRow("Repo", repo ?? "Unavailable", {
       testId: "session-details-repo",
       mono: !!repo,
       clampLines: compact ? 1 : undefined,

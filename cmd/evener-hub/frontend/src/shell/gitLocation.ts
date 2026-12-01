@@ -18,6 +18,7 @@
 import type { AppwireClientLike, ThreadModel } from "@evener/appwire-client";
 import { hostRequest } from "@evener/appwire-client";
 import { useEffect, useState } from "react";
+import { parseRepoIdentity } from "../panes/session/composer/repoRemote";
 
 export interface GitLocation {
   // Branch name, or a detached-HEAD short SHA, or "" when unknown.
@@ -31,6 +32,24 @@ export interface GitLocation {
 // empty/error path: a caller that mutated it would corrupt every later "nothing
 // to show" result in the app.
 const EMPTY: GitLocation = Object.freeze({ branch: "", originUrl: "" });
+
+/** A checkout can fill a missing fact only if it still agrees with the
+ * session's known branch and origin. The directory may have changed hands. */
+export function sessionGitIdentity(branch: string | undefined, originUrl: string | undefined, local?: GitLocation) {
+  const snapshot = parseRepoIdentity(originUrl ?? "");
+  const checkout = parseRepoIdentity(local?.originUrl ?? "");
+  const sameRepo =
+    snapshot &&
+    snapshot.host === checkout?.host &&
+    snapshot.owner === checkout.owner &&
+    snapshot.repo === checkout.repo;
+  const agrees = (!branch || branch === local?.branch) && (!originUrl || originUrl === local?.originUrl || sameRepo);
+  const repo = snapshot ?? (agrees ? checkout : null);
+  return {
+    repo: repo ? `${repo.owner}/${repo.repo}` : undefined,
+    head: branch || (agrees ? local?.branch : undefined),
+  };
+}
 
 async function requestGitHead(
   client: AppwireClientLike,
