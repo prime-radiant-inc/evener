@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -489,13 +490,65 @@ func deployBinaryBuild(path string) func(ctx context.Context, goos, goarch, out 
 // which commit the build came from.
 const minStampLen = 4
 
+// releaseStampLen is the shortest stamp the release channel treats as naming a
+// commit on its own (selfupdate.CommitIsCurrent's floor). Below it, several
+// commits can share the prefix, so the length alone proves nothing.
+const releaseStampLen = 7
+
 // stampNamesRevision reports whether the linker-stamped commit names the
 // build's own vcs.revision. The stamp carries as many hex characters as the
-// checkout's core.abbrev produced — 6 in some configurations — so it is a
-// case-insensitive prefix test with no 7-character floor, unlike the release
-// channel's minimum in selfupdate.CommitIsCurrent.
-func stampNamesRevision(revision, stamped string) bool {
-	return len(stamped) >= minStampLen && len(stamped) <= len(revision) && strings.EqualFold(revision[:len(stamped)], stamped)
+// checkout's core.abbrev produced — 6 in some configurations, 4 at git's
+// minimum — so it is a case-insensitive prefix test with no 7-character floor,
+// unlike the release channel's minimum in selfupdate.CommitIsCurrent. Below
+// that floor the prefix alone is ambiguous: a stamp is accepted only while the
+// checkout containing artifactPath holds exactly one reachable revision
+// carrying it, so a foreign build whose revision shares the prefix is drift.
+func stampNamesRevision(artifactPath, revision, stamped string) bool {
+	if len(stamped) < minStampLen || len(stamped) > len(revision) || !strings.EqualFold(revision[:len(stamped)], stamped) {
+		return false
+	}
+	return len(stamped) >= releaseStampLen || uniqueCommitWithPrefix(artifactPath, revision, stamped)
+}
+
+// uniqueCommitWithPrefix reports whether stamped names revision and nothing
+// else: the checkout containing artifactPath has exactly one reachable commit
+// whose id begins with the stamp, and that commit is revision. An artifact
+// outside any checkout (an installed binary) leaves the stamp's length as the
+// only evidence available, so the prefix test stands alone there; inside one, a
+// git that cannot answer leaves the stamp unproven, so it is refused.
+func uniqueCommitWithPrefix(artifactPath, revision, stamped string) bool {
+	root, ok := enclosingCheckout(artifactPath)
+	if !ok {
+		return true
+	}
+	out, err := exec.Command("git", "-C", root, "rev-list", "--all").Output() //nolint:noctx // local, fast; no request context to thread here
+	if err != nil {
+		return false
+	}
+	prefix := strings.ToLower(stamped)
+	matches := 0
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		matches++
+		if matches > 1 || !strings.EqualFold(line, revision) {
+			return false
+		}
+	}
+	return matches == 1
+}
+
+// enclosingCheckout returns the root of the git working tree that contains the
+// artifact at path, or false when the artifact sits in no checkout. A file in
+// a checkout is the only place a short stamp can be proven unambiguous.
+func enclosingCheckout(path string) (string, bool) {
+	out, err := exec.Command("git", "-C", filepath.Dir(path), "rev-parse", "--show-toplevel").Output() //nolint:noctx // local, fast; no request context to thread here
+	if err != nil {
+		return "", false
+	}
+	root := strings.TrimSpace(string(out))
+	return root, root != ""
 }
 
 // copyDeployBinary verifies and stages one artifact. Nothing is written to out
@@ -539,7 +592,7 @@ func copyDeployBinary(ctx context.Context, art deployArtifact, goos, goarch, out
 	// startup launch digest is unavailable, drift detection relies on the commit
 	// check alone.
 	if art.ownExecutable {
-		if err := launchBinaryDrift(data, info, art.subject()); err != nil {
+		if err := launchBinaryDrift(data, info, art.subject(), art.path); err != nil {
 			return fmt.Errorf("%w: %w", sshconn.ErrControllerRestartRequired, err)
 		}
 	}
@@ -559,8 +612,9 @@ func copyDeployBinary(ctx context.Context, art deployArtifact, goos, goarch, out
 // launchBinaryDrift reports whether data is no longer the executable this
 // controller is running: a different pinned digest or a different build commit.
 // An absent pin or commit carries no proof of drift. subject names the file in
-// the refusal.
-func launchBinaryDrift(data []byte, info *stdbuildinfo.BuildInfo, subject string) error {
+// the refusal, and artifactPath locates the checkout a short commit stamp must
+// be unambiguous in.
+func launchBinaryDrift(data []byte, info *stdbuildinfo.BuildInfo, subject, artifactPath string) error {
 	if hubLaunchBinarySHA256 != "" {
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) != hubLaunchBinarySHA256 {
@@ -568,7 +622,7 @@ func launchBinaryDrift(data []byte, info *stdbuildinfo.BuildInfo, subject string
 		}
 	}
 	if buildinfo.GitSHA != "" {
-		if rev := buildSetting(info, "vcs.revision"); rev != "" && !stampNamesRevision(rev, buildinfo.GitSHA) {
+		if rev := buildSetting(info, "vcs.revision"); rev != "" && !stampNamesRevision(artifactPath, rev, buildinfo.GitSHA) {
 			return fmt.Errorf("%s was built from commit %s, but this controller runs %s", subject, rev, buildinfo.GitSHA)
 		}
 	}
@@ -606,7 +660,7 @@ func launchPathDrifted(rawPath string) bool {
 	if err != nil {
 		return false
 	}
-	if launchBinaryDrift(nil, info, entry) != nil {
+	if launchBinaryDrift(nil, info, entry, entry) != nil {
 		return true
 	}
 	if entry == strings.TrimSpace(hubLaunchEntrypoint) {

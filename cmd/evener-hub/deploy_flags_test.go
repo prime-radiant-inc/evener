@@ -4,6 +4,7 @@ import (
 	"bytes"
 	stdbuildinfo "debug/buildinfo"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,13 +32,6 @@ func TestOwnExecutableDetectsDiskDrift(t *testing.T) {
 	runningDigest, err := launchBinaryDigest(artifact)
 	if err != nil {
 		t.Fatalf("hash the artifact: %v", err)
-	}
-	withLaunchState := func(t *testing.T, sha, git string) string {
-		t.Helper()
-		origSHA, origGit := hubLaunchBinarySHA256, buildinfo.GitSHA
-		t.Cleanup(func() { hubLaunchBinarySHA256, buildinfo.GitSHA = origSHA, origGit })
-		hubLaunchBinarySHA256, buildinfo.GitSHA = sha, git
-		return filepath.Join(t.TempDir(), "evener")
 	}
 	requireRevisionLen := func(t *testing.T, n int) {
 		t.Helper()
@@ -141,6 +135,160 @@ func TestOwnExecutableDetectsDiskDrift(t *testing.T) {
 			t.Fatalf("ownExecutableBuild with an empty GitSHA and a matching running digest failed: %v", err)
 		}
 	})
+}
+
+// withLaunchState replaces the controller's launch state for one test: the
+// pinned digest and the linker-stamped commit the drift check compares against,
+// restored when the test ends. It returns the staging path a deploy writes.
+func withLaunchState(t *testing.T, sha, git string) string {
+	t.Helper()
+	origSHA, origGit := hubLaunchBinarySHA256, buildinfo.GitSHA
+	t.Cleanup(func() { hubLaunchBinarySHA256, buildinfo.GitSHA = origSHA, origGit })
+	hubLaunchBinarySHA256, buildinfo.GitSHA = sha, git
+	return filepath.Join(t.TempDir(), "evener")
+}
+
+// TestShortBuildStampNamesOneCommit pins the own-executable drift guard's
+// reading of a short linker stamp (#8141). Below the release channel's
+// seven-character floor, a stamp proves identity only while the commit it names
+// is unambiguous: a checkout holding a second commit with the same prefix makes
+// a four-character stamp a near-miss, and a near-miss is drift, not a match.
+// A unique four-character prefix still deploys.
+func TestShortBuildStampNamesOneCommit(t *testing.T) {
+	if !hubTestGitAvailable() {
+		t.Skip("git not available")
+	}
+	repo, ambiguousCommit, uniqueCommit := shortStampCheckout(t)
+
+	// stageFixtureArtifact checks out commit in repo and builds an evener runtime
+	// there, so the artifact's vcs.revision is that commit and the artifact sits
+	// inside the checkout whose revisions the drift guard consults.
+	stageFixtureArtifact := func(t *testing.T, commit string) (artifact, revision string) {
+		t.Helper()
+		fixtureGit(t, repo, "checkout", "-q", "--detach", commit)
+		artifact = filepath.Join(repo, "evener")
+		build := exec.Command("go", "build", "-o", artifact, ".")
+		build.Dir = repo
+		// Isolate the fixture build from the developer's workspace and toolchain
+		// configuration, as nonEvenerGoBinary does.
+		build.Env = append(os.Environ(), "GOWORK=off", "GOENV=off", "GOFLAGS=")
+		if combined, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build the fixture evener at %s: %v\n%s", commit, err, combined)
+		}
+		info, err := stdbuildinfo.ReadFile(artifact)
+		if err != nil {
+			t.Fatalf("read the fixture artifact's build info: %v", err)
+		}
+		revision = buildSetting(info, "vcs.revision")
+		if revision != commit {
+			t.Fatalf("fixture artifact vcs.revision = %q, want the checked-out commit %q", revision, commit)
+		}
+		return artifact, revision
+	}
+
+	t.Run("a four-character stamp another commit shares is drift", func(t *testing.T) {
+		artifact, revision := stageFixtureArtifact(t, ambiguousCommit)
+		digest, err := launchBinaryDigest(artifact)
+		if err != nil {
+			t.Fatalf("hash the fixture artifact: %v", err)
+		}
+		out := withLaunchState(t, digest, revision[:minStampLen])
+		err = ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out)
+		if !errors.Is(err, sshconn.ErrControllerRestartRequired) {
+			t.Fatalf("ownExecutableBuild with the ambiguous %d-char stamp %q against vcs.revision %q = %v, want ErrControllerRestartRequired", minStampLen, revision[:minStampLen], revision, err)
+		}
+		if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+			t.Fatalf("an ambiguous-stamp artifact was staged at %q", out)
+		}
+	})
+
+	t.Run("a four-character stamp naming one commit deploys", func(t *testing.T) {
+		artifact, revision := stageFixtureArtifact(t, uniqueCommit)
+		digest, err := launchBinaryDigest(artifact)
+		if err != nil {
+			t.Fatalf("hash the fixture artifact: %v", err)
+		}
+		out := withLaunchState(t, digest, revision[:minStampLen])
+		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+			t.Fatalf("ownExecutableBuild with the unique %d-char stamp %q against vcs.revision %q failed: %v", minStampLen, revision[:minStampLen], revision, err)
+		}
+		if _, statErr := os.Stat(out); statErr != nil {
+			t.Fatalf("expected staged artifact at %q: %v", out, statErr)
+		}
+	})
+}
+
+// shortStampCheckout returns a checkout holding two commits whose full ids share
+// a four-character prefix, plus one commit whose four-character prefix is unique
+// there. Committing until two ids land in the same four-character bucket is the
+// birthday bound: a few hundred commits. Fixed author, committer and timestamps
+// make the ids, and so the collision, stable across runs.
+func shortStampCheckout(t *testing.T) (repo, ambiguousCommit, uniqueCommit string) {
+	t.Helper()
+	repo = t.TempDir()
+	fixtureGit(t, repo, "init", "-q", "-b", "main")
+	// The fixture module and command are named as the evener runtime so the
+	// artifact passes the deploy identity check, and its build carries vcs.revision.
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module "+evenerMainPackage+"\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatalf("write fixture go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write fixture main.go: %v", err)
+	}
+	fixtureGit(t, repo, "add", "-A")
+	fixtureGit(t, repo, "commit", "-q", "-m", "init")
+
+	// A four-character space collides after a few hundred commits (the birthday
+	// bound); the cap only bounds a run whose ids unexpectedly stop colliding.
+	const collisionCap = 2000
+	shas := []string{fixtureGit(t, repo, "rev-parse", "HEAD")}
+	prefixes := map[string]int{shas[0][:minStampLen]: 1}
+	shared := ""
+	for i := 0; i < collisionCap && shared == ""; i++ {
+		fixtureGit(t, repo, "commit", "-q", "--allow-empty", "-m", fmt.Sprintf("c%d", i))
+		sha := fixtureGit(t, repo, "rev-parse", "HEAD")
+		shas = append(shas, sha)
+		prefixes[sha[:minStampLen]]++
+		if prefixes[sha[:minStampLen]] == 2 {
+			shared = sha[:minStampLen]
+		}
+	}
+	if shared == "" {
+		t.Fatalf("no %d-char prefix collision among %d fixture commits", minStampLen, len(shas))
+	}
+	var sharedCommits []string
+	for _, sha := range shas {
+		if sha[:minStampLen] == shared {
+			sharedCommits = append(sharedCommits, sha)
+		}
+		if uniqueCommit == "" && prefixes[sha[:minStampLen]] == 1 {
+			uniqueCommit = sha
+		}
+	}
+	// Build at a later member of the shared prefix, so the earlier one stays
+	// reachable in the checkout as the commit the stamp could also name.
+	ambiguousCommit = sharedCommits[len(sharedCommits)-1]
+	if uniqueCommit == "" {
+		t.Fatal("the fixture checkout holds no commit with a unique four-character prefix")
+	}
+	return repo, ambiguousCommit, uniqueCommit
+}
+
+// fixtureGit runs one fixture-repository git command with an identity and
+// timestamps fixed for reproducible commit ids, and returns its trimmed output.
+func fixtureGit(t *testing.T, repo string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=fixture", "GIT_AUTHOR_EMAIL=fixture@example.com",
+		"GIT_COMMITTER_NAME=fixture", "GIT_COMMITTER_EMAIL=fixture@example.com",
+		"GIT_AUTHOR_DATE=2020-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2020-01-01T00:00:00Z",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // TestParseHubOptionsRejectsMissingDeployBinary pins that a bad -deploy-binary
