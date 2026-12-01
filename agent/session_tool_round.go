@@ -833,7 +833,6 @@ func (s *Session) deliverBareReply(ctx context.Context, text string, result hook
 		s.mu.Lock()
 		s.stopHookReplacedReply = true
 		s.mu.Unlock()
-		s.markReplyVetoed()
 	} else if result.Blocked {
 		s.stopHookActive.Store(true)
 		return false, "", nil

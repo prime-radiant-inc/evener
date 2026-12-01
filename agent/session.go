@@ -3205,16 +3205,6 @@ func (s *Session) spokeInRun() bool {
 	return s.runProse
 }
 
-// markReplyVetoed records that a Stop hook replaced the newest assistant
-// turn's reply, so the prose it carried was never this generation's stop. Only
-// that turn is taken back: a generation that spoke in an earlier round still
-// spoke.
-func (s *Session) markReplyVetoed() {
-	s.mu.Lock()
-	s.runProse = s.proseBeforeTurn
-	s.mu.Unlock()
-}
-
 func (s *Session) communicatedUnblocked() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
