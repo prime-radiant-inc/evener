@@ -2911,7 +2911,7 @@ func TestResolveRunningExecutable(t *testing.T) {
 		}
 	})
 
-	t.Run("returns ErrRemotePathMissing when deleted backing file no longer exists on disk", func(t *testing.T) {
+	t.Run("returns deleted backing path with ErrRemotePathMissing when deleted backing file no longer exists on disk", func(t *testing.T) {
 		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
 			remote := sshRemoteCommand(argv)
 			switch {
@@ -2928,8 +2928,12 @@ func TestResolveRunningExecutable(t *testing.T) {
 			}
 		}}
 		m := newTestManager(t, testRegistry(t, host), fr, Options{})
-		if _, _, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{OS: "linux"}); !errors.Is(err, ErrRemotePathMissing) {
-			t.Fatalf("ResolveRunningExecutable(deleted file) = %v, want ErrRemotePathMissing", err)
+		gotLaunch, gotResolved, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{OS: "linux"})
+		if !errors.Is(err, ErrRemotePathMissing) {
+			t.Fatalf("ResolveRunningExecutable(deleted file) err = %v, want ErrRemotePathMissing", err)
+		}
+		if gotLaunch != "" || gotResolved != "/opt/deleted/evener" {
+			t.Fatalf("ResolveRunningExecutable(deleted file) = (%q, %q), want (\"\", \"/opt/deleted/evener\")", gotLaunch, gotResolved)
 		}
 	})
 

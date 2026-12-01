@@ -995,8 +995,11 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	if plan.strategy == appwire.HostDeployStrategyRemoteInstaller {
 		// install.sh replaces targetPath itself rather than following a
 		// cross-prefix alias, so in-place restart is safe only when targetPath
-		// directly matches the serving hub's LaunchPath.
-		skipOwnerProbe = targetPath != "" && targetPath == strings.TrimSpace(plan.beforeProbe.LaunchPath)
+		// directly matches the serving hub's LaunchPath and that launcher still
+		// resolves to the running hub's backing installation.
+		skipOwnerProbe = targetPath != "" &&
+			targetPath == strings.TrimSpace(plan.beforeProbe.LaunchPath) &&
+			m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
 	} else {
 		skipOwnerProbe = canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe.LaunchPath, plan.beforeProbe.ResolvedLaunchPath)
 	}

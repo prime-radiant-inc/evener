@@ -2751,6 +2751,7 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 		launchPath         string
 		resolvedLaunchPath string
 		canonicalTarget    string
+		canonicalLaunch    string
 		installerFallback  bool
 		wantSkipOwnerProbe bool
 	}{
@@ -2775,6 +2776,25 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 			launchPath:         "/Users/jesse/.local/bin/evener",
 			resolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener",
 			canonicalTarget:    "/Users/jesse/.local/share/evener/bin/evener",
+			canonicalLaunch:    "/Users/jesse/.local/share/evener/bin/evener",
+			wantSkipOwnerProbe: true,
+		},
+		{
+			name:               "repointed launch symlink to different installation preserves owner probe and SSH restart",
+			configuredPath:     "/opt/install-a/bin/evener",
+			launchPath:         "/opt/alias/bin/evener",
+			resolvedLaunchPath: "/opt/install-a/share/evener/bin/evener",
+			canonicalTarget:    "/opt/install-a/share/evener/bin/evener",
+			canonicalLaunch:    "/opt/install-b/share/evener/bin/evener",
+			wantSkipOwnerProbe: false,
+		},
+		{
+			name:               "atomic replacement at same backing path keeps fast owner-probe skip",
+			configuredPath:     "/Users/jesse/.local/bin/evener",
+			launchPath:         "/Users/jesse/.local/bin/evener",
+			resolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener",
+			canonicalTarget:    "/Users/jesse/.local/share/evener/bin/evener",
+			canonicalLaunch:    "/Users/jesse/.local/share/evener/bin/evener",
 			wantSkipOwnerProbe: true,
 		},
 		{
@@ -2783,6 +2803,7 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 			launchPath:         "/Users/jesse/.local/bin/evener",
 			resolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener",
 			canonicalTarget:    "/Users/jesse/.local/share/evener/bin/evener",
+			canonicalLaunch:    "/Users/jesse/.local/share/evener/bin/evener",
 			installerFallback:  true,
 			wantSkipOwnerProbe: false,
 		},
@@ -2817,6 +2838,9 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 			m.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
 				if tc.canonicalTarget != "" && p == tc.configuredPath {
 					return tc.canonicalTarget, nil
+				}
+				if tc.canonicalLaunch != "" && p == tc.launchPath {
+					return tc.canonicalLaunch, nil
 				}
 				return p, nil
 			}
@@ -3133,6 +3157,109 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 			t.Fatalf("hub/restart called=%t sshRestarts=%d, want false and 1 for service-managed standalone restart", script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load())
 		}
 	})
+
+	t.Run("repointed launch symlink falls back to SSH restart while atomic replacement at same backing path stays in place", func(t *testing.T) {
+		const (
+			configuredLink = "/opt/install-a/bin/evener"
+			launchAlias    = "/opt/alias/bin/evener"
+			installABack   = "/opt/install-a/share/evener/bin/evener"
+			installBBack   = "/opt/install-b/share/evener/bin/evener"
+		)
+		for _, tc := range []struct {
+			name            string
+			configuredPath  string
+			launchTarget    string
+			wantHubRestart  bool
+			wantSSHRestarts int64
+		}{
+			{
+				name:            "repointed launch symlink avoids executing installation B via hub/restart",
+				configuredPath:  configuredLink,
+				launchTarget:    installBBack,
+				wantHubRestart:  false,
+				wantSSHRestarts: 1,
+			},
+			{
+				name:            "repointed configured launch symlink avoids executing installation B via hub/restart",
+				configuredPath:  launchAlias,
+				launchTarget:    installBBack,
+				wantHubRestart:  false,
+				wantSSHRestarts: 1,
+			},
+			{
+				name:            "atomic replacement at same backing path preserves in-place hub/restart",
+				configuredPath:  configuredLink,
+				launchTarget:    installABack,
+				wantHubRestart:  true,
+				wantSSHRestarts: 0,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				entry := deployTestHost()
+				entry.EvenerPath = tc.configuredPath
+				configPath := deployTestConfigPath(t, entry)
+				before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+				after := before.Add(time.Minute)
+				script := &hubRPCScript{
+					lost: make(chan struct{}),
+					respond: func(string, json.RawMessage) (any, error) {
+						return appwire.HubRestartResponse{Restarting: true, CurrentVersion: "v1.0.0", TargetVersion: "v1.0.0"}, nil
+					},
+				}
+				client := newScriptedHubClient(t, script)
+				counters := &deployCounters{}
+				m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+					restartVersion: "v1.0.0",
+					probe: probeScript(t,
+						hubcore.HostRuntimeProbe{
+							Version:                  "v1.0.0",
+							RunningHealthy:           true,
+							ProcessStartTime:         &before,
+							LaunchPath:               launchAlias,
+							ResolvedLaunchPath:       installABack,
+							ResolvedLaunchPathPinned: true,
+							RestartSupported:         true,
+						},
+						hubcore.HostRuntimeProbe{
+							Version:                  "v1.0.0",
+							RunningHealthy:           true,
+							ProcessStartTime:         &after,
+							LaunchPath:               launchAlias,
+							ResolvedLaunchPath:       installABack,
+							ResolvedLaunchPathPinned: true,
+							RestartSupported:         true,
+						},
+					),
+					clientAttached: func(string) (*appwire.Client, bool) { return client, true },
+					counters:       counters,
+				})
+				m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
+				m.cfg.restartHub = hubRestartWireRequest
+				m.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+					switch p {
+					case configuredLink, installABack:
+						return installABack, nil
+					case launchAlias:
+						return tc.launchTarget, nil
+					default:
+						return "", sshconn.ErrRemotePathMissing
+					}
+				}
+				live, _ := registry.Get(entry.Name)
+				response, err := m.Restart(context.Background(), appwire.HostRestartParams{
+					Name: entry.Name, OperationID: "op-repointed-restart-" + tc.name, Generation: live.Generation, IncarnationID: live.IncarnationID,
+				})
+				if err != nil {
+					t.Fatalf("Restart: %v", err)
+				}
+				waitOperationState(t, store, response.ID, hostops.StateComplete)
+				if script.called(appwire.MethodEvenerHubRestart) != tc.wantHubRestart || counters.restarts.Load() != tc.wantSSHRestarts {
+					t.Fatalf("hub/restart called=%t sshRestarts=%d, want %t and %d",
+						script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load(), tc.wantHubRestart, tc.wantSSHRestarts)
+				}
+			})
+		}
+	})
 }
 
 func TestHubAssistedRestartDeadlineReconcilesAndReleasesGate(t *testing.T) {
@@ -3407,6 +3534,14 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		m.cfg.checkChannelTip = func(context.Context, string) (string, error) { return "abcdef1234567890", nil }
 		m.cfg.channelLost = func(string) (<-chan struct{}, bool) { return script.lost, true }
 		m.cfg.restartHub = hubRestartWireRequest
+		m.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			switch p {
+			case "/usr/local/bin/evener", "/Users/jesse/.local/bin/evener", "/Users/jesse/.local/share/evener/bin/evener":
+				return "/Users/jesse/.local/share/evener/bin/evener", nil
+			default:
+				return p, nil
+			}
+		}
 		var gotSpec sshconn.DeployTargetSpec
 		m.cfg.deployHostWithSpec = func(_ context.Context, host hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
 			gotSpec = spec

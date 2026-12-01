@@ -549,7 +549,7 @@ func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name str
 func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string, entry hostreg.Host, goos, probedEvenerPath string, probe *hubcore.HostRuntimeProbe, attached bool) (appwire.HostPlanResult, bool, error) {
 	pidAttempted := false
 	var pidLaunch, pidBacking string
-	var pidOK bool
+	var pidOK, pidBackingMissing bool
 	recoverFromPID := func() (string, string, bool) {
 		if pidAttempted {
 			return pidLaunch, pidBacking, pidOK
@@ -561,12 +561,20 @@ func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string
 		pidCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
 		launch, backing, pidErr := m.cfg.planRunningExecutable(pidCtx, entry, goos, probedEvenerPath)
 		cancel()
+		launch = strings.TrimSpace(launch)
+		backing = strings.TrimSpace(backing)
 		if pidErr != nil {
+			if errors.Is(pidErr, sshconn.ErrRemotePathMissing) && path.IsAbs(backing) {
+				// The running process's backing file was deleted from disk.
+				// Preserve it only as drift-comparison evidence so it is never
+				// adopted or bound as an implicit deploy target.
+				pidBacking = backing
+				pidBackingMissing = true
+				return "", "", false
+			}
 			m.logf("host %q: resolving the running executable for the plan failed; the probe's launch path stands alone: %v", name, pidErr)
 			return "", "", false
 		}
-		launch = strings.TrimSpace(launch)
-		backing = strings.TrimSpace(backing)
 		if launch != "" {
 			probe.LaunchPath = launch
 		}
@@ -598,16 +606,20 @@ func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string
 			recoverFromPID()
 		}
 	}
-	adopt, mismatch := m.runningPathMismatch(ctx, entry, runningLaunchPath(*probe), probe.ResolvedLaunchPath, recoverFromPID)
+	compareResolved := strings.TrimSpace(probe.ResolvedLaunchPath)
+	if pidBackingMissing {
+		compareResolved = pidBacking
+	}
+	adopt, mismatch := m.runningPathMismatch(ctx, entry, runningLaunchPath(*probe), compareResolved, pidBackingMissing, recoverFromPID)
 	if !mismatch {
 		return appwire.HostPlanResult{}, false, nil
 	}
 	running := runningLaunchPath(*probe)
-	if sameCleanPath(running, strings.TrimSpace(entry.EvenerPath)) {
+	if running == "" || pidBackingMissing || sameCleanPath(running, strings.TrimSpace(entry.EvenerPath)) {
 		if adopt != "" {
 			running = adopt
-		} else if strings.TrimSpace(probe.ResolvedLaunchPath) != "" {
-			running = strings.TrimSpace(probe.ResolvedLaunchPath)
+		} else if compareResolved != "" {
+			running = compareResolved
 		}
 	}
 	res, err := targetPathMismatchResult(name, entry, running, adopt, attached)
@@ -690,7 +702,7 @@ func (m *hubHostManager) resolveRemotePathWithTimeout(ctx context.Context, entry
 // differ. Transport or parse errors from path canonicalization prove nothing
 // about the filesystem and skip the comparison; ErrRemotePathMissing proves the
 // configured path does not exist while a real hub binary is running.
-func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.Host, launch, resolved string, recoverFromPID func() (string, string, bool)) (adopt string, mismatch bool) {
+func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.Host, launch, resolved string, backingMissing bool, recoverFromPID func() (string, string, bool)) (adopt string, mismatch bool) {
 	configured := strings.TrimSpace(entry.EvenerPath)
 	resolved = strings.TrimSpace(resolved)
 	if configured == "" || resolved == "" {
@@ -717,6 +729,11 @@ func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.
 	// still belongs to the configured path rather than a different installation.
 	if missing && sameCleanPath(resolved, configured) {
 		return "", false
+	}
+	if backingMissing {
+		// The running process's backing file was deleted from disk: report
+		// path drift with edit-host, never offering the missing path to adopt.
+		return "", true
 	}
 	adopt = strings.TrimSpace(launch)
 	if !path.IsAbs(adopt) {
@@ -827,15 +844,15 @@ func resolvedDeployTarget(entry hostreg.Host, home, runningLaunchPath string) (s
 
 // inPlaceTargetMatches reports whether an in-place operation (or pre-write
 // owner-probe skip) acts on the same executable that targetPath selects. It
-// requires both a positively identified target and positive evidence from the
-// serving hub's reported launch path: when either is absent (for example an
-// older hub omitting launch paths, or an unset evener_path whose serving
-// launch basename is not installable), it returns false so deploy and restart
-// preserve SSH PATH discovery and ownership checks.
+// requires positive evidence that the hub's recorded launcher (which
+// evener/hub/restart will execute) still resolves to targetPath now, and when
+// the probe carries a startup backing path, that it agrees with the same
+// backing path (preserving atomic replacements at the same backing path while
+// catching a launch symlink repointed to another installation).
 func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg.Host, targetPath, launchPath, resolvedLaunchPath string) bool {
 	launch := strings.TrimSpace(launchPath)
 	resolved := strings.TrimSpace(resolvedLaunchPath)
-	if launch == "" && resolved == "" {
+	if launch == "" {
 		return false
 	}
 	want := strings.TrimSpace(targetPath)
@@ -845,11 +862,8 @@ func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg
 	if want == "" {
 		return false
 	}
-	if want == launch || want == resolved {
-		return true
-	}
 	if m.cfg.resolveRemotePath == nil {
-		return false
+		return sameCleanPath(want, launch) && (resolved == "" || sameCleanPath(resolved, want))
 	}
 	resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
 	defer cancel()
@@ -858,15 +872,21 @@ func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg
 	if err != nil || wantCanonical == "" {
 		return false
 	}
-	servingCanonical := resolved
-	if servingCanonical == "" {
-		servingCanonical, err = m.cfg.resolveRemotePath(resolveCtx, entry, launch)
-		servingCanonical = strings.TrimSpace(servingCanonical)
-		if err != nil || servingCanonical == "" {
+	launchCanonical := wantCanonical
+	if !sameCleanPath(launch, want) {
+		launchCanonical, err = m.cfg.resolveRemotePath(resolveCtx, entry, launch)
+		launchCanonical = strings.TrimSpace(launchCanonical)
+		if err != nil || launchCanonical == "" {
 			return false
 		}
 	}
-	return wantCanonical == servingCanonical
+	if !sameCleanPath(wantCanonical, launchCanonical) {
+		return false
+	}
+	if resolved != "" && !sameCleanPath(wantCanonical, resolved) {
+		return false
+	}
+	return true
 }
 
 // planMintInputs is everything the fenced final block needs: the resolution,

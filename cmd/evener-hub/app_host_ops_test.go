@@ -1308,4 +1308,63 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 			t.Fatalf("planRunningExecutable calls on pinned matching remote = %d, want 0", pinnedCalls)
 		}
 	})
+
+	t.Run("older hub omitting paths with deleted backing binary refuses drift with edit-host and excludes deleted path from unset target", func(t *testing.T) {
+		const (
+			deletedBacking  = "/opt/deleted/evener"
+			otherConfigured = "/opt/other/bin/evener"
+			otherBacking    = "/opt/other/share/evener/bin/evener"
+		)
+		// Configured evener_path points to a separate, intact installation while the
+		// running Linux v0.3.34 hub's executable was deleted from disk.
+		host := planTestHost()
+		host.EvenerPath = otherConfigured
+		mDrift, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:        "v0.3.34",
+			RunningHealthy: true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == otherConfigured {
+				return otherBacking, nil
+			}
+			return "", sshconn.ErrRemotePathMissing
+		})
+		mDrift.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, _, _ string) (string, string, error) {
+			return "", deletedBacking, fmt.Errorf("%w: deleted", sshconn.ErrRemotePathMissing)
+		}
+		res, err := mDrift.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan(v0.3.34 deleted binary + distinct evener_path) = (%+v, %v), want target-path-mismatch", res, err)
+		}
+		if res.Diagnostic == nil || res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+			t.Fatalf("heal = %+v, want edit-host (must not adopt deleted binary)", res.Diagnostic)
+		}
+
+		// When evener_path is unset, the deleted backing path must not become the
+		// implicit deploy target or Token.RunningLaunchPath.
+		unsetHost := planTestHost()
+		unsetHost.EvenerPath = ""
+		mUnset, storeUnset := newPlanManager(t, unsetHost, hubcore.HostRuntimeProbe{
+			Version:        "v0.3.34",
+			RunningHealthy: true,
+		}, nil, func(_ context.Context, _ hostreg.Host, _ string) (string, error) {
+			return "", sshconn.ErrRemotePathMissing
+		})
+		mUnset.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, _, _ string) (string, string, error) {
+			return "", deletedBacking, fmt.Errorf("%w: deleted", sshconn.ErrRemotePathMissing)
+		}
+		planned, err := mUnset.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || planned.HostPlanPlanned == nil {
+			t.Fatalf("Plan(v0.3.34 deleted binary + unset evener_path) = (%+v, %v), want planned", planned, err)
+		}
+		if planned.Plan.TargetPath == deletedBacking {
+			t.Fatalf("Plan.TargetPath = %q, must not bind deleted backing path as implicit target", planned.Plan.TargetPath)
+		}
+		tok, err := storeUnset.ValidateToken("m4", planned.Token)
+		if err != nil {
+			t.Fatalf("ValidateToken: %v", err)
+		}
+		if tok.RunningLaunchPath != "" {
+			t.Fatalf("token.RunningLaunchPath = %q, want empty for deleted backing path", tok.RunningLaunchPath)
+		}
+	})
 }

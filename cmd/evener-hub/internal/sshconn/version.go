@@ -679,7 +679,10 @@ func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Hos
 			return m.discoverLaunchSymlinkForCanonical(ctx, host, path.Base(rawExe), backing), backing, nil
 		}
 		if errors.Is(backingErr, ErrRemotePathMissing) {
-			return "", "", backingErr
+			// Preserve the deleted backing path as drift-comparison evidence
+			// while still returning ErrRemotePathMissing so callers exclude it
+			// from adoption and implicit target selection.
+			return "", path.Clean(procExe), backingErr
 		}
 	}
 	// Fallback when per-PID executable inspection is unavailable: resolve argv[0] directly.
