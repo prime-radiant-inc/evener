@@ -3380,6 +3380,36 @@ test("applyReadModel discards a delta whose snapshot no longer matches the held 
   expect(after.history?.length).toBe(10);
 });
 
+test("applyReadModel replaces held history when the read reports replacedHeldHistory", () => {
+  const held = heldWithOlderPage();
+  const fresh = hydrateThread(
+    {
+      thread: testThread({ turns: [positionedFragmentTurn("replacement-turn", [["replacement-page", 1]])] }),
+      bootGeneration: "",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 2 },
+      replacedHeldHistory: true,
+    },
+    "ref_t",
+    2000,
+  );
+  const after = applyReadModel(held, fresh, undefined, undefined, { replacedHeldHistory: true });
+  expect(after.turns.flatMap((turn) => turn.items).map((item) => item.id)).toEqual(["replacement-page"]);
+  expect(after.history?.length).toBe(2);
+  const stale = hydrateThread(
+    {
+      thread: testThread({ turns: [positionedFragmentTurn("replacement-turn", [["replacement-page", 1]])] }),
+      bootGeneration: "",
+      epoch: 0,
+      snapshot: { incarnation: "inc-1", length: 2 },
+      replacedHeldHistory: true,
+    },
+    "ref_t",
+    3000,
+  );
+  expect(applyReadModel(held, stale, undefined, undefined, { replacedHeldHistory: true })).toBe(held);
+});
+
 test("applyReadModel preserves held turns and older cursor through an empty delta", () => {
   const held = heldWithOlderPage();
   const fresh = hydrateThread(deltaRead(), "ref_t", 2000);
