@@ -2,6 +2,7 @@ package apptranscript
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -366,6 +367,44 @@ func TestStripToOutlineBinaryAndImages(t *testing.T) {
 	if got.OutlineMeta == nil || len(got.OutlineMeta.OutputImagePaths) != 1 ||
 		got.OutlineMeta.OutputImagePaths[0] != "reports/build chart.png" {
 		t.Fatalf("quoted OutputImagePaths = %+v", got.OutlineMeta)
+	}
+
+	// Only shell, exec, and patch results name images the call produced. A
+	// file or search tool that merely mentions an image path in its result
+	// keeps the file-argument preview it already had and advertises no output
+	// image of its own.
+	cases := []struct {
+		tool string
+		args string
+		out  string
+		tgt  string
+		want []string
+	}{
+		{"read_file", `{"file_path":"docs/guide.md"}`, "See ![shot](docs/screenshot.png) for the result.\n", "docs/guide.md", nil},
+		{"write_file", `{"file_path":"docs/guide.md","content":"x"}`, "wrote 1 byte to docs/guide.md (docs/screenshot.png)\n", "docs/guide.md", nil},
+		{"edit_file", `{"file_path":"docs/guide.md","old_string":"a","new_string":"b"}`, "edited docs/guide.md -> docs/screenshot.png\n", "docs/guide.md", nil},
+		{"grep", `{"pattern":"screenshot"}`, "docs/guide.md:3: docs/screenshot.png\n", `"screenshot"`, nil},
+		{"web_fetch", `{"url":"https://example.test/guide"}`, "<img src=\"/img/hero.png\">\n", "https://example.test/guide", nil},
+		{"exec_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "exec_command", []string{"plot.png"}},
+		{"run_shell_command", `{"command":"cp fixture.png plot.png"}`, "created plot.png\n", "run_shell_command", []string{"plot.png"}},
+		{"apply_patch", `{"patch":"*** Begin Patch\n*** Add File: plot.txt\n+x\n*** End Patch"}`, "wrote docs/chart.png\n", "plot.txt", []string{"docs/chart.png"}},
+	}
+	for _, m := range cases {
+		row := StripToOutline(appwire.ThreadItem{
+			Type:          "commandExecution",
+			ToolName:      m.tool,
+			ArgumentsJSON: m.args,
+			Output:        m.out,
+		})
+		if row.OutlineMeta == nil {
+			t.Fatalf("%s OutlineMeta = nil", m.tool)
+		}
+		if !slices.Equal(row.OutlineMeta.OutputImagePaths, m.want) {
+			t.Fatalf("%s OutputImagePaths = %v, want %v", m.tool, row.OutlineMeta.OutputImagePaths, m.want)
+		}
+		if row.OutlineMeta.SummaryTarget != m.tgt {
+			t.Fatalf("%s SummaryTarget = %q, want %q", m.tool, row.OutlineMeta.SummaryTarget, m.tgt)
+		}
 	}
 }
 
