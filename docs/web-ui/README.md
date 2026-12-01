@@ -223,8 +223,10 @@ session menu, from `/find` in the composer, and by choosing a findable match or
 activating the **Find in session** header action inside the command palette's
 **In session** section. On ordinary touch layouts (phone, tablet, Duo edge
 gutter, and native iPhone), the magnifying-glass `Search` trigger opens the
-command palette in `searchFirst` mode, where **In session** matches lead on
-Enter, **Search older messages in this session** pages older unloaded history
+command palette in `searchFirst` mode, where matching commands still display
+above session sections while initial selection highlights the first **In
+session** match when available so Enter lands on the active conversation first,
+**Search older messages in this session** pages older unloaded history
 inline through the shared `useOlderSearchDemand` and `useTranscriptReader`
 owners, and choosing a hit hands off to `FindBar` on the typed words for
 in-transcript stepping. `/find` is a session command, so the palette does not run
