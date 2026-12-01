@@ -4607,7 +4607,9 @@ func warmStableSupervisionDelegate(t *testing.T, root *Session, fixture coldDele
 
 // warmDelegateUnservedRoot is warmStableSupervisionDelegate without the
 // root's wake consumer, for a test that must show the child delivers its own
-// attention: nothing on the root drives it.
+// attention: nothing on the root drives it. Like warmStableSupervisionDelegate,
+// a caller that reserves or sends straight after it must wait for quiescence
+// first.
 func warmDelegateUnservedRoot(t *testing.T, root *Session, fixture coldDelegateFixture) *subagent {
 	t.Helper()
 	sendAndAcknowledge(t, root, fixture.delegateID, "warm retained runtime")
