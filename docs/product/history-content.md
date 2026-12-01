@@ -405,21 +405,26 @@ longer fit the cache is refused for caching while the published model keeps its
 content, and an oversize recorded window takes the one exclusive immediate
 batch rather than starting an unbounded write.
 
-Residency budgets bound completed work, not the live session. The pending
-resync buffer and the shared write admission queue
-(`EntryWriteAdmission` in
-[`entryWriteAdmission.ts`](../../cmd/evener-hub/frontend/src/stores/entryWriteAdmission.ts))
-bound completed recorded input and pending completed writes
-(`backgroundTranscriptOptions().pendingBytes`), but unfinished live output is
-never spilled to disk or discarded to enforce a budget, so the budget is not a
-total-memory bound. Retained bodies charge by identity: `EntryRetainedBody`
-keys are the objects themselves, so one body shared by two accounting sites is
-charged once, while two independently decoded copies of the same content are
-two charges — equal serialized content does not deduplicate. Issued background
-reads keep their capacity slot until the real response, rejection or the
-lookup deadline settles them; retirement (`retireHydration`) cancels queued
-work and resolves the owner's wait early, but never promises immediate release
-of a server read already executing.
+Two durable fences bound every write. A Clear for one hub bumps that hub's
+`clearEpoch`, and deleting a session bumps the ref's generation in
+`refGenerations`. A writer reads the fence before it writes, and the port
+refuses a write whose fence no longer holds, so a late write cannot resurrect
+cleared rows. Fences survive eviction. The default budget is 256 MiB with a
+30-day session TTL. One oversized write deletes exactly what it needs, never
+the active session's outline, and reports the resulting total so optional
+bodies that still do not fit are skipped.
+
+`OutlineTranscriptSync` owns the cache lifecycle for outline-capable peers.
+Opening a session paints the cached outline first: it reads the session by ref
+and re-reads the fence before returning rows, so a Clear or deletion that
+committed during the lookup discards the open and the network read proceeds. A
+cache miss or stalled lookup yields to the network read instead of painting
+stale rows. An empty `deltaOnly` response confirms the held snapshot in place,
+a non-empty delta merges from the committed outline, and a replaced or first
+history writes a fresh outline. A delta whose predecessor rows are missing
+pauses the session and requests a repair read instead of writing a gap. The
+reader's older-page midpoint prefetches the next outline chunk into the cache,
+so that page can paint locally when the reader asks for it.
 
 Older-page demand is a live-UI promise. The sync prefetches the next older
 outline chunk when the first visible row crosses the oldest loaded chunk's
@@ -439,6 +444,18 @@ That re-decision waits for an active reader, the pane's document visible and
 its view and reader readable, the same state that gates paging activation, so
 a mounted pane whose reader is away adds no demand for a page nobody can see.
 
+`BodyHydrator` owns the session's resident bodies in RAM and is the one layer
+the transcript, Find and the command palette share. Its budget is 200 items
+and 16 MiB per session. It reads a body from the cache first and then from
+`thread/items/fetch`, coalesces requests, and keeps a resident body only while
+its version is current. It never writes into the thread model: callers layer
+resident bodies over outline items. Pins keep a body resident for a viewport,
+an open disclosure, a live write or Find's current match, and eviction skips
+pinned bodies and otherwise takes the least recently used one. A failed fetch
+leaves the outline row readable and retries on the next demand. Fetched bodies
+are offered to the cache opportunistically; a refused disk write changes
+nothing the reader sees.
+
 Reopen honors an explicit older-page demand. A caught-up pane paints its cached
 outline before the confirming read; the read still runs to supply live session
 fields and to confirm or extend the stored window. A reopen with missing older
@@ -448,11 +465,32 @@ reconciliation. A rendered retained-items flag alone does not prove a usable
 snapshot: the sync's cached-open verdict and opening cut decide whether a
 recovery read is owed.
 
-While a healthy reopen's local restore is pending, a notice-only display of
-historical notices over released bodies stays withheld (preserving the recorded
-turn shells so the reader stays mounted); a notice raised after the open began
-still publishes, and the restore (or settling on a notice-only fallback)
-publishes the historical notices.
+### Two-phase Find
+
+Find scans locally while the reader types. Phase 1 searches the loaded outline
+previews plus every body the hydrator holds, and it fires no item read for
+keystrokes, including when typing lands on an outlined row. A helper in
+`findHits.ts` names the searchable `bodyOmitted` items the active display
+config still renders, so rows the view hides (a hidden reasoning trace, a
+suppressed steering notice or tool call) never count as unsearched. When the
+local scan finds nothing and either unsearched bodies or unloaded older
+outline chunks remain, the bar reports an unfinished search and keeps access
+to older history.
+
+Moving to another match is the only action that reads bodies. An older step
+sweeps the unread searchable bodies between the current match and the next
+older known match, newest to oldest, then drains unloaded older outline chunks
+and continues. A newer step sweeps older to newer inside the loaded outline
+and never pages older history. Each body is read from the cache first and then
+from `thread/items/fetch`, following `remainingPositions` across split
+responses in scan order. Reads are transient: they do not evict the viewport's
+resident bodies, and they reach the cache only when the write is accepted.
+Matches deduplicate by item id, so a full body replaces a preview match or
+removes it. Landing pins only the selected match's body into the hydrator
+directly, so it renders without waiting for a disk write. Closing Find or
+changing the query cancels the sweep and releases the pin. The command palette
+runs the same local scan over the same hydrated bodies, so typing in either
+place makes no network read.
 
 ## Original transcript authors
 

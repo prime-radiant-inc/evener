@@ -3,10 +3,15 @@
 // virtualized transcript so the marks have anchors to land on.
 import {
   ACTIONS,
+  type ItemModel,
   makeTranscriptDisplayConfig,
   type ProjectedEntry,
   projectThread,
   type Thread,
+  type ThreadHistoryItemsFetchResponse,
+  type ThreadItem,
+  type ThreadItemPosition,
+  type ThreadModel,
   type Turn,
   WireError,
 } from "@evener/appwire-client";
@@ -16,10 +21,13 @@ import { useCallback, useMemo, useRef } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { keybindingsRegistry } from "../../../keybindings/appRegistry";
 import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
+import { BodyHydrator } from "../../../stores/bodyHydrator";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
+import type { TranscriptCachePort } from "../../../stores/transcriptCachePort";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { testThread } from "../../../threadTestUtils";
+import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
 import type { VirtualListHandle } from "../../../widgets";
 import { useOwnedDocument } from "../../../widgets/internal/useOwnedDocument";
 import { useTranscriptScroll } from "../transcript/flow/useTranscriptScroll";
@@ -1257,4 +1265,391 @@ test("a Find landing retires the reader's earlier up-scroll, so typing never pag
   movePort({ scrollTop: 400 });
   dispatchPortScroll();
   expect(script.requests).toBe(0);
+});
+
+// An outline transcript: rows carry identity and a short preview, and the
+// full bodies come from the cache or the items endpoint. These tests drive
+// useFindInSession with a real BodyHydrator, so a hit is only counted once the
+// words it would land on are actually searchable.
+const HYDRATION_CONFIG = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
+
+function outlineBody(id: string, text: string, itemNumber: number, omitted = true): ItemModel {
+  return {
+    id,
+    turnId: "turn_a",
+    type: "agentMessage",
+    text,
+    transcriptKey: `key-${id}`,
+    position: { entry: 0, item: itemNumber },
+    bodyOmitted: omitted,
+    status: "completed",
+  };
+}
+
+function hydrationModel(items: ItemModel[]): ThreadModel {
+  return {
+    ...makeTranscriptPreviewModel(),
+    ref: REF,
+    threadId: "thr_a",
+    turns: [{ id: "turn_a", status: "completed", items }],
+  };
+}
+
+function wireOf(item: ItemModel): ThreadItem {
+  return {
+    id: item.id,
+    turnId: item.turnId,
+    type: item.type,
+    text: item.text,
+    transcriptKey: item.transcriptKey,
+    position: item.position,
+    bodyOmitted: false,
+  };
+}
+
+function bodyAt(bodies: ReadonlyMap<string, ItemModel>, position: ThreadItemPosition): ItemModel | undefined {
+  for (const body of bodies.values()) {
+    if (
+      body.position?.entry === position.entry &&
+      body.position.item === position.item &&
+      (body.position.sub ?? 0) === (position.sub ?? 0)
+    ) {
+      return body;
+    }
+  }
+  return undefined;
+}
+
+function servingFetch(bodies: ReadonlyMap<string, ItemModel>) {
+  const calls: ThreadItemPosition[][] = [];
+  const fetch = async (positions: readonly ThreadItemPosition[]): Promise<ThreadHistoryItemsFetchResponse> => {
+    calls.push([...positions]);
+    const items: ThreadItem[] = [];
+    const remaining: ThreadItemPosition[] = [];
+    for (const position of positions) {
+      const body = bodyAt(bodies, position);
+      if (body === undefined) remaining.push(position);
+      else items.push(wireOf(body));
+    }
+    return remaining.length > 0 ? { items, remainingPositions: remaining } : { items };
+  };
+  return { calls, fetch };
+}
+
+function hydrationHydrator(port?: TranscriptCachePort): BodyHydrator {
+  return new BodyHydrator({
+    client: { threadHistoryItemsFetch: async () => ({ items: [] }) },
+    incarnation: "inc-1",
+    ref: REF,
+    ...(port === undefined ? {} : { port, hubScope: "hub-scope", cacheKey: "cache-key", requestedRefs: [REF] }),
+  });
+}
+
+function fakeCachePort(overrides: Partial<TranscriptCachePort> = {}): TranscriptCachePort {
+  const fence = { clearEpoch: 0, refGenerations: { [REF]: 0 } };
+  return {
+    kind: "memory",
+    readFence: async () => fence,
+    getSessionByRef: async () => ({ fence }),
+    getSession: async () => ({ fence }),
+    putOutline: async () => "applied",
+    getBodies: async () => new Map(),
+    putBodies: async () => "applied",
+    deleteSessionsByRefs: async () => {},
+    clear: async () => ({ committed: true, epoch: 1 }),
+    count: async () => 0,
+    subscribeWrites: () => () => {},
+    close: () => {},
+    ...overrides,
+  };
+}
+
+function HydrationHarness({
+  model,
+  hydrator,
+  port,
+  itemsFetch,
+  olderPageKey = null,
+  findOlder = () => {},
+}: {
+  model: ThreadModel;
+  hydrator: BodyHydrator;
+  port?: TranscriptCachePort;
+  itemsFetch: (positions: readonly ThreadItemPosition[]) => Promise<ThreadHistoryItemsFetchResponse>;
+  olderPageKey?: string | null;
+  findOlder?: () => void;
+}) {
+  const portEl = useRef<HTMLDivElement>(null);
+  const list = useRef<VirtualListHandle>({
+    scrollToIndex: () => {},
+    getScrollElement: () => portEl.current,
+    isLayoutCurrent: () => true,
+    getVisibleRange: () => null,
+  });
+  const ownerDocument = useOwnedDocument(portEl);
+  const rows = useMemo(() => transcriptRowsForProjection(projectThread(model, HYDRATION_CONFIG)), [model]);
+  const find = useFindInSession({
+    ref: REF,
+    paneId: "pane_hydration",
+    rows,
+    config: HYDRATION_CONFIG,
+    cwd: model.cwd,
+    disclosureScope: "find-hydration-test",
+    listRef: list,
+    ownerDocument,
+    jumpToRow: () => {},
+    holdPosition: () => {},
+    releaseHold: () => {},
+    markGesture: () => {},
+    olderPageKey,
+    olderLoading: false,
+    olderError: null,
+    olderPermanent: false,
+    findOlder,
+    cancelFindOlder: () => {},
+    ownsKeyboard: () => true,
+    itemLoaded: (itemId) => model.turns.some((turn) => turn.items.some((item) => item.id === itemId)),
+    transcriptMounted: true,
+    hydrator,
+    cachePort: port,
+    hubScope: "hub-scope",
+    cacheKey: "cache-key",
+    incarnation: "inc-1",
+    requestedRefs: [REF],
+    itemsFetch,
+  });
+  return (
+    <>
+      <button type="button" data-testid="hydra-open" onClick={find.open}>
+        open
+      </button>
+      {find.view && <FindBar view={find.view} />}
+      <div ref={portEl} data-testid="hydra-port" />
+    </>
+  );
+}
+
+function openHydration(): void {
+  fireEvent.click(screen.getByTestId("hydra-open"));
+}
+
+function hydraType(query: string): void {
+  fireEvent.change(field(), { target: { value: query } });
+}
+
+function hydraOlder(): void {
+  fireEvent.keyDown(field(), { key: "Enter" });
+}
+
+function hydraNewer(): void {
+  fireEvent.keyDown(field(), { key: "Enter", shiftKey: true });
+}
+
+test("typing in an outline transcript reads no body and counts the unread ones as unsearched", async () => {
+  const older = outlineBody("b", "a needle preview", 0);
+  const newest = outlineBody("c", "needle in the newest", 1, false);
+  const bodies = new Map([["b", { ...older, text: "nothing here", bodyOmitted: false } as ItemModel]]);
+  const script = servingFetch(bodies);
+  const hydrator = hydrationHydrator();
+  render(<HydrationHarness model={hydrationModel([older, newest])} hydrator={hydrator} itemsFetch={script.fetch} />);
+  openHydration();
+  hydraType("needle");
+  expect(script.calls).toEqual([]);
+  expect(state()).toEqual({ status: "matches", position: 1, count: 2, more: true });
+
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: false }));
+  expect(script.calls).toEqual([[older.position]]);
+  // The scanned body was read transiently, not adopted as a resident body.
+  expect(hydrator.bodyFor(older)).toBeUndefined();
+  hydrator.close();
+});
+
+test("stepping older reads a body-only match, pins it, and survives a refused cache write", async () => {
+  const hidden = outlineBody("a", "preview of a", 0);
+  const newest = outlineBody("c", "needle visible", 1, false);
+  const bodies = new Map([["a", { ...hidden, text: "a hidden needle in the body", bodyOmitted: false } as ItemModel]]);
+  const script = servingFetch(bodies);
+  const putBodies = vi.fn(async () => {
+    throw new Error("quota exceeded");
+  });
+  const port = fakeCachePort({ putBodies: putBodies as TranscriptCachePort["putBodies"] });
+  const hydrator = hydrationHydrator(port);
+  render(
+    <HydrationHarness
+      model={hydrationModel([hidden, newest])}
+      hydrator={hydrator}
+      port={port}
+      itemsFetch={script.fetch}
+    />,
+  );
+  openHydration();
+  hydraType("needle");
+  expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: true });
+
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 2, more: false }));
+  expect(script.calls).toEqual([[hidden.position]]);
+  expect(hydrator.isPinned("find", "key-a")).toBe(true);
+  expect(hydrator.bodyFor(hidden)?.text).toContain("a hidden needle");
+  // The refused write changed nothing about the scan or the landing.
+  await waitFor(() => expect(putBodies).toHaveBeenCalledTimes(1));
+
+  // Changing the words withdraws Find's claim on the body.
+  hydraType("other");
+  expect(hydrator.isPinned("find", "key-a")).toBe(false);
+  hydrator.close();
+});
+
+test("a body the cache already holds is searched without a network read", async () => {
+  const hidden = outlineBody("a", "preview of a", 0);
+  const newest = outlineBody("c", "needle visible", 1, false);
+  const cached = { ...hidden, text: "a cached needle", bodyOmitted: false } as ItemModel;
+  const getBodies = vi.fn(
+    async () =>
+      new Map([["key-a", { transcriptKey: "key-a", version: 1, item: cached, encodedBytes: 1, accessedAt: 0 }]]),
+  );
+  const port = fakeCachePort({ getBodies: getBodies as TranscriptCachePort["getBodies"] });
+  const fetch = vi.fn(async () => {
+    throw new Error("the network must not be read");
+  });
+  const hydrator = hydrationHydrator(port);
+  render(
+    <HydrationHarness model={hydrationModel([hidden, newest])} hydrator={hydrator} port={port} itemsFetch={fetch} />,
+  );
+  openHydration();
+  hydraType("needle");
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 2, more: false }));
+  expect(getBodies).toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(hydrator.isPinned("find", "key-a")).toBe(true);
+  hydrator.close();
+});
+
+test("a split body read continues in scan order, so the nearer match lands first", async () => {
+  const far = outlineBody("y", "preview y", 0);
+  const near = outlineBody("x", "preview x", 1);
+  const newest = outlineBody("c", "needle visible", 2, false);
+  const farBody = { ...far, text: "a needle far", bodyOmitted: false } as ItemModel;
+  const nearBody = { ...near, text: "a needle near", bodyOmitted: false } as ItemModel;
+  const calls: ThreadItemPosition[][] = [];
+  const fetch = async (positions: readonly ThreadItemPosition[]): Promise<ThreadHistoryItemsFetchResponse> => {
+    calls.push([...positions]);
+    // The nearer candidate is withheld into the continuation, though the
+    // farther one is served first.
+    if (calls.length === 1)
+      return { items: [wireOf(farBody)], remainingPositions: [near.position as ThreadItemPosition] };
+    return { items: [wireOf(nearBody)] };
+  };
+  const hydrator = hydrationHydrator();
+  render(<HydrationHarness model={hydrationModel([far, near, newest])} hydrator={hydrator} itemsFetch={fetch} />);
+  openHydration();
+  hydraType("needle");
+  expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: true });
+
+  hydraOlder();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 3, more: false }));
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).toEqual([near.position, far.position]);
+  expect(hydrator.isPinned("find", "key-x")).toBe(true);
+  hydrator.close();
+});
+
+test("stepping newer sweeps forward through the loaded outline and never reads older history", async () => {
+  const oldest = outlineBody("a", "needle a", 0, false);
+  const middle = outlineBody("b", "preview b", 1);
+  const newest = outlineBody("c", "nothing c", 2, false);
+  const bodies = new Map([["b", { ...middle, text: "needle b", bodyOmitted: false } as ItemModel]]);
+  const script = servingFetch(bodies);
+  const findOlder = vi.fn();
+  const hydrator = hydrationHydrator();
+  render(
+    <HydrationHarness
+      model={hydrationModel([oldest, middle, newest])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+      olderPageKey="page-0"
+      findOlder={findOlder}
+    />,
+  );
+  openHydration();
+  hydraType("needle");
+  expect(state()).toEqual({ status: "matches", position: 1, count: 1, more: true });
+
+  hydraNewer();
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 1, count: 2, more: true }));
+  expect(script.calls).toEqual([[middle.position]]);
+  expect(findOlder).not.toHaveBeenCalled();
+  expect(hydrator.isPinned("find", "key-b")).toBe(true);
+  hydrator.close();
+});
+
+test("closing Find while a body is still being read cancels the read and pins nothing", async () => {
+  const hidden = outlineBody("a", "preview a", 0);
+  const newest = outlineBody("c", "needle visible", 1, false);
+  let resolveFetch: ((response: ThreadHistoryItemsFetchResponse) => void) | undefined;
+  const fetch = vi.fn(
+    () =>
+      new Promise<ThreadHistoryItemsFetchResponse>((resolve) => {
+        resolveFetch = resolve;
+      }),
+  );
+  const hydrator = hydrationHydrator();
+  render(<HydrationHarness model={hydrationModel([hidden, newest])} hydrator={hydrator} itemsFetch={fetch} />);
+  openHydration();
+  hydraType("needle");
+  hydraOlder();
+  expect(state().status).toBe("searching");
+
+  fireEvent.keyDown(field(), { key: "Escape" });
+  expect(screen.queryByTestId("find-bar")).toBeNull();
+  await act(async () => {
+    resolveFetch?.({ items: [wireOf({ ...hidden, text: "a hidden needle", bodyOmitted: false } as ItemModel)] });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(hydrator.isPinned("find", "key-a")).toBe(false);
+  expect(hydrator.bodyFor(hidden)).toBeUndefined();
+  hydrator.close();
+});
+
+test("an older outline chunk is read before its bodies are swept, and the new page's body lands", async () => {
+  const newest = outlineBody("c", "needle visible", 1, false);
+  const olderBody = outlineBody("a", "preview a", 0);
+  const bodies = new Map([["a", { ...olderBody, text: "needle on the older page", bodyOmitted: false } as ItemModel]]);
+  const script = servingFetch(bodies);
+  const findOlder = vi.fn();
+  const hydrator = hydrationHydrator();
+  const view = render(
+    <HydrationHarness
+      model={hydrationModel([newest])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+      olderPageKey="page-0"
+      findOlder={findOlder}
+    />,
+  );
+  openHydration();
+  hydraType("needle");
+  expect(state()).toMatchObject({ status: "matches", count: 1 });
+
+  hydraOlder();
+  expect(findOlder).toHaveBeenCalledTimes(1);
+  expect(state().status).toBe("searching");
+
+  // The older chunk lands: its row is still only a preview until its body is read.
+  view.rerender(
+    <HydrationHarness
+      model={hydrationModel([olderBody, newest])}
+      hydrator={hydrator}
+      itemsFetch={script.fetch}
+      olderPageKey={null}
+      findOlder={findOlder}
+    />,
+  );
+  await waitFor(() => expect(state()).toEqual({ status: "matches", position: 2, count: 2, more: false }));
+  expect(script.calls).toEqual([[olderBody.position]]);
+  expect(findOlder).toHaveBeenCalledTimes(1);
+  hydrator.close();
 });

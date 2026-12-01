@@ -88,6 +88,25 @@ export interface FindView {
   readonly sessionRef?: string;
   /** The session's working directory, which a tool call's summary reads at. */
   readonly cwd?: string;
+  /** A full body for an item whose outline row omitted it, or undefined while
+   * it has not been read. The caller supplies its resident and scanned
+   * layers; Find never fetches from here. */
+  readonly bodyFor?: (item: ItemModel) => ItemModel | undefined;
+}
+
+/** Layers a full body over its outline row. The row's own id, transcript key,
+ * and position stay authoritative: they are what anchors and hits name. */
+export function layerFullBody(item: ItemModel, body: ItemModel): ItemModel {
+  return {
+    ...body,
+    id: item.id,
+    turnId: item.turnId,
+    transcriptKey: item.transcriptKey ?? body.transcriptKey,
+    position: item.position ?? body.position,
+    version: item.version ?? body.version,
+    outlineMeta: item.outlineMeta ?? body.outlineMeta,
+    bodyOmitted: false,
+  };
 }
 
 // A reply still arriving is an overlay item until it is recorded: a streamed
@@ -343,6 +362,162 @@ function rowShownEntries(
   }
 }
 
+/** One searchable entry and the row it paints on. The traversal order is the
+ * transcript's reading order: oldest first. */
+interface SearchEntry {
+  readonly entry: ProjectedEntry;
+  readonly turn: TurnModel | undefined;
+  readonly rowIndex: number;
+  readonly groupId: string | undefined;
+  readonly ignoreGroupBaseline: boolean;
+  readonly keyOverride: string | undefined;
+}
+
+function* searchEntries(rows: readonly TranscriptBodyRow[]): Generator<SearchEntry> {
+  for (const [rowIndex, row] of rows.entries()) {
+    switch (row.kind) {
+      case "intentGroup":
+        for (const entry of row.entries) {
+          yield {
+            entry,
+            turn: undefined,
+            rowIndex,
+            groupId: row.id,
+            ignoreGroupBaseline: false,
+            keyOverride: undefined,
+          };
+        }
+        break;
+      case "quietYieldGroup":
+        for (const [idx, entry] of row.entries.entries()) {
+          yield {
+            entry,
+            turn: row.turns[idx]?.source,
+            rowIndex,
+            groupId: row.id,
+            ignoreGroupBaseline: true,
+            keyOverride: undefined,
+          };
+        }
+        break;
+      case "toolRun":
+        for (const entry of row.run.entries) {
+          yield {
+            entry,
+            turn: row.turn,
+            rowIndex,
+            groupId: row.id,
+            ignoreGroupBaseline: false,
+            keyOverride: undefined,
+          };
+        }
+        break;
+      case "systemGroup": {
+        // Every absorbed notice shares the group's row and disclosure; the
+        // group's stable leader key is what Full's baseline and Find open.
+        if (row.entries[0] === undefined) break;
+        for (const entry of row.entries) {
+          yield {
+            entry,
+            turn: row.turn,
+            rowIndex,
+            groupId: row.disclosureKey,
+            ignoreGroupBaseline: false,
+            keyOverride: row.disclosureKey,
+          };
+        }
+        break;
+      }
+      case "item":
+        yield {
+          entry: row.entry,
+          turn: row.turn,
+          rowIndex,
+          groupId: undefined,
+          ignoreGroupBaseline: false,
+          keyOverride: undefined,
+        };
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+/** The reading order of every searchable entry, by the item id Find names it
+ * with. A sweep uses it to tell which bodies sit between two hits. */
+export function entrySearchOrder(rows: readonly TranscriptBodyRow[]): Map<string, number> {
+  const order = new Map<string, number>();
+  let index = 0;
+  for (const { entry } of searchEntries(rows)) {
+    const itemId = entry.kind === "intent" ? entry.sourceItemId : entry.item.id;
+    order.set(itemId, index);
+    index += 1;
+  }
+  return order;
+}
+
+/** Whether an outline body the hub left out holds words `config` shows. A row
+ * whose renderer paints none of its item - a suppressed steer or action - is
+ * not a body a match could land on, so reading it would claim nothing. */
+function bodyIsSearchable(entry: ProjectedEntry, config: TranscriptDisplayConfigV1): boolean {
+  const item = entry.item;
+  switch (item.type) {
+    case "agentMessage":
+    case "userMessage":
+      return true;
+    case "steering":
+      return !isSuppressedSteeringKind(item.steeringKind);
+    case "systemMessage":
+      return true;
+    case "commandExecution": {
+      const descriptor = toolRendererFor(item.toolName ?? "");
+      return descriptor.suppress?.(item) !== true;
+    }
+    case "reasoning":
+      return !(entry.kind === "critical" && entry.redacted) && !hidesThinkingTraces(config.content);
+    default:
+      return false;
+  }
+}
+
+/** One outline body the reader could land on but no layer has read yet. */
+export interface UnsearchedBodyItem {
+  readonly itemId: string;
+  readonly key: string;
+  readonly rowIndex: number;
+  /** The entry's reading-order index, oldest at the low end. */
+  readonly order: number;
+  readonly item: ItemModel;
+}
+
+/** The items whose bodies the outline left out and no supplied layer holds:
+ * the bodies a Phase 1 scan has not searched. Only items the view actually
+ * shows count, so a hidden thought or a suppressed row is never "unsearched". */
+export function unsearchedBodyItems(
+  rows: readonly TranscriptBodyRow[],
+  config: TranscriptDisplayConfigV1,
+  bodyFor?: (item: ItemModel) => ItemModel | undefined,
+): UnsearchedBodyItem[] {
+  const pending: UnsearchedBodyItem[] = [];
+  let order = 0;
+  for (const { entry, keyOverride, rowIndex } of searchEntries(rows)) {
+    const item = entry.item;
+    const unread = item.bodyOmitted === true && bodyIsSearchable(entry, config) && bodyFor?.(item) === undefined;
+    if (unread) {
+      pending.push({
+        itemId: entry.kind === "intent" ? entry.sourceItemId : item.id,
+        key: keyOverride ?? stableEntryKey(entry),
+        rowIndex,
+        order,
+        item,
+      });
+    }
+    order += 1;
+  }
+  return pending;
+}
+
 /** What `config` shows, per source item: the texts Find searches there. The
  * palette lists only these, so every row it offers is one Find can land on. */
 export function projectedSearchTexts(
@@ -368,6 +543,13 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
   if (needle === "") return [];
   const version = view.version ?? mermaidRenderVersion();
   const hits: FindHit[] = [];
+  const withBody = (entry: ProjectedEntry): ProjectedEntry => {
+    if (view.bodyFor === undefined) return entry;
+    const body = view.bodyFor(entry.item);
+    if (body === undefined || body === entry.item) return entry;
+    const layered = layerFullBody(entry.item, body);
+    return entry.kind === "intent" ? { ...entry, item: layered } : { ...entry, item: layered };
+  };
   const add = (
     entry: ProjectedEntry,
     rowIndex: number,
@@ -469,34 +651,9 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
   // The rows ARE the rendered transcript, so a hit's rowIndex is the virtual
   // row that will paint it - including every member absorbed into a
   // systemGroup or a folded tool run.
-  rows.forEach((row, rowIndex) => {
-    switch (row.kind) {
-      case "intentGroup":
-        for (const entry of row.entries) add(entry, rowIndex, undefined, row.id);
-        return;
-      case "quietYieldGroup":
-        for (const [idx, entry] of row.entries.entries()) {
-          add(entry, rowIndex, row.turns[idx]?.source, row.id, true);
-        }
-        return;
-      case "toolRun":
-        for (const member of row.run.entries) add(member, rowIndex, row.turn, row.id);
-        return;
-      case "systemGroup": {
-        // Every absorbed notice shares the group's row and disclosure; the
-        // group's stable leader key is what Full's baseline and Find open.
-        const leader = row.entries[0];
-        if (leader === undefined) return;
-        for (const entry of row.entries) add(entry, rowIndex, row.turn, row.disclosureKey, false, row.disclosureKey);
-        return;
-      }
-      case "item":
-        add(row.entry, rowIndex, row.turn);
-        return;
-      default:
-        return;
-    }
-  });
+  for (const entry of searchEntries(rows)) {
+    add(withBody(entry.entry), entry.rowIndex, entry.turn, entry.groupId, entry.ignoreGroupBaseline, entry.keyOverride);
+  }
   return hits;
 }
 

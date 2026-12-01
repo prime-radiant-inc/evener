@@ -18,7 +18,7 @@ import {
   noteMermaidRender,
   resetMermaidRenderStateForTests,
 } from "../../../widgets/mermaid/renderState";
-import { findableItemIds, findHits, indexOfMatch, isOverlay } from "./findHits";
+import { findableItemIds, findHits, indexOfMatch, isOverlay, unsearchedBodyItems } from "./findHits";
 import { messageAsShown } from "./messageText";
 
 type ItemEntry = Extract<ProjectedEntry, { kind: "item" }>;
@@ -1153,4 +1153,81 @@ test("quiet_yield demoted commentary is searchable standalone and inside a quiet
       opensIgnoreBaseline: true,
     },
   ]);
+});
+
+/** A row for an outline item whose heavy body the hub left out. */
+function outlineEntry(id: string, itemNumber: number, fields: Partial<ItemModel> = {}): ProjectedEntry {
+  return {
+    kind: "item",
+    id,
+    turnId: "t1",
+    sourceIndex: itemNumber,
+    isMessage: true,
+    item: {
+      id,
+      turnId: "t1",
+      type: "agentMessage",
+      text: "a short preview",
+      transcriptKey: `key-${id}`,
+      position: { entry: 0, item: itemNumber },
+      bodyOmitted: true,
+      status: "completed",
+      ...fields,
+    } as ItemModel,
+  };
+}
+
+test("bodyFor reads the full text where the outline left only a preview", () => {
+  const rows = turnRows("t1", [outlineEntry("a1", 0)]);
+  const full = {
+    ...(rows[0] as Extract<TranscriptBodyRow, { kind: "item" }>).entry.item,
+    text: "the archive words",
+    bodyOmitted: false,
+  } as ItemModel;
+  // The preview does not hold the words, so nothing loaded matches yet.
+  expect(findHits(rows, "archive", { config: CHAT })).toEqual([]);
+  const hits = findHits(rows, "archive", {
+    config: CHAT,
+    bodyFor: (item) => (item.id === "a1" ? full : undefined),
+  });
+  expect(hits.map((hit) => hit.itemId)).toEqual(["a1"]);
+});
+
+test("unsearchedBodyItems counts outline bodies the view shows and no layer has read", () => {
+  const rows = turnRows("t1", [
+    outlineEntry("a1", 0),
+    {
+      kind: "thinking",
+      id: "r1",
+      turnId: "t1",
+      sourceIndex: 1,
+      live: false,
+      item: {
+        id: "r1",
+        turnId: "t1",
+        type: "reasoning",
+        text: "",
+        reasoningSummaries: [["a short thought preview"]],
+        transcriptKey: "key-r1",
+        position: { entry: 0, item: 1 },
+        bodyOmitted: true,
+        status: "completed",
+      } as ItemModel,
+    },
+    outlineEntry("x1", 2, { type: "commandExecution", toolName: "task_list" }),
+    outlineEntry("s1", 3, { type: "steering", steeringKind: "task-list" }),
+    outlineEntry("a2", 4),
+  ]);
+  // The task list and its steering kind render no row text, so their bodies
+  // are not words a match could land on. A body a layer already holds is read.
+  const hydrated = (item: ItemModel) =>
+    item.id === "a2" ? ({ ...item, text: "already here", bodyOmitted: false } as ItemModel) : undefined;
+  expect(
+    unsearchedBodyItems(rows, TOOLS, hydrated).map((pending) => [pending.itemId, pending.key, pending.rowIndex]),
+  ).toEqual([
+    ["a1", "key-a1", 0],
+    ["r1", "key-r1", 1],
+  ]);
+  // With thinking traces hidden the thought has no words on screen.
+  expect(unsearchedBodyItems(rows, CHAT, hydrated).map((pending) => pending.itemId)).toEqual(["a1"]);
 });
