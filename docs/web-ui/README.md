@@ -304,40 +304,40 @@ closes it.
 
 ## Browser transcript cache
 
-The browser loads a session's transcript from the entry-backed repository, which
+The browser loads a session's transcript from the durable outline cache, which
 is the source of truth for what it holds. The server transcript stays
-authoritative, and the [transcript repository](../../cmd/evener-hub/frontend/src/stores/transcriptRepository.ts)
+authoritative, and the [outline sync](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
 is the browser's single owner of recorded-history ingestion and persistence; it
-writes keyed item, turn and coverage rows to the existing `evener-session-cache`
-IndexedDB. First foreground opening of a background-only session restores the
-latest 200 bodies; older retained identities remain locally pageable. Within the
-same source revision, the repository remembers the oldest foreground-loaded
-position. Releasing the last foreground reader reclaims ended bodies under the
-existing resident and pending byte budgets, not that loaded boundary. A local
-reopen restores the required range, including complete tool payloads and
-explicit-empty bodies, while accepted newer versions win over the opening cut.
-A second foreground owner shares the established reader without opening again.
+writes the session outline, turn scalars and item bodies to the
+`evener-session-cache` IndexedDB through
+[`IndexedDBTranscriptCachePort`](../../cmd/evener-hub/frontend/src/stores/indexedDBTranscriptCache.ts).
+A cached outline opens without a confirming read; the hydrator restores the
+bodies its rows need in batches. Older history beyond the cached outline comes
+from the source. Releasing the last foreground reader reclaims ended bodies
+under the existing resident and pending byte budgets. A local reopen restores
+the required range, including complete tool payloads and explicit-empty bodies,
+while a newer accepted version wins over the opening cut. A second foreground
+owner shares the established reader without opening again.
 
 The thread store owns the bounded local-opening hold and automatic source
-recovery. Complete current local coverage needs no activation read; usable
-retained bodies may also avoid a read under the existing authority rules even
-without a cache certificate. Body restoration alone creates no coverage,
-freshness or server cursor. Missing required bodies or metadata that cannot be
-reconstructed from retained history, failed writes and opening deadline expiry
-fall back to source recovery. An established view, whose last accepted local
-open still holds with no invalidation since, restores on remount without that
-deadline: the local restore keeps waiting, and only a genuinely stalled
-storage read settles the opening early. A settled stall keeps the loaded
-range only while its required bodies stay resident; a view whose release
-reclaimed them hands the open to source recovery, so the display recovers
-even though storage never answered. The late result of a settled stall acts
-only while its opening still owns the route, a live pane and the newest
-opening: it republishes the range when usable and falls back to source
-recovery when it cannot restore the required range, merging into whatever
-the repository published in the meantime — local older pages and accepted
-updates — instead of replacing it with the opening's captured snapshot, and
-the local continuation derives from bodies still missing after the merge,
-so paging that already exhausted stays exhausted. The
+recovery. A complete cached outline needs no activation read; usable retained
+bodies may also avoid a read under the existing authority rules even without a
+committed snapshot. Body restoration alone creates no currentness or server
+cursor. Missing required bodies or metadata that cannot be reconstructed from
+retained history, failed writes and opening deadline expiry fall back to source
+recovery. An established view, whose last accepted local open still holds with
+no invalidation since, restores on remount without that deadline: the local
+restore keeps waiting, and only a genuinely stalled storage read settles the
+opening early. A settled stall keeps the loaded range only while its required
+bodies stay resident; a view whose release reclaimed them hands the open to
+source recovery, so the display recovers even though storage never answered.
+The late result of a settled stall acts only while its opening still owns the
+route, a live pane and the newest opening: it republishes the range when usable
+and falls back to source recovery when it cannot restore the required range,
+merging into whatever the sync published in the meantime (local older pages and
+accepted updates) instead of replacing it with the opening's captured snapshot,
+and the older-page continuation derives from bodies still missing after the
+merge, so paging that already exhausted stays exhausted. The
 accepted baseline
 supplies the display and
 cursor for subsequent older paging and live updates. Reconnect and source changes
