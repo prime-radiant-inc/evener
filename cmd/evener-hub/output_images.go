@@ -143,25 +143,49 @@ func resolveOutputImageCandidates(sessionID, cwd string, candidates []outputImag
 // outline item whose arguments are stripped. The display target and the
 // pre-extracted image paths are the only path evidence such an item carries.
 //
-// Every candidate resolves in one pass, so a path the item still carries in
-// its output and in its outline metadata is read and hashed once.
+// The call's own candidates resolve first and the metadata-derived ones
+// follow them, as they do on a full item; a metadata path the call's own
+// arguments or output already named is not read and hashed a second time.
 func outputImagesForOutlineItem(sessionID, cwd, toolName, argumentsJSON, output string, meta *appwire.ThreadItemOutlineMeta) []appwire.OutputImage {
-	candidates := outputImageCandidatesForToolCall(toolName, argumentsJSON, output)
-	if meta != nil {
-		source := outputImageSourceForTool(toolName)
-		if outputImageHasSupportedExtension(meta.SummaryTarget) {
-			candidates = append(candidates, outputImageCandidate{path: meta.SummaryTarget, source: source})
-		}
-		// A daemon from before output scanning is scoped to result-producing
-		// tools stores a file's textual mention in outputImagePaths; only a tool
-		// that produces files contributes output-derived paths.
-		if apptranscript.ProducesOutputImages(toolName) {
-			for _, path := range meta.OutputImagePaths {
-				candidates = append(candidates, outputImageCandidate{path: path, source: source})
-			}
+	named := outputImageCandidatesForToolCall(toolName, argumentsJSON, output)
+	images := resolveOutputImageCandidates(sessionID, cwd, named)
+	if meta == nil {
+		return images
+	}
+	source := outputImageSourceForTool(toolName)
+	extra := outputImageOutlineCandidates(toolName, source, meta)
+	seen := make(map[outputImageCandidate]struct{}, len(named))
+	for _, c := range named {
+		seen[c] = struct{}{}
+	}
+	unnamed := extra[:0]
+	for _, c := range extra {
+		if _, ok := seen[c]; !ok {
+			unnamed = append(unnamed, c)
 		}
 	}
-	return resolveOutputImageCandidates(sessionID, cwd, candidates)
+	if len(unnamed) == 0 {
+		return images
+	}
+	return appendOutputImagesUnique(images, resolveOutputImageCandidates(sessionID, cwd, unnamed))
+}
+
+// outputImageOutlineCandidates lists the image candidates an outline item's
+// metadata names, tagged with the source its call's images carry.
+func outputImageOutlineCandidates(toolName, source string, meta *appwire.ThreadItemOutlineMeta) []outputImageCandidate {
+	var candidates []outputImageCandidate
+	if outputImageHasSupportedExtension(meta.SummaryTarget) {
+		candidates = append(candidates, outputImageCandidate{path: meta.SummaryTarget, source: source})
+	}
+	// A daemon from before output scanning is scoped to result-producing
+	// tools stores a file's textual mention in outputImagePaths; only a tool
+	// that produces files contributes output-derived paths.
+	if apptranscript.ProducesOutputImages(toolName) {
+		for _, path := range meta.OutputImagePaths {
+			candidates = append(candidates, outputImageCandidate{path: path, source: source})
+		}
+	}
+	return candidates
 }
 
 // clearNonProducingOutlineImagePaths drops output-derived image paths a

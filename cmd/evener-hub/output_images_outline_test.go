@@ -3,6 +3,9 @@ package hub
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -261,6 +264,50 @@ func TestEnrichThreadFileBackedOutputImagesDecodesArgumentsOnlyForFileTools(t *t
 	}
 	if *decodes != 1 {
 		t.Fatalf("decoded arguments %d times for the page, want 1 (the write_file call)", *decodes)
+	}
+}
+
+// TestEnrichThreadFileBackedOutputImagesKeepsRenderedCapPerSource covers a row
+// whose output names more images than the rendered cap and whose outline
+// metadata names other ones: the output-derived images render first and the
+// metadata-derived ones follow, each capped as they always were.
+func TestEnrichThreadFileBackedOutputImagesKeepsRenderedCapPerSource(t *testing.T) {
+	resolved := countingOutputImageResolve(t)
+	cwd := t.TempDir()
+	png := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
+
+	var output strings.Builder
+	var want []string
+	for i := range outputImageMaxRendered + 2 {
+		name := "out" + strconv.Itoa(i) + ".png"
+		writeOutputImageFixture(t, cwd, name, append(append([]byte{}, png...), byte(i)))
+		output.WriteString("created " + name + "\n")
+		if i < outputImageMaxRendered {
+			want = append(want, name)
+		}
+	}
+	var metaPaths []string
+	for i := range outputImageMaxRendered {
+		name := "meta" + strconv.Itoa(i) + ".png"
+		writeOutputImageFixture(t, cwd, name, append(append([]byte{}, png...), byte(100+i)))
+		metaPaths = append(metaPaths, name)
+		want = append(want, name)
+	}
+
+	item := shellOutlineItem(output.String(), &appwire.ThreadItemOutlineMeta{
+		SummaryTarget:    "shell",
+		OutputImagePaths: metaPaths,
+	})
+	images := enrichThreadFileBackedOutputImages(outlineThread(cwd, item)).Turns[0].Items[0].OutputImages
+	paths := make([]string, 0, len(images))
+	for _, img := range images {
+		paths = append(paths, img.Path)
+	}
+	if !slices.Equal(paths, want) {
+		t.Fatalf("output image paths=%v, want %v", paths, want)
+	}
+	if len(*resolved) != len(want) {
+		t.Fatalf("resolved %d candidates (%v), want each of the %d unique paths once", len(*resolved), *resolved, len(want))
 	}
 }
 
