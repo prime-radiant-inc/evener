@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -515,6 +516,9 @@ func TestWaitForRendezvous_TimesOut(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected timeout error")
 	}
+	if spawnRefusedBeforeCreation(err, "fixture") {
+		t.Fatalf("timed-out ACP wait classified as a refused start: %v", err)
+	}
 }
 
 // A caller that gave up is not the wait running out of time, and a caller
@@ -586,10 +590,10 @@ func TestSpawnDaemonReturnsWhenProcessExitsBeforeRendezvous(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
+	script := fmt.Sprintf(`#!/bin/sh
 echo 'evener serve: session creation: plugin initialization: resolving plugin dir "/Users/jesse/git/superpowers/superpowers": lstat /Users: no such file or directory' >&2
-exit 42
-`
+exit %d
+`, cmdutil.ExitACPStartAuthRequired)
 	writeFakeEvener(t, bin, script)
 	_, err := spawnDaemonWithProviderConfig(context.Background(), bin, filepath.Join(dir, "run"), hubcore.SpawnRequest{
 		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{Model: "openai/gpt-5.2"}},
@@ -599,6 +603,9 @@ exit 42
 	}
 	if !errors.Is(err, errExitedBeforeRendezvous) {
 		t.Fatalf("error=%v", err)
+	}
+	if spawnRefusedBeforeCreation(err, "") {
+		t.Fatalf("native owner exit classified as a refused ACP start: %v", err)
 	}
 	if !strings.Contains(err.Error(), "plugin initialization: resolving plugin dir") {
 		t.Fatalf("spawn error did not include daemon stderr: %v", err)

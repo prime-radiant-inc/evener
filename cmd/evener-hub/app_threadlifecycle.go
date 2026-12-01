@@ -213,7 +213,7 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 		if id == "" {
 			return appwire.ThreadStartResponse{}, appwire.HubLaunchError(err.Error())
 		}
-		if _, pre := errors.AsType[preExecSpawnError](err); pre {
+		if spawnRefusedBeforeCreation(err, plan.acpHarness) {
 			_ = cfg.CreationStore.RollbackSpawning(id)
 			return appwire.ThreadStartResponse{}, causedWireError{wire: appwire.HubLaunchError(err.Error()).NotAccepted(id), cause: err}
 		}

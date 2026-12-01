@@ -57,6 +57,17 @@ func wrapPreExecSpawnError(err error) error {
 	return preExecSpawnError{err: err}
 }
 
+func spawnRefusedBeforeCreation(err error, acpHarness string) bool {
+	if _, pre := errors.AsType[preExecSpawnError](err); pre {
+		return true
+	}
+	if acpHarness == "" || !errors.Is(err, errExitedBeforeRendezvous) {
+		return false
+	}
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	return ok && exit.ExitCode() == cmdutil.ExitACPStartAuthRequired
+}
+
 var (
 	spawnMkdirAll                   = os.MkdirAll
 	spawnMkdirTemp                  = os.MkdirTemp

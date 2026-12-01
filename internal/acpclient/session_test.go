@@ -339,6 +339,9 @@ func TestBindReportsAuthenticationWithoutVendorDiagnostics(t *testing.T) {
 				if errors.Is(err, ErrAuthenticationRequired) != (code == "-32000") {
 					t.Fatalf("wrong authentication classification: %v", err)
 				}
+				if errors.Is(err, ErrStartAuthRequired) != (resume == "" && code == "-32000") {
+					t.Fatalf("wrong fresh admission classification: %v", err)
+				}
 				var raw *acp.RequestError
 				if errors.As(err, &raw) || strings.Contains(err.Error(), "peer-message-canary") || strings.Contains(err.Error(), "peer-data-canary") {
 					t.Fatal("returned private vendor diagnostics")

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/e2ecap"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
@@ -42,6 +44,7 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 	client := stack.dialRPC(ctx, t)
 	const text = "acp-hub-restart"
 	params := appwire.ThreadStartParams{Harness: "fixture", CWD: stack.workDir, ClientMutationID: "first-prompt", Input: []appwire.InputItem{{Type: "text", Text: text}}}
+	checkACPStartBeforeSignIn(t, ctx, client, state, params)
 	start := func() appwire.ThreadStartResponse {
 		t.Helper()
 		resp, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, params)
@@ -166,5 +169,52 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 	}
 	if _, err := clientRequest[appwire.EmptyResponse](ctx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
 		t.Fatalf("shutting down the surviving worker via the replacement hub: %v", err)
+	}
+}
+
+// The caller retries the identical start after the host signs in, then replays
+// it after a hub restart. Only the typed refusal may release that key.
+func checkACPStartBeforeSignIn(t *testing.T, ctx context.Context, client *appwire.Client, state string, params appwire.ThreadStartParams) {
+	t.Helper()
+	const genericKey = "ambiguous-start"
+	refusal := filepath.Join(params.CWD, "session-new-error.json")
+	for _, tc := range []struct {
+		code        int
+		wireCode    int
+		key         string
+		outcome     appwire.MutationOutcome
+		disposition appwire.RetryDisposition
+	}{
+		{-32603, appwire.CodeInternalError, genericKey, appwire.MutationOutcomeUnknown, appwire.RetryDispositionBlocked},
+		{-32000, appwire.CodeUnavailable, params.ClientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionNone},
+	} {
+		if err := os.WriteFile(refusal, fmt.Appendf(nil, `{"code":%d,"message":"fixture"}`, tc.code), 0600); err != nil {
+			t.Fatal(err)
+		}
+		request := params
+		request.ClientMutationID = tc.key
+		_, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, request)
+		wire, data := wireErrorData(t, err)
+		if wire.Code != tc.wireCode || data.ClientMutationID != tc.key || data.MutationOutcome != tc.outcome || data.RetryDisposition != tc.disposition {
+			t.Fatalf("ACP error %d: wire code=%d data=%+v", tc.code, wire.Code, data)
+		}
+	}
+	owners, err := rendezvous.ListStrict(filepath.Join(state, "run"))
+	if err != nil || len(owners) != 0 {
+		t.Fatalf("owners after refusal: count=%d err=%v", len(owners), err)
+	}
+	raw, err := os.ReadFile(filepath.Join(state, "creations", "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal struct{ Records []hubcore.CreationRecord }
+	if err := json.Unmarshal(raw, &journal); err != nil {
+		t.Fatal(err)
+	}
+	if len(journal.Records) != 1 || journal.Records[0].ClientMutationID != genericKey || journal.Records[0].State != hubcore.CreationStateUncertain {
+		t.Fatalf("creation records after refusals: %+v", journal.Records)
+	}
+	if err := os.Remove(refusal); err != nil {
+		t.Fatal(err)
 	}
 }

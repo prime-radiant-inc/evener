@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -61,6 +62,9 @@ const closeLimit = 2 * time.Second
 
 var ErrAuthenticationRequired = errors.New("ACP authentication required: sign in to the harness on its owning host")
 
+// ErrStartAuthRequired means a fresh binding was refused and its process was reaped.
+var ErrStartAuthRequired = fmt.Errorf("new session refused: %w", ErrAuthenticationRequired)
+
 // Preserve the recovery action without returning the peer's error message or data.
 func bindError(err error, fallback string) error {
 	var rpc *acp.RequestError
@@ -112,7 +116,12 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 	stopTimeout := context.AfterFunc(ctx, s.shutdown)
 	err = s.bind(ctx, cwd, resumeID)
 	if !stopTimeout() || err != nil {
-		return nil, errors.Join(err, ctx.Err(), s.Close())
+		closeErr := s.Close()
+		ctxErr := ctx.Err()
+		if resumeID == "" && closeErr == nil && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
+			return nil, ErrStartAuthRequired
+		}
+		return nil, errors.Join(err, ctxErr, closeErr)
 	}
 	return s, nil
 }
