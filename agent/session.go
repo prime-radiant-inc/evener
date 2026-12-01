@@ -3225,16 +3225,7 @@ func (s *Session) markReplyVetoed() {
 		return
 	}
 	s.history[idx].StopVetoedReply = true
-	turn := s.history[idx]
 	s.mu.Unlock()
-	err := func() error {
-		s.attentionMu.Lock()
-		defer s.attentionMu.Unlock()
-		return s.writeTranscriptDeferredLocked(turn)
-	}()
-	if err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
-	}
 }
 
 // settledReportMark identifies the most recent terminal communicate this
