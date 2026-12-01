@@ -1,7 +1,9 @@
 package transcriptindex
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -73,6 +75,10 @@ func TestWriteFileSourceAppearsWhenTheResultIsAppended(t *testing.T) {
 	settled := writeItem(t, window.Candidates)
 	if path, content, ok := writtenSourceOf(t, settled); settled.Status != appwire.TurnStatusCompleted || !ok || path != "notes.txt" || content != "hello" {
 		t.Fatalf("appended settled write = %s", dump(settled))
+	}
+	onDisk, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(onDisk, lines[1]) {
+		t.Fatalf("recorded invocation line changed on disk: %v", err)
 	}
 }
 

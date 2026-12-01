@@ -392,6 +392,41 @@ func TestToolStateIsKeyedByTheHistoryKeyTheAssistantRecordTeaches(t *testing.T) 
 	none(t, o.Event(events.New(events.ToolCallEndData{ToolName: "shell", CallID: "c_1"})))
 }
 
+func TestASettledSuccessfulWriteFileOverlayShowsTheRecoveredSource(t *testing.T) {
+	raw := `{"file_path":"notes.txt","content":"hello"`
+	o := newOverlay()
+	o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+	started := upserted(t, one(t, o.Event(events.New(events.ToolCallStartData{ToolName: "write_file", CallID: "c_1", ArgumentsJSON: raw}))))
+	if started.Item.ArgumentsJSON != raw {
+		t.Fatalf("start argumentsJson = %q, want the recorded bytes", started.Item.ArgumentsJSON)
+	}
+	ended := upserted(t, one(t, o.Event(events.New(events.ToolCallEndData{ToolName: "write_file", CallID: "c_1", Output: "wrote 5 bytes to notes.txt"}))))
+	var args struct {
+		Path    string  `json:"file_path"`
+		Content *string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(ended.Item.ArgumentsJSON), &args); err != nil || args.Path != "notes.txt" || args.Content == nil || *args.Content != "hello" {
+		t.Fatalf("settled write argumentsJson = %q, want the recovered literal source", ended.Item.ArgumentsJSON)
+	}
+}
+
+func TestWriteFileOverlayKeepsItsRecordedArgumentsOutsideRecoverableSuccess(t *testing.T) {
+	raw := `{"file_path":"notes.txt","content":"hello"`
+	o := newOverlay()
+	o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))
+	o.Event(events.New(events.ToolCallStartData{ToolName: "write_file", CallID: "c_1", ArgumentsJSON: raw}))
+	failed := upserted(t, one(t, o.Event(events.New(events.ToolCallEndData{ToolName: "write_file", CallID: "c_1", Error: "permission denied"}))))
+	if failed.Item.ArgumentsJSON != raw {
+		t.Fatalf("failed write argumentsJson = %q, want the recorded bytes", failed.Item.ArgumentsJSON)
+	}
+	sourceless := `{"file_path":"notes.txt"`
+	o.Event(events.New(events.ToolCallStartData{ToolName: "write_file", CallID: "c_2", ArgumentsJSON: sourceless}))
+	missing := upserted(t, one(t, o.Event(events.New(events.ToolCallEndData{ToolName: "write_file", CallID: "c_2"}))))
+	if missing.Item.ArgumentsJSON != sourceless {
+		t.Fatalf("sourceless write argumentsJson = %q, want the recorded bytes", missing.Item.ArgumentsJSON)
+	}
+}
+
 func TestAToolWithNoKnownHistoryKeyIsKeyedByItsCallID(t *testing.T) {
 	o := newOverlay()
 	o.Event(events.New(events.RoundStartedData{RoundID: "r_1"}))

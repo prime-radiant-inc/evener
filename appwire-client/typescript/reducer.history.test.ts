@@ -9,6 +9,7 @@ import { describe, expect, test } from "vitest";
 import { displayTurnStatus } from "./itemFailure";
 import { SYSTEM_PRELUDE_TURN_ID, type ThreadModel } from "./model";
 import { applyNotification } from "./reducer";
+import { parseArgs } from "./toolCallText";
 import { currentTranscriptState, decodeCurrentTranscriptState } from "./transcriptCache";
 import {
   applyHistoryReadFailure,
@@ -728,6 +729,36 @@ describe("the live overlay", () => {
     expect(next.overlay).toEqual({});
     expect(next.turns[0]?.items[1]?.output).toBe("recorded");
     expect(next.turns[0]?.items[1]?.overlayKey).toBeUndefined();
+  });
+
+  test("a settled write_file overlay alone shows its corrected arguments", () => {
+    const model = hydrate([turn("t1", 1, [item("t1", 0)], "inProgress")], { activeTurnId: "t1" });
+    const overlayItem = toolOverlay("t1", "r1", "unheld", "wrote 5 bytes to notes.txt");
+    overlayItem.item.toolName = "write_file";
+    overlayItem.item.argumentsJson = '{"file_path":"notes.txt","content":"hello"}';
+    overlayItem.item.status = "completed";
+    const next = applyNotification(model, upserted(overlayItem), NOW);
+    const shown = next.turns[0]?.items.find((i) => i.callId === "call_1");
+    expect(parseArgs(shown?.argumentsJSON)).toMatchObject({ file_path: "notes.txt", content: "hello" });
+  });
+
+  test("a settled write_file overlay replaces its recorded opener's arguments", () => {
+    const historyKey = itemKey("t1", 1);
+    const opener = item("t1", 1, {
+      type: "commandExecution",
+      callId: "call_1",
+      toolName: "write_file",
+      status: "inProgress",
+      argumentsJson: '{"file_path":"notes.txt","content":"hello"',
+    });
+    const model = hydrate([turn("t1", 2, [item("t1", 0), opener], "inProgress")], { activeTurnId: "t1" });
+    const overlayItem = toolOverlay("t1", "r1", historyKey, "wrote 5 bytes to notes.txt");
+    overlayItem.item.toolName = "write_file";
+    overlayItem.item.argumentsJson = '{"file_path":"notes.txt","content":"hello"}';
+    overlayItem.item.status = "completed";
+    const next = applyNotification(model, upserted(overlayItem), NOW);
+    const laid = next.turns[0]?.items[1];
+    expect(parseArgs(laid?.argumentsJSON)).toMatchObject({ file_path: "notes.txt", content: "hello" });
   });
 
   test("overlay/end drops the round's streams, previews and tools but keeps notices", () => {

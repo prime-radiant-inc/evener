@@ -9,6 +9,7 @@ import type { HistoryState, ItemModel, OlderFrontier, QuotaRetryOutputBaseline, 
 import { comparePositions, SYSTEM_PRELUDE_TURN_ID } from "./model";
 import { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
 import { isQuietYield } from "./quietYield";
+import { parseArgs, str } from "./toolCallText";
 
 export { comparePositions } from "./model";
 export { frontierFromCursor, olderFrontierOf, olderHistoryExhausted, withOlderFrontier } from "./olderFrontier";
@@ -657,13 +658,23 @@ function overlayDisplayItem(overlayItem: OverlayItem, imageSessionRoute: string 
 // A tool's execution state laid over its in-progress history item: running
 // output, status and held images. The item keeps its id and version.
 function layOverHistoryItem(item: ItemModel, overlayItem: OverlayItem): ItemModel {
+  const source = settledWriteArguments(overlayItem);
   return copyItemTextPresence(item, {
     ...item,
+    ...(source === undefined ? {} : { argumentsJSON: source }),
     output: overlayItem.item.output ?? item.output,
     status: overlayItem.item.status ?? item.status,
     outputImages: outputImagesToItemImages(overlayItem.item.outputImages) ?? item.outputImages,
     overlayKey: overlayItem.key,
   });
+}
+
+// A settled successful write_file's overlay carries the literal source the hub
+// recovered; the recorded opener still holds the model's bytes.
+function settledWriteArguments(overlayItem: OverlayItem): string | undefined {
+  const item = overlayItem.item;
+  if (item.toolName !== "write_file" || item.status !== "completed") return undefined;
+  return str(parseArgs(item.argumentsJson), "content") === undefined ? undefined : item.argumentsJson;
 }
 
 // What produced a display turn that carries overlay items: its recorded turn

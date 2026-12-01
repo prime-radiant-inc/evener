@@ -828,12 +828,9 @@ func MergeThreadItems(existing, incoming appwire.ThreadItem) appwire.ThreadItem 
 	if incoming.ArgumentsJSON == "" {
 		incoming.ArgumentsJSON = existing.ArgumentsJSON
 	}
-	// A settled successful write_file displays its recorded source. The model's
-	// bytes stay on the durable record; only this derived item carries the
-	// literal form argrepair recovered, which is what the live path executed.
-	if incoming.ToolName == "write_file" && incoming.Status == appwire.TurnStatusCompleted && incoming.Error == "" {
-		incoming.ArgumentsJSON = writtenSourceArguments(incoming.ArgumentsJSON)
-	}
+	// The model's bytes stay on the durable record; the settled item carries
+	// the display form of a successful write_file.
+	incoming.ArgumentsJSON = SettledToolArguments(incoming.ToolName, incoming.Status, incoming.Error, incoming.ArgumentsJSON)
 	if incoming.Description == "" {
 		incoming.Description = existing.Description
 	}
@@ -897,4 +894,14 @@ func writtenSourceArguments(raw string) string {
 		return raw
 	}
 	return string(repaired)
+}
+
+// SettledToolArguments returns the arguments a settled tool item displays. A
+// completed, successful write_file carries the literal source argrepair
+// recovered from the recorded bytes; every other call keeps those bytes.
+func SettledToolArguments(toolName, status, errText, argumentsJSON string) string {
+	if toolName != "write_file" || status != appwire.TurnStatusCompleted || errText != "" {
+		return argumentsJSON
+	}
+	return writtenSourceArguments(argumentsJSON)
 }
