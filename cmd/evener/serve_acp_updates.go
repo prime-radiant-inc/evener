@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	acp "github.com/coder/acp-go-sdk"
+	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
@@ -16,10 +19,11 @@ import (
 )
 
 // One pending call can delay later history until its input is known. Limit
-// both the number of such boundaries per execution and the size of each item.
+// both the number of undrained boundaries and the size of each observation.
 const (
 	acpItemBytes    = 256 << 10
-	acpCallsPerTurn = 128
+	acpPendingCalls = 128
+	acpPendingRows  = 3 * acpPendingCalls
 )
 
 var errACPItemLimit = errors.New("ACP observation exceeds item limit")
@@ -35,6 +39,7 @@ type acpObservedCall struct {
 	name, title      string
 	input, rawOutput json.RawMessage
 	content          string
+	rawPreview       string // Nonempty when rawOutput was too large to retain.
 }
 
 // acpUpdates tracks one serialized prompt. Calls may finish out of order;
@@ -43,16 +48,18 @@ type acpUpdates struct {
 	turnID     string
 	emit       func(events.SessionEvent)
 	appendTurn func(string, schema.Turn) error
-	calls      map[acp.ToolCallId]*acpObservedCall
-	rows       []*acpObservedRow
-	text       strings.Builder
-	textRound  string
-	messageID  acp.MessageId
-	writeErr   error
+	// Keep only a fixed-size key after completion to ignore duplicate starts.
+	calls     map[[sha256.Size]byte]*acpObservedCall
+	heldCalls int
+	rows      []*acpObservedRow
+	text      strings.Builder
+	textRound string
+	messageID acp.MessageId
+	writeErr  error
 }
 
 func newACPUpdates(turnID string, emit func(events.SessionEvent), appendTurn func(string, schema.Turn) error) *acpUpdates {
-	return &acpUpdates{turnID: turnID, emit: emit, appendTurn: appendTurn, calls: make(map[acp.ToolCallId]*acpObservedCall)}
+	return &acpUpdates{turnID: turnID, emit: emit, appendTurn: appendTurn, calls: make(map[[sha256.Size]byte]*acpObservedCall)}
 }
 
 func (p *acpUpdates) startRound() string {
@@ -85,6 +92,23 @@ func visibleACPText(block acp.ContentBlock) string {
 	return t.Text
 }
 
+func acpTextPrefix(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
+}
+
+func acpDisplayText(s string) string {
+	if len(s) <= acpItemBytes {
+		return s
+	}
+	return acpTextPrefix(s, acpItemBytes-len("…")) + "…"
+}
+
 func (p *acpUpdates) Apply(u acp.SessionUpdate) error {
 	if p.writeErr != nil {
 		return p.writeErr
@@ -95,33 +119,48 @@ func (p *acpUpdates) Apply(u acp.SessionUpdate) error {
 		if delta == "" {
 			return nil
 		}
-		if id := u.AgentMessageChunk.MessageId; id != nil {
-			if len(*id) > acpItemBytes || len(p.rows) >= 3*acpCallsPerTurn {
+		id := p.messageID
+		if next := u.AgentMessageChunk.MessageId; next != nil {
+			id = *next
+			if len(id) > acpItemBytes {
 				return errACPItemLimit
 			}
-			if p.messageID != "" && *id != p.messageID {
+			if p.messageID != "" && id != p.messageID {
 				p.sealText()
 				if err := p.drain(); err != nil {
 					return err
 				}
 			}
-			p.messageID = *id
 		}
-		if len(delta) > acpItemBytes-p.text.Len() {
-			return errACPItemLimit
+		for delta != "" {
+			if p.textRound == "" {
+				if len(p.rows) >= acpPendingRows {
+					return errACPItemLimit
+				}
+				p.textRound = p.startRound()
+				p.emit(events.New(events.AssistantTextStartData{}))
+			}
+			p.messageID = id
+			part := acpTextPrefix(delta, acpItemBytes-p.text.Len())
+			if part != "" {
+				p.text.WriteString(part)
+				p.emit(events.New(events.AssistantTextDeltaData{Delta: part}))
+				delta = delta[len(part):]
+			}
+			if delta != "" {
+				p.sealText()
+				if err := p.drain(); err != nil {
+					return err
+				}
+			}
 		}
-		if p.textRound == "" {
-			p.textRound = p.startRound()
-			p.emit(events.New(events.AssistantTextStartData{}))
-		}
-		p.text.WriteString(delta)
-		p.emit(events.New(events.AssistantTextDeltaData{Delta: delta}))
 	case u.ToolCall != nil:
 		s := u.ToolCall
-		if _, exists := p.calls[s.ToolCallId]; exists || s.ToolCallId == "" {
+		key := sha256.Sum256([]byte(s.ToolCallId))
+		if _, exists := p.calls[key]; exists || s.ToolCallId == "" {
 			return nil
 		}
-		if len(p.calls) >= acpCallsPerTurn || len(s.ToolCallId) > acpItemBytes {
+		if p.heldCalls >= acpPendingCalls || len(s.ToolCallId) > acpItemBytes {
 			return errACPItemLimit
 		}
 		patch := acp.SessionToolCallUpdate{
@@ -129,11 +168,12 @@ func (p *acpUpdates) Apply(u acp.SessionUpdate) error {
 			RawInput: acp.PatchSet(s.RawInput), RawOutput: acp.PatchSet(s.RawOutput),
 			Content: acp.PatchSet(s.Content), Status: acp.PatchSet(s.Status),
 		}
-		return p.updateTool(&patch, &acpObservedCall{})
+		return p.updateTool(key, &patch, &acpObservedCall{})
 	case u.ToolCallUpdate != nil:
 		patch := u.ToolCallUpdate
-		if call := p.calls[patch.ToolCallId]; call != nil {
-			return p.updateTool(patch, call)
+		key := sha256.Sum256([]byte(patch.ToolCallId))
+		if call := p.calls[key]; call != nil {
+			return p.updateTool(key, patch, call)
 		}
 	}
 	return nil
@@ -148,17 +188,29 @@ func patchedACPValue[T any](patch acp.Patch[T], current T) T {
 	return current
 }
 
-func (p *acpUpdates) updateTool(u *acp.SessionToolCallUpdate, c *acpObservedCall) error {
-	name := patchedACPValue(u.Name, c.name)
-	title := patchedACPValue(u.Title, c.title)
+func (p *acpUpdates) updateTool(key [sha256.Size]byte, u *acp.SessionToolCallUpdate, c *acpObservedCall) error {
+	name := acpDisplayText(patchedACPValue(u.Name, c.name))
+	title := acpDisplayText(patchedACPValue(u.Title, c.title))
 	input := patchedACPValue(u.RawInput, c.input)
-	raw := patchedACPValue(u.RawOutput, c.rawOutput)
-	if len(name)+len(title)+len(input)+len(raw) > acpItemBytes {
-		return errACPItemLimit
+	if len(input) > acpItemBytes {
+		input = json.RawMessage(`"[ACP tool input omitted: exceeds observation limit]"`)
+	}
+	raw := c.rawOutput
+	if v, set := u.RawOutput.Value(); set {
+		c.rawPreview = ""
+		raw = v
+		if len(v) > acpItemBytes {
+			c.rawPreview = "[ACP raw tool output omitted: exceeds observation limit]"
+			if preview, truncated := activitybound.ReportPreview(v); truncated {
+				c.rawPreview = preview
+			}
+			raw = nil
+		}
 	}
 	content := c.content
 	if blocks, set := u.Content.Value(); set {
 		var b strings.Builder
+		truncated := false
 		for _, block := range blocks {
 			if block.Content == nil {
 				continue
@@ -171,11 +223,16 @@ func (p *acpUpdates) updateTool(u *acp.SessionToolCallUpdate, c *acpObservedCall
 				b.WriteByte('\n')
 			}
 			if len(text) > acpItemBytes-b.Len() {
-				return errACPItemLimit
+				b.WriteString(acpTextPrefix(text, max(0, acpItemBytes-b.Len())))
+				truncated = true
+				break
 			}
 			b.WriteString(text)
 		}
 		content = b.String()
+		if truncated {
+			content = acpTextPrefix(content, acpItemBytes-len("…")) + "…"
+		}
 	}
 	id := string(u.ToolCallId)
 	announce := c.row == nil || name != c.name || title != c.title || !bytes.Equal(input, c.input)
@@ -184,9 +241,13 @@ func (p *acpUpdates) updateTool(u *acp.SessionToolCallUpdate, c *acpObservedCall
 		if err := p.drain(); err != nil {
 			return err
 		}
+		if len(p.rows) >= acpPendingRows {
+			return errACPItemLimit
+		}
 		msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: id}}}}
 		c.row = p.row(p.startRound(), schema.TurnAssistant, msg)
-		p.calls[u.ToolCallId] = c
+		p.calls[key] = c
+		p.heldCalls++
 	}
 	c.name, c.title, c.input, c.rawOutput, c.content = name, title, input, raw, content
 	if name == "" {
@@ -216,9 +277,16 @@ func (p *acpUpdates) updateTool(u *acp.SessionToolCallUpdate, c *acpObservedCall
 		}
 	}
 	failed := status == acp.ToolCallStatusFailed
-	state, err := json.Marshal(map[string]any{"acp": map[string]any{
+	observed := map[string]any{
 		"status": status, "name": c.name, "title": title, "rawOutput": raw,
-	}})
+	}
+	if c.rawPreview != "" {
+		observed["rawOutputOmitted"] = true
+		if output == "" {
+			output = c.rawPreview
+		}
+	}
+	state, err := json.Marshal(map[string]any{"acp": observed})
 	if err != nil {
 		return err
 	}
@@ -237,7 +305,7 @@ func (p *acpUpdates) updateTool(u *acp.SessionToolCallUpdate, c *acpObservedCall
 	// another call finished first. The live end event follows vendor order.
 	c.row.result = &schema.Turn{Format: schema.TurnFormatIdentity, TurnID: p.turnID, RoundID: c.row.turn.RoundID, Kind: schema.TurnToolResults, Timestamp: time.Now().UTC(), Message: msg}
 	c.row.ready = true
-	p.calls[u.ToolCallId] = nil
+	p.calls[key] = nil
 	return p.drain()
 }
 
@@ -251,6 +319,7 @@ func (p *acpUpdates) drain() error {
 			if p.writeErr = p.appendTurn(p.turnID, *r.result); p.writeErr != nil {
 				break
 			}
+			p.heldCalls--
 		}
 		p.emit(events.New(events.RoundEndedData{RoundID: r.turn.RoundID}))
 		p.rows[0] = nil
@@ -266,6 +335,7 @@ func (p *acpUpdates) Flush() error {
 	for id, c := range p.calls {
 		if c != nil {
 			c.row.ready = true
+			p.heldCalls--
 			p.calls[id] = nil
 		}
 	}
