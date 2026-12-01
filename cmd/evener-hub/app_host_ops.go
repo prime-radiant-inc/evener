@@ -747,25 +747,28 @@ func resolvedDeployTarget(entry hostreg.Host, home, runningLaunchPath string) (s
 // evener/hub/restart will execute) still resolves to targetPath now, and when
 // the probe carries a startup backing path, that it agrees with the same
 // backing path (preserving atomic replacements at the same backing path while
-// catching a launch symlink repointed to another installation). When
-// allowCreateTarget is true (push deploys), a missing standalone file whose
-// creatable target and recorded launcher both match the pinned startup backing
-// path is also accepted so push can recreate the deleted binary.
-func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg.Host, targetPath string, probe hubcore.HostRuntimeProbe, allowCreateTarget bool) bool {
+// catching a launch symlink repointed to another installation). When the probe
+// carries a pinned startup backing path and targetPath now resolves to a
+// different installation, it returns a wrapped *sshconn.ExecutableMismatchError
+// so callers refuse before writing or running an SSH restart through the
+// redirected symlink. When allowCreateTarget is true, a missing standalone file
+// whose creatable target and recorded launcher both match the pinned startup
+// backing path is also accepted so deploy can recreate the deleted binary.
+func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg.Host, targetPath string, probe hubcore.HostRuntimeProbe, allowCreateTarget bool) (bool, error) {
 	launch := strings.TrimSpace(probe.LaunchPath)
 	resolved := strings.TrimSpace(probe.ResolvedLaunchPath)
 	if launch == "" {
-		return false
+		return false, nil
 	}
 	want := strings.TrimSpace(targetPath)
 	if want == "" {
 		want = strings.TrimSpace(entry.EvenerPath)
 	}
 	if want == "" {
-		return false
+		return false, nil
 	}
 	if m.cfg.resolveRemotePath == nil {
-		return sameCleanPath(want, launch) && (resolved == "" || sameCleanPath(resolved, want))
+		return sameCleanPath(want, launch) && (resolved == "" || sameCleanPath(resolved, want)), nil
 	}
 	resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
 	defer cancel()
@@ -774,28 +777,49 @@ func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg
 	if err != nil {
 		if allowCreateTarget && probe.ResolvedLaunchPathPinned && resolved != "" &&
 			errors.Is(err, sshconn.ErrRemotePathMissing) && m.cfg.resolveCreateTarget != nil {
-			return m.creatableTargetMatches(resolveCtx, entry, want, launch, resolved)
+			return m.creatableTargetMatches(resolveCtx, entry, want, launch, resolved), nil
 		}
-		return false
+		return false, nil
 	}
 	if wantCanonical == "" {
-		return false
+		return false, nil
 	}
 	launchCanonical := wantCanonical
 	if !sameCleanPath(launch, want) {
 		launchCanonical, err = m.cfg.resolveRemotePath(resolveCtx, entry, launch)
 		launchCanonical = strings.TrimSpace(launchCanonical)
 		if err != nil || launchCanonical == "" {
-			return false
+			if probe.ResolvedLaunchPathPinned && resolved != "" && !sameCleanPath(wantCanonical, resolved) {
+				return false, fmt.Errorf("%w: %w", sshconn.ErrRestart, &sshconn.ExecutableMismatchError{
+					Host:                   entry.Name,
+					ResolvedRunningPath:    resolved,
+					ConfiguredPath:         want,
+					ResolvedConfiguredPath: wantCanonical,
+				})
+			}
+			return false, nil
 		}
 	}
+	if probe.ResolvedLaunchPathPinned && resolved != "" && !sameCleanPath(wantCanonical, resolved) {
+		runningPath := ""
+		if sameCleanPath(launchCanonical, resolved) && !sameCleanPath(launch, want) {
+			runningPath = launch
+		}
+		return false, fmt.Errorf("%w: %w", sshconn.ErrRestart, &sshconn.ExecutableMismatchError{
+			Host:                   entry.Name,
+			RunningPath:            runningPath,
+			ResolvedRunningPath:    resolved,
+			ConfiguredPath:         want,
+			ResolvedConfiguredPath: wantCanonical,
+		})
+	}
 	if !sameCleanPath(wantCanonical, launchCanonical) {
-		return false
+		return false, nil
 	}
 	if resolved != "" && !sameCleanPath(wantCanonical, resolved) {
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 func (m *hubHostManager) creatableTargetMatches(ctx context.Context, entry hostreg.Host, want, launch, resolved string) bool {

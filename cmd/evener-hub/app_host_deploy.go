@@ -980,6 +980,13 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 	}
 	canUseInPlacePush := m.willPushTarget(facts.OS, facts.Arch)
 	targetPath := r.resolvedSpecTargetPath(plan, canUseInPlacePush)
+	allowCreateTarget := canUseInPlacePush ||
+		(plan.strategy == appwire.HostDeployStrategyRemoteInstaller &&
+			targetPath != "" && targetPath == strings.TrimSpace(plan.beforeProbe.LaunchPath))
+	inPlaceMatched, mismatchErr := m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe, allowCreateTarget)
+	if mismatchErr != nil {
+		return mismatchErr
+	}
 	var skipOwnerProbe bool
 	if plan.strategy == appwire.HostDeployStrategyRemoteInstaller {
 		// install.sh replaces targetPath itself rather than following a
@@ -988,9 +995,9 @@ func (r *opRun) deploy(plan *opPlan, beforeMutation func() error) error {
 		// resolves to the running hub's backing installation.
 		skipOwnerProbe = targetPath != "" &&
 			targetPath == strings.TrimSpace(plan.beforeProbe.LaunchPath) &&
-			m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe, false)
+			inPlaceMatched
 	} else {
-		skipOwnerProbe = canUseInPlacePush && m.inPlaceTargetMatches(r.ctx, entry, targetPath, plan.beforeProbe, canUseInPlacePush)
+		skipOwnerProbe = canUseInPlacePush && inPlaceMatched
 	}
 	spec := sshconn.DeployTargetSpec{
 		TargetPath:           targetPath,
@@ -1356,7 +1363,11 @@ func (r *opRun) restart(plan *opPlan, beforeMutation func() error) error {
 		if restartTarget == "" {
 			restartTarget = inPlaceTarget
 		}
-		if inPlaceTarget != "" && probe.RestartSupported && m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe, false) {
+		inPlaceMatched, mismatchErr := m.inPlaceTargetMatches(r.ctx, entry, restartTarget, probe, false)
+		if mismatchErr != nil {
+			return mismatchErr
+		}
+		if inPlaceTarget != "" && probe.RestartSupported && inPlaceMatched {
 			if facts, ok := m.attachedFactsFor(entry.Name); ok {
 				serviceManaged := false
 				if m.cfg.isServiceManaged != nil {

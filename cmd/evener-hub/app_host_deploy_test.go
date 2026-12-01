@@ -2745,7 +2745,7 @@ func TestPlanAndDeployBindRunningLaunchPathWhenEvenerPathUnset(t *testing.T) {
 }
 
 func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testing.T) {
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		name               string
 		configuredPath     string
 		launchPath         string
@@ -2756,7 +2756,9 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 		canonicalTarget    string
 		canonicalLaunch    string
 		installerFallback  bool
+		remoteInstaller    bool
 		wantSkipOwnerProbe bool
+		wantMismatchFail   bool
 	}{
 		{
 			name:               "distinct configured installation preserves pre-write owner probe",
@@ -2792,6 +2794,16 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 			wantSkipOwnerProbe: false,
 		},
 		{
+			name:               "repointed configured symlink while confirmation dialog is open fails before deploy write with evener-path-mismatch",
+			configuredPath:     "/opt/alias/bin/evener",
+			launchPath:         "/opt/alias/bin/evener",
+			resolvedLaunchPath: "/opt/install-a/share/evener/bin/evener",
+			pinned:             true,
+			canonicalTarget:    "/opt/install-b/share/evener/bin/evener",
+			canonicalLaunch:    "/opt/install-b/share/evener/bin/evener",
+			wantMismatchFail:   true,
+		},
+		{
 			name:               "atomic replacement at same backing path keeps fast owner-probe skip",
 			configuredPath:     "/Users/jesse/.local/bin/evener",
 			launchPath:         "/Users/jesse/.local/bin/evener",
@@ -2808,6 +2820,18 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 			pinned:             true,
 			missingTarget:      true,
 			creatableTarget:    "/opt/standalone/evener",
+			wantSkipOwnerProbe: true,
+		},
+		{
+			name:               "remote-installer deploy to deleted standalone binary with creatable parent directory keeps fast owner-probe skip on pinned hub",
+			configuredPath:     "/opt/standalone/evener",
+			launchPath:         "/opt/standalone/evener",
+			resolvedLaunchPath: "/opt/standalone/evener",
+			pinned:             true,
+			missingTarget:      true,
+			creatableTarget:    "/opt/standalone/evener",
+			installerFallback:  true,
+			remoteInstaller:    true,
 			wantSkipOwnerProbe: true,
 		},
 		{
@@ -2876,17 +2900,49 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 				}
 				return "", sshconn.ErrDeploy
 			}
+			deployCalled := false
 			m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+				deployCalled = true
 				gotSpec = spec
 				facts.Version = buildinfo.Version()
 				return buildinfo.Version(), facts, nil
 			}
-			token := mintDeployToken(t, store, m, entry, "v0.9.0", true, buildinfo.Version())
+			var tokenValue string
+			if tc.remoteInstaller {
+				origChannel := buildinfo.Channel
+				t.Cleanup(func() { buildinfo.Channel = origChannel })
+				buildinfo.Channel = "snapshot"
+				m.cfg.checkChannelTip = func(context.Context, string) (string, error) { return buildinfo.Version(), nil }
+				planRes, planErr := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+				if planErr != nil || planRes.HostPlanPlanned == nil {
+					t.Fatalf("Plan(remote-installer) = (%+v, %v), want planned", planRes, planErr)
+				}
+				tokenValue = planRes.Token
+				m.cfg.planProbe = probeScript(t,
+					hubcore.HostRuntimeProbe{Version: "v0.9.0", RunningHealthy: true, ProcessStartTime: &before, LaunchPath: tc.launchPath, ResolvedLaunchPath: tc.resolvedLaunchPath, ResolvedLaunchPathPinned: tc.pinned, RestartSupported: true},
+					hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after, LaunchPath: tc.launchPath, ResolvedLaunchPath: tc.resolvedLaunchPath, ResolvedLaunchPathPinned: tc.pinned, RestartSupported: true},
+				)
+			} else {
+				token := mintDeployToken(t, store, m, entry, "v0.9.0", true, buildinfo.Version())
+				tokenValue = token.Value
+			}
 			response, err := m.Deploy(context.Background(), appwire.HostDeployParams{
-				Name: entry.Name, Token: token.Value, OperationID: "op-owner-probe-" + tc.name,
+				Name: entry.Name, Token: tokenValue, OperationID: fmt.Sprintf("op-owner-probe-%d", i),
 			})
 			if err != nil {
 				t.Fatalf("Deploy: %v", err)
+			}
+			if tc.wantMismatchFail {
+				rec := waitOperationState(t, store, response.ID, hostops.StateFailed)
+				if deployCalled {
+					t.Fatal("deployHostWithSpec was called after a confirmed configured symlink redirect")
+				}
+				if rec.Result == nil || rec.Result.Diagnostic == nil ||
+					rec.Result.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch ||
+					rec.Result.Diagnostic.Heal == nil || rec.Result.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+					t.Fatalf("Deploy diagnostic = %+v, want evener-path-mismatch + edit-host", rec.Result)
+				}
+				return
 			}
 			waitOperationState(t, store, response.ID, hostops.StateComplete)
 			if gotSpec.SkipOwnerProbe != tc.wantSkipOwnerProbe {
@@ -3197,12 +3253,13 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 			installABack   = "/opt/install-a/share/evener/bin/evener"
 			installBBack   = "/opt/install-b/share/evener/bin/evener"
 		)
-		for _, tc := range []struct {
-			name            string
-			configuredPath  string
-			launchTarget    string
-			wantHubRestart  bool
-			wantSSHRestarts int64
+		for i, tc := range []struct {
+			name             string
+			configuredPath   string
+			launchTarget     string
+			wantHubRestart   bool
+			wantSSHRestarts  int64
+			wantMismatchFail bool
 		}{
 			{
 				name:            "repointed launch symlink avoids executing installation B via hub/restart",
@@ -3212,11 +3269,12 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 				wantSSHRestarts: 1,
 			},
 			{
-				name:            "repointed configured launch symlink avoids executing installation B via hub/restart",
-				configuredPath:  launchAlias,
-				launchTarget:    installBBack,
-				wantHubRestart:  false,
-				wantSSHRestarts: 1,
+				name:             "repointed configured launch symlink refuses with evener-path-mismatch instead of stopping A and launching B over SSH",
+				configuredPath:   launchAlias,
+				launchTarget:     installBBack,
+				wantHubRestart:   false,
+				wantSSHRestarts:  0,
+				wantMismatchFail: true,
 			},
 			{
 				name:            "atomic replacement at same backing path preserves in-place hub/restart",
@@ -3279,12 +3337,21 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 				}
 				live, _ := registry.Get(entry.Name)
 				response, err := m.Restart(context.Background(), appwire.HostRestartParams{
-					Name: entry.Name, OperationID: "op-repointed-restart-" + tc.name, Generation: live.Generation, IncarnationID: live.IncarnationID,
+					Name: entry.Name, OperationID: fmt.Sprintf("op-repointed-restart-%d", i), Generation: live.Generation, IncarnationID: live.IncarnationID,
 				})
 				if err != nil {
 					t.Fatalf("Restart: %v", err)
 				}
-				waitOperationState(t, store, response.ID, hostops.StateComplete)
+				if tc.wantMismatchFail {
+					rec := waitOperationState(t, store, response.ID, hostops.StateFailed)
+					if rec.Result == nil || rec.Result.Diagnostic == nil ||
+						rec.Result.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch ||
+						rec.Result.Diagnostic.Heal == nil || rec.Result.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+						t.Fatalf("Restart diagnostic = %+v, want evener-path-mismatch + edit-host", rec.Result)
+					}
+				} else {
+					waitOperationState(t, store, response.ID, hostops.StateComplete)
+				}
 				if script.called(appwire.MethodEvenerHubRestart) != tc.wantHubRestart || counters.restarts.Load() != tc.wantSSHRestarts {
 					t.Fatalf("hub/restart called=%t sshRestarts=%d, want %t and %d",
 						script.called(appwire.MethodEvenerHubRestart), counters.restarts.Load(), tc.wantHubRestart, tc.wantSSHRestarts)

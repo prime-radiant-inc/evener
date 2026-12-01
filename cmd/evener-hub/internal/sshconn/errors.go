@@ -129,8 +129,12 @@ type ExecutableMismatchError struct {
 }
 
 func (e *ExecutableMismatchError) Error() string {
+	running := e.RunningPath
+	if running == "" {
+		running = e.ResolvedRunningPath
+	}
 	return fmt.Sprintf("%v: host %q hub executable %q (resolves to %q) is not the configured target %q (resolves to %q); refusing to restart it",
-		errOwnerSelectionMismatch, e.Host, e.RunningPath, e.ResolvedRunningPath, e.ConfiguredPath, e.ResolvedConfiguredPath)
+		errOwnerSelectionMismatch, e.Host, running, e.ResolvedRunningPath, e.ConfiguredPath, e.ResolvedConfiguredPath)
 }
 
 // Unwrap makes every executable mismatch answer errors.Is against the owner
