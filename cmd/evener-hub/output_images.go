@@ -136,6 +136,21 @@ func outputImagesForOutlineItem(sessionID, cwd, toolName, argumentsJSON, output 
 	return appendOutputImagesUnique(images, resolveOutputImageCandidates(sessionID, cwd, extra))
 }
 
+// clearNonProducingOutlineImagePaths drops output-derived image paths a
+// previous-version daemon recorded for a tool that does not produce files, so
+// the row keeps the producing-tools contract on the wire. It replaces the
+// item's meta rather than editing the daemon's, which a cached response may
+// still hold.
+func clearNonProducingOutlineImagePaths(item *appwire.ThreadItem) bool {
+	if item.OutlineMeta == nil || len(item.OutlineMeta.OutputImagePaths) == 0 || apptranscript.ProducesOutputImages(item.ToolName) {
+		return false
+	}
+	meta := *item.OutlineMeta
+	meta.OutputImagePaths = nil
+	item.OutlineMeta = &meta
+	return true
+}
+
 func outputImageSourceForTool(toolName string) string {
 	switch toolName {
 	case "read_file":

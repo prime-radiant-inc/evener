@@ -134,12 +134,16 @@ func TestEnrichThreadFileBackedOutputImagesResolvesOutlineSummaryTarget(t *testi
 
 	// An outline minted by a daemon before output scanning was scoped to
 	// result-producing tools stores a mention from the read file's text in
-	// outputImagePaths. The path was never an output of the call.
+	// outputImagePaths. The path was never an output of the call, and the
+	// wire field keeps that contract for shell and patch results too.
 	mention := enrichThreadFileBackedOutputImages(outlineThread(cwd, outlineCommandItem("read_file", &appwire.ThreadItemOutlineMeta{
 		OutputImagePaths: []string{"read-shot.png"},
 	})))
 	if got := mention.Turns[0].Items[0].OutputImages; len(got) != 0 {
 		t.Fatalf("output images=%#v, want a read_file mention dropped", got)
+	}
+	if got := mention.Turns[0].Items[0].OutlineMeta; got == nil || len(got.OutputImagePaths) != 0 {
+		t.Fatalf("outline meta=%#v, want the read_file mention cleared off the wire", got)
 	}
 
 	// The same item's own summary target still previews the file it read.
