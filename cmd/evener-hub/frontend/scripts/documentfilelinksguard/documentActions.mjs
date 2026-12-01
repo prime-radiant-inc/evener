@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyViewport, connectBrowser, connectOnlyPage, evaluate, navigateTo } from "../browserGuardCdp.mjs";
+import { applyViewport, connectBrowser, connectPage, evaluate, navigateTo } from "../browserGuardCdp.mjs";
 import { startBrowserGuard, waitForBrowserReady } from "../browserGuardProcess.mjs";
 
 const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -13,7 +13,7 @@ mkdirSync(artifacts, { recursive: true });
 const downloads = path.join(artifacts, "downloads");
 mkdirSync(downloads, { recursive: true });
 const original = readFileSync(path.join(cwd, "docs", "acceptance-view.md"));
-let guard, page, browser;
+let guard, page, browser, browserContextId;
 const until = (expression) => evaluate(page.send, `(async () => {
   const end = performance.now() + 15000;
   for (;;) {
@@ -38,9 +38,13 @@ async function click(selector) {
 try {
   guard = await startBrowserGuard({ frontend, profilePrefix: "documentactions-chrome-" });
   const endpoint = await waitForBrowserReady(guard);
-  page = await connectOnlyPage(endpoint);
   browser = await connectBrowser(endpoint);
-  await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+  // Chrome's own component downloads belong to the default browser context, so
+  // this journey and its download policy own a disposable context instead.
+  ({ browserContextId } = (await browser.send("Target.createBrowserContext", { disposeOnDetach: true })).result);
+  const { targetId } = (await browser.send("Target.createTarget", { url: "about:blank", browserContextId })).result;
+  page = await connectPage(endpoint, targetId);
+  await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads, browserContextId });
   await applyViewport(page.send, { width: 1400, height: 900 });
   const url = new URL(`http://127.0.0.1:${guard.vitePort}/@fs/${frontend}/documentfilelinksharness.html`);
   url.searchParams.set("cwd", cwd); url.searchParams.set("ref", process.env.DOCUMENT_FILE_LINKS_REF);
@@ -84,7 +88,14 @@ try {
   writeFileSync(path.join(artifacts, "result.json"), JSON.stringify({ assertions: "pass" }, null, 2));
   console.log(JSON.stringify(record));
 } finally {
-  browser?.close();
-  page?.close();
-  await guard?.cleanup();
+  try {
+    page?.close();
+  } finally {
+    try {
+      if (browserContextId) await browser?.send("Target.disposeBrowserContext", { browserContextId });
+    } finally {
+      browser?.close();
+      await guard?.cleanup();
+    }
+  }
 }
