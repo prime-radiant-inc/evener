@@ -30,6 +30,8 @@ const CONSEQUENTIAL = [
   "exec_command",
   "run_shell_command",
   "manage_worktree",
+  "urls_add",
+  "urls_remove",
 ];
 const NEVER = [
   "delegate",
