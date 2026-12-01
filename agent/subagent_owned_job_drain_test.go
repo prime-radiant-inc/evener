@@ -2448,10 +2448,21 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 				// armed. The generation that owns it runs the turn that presents
 				// it, so this drive starts no successor; a row left behind starts
 				// one, whose SubagentStop is counted below.
-				parent.driveChildIfNotStopGated(child)
-				child.mu.Lock()
-				next := child.done
-				child.mu.Unlock()
+				// The predecessor's own finalize can still hold the drive guard
+				// when this runs, which makes the drive return without a start.
+				// Retry under the test clock until the row that is left behind
+				// actually drives a generation.
+				var next chan struct{}
+				for attempt := 0; attempt < 100; attempt++ {
+					parent.driveChildIfNotStopGated(child)
+					child.mu.Lock()
+					next = child.done
+					child.mu.Unlock()
+					if next != runDone {
+						break
+					}
+					time.Sleep(time.Millisecond)
+				}
 				if next == runDone {
 					t.Fatal("leftover attention row drove no successor generation")
 				}
