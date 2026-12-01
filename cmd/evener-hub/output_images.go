@@ -61,10 +61,7 @@ func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output str
 	// Output-derived paths come only from tools whose results name files the
 	// call produced; a file tool's preview above stays tied to its argument.
 	if apptranscript.ProducesOutputImages(toolName) {
-		source := "shell-path"
-		if toolName == "apply_patch" {
-			source = "written-file"
-		}
+		source := outputImageSourceForTool(toolName)
 		for _, p := range apptranscript.ScanOutputImagePaths(output, outputImageMaxCandidates) {
 			candidates = append(candidates, outputImageCandidate{path: p, source: source})
 		}

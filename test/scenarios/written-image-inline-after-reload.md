@@ -119,7 +119,7 @@ and `rm -rf` `$WORK` plus your own run dir. Leave any real hub untouched.
   "the file is gone" — step 4's out-of-band fetch is what tells the two apart.
 - `edit_file` takes the same path (`output_images.go:46-48`); `apply_patch`
   deliberately does not use its arguments, only its printed output
-  (`output_images.go:62-65`), because it can touch several files.
+  (`output_images.go:61-68`), because it can touch several files.
 - The resolver half is unit-tested: `TestOutputImagesForToolCallStructuredWriteFile`
   and `TestEnrichThreadFileBackedOutputImagesIsIdempotent` (`output_images_test.go:119,185`).
   If those pass and this card fails, the break is in the wiring.

@@ -8,8 +8,9 @@ types, and only then mints a descriptor the browser renders. The scan is
 `ScanOutputImagePaths` (`internal/apptranscript/outline.go#ScanOutputImagePaths`),
 shared with outline extraction; both scope it to the tools that name produced
 files (`apptranscript.ProducesOutputImages`: `shell`, `exec_command`,
+`run_shell_command` — the Google surface's wire name for shell — and
 `apply_patch`), which `outputImagesForToolCall`
-(`cmd/evener-hub/output_images.go#outputImagesForToolCall`) reaches at `:63-74`;
+(`cmd/evener-hub/output_images.go#outputImagesForToolCall`) reaches at `:63-68`;
 the frontend has no shell-output parser at all; `ImageGallery` renders
 `item.outputImages` and constructs no URLs of its own (`ImageGallery.tsx:1-16`).
 If path inference leaks to the client, or the server stops inferring, this
@@ -41,7 +42,7 @@ with the vanilla frontend (`660376f78`).
 
 2. **Confirm the file (browser-free).** `$WORK/plot.png` exists, is a regular
    file, and sniffs as PNG / JPEG / GIF / WebP (`supportedOutputImageMedia`,
-   `output_images.go:328-343`).
+   `output_images.go:325-340`).
 
 3. **Descriptor — the exact assertions, no browser needed.** Dial
    `ws://127.0.0.1:$PORT/rpc` with `Authorization: Bearer $TOKEN`,
@@ -74,10 +75,10 @@ with the vanilla frontend (`660376f78`).
 - **Step 3 (descriptor, exact)**: the item's `output` still contains the
   literal text `plot.png` — inference adds a descriptor, it never rewrites or
   replaces the tool's own output — **and** `outputImages` holds one entry with
-  `source: "shell-path"` (`output_images.go:63-74`), `path: "plot.png"`, a
+  `source: "shell-path"` (`output_images.go:63-68`), `path: "plot.png"`, a
   `mediaType` starting `image/`, a 64-hex `sha`, and a same-origin relative
   `url` of the form `/doc/image?session=<escaped session>&path=plot.png`
-  (`output_images.go:372`). Falsify: `outputImages` is empty while the file
+  (`output_images.go:369`). Falsify: `outputImages` is empty while the file
   exists and the path is printed (inference regressed); the entry's `source` is
   anything other than `shell-path`; or the `url` contains `://`.
 - **Step 4 (bytes)**: 200 with an image `Content-Type` — `/doc/image` re-reads
@@ -120,7 +121,7 @@ and `rm -rf` `$WORK` plus your own run dir. Leave any real hub untouched.
   containing `://`, caps at 20 candidates in the hub
   (`outputImageMaxCandidates`, `cmd/evener-hub/output_images.go:25`), renders at
   most 8 descriptors (`:26`), and the output scan runs for the tools in
-  `apptranscript.ProducesOutputImages` (`output_images.go:63-74`), so a file
+  `apptranscript.ProducesOutputImages` (`output_images.go:63-68`), so a file
   tool's result never names its row's output images. Traversal, out-of-cwd,
   missing, non-image and SVG
   candidates are `unsafe-image-path-ignored.md`'s subject.

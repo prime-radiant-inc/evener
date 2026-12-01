@@ -1363,12 +1363,13 @@ func joinDetail(target, detail string) string {
 // ProducesOutputImages reports whether toolName's result can name image files
 // the call wrote or produced, which is what makes its output text a source of
 // output-image paths. Full history (outputImagesForToolCall) and outline
-// extraction both scope their ScanOutputImagePaths call to this set. A file
+// extraction both scope their ScanOutputImagePaths call to this set, so a file
 // tool's preview comes from its own file argument instead of paths its result
-// happens to mention.
+// happens to mention. run_shell_command is the Google surface's wire name for
+// shell, and agent/transcript.ShellToolNames treats it as the same tool.
 func ProducesOutputImages(toolName string) bool {
 	switch toolName {
-	case "shell", "exec_command", "apply_patch":
+	case "shell", "exec_command", "run_shell_command", "apply_patch":
 		return true
 	}
 	return false
