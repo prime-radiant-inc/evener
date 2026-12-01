@@ -32,6 +32,7 @@ import {
 	MutationNotSentError,
 } from "./conversation/state/conversationMutation";
 import { MutationOutboxSQLite, type RecoveryResendCommit } from "./mutationOutboxStorage";
+import { needsHarnessReconnect } from "./session/sendAction";
 import { isSqliteStorageFailure, type SqliteSync } from "./sqliteSync";
 
 export interface NativeMutationRuntimeOptions {
@@ -689,6 +690,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 			// would recycle the transport out from under that healthy work.
 			this.#isCurrentRead(lease) &&
 			response.thread.evener.resumeRequired === true &&
+			!needsHarnessReconnect(response.thread.evener) &&
 			// A daemon that needs restarting refuses a resume; that shape stays with
 			// the person, whose older process must be stopped first.
 			response.thread.status.type !== "restartRequired"
