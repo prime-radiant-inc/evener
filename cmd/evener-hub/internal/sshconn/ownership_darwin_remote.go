@@ -324,7 +324,7 @@ func (m *Manager) verifyDarwinOwnerPID(ctx context.Context, host hostreg.Host, f
 			}
 		}
 	} else if exeErr := m.checkOwnerExecutable(ctx, host, argv[0], actualCwd); exeErr != nil {
-		if sup.kind == supervisorNone && driftedAbsoluteLauncherCandidate(argv[0], host, exeErr) {
+		if sup.kind == supervisorNone && driftedLauncherCandidate(argv[0], actualCwd, host, exeErr) {
 			if verifiedExe, procErr := m.verifyDarwinBareExecutable(ctx, host, pid, path.Base(argv[0]), diagnoseMismatch); procErr == nil {
 				verifiedBareLaunchArgv = slices.Clone(argv)
 				verifiedBareLaunchArgv[0] = verifiedExe

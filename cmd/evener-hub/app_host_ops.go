@@ -769,7 +769,7 @@ func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.
 		if adopt == "" && isDistinctCandidate(resolved) {
 			if m.cfg.resolveRemotePath == nil {
 				adopt = resolved
-			} else if _, backingErr := m.resolveRemotePathWithTimeout(ctx, entry, resolved); !errors.Is(backingErr, sshconn.ErrRemotePathMissing) {
+			} else if gotBacking, backingErr := m.resolveRemotePathWithTimeout(ctx, entry, resolved); backingErr == nil && sameCleanPath(strings.TrimSpace(gotBacking), resolved) {
 				adopt = resolved
 			}
 		}

@@ -1424,5 +1424,41 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		if darwinRes.Diagnostic == nil || darwinRes.Diagnostic.Heal == nil || darwinRes.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
 			t.Fatalf("heal(darwin versioned binary) = %+v, want edit-host (versioned basename is not adoptable)", darwinRes.Diagnostic)
 		}
+
+		// Pinned modern hub launched via configured symlink whose standalone
+		// backing file /opt/a/evener was replaced by a symlink to /opt/b/evener:
+		// must offer edit-host instead of adopting /opt/a/evener (which now
+		// points to /opt/b/evener).
+		const (
+			standaloneBacking = "/opt/a/evener"
+			otherInstall      = "/opt/b/evener"
+		)
+		pinnedHost := planTestHost()
+		pinnedHost.EvenerPath = configuredLink
+		mPinned, _ := newPlanManager(t, pinnedHost, hubcore.HostRuntimeProbe{
+			Version:                  "v0.3.36",
+			RunningHealthy:           true,
+			LaunchPath:               configuredLink,
+			ResolvedLaunchPath:       standaloneBacking,
+			ResolvedLaunchPathPinned: true,
+			RestartSupported:         true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			switch p {
+			case configuredLink, standaloneBacking:
+				return otherInstall, nil
+			default:
+				return "", sshconn.ErrRemotePathMissing
+			}
+		})
+		mPinned.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, _, _ string) (string, string, error) {
+			return "", standaloneBacking, fmt.Errorf("%w: replaced by symlink", sshconn.ErrRemotePathMissing)
+		}
+		pinnedRes, err := mPinned.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || pinnedRes.HostPlanNoToken == nil || pinnedRes.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan(pinned standalone backing replaced by symlink) = (%+v, %v), want target-path-mismatch", pinnedRes, err)
+		}
+		if pinnedRes.Diagnostic == nil || pinnedRes.Diagnostic.Heal == nil || pinnedRes.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+			t.Fatalf("heal(pinned standalone backing replaced by symlink) = %+v, want edit-host (must not adopt %q that now resolves to %q)", pinnedRes.Diagnostic, standaloneBacking, otherInstall)
+		}
 	})
 }

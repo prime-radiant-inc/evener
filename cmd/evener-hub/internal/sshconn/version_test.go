@@ -2746,6 +2746,71 @@ func TestManagedLinuxOwnerResolvesBareArgvViaProcExe(t *testing.T) {
 			t.Fatal("resolveLinuxOwner(systemd-supervised drifted launcher) = nil, want refusal")
 		}
 	})
+
+	t.Run("ad hoc Linux hub started with slash-relative ./bin/evener verifies /proc/<pid>/exe after symlink repoint and adoption", func(t *testing.T) {
+		const (
+			relLauncher     = "./bin/evener"
+			cwdDir          = "/opt/work"
+			otherInstall    = "/opt/install-b/share/evener/bin/evener"
+			adoptedLauncher = "/opt/install-a/bin/evener"
+			adoptedBacking  = "/opt/install-a/share/evener/bin/evener"
+		)
+		adoptedHost := host
+		adoptedHost.EvenerPath = adoptedLauncher
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := argv[len(argv)-1]
+			switch {
+			case strings.Contains(remote, "boot_id"):
+				return []byte("kernel-boot\n12500\n"), nil
+			case strings.Contains(remote, "ps -o user="):
+				return []byte("jesse\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return []byte(relLauncher + "\x00hub\x00"), nil
+			case remote == "readlink /proc/"+pid+"/cwd":
+				return []byte(cwdDir + "\n"), nil
+			case remote == "readlink /proc/"+pid+"/exe":
+				return []byte(adoptedBacking + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, cwdDir+"/"+relLauncher):
+				return []byte(otherInstall + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, adoptedLauncher) || strings.Contains(remote, adoptedBacking)):
+				return []byte(adoptedBacking + "\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/environ"):
+				return []byte("HOME=/home/jesse\x00"), nil
+			case strings.Contains(remote, "endpoint --json"):
+				if !strings.Contains(remote, adoptedLauncher) {
+					return nil, fmt.Errorf("config check used repointed relative launcher: %s", remote)
+				}
+				return reportJSON, nil
+			case strings.Contains(remote, "list-units"):
+				return []byte(""), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cgroup"):
+				return []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), nil
+			case strings.Contains(remote, "/proc/locks"), strings.Contains(remote, "fdinfo"):
+				return []byte(pid + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, adoptedHost), fr, Options{})
+		owner, err := m.resolveLinuxOwner(context.Background(), adoptedHost, report, pid, true)
+		if err != nil {
+			t.Fatalf("resolveLinuxOwner(repointed slash-relative launcher) = %v, want nil", err)
+		}
+		if len(owner.argv) == 0 || owner.argv[0] != relLauncher {
+			t.Fatalf("owner.argv = %v, want raw cmdline [%s hub]", owner.argv, relLauncher)
+		}
+		if got := owner.launchArguments(); len(got) == 0 || got[0] != adoptedLauncher {
+			t.Fatalf("owner.launchArguments() = %v, want adopted companion launcher %q", got, adoptedLauncher)
+		}
+		successor := owner.clone()
+		successor.pid = "5555"
+		successor.generation = "kernel-boot:12600"
+		successor.argv = []string{adoptedLauncher, "hub"}
+		successor.launchArgv = nil
+		if !sameLaunchWithEnv(successor, owner, owner.env) {
+			t.Fatalf("sameLaunchWithEnv(relaunched adopted successor, slash-relative predecessor) = false, want true")
+		}
+	})
 }
 
 func TestManagedDarwinOwnerResolvesBareArgvViaMappedTxt(t *testing.T) {
@@ -2860,6 +2925,61 @@ func TestManagedDarwinOwnerResolvesBareArgvViaMappedTxt(t *testing.T) {
 		}
 		if mismatch.RunningPath != confirmedTarget || mismatch.ResolvedRunningPath != realTarget {
 			t.Fatalf("mismatch = (%q, %q), want (%q, %q)", mismatch.RunningPath, mismatch.ResolvedRunningPath, confirmedTarget, realTarget)
+		}
+	})
+
+	t.Run("ad hoc Darwin hub started with slash-relative ./bin/evener verifies mapped txt after symlink repoint and adoption", func(t *testing.T) {
+		const (
+			relLauncher     = "./bin/evener"
+			cwdDir          = "/opt/work"
+			otherInstall    = "/opt/install-b/share/evener/bin/evener"
+			adoptedLauncher = "/opt/install-a/bin/evener"
+			adoptedBacking  = "/opt/install-a/share/evener/bin/evener"
+		)
+		adoptedHost := host
+		adoptedHost.EvenerPath = adoptedLauncher
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := argv[len(argv)-1]
+			switch {
+			case remote == "launchctl list":
+				return []byte("PID\tStatus\tLabel\n"), nil
+			case strings.Contains(remote, "ps -p "+pid+" -o lstart="):
+				return []byte("Mon Nov 30 12:00:00 2026\n"), nil
+			case strings.Contains(remote, "ps -o user="):
+				return []byte("jesse\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return nil, errors.New("no procfs on darwin")
+			case strings.Contains(remote, "ps -p "+pid+" -ww -o command="):
+				return []byte(relLauncher + " hub\n"), nil
+			case remote == "lsof -a -p "+pid+" -d cwd -Fn":
+				return []byte("p" + pid + "\nfcwd\nn" + cwdDir + "\n"), nil
+			case remote == "lsof -a -p "+pid+" -d txt -F pftn":
+				return []byte("p" + pid + "\nftxt\ntREG\nn" + adoptedBacking + "\nftxt\ntREG\nn/usr/lib/dyld\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, cwdDir+"/"+relLauncher):
+				return []byte(otherInstall + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, adoptedLauncher) || strings.Contains(remote, adoptedBacking)):
+				return []byte(adoptedBacking + "\n"), nil
+			case strings.Contains(remote, "ps eww -p "+pid):
+				return []byte("HOME=/Users/jesse\x00"), nil
+			case strings.Contains(remote, "endpoint --json"):
+				if !strings.Contains(remote, adoptedLauncher) {
+					return nil, fmt.Errorf("config check used repointed relative launcher: %s", remote)
+				}
+				return reportJSON, nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, adoptedHost), fr, Options{})
+		owner, err := m.resolveDarwinOwner(context.Background(), adoptedHost, Preflight{OS: "darwin", UID: "501"}, report)
+		if err != nil {
+			t.Fatalf("resolveDarwinOwner(repointed slash-relative launcher) = %v, want nil", err)
+		}
+		if len(owner.argv) == 0 || owner.argv[0] != relLauncher {
+			t.Fatalf("owner.argv = %v, want raw cmdline [%s hub]", owner.argv, relLauncher)
+		}
+		if got := owner.launchArguments(); len(got) == 0 || got[0] != adoptedLauncher {
+			t.Fatalf("owner.launchArguments() = %v, want adopted companion launcher %q", got, adoptedLauncher)
 		}
 	})
 }

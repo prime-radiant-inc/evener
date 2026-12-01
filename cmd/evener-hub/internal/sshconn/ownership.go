@@ -248,11 +248,12 @@ func (m *Manager) resolveLinuxOwnerWithMode(ctx context.Context, host hostreg.Ho
 			}
 		}
 	} else if exeErr := m.checkOwnerExecutable(ctx, host, argv[0], cwd); exeErr != nil {
-		// An ad hoc Linux hub whose absolute launch symlink was repointed or
-		// removed (for example after adopting its surviving companion launcher)
-		// still proves ownership via /proc/<pid>/exe and relaunches through the
-		// verified configured launcher. Supervised units keep strict argv checks.
-		if driftedAbsoluteLauncherCandidate(argv[0], host, exeErr) {
+		// An ad hoc Linux hub whose explicit (absolute or slash-relative)
+		// launch symlink was repointed or removed (for example after adopting
+		// its surviving companion launcher) still proves ownership via
+		// /proc/<pid>/exe and relaunches through the verified configured
+		// launcher. Supervised units keep strict argv checks.
+		if driftedLauncherCandidate(argv[0], cwd, host, exeErr) {
 			if verifiedExe, procErr := m.verifyLinuxBareExecutable(ctx, host, pid, path.Base(argv[0])); procErr == nil {
 				verifiedLaunchArgv = slices.Clone(argv)
 				verifiedLaunchArgv[0] = verifiedExe
@@ -386,16 +387,28 @@ func (m *Manager) verifyLinuxBareExecutable(ctx context.Context, host hostreg.Ho
 	return m.verifiedLaunchExecutablePath(host, exe), nil
 }
 
-func driftedAbsoluteLauncherCandidate(argv0 string, host hostreg.Host, exeErr error) bool {
-	if !path.IsAbs(argv0) {
+// ownerExecutablePath anchors a slash-relative argv[0] to the process cwd
+// without cleaning so symlink/.. segments keep filesystem meaning, leaving
+// absolute paths and bare PATH names unchanged.
+func ownerExecutablePath(executable, cwd string) string {
+	if !path.IsAbs(executable) && strings.Contains(executable, "/") {
+		return cwd + "/" + executable
+	}
+	return executable
+}
+
+func driftedLauncherCandidate(argv0, cwd string, host hostreg.Host, exeErr error) bool {
+	if !path.IsAbs(argv0) && !strings.Contains(argv0, "/") {
 		return false
 	}
+	resolvedArgv := ownerExecutablePath(argv0, cwd)
+	hasParent := hasParentPathSegment(argv0)
 	if mismatch, ok := errors.AsType[*ExecutableMismatchError](exeErr); ok {
-		return path.Clean(mismatch.RunningPath) != path.Clean(mismatch.ConfiguredPath)
+		return hasParent || path.Clean(mismatch.RunningPath) != path.Clean(mismatch.ConfiguredPath)
 	}
 	if errors.Is(exeErr, ErrRemotePathMissing) {
 		configured := strings.TrimSpace(host.EvenerPath)
-		return configured == "" || path.Clean(argv0) != path.Clean(configured)
+		return configured == "" || hasParent || path.Clean(resolvedArgv) != path.Clean(configured)
 	}
 	return false
 }
@@ -405,10 +418,7 @@ func driftedAbsoluteLauncherCandidate(argv0 string, host hostreg.Host, exeErr er
 // Keep argv itself unchanged as frozen launch intent, and keep bare PATH names
 // on the existing executable-name lookup path.
 func (m *Manager) checkOwnerExecutable(ctx context.Context, host hostreg.Host, executable, cwd string) error {
-	if !path.IsAbs(executable) && strings.Contains(executable, "/") {
-		executable = cwd + "/" + executable
-	}
-	return m.hubExecutableMatches(ctx, host, executable)
+	return m.hubExecutableMatches(ctx, host, ownerExecutablePath(executable, cwd))
 }
 
 func (m *Manager) revalidateOwnedEndpointUsing(ctx context.Context, host hostreg.Host, facts Preflight, prior selectedOwner, read func(context.Context, hostreg.Host, Preflight) (hubendpoint.Report, error)) (selectedOwner, error) {
