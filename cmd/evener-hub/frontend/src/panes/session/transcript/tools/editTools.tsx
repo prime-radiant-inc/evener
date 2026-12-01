@@ -22,6 +22,7 @@ import {
   applyPatchSummary,
   editFileSummary,
   filePathArg,
+  type ItemModel,
   parseArgs,
   str,
   writeFileSummary,
@@ -29,7 +30,17 @@ import {
 import { DiffBlock } from "../../../../widgets";
 import type { ToolRenderProps } from "../toolRenderers";
 import { registerToolRenderer } from "../toolRenderers";
-import { EditFileBody, WriteFileSourceBody } from "./bodies";
+import { EditFileBody, WriteFileSourceBody, writtenSource } from "./bodies";
+
+// What Find searches in a write's expanded body: the literal source the body
+// paints, clipped at the shared budget, above its recorded receipt. A write
+// the body shows no source for contributes only that receipt.
+function writeFileBodyTexts(item: ItemModel): readonly string[] {
+  const output = item.output ?? "";
+  const receipt = output === "" ? [] : [output];
+  const source = writtenSource(item, false);
+  return source === null || source.full === "" ? receipt : [source.preview, ...receipt];
+}
 
 registerToolRenderer({
   match: "edit_file",
@@ -46,6 +57,7 @@ registerToolRenderer({
   fold: "consequential",
   summary: writeFileSummary,
   body: WriteFileSourceBody,
+  bodyTexts: writeFileBodyTexts,
   openBesidePath: filePathArg, // single-file write (floor §3.7)
 });
 
