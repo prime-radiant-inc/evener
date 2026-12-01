@@ -593,6 +593,19 @@ function operationInFlightLabel(kind: string): string {
  * compacted-replay note, and the visible stopped-progress reason. */
 export function hostOperationView(ref: HostOperationRef): HostOperationView {
   const kind = operationKindLabel(ref.kind);
+  if (ref.gone === true) {
+    // The hub answers no record for this operation any more: its state is all
+    // this store still knows, and its retained outcome is no longer the host's
+    // current fact, so only the absence is stated.
+    return {
+      tone: "neutral",
+      label: kind,
+      line: null,
+      diagnostic: null,
+      replay: null,
+      unavailable: "The hub no longer retains this operation's record, so its outcome cannot be shown.",
+    };
+  }
   const lastEntry = ref.progress[ref.progress.length - 1];
   // A blank progress message is no line, exactly like an empty result message:
   // never an empty detail span.
@@ -644,12 +657,7 @@ export function hostOperationView(ref: HostOperationRef): HostOperationView {
       ref.compacted === true
         ? "This record was replayed from a compacted operation; the result shown is its retained terminal outcome."
         : null,
-    unavailable:
-      ref.readRefusal !== undefined
-        ? `Progress updates stopped: ${ref.readRefusal.message}`
-        : ref.gone === true
-          ? "The hub no longer retains this operation's record, so its outcome cannot be shown."
-          : null,
+    unavailable: ref.readRefusal !== undefined ? `Progress updates stopped: ${ref.readRefusal.message}` : null,
   };
 }
 
@@ -1024,13 +1032,20 @@ function publishOperationReadFailure(set: OperationSet, name: string, id: string
 }
 
 /** markOperationGone records that the hub retains no record for this id: the
- * outcome cannot be shown now, and no further read can change that, so the
- * loop stops. */
+ * retained outcome stops rendering as the host's current fact, and no further
+ * read can bring it back, so the loop stops. The state and progress this store
+ * observed stay put: they are what was seen, and the row reports the record's
+ * absence beside them. */
 function markOperationGone(set: OperationSet, name: string, id: string): void {
   set((previous) => {
     const current = previous.operations[name];
     if (current === undefined || current.id !== id) return previous;
-    return { operations: { ...previous.operations, [name]: { ...current, readRefusal: undefined, gone: true } } };
+    return {
+      operations: {
+        ...previous.operations,
+        [name]: { ...current, readRefusal: undefined, gone: true, result: undefined },
+      },
+    };
   });
 }
 
@@ -1636,7 +1651,10 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
       ref !== undefined &&
       operationShownOnHost(ref, row) &&
       lifecycleStateClass("hostOperation", ref.state) === "active";
-    if (trackedInFlight(get().operations[row.name])) return;
+    // The ref this hydrate speaks for, captured before the read: one published
+    // while the read is out owns the name, and the read predates it.
+    const held = get().operations[row.name];
+    if (trackedInFlight(held)) return;
     const client = connectionStore.getState().client;
     if (client === null) return;
     try {
@@ -1649,7 +1667,25 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
       const record = latestOperationFromPage(
         response.operations.filter((operation) => operationShownInIncarnation(operation, row)),
       );
-      if (record === undefined) return;
+      if (record === undefined) {
+        // A listing is record-only, so journal retention compacts the cached
+        // record out of this page while its tombstone still answers a detail
+        // lookup by id. Read the id once — the same read the poll makes — so a
+        // retained outcome replays honestly and only a record the hub answers
+        // for nowhere gets cleared. A settled ref owes no read of its own
+        // (operationNeedsRead), so nothing else would ever ask. A gone ref is
+        // the one exception: nothing remains to learn, and the replay already
+        // held would be re-fetched on every opening.
+        if (held === undefined || !operationShownOnHost(held, row) || held.gone === true) return;
+        const replay = await readOperationRecord(client, row.name, held.id);
+        if (connectionStore.getState().client !== client) return;
+        if (replay !== undefined) {
+          publishOperationRecord(set, get, row.name, held.id, replay);
+        } else {
+          markOperationGone(set, row.name, held.id);
+        }
+        return;
+      }
       set((previous) => {
         const current = previous.operations[row.name];
         if (trackedInFlight(current)) return previous;
