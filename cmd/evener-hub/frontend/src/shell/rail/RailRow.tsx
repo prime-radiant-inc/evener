@@ -36,6 +36,7 @@
 
 import type { NavigationSessionSummary } from "@evener/appwire-client";
 import {
+  canReadSharedNotes,
   effortReadout,
   humanizeState,
   hydrateThread,
@@ -71,6 +72,7 @@ import {
   useState,
 } from "react";
 import { formatTimestamp } from "../../panes/session/chrome/detailsAccounting";
+import { hasNoteText } from "../../panes/session/chrome/NotesPanel";
 import {
   distinctProjectPath,
   SessionAboutCaption,
@@ -92,6 +94,7 @@ import { useConnectionStore } from "../../stores/connection";
 import { relativeAge, selectPinSectionSummaries, selectSources } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
 import { useThreadsStore } from "../../stores/threads";
+import textStyles from "../../styles/text.module.css";
 import {
   Button,
   type CadenceState,
@@ -174,6 +177,7 @@ const CLASS = {
   star: requireClass(styles.star, "RailRow.module.css", "star"),
   loadingRow: requireClass(styles.loadingRow, "RailRow.module.css", "loadingRow"),
   overflow: requireClass(styles.overflow, "RailRow.module.css", "overflow"),
+  proseLines: requireClass(textStyles.proseLines, "text.module.css", "proseLines"),
 };
 
 // RowGutter is the wrapper the row's signal dot renders inside. The dot is
@@ -706,6 +710,9 @@ function SessionContextCard({
   const tightViewport = useMediaQuery(TIGHT_VIEWPORT_QUERY);
   const shortViewport = useMediaQuery(SHORT_VIEWPORT_QUERY) || tightViewport;
   const hydrated = useHoverThreadModel(session.ref, session.offline !== true && host?.online !== false);
+  const notesReadable = hydrated !== undefined && canReadSharedNotes(hydrated);
+  const humanNote = notesReadable && hasNoteText(hydrated.humanNote) ? hydrated.humanNote : "";
+  const agentNote = notesReadable && hasNoteText(hydrated.agentNote) ? hydrated.agentNote : "";
   const status = sessionStatusLabel(session, state, notStarted, read, now);
   const effortLevels = hydrated ? sessionEffortLevels(hydrated.reasoningEffortLevels, hydrated.supportsReasoning) : [];
   const effort =
@@ -776,6 +783,25 @@ function SessionContextCard({
           ) : null}
           <SessionUsageGroup model={hydrated} now={now} summaryOnly={shortViewport} />
         </>
+      ) : null}
+      {!tightViewport && (humanNote !== "" || agentNote !== "") ? (
+        <SessionAboutPropertyGroup
+          label="Notes"
+          rows={[
+            humanNote !== ""
+              ? sessionDetailRow("Your note", <span className={CLASS.proseLines}>{humanNote}</span>, {
+                  testId: "rail-context-human-note",
+                  clampLines: 2,
+                })
+              : null,
+            agentNote !== ""
+              ? sessionDetailRow("Agent note", <span className={CLASS.proseLines}>{agentNote}</span>, {
+                  testId: "rail-context-agent-note",
+                  clampLines: 2,
+                })
+              : null,
+          ]}
+        />
       ) : null}
       {!tightViewport && (activityItems.some(Boolean) || currentTask !== null) ? (
         <SessionAboutGroup label="Activity">

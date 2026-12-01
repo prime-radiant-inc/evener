@@ -1112,13 +1112,19 @@ describe("compact session status", () => {
   });
 });
 
-function detailedThread(ref: string): ThreadReadResponse {
+function detailedThread(
+  ref: string,
+  notes: { humanNote?: string; agentNote?: string; sharedNotes?: boolean } = {},
+): ThreadReadResponse {
   const read = activityDetailsThread(ref);
   return {
     thread: {
       ...read.thread,
       evener: {
         ...read.thread.evener,
+        capabilities: { ...read.thread.evener.capabilities, sharedNotes: notes.sharedNotes ?? true },
+        humanNote: notes.humanNote ?? "ship the rail change\nthen the card",
+        agentNote: notes.agentNote ?? "bold titles landed",
         goal: { objective: "Ship the session hover card", status: "active", iterations: 1 },
         manager: true,
         reasoningEffort: "high",
@@ -1427,6 +1433,48 @@ describe("session context card hydration", () => {
     } finally {
       restoreViewport();
     }
+  });
+});
+
+describe("session context card notes", () => {
+  async function hoverHydratedCard(thread: (ref: string) => ThreadReadResponse) {
+    const client = new FakeClient();
+    client.on("evener/thread/metadata/read", ({ ref }) => thread(ref));
+    connectionStore.setState({ state: "ready", client });
+    renderRow();
+    const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+    await waitFor(() => expect(within(panel).getByTestId("session-details-goal")).toBeTruthy());
+    return panel;
+  }
+
+  test("the hover card lists the human and agent notes", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref));
+
+    const notes = within(panel).getByRole("region", { name: "Notes" });
+    const humanNote = within(notes).getByTestId("rail-context-human-note");
+    expect(humanNote.textContent).toContain("ship the rail change");
+    expect(humanNote.textContent).toContain("then the card");
+    expect(within(notes).getByTestId("rail-context-agent-note").textContent).toContain("bold titles landed");
+  });
+
+  test("a session without the shared-notes capability shows no notes group", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref, { sharedNotes: false }));
+
+    expect(within(panel).queryByRole("region", { name: "Notes" })).toBeNull();
+  });
+
+  test("blank notes drop the group", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref, { humanNote: "  \n", agentNote: "\t " }));
+
+    expect(within(panel).queryByRole("region", { name: "Notes" })).toBeNull();
+  });
+
+  test("an agent-only note renders one row", async () => {
+    const panel = await hoverHydratedCard((ref) => detailedThread(ref, { humanNote: "" }));
+
+    const notes = within(panel).getByRole("region", { name: "Notes" });
+    expect(within(notes).getByTestId("rail-context-agent-note")).toBeTruthy();
+    expect(within(notes).queryByTestId("rail-context-human-note")).toBeNull();
   });
 });
 
