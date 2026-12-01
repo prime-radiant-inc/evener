@@ -301,6 +301,7 @@ test("a manifest-only inventory reads as componentless instead of falling back t
   const counts = document.querySelector('[data-kind="plugin-counts"]');
   expect(counts).toBeTruthy();
   expect(counts?.textContent?.trim()).not.toBe("");
+  expect(counts?.textContent?.match(/\d+/g)).toBeNull();
   expect(document.querySelectorAll('[data-kind="skills"], [data-kind="hooks"], [data-kind="mcpServers"]')).toHaveLength(
     0,
   );

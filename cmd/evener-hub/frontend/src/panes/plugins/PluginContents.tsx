@@ -4,7 +4,7 @@
 
 import type { PluginComponents } from "@evener/appwire-client";
 import type { PluginComponentsEntry } from "@evener/appwire-client/state/extensions";
-import type { ReactElement } from "react";
+import type { ComponentProps, ReactElement } from "react";
 import { useRef, useState } from "react";
 import { Badge, Button, Eyebrow, InlineNotice, useFocusRehome } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
@@ -73,18 +73,44 @@ function presentContents(components: PluginComponents) {
   }).filter(({ names }) => names.length > 0);
 }
 
+/** True when a loaded inventory carries at least one component across the
+ * shared kinds (skills, agents, commands, hooks, MCP servers). */
+export function hasPresentComponents(components: PluginComponents | undefined): components is PluginComponents {
+  return components !== undefined && presentContents(components).length > 0;
+}
+
+/** Shared load-warning notice for both Settings contents and launcher rows. */
+export function PluginLoadWarnings({
+  warnings,
+  live,
+}: {
+  warnings?: string[];
+  live?: ComponentProps<typeof InlineNotice>["live"];
+}): ReactElement | null {
+  if ((warnings?.length ?? 0) === 0) return null;
+  return (
+    <InlineNotice tone="danger" live={live} data-reason="load-warnings">
+      {warnings?.join(" · ")}
+    </InlineNotice>
+  );
+}
+
+function ContentsListRows({ present }: { present: ReturnType<typeof presentContents> }): ReactElement {
+  return (
+    <div className={CLASS.list}>
+      {present.map(({ kind, names, count }) => (
+        <ContentsRow key={kind.key} kind={kind.key} label={kind.label} names={names} count={count} />
+      ))}
+    </div>
+  );
+}
+
 /** One row per present component kind: label, whole-count badge, then the
  * first eight mono names with a `+N more` expansion. Shared by the settings
  * contents block and the launcher rows, whose listed component names appear
  * directly under the row's switch. */
 export function PluginContentsList({ components }: { components: PluginComponents }): ReactElement {
-  return (
-    <div className={CLASS.list}>
-      {presentContents(components).map(({ kind, names, count }) => (
-        <ContentsRow key={kind.key} kind={kind.key} label={kind.label} names={names} count={count} />
-      ))}
-    </div>
-  );
+  return <ContentsListRows present={presentContents(components)} />;
 }
 
 export function PluginContents({ components }: { components: PluginComponents }): ReactElement {
@@ -92,17 +118,13 @@ export function PluginContents({ components }: { components: PluginComponents })
   return (
     <div className={CLASS.contents} data-kind="plugin-contents">
       <Eyebrow as="h3">Contents</Eyebrow>
-      {(components.warnings?.length ?? 0) > 0 && (
-        <InlineNotice tone="danger" data-reason="load-warnings">
-          {components.warnings?.join(" · ")}
-        </InlineNotice>
-      )}
+      <PluginLoadWarnings warnings={components.warnings} />
       {present.length === 0 ? (
         <p className={CLASS.manifestOnly} data-reason="manifest-only">
           Manifest only - no skills, agents, commands, hooks, or MCP servers.
         </p>
       ) : (
-        <PluginContentsList components={components} />
+        <ContentsListRows present={present} />
       )}
     </div>
   );

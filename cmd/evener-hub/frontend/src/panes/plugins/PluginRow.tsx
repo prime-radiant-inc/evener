@@ -12,9 +12,9 @@ import type {
 } from "@evener/appwire-client";
 import type { PluginComponentsEntry } from "@evener/appwire-client/state/extensions";
 import type { ReactElement } from "react";
-import { Button, type CadenceState, Chip, InlineNotice, ListRow, StatusDot, Switch } from "../../widgets";
+import { Button, type CadenceState, Chip, ListRow, StatusDot, Switch } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
-import { PluginContentsList } from "./PluginContents";
+import { hasPresentComponents, PluginContentsList, PluginLoadWarnings } from "./PluginContents";
 import { countsSummary, hookTotal } from "./pluginCounts";
 import styles from "./pluginRow.module.css";
 import { handleRowEscape, pluginDetailBodyId } from "./pluginRowFocus";
@@ -143,16 +143,20 @@ function launcherSource(candidate: PluginLaunchCandidate): string {
   return candidate.source;
 }
 
-function describesComponents(components: PluginComponents | undefined): boolean {
-  if (components === undefined) return false;
-  return (
-    (components.skills?.length ?? 0) +
-      (components.agents?.length ?? 0) +
-      (components.commands?.length ?? 0) +
-      (components.hooks?.length ?? 0) +
-      (components.mcpServers?.length ?? 0) >
-    0
-  );
+// A hub that predates inline components omits the field and keeps its counts;
+// a hub that sends one describes a manifest-only plugin as componentless
+// rather than falling back to counts.
+function launcherCountsFallback(candidate: PluginLaunchCandidate, hasComponents: boolean): string | undefined {
+  if (candidate.components === undefined) {
+    return countsSummary(
+      candidate.skillCount,
+      candidate.agentCount,
+      candidate.commandCount,
+      candidate.hookCount,
+      candidate.mcpCount,
+    );
+  }
+  return hasComponents ? undefined : "No components";
 }
 
 /** Launcher rows carry one per-session switch. Their contents and load
@@ -172,24 +176,11 @@ export function LauncherPluginRow({
 }): ReactElement {
   const source = launcherSource(candidate);
   const components = candidate.components;
+  const hasComponents = hasPresentComponents(components);
   const warnings = components?.warnings ?? [];
-  // A hub that predates inline components omits the field and keeps its
-  // counts; a hub that sends one describes a manifest-only plugin as
-  // componentless rather than falling back to counts.
-  const countsFallback =
-    components === undefined
-      ? countsSummary(
-          candidate.skillCount,
-          candidate.agentCount,
-          candidate.commandCount,
-          candidate.hookCount,
-          candidate.mcpCount,
-        )
-      : describesComponents(components)
-        ? undefined
-        : "No components";
+  const countsFallback = launcherCountsFallback(candidate, hasComponents);
   return (
-    <div className={CLASS.row} data-kind="plugin-row" data-mode="launcher" data-plugin={candidate.name}>
+    <div className={CLASS.row} data-kind="plugin-row" data-mode="launcher">
       <Switch
         checked={selected}
         label={candidate.name}
@@ -209,16 +200,10 @@ export function LauncherPluginRow({
           </span>
         }
       />
-      {(describesComponents(components) || warnings.length > 0) && (
+      {(hasComponents || warnings.length > 0) && (
         <div className={CLASS.inlineBody} data-kind="plugin-inline-contents">
-          {describesComponents(components) && components !== undefined && (
-            <PluginContentsList components={components} />
-          )}
-          {warnings.length > 0 && (
-            <InlineNotice tone="danger" live="off" data-reason="load-warnings">
-              {warnings.join(" · ")}
-            </InlineNotice>
-          )}
+          {hasComponents && <PluginContentsList components={components} />}
+          <PluginLoadWarnings warnings={warnings} live="off" />
         </div>
       )}
     </div>

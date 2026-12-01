@@ -450,8 +450,8 @@ function LauncherSwitchRow({ plugin }: { plugin: MockPlugin }) {
         onChange={() => {}}
         description={
           <span className={styles.launcherMetadata}>
-            <span className={styles.launcherSource}>{`installed from ${plugin.marketplace}`}</span>
-            <span className={styles.launcherCounts}>{countsSummary(plugin.contents)}</span>
+            <span className={styles.launcherSource}>{`installed from ${plugin.marketplace} · v${plugin.version}`}</span>
+            {present.length === 0 && <span className={styles.launcherCounts}>{countsSummary(plugin.contents)}</span>}
             <span className={styles.launcherDescription}>{plugin.description}</span>
           </span>
         }

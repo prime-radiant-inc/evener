@@ -18,8 +18,8 @@ import (
 // PluginHookEvent counts the hooks one plugin declares for one hook event
 // name.
 type PluginHookEvent struct {
-	Event string `json:"event"`
-	Count int    `json:"count"`
+	Event string
+	Count int
 }
 
 // PluginComponents is one plugin's loaded component inventory: the bare names
@@ -27,12 +27,12 @@ type PluginHookEvent struct {
 // name it declares, and any load warnings. Empty (every slice nil) is a
 // loadable plugin with zero components.
 type PluginComponents struct {
-	Skills     []string          `json:"skills,omitempty"`
-	Agents     []string          `json:"agents,omitempty"`
-	Commands   []string          `json:"commands,omitempty"`
-	Hooks      []PluginHookEvent `json:"hooks,omitempty"`
-	MCPServers []string          `json:"mcpServers,omitempty"`
-	Warnings   []string          `json:"warnings,omitempty"`
+	Skills     []string
+	Agents     []string
+	Commands   []string
+	Hooks      []PluginHookEvent
+	MCPServers []string
+	Warnings   []string
 }
 
 // DescribeComponents maps one loaded plugin Instance to its component
