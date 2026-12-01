@@ -484,10 +484,13 @@ test("image retry increments generation without resetting backoff and stops on s
 });
 
 // An ordinary image the pane cannot display (a remote PNG over the image
-// route's cap, say) still falls back to the bounded raw read: the pane gets
-// the file's capped head and declared total rather than only an error.
+// route's own 8 MiB ceiling, say) still falls back to the bounded raw read:
+// the pane gets the file's capped head and declared total rather than only an
+// error, and the probe series stops because the route can never serve it.
 test("an ordinary image that cannot load falls back to its bounded raw file", async () => {
-  const total = 9 * 1024 * 1024;
+  // The /doc/image route refuses a file whose size exceeds 8 MiB
+  // (outputImageMaxBytes in cmd/evener-hub/output_images.go).
+  const total = 8 * 1024 * 1024 + 1;
   answer = (_request, response) => {
     response.writeHead(200, {
       "Content-Type": "application/octet-stream",
@@ -510,6 +513,46 @@ test("an ordinary image that cannot load falls back to its bounded raw file", as
   expect(requests[0]?.pathname).toBe("/doc/file");
   expect(requests[0]?.searchParams.get("format")).toBe("raw");
   expect(requests[0]?.searchParams.get("path")).toBe("/work/a/out/huge.png");
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(images).toHaveLength(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+// A producer can create a small image file and keep writing it: the probe
+// fails on the incomplete bytes while the bounded raw read already succeeds.
+// The readable file stays available (binary notice and whole-file download)
+// and the pane keeps the existing paced probes so the finished image appears
+// without a manual reload.
+test("an ordinary image with readable but undecodable bytes keeps paced retries and shows the finished image", async () => {
+  const partial = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+  answer = (_request, response) => {
+    response.writeHead(200, { "Content-Type": "application/octet-stream" });
+    response.end(partial);
+  };
+  const view = renderRead(bound("out/later.png"));
+  await waitFor(() => expect(images).toHaveLength(1));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+  await act(async () => fireEvent.error(images[0] as HTMLImageElement));
+  await readSettled(1);
+
+  expect(view.result.current.content?.binary).toBe(true);
+  expect(view.result.current.content?.sizeBytes).toBe(partial.byteLength);
+  expect(view.result.current.errorKind).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(1);
+
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(images).toHaveLength(2);
+
+  await act(async () => fireEvent.load(images[1] as HTMLImageElement));
+  expect(view.result.current.imageGeneration).toBeTruthy();
+  expect(view.result.current.content).toBeUndefined();
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(images).toHaveLength(2);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 // A raw 404 only says the file is not there yet. An image probe carries no

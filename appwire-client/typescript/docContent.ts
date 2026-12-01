@@ -50,6 +50,11 @@ export interface DocFileContent {
 // is no longer inferred from the body length.
 export const DOC_FILE_MAX_BYTES = 512 * 1024;
 
+// The /doc/image route refuses a file larger than this (outputImageMaxBytes in
+// cmd/evener-hub/output_images.go), so a probe that failed for a file above
+// this ceiling can never load and keeps its bounded raw fallback.
+export const DOC_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+
 export type DocFileErrorKind = "forbidden" | "not-found" | "host-unsupported" | "error";
 
 // A failed raw-file fetch, carrying the honest HTTP status so the pane maps it

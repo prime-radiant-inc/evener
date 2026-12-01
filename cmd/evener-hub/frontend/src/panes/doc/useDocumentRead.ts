@@ -1,5 +1,6 @@
 import {
   createDocumentReadDemand,
+  DOC_IMAGE_MAX_BYTES,
   type DocFileContent,
   DocFileError,
   type DocFileErrorKind,
@@ -29,6 +30,11 @@ interface Publication {
   errorKind?: DocFileErrorKind;
   notice?: string;
   imageGeneration?: string;
+}
+
+interface RawRead {
+  outcome: "success" | "transient" | "terminal";
+  content?: DocFileContent;
 }
 
 export function useDocumentRead(
@@ -66,15 +72,15 @@ export function useDocumentRead(
           ...next,
         }));
       };
-      const readRawFile = async (): Promise<"success" | "transient" | "terminal"> => {
+      const readRawFile = async (): Promise<RawRead> => {
         try {
           const content = await readDocFile(captured.session, captured.reference.readTarget, captured.port);
           publish({ content });
-          return "success";
+          return { outcome: "success", content };
         } catch (error) {
           const errorKind = error instanceof DocFileError ? error.kind : "error";
           publish({ errorKind, notice: error instanceof Error ? error.message : String(error) }, true);
-          return errorKind === "error" ? "transient" : "terminal";
+          return { outcome: errorKind === "error" ? "transient" : "terminal" };
         }
       };
       // A file-forced image (an upload over the inline byte cap) must come
@@ -113,10 +119,19 @@ export function useDocumentRead(
             // already on screen keeps that image instead.
             if (captured.reference.root === "attached" || shownImage.current !== captured.identity) {
               // An image probe carries no HTTP status, so an ordinary image the raw
-              // route has not got yet keeps its paced retries.
-              void readRawFile().then((outcome) =>
-                resolve(captured.reference.root === "attached" || outcome !== "terminal" ? outcome : "transient"),
-              );
+              // route has not got yet keeps its paced retries. A readable fallback
+              // keeps them too until the producer finishes the image, while the pane
+              // shows that file; a total size past the image route's own ceiling
+              // proves the probe can never load, so that fallback is final.
+              void readRawFile().then(({ outcome, content }) => {
+                if (captured.reference.root === "attached") return resolve(outcome);
+                if (outcome !== "success") return resolve(outcome === "terminal" ? "transient" : outcome);
+                resolve(
+                  content?.totalBytes !== undefined && content.totalBytes > DOC_IMAGE_MAX_BYTES
+                    ? "success"
+                    : "transient",
+                );
+              });
               return;
             }
             publish(
@@ -139,7 +154,7 @@ export function useDocumentRead(
           );
         });
       }
-      return readRawFile();
+      return (await readRawFile()).outcome;
     });
     demand.current = owner;
     const updateActive = () =>
