@@ -2498,7 +2498,7 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
     // What the queue row's thumbnail was served from: the bytes this page
     // staged, behind an object URL. The promotion is handed the identity and
     // that URL, and no attachment table of its own.
-    const bytes = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+    const bytes = new Blob([new Uint8Array([1, 2, 3])], { type: "image/jpeg" });
     const servedUrl = attachmentPreviewUrls.resolve({ presentationId: "image-1", blob: bytes });
     if (servedUrl === undefined) throw new Error("served preview URL was not created");
 
@@ -2523,7 +2523,7 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
     });
 
     expect(reloaded[0]?.images).toEqual([
-      { src: `data:image/png;base64,${arrayBufferToBase64(await bytes.arrayBuffer())}`, name: "queued.png" },
+      { src: `data:image/jpeg;base64,${arrayBufferToBase64(await bytes.arrayBuffer())}`, name: "queued.png" },
     ]);
   });
 

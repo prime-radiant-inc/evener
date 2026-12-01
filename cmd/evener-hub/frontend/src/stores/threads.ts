@@ -4794,11 +4794,19 @@ function previewImageRef(image: PendingMessageImage, marker: number): InputAttac
 
 // The bytes a served preview URL was made from, when this page still holds
 // them. The preview cache is what served the queue row's URL, so it is also the
-// one place a promotion can ask for the bytes; a reload empties it.
-async function servedPreviewBytes(image: PendingMessageImage): Promise<string | undefined> {
+// one place a promotion can ask for the bytes; a reload empties it. The bytes
+// carry their own type, which replaces the placeholder default: the composer
+// re-encodes most images to JPEG.
+async function servedPreviewImage(
+  image: PendingMessageImage,
+): Promise<{ data: string; mediaType?: string } | undefined> {
   if (image.attachmentRefId === undefined) return undefined;
   const served = attachmentPreviewUrls.blob(image.attachmentRefId);
-  return served === undefined ? undefined : arrayBufferToBase64(await served.arrayBuffer());
+  if (served === undefined) return undefined;
+  return {
+    data: arrayBufferToBase64(await served.arrayBuffer()),
+    ...(served.type === "" ? {} : { mediaType: served.type }),
+  };
 }
 
 function trackedThreadModel(ref: string): ThreadModel | undefined {
@@ -9438,8 +9446,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         // the preview cache starts empty, and an identity-only item resolves
         // no URL then. Carry the bytes this page served the URL from, when it
         // still holds them.
-        const servedBytes = preview.data === undefined ? await servedPreviewBytes(image) : undefined;
-        previewRefs.push(servedBytes === undefined ? preview : { ...preview, data: servedBytes });
+        const served = preview.data === undefined ? await servedPreviewImage(image) : undefined;
+        previewRefs.push(served === undefined ? preview : { ...preview, ...served });
         nextMarker += 1;
       }
     }
