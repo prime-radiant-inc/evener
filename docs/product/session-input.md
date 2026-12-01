@@ -34,6 +34,16 @@ local session answers from its persisted `mutations/<sessionID>.json` without
 launching a daemon. Unknown ids are omitted, so a client resends only what the
 target does not already know.
 
+## Inline images
+
+An accepted inline image rides the turn as an image content part, and its bytes
+are also materialized under `$EVENER_SCRATCH_DIR/uploads/` so the session's file
+tools can read them again later. The stored name is the client's original name,
+sanitized, except that its extension follows the media type the bytes were
+actually encoded as: the browser composer downsizes and re-encodes an oversized
+image, so a `.png` whose bytes arrive as `image/jpeg` is stored at `<stem>.jpg`.
+A generic file attachment is never re-encoded and keeps its original extension.
+
 ## Voice presentation evidence
 
 `appwire.InputItem.VoicePresentation` is supported only on one nonblank ordinary
