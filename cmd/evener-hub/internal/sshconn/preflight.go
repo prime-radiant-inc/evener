@@ -242,7 +242,7 @@ type preflightResult struct {
 func (m *Manager) collectPreflight(ctx context.Context, host hostreg.Host) (preflightResult, error) {
 	pf := Preflight{Host: host.Name}
 
-	unameS, err := m.runRemote(ctx, host, "uname -s")
+	unameS, err := m.runRemoteFirstContact(ctx, host, "uname -s")
 	if err != nil {
 		return preflightResult{facts: pf}, err
 	}
@@ -489,7 +489,16 @@ done`
 // runRemote runs a non-evener remote command, classifying a failure as an auth
 // refusal or a transport failure.
 func (m *Manager) runRemote(ctx context.Context, host hostreg.Host, remote string) ([]byte, error) {
-	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, remote), nil)
+	return m.runRemoteArgv(ctx, host, remote, rawCommandArgv(m.opts, host, remote))
+}
+
+// runRemoteFirstContact is the only preflight command an explicit Connect may let accept a never-seen host key.
+func (m *Manager) runRemoteFirstContact(ctx context.Context, host hostreg.Host, remote string) ([]byte, error) {
+	return m.runRemoteArgv(ctx, host, remote, rawCommandArgvWithHostKey(ctx, m.opts, host, remote))
+}
+
+func (m *Manager) runRemoteArgv(ctx context.Context, host hostreg.Host, remote string, argv []string) ([]byte, error) {
+	out, err := m.runner.Run(ctx, argv, nil)
 	if ctx.Err() != nil {
 		return out, ctx.Err()
 	}

@@ -312,10 +312,36 @@ func evenerCommand(path string) string {
 // rather than a word list, so it is the one argument passed through verbatim: a
 // caller using it hands the remote shell an expression to evaluate on purpose.
 func rawCommandArgv(o Options, h hostreg.Host, remote string) []string {
+	return rawCommandArgvWithOptions(o, h, remote)
+}
+
+func rawCommandArgvWithOptions(o Options, h hostreg.Host, remote string, extraOpts ...string) []string {
 	argv := sshBaseArgv(o)
+	argv = append(argv, extraOpts...)
 	argv = append(argv, sshIdentityArgv(h)...)
 	argv = append(argv, sshDest(h)...)
 	return append(argv, remote)
+}
+
+// acceptNewHostKeyKey marks a context whose first contact may accept a never-seen host key (explicit Connect only).
+type acceptNewHostKeyKey struct{}
+
+func withAcceptNewHostKey(ctx context.Context) context.Context {
+	return context.WithValue(ctx, acceptNewHostKeyKey{}, true)
+}
+
+func acceptNewHostKeyFromContext(ctx context.Context) bool {
+	acceptNew, _ := ctx.Value(acceptNewHostKeyKey{}).(bool)
+	return acceptNew
+}
+
+// rawCommandArgvWithHostKey is rawCommandArgv plus accept-new when ctx carries
+// the mark. It never disables verification.
+func rawCommandArgvWithHostKey(ctx context.Context, o Options, h hostreg.Host, remote string) []string {
+	if acceptNewHostKeyFromContext(ctx) {
+		return rawCommandArgvWithOptions(o, h, remote, "-o", "StrictHostKeyChecking=accept-new")
+	}
+	return rawCommandArgv(o, h, remote)
 }
 
 // evenerCommandArgv builds `ssh <opts> -- <dest> <evener> <args...>`. Every word
