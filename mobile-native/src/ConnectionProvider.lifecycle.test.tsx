@@ -9,10 +9,13 @@ import type { ConversationClientLike } from "./conversation/services/conversatio
 import { ConnectionProvider, useConnection } from "./ConnectionProvider";
 import type { DraftStorage } from "./newSession";
 import { bindCreation, creationStore } from "./newSession/creations";
+import { PENDING_DELETED_HUBS_KEY } from "./pendingDeletedHubs";
 import { render, settle } from "./renderNative.testkit";
 
 const harness = vi.hoisted(() => ({
 	secure: new Map<string, string>(),
+	kv: new Map<string, string>(),
+	secureFails: false,
 	client: null as unknown,
 	ids: 0,
 	connection: null as unknown,
@@ -22,9 +25,19 @@ vi.mock("react-native", async () => ({
 	...(await import("./renderNative.testkit")).nativeModuleMock(),
 }));
 vi.mock("expo-secure-store", () => ({
-	getItemAsync: async (key: string) => harness.secure.get(key) ?? null,
+	getItemAsync: async (key: string) => {
+		if (harness.secureFails) throw new Error("secure storage unavailable");
+		return harness.secure.get(key) ?? null;
+	},
 	setItemAsync: async (key: string, value: string) => void harness.secure.set(key, value),
 	deleteItemAsync: async (key: string) => void harness.secure.delete(key),
+}));
+vi.mock("expo-sqlite/kv-store", () => ({
+	Storage: {
+		getItemSync: (key: string) => harness.kv.get(key) ?? null,
+		setItemSync: (key: string, value: string) => void harness.kv.set(key, value),
+		removeItemSync: (key: string) => void harness.kv.delete(key),
+	},
 }));
 vi.mock("./hubConnection", () => ({
 	useHubConnection: () => ({ client: harness.client, state: harness.client ? "ready" : "closed", fatal: false }),
@@ -68,7 +81,11 @@ async function mount() {
 
 beforeEach(() => {
 	harness.secure.clear();
+	harness.kv.clear();
+	harness.secureFails = false;
 	harness.client = null;
+	harness.clearWebData.mockReset();
+	harness.clearWebData.mockResolvedValue(undefined);
 });
 
 it("retires a removed hub's New session store with the rest of its data", async () => {
@@ -102,4 +119,50 @@ it("lets go of a start bound to a client the connection has left", async () => {
 	harness.client = quietClient();
 	await app.rerender();
 	expect(store.getState()).toMatchObject({ submitting: false, unconfirmedCreation: true });
+});
+
+it("finishes orphaned hub removals at launch and leaves saved hubs alone", async () => {
+	harness.kv.set(PENDING_DELETED_HUBS_KEY, JSON.stringify(["hub-orphan", "hub-saved"]));
+	harness.secure.set("evener.hubs", JSON.stringify(["hub-saved"]));
+	harness.secure.set(
+		"evener.hub.hub-saved",
+		JSON.stringify({ id: "hub-saved", name: "saved", origin: "https://saved:9180", token: "t" }),
+	);
+	const app = await mount();
+	await settle();
+	expect(harness.clearWebData).toHaveBeenCalledTimes(1);
+	expect(harness.clearWebData).toHaveBeenCalledWith("hub-orphan");
+	expect(JSON.parse(harness.kv.get(PENDING_DELETED_HUBS_KEY) ?? "[]")).toEqual([]);
+	expect(app.connection().profiles.map((profile) => profile.id)).toEqual(["hub-saved"]);
+});
+
+it("keeps pending hub removals when the saved hubs cannot load", async () => {
+	harness.kv.set(PENDING_DELETED_HUBS_KEY, JSON.stringify(["hub-orphan"]));
+	harness.secureFails = true;
+	const app = await mount();
+	await settle();
+	expect(harness.clearWebData).not.toHaveBeenCalled();
+	expect(JSON.parse(harness.kv.get(PENDING_DELETED_HUBS_KEY) ?? "[]")).toEqual(["hub-orphan"]);
+	expect(app.connection().error).toBeTruthy();
+});
+
+it("leaves a saved hub's data alone when its record cannot be read", async () => {
+	harness.kv.set(PENDING_DELETED_HUBS_KEY, JSON.stringify(["hub-saved"]));
+	harness.secure.set("evener.hubs", JSON.stringify(["hub-saved"]));
+	harness.secure.set("evener.hub.hub-saved", "{not json");
+	const app = await mount();
+	await settle();
+	expect(harness.clearWebData).not.toHaveBeenCalled();
+	expect(JSON.parse(harness.kv.get(PENDING_DELETED_HUBS_KEY) ?? "[]")).toEqual([]);
+	expect(app.connection().profiles).toEqual([]);
+});
+
+it("keeps pending hub removals when the saved hub index cannot be parsed", async () => {
+	harness.kv.set(PENDING_DELETED_HUBS_KEY, JSON.stringify(["hub-orphan"]));
+	harness.secure.set("evener.hubs", "{not json");
+	const app = await mount();
+	await settle();
+	expect(harness.clearWebData).not.toHaveBeenCalled();
+	expect(JSON.parse(harness.kv.get(PENDING_DELETED_HUBS_KEY) ?? "[]")).toEqual(["hub-orphan"]);
+	expect(app.connection().profiles).toEqual([]);
 });
