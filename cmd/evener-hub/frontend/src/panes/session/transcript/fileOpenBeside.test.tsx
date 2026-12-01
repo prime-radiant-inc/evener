@@ -4,43 +4,58 @@ import { beforeEach, expect, test } from "vitest";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
 import { TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
-import { FileOpenBesideButton, fileDocParams } from "./fileOpenBeside";
+import { FileOpenBesideButton, fileBesideReference } from "./fileOpenBeside";
 import "../../doc";
 
-// --- fileDocParams: builds a file DocParams, or undefined when anything the
-// affordance needs is missing (no ref, no cwd, or out-of-cwd path) ----------
+// --- fileBesideReference: binds the file to the served root that contains
+// it, or undefined when anything the affordance needs is missing (no path, no
+// cwd, or a path outside every root). ------------------------------------
 
-test("fileDocParams builds a file DocParams for an in-cwd path", () => {
-  expect(fileDocParams("/home/proj/src/a.ts", "ref_a", "/home/proj")).toEqual({
-    session: "ref_a",
+test("fileBesideReference binds an in-cwd path to the working directory", () => {
+  expect(fileBesideReference("/home/proj/src/a.ts", "/home/proj")).toEqual({
     path: "src/a.ts",
-    kind: "file",
+    cwd: "/home/proj",
+    readTarget: "/home/proj/src/a.ts",
+    provenance: "absolute",
   });
 });
 
-test("fileDocParams is undefined when the ref, cwd, or path is missing/out-of-cwd", () => {
-  expect(fileDocParams(undefined, "ref_a", "/home/proj")).toBeUndefined();
-  expect(fileDocParams("/home/proj/a.ts", undefined, "/home/proj")).toBeUndefined();
-  expect(fileDocParams("/home/proj/a.ts", "ref_a", undefined)).toBeUndefined();
-  expect(fileDocParams("/home/proj/a.ts", "ref_a", "")).toBeUndefined();
-  expect(fileDocParams("/etc/passwd", "ref_a", "/home/proj")).toBeUndefined();
+test("fileBesideReference is undefined when the path or cwd is missing, or no served root contains it", () => {
+  const served = { artifactsDir: "/state/p/sessions/s1/artifacts", scratchDir: "/tmp/evener-scratch-s1/s1" };
+  expect(fileBesideReference(undefined, "/home/proj")).toBeUndefined();
+  expect(fileBesideReference("/home/proj/a.ts", undefined)).toBeUndefined();
+  expect(fileBesideReference("/home/proj/a.ts", "")).toBeUndefined();
+  expect(fileBesideReference("/etc/passwd", "/home/proj")).toBeUndefined();
+  expect(fileBesideReference("/etc/passwd", "/home/proj", served)).toBeUndefined();
 });
 
-test("fileDocParams picks kind:image for an image-extension path (DECISION C), kind:file otherwise", () => {
-  for (const ext of ["png", "jpg", "jpeg", "gif", "webp", "PNG"]) {
-    expect(fileDocParams(`/home/proj/pic.${ext}`, "ref_a", "/home/proj")?.kind).toBe("image");
-  }
-  expect(fileDocParams("/home/proj/a.ts", "ref_a", "/home/proj")?.kind).toBe("file");
-  // SVG is excluded from /doc/image (XSS guard) - opens as a file, not an image.
-  expect(fileDocParams("/home/proj/icon.svg", "ref_a", "/home/proj")?.kind).toBe("file");
+test("fileBesideReference binds a retained artifacts or scratch path and keeps its root and target", () => {
+  const artifactsDir = "/state/p/sessions/s1/artifacts";
+  const scratchDir = "/tmp/evener-scratch-s1/s1";
+  const served = { artifactsDir, scratchDir };
+
+  expect(fileBesideReference(`${artifactsDir}/reports/audit.md`, "/home/proj", served)).toEqual({
+    path: "reports/audit.md",
+    cwd: artifactsDir,
+    readTarget: `${artifactsDir}/reports/audit.md`,
+    provenance: "absolute",
+    root: "artifacts",
+  });
+  expect(fileBesideReference(`${scratchDir}/shot.png`, "/home/proj", served)).toEqual({
+    path: "shot.png",
+    cwd: scratchDir,
+    readTarget: `${scratchDir}/shot.png`,
+    provenance: "absolute",
+    root: "scratch",
+  });
 });
 
 // --- FileOpenBesideButton: reads the session cwd from the threads store (by
 // ref) and routes a click through openDocBeside; renders nothing (no
 // affordance) for an out-of-cwd path. --------------------------------------
 
-function seedThreadCwd(ref: string, cwd: string): void {
-  const model = { ref, cwd, turns: [] } as unknown as ThreadModel;
+function seedThreadCwd(ref: string, cwd: string, served: { artifactsDir?: string; scratchDir?: string } = {}): void {
+  const model = { ref, cwd, ...served, turns: [] } as unknown as ThreadModel;
   threadsStore.setState({ threads: new Map([[ref, model]]) });
 }
 
@@ -104,4 +119,36 @@ test("renders nothing for an out-of-cwd path (no affordance)", () => {
 test("renders nothing until the thread's cwd has hydrated", () => {
   const { container } = render(<FileOpenBesideButton absPath="/home/proj/a.ts" sessionRef="ref_unhydrated" />);
   expect(container.firstChild).toBeNull();
+});
+
+test("a scratch-bound reference opens under its scratch root, keeping the recorded target", () => {
+  const scratchDir = "/tmp/evener-scratch-sess/sess";
+  seedThreadCwd("ref_a", "/home/proj", { scratchDir });
+  const sourcePaneId = workspaceStore.getState().openPane("transcript", { ref: "ref_a" });
+  // The working directory has a same-named file; the absolute scratch path
+  // must still bind under scratch, never reinterpreted as workspace-relative.
+  const reference = fileBesideReference(`${scratchDir}/report.md`, "/home/proj", { scratchDir });
+  if (reference === undefined) throw new Error("scratch path did not bind");
+  render(
+    <TranscriptRenderProvider thread={threadsStore.getState().threads.get("ref_a")} sourcePaneId={sourcePaneId}>
+      <FileOpenBesideButton
+        absPath={`${scratchDir}/report.md`}
+        sessionRef="ref_a"
+        cwd="/home/proj"
+        served={{ scratchDir }}
+      />
+    </TranscriptRenderProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Open beside: report.md" }));
+
+  const document = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  if (!document) throw new Error("actual opening action did not create a document pane");
+  expect(document.params).toEqual({
+    session: "ref_a",
+    path: "report.md",
+    root: "scratch",
+    scratchTarget: `${scratchDir}/report.md`,
+    kind: "file",
+  });
+  expect(documentPaneState(document)?.reference).toEqual(reference);
 });

@@ -29,7 +29,7 @@ import {
   toolCallTexts,
 } from "../find/toolCallHits";
 import { clipCodePoints } from "./clipCodePoints";
-import { FileOpenBesideButton, fileDocParams } from "./fileOpenBeside";
+import { FileOpenBesideButton, fileBesideReference } from "./fileOpenBeside";
 import { ImageGallery } from "./flow/ImageGallery";
 import { OpenTranscriptButton } from "./openTranscript";
 import { statedIntentOf, ToolRow } from "./ToolRow";
@@ -169,13 +169,11 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
   }, [delegateScopeKey, isDelegate, item, live]);
 
   // A file-referencing tool (read_file/edit_file/write_file) exposes the file it
-  // touches via descriptor.openBesidePath; ToolCallItem turns that into an "open
-  // beside" control in the row's summary (floor §3.7). fileDocParams (the same
-  // presence check FileOpenBesideButton applies internally, kept there too as
-  // defense-in-depth) is hoisted HERE: ToolRow must never see a truthy
-  // trailing/trailingAfter for a path the button will end up rendering nothing
-  // for, or it builds a dead anchor-split wrapper for every out-of-cwd row
-  // (kata ledger #96).
+  // touches via descriptor.openBesidePath; fileBesideReference binds it to the
+  // served root that contains it, and ToolCallItem turns that into an "open
+  // beside" control (floor §3.7). The check is hoisted HERE so ToolRow never
+  // sees a truthy trailing/trailingAfter for a path the button renders nothing
+  // for, which would build a dead anchor-split wrapper (kata ledger #96).
   const openBesidePath = descriptor.openBesidePath?.(item);
   // cwd is snapshot-only ThreadModel state (fileOpenBeside.tsx's DECISION B),
   // stable for the pane's life. ONE by-ref subscription serves both readers:
@@ -183,13 +181,12 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
   // ToolSummaryContext further down, which shell's own descriptor uses to
   // strip a redundant "cd <cwd> && " prefix from its summary.
   const cwd = thread?.cwd;
-  const canOpenBeside = fileDocParams(openBesidePath, sessionRef, cwd) !== undefined;
-  // The openBesidePath re-check is what fileDocParams already required to
-  // return a value; stating it here narrows the type instead of asserting it,
-  // so the button's absPath needs no cast.
+  const served = { artifactsDir: thread?.artifactsDir, scratchDir: thread?.scratchDir };
+  const canOpenBeside = fileBesideReference(openBesidePath, cwd, served) !== undefined && sessionRef !== undefined;
+  // Re-check narrows the type rather than asserting it, so absPath needs no cast.
   const openBesideButton =
     canOpenBeside && openBesidePath !== undefined && sessionRef !== undefined ? (
-      <FileOpenBesideButton absPath={openBesidePath} sessionRef={sessionRef} cwd={cwd} />
+      <FileOpenBesideButton absPath={openBesidePath} sessionRef={sessionRef} cwd={cwd} served={served} />
     ) : null;
   // read_file (openBesideInline) quotes its path verbatim inside the summary,
   // so the control rides INLINE between the file name and the line range

@@ -29,7 +29,7 @@ import {
 import { DiffBlock } from "../../../../widgets";
 import type { ToolRenderProps } from "../toolRenderers";
 import { registerToolRenderer } from "../toolRenderers";
-import { EditFileBody, WriteFileBody } from "./bodies";
+import { EditFileBody, WriteFileSourceBody } from "./bodies";
 
 registerToolRenderer({
   match: "edit_file",
@@ -45,7 +45,7 @@ registerToolRenderer({
   icon: "edit",
   fold: "consequential",
   summary: writeFileSummary,
-  body: WriteFileBody,
+  body: WriteFileSourceBody,
   openBesidePath: filePathArg, // single-file write (floor §3.7)
 });
 

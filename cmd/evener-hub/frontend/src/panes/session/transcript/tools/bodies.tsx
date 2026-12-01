@@ -17,7 +17,9 @@ import {
   editBatchDiffText,
   editOperationsOf,
   filePathOf,
+  hasItemFailure,
   parseArgs,
+  str,
   tailFold,
   tailSlice,
 } from "@evener/appwire-client";
@@ -81,4 +83,15 @@ export function WriteFileBody({ item }: ToolRenderProps) {
   const output = item.output ?? "";
   if (output === "") return null;
   return <div>{output}</div>;
+}
+
+// WriteFileSourceBody renders the literal content a settled successful write_file
+// submitted (args.content): the wire carries no diff and the file may have
+// changed since. Missing content keeps the receipt body; pending/failed input is
+// never presented as saved source, and over-budget source clips visibly.
+export function WriteFileSourceBody({ item, live }: ToolRenderProps) {
+  const content = str(parseArgs(item.argumentsJSON), "content");
+  if (content === undefined || live || hasItemFailure(item)) return <WriteFileBody item={item} live={live} />;
+  if (content === "") return <div data-empty-source="">Empty file</div>;
+  return <CodeBlock text={clip(content, TOOL_BODY_MAX_CHARS)} copyText={content} copyLabel="Copy source" />;
 }
