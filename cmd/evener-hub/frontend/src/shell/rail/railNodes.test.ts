@@ -58,6 +58,7 @@ function watch(overrides: Partial<EvenerWatchInfo> = {}): EvenerWatchInfo {
   };
 }
 const closed = () => false;
+const noneUnread = () => false;
 // The archived builders' launch-host resolution needs the manifest's
 // sources; the cache-and-children tests below don't care about hosts, so
 // they pass the empty manifest shape.
@@ -132,7 +133,7 @@ test("a project's cached children rebuild when one of its rows flips unread", ()
   const unread = (candidate: RailSession) => candidate.ref === "root";
   const childOf = (nodes: ProjectRailNode[]) =>
     nodes[0]?.children.find((child): child is SessionRailNode => child.kind === "session");
-  const before = projectNodes([p], closed, undefined, closed);
+  const before = projectNodes([p], closed, undefined, noneUnread);
   const after = projectNodes([p], closed, undefined, unread);
   expect(childOf(before)?.unseen).toBeUndefined();
   expect(childOf(after)?.unseen).toBe(true);
