@@ -508,17 +508,32 @@ func (m *Manager) shouldAcceptNewHostKey(ctx context.Context, host hostreg.Host)
 	if !acceptNewHostKeyFromContext(ctx) {
 		return false
 	}
+	nativeLogFile, err := os.CreateTemp("", "evener-ssh-native-log-*")
+	if err != nil {
+		return false
+	}
+	nativeLogPath := nativeLogFile.Name()
+	_ = nativeLogFile.Close()
+	defer func() { _ = os.Remove(nativeLogPath) }()
+
 	// Query native `ssh -G` (no -F) first so OpenSSH's own user- and
 	// system-mode include resolution (including relative includes under
 	// /etc/ssh) preserves any effective policy other than "ask" (e.g.
-	// "true"/"yes", "no", "accept-new").
-	nativeOut, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, ""), nil)
+	// "true"/"yes", "no", "accept-new"), while recording every config file
+	// OpenSSH actually loaded.
+	nativeOut, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, "", nativeLogPath), nil)
 	if err != nil || sshConfigStrictHostKeyChecking(nativeOut) != "ask" {
 		return false
 	}
+	nativeLog, err := os.ReadFile(nativeLogPath)
+	if err != nil {
+		return false
+	}
+
 	// Distinguish OpenSSH's implicit default "ask" from an explicit
 	// `StrictHostKeyChecking ask` by placing a trailing `Match final all`
-	// fallback after the user and system configs.
+	// fallback after the user and system configs, and verify the fallback probe
+	// read every config file the native probe loaded.
 	cfgFile, err := os.CreateTemp("", "evener-ssh-config-*")
 	if err != nil {
 		return false
@@ -532,11 +547,24 @@ func (m *Manager) shouldAcceptNewHostKey(ctx context.Context, host hostreg.Host)
 	if err := cfgFile.Close(); err != nil {
 		return false
 	}
-	probeOut, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, cfgPath), nil)
+
+	probeLogFile, err := os.CreateTemp("", "evener-ssh-probe-log-*")
 	if err != nil {
 		return false
 	}
-	return sshConfigStrictHostKeyChecking(probeOut) == "accept-new"
+	probeLogPath := probeLogFile.Name()
+	_ = probeLogFile.Close()
+	defer func() { _ = os.Remove(probeLogPath) }()
+
+	probeOut, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, cfgPath, probeLogPath), nil)
+	if err != nil || sshConfigStrictHostKeyChecking(probeOut) != "accept-new" {
+		return false
+	}
+	probeLog, err := os.ReadFile(probeLogPath)
+	if err != nil {
+		return false
+	}
+	return sshConfigFilesCovered(sshConfigReadFiles(nativeLog), sshConfigReadFiles(probeLog))
 }
 
 func (m *Manager) runRemoteArgv(ctx context.Context, host hostreg.Host, remote string, argv []string) ([]byte, error) {

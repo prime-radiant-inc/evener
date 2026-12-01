@@ -372,18 +372,54 @@ func defaultSSHConfigProbePaths() []string {
 	return []string{userCfg, "/etc/ssh/ssh_config"}
 }
 
-// sshConfigDumpArgv builds the local-only `ssh ... -G [-F <cfg>] -- <dest>`
-// invocation used to inspect OpenSSH's effective per-host config without
-// dialing. An empty configPath queries OpenSSH's native user and system config
-// loading (preserving system-mode relative includes under /etc/ssh).
-func sshConfigDumpArgv(o Options, h hostreg.Host, configPath string) []string {
+// sshConfigDumpArgv builds the local-only
+// `ssh ... -G [-v -E <log>] [-F <cfg>] -- <dest>` invocation used to inspect
+// OpenSSH's effective per-host config without dialing. An empty configPath
+// queries OpenSSH's native user and system config loading (preserving
+// system-mode relative includes under /etc/ssh); logPath captures OpenSSH's
+// debug1 config-file load trace so the fallback probe can verify it evaluated
+// every file the native probe read.
+func sshConfigDumpArgv(o Options, h hostreg.Host, configPath, logPath string) []string {
 	argv := sshBaseArgv(o)
 	argv = append(argv, "-G")
+	if logPath != "" {
+		argv = append(argv, "-v", "-E", logPath)
+	}
 	if configPath != "" {
 		argv = append(argv, "-F", configPath)
 	}
 	argv = append(argv, sshIdentityArgv(h)...)
 	return append(argv, sshDest(h)...)
+}
+
+const sshReadingConfigPrefix = "debug1: Reading configuration data "
+
+// sshConfigReadFiles parses the set of configuration file paths OpenSSH logged
+// as read via `-v -E <log>`.
+func sshConfigReadFiles(logBytes []byte) map[string]struct{} {
+	files := map[string]struct{}{}
+	for line := range strings.SplitSeq(string(logBytes), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if path, ok := strings.CutPrefix(trimmed, sshReadingConfigPrefix); ok {
+			if path = strings.TrimSpace(path); path != "" {
+				files[path] = struct{}{}
+			}
+		}
+	}
+	return files
+}
+
+// sshConfigFilesCovered reports whether every config file in native was also
+// read by the fallback probe. Any missed file (for example a drop-in loaded via
+// a relative Include in /etc/ssh/ssh_config) causes this to return false so
+// Connect preserves the native policy rather than assuming unset.
+func sshConfigFilesCovered(native, probe map[string]struct{}) bool {
+	for path := range native {
+		if _, ok := probe[path]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // sshConfigStrictHostKeyChecking returns the lower-cased effective
