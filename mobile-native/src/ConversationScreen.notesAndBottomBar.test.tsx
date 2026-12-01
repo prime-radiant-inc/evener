@@ -707,7 +707,7 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 			hub.requests.filter(
 				(call) => call.method === "thread/resume" || call.method === "forceStop" || call.method.startsWith("turn/"),
 			);
-		await press(tree, "Reconnect harness");
+		await press(tree, "Resume harness");
 		expect(mutations()).toEqual([{ method: "thread/resume", params: { ref } }]);
 		expect(field(tree)).toBeUndefined();
 		Object.assign(served.evener, { resumeRequired: false, capabilities: CAPABILITIES });

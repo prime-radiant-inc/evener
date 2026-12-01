@@ -252,7 +252,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			return fmt.Errorf("check owner of session %s: %w", meta.ID, err)
 		}
 		if profile != "" {
-			return fmt.Errorf("session %s belongs to ACP harness %q; use Reconnect harness in the hub to continue it", meta.ID, profile)
+			return fmt.Errorf("session %s belongs to ACP harness %q; use Resume harness in the hub to continue it", meta.ID, profile)
 		}
 	}
 

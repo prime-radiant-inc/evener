@@ -5,9 +5,9 @@ import { allowFontScaling, useColors, useTextScale } from "../ui";
 
 const COPY = {
 	reconnectHarness: {
-		text: "Reconnect this harness before sending a message.",
-		button: "Reconnect harness",
-		busy: "Reconnecting…",
+		text: "You can read this conversation now. Resume the harness to send a message.",
+		button: "Resume harness",
+		busy: "Resuming…",
 	},
 	restartNeeded: {
 		text: "This session runs an older Evener. Restart it to pick up the hub's update.",

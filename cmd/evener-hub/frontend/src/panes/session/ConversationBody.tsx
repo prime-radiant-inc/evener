@@ -896,14 +896,14 @@ function HarnessReconnect({ sessionRef }: { sessionRef: string }) {
     try {
       await threadsStore.getState().reconnectHarness(sessionRef);
     } catch (error) {
-      toasts.push("error", sessionActionError("Reconnect failed", error));
+      toasts.push("error", sessionActionError("Could not resume harness", error));
     } finally {
       setPending(false);
     }
   };
   return (
     <Button data-testid="reconnect-harness" disabled={pending} onClick={() => void reconnect()}>
-      Reconnect harness
+      Resume harness
     </Button>
   );
 }
