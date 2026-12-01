@@ -451,7 +451,10 @@ function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: bo
   const response = activityDetailsThread(ref, {
     id: "sessionidentifier".repeat(12),
     ...(ref === "local:p0-s1" ? { name: "Tablet session" } : {}),
-    modelProvider: ref === "local:p0-s2" ? "anthropic/claude-sonnet-4-5" : `anthropic/${"modelidentifier".repeat(12)}`,
+    modelProvider:
+      ref === "local:p0-s2" || ref === "local:p0-s3"
+        ? "anthropic/claude-sonnet-4-5"
+        : `anthropic/${"modelidentifier".repeat(12)}`,
     cwd: `/work/${"directorysegment".repeat(12)}/session`,
     projectPath: "/work",
     gitInfo: {
@@ -467,7 +470,7 @@ function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: bo
       evener: {
         ...response.thread.evener,
         goal:
-          ref === "local:p0-s0" || ref === "local:p0-s2"
+          ref === "local:p0-s0" || ref === "local:p0-s2" || ref === "local:p0-s3"
             ? {
                 objective:
                   "Keep the hydrated hover card inside a short viewport while keeping title, status, and primary facts visible.\nConfirm bottom rows never clip off-screen.",
@@ -484,6 +487,13 @@ function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: bo
               reasoningEffortLevels: ["low", "medium", "high"],
               supportsReasoning: true,
               manager: true,
+            }
+          : {}),
+        ...(ref === "local:p0-s3"
+          ? {
+              reasoningEffort: "high",
+              reasoningEffortLevels: ["low", "medium", "high"],
+              supportsReasoning: true,
               // Both previews, long enough to wrap: the short-viewport card
               // has to keep them, and the rows below them, inside the
               // viewport it already trims other details for.
@@ -493,7 +503,7 @@ function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: bo
           : {}),
         capabilities: {
           ...response.thread.evener.capabilities,
-          sharedNotes: ref === "local:p0-s1" || ref === "local:p0-s2",
+          sharedNotes: ref === "local:p0-s1" || ref === "local:p0-s3",
         },
         sessionUrls: [
           {

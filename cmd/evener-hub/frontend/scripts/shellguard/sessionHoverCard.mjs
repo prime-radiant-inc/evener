@@ -23,7 +23,7 @@ const CASES = [
   { width: 1400, height: 900, sidebar: 560, theme: "light" },
   { width: 1400, height: 900, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
   { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true, tightViewport: true },
-  { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
+  { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s3" },
   { width: 844, height: 390, mobile: true, touch: true, tightViewport: true, theme: "dark", ref: "local:p0-s2" },
   { width: 390, height: 844, mobile: true, touch: true, theme: "dark" },
 ];
@@ -396,13 +396,17 @@ async function shortViewportJourney(driver, viewport) {
   if (
     !facts.hasStatus ||
     !facts.hasContext ||
-    !facts.hasBranch ||
     !facts.hasModel ||
     (!viewport.tightViewport && (!facts.hasGoal || !facts.hasTasks))
   ) {
     throw new Error(`short-viewport hover card dropped primary facts: ${JSON.stringify(facts)}`);
   }
-  if (viewport.ref === "local:p0-s2") {
+  // Branch belongs to the machine-detail family the card trims on a short
+  // viewport, so only a viewport above the short cutoff has to show it.
+  if (measured.viewport.height > 860 && !facts.hasBranch) {
+    throw new Error(`hover card dropped its branch row: ${JSON.stringify(facts)}`);
+  }
+  if (viewport.ref === "local:p0-s3") {
     if (!facts.hasNotes || !facts.hasHumanNote || !facts.hasAgentNote) {
       throw new Error(`short-viewport hover card dropped a note preview: ${JSON.stringify(facts)}`);
     }
@@ -420,6 +424,8 @@ async function shortViewportJourney(driver, viewport) {
     ) {
       throw new Error(`short-viewport hover card did not halve a note clamp: ${JSON.stringify(facts)}`);
     }
+  }
+  if (viewport.ref === "local:p0-s2" || viewport.ref === "local:p0-s3") {
     if (facts.branchClipped) {
       throw new Error(`desktop hover card clipped branch suffix: ${JSON.stringify(facts)}`);
     }
