@@ -34,6 +34,8 @@ env = ["ANTHROPIC_API_KEY"]
 
 A custom ID needs an explicit command. The same override works for a built-in ID (for OpenCode, include `args = ["acp"]`). The profile passes eligible path, home, XDG, temp, and locale settings; extra variables need an explicit name. `EVENER_*` variables stay out of the child environment. Protect the registry as executable configuration. Set up a dedicated OS account or isolation outside Evener if the harness should not see your normal workspace, home, network, or credentials. The bridge provides no default sandbox for the vendor process tree.
 
+New Session refuses to start a foreign harness when the host or project requires Evener’s sandbox. A project file cannot waive the host’s isolation setting. A saved network preference has no effect when the sandbox is off.
+
 To start a conversation from the web or phone, open a new session, select the workspace host and its registered harness, then choose the working directory. The hub starts the worker. To run the same worker directly from a terminal on that host, use the workspace as your current directory:
 
 ```sh
