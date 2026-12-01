@@ -51,6 +51,7 @@ type NativeStorage = MutationOutboxStorage<MutationAttachmentRef> &
 		listRecovery(targetRef: string): Promise<MutationRecoveryRecord<MutationAttachmentRef>[]>;
 		discardRecovery(clientMutationId: string, targetRef: string): Promise<boolean>;
 		discardUndelivered(clientMutationId: string, targetRef: string): Promise<boolean>;
+		cancelUnattempted(targetRef: string): void;
 		releaseCanceled(clientMutationId: string, targetRef: string, barrier: MutationStopBarrier): Promise<boolean>;
 		/** Moves a resumed session's waiting rows to its resolved identity and
 		 * returns the ids that moved. */
@@ -447,6 +448,11 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 		this.#notifyStorageChange([targetRef]);
 		if (discarded) void this.#dispatcher.dispatchTargets([targetRef]).catch(() => undefined);
 		return discarded;
+	}
+
+	cancelUnattempted(targetKey: string): void {
+		this.storage.cancelUnattempted(targetKey);
+		this.#notifyStorageChange([targetKey]);
 	}
 
 	// Send now on your own message a Stop held before it left the phone.
