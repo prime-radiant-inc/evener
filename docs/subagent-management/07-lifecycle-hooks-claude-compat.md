@@ -194,7 +194,7 @@ Existing event names remain; ordering is stable and tested. Steps for events eve
 4. Create the stable `dlg_...` delegate resource and child session so hook input can include stable child identity/session metadata. Delegate run generations are private and are not activation jobs or public `job_id` values.
 5. Run `SubagentStart` compatibility hooks from the parent's run-launch funnel, before the child model receives initial context.
 6. Run child turns.
-7. On completion, failure, exhaustion, cancellation, or close, run `SubagentStop` if configured.
+7. On completion, failure, exhaustion, cancellation, or close, run `SubagentStop` if configured. A generation a delegate's own job completion wakes is a continuation of a delegate that already stopped, so it runs the hook only when it produces an assistant turn, settles a report, or fails of its own.
 8. Finalize the private run outcome and the stable delegate aggregate/diagnostics.
 9. Emit the typed terminal delegate lifecycle attention event (`<delegate-notification delegate_id="dlg_...">`); do not emit shell `JOB_STARTED`/`JOB_FINISHED` records for the delegate.
 10. Release bounded readers/watchers in deterministic tested order. The delegate conversation remains available through its session `transcript_ref`.

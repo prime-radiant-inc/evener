@@ -2054,6 +2054,18 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 		steps              []func(llm.Request) llm.Response
 		stopAtDrain        bool
 		parkFinalization   bool
+		// driveLeftoverAttention provokes the survivor of its own completion:
+		// a completion row the generation leaves armed starts a successor
+		// generation at the next wake, whose SubagentStop would be a duplicate
+		// for a delegate that already settled its report. The harness drives it
+		// explicitly so the count is judged after that generation settles
+		// rather than racing the wake.
+		driveLeftoverAttention bool
+		// wantHookCount is the SubagentStop dispatch count the case expects; 0
+		// means 1. wantStdinLast, when set, is a substring of the last
+		// dispatch's stdin rather than the first's.
+		wantHookCount      int
+		wantStdinLast      string
 		wantFiredAtDrain   bool
 		wantStdinSubstring string
 		wantFinalReport    string
@@ -2118,9 +2130,10 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return quietYieldResponse("quiet-housekeeping", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 			},
-			wantFiredAtDrain:   true,
-			wantStdinSubstring: "PRE_DRAIN_ASSISTANT_PROOF",
-			wantFinalReport:    `"reported early"`,
+			driveLeftoverAttention: true,
+			wantFiredAtDrain:       true,
+			wantStdinSubstring:     "PRE_DRAIN_ASSISTANT_PROOF",
+			wantFinalReport:        `"reported early"`,
 		},
 		{
 			name:     "subtree_stop_during_quiet_drain_suppresses_hook",
@@ -2184,9 +2197,86 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return quietYieldResponse("quiet-keep-settled", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 			},
-			wantFiredAtDrain:   true,
-			wantStdinSubstring: "SETTLED_PRIMARY_PROOF",
-			wantFinalReport:    `"settled primary report"`,
+			driveLeftoverAttention: true,
+			wantFiredAtDrain:       true,
+			wantStdinSubstring:     "SETTLED_PRIMARY_PROOF",
+			wantFinalReport:        `"settled primary report"`,
+		},
+		{
+			// The successor a leftover row drives says something of its own, so
+			// its stop is a new one the hook must review even though the report
+			// it carries is unchanged.
+			name:     "successor_assistant_turn_fires_hook_again",
+			decision: `{}`,
+			steps: []func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
+				},
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+				},
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("POST_WAKE_ASSISTANT_PROOF", "report-2", `{"message":"reported early"}`)
+				},
+				func(llm.Request) llm.Response {
+					return quietYieldResponse("quiet-after-wake", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+				},
+			},
+			driveLeftoverAttention: true,
+			wantFiredAtDrain:       true,
+			wantHookCount:          2,
+			wantStdinSubstring:     "PRE_DRAIN_ASSISTANT_PROOF",
+			wantStdinLast:          "POST_WAKE_ASSISTANT_PROOF",
+			wantFinalReport:        `"reported early"`,
+		},
+		{
+			// The successor settles a report whose text the delegate already
+			// sent. It is still a report of its own, so the stop is reviewed:
+			// the harness compares report identity, not text.
+			name:     "successor_repeats_report_text_fires_hook_again",
+			decision: `{}`,
+			steps: []func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
+				},
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+				},
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(rawCommunicateCall("report-2", `{"message":"reported early"}`))
+				},
+			},
+			driveLeftoverAttention: true,
+			wantFiredAtDrain:       true,
+			wantHookCount:          2,
+			wantStdinSubstring:     "PRE_DRAIN_ASSISTANT_PROOF",
+			wantStdinLast:          `"reason":"complete"`,
+			wantFinalReport:        `"reported early"`,
+		},
+		{
+			// The successor says something without settling a report. The stop
+			// carries that new assistant turn, so it is still reviewed.
+			name:     "successor_assistant_turn_without_report_fires_hook_again",
+			decision: `{}`,
+			steps: []func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
+				},
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+				},
+				func(llm.Request) llm.Response {
+					res := quietYieldResponse("quiet-after-wake", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					res.Message.Content = append([]llm.ContentPart{{Kind: llm.ContentText, Text: "POST_WAKE_ASSISTANT_PROOF"}}, res.Message.Content...)
+					return res
+				},
+			},
+			driveLeftoverAttention: true,
+			wantFiredAtDrain:       true,
+			wantHookCount:          2,
+			wantStdinSubstring:     "PRE_DRAIN_ASSISTANT_PROOF",
+			wantStdinLast:          "POST_WAKE_ASSISTANT_PROOF",
+			wantFinalReport:        `"reported early"`,
 		},
 		{
 			name:            "steer_during_post_drain_subagent_stop_preserves_drain_report",
@@ -2353,6 +2443,24 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("delegate did not finish after releasing background job")
 			}
+			if tc.driveLeftoverAttention {
+				// The pre-drain report leaves the finished job's completion row
+				// armed. The generation that owns it runs the turn that presents
+				// it, so this drive starts no successor; a row left behind starts
+				// one, whose SubagentStop is counted below.
+				parent.driveChildIfNotStopGated(child)
+				child.mu.Lock()
+				next := child.done
+				child.mu.Unlock()
+				if next == runDone {
+					t.Fatal("leftover attention row drove no successor generation")
+				}
+				select {
+				case <-next:
+				case <-ctx.Done():
+					t.Fatal("successor generation did not finish")
+				}
+			}
 			if tc.stopAtDrain {
 				if raw, readErr := os.ReadFile(hookLog); readErr == nil {
 					t.Fatalf("stopped quiet-parked generation ran SubagentStop: %q", raw)
@@ -2366,12 +2474,19 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read SubagentStop stdin log: %v", err)
 			}
+			wantHookCount := tc.wantHookCount
+			if wantHookCount == 0 {
+				wantHookCount = 1
+			}
 			lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
-			if len(lines) != 1 {
-				t.Fatalf("SubagentStop invocation count = %d, want 1:\n%s", len(lines), rawLog)
+			if len(lines) != wantHookCount {
+				t.Fatalf("SubagentStop invocation count = %d, want %d:\n%s", len(lines), wantHookCount, rawLog)
 			}
 			if !strings.Contains(lines[0], tc.wantStdinSubstring) {
 				t.Fatalf("SubagentStop stdin = %s, want substring %q", lines[0], tc.wantStdinSubstring)
+			}
+			if tc.wantStdinLast != "" && !strings.Contains(lines[len(lines)-1], tc.wantStdinLast) {
+				t.Fatalf("last SubagentStop stdin = %s, want substring %q", lines[len(lines)-1], tc.wantStdinLast)
 			}
 			packet := loadDelegateTerminalPacket(t, parent, result.DelegateID)
 			if packet.Kind != delegatestore.PacketReported || string(packet.Message) != tc.wantFinalReport {

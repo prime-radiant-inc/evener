@@ -911,6 +911,11 @@ type Session struct {
 	// accepted. Unlike comm it survives the next input's reset, so a drain
 	// can restore the report that input erased.
 	latestReport communicateResult
+	// reportSettleSeq counts the reports that reached latestReport. A
+	// generation records it on entry to tell its own report from the one it
+	// inherited; text alone cannot, because two reports can say the same
+	// thing. Guarded by s.mu.
+	reportSettleSeq uint64
 	// restBeforeInput is the resting state the session had when the current
 	// input started, read only by finishNotificationNoop: a notification wake
 	// that turns out to have nothing to deliver runs no turn, so it settles
@@ -3171,6 +3176,21 @@ func (s *Session) communicatedUnblockedLocked() bool {
 	return s.comm.isUnblocked()
 }
 
+// delegateReportMark identifies the report a session had settled when a
+// generation started: whether one existed, and which one.
+type delegateReportMark struct {
+	settled bool
+	seq     uint64
+}
+
+// settledReportMark identifies the most recent terminal communicate this
+// session settled. A generation that settles a report of its own moves it.
+func (s *Session) settledReportMark() delegateReportMark {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return delegateReportMark{settled: s.latestReport.hasAccepted(), seq: s.reportSettleSeq}
+}
+
 func (s *Session) communicatedUnblocked() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3238,6 +3258,7 @@ func (s *Session) settleCommunicateBoundary(replacement *string) bool {
 	s.comm.roundQuiet = false
 	s.comm.stopPendingCallID = ""
 	s.latestReport = s.comm
+	s.reportSettleSeq++
 	return wasPending
 }
 
@@ -3284,6 +3305,7 @@ func (s *Session) acceptCommunicateTerminal(ctx context.Context, message, reply,
 		s.comm.stopPendingCallID = callIDFromContext(ctx)
 	} else {
 		s.latestReport = s.comm
+		s.reportSettleSeq++
 	}
 	s.mu.Unlock()
 	if !stopPending {
