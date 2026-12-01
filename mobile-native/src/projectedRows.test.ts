@@ -430,6 +430,23 @@ describe("projectedRow — item entries", () => {
 		expect(tasks("shell")).not.toHaveProperty("detail.tasks");
 	});
 
+	// A housekeeping call's decision, carried on its detail so a run's line
+	// reads what the step's own line read (the same words layer), including a
+	// row whose call's arguments were not retained.
+	it("carries what a housekeeping call did", () => {
+		const detailOf = (overrides: Partial<ItemModel> & { toolName: string }) =>
+			activityDetail(item({ type: "commandExecution", ...overrides }));
+		expect(detailOf({ toolName: "notes_agent_set", raw: { agentNote: "" } }).action).toBe("cleared its note");
+		expect(
+			detailOf({ toolName: "notes_agent_set", argumentsJSON: JSON.stringify({ note: "Drain first." }) }).action,
+		).toBe("updated its note");
+		// The issue's first case: a wrong-typed note cleared nothing.
+		expect(detailOf({ toolName: "notes_agent_set", argumentsJSON: JSON.stringify({ note: 42 }) }).action).toBe(
+			"updated its note",
+		);
+		expect(detailOf({ toolName: "shell" }).action).toBeUndefined();
+	});
+
 	it("falls back to the description, then Tool, for a tool's label", () => {
 		expect(projectedRow(itemEntry(item({ type: "commandExecution", description: " List " })))).toMatchObject({
 			label: "List",
