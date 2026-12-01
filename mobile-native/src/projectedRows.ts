@@ -76,6 +76,7 @@ import {
 	toolStepWords,
 	housekeepingAction,
 	agentNoteBody,
+	statedIntentOf,
 	warningWords,
 } from "@evener/appwire-client";
 import type {
@@ -668,7 +669,7 @@ function reasoningText(it: ItemModel): string {
 // description that is only whitespace falls through to the next candidate —
 // never rendering a blank or whitespace label.
 function toolLabel(it: ItemModel): string {
-	return it.toolName?.trim() || it.description?.trim() || "Tool";
+	return it.toolName?.trim() || (statedIntentOf(it) ?? "Tool");
 }
 
 function activityState(it: ItemModel, turnStatus: string | undefined): ActivityState {
@@ -678,7 +679,7 @@ function activityState(it: ItemModel, turnStatus: string | undefined): ActivityS
 }
 
 function activityDescription(it: ItemModel): string | undefined {
-	if (it.description?.trim() || !isAskUser(it)) return it.description;
+	if (statedIntentOf(it) !== undefined || !isAskUser(it)) return it.description;
 	const questions = parseAskUserQuestions(it);
 	if (!questions) return it.description;
 	return `Questions: ${questions
