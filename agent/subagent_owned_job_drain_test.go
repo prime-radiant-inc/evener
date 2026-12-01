@@ -2453,7 +2453,7 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 				// Retry under the test clock until the row that is left behind
 				// actually drives a generation.
 				var next chan struct{}
-				for attempt := 0; attempt < 100; attempt++ {
+				for range 100 {
 					parent.driveChildIfNotStopGated(child)
 					child.mu.Lock()
 					next = child.done
