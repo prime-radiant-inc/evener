@@ -20,19 +20,21 @@
 // tier, and age - without permanent visual noise.
 //
 // CLASS.actions (RailRow.module.css) is what makes the "..." trigger (and a
-// project row's "+") quiet: transparent/borderless by default, revealed only
-// on row hover/focus, matching the design bar (Linear/VS Code-quality
-// sidebar - quiet, hover-revealed, zero layout shift) instead of a
-// permanently-visible bordered button on every row. It lives in the shared
+// project row's "+") quiet: transparent and borderless by default, and
+// revealed by row hover or focus so the rail reads as the dense, quiet
+// Linear/VS Code-quality sidebar the design bar asks for instead of every
+// row showing a permanently-loud bordered button. A flat (Three-lines)
+// session row is the exception: its menu stays visible at rest, matching
+// the phone drawer, while staying quiet. The action lives in the shared
 // .rightSlot grid cell with the row's right-slot occupant (timestamp /
-// "Not started"), so revealing it covers the occupant instead of
-// narrowing the title column with a reserved slot of its own - and the
-// trailing disclosure chevron, which lives in .textCol left of the slot,
-// stays layout-disjoint from the menu at every width. See
+// "Not started", where the row has one), so revealing it covers the
+// occupant instead of narrowing the title column with a reserved slot of
+// its own - and the trailing disclosure chevron, which lives in .textCol
+// left of the slot, stays layout-disjoint from the menu at every width. See
 // RailRow.module.css's own comment on .rightSlot for the exact selectors
-// (row hover, treeitem focus, open-menu, and the <900px touch fallback that
-// keeps the actions visible beside the occupant - in flow, not stacked -
-// with no hover to reveal them).
+// (row hover, treeitem focus, open-menu, the flat-row exception, and the
+// <900px touch fallback that keeps the actions visible beside the
+// occupant - in flow, not stacked - with no hover to reveal them).
 
 import type { NavigationSessionSummary } from "@evener/appwire-client";
 import {
@@ -1040,7 +1042,8 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
         />
       }
       below={stacked ? null : detail}
-      // The timestamp shares its slot with hover actions.
+      // The timestamp shares its slot with the actions menu; a flat row
+      // renders no timestamp here and keeps the menu visible.
       right={
         <span className={CLASS.rightSlot}>
           {!flat && <span className={CLASS.meta}>{dormant ?? <RailAge updatedAt={session.updated_at} />}</span>}

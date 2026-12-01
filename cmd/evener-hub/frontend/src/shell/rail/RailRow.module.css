@@ -49,27 +49,30 @@
 }
 
 /* The right slot: ONE grid cell shared by the slot's occupant (the relative
- * timestamp or "Not started") and the row's
- * hover-revealed actions menu (a session row's "..." trigger, a project
- * row's "+"/"..." pair). Both children occupy the same grid area, so the
- * slot's width is the WIDER of the two - the menu borrows the timestamp's
- * space instead of claiming a slot beside it, which is what used to narrow
- * every row's title column by the menu's full width at rest as much as on
- * hover (2026-08 sidebar UX rework: the occupant's space was already there;
- * the menu now shares it rather than adding to it).
+ * timestamp or "Not started") and the row's actions menu (a session row's
+ * "..." trigger, a project row's "+"/"..." pair) - hover-revealed on
+ * compact and project rows, always visible on a flat (Three-lines) session
+ * row. Both children occupy the same grid area, so the slot's width is the
+ * WIDER of the two - the menu borrows the timestamp's space instead of
+ * claiming a slot beside it, which is what used to narrow every row's title
+ * column by the menu's full width at rest as much as on hover (2026-08
+ * sidebar UX rework: the occupant's space was already there; the menu now
+ * shares it rather than adding to it).
  *
  * At rest the occupant shows and .actions is opacity: 0 AND visibility:
  * hidden - visibility, not opacity alone, because opacity never disables
  * hit-testing (the invisible overlay of issue #196 ate clicks through it).
  * On reveal - row hover, treeitem focus, or the row's own menu held open -
- * the two flip: the menu covers the timestamp. The trailing disclosure
- * chevron lives in .textCol, LEFT of this slot, and the slot is a real
- * in-flow flex item, so flexbox reserves its width in every state and the
- * chevron can never be laid out, or hit-tested, underneath the revealed
- * menu at any rail width - the structural guarantee the issue #196 rework
- * established, kept. layoutguard's rail-row-chevron-actions-overlap case
- * pins all of it: disjoint boxes in both states, per-state hit-testing, and
- * the slot never wider than max(occupant, actions). */
+ * the two flip: the menu covers the timestamp. A flat session row renders
+ * no occupant here and keeps the menu visible instead, with its age in the
+ * title's own metadata line. The trailing disclosure chevron lives in
+ * .textCol, LEFT of this slot, and the slot is a real in-flow flex item, so
+ * flexbox reserves its width in every state and the chevron can never be
+ * laid out, or hit-tested, underneath the revealed menu at any rail width -
+ * the structural guarantee the issue #196 rework established, kept.
+ * layoutguard's rail-row-chevron-actions-overlap case pins all of it:
+ * disjoint boxes in both states, per-state hit-testing, and the slot never
+ * wider than max(occupant, actions). */
 .rightSlot {
   display: grid;
   align-items: center;
@@ -83,8 +86,9 @@
 }
 
 /* The slot's occupant at rest: the age (or "Not started"). It sits in the same
- * shared grid cell as the hover actions instead of claiming a slot of its own
- * that would narrow the title column. */
+ * shared grid cell as the actions menu instead of claiming a slot of its own
+ * that would narrow the title column. Flat session rows render no occupant
+ * here; their age lives in the title's metadata line. */
 .meta {
   display: inline-flex;
   align-items: center;
