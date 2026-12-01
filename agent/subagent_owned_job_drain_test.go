@@ -2310,6 +2310,45 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			wantFinalReport: `"reported early"`,
 		},
 		{
+			// Commentary the generation already spoke survives a Stop block on a
+			// later, tool-only report: the veto discards that turn's draft, not
+			// the prose the hook never reviewed.
+			name:     "successor_commentary_survives_vetoed_tool_only_ack",
+			decision: `{}`,
+			childStopDecisions: []string{
+				`{}`,
+				`{"decision":"block","reason":"keep looking at the job"}`,
+			},
+			steps: []func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
+				},
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+				},
+				// The wake inspects the finished job and says what it sees.
+				func(llm.Request) llm.Response {
+					res := agenttest.ToolCallResponse(llm.ToolCallData{ID: "peek", Name: "job_list", Arguments: json.RawMessage(`{}`)})
+					res.Message.Content = append([]llm.ContentPart{{Kind: llm.ContentText, Text: "POST_WAKE_COMMENTARY"}}, res.Message.Content...)
+					return res
+				},
+				// A tool-only report Stop blocks, then a quiet yield: the blocked
+				// turn carried no text, so the commentary is still unreviewed.
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("", "blocked-report", `{"message":"checking the job"}`)
+				},
+				func(llm.Request) llm.Response {
+					return quietYieldResponse("quiet-after-block", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+				},
+			},
+			driveLeftoverAttention: true,
+			wantFiredAtDrain:       true,
+			wantHookCount:          2,
+			wantStdinSubstring:     "PRE_DRAIN_ASSISTANT_PROOF",
+			wantStdinLast:          `"reason":"complete"`,
+			wantFinalReport:        `"reported early"`,
+		},
+		{
 			// The wake re-sends the same short status text with no new report.
 			// It spoke, so the stop is reviewed.
 			name:     "successor_repeats_status_text_fires_hook",

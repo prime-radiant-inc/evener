@@ -912,9 +912,13 @@ type Session struct {
 	// can restore the report that input erased.
 	latestReport communicateResult
 	// runProse is this generation's own prose signal: set when an assistant
-	// turn carrying text is appended, cleared when a reply Stop hook vetoes it.
-	// Guarded by s.mu.
+	// turn carrying text is appended, taken back when a reply Stop hook vetoes
+	// that turn. Guarded by s.mu.
 	runProse bool
+	// proseBeforeTurn is what runProse was before the appended assistant turn
+	// added its text, so a veto takes back only the turn it discarded and not
+	// commentary from an earlier round of the same generation. Guarded by s.mu.
+	proseBeforeTurn bool
 	// restBeforeInput is the resting state the session had when the current
 	// input started, read only by finishNotificationNoop: a notification wake
 	// that turns out to have nothing to deliver runs no turn, so it settles
@@ -3188,6 +3192,7 @@ func (s *Session) hasSettledReport() bool {
 func (s *Session) beginProseTracking() {
 	s.mu.Lock()
 	s.runProse = false
+	s.proseBeforeTurn = false
 	s.mu.Unlock()
 }
 
@@ -3201,10 +3206,12 @@ func (s *Session) spokeInRun() bool {
 }
 
 // markReplyVetoed records that a Stop hook replaced the newest assistant
-// turn's reply, so the prose it carried was never this generation's stop.
+// turn's reply, so the prose it carried was never this generation's stop. Only
+// that turn is taken back: a generation that spoke in an earlier round still
+// spoke, and a turn with no text of its own vetoes nothing.
 func (s *Session) markReplyVetoed() {
 	s.mu.Lock()
-	s.runProse = false
+	s.runProse = s.proseBeforeTurn
 	s.mu.Unlock()
 }
 
@@ -4146,6 +4153,7 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 			func() error { return s.writeTranscriptDeferredLocked(t) },
 			func() {
 				s.history = append(s.history, t)
+				s.proseBeforeTurn = s.runProse
 				if t.Message.Text() != "" {
 					s.runProse = true
 				}
