@@ -3,6 +3,7 @@ import type {
   ThreadItem,
   ThreadModel,
   ThreadReadResponse,
+  ThreadTurnsListResponse,
   TranscriptProjection,
   TurnModel,
 } from "@evener/appwire-client";
@@ -3422,22 +3423,21 @@ describe("outline midpoint prefetch", () => {
     } as ThreadReadResponse;
   }
 
-  function olderRead(): ThreadReadResponse {
+  function olderRead(): ThreadTurnsListResponse {
     return {
-      thread: testThread(REF, {
-        turns: [
-          {
-            id: "turn_0",
-            status: "completed",
-            itemsView: "outline",
-            items: [outlineItem("item_older", "turn_0", 1)],
-          },
-        ],
-      }),
+      data: [
+        {
+          id: "turn_0",
+          version: 1,
+          status: "completed",
+          itemsView: "outline",
+          items: [outlineItem("item_older", "turn_0", 1)],
+        },
+      ],
       bootGeneration: "1",
       epoch: 1,
       snapshot: { incarnation: "inc-1", length: 40 },
-    } as ThreadReadResponse;
+    } as ThreadTurnsListResponse;
   }
 
   test("scrolling past the midpoint asks for the next older outline chunk once", async () => {
@@ -3447,8 +3447,8 @@ describe("outline midpoint prefetch", () => {
       rowHeights: Array.from({ length: 24 }, () => 5000),
     }));
     try {
-      const reads: Array<{ fetchCursor?: string; itemsView?: string }> = [];
-      let resolveOlder: ((value: ThreadReadResponse) => void) | undefined;
+      const reads: Array<{ cursor?: string; itemsView?: string }> = [];
+      let resolveOlder: ((value: ThreadTurnsListResponse) => void) | undefined;
       connectReadyFakeClient((fake) => {
         fake.scriptHandshake({
           serverInfo: { name: "outline-fake", version: "0.0.0" },
@@ -3470,15 +3470,16 @@ describe("outline midpoint prefetch", () => {
             historyOutlineV1: true,
           },
         } as never);
-        fake.on("thread/read", (params) => {
-          const read = params as { fetchCursor?: string; itemsView?: string };
-          reads.push(read);
-          if (read.fetchCursor === "cursor-1") {
-            return new Promise<ThreadReadResponse>((resolve) => {
+        fake.on("thread/read", () => initialRead());
+        fake.on("thread/turns/list", (params) => {
+          const page = params as { cursor?: string; itemsView?: string };
+          reads.push(page);
+          if (page.cursor === "cursor-1") {
+            return new Promise<ThreadTurnsListResponse>((resolve) => {
               resolveOlder = resolve;
             });
           }
-          return initialRead();
+          return olderRead();
         });
       });
       await threadsStore.getState().ensureThread(REF);
@@ -3499,21 +3500,21 @@ describe("outline midpoint prefetch", () => {
       const port = listRef.current?.getScrollElement();
       if (!port) throw new Error("the transcript port did not mount");
       // The first paint has not scrolled: no page is requested.
-      expect(reads.some((read) => read.fetchCursor === "cursor-1")).toBe(false);
+      expect(reads.some((read) => read.cursor === "cursor-1")).toBe(false);
       await act(async () => {
         port.scrollTop = port.scrollHeight - port.clientHeight;
         fireEvent.scroll(port);
       });
       await act(async () => external.notify());
-      expect(reads.some((read) => read.fetchCursor === "cursor-1")).toBe(false);
+      expect(reads.some((read) => read.cursor === "cursor-1")).toBe(false);
 
       await act(async () => {
         port.scrollTop = 1;
         fireEvent.scroll(port);
       });
       await act(async () => external.notify());
-      await waitFor(() => expect(reads.some((read) => read.fetchCursor === "cursor-1")).toBe(true));
-      const asked = reads.filter((read) => read.fetchCursor === "cursor-1");
+      await waitFor(() => expect(reads.some((read) => read.cursor === "cursor-1")).toBe(true));
+      const asked = reads.filter((read) => read.cursor === "cursor-1");
       expect(asked[0]?.itemsView).toBe("outline");
 
       // Crossing the same chunk's midpoint again while the page is in flight
@@ -3528,7 +3529,7 @@ describe("outline midpoint prefetch", () => {
         fireEvent.scroll(port);
       });
       await act(async () => external.notify());
-      expect(reads.filter((read) => read.fetchCursor === "cursor-1")).toHaveLength(1);
+      expect(reads.filter((read) => read.cursor === "cursor-1")).toHaveLength(1);
 
       await act(async () => resolveOlder?.(olderRead()));
     } finally {
