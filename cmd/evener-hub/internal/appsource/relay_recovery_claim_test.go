@@ -95,10 +95,7 @@ func TestFailedRelayReadStartsRecoveryAfterAnEmptyPlanPass(t *testing.T) {
 	}
 
 	// A pass runs and plans nothing, retiring before the read records anything.
-	withRelaySessionLock(session, func() {
-		session.recovering = true
-	})
-	session.recoverCanonicalFeed()
+	<-startRecoveryForTest(session)
 	var recovering bool
 	withRelaySessionLock(session, func() {
 		recovering = session.recovering
