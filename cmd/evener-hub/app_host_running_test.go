@@ -124,11 +124,20 @@ func TestHostRunningSelfReportsLaunchAndRestartState(t *testing.T) {
 	}
 
 	previousPath := hubLaunchEntrypoint
-	hubLaunchEntrypoint = launch
-	t.Cleanup(func() { hubLaunchEntrypoint = previousPath })
+	previousResolved := hubLaunchResolvedPath
+	previousShare := hubLaunchShareBinDir
+	previousSHA := hubLaunchBinarySHA256
 	previousLaunchErr := errHubLaunchEntrypoint
-	errHubLaunchEntrypoint = nil
-	t.Cleanup(func() { errHubLaunchEntrypoint = previousLaunchErr })
+	t.Cleanup(func() {
+		hubLaunchEntrypoint = previousPath
+		hubLaunchResolvedPath = previousResolved
+		hubLaunchShareBinDir = previousShare
+		hubLaunchBinarySHA256 = previousSHA
+		errHubLaunchEntrypoint = previousLaunchErr
+	})
+	if err := recordHubLaunchEntrypoint([]string{launch, "hub"}, func() (string, error) { return managed, nil }); err != nil {
+		t.Fatalf("recordHubLaunchEntrypoint: %v", err)
+	}
 	previousSupported := hubRestartSupported
 	hubRestartSupported = func() bool { return true }
 	t.Cleanup(func() { hubRestartSupported = previousSupported })
@@ -152,6 +161,33 @@ func TestHostRunningSelfReportsLaunchAndRestartState(t *testing.T) {
 	}
 	if !response.RestartSupported {
 		t.Fatal("a hub with a usable restart path reported restartSupported false")
+	}
+
+	// Repointing the launch symlink to a second installation while this hub
+	// stays running must keep reporting the original startup backing executable
+	// so Plan detects the live path drift instead of treating the new target as
+	// the running process.
+	otherBin := filepath.Join(t.TempDir(), "evener")
+	if err := os.WriteFile(otherBin, []byte("#!/bin/sh\n# second install\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(launch); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherBin, launch); err != nil {
+		t.Fatal(err)
+	}
+	afterRepoint, err := m.HostRunning(bridgeCtx(), appwire.HostRunningParams{
+		FencingEpoch: appwire.FencingEpoch{BootID: "boot-1", OpSeq: 2},
+	})
+	if err != nil {
+		t.Fatalf("HostRunning after symlink repoint: %v", err)
+	}
+	if afterRepoint.LaunchPath != launch {
+		t.Fatalf("after repoint launchPath = %q, want %q", afterRepoint.LaunchPath, launch)
+	}
+	if afterRepoint.ResolvedLaunchPath != managed {
+		t.Fatalf("after repoint resolvedLaunchPath = %q, want original startup backing %q (not %q)", afterRepoint.ResolvedLaunchPath, managed, otherBin)
 	}
 }
 

@@ -57,6 +57,7 @@ func setBuild(t *testing.T, sha, channel string) {
 	// The launch path and its install layout are process state; a test that
 	// ran runMain must not leave them behind for a check or restart test.
 	hubLaunchEntrypoint = ""
+	hubLaunchResolvedPath = ""
 	errHubLaunchEntrypoint = nil
 	hubLaunchShareBinDir = ""
 	hubLaunchBinarySHA256 = ""

@@ -116,7 +116,9 @@ func (m *hubHostManager) HostRunning(ctx context.Context, params appwire.HostRun
 		LaunchPath:       hubLaunchEntrypoint,
 		RestartSupported: hubRestartUsable(),
 	}
-	if hubLaunchEntrypoint != "" {
+	if hubLaunchResolvedPath != "" {
+		response.ResolvedLaunchPath = hubLaunchResolvedPath
+	} else if hubLaunchEntrypoint != "" {
 		if resolved, err := filepath.EvalSymlinks(hubLaunchEntrypoint); err == nil {
 			response.ResolvedLaunchPath = resolved
 		}

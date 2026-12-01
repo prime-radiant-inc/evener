@@ -4077,3 +4077,57 @@ func TestLegacySSHUpgradePlanAndDeploy(t *testing.T) {
 		}
 	})
 }
+
+func TestDeployDay1OlderHubPreservesTokenRunningLaunchPath(t *testing.T) {
+	entry := deployTestHost()
+	entry.EvenerPath = ""
+	configPath := deployTestConfigPath(t, entry)
+	before := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
+	after := before.Add(time.Minute)
+	var pushedTarget string
+	m, store, _ := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
+		// Simulate a Day-1 older remote hub (v0.3.34) whose evener/host/running
+		// probe omits LaunchPath and ResolvedLaunchPath during Plan and pre-deploy
+		// revalidation, then comes back after restart on the controller's revision.
+		probe: probeScript(t,
+			hubcore.HostRuntimeProbe{Version: "v0.3.34", RunningHealthy: true, ProcessStartTime: &before},
+			hubcore.HostRuntimeProbe{Version: "v0.3.34", RunningHealthy: true, ProcessStartTime: &before},
+			hubcore.HostRuntimeProbe{Version: buildinfo.Version(), RunningHealthy: true, ProcessStartTime: &after, LaunchPath: "/opt/custom/bin/evener", RestartSupported: true},
+		),
+		restart: func(_ context.Context, _ hostreg.Host, _ sshconn.Preflight) error {
+			return nil
+		},
+	})
+	m.cfg.deployHostWithSpec = func(_ context.Context, _ hostreg.Host, facts sshconn.Preflight, _ bool, _ func() error, _ *sshconn.DeploymentJournal, spec sshconn.DeployTargetSpec) (string, sshconn.Preflight, error) {
+		pushedTarget = spec.TargetPath
+		facts.Version = buildinfo.Version()
+		return spec.TargetPath, facts, nil
+	}
+	m.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, _, _ string) (string, string, error) {
+		return "/opt/custom/bin/evener", "/opt/custom/share/evener/bin/evener", nil
+	}
+
+	planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+	if err != nil || planned.HostPlanPlanned == nil {
+		t.Fatalf("Plan = (%+v, %v), want planned", planned, err)
+	}
+	if planned.Plan.TargetPath != "/opt/custom/bin/evener" {
+		t.Fatalf("Plan.TargetPath = %q, want /opt/custom/bin/evener", planned.Plan.TargetPath)
+	}
+
+	resp, err := m.Deploy(context.Background(), appwire.HostDeployParams{
+		Name:        entry.Name,
+		Token:       planned.Token,
+		OperationID: "op-day1-running-launch-path",
+	})
+	if err != nil {
+		t.Fatalf("Deploy admission = %v, want nil (token.RunningLaunchPath must keep revalidateUnderGate matching)", err)
+	}
+	rec := waitOperationState(t, store, resp.ID, hostops.StateComplete)
+	if rec.Result == nil || !rec.Result.OK {
+		t.Fatalf("Deploy result = %+v, want OK", rec.Result)
+	}
+	if pushedTarget != "/opt/custom/bin/evener" {
+		t.Fatalf("deploy target = %q, want /opt/custom/bin/evener", pushedTarget)
+	}
+}

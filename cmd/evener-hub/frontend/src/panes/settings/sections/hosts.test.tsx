@@ -4127,3 +4127,86 @@ test("update-controller heal keeps Update this hub and installs latest when an o
   await waitFor(() => expect(rpcOrder).toEqual(["check", "upgrade", "restart"]));
   act(() => resetHubUpdateStoreForTests());
 });
+
+test("Deploy dialog surfaces target-path-mismatch with Adopt running path heal that updates, connects, and re-plans", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let adoptedPath: string | undefined;
+  let planCount = 0;
+
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({
+        name: "m5max",
+        address: "m5max.ts.net",
+        evenerPath: adoptedPath ?? "/opt/old/evener",
+        attached: true,
+        generation: adoptedPath ? 2 : 1,
+        incarnationId: "inc-1",
+      }),
+    ],
+  }));
+  fake.on("evener/host/plan", () => {
+    planCount += 1;
+    if (!adoptedPath) {
+      return {
+        outcome: "no-token",
+        terminal: false,
+        staleFacts: {
+          attached: true,
+          reason: "target-path-mismatch",
+          message:
+            'host "m5max" is running a hub from "/Users/jesse/.local/bin/evener", but its configured evener_path is "/opt/old/evener"',
+        },
+        diagnostic: {
+          code: "evener-path-mismatch",
+          summary:
+            'host "m5max" is running a hub from "/Users/jesse/.local/bin/evener", but its configured evener_path is "/opt/old/evener"',
+          heal: { kind: "adopt-running-path", targetPath: "/Users/jesse/.local/bin/evener" },
+        },
+      };
+    }
+    return {
+      outcome: "planned",
+      token: "tok-after-adopt",
+      plan: planFixture({
+        host: "m5max",
+        generation: 2,
+        targetPath: adoptedPath,
+        strategy: "remote-installer",
+        targetRevision: "0.4.0",
+        channel: "release",
+      }),
+    };
+  });
+  fake.on("evener/host/update", (params) => {
+    adoptedPath = params.entry.evenerPath;
+    return {
+      outcome: "committed",
+      host: row({
+        name: "m5max",
+        address: "m5max.ts.net",
+        evenerPath: adoptedPath,
+        attached: false,
+        generation: 2,
+        incarnationId: "inc-1",
+      }),
+    };
+  });
+  fake.on("evener/host/attach", () => ({ attached: true, host: "m5max" }));
+
+  render(<HostsSection sectionId="hosts" />);
+  const sheet = await openHost("m5max");
+  await user.click(within(sheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy m5max" });
+
+  const adoptBtn = await within(dialog).findByRole("button", { name: "Adopt running path" });
+  await user.click(adoptBtn);
+
+  await waitFor(() => expect(adoptedPath).toBe("/Users/jesse/.local/bin/evener"));
+  await waitFor(() => expect(planCount).toBe(2));
+  await waitFor(() => {
+    const deployBtn = within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement;
+    expect(deployBtn.disabled).toBe(false);
+  });
+});

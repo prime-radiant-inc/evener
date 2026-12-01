@@ -26,7 +26,12 @@ type HostPlanFacts struct {
 	Version     string
 	Protocol    string
 	LaunchFlags []string
-	CapturedAt  time.Time
+	// EvenerPath is the working executable preflight actually probed (which may
+	// be the installer default discovered when the configured evener_path was
+	// removed). It is advisory for read-only endpoint inspection, not part of
+	// Revision().
+	EvenerPath string
+	CapturedAt time.Time
 }
 
 // HostRuntimeProbe is one running-state probe result (deploy pipeline 08b §6

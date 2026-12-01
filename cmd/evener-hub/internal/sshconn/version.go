@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -638,6 +639,255 @@ func (m *Manager) hubExecutableMatches(ctx context.Context, host hostreg.Host, e
 	return nil
 }
 
+// ResolveRunningExecutable reads the running hub's executable paths without
+// changing anything on the host. It is the compatibility fallback for older
+// remotes whose evener/host/running response predates LaunchPath, and the
+// PID-backed path resolver when a recorded launch symlink was removed or
+// repointed. It prefers OS-native per-PID backing executable evidence
+// (/proc/<pid>/exe on Linux, lsof txt on Darwin) over live symlink resolution
+// of argv[0] so a symlink repointed to a second installation while the hub
+// stays running cannot mask path drift. launchPath is always absolute,
+// preserving argv[0]'s launch spelling when it still resolves to the running
+// backing binary (or a verified launcher symlink) and falling back to
+// resolvedPath otherwise.
+func (m *Manager) ResolveRunningExecutable(ctx context.Context, host hostreg.Host, facts Preflight) (launchPath, resolvedPath string, err error) {
+	// Use the working executable preflight probed for the read-only endpoint
+	// lookup when available, falling back to a surviving installer/PATH/running
+	// executable when the configured evener_path is dangling or stale, while
+	// Plan still compares against the original registration's evener_path.
+	report, err := m.readRunningEndpointForInspection(ctx, host, facts)
+	if err != nil {
+		return "", "", err
+	}
+	if report.Running == nil || report.Running.PID <= 0 {
+		return "", "", fmt.Errorf("%w: host %q reports no running hub", ErrRestart, host.Name)
+	}
+	pid := strconv.Itoa(report.Running.PID)
+	argv, err := m.recoverHubArgvRaw(ctx, host, pid)
+	if err != nil {
+		return "", "", err
+	}
+	rawExe := argv[0]
+	// Prefer per-PID backing executable evidence so live-repointed or removed
+	// symlinks and divergent SSH login PATHs cannot mask the actual running binary.
+	if procExe, procErr := m.processExecutablePath(ctx, host, facts.OS, pid, path.Base(rawExe), false); procErr == nil {
+		backing, backingErr := m.resolveRemotePath(ctx, host, procExe)
+		if backingErr == nil {
+			if launch, ok := m.verifyLaunchSpellingMatchesBacking(ctx, host, facts.OS, pid, rawExe, backing); ok {
+				return launch, backing, nil
+			}
+			return m.discoverLaunchSymlinkForCanonical(ctx, host, path.Base(rawExe), backing), backing, nil
+		}
+		if errors.Is(backingErr, ErrRemotePathMissing) {
+			return "", "", backingErr
+		}
+	}
+	// Fallback when per-PID executable inspection is unavailable: resolve argv[0] directly.
+	var candidate, launch string
+	switch {
+	case path.IsAbs(rawExe):
+		candidate = rawExe
+		launch = rawExe
+	case strings.Contains(rawExe, "/"):
+		cwd, cwdErr := m.processWorkingDir(ctx, host, facts.OS, pid)
+		if cwdErr != nil {
+			return "", "", fmt.Errorf("%w: host %q pid %s resolve working directory for %q: %w", ErrRestart, host.Name, pid, rawExe, cwdErr)
+		}
+		// Keep uncleaned cwd + "/" + rawExe for the remote resolver so symlink/..
+		// segments keep filesystem meaning, matching checkOwnerExecutable.
+		candidate = cwd + "/" + rawExe
+		if !hasParentPathSegment(rawExe) {
+			launch = path.Clean(candidate)
+		}
+	default:
+		resolvedName, nameErr := m.resolveExecutableName(ctx, host, rawExe)
+		if nameErr != nil {
+			return "", "", nameErr
+		}
+		candidate = resolvedName
+		if path.IsAbs(resolvedName) {
+			launch = resolvedName
+		}
+	}
+	resolved, err := m.resolveRemotePath(ctx, host, candidate)
+	if err != nil {
+		return "", "", err
+	}
+	if !path.IsAbs(launch) {
+		launch = resolved
+	}
+	return launch, resolved, nil
+}
+
+func (m *Manager) verifyLaunchSpellingMatchesBacking(ctx context.Context, host hostreg.Host, goos, pid, rawExe, backing string) (string, bool) {
+	var candidate, launch string
+	switch {
+	case path.IsAbs(rawExe):
+		candidate = rawExe
+		launch = rawExe
+	case strings.Contains(rawExe, "/"):
+		if hasParentPathSegment(rawExe) {
+			return "", false
+		}
+		cwd, err := m.processWorkingDir(ctx, host, goos, pid)
+		if err != nil {
+			return "", false
+		}
+		candidate = cwd + "/" + rawExe
+		launch = path.Clean(candidate)
+	default:
+		return "", false
+	}
+	if path.Clean(candidate) == path.Clean(backing) {
+		return launch, true
+	}
+	resolved, err := m.resolveRemotePath(ctx, host, candidate)
+	if err == nil && resolved == backing {
+		return launch, true
+	}
+	return "", false
+}
+
+// readRunningEndpointForInspection performs the read-only hub endpoint lookup
+// for ResolveRunningExecutable. If the configured or preflight-probed
+// evener_path cannot run (for example a dangling symlink alias), it retries
+// the read-only lookup through surviving installations on the host without
+// mutating host registration or resolvedTargets.
+func (m *Manager) readRunningEndpointForInspection(ctx context.Context, host hostreg.Host, facts Preflight) (hubendpoint.Report, error) {
+	endpointHost := host
+	if probed := strings.TrimSpace(facts.EvenerPath); probed != "" {
+		endpointHost.EvenerPath = probed
+	}
+	report, err := m.readHostEndpoint(ctx, endpointHost, facts)
+	if err == nil || ctx.Err() != nil || errors.Is(err, ErrSSHAuth) {
+		return report, err
+	}
+	tried := map[string]struct{}{
+		strings.TrimSpace(endpointHost.EvenerPath): {},
+	}
+	tryCandidate := func(candidate string) (hubendpoint.Report, bool) {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			return hubendpoint.Report{}, false
+		}
+		if _, seen := tried[candidate]; seen {
+			return hubendpoint.Report{}, false
+		}
+		tried[candidate] = struct{}{}
+		altHost := host
+		altHost.EvenerPath = candidate
+		altFacts := facts
+		altFacts.ExecutableMissing = false
+		altFacts.EvenerPath = candidate
+		if altReport, altErr := m.readHostEndpoint(ctx, altHost, altFacts); altErr == nil {
+			return altReport, true
+		}
+		return hubendpoint.Report{}, false
+	}
+	if installer, probeErr := m.installerDefaultForPreflight(ctx, host); probeErr == nil {
+		if altReport, ok := tryCandidate(installer); ok {
+			return altReport, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return hubendpoint.Report{}, ctx.Err()
+	}
+	unpinned := host
+	unpinned.EvenerPath = ""
+	if onPath := m.DiscoverInstalledPathTarget(ctx, unpinned); onPath != "" {
+		if altReport, ok := tryCandidate(onPath); ok {
+			return altReport, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return hubendpoint.Report{}, ctx.Err()
+	}
+	if running := m.DiscoverLegacyRunningTarget(ctx, unpinned, facts); running != "" {
+		if altReport, ok := tryCandidate(running); ok {
+			return altReport, nil
+		}
+	}
+	return hubendpoint.Report{}, err
+}
+
+// processExecutablePath reads the running executable path for pid using Linux
+// /proc/<pid>/exe or Darwin lsof txt mappings matching base. Legacy discovery
+// sets allowFirstFallback to preserve its mapped[0] fallback when no basename
+// matches; ResolveRunningExecutable requires a unique basename match.
+func (m *Manager) processExecutablePath(ctx context.Context, host hostreg.Host, goos, pid, base string, allowFirstFallback bool) (string, error) {
+	readDarwin := func() (string, error) {
+		mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
+		if err != nil {
+			return "", err
+		}
+		var match string
+		for _, p := range mapped {
+			if path.Base(p) != base {
+				continue
+			}
+			if allowFirstFallback {
+				return p, nil
+			}
+			if match != "" && match != p {
+				return "", errors.New("multiple mapped executables match argv[0]")
+			}
+			match = p
+		}
+		if path.IsAbs(match) {
+			return match, nil
+		}
+		if allowFirstFallback && len(mapped) > 0 && mapped[0] != "/usr/lib/dyld" {
+			return mapped[0], nil
+		}
+		return "", errors.New("no mapped executable matches argv[0]")
+	}
+	switch goos {
+	case "linux":
+		return m.procExePath(ctx, host, pid)
+	case "darwin":
+		return readDarwin()
+	default:
+		if exe, err := m.procExePath(ctx, host, pid); err == nil {
+			return exe, nil
+		}
+		return readDarwin()
+	}
+}
+
+// processWorkingDir reads the working directory of pid using the same OS-native
+// evidence the ownership checks use: Linux /proc/<pid>/cwd, Darwin lsof cwd.
+func (m *Manager) processWorkingDir(ctx context.Context, host hostreg.Host, goos, pid string) (string, error) {
+	readLinux := func() (string, error) {
+		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "readlink /proc/"+pid+"/cwd"), nil)
+		if err != nil {
+			return "", err
+		}
+		return ownerPathOutput(out)
+	}
+	readDarwin := func() (string, error) {
+		out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, "lsof -a -p "+pid+" -d cwd -Fn"), nil)
+		if err != nil {
+			return "", err
+		}
+		return parseDarwinLsofCwd(out)
+	}
+	switch goos {
+	case "linux":
+		return readLinux()
+	case "darwin":
+		return readDarwin()
+	default:
+		if cwd, err := readLinux(); err == nil {
+			return cwd, nil
+		}
+		return readDarwin()
+	}
+}
+
+func hasParentPathSegment(p string) bool {
+	return slices.Contains(strings.Split(p, "/"), "..")
+}
+
 // resolveExecutableName turns a recovered hub argv[0] into a path the on-host
 // resolver can canonicalize. A bare name is a PATH lookup — the ad hoc hub is
 // commonly launched as `evener hub` — and the resolver's `test -f` cannot perform
@@ -708,11 +958,32 @@ func (m *Manager) resolveSymlinkAlias(ctx context.Context, host hostreg.Host, p 
 	return resolved, nil
 }
 
+// isResolvePathMissing reports whether err came from resolvePathScript's
+// distinct missing-file exit status (with no stdout), separating definite
+// filesystem absence from symlink loops, shell parse errors, and SSH transport
+// failures.
+func isResolvePathMissing(err error, out []byte) bool {
+	exitErr, ok := errors.AsType[interface {
+		error
+		ExitCode() int
+	}](err)
+	if !ok || exitErr.ExitCode() != resolvePathMissingExitCode {
+		return false
+	}
+	if runErr, ok := errors.AsType[*RunError](err); ok {
+		return len(runErr.Stdout) == 0
+	}
+	return len(out) == 0
+}
+
 // resolveRemotePath canonicalizes a remote path, following symlinks, with the
 // resolver deployTarget uses.
 func (m *Manager) resolveRemotePath(ctx context.Context, host hostreg.Host, p string) (string, error) {
 	out, err := m.runner.Run(ctx, rawCommandArgv(m.opts, host, resolveDeployCommand(p)), nil)
 	if err != nil {
+		if isResolvePathMissing(err, out) {
+			return "", fmt.Errorf("%w: %w: host %q path %q", ErrRestart, ErrRemotePathMissing, host.Name, p)
+		}
 		return "", fmt.Errorf("%w: host %q resolve %q: %w: %s", ErrRestart, host.Name, p, err, tail(out))
 	}
 	resolved, err := ownerPathOutput(out)

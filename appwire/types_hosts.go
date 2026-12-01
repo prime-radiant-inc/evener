@@ -480,7 +480,7 @@ type HostPlanPlanned struct {
 // clear on its own (controller-dirty, deploy-disabled, cross-platform-no-source,
 // target-unwritable, target-missing-prereq, target-unit-findings) and false on
 // the retryable/healable ones (unattached, refresh-failed, probe-failed,
-// handler-absent, endpoint-migration, remnant-open,
+// handler-absent, endpoint-migration, remnant-open, target-path-mismatch,
 // controller-restart-required). `remnantId` is present — never null — exactly
 // on the remnant-open arm.
 type HostPlanNoToken struct {
@@ -572,6 +572,9 @@ const (
 	HostPlanReasonTargetUnwritable    = "target-unwritable"
 	HostPlanReasonTargetMissingPrereq = "target-missing-prereq"
 	HostPlanReasonTargetUnitFindings  = "target-unit-findings"
+	// HostPlanReasonTargetPathMismatch is the healable arm for a configured
+	// evener_path that resolves to a different executable than the running hub.
+	HostPlanReasonTargetPathMismatch = "target-path-mismatch"
 	// HostPlanReasonControllerRestartRequired is the healable arm for a
 	// controller whose own on-disk executable drifted from the running build.
 	HostPlanReasonControllerRestartRequired = "controller-restart-required"

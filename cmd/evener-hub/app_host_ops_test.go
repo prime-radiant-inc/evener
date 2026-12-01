@@ -960,3 +960,279 @@ func TestHostPlanDriftDisabledAndHealDiagnostics(t *testing.T) {
 		}
 	})
 }
+
+func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
+	newPlanManager := func(t *testing.T, host hostreg.Host, probe hubcore.HostRuntimeProbe, factsErr error, resolveFn func(context.Context, hostreg.Host, string) (string, error)) (*hubHostManager, *hostops.Store) {
+		t.Helper()
+		configPath := filepath.Join(t.TempDir(), "hub.toml")
+		if err := os.WriteFile(configPath, []byte(planTestHubTOML([]hostreg.Host{host})), 0o600); err != nil {
+			t.Fatalf("write hub.toml: %v", err)
+		}
+		seams := planSeams{
+			probe: func(context.Context, hostreg.Host, *appwire.Client, appwire.FencingEpoch) (hubcore.HostRuntimeProbe, error) {
+				return probe, nil
+			},
+		}
+		if factsErr != nil {
+			seams.facts = func(context.Context, hostreg.Host) (hubcore.HostPlanFacts, error) {
+				return hubcore.HostPlanFacts{}, factsErr
+			}
+		}
+		m, store, _ := planTestManager(t, configPath, []hostreg.Host{host}, seams)
+		m.cfg.resolveRemotePath = resolveFn
+		return m, store
+	}
+
+	t.Run("configured evener_path differing from running hub offers adopt-running-path", func(t *testing.T) {
+		host := planTestHost()
+		host.EvenerPath = "/opt/old/bin/evener"
+		m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:            "v0.3.34",
+			RunningHealthy:     true,
+			LaunchPath:         "/Users/jesse/.local/bin/evener",
+			ResolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener",
+			RestartSupported:   true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			switch p {
+			case "/opt/old/bin/evener":
+				return "/opt/old/share/evener/bin/evener", nil
+			case "/Users/jesse/.local/bin/evener":
+				return "/Users/jesse/.local/share/evener/bin/evener", nil
+			default:
+				return "", sshconn.ErrRemotePathMissing
+			}
+		})
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil {
+			t.Fatalf("Plan = (%+v, %v), want no-token", res, err)
+		}
+		if res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch || res.Terminal {
+			t.Fatalf("no-token = %+v, want healable target-path-mismatch", res.HostPlanNoToken)
+		}
+		if res.Diagnostic == nil || res.Diagnostic.Code != appwire.HostDiagnosticCodeEvenerPathMismatch ||
+			res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
+			res.Diagnostic.Heal.TargetPath != "/Users/jesse/.local/bin/evener" {
+			t.Fatalf("diagnostic = %+v, want adopt-running-path /Users/jesse/.local/bin/evener", res.Diagnostic)
+		}
+	})
+
+	t.Run("live-repointed configured symlink refuses deploy and recovers companion launcher or edit-host", func(t *testing.T) {
+		const (
+			configuredLink = "/Users/jesse/.local/bin/evener"
+			installABack   = "/opt/install-a/share/evener/bin/evener"
+			installALink   = "/opt/install-a/bin/evener"
+			installBBack   = "/opt/install-b/share/evener/bin/evener"
+		)
+		for _, tc := range []struct {
+			name           string
+			hasInstallALnk bool
+			wantHealKind   string
+			wantTargetPath string
+		}{
+			{
+				name:           "surviving companion launcher is offered for adoption",
+				hasInstallALnk: true,
+				wantHealKind:   appwire.HostHealKindAdoptRunningPath,
+				wantTargetPath: installALink,
+			},
+			{
+				name:           "bare managed backing path without companion launcher falls back to edit-host",
+				hasInstallALnk: false,
+				wantHealKind:   appwire.HostHealKindEditHost,
+				wantTargetPath: "",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				host := planTestHost()
+				host.EvenerPath = configuredLink
+				m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+					Version:            "v0.3.34",
+					RunningHealthy:     true,
+					LaunchPath:         configuredLink,
+					ResolvedLaunchPath: installABack, // Startup-captured backing executable
+					RestartSupported:   true,
+				}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+					switch p {
+					case configuredLink:
+						return installBBack, nil // Symlink repointed live to install-b
+					case installABack:
+						return installABack, nil
+					case installALink:
+						if tc.hasInstallALnk {
+							return installABack, nil
+						}
+						return "", sshconn.ErrRemotePathMissing
+					default:
+						return "", sshconn.ErrRemotePathMissing
+					}
+				})
+				m.cfg.willPush = func(sshconn.Preflight) bool { return false } // Cross-platform remote-installer
+				m.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, _, _ string) (string, string, error) {
+					if tc.hasInstallALnk {
+						return installALink, installABack, nil
+					}
+					return installABack, installABack, nil
+				}
+				res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+				if err != nil || res.HostPlanNoToken == nil {
+					t.Fatalf("Plan = (%+v, %v), want no-token", res, err)
+				}
+				if res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch || res.Terminal {
+					t.Fatalf("no-token = %+v, want healable target-path-mismatch", res.HostPlanNoToken)
+				}
+				if res.Diagnostic == nil || res.Diagnostic.Heal == nil ||
+					res.Diagnostic.Heal.Kind != tc.wantHealKind || res.Diagnostic.Heal.TargetPath != tc.wantTargetPath {
+					t.Fatalf("diagnostic = %+v, want heal (%q, %q)", res.Diagnostic, tc.wantHealKind, tc.wantTargetPath)
+				}
+			})
+		}
+	})
+
+	t.Run("direct managed backing launch promotes verified companion bin/evener launcher or offers edit-host", func(t *testing.T) {
+		const (
+			backing = "/Users/jesse/.local/share/evener/bin/evener"
+			link    = "/Users/jesse/.local/bin/evener"
+		)
+		for _, hasLauncher := range []bool{true, false} {
+			name := "without companion launcher"
+			if hasLauncher {
+				name = "with verified companion launcher"
+			}
+			t.Run(name, func(t *testing.T) {
+				host := planTestHost()
+				host.EvenerPath = "/opt/other/bin/evener"
+				m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+					Version:            "v0.3.34",
+					RunningHealthy:     true,
+					LaunchPath:         backing,
+					ResolvedLaunchPath: backing,
+					RestartSupported:   true,
+				}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+					switch p {
+					case "/opt/other/bin/evener":
+						return "/opt/other/bin/evener", nil
+					case backing:
+						return backing, nil
+					case link:
+						if hasLauncher {
+							return backing, nil
+						}
+						return "", sshconn.ErrRemotePathMissing
+					default:
+						return "", sshconn.ErrRemotePathMissing
+					}
+				})
+				m.cfg.willPush = func(sshconn.Preflight) bool { return false }
+				res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+				if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+					t.Fatalf("Plan = (%+v, %v), want target-path-mismatch", res, err)
+				}
+				if hasLauncher {
+					if res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath || res.Diagnostic.Heal.TargetPath != link {
+						t.Fatalf("heal = %+v, want adopt-running-path %q", res.Diagnostic.Heal, link)
+					}
+				} else {
+					if res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+						t.Fatalf("heal = %+v, want edit-host (must not adopt bare backing path)", res.Diagnostic.Heal)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("deleted running binary while configured path points elsewhere refuses with edit-host", func(t *testing.T) {
+		host := planTestHost()
+		host.EvenerPath = "/opt/new/bin/evener"
+		m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:            "v0.3.34",
+			RunningHealthy:     true,
+			LaunchPath:         "/opt/deleted/evener",
+			ResolvedLaunchPath: "/opt/deleted/evener",
+			RestartSupported:   true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == "/opt/new/bin/evener" {
+				return "/opt/new/bin/evener", nil
+			}
+			return "", sshconn.ErrRemotePathMissing
+		})
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan = (%+v, %v), want target-path-mismatch", res, err)
+		}
+		if res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+			t.Fatalf("heal = %+v, want edit-host for deleted running binary", res.Diagnostic.Heal)
+		}
+	})
+
+	t.Run("custom-named running binary refuses with edit-host instead of adopt-running-path", func(t *testing.T) {
+		host := planTestHost()
+		host.EvenerPath = "/opt/evener/bin/evener"
+		m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:            "v0.3.34",
+			RunningHealthy:     true,
+			LaunchPath:         "/opt/custom/evener-hub",
+			ResolvedLaunchPath: "/opt/custom/evener-hub",
+			RestartSupported:   true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			return p, nil
+		})
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan = (%+v, %v), want target-path-mismatch", res, err)
+		}
+		if res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+			t.Fatalf("heal = %+v, want edit-host for custom basename", res.Diagnostic.Heal)
+		}
+	})
+
+	t.Run("dangling configured evener_path causing ErrEndpointMigration probes live hub for path drift", func(t *testing.T) {
+		host := planTestHost()
+		host.EvenerPath = "/opt/dangling/evener"
+		m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:            "v0.3.34",
+			RunningHealthy:     true,
+			LaunchPath:         "/Users/jesse/.local/bin/evener",
+			ResolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener",
+			RestartSupported:   true,
+		}, sshconn.ErrEndpointMigration, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == "/Users/jesse/.local/bin/evener" {
+				return "/Users/jesse/.local/share/evener/bin/evener", nil
+			}
+			return "", sshconn.ErrRemotePathMissing
+		})
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanNoToken == nil || res.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan(dangling symlink ErrEndpointMigration) = (%+v, %v), want target-path-mismatch", res, err)
+		}
+		if res.Diagnostic.Heal == nil || res.Diagnostic.Heal.Kind != appwire.HostHealKindAdoptRunningPath ||
+			res.Diagnostic.Heal.TargetPath != "/Users/jesse/.local/bin/evener" {
+			t.Fatalf("heal = %+v, want adopt-running-path /Users/jesse/.local/bin/evener", res.Diagnostic.Heal)
+		}
+	})
+
+	t.Run("Day-1 older hub omitting LaunchPath uses planRunningExecutable for mismatch and unset target binding", func(t *testing.T) {
+		host := planTestHost()
+		host.EvenerPath = ""
+		m, store := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:        "v0.3.34",
+			RunningHealthy: true,
+		}, nil, nil)
+		m.cfg.planRunningExecutable = func(_ context.Context, _ hostreg.Host, _, _ string) (string, string, error) {
+			return "/opt/custom/bin/evener", "/opt/custom/share/evener/bin/evener", nil
+		}
+		planned, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || planned.HostPlanPlanned == nil {
+			t.Fatalf("Plan(Day-1 unset evener_path) = (%+v, %v), want planned", planned, err)
+		}
+		if planned.Plan.TargetPath != "/opt/custom/bin/evener" {
+			t.Fatalf("Plan.TargetPath = %q, want /opt/custom/bin/evener", planned.Plan.TargetPath)
+		}
+		tok, err := store.ValidateToken("m4", planned.Token)
+		if err != nil {
+			t.Fatalf("ValidateToken: %v", err)
+		}
+		if tok.RunningLaunchPath != "/opt/custom/bin/evener" {
+			t.Fatalf("token.RunningLaunchPath = %q, want /opt/custom/bin/evener", tok.RunningLaunchPath)
+		}
+	})
+}

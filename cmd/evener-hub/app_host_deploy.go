@@ -609,7 +609,8 @@ func (m *hubHostManager) revalidateUnderGate(ctx context.Context, entry hostreg.
 		if legacy {
 			target = legacyTarget
 		} else {
-			launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), probe.LaunchPath)
+			effectiveLaunch := effectiveLaunchPath(probe, token.RunningLaunchPath)
+			launchForTarget := launchPathForDeployTarget(m.willPushTarget(facts.OS, facts.Arch), effectiveLaunch)
 			target, targetErr = resolvedDeployTarget(entry, facts.Home, launchForTarget)
 		}
 		if targetErr != nil || target == "" {
@@ -947,11 +948,21 @@ func (r *opRun) fail(err error) {
 	r.m.failOperation(r.ctx, r.id, r.work.entry.Name, err)
 }
 
+// effectiveLaunchPath prefers the live running probe's launch path and falls
+// back to the path persisted on the confirmation token for Day-1 older hubs.
+func effectiveLaunchPath(probe hubcore.HostRuntimeProbe, fallback string) string {
+	if live := runningLaunchPath(probe); live != "" {
+		return live
+	}
+	return fallback
+}
+
 func (r *opRun) resolvedSpecTargetPath(plan *opPlan, canUseInPlacePush bool) string {
 	if strings.TrimSpace(r.work.entry.EvenerPath) != "" {
 		return r.work.token.TargetPath
 	}
-	if lp := launchPathForDeployTarget(canUseInPlacePush, plan.beforeProbe.LaunchPath); lp != "" && lp == r.work.token.TargetPath {
+	effectiveLaunch := effectiveLaunchPath(plan.beforeProbe, r.work.token.RunningLaunchPath)
+	if lp := launchPathForDeployTarget(canUseInPlacePush, effectiveLaunch); lp != "" && lp == r.work.token.TargetPath {
 		return r.work.token.TargetPath
 	}
 	return ""

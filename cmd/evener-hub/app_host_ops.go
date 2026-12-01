@@ -76,6 +76,7 @@ var planNoTokenTerminal = map[string]bool{
 	appwire.HostPlanReasonHandlerAbsent:             false,
 	appwire.HostPlanReasonEndpointMigration:         false,
 	appwire.HostPlanReasonRemnantOpen:               false,
+	appwire.HostPlanReasonTargetPathMismatch:        false,
 	appwire.HostPlanReasonControllerRestartRequired: false,
 	appwire.HostPlanReasonControllerDirty:           true,
 	appwire.HostPlanReasonDeployDisabled:            true,
@@ -122,6 +123,8 @@ func planNoTokenWithDiagnostic(reason, message, detail string, attached bool, re
 func hostPlanDiagnostic(reason, summary, detail string, heal *appwire.HostHealAction) *appwire.HostDiagnostic {
 	code := ""
 	switch reason {
+	case appwire.HostPlanReasonTargetPathMismatch:
+		code = appwire.HostDiagnosticCodeEvenerPathMismatch
 	case appwire.HostPlanReasonControllerRestartRequired:
 		code = appwire.HostDiagnosticCodeControllerRestartRequired
 	case appwire.HostPlanReasonEndpointMigration, appwire.HostPlanReasonHandlerAbsent:
@@ -241,6 +244,7 @@ func hostPlanFactsFromPreflight(host hostreg.Host, preflight sshconn.Preflight, 
 		Version:     preflight.Version,
 		Protocol:    preflight.Protocol,
 		LaunchFlags: slices.Clone(preflight.LaunchFlags),
+		EvenerPath:  preflight.EvenerPath,
 		CapturedAt:  capturedAt,
 	}
 }
@@ -340,6 +344,13 @@ func (m *hubHostManager) Plan(ctx context.Context, params appwire.HostPlanParams
 		if errors.Is(err, sshconn.ErrEndpointMigration) {
 			if params.AllowLegacyUpgrade {
 				return m.planLegacySSHUpgrade(ctx, name, entry, sequenceBefore, true)
+			}
+			// A dangling or stale configured evener_path symlink can fail
+			// preflight with ErrEndpointMigration while the attached hub itself
+			// is modern and running from an intact installation. Check for path
+			// drift through the live running probe before offering a legacy upgrade.
+			if driftRes, drifted, driftErr := m.probeAttachedPathMismatch(ctx, name, entry); driftErr != nil || drifted {
+				return driftRes, driftErr
 			}
 			return planNoTokenWithDiagnostic(appwire.HostPlanReasonEndpointMigration,
 				fmt.Sprintf("host %q runs an older binary that predates managed endpoints; plan a legacy SSH upgrade to migrate it", name),
@@ -446,6 +457,9 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 		return planNoToken(appwire.HostPlanReasonProbeFailed,
 			fmt.Sprintf("probing host %q's running state failed: %v", name, err), in.attached, "")
 	}
+	if mismatchRes, mismatched, mismatchErr := m.checkProbePathMismatch(ctx, name, in.entry, in.facts.OS, in.facts.EvenerPath, &probe, in.attached); mismatchErr != nil || mismatched {
+		return mismatchRes, mismatchErr
+	}
 	in.probe = probe
 	canPush := m.willPushTarget(in.facts.OS, in.facts.Arch)
 	if target, err := resolvedDeployTarget(in.entry, in.facts.Home, launchPathForDeployTarget(canPush, runningLaunchPath(probe))); err == nil {
@@ -460,6 +474,134 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 	}
 	in.strategy = strategy
 	return m.mintPlannedToken(name, in)
+}
+
+func targetPathMismatchResult(name string, entry hostreg.Host, running, adopt string, attached bool) (appwire.HostPlanResult, error) {
+	if isAdoptableRunningPath(name, adopt) {
+		return planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetPathMismatch,
+			fmt.Sprintf("host %q is running a hub from %q, but its configured evener_path is %q; adopt the running path or stop the running hub before deploying to the configured path",
+				name, running, entry.EvenerPath),
+			"", attached, "",
+			&appwire.HostHealAction{Kind: appwire.HostHealKindAdoptRunningPath, TargetPath: adopt})
+	}
+	var message string
+	switch {
+	case adopt != "" && strings.HasSuffix(path.Clean(adopt), "/share/evener/bin/evener"):
+		message = fmt.Sprintf("host %q is running a hub directly from managed backing path %q without a matching launcher symlink, while its configured evener_path is %q; restore its bin/evener launcher symlink or edit the host configuration",
+			name, running, entry.EvenerPath)
+	case adopt != "" && path.Base(path.Clean(adopt)) != "evener":
+		message = fmt.Sprintf("host %q is running a hub from %q, but its configured evener_path is %q; remote deploys require an evener-named binary, so edit the host configuration or reinstall the hub as evener",
+			name, running, entry.EvenerPath)
+	default:
+		message = fmt.Sprintf("host %q is running a hub from %q, but its configured evener_path is %q; edit the host configuration to match the running installation",
+			name, running, entry.EvenerPath)
+	}
+	return planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetPathMismatch,
+		message, "", attached, "", &appwire.HostHealAction{Kind: appwire.HostHealKindEditHost})
+}
+
+// probeAttachedPathMismatch checks whether an attached host whose preflight
+// reported ErrEndpointMigration is actually running a probe-capable hub from
+// another path (for example when a configured evener_path alias became a
+// dangling symlink on either a modern or v0.3.34 remote). Any probe absence,
+// busy gate, or matching path leaves the caller's endpoint-migration refusal
+// intact.
+func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name string, entry hostreg.Host) (appwire.HostPlanResult, bool, error) {
+	if strings.TrimSpace(entry.EvenerPath) == "" || m.cfg.planProbe == nil {
+		return appwire.HostPlanResult{}, false, nil
+	}
+	release, err := m.acquireHostGate(name, hostops.Holder{Kind: hostops.HolderPlan})
+	if err != nil {
+		return appwire.HostPlanResult{}, false, nil
+	}
+	defer release()
+	if !m.cfg.hosts.SameRegistration(name, entry) {
+		return appwire.HostPlanResult{}, false, nil
+	}
+	client, attachedNow := m.attachedClient(entry)
+	if !attachedNow {
+		return appwire.HostPlanResult{}, false, nil
+	}
+	epoch, epochErr := m.persistProbeEpoch(entry)
+	if epochErr != nil && !hostops.RenameLanded(epochErr) {
+		return appwire.HostPlanResult{}, false, nil
+	}
+	defer m.dropProbeEpoch(name, epoch)
+	probe, probeErr := m.cfg.planProbe(ctx, entry, client, appwire.FencingEpoch{BootID: epoch.BootID, OpSeq: epoch.OpSeq})
+	if probeErr != nil {
+		return appwire.HostPlanResult{}, false, nil
+	}
+	var goos, probedEvenerPath string
+	if m.cfg.attachedFacts != nil {
+		if af, ok := m.cfg.attachedFacts(name); ok {
+			goos = af.OS
+			probedEvenerPath = af.EvenerPath
+		}
+	}
+	return m.checkProbePathMismatch(ctx, name, entry, goos, probedEvenerPath, &probe, true)
+}
+
+// checkProbePathMismatch resolves the running hub's executable paths (using
+// PID-based recovery when an older hub omits LaunchPath or a recorded launch
+// symlink is missing/dangling/repointed) and returns a target-path-mismatch
+// refusal when the running installation differs from entry.EvenerPath.
+func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string, entry hostreg.Host, goos, probedEvenerPath string, probe *hubcore.HostRuntimeProbe, attached bool) (appwire.HostPlanResult, bool, error) {
+	recoverFromPID := func() (string, string, bool) {
+		if m.cfg.planRunningExecutable == nil {
+			return "", "", false
+		}
+		pidCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+		launch, backing, pidErr := m.cfg.planRunningExecutable(pidCtx, entry, goos, probedEvenerPath)
+		cancel()
+		if pidErr != nil {
+			m.logf("host %q: resolving the running executable for the plan failed; the probe's launch path stands alone: %v", name, pidErr)
+			return "", "", false
+		}
+		launch = strings.TrimSpace(launch)
+		backing = strings.TrimSpace(backing)
+		if launch != "" {
+			probe.LaunchPath = launch
+		}
+		if backing != "" {
+			probe.ResolvedLaunchPath = backing
+		}
+		return launch, backing, launch != "" || backing != ""
+	}
+	// Day-1 compatibility fallback: older remote hubs (such as v0.3.34) omit
+	// LaunchPath from evener/host/running, so recover the serving executable
+	// from the endpoint PID without changing anything on the host.
+	if strings.TrimSpace(probe.LaunchPath) == "" {
+		recoverFromPID()
+	}
+	if strings.TrimSpace(probe.ResolvedLaunchPath) == "" && strings.TrimSpace(probe.LaunchPath) != "" && m.cfg.resolveRemotePath != nil {
+		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+		resolved, canonicalErr := m.cfg.resolveRemotePath(resolveCtx, entry, probe.LaunchPath)
+		cancel()
+		switch {
+		case canonicalErr == nil && strings.TrimSpace(resolved) != "":
+			probe.ResolvedLaunchPath = strings.TrimSpace(resolved)
+		case errors.Is(canonicalErr, sshconn.ErrRemotePathMissing):
+			// The hub's recorded launch symlink was removed or repointed while
+			// its backing executable may still survive on disk: inspect the
+			// running PID so Plan can offer to adopt the surviving installation
+			// instead of minting a token for the deleted symlink.
+			recoverFromPID()
+		}
+	}
+	adopt, mismatch := m.runningPathMismatch(ctx, entry, runningLaunchPath(*probe), probe.ResolvedLaunchPath, recoverFromPID)
+	if !mismatch {
+		return appwire.HostPlanResult{}, false, nil
+	}
+	running := runningLaunchPath(*probe)
+	if path.Clean(running) == path.Clean(strings.TrimSpace(entry.EvenerPath)) {
+		if adopt != "" {
+			running = adopt
+		} else if strings.TrimSpace(probe.ResolvedLaunchPath) != "" {
+			running = strings.TrimSpace(probe.ResolvedLaunchPath)
+		}
+	}
+	res, err := targetPathMismatchResult(name, entry, running, adopt, attached)
+	return res, true, err
 }
 
 // planLegacyOrHandlerAbsent handles a remote that cannot serve the running
@@ -520,6 +662,106 @@ func (m *hubHostManager) retainedAttachDiagnostic(entry hostreg.Host) *appwire.H
 		return nil
 	}
 	return m.cfg.state.lastDiagnostic(entry.Name, entry.Generation)
+}
+
+// runningPathMismatch compares the configured evener_path with the running
+// hub's canonical executable. It returns the absolute adoptable path (or empty
+// when no surviving adoptable path exists) and mismatch=true when the two
+// differ. Transport or parse errors from path canonicalization prove nothing
+// about the filesystem and skip the comparison; ErrRemotePathMissing proves the
+// configured path does not exist while a real hub binary is running.
+func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.Host, launch, resolved string, recoverFromPID func() (string, string, bool)) (adopt string, mismatch bool) {
+	configured := strings.TrimSpace(entry.EvenerPath)
+	resolved = strings.TrimSpace(resolved)
+	if configured == "" || resolved == "" {
+		return "", false
+	}
+	canonical := configured
+	missing := false
+	if m.cfg.resolveRemotePath != nil {
+		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+		got, err := m.cfg.resolveRemotePath(resolveCtx, entry, entry.EvenerPath)
+		cancel()
+		if err == nil && strings.TrimSpace(got) != "" {
+			canonical = strings.TrimSpace(got)
+		} else if err != nil {
+			if !errors.Is(err, sshconn.ErrRemotePathMissing) {
+				return "", false
+			}
+			missing = true
+		}
+	}
+	if !missing && canonical == resolved {
+		return "", false
+	}
+	// If the configured path itself was unlinked directly from the running
+	// process's own backing location (no symlink indirection), the running hub
+	// still belongs to the configured path rather than a different installation.
+	if missing && path.Clean(resolved) == path.Clean(configured) {
+		return "", false
+	}
+	adopt = strings.TrimSpace(launch)
+	if !path.IsAbs(adopt) {
+		adopt = resolved
+	}
+	adoptBroken := missing && adopt != "" && path.Clean(adopt) == path.Clean(configured)
+	if !adoptBroken && adopt != "" && m.cfg.resolveRemotePath != nil {
+		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+		gotAdopt, adoptErr := m.cfg.resolveRemotePath(resolveCtx, entry, adopt)
+		cancel()
+		if errors.Is(adoptErr, sshconn.ErrRemotePathMissing) ||
+			(adoptErr == nil && strings.TrimSpace(gotAdopt) != "" && strings.TrimSpace(gotAdopt) != resolved) {
+			adoptBroken = true
+		}
+	}
+	if adoptBroken {
+		// The hub's recorded LaunchPath is missing, dangling, or repointed
+		// away from the running binary; recover a surviving installable link
+		// via PID inspection before falling back to the canonical backing path.
+		staleAdopt := path.Clean(adopt)
+		adopt = ""
+		if recoverFromPID != nil {
+			if recLaunch, recResolved, ok := recoverFromPID(); ok {
+				switch {
+				case path.IsAbs(recLaunch) && path.Clean(recLaunch) != staleAdopt && (!missing || path.Clean(recLaunch) != path.Clean(configured)):
+					adopt = recLaunch
+				case path.IsAbs(recResolved) && path.Clean(recResolved) != staleAdopt && (!missing || path.Clean(recResolved) != path.Clean(configured)):
+					adopt = recResolved
+				}
+			}
+		}
+		if adopt == "" && path.IsAbs(resolved) && path.Clean(resolved) != staleAdopt && (!missing || path.Clean(resolved) != path.Clean(configured)) {
+			if m.cfg.resolveRemotePath == nil {
+				adopt = resolved
+			} else {
+				resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+				_, backingErr := m.cfg.resolveRemotePath(resolveCtx, entry, resolved)
+				cancel()
+				if !errors.Is(backingErr, sshconn.ErrRemotePathMissing) {
+					adopt = resolved
+				}
+			}
+		}
+	}
+	// If the running hub is identified only by a managed backing path
+	// (<prefix>/share/evener/bin/evener), promote it to its companion launcher
+	// symlink (<prefix>/bin/evener) when that symlink resolves to the running
+	// binary. Adopting the launcher works for both same-platform pushes and
+	// cross-platform remote-installer deploys; without it, isAdoptableRunningPath
+	// refuses the bare backing path and falls back to edit-host.
+	if prefix, ok := strings.CutSuffix(path.Clean(adopt), "/share/evener/bin/evener"); ok && m.cfg.resolveRemotePath != nil {
+		launcher := prefix + "/bin/evener"
+		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+		gotLauncher, launcherErr := m.cfg.resolveRemotePath(resolveCtx, entry, launcher)
+		cancel()
+		if launcherErr == nil && strings.TrimSpace(gotLauncher) == resolved {
+			adopt = launcher
+		}
+	}
+	if !path.IsAbs(adopt) {
+		adopt = ""
+	}
+	return adopt, true
 }
 
 func (m *hubHostManager) willPushTarget(goos, goarch string) bool {
@@ -1107,6 +1349,7 @@ func (m *hubHostManager) mintPlannedToken(name string, in planMintInputs) (appwi
 		TargetRevision:     strategy.targetRevision,
 		RestartFollows:     strategy.restartFollows,
 		Channel:            strategy.channel,
+		RunningLaunchPath:  runningLaunchPath(in.probe),
 	}, in.sequenceBefore)
 	var concurrent *hostops.ConcurrentTerminalOpError
 	switch {

@@ -266,17 +266,12 @@ func runMain(args []string, stderr io.Writer, deps mainDeps) error {
 		return runHubRestart(args[1:], stderr, deps)
 	}
 
-	// Record the launch entrypoint once, before any request can resolve it
-	// against a changed PATH or working directory. A failure disables restart
-	// without preventing the hub from starting.
-	hubLaunchEntrypoint, errHubLaunchEntrypoint = resolveLaunchEntrypoint(hubProcessArgs(), hubExecutable)
-	if errHubLaunchEntrypoint != nil {
-		log.Info(fmt.Sprintf("launch path: %v", errHubLaunchEntrypoint))
-	} else {
-		_, _, hubLaunchShareBinDir = hubInstallDirs()
-		if digest, err := launchBinaryDigest(hubLaunchEntrypoint); err == nil {
-			hubLaunchBinarySHA256 = digest
-		}
+	// Record the launch entrypoint and its startup backing executable once,
+	// before any request can resolve it against a changed PATH, working
+	// directory, or repointed symlink. A failure disables restart without
+	// preventing the hub from starting.
+	if err := recordHubLaunchEntrypoint(hubProcessArgs(), hubExecutable); err != nil {
+		log.Info(fmt.Sprintf("launch path: %v", err))
 	}
 
 	opts, err := parseHubOptions(args, stderr)

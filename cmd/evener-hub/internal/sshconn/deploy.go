@@ -915,7 +915,14 @@ const resolvePathSuffix = `  d=$(evener_path_value dirname "$p") || return 1
 }
 evener_resolve `
 
-const resolvePathFunction = resolvePathPrefix + "  [ -f \"$p\" ] || return 1\n" +
+// resolvePathMissingExitCode is the distinct exit code evener_resolve returns
+// when the final target does not resolve to an existing regular file. It lets
+// resolveRemotePath separate definite filesystem absence (ErrRemotePathMissing)
+// from symlink cycles (exit 1), shell/parse failures, and SSH transport errors
+// (exit 255).
+const resolvePathMissingExitCode = 42
+
+const resolvePathFunction = resolvePathPrefix + "  [ -f \"$p\" ] || return 42\n" +
 	"  d=$(evener_path_value dirname \"$p\") || return 1\n" +
 	"  d=$(evener_path_value evener_directory \"$d\") || return 1\n" +
 	"  printf '%s\\n' \"$d/${p##*/}\"\n}\n"
@@ -1690,29 +1697,20 @@ func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.
 	}
 	canonical, err = m.resolveRemotePath(ctx, host, named)
 	if err != nil {
+		if errors.Is(err, ErrRemotePathMissing) {
+			if exe, procErr := m.discoverProcessExecutable(ctx, host, facts, pid, argv0); procErr == nil {
+				if backing, backingErr := m.resolveRemotePath(ctx, host, exe); backingErr == nil {
+					return m.discoverLaunchSymlinkForCanonical(ctx, host, path.Base(argv0), backing), backing, nil
+				}
+			}
+		}
 		return "", "", err
 	}
 	return named, canonical, nil
 }
 
 func (m *Manager) discoverProcessExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (string, error) {
-	if facts.OS == "darwin" {
-		mapped, err := m.darwinMappedExecutablePaths(ctx, host, pid)
-		if err != nil {
-			return "", err
-		}
-		wantBase := path.Base(argv0)
-		for _, cand := range mapped {
-			if path.Base(cand) == wantBase {
-				return cand, nil
-			}
-		}
-		if mapped[0] != "/usr/lib/dyld" {
-			return mapped[0], nil
-		}
-		return "", errors.New("no matching darwin mapped executable")
-	}
-	return m.procExePath(ctx, host, pid)
+	return m.processExecutablePath(ctx, host, facts.OS, pid, path.Base(argv0), true)
 }
 
 func (m *Manager) discoverLaunchSymlinkForCanonical(ctx context.Context, host hostreg.Host, argv0, canonical string) string {

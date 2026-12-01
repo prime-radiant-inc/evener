@@ -2769,3 +2769,270 @@ func TestManagedDarwinOwnerResolvesBareArgvViaMappedTxt(t *testing.T) {
 		}
 	})
 }
+
+type fakeExitCodeError int
+
+func (e fakeExitCodeError) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+func (e fakeExitCodeError) ExitCode() int { return int(e) }
+
+func TestResolveRemotePathClassifiesMissingExitDistinctFromOtherErrors(t *testing.T) {
+	host := hostreg.Host{Name: "m5max", SSH: "jesse@m5max.example"}
+	for _, tc := range []struct {
+		name        string
+		out         []byte
+		err         error
+		wantMissing bool
+	}{
+		{name: "missing exit 42 with empty stdout", err: fakeExitCodeError(resolvePathMissingExitCode), wantMissing: true},
+		{name: "missing exit 42 wrapped in RunError", err: &RunError{Err: fakeExitCodeError(resolvePathMissingExitCode)}, wantMissing: true},
+		{name: "exit 42 with unexpected stdout", out: []byte("noise\n"), err: fakeExitCodeError(resolvePathMissingExitCode), wantMissing: false},
+		{name: "symlink cycle exit 1", err: fakeExitCodeError(1), wantMissing: false},
+		{name: "ssh transport exit 255", err: fakeExitCodeError(255), wantMissing: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fr := &fakeRunner{runFn: func(_ context.Context, _ []string, _ io.Reader) ([]byte, error) {
+				return tc.out, tc.err
+			}}
+			m := newTestManager(t, testRegistry(t, host), fr, Options{})
+			_, err := m.resolveRemotePath(context.Background(), host, "/opt/missing/evener")
+			if errors.Is(err, ErrRemotePathMissing) != tc.wantMissing {
+				t.Fatalf("resolveRemotePath err = %v, want ErrRemotePathMissing=%v", err, tc.wantMissing)
+			}
+		})
+	}
+}
+
+func TestResolveRunningExecutable(t *testing.T) {
+	const (
+		linkA    = "/opt/install-a/bin/evener"
+		backingA = "/opt/install-a/share/evener/bin/evener"
+		backingB = "/opt/install-b/share/evener/bin/evener"
+		alias    = "/Users/jesse/.local/bin/evener"
+		pid      = "4242"
+	)
+	host := hostreg.Host{Name: "m5max", SSH: "jesse@m5max.example", EvenerPath: alias}
+	report := remoteEndpointFixture("/Users/jesse/.config/evener/hub.toml", "127.0.0.1:9180", "boot-1")
+	report.Running.PID = 4242
+	reportJSON, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("detects live-repointed configured symlink on Linux and recovers companion launcher", func(t *testing.T) {
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "endpoint --json"):
+				return reportJSON, nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return []byte(alias + "\x00hub\x00"), nil
+			case remote == "readlink /proc/"+pid+"/exe":
+				// Actual running process is still install-a even though alias was repointed to install-b.
+				return []byte(backingA + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, backingA):
+				return []byte(backingA + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, alias):
+				return []byte(backingB + "\n"), nil
+			case strings.Contains(remote, "command -v evener"):
+				return []byte(alias + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, linkA):
+				return []byte(backingA + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		gotLaunch, gotResolved, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{OS: "linux"})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable = %v", err)
+		}
+		if gotLaunch != linkA || gotResolved != backingA {
+			t.Fatalf("got (%q, %q), want (%q, %q)", gotLaunch, gotResolved, linkA, backingA)
+		}
+	})
+
+	t.Run("detects live-repointed configured symlink on Darwin via lsof txt", func(t *testing.T) {
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "endpoint --json"):
+				return reportJSON, nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return nil, nil
+			case strings.Contains(remote, "ps -p "+pid+" -ww -o command="):
+				return []byte(alias + " hub\n"), nil
+			case remote == "lsof -a -p "+pid+" -d txt -F pftn":
+				return []byte("p" + pid + "\nftxt\ntREG\nn" + backingA + "\nftxt\ntREG\nn/usr/lib/dyld\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, backingA):
+				return []byte(backingA + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, alias):
+				return []byte(backingB + "\n"), nil
+			case strings.Contains(remote, "command -v evener"):
+				return nil, fakeExitCodeError(1)
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, linkA):
+				return nil, fakeExitCodeError(resolvePathMissingExitCode)
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		gotLaunch, gotResolved, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{OS: "darwin"})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable(darwin repointed) = %v", err)
+		}
+		if gotLaunch != backingA || gotResolved != backingA {
+			t.Fatalf("got (%q, %q), want (%q, %q)", gotLaunch, gotResolved, backingA, backingA)
+		}
+	})
+
+	t.Run("preserves symlink launchPath after atomic in-place replacement at same backing path", func(t *testing.T) {
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "endpoint --json"):
+				return reportJSON, nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return []byte(alias + "\x00hub\x00"), nil
+			case remote == "readlink /proc/"+pid+"/exe":
+				return []byte(backingA + " (deleted)\n"), nil
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, backingA) || strings.Contains(remote, alias)):
+				return []byte(backingA + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		gotLaunch, gotResolved, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{OS: "linux"})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable(atomic replace) = %v", err)
+		}
+		if gotLaunch != alias || gotResolved != backingA {
+			t.Fatalf("got (%q, %q), want (%q, %q)", gotLaunch, gotResolved, alias, backingA)
+		}
+	})
+
+	t.Run("returns ErrRemotePathMissing when deleted backing file no longer exists on disk", func(t *testing.T) {
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "endpoint --json"):
+				return reportJSON, nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return []byte("/opt/deleted/evener\x00hub\x00"), nil
+			case remote == "readlink /proc/"+pid+"/exe":
+				return []byte("/opt/deleted/evener (deleted)\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/opt/deleted/evener"):
+				return nil, fakeExitCodeError(resolvePathMissingExitCode)
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		if _, _, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{OS: "linux"}); !errors.Is(err, ErrRemotePathMissing) {
+			t.Fatalf("ResolveRunningExecutable(deleted file) = %v, want ErrRemotePathMissing", err)
+		}
+	})
+
+	t.Run("bare argv prefers per-PID executable over divergent SSH PATH and recovers launcher", func(t *testing.T) {
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, "endpoint --json"):
+				return reportJSON, nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return []byte("evener\x00hub\x00"), nil
+			case remote == "readlink /proc/"+pid+"/exe":
+				return []byte(backingA + "\n"), nil
+			case strings.Contains(remote, "command -v evener"):
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "/usr/local/bin/evener"):
+				return []byte("/usr/local/bin/evener\n"), nil
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, backingA) || strings.Contains(remote, linkA)):
+				return []byte(backingA + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		gotLaunch, gotResolved, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{OS: "linux"})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable(bare argv) = %v", err)
+		}
+		if gotLaunch != linkA || gotResolved != backingA {
+			t.Fatalf("got (%q, %q), want (%q, %q)", gotLaunch, gotResolved, linkA, backingA)
+		}
+	})
+
+	t.Run("slash-relative argv resolves against process cwd and avoids cleaning parent segments", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			argv0      string
+			wantLaunch string
+		}{
+			{name: "direct relative", argv0: "./bin/evener", wantLaunch: linkA},
+			{name: "parent segment", argv0: "../install-a/bin/evener", wantLaunch: linkA},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+					remote := sshRemoteCommand(argv)
+					switch {
+					case strings.Contains(remote, "endpoint --json"):
+						return reportJSON, nil
+					case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+						return []byte(tc.argv0 + "\x00hub\x00"), nil
+					case remote == "readlink /proc/"+pid+"/exe":
+						return []byte(backingA + "\n"), nil
+					case remote == "readlink /proc/"+pid+"/cwd":
+						return []byte("/opt/install-a\n"), nil
+					case strings.Contains(remote, "command -v evener"):
+						return nil, fakeExitCodeError(1)
+					case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, backingA) || strings.Contains(remote, "bin/evener")):
+						return []byte(backingA + "\n"), nil
+					default:
+						return nil, fmt.Errorf("unexpected remote command: %s", remote)
+					}
+				}}
+				m := newTestManager(t, testRegistry(t, host), fr, Options{})
+				gotLaunch, gotResolved, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{OS: "linux"})
+				if err != nil {
+					t.Fatalf("ResolveRunningExecutable(%s) = %v", tc.name, err)
+				}
+				if gotLaunch != tc.wantLaunch || gotResolved != backingA {
+					t.Fatalf("got (%q, %q), want (%q, %q)", gotLaunch, gotResolved, tc.wantLaunch, backingA)
+				}
+			})
+		}
+	})
+
+	t.Run("dangling configured evener_path falls back to surviving installation for read-only endpoint lookup", func(t *testing.T) {
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, alias) && strings.Contains(remote, "endpoint --json"):
+				return nil, fakeExitCodeError(127)
+			case strings.Contains(remote, "HOME") && strings.Contains(remote, "printf"):
+				return []byte("/Users/jesse\n"), nil
+			case strings.Contains(remote, "command -v evener"):
+				return []byte(linkA + "\n"), nil
+			case strings.Contains(remote, linkA) && strings.Contains(remote, "endpoint --json"):
+				return reportJSON, nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return []byte(linkA + "\x00hub\x00"), nil
+			case remote == "readlink /proc/"+pid+"/exe":
+				return []byte(backingA + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, backingA) || strings.Contains(remote, linkA)):
+				return []byte(backingA + "\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		gotLaunch, gotResolved, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{OS: "linux"})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable(dangling alias) = %v", err)
+		}
+		if gotLaunch != linkA || gotResolved != backingA {
+			t.Fatalf("got (%q, %q), want (%q, %q)", gotLaunch, gotResolved, linkA, backingA)
+		}
+	})
+}

@@ -1255,7 +1255,7 @@ var (
 		"hubTomlFingerprint", "factsRevision", "factsCapturedAt", "targetPath",
 		"controllerRevision", "runningVersion", "runningHealthy", "processStartTime",
 		"freshnessBoundSec", "mintedAt", "expiresAt",
-		"strategy", "targetRevision", "restartFollows", "channel"}
+		"strategy", "targetRevision", "restartFollows", "channel", "runningLaunchPath"}
 	attestationKeys = []string{"operator", "statement", "recordId", "boundaryRef", "observedAt", "unattributed"}
 	resultKeys      = []string{"ok", "message", "diagnostic"}
 	diagnosticKeys  = []string{"code", "summary", "detail", "heal"}

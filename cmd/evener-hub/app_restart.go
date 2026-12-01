@@ -24,9 +24,32 @@ import (
 // once at startup. Restart uses it instead of resolving argv[0] again, so a
 // changed PATH or working directory cannot redirect the exec.
 var hubLaunchEntrypoint string
+var hubLaunchResolvedPath string
 var errHubLaunchEntrypoint error
 var hubLaunchShareBinDir string
 var hubLaunchBinarySHA256 string
+
+// recordHubLaunchEntrypoint captures the hub's launch path, canonical startup
+// backing executable, install layout, and binary digest once at startup so
+// later PATH changes or repointed symlinks cannot masquerade as the running
+// process's executable.
+func recordHubLaunchEntrypoint(args []string, executable func() (string, error)) error {
+	hubLaunchResolvedPath = ""
+	hubLaunchShareBinDir = ""
+	hubLaunchBinarySHA256 = ""
+	hubLaunchEntrypoint, errHubLaunchEntrypoint = resolveLaunchEntrypoint(args, executable)
+	if errHubLaunchEntrypoint != nil {
+		return errHubLaunchEntrypoint
+	}
+	_, _, hubLaunchShareBinDir = hubInstallDirs()
+	if resolved, err := filepath.EvalSymlinks(hubLaunchEntrypoint); err == nil {
+		hubLaunchResolvedPath = resolved
+	}
+	if digest, err := launchBinaryDigest(hubLaunchEntrypoint); err == nil {
+		hubLaunchBinarySHA256 = digest
+	}
+	return nil
+}
 
 var (
 	launchDigestMu   sync.Mutex
