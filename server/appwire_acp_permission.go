@@ -27,7 +27,7 @@ func (s *Server) SetACPPermissions(cards []appwire.ACPPermission) {
 		if s.appRef == "" {
 			return nil
 		}
-		change := appwire.ACPPermissionsChangedParams{Ref: s.appRef, ThreadID: s.appThreadID, Permissions: cards}
+		change := appwire.ACPPermissionsChangedParams{Permissions: cards}.WithNotificationTarget(s.appThreadID, s.appRef)
 		return []appserver.SequencedNotification{s.appNotifier.Record(s.appRef, appwire.NotifyEvenerACPPermissionsChanged, change)}
 	})
 }

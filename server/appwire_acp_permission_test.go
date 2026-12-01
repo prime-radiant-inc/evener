@@ -25,7 +25,7 @@ func TestACPPermissionReadAndReply(t *testing.T) {
 		if err := json.Unmarshal(n.Params, &change); err != nil {
 			t.Fatal(err)
 		}
-		if change.Ref != ref || !reflect.DeepEqual(change.Permissions, want) {
+		if change.ThreadID != "root" || change.Ref != ref || !reflect.DeepEqual(change.Permissions, want) {
 			t.Fatalf("change: %+v want %v", change, want)
 		}
 		var read appwire.ThreadReadResponse
