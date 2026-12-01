@@ -28,6 +28,7 @@ const DETAIL_FIELDS = [
 	"sendReply",
 	"sendEarlierReplies",
 	"sendWaitIgnored",
+	"action",
 ] as const satisfies readonly (keyof ActivityDetail)[];
 
 // Fails to compile when ActivityDetail gains a field DETAIL_FIELDS doesn't name.

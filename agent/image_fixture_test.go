@@ -7,21 +7,35 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
+	"io"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-func validPNGFixture(t *testing.T) []byte {
+func validImageFixture(t *testing.T, format string, encode func(io.Writer, image.Image) error) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
 	img.Set(0, 0, color.RGBA{R: 0x10, G: 0x20, B: 0x30, A: 0xff})
 	var data bytes.Buffer
-	if err := png.Encode(&data, img); err != nil {
-		t.Fatalf("encode PNG fixture: %v", err)
+	if err := encode(&data, img); err != nil {
+		t.Fatalf("encode %s fixture: %v", format, err)
 	}
 	return data.Bytes()
+}
+
+func validPNGFixture(t *testing.T) []byte {
+	t.Helper()
+	return validImageFixture(t, "PNG", png.Encode)
+}
+
+func validJPEGFixture(t *testing.T) []byte {
+	t.Helper()
+	return validImageFixture(t, "JPEG", func(w io.Writer, img image.Image) error {
+		return jpeg.Encode(w, img, nil)
+	})
 }
 
 func validWebPFixture(t *testing.T) []byte {

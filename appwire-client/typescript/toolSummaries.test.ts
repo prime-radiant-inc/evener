@@ -530,9 +530,44 @@ test.each<[string, ToolStep, string, string]>([
     "Updated its note",
     "Updating its note",
   ],
+  // A note the schema rejected clears nothing: `note` is declared a string, so
+  // the call never ran, and a row that cannot say falls back to the tool's
+  // usual action while its body shows the offending argument.
+  [
+    "a note set to a wrong-typed value",
+    housekeeping("notes_agent_set", { note: 42 }, "invalid arguments"),
+    "Updated its note",
+    "Updating its note",
+  ],
+  // A call that failed after the schema let its arguments through stored
+  // nothing, so it reads as the tool's usual action however they look.
+  [
+    "a note cleared by a call that failed",
+    {
+      toolName: "notes_agent_set",
+      argumentsJSON: JSON.stringify({ note: "", bogus: 1 }),
+      error: "invalid arguments: additional properties 'bogus' not allowed",
+    },
+    "Updated its note",
+    "Updating its note",
+  ],
   // The cases a change to what a tool prints must break: each reads a real
   // recording (agent/testdata/toolwire/calls.json) rather than hand-built text.
   ["a note cleared", toolWireStep("call_notes_agent_set"), "Cleared its note", "Clearing its note"],
+  // A row whose call's arguments were not retained reads the stored note its
+  // result carried, the value the Notes panel shows.
+  [
+    "a result-only note cleared",
+    { toolName: "notes_agent_set", output: "Agent note recorded.", raw: { agentNote: "" } },
+    "Cleared its note",
+    "Clearing its note",
+  ],
+  [
+    "a result-only note set",
+    { toolName: "notes_agent_set", output: "Agent note recorded.", raw: { agentNote: "Drain first." } },
+    "Updated its note",
+    "Updating its note",
+  ],
   ["the notes read", toolWireStep("call_notes_read"), "Read the session notes", "Reading the session notes"],
   ["a labelled link added", toolWireStep("call_urls_add"), "Added link CI run", "Adding link CI run"],
   [
@@ -647,6 +682,18 @@ test("phrases a housekeeping call as its step line does", () => {
     "updated its note",
   );
   expect(housekeepingAction("notes_agent_set", toolWireStep("call_notes_agent_set"))).toBe("cleared its note");
+  // A wrong-typed note is a rejected call, so the run's line says what the tool
+  // usually does, as the step's own line does.
+  expect(housekeepingAction("notes_agent_set", housekeeping("notes_agent_set", { note: 42 }))).toBe("updated its note");
+  expect(housekeepingAction("notes_agent_set", { raw: { agentNote: "" } })).toBe("cleared its note");
+  expect(housekeepingAction("notes_agent_set", { raw: { agentNote: "Drain first." } })).toBe("updated its note");
+  // A failed call cleared nothing: its step and run lines say the usual action.
+  expect(
+    housekeepingAction("notes_agent_set", {
+      argumentsJSON: JSON.stringify({ note: "" }),
+      error: "invalid arguments",
+    }),
+  ).toBe("updated its note");
   expect(housekeepingAction("compact_context", toolWireStep("call_compact_context"))).toBe(
     "cleared its compaction note",
   );
