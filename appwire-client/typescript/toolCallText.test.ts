@@ -7,6 +7,7 @@ import {
   clipJobID,
   formatByteCount,
   formatToolDuration,
+  intentDisposition,
   lineCount,
   parseArgs,
   parseJSONObject,
@@ -199,4 +200,60 @@ test("trailingBracketFooter: undefined when the text doesn't end in a bracket", 
 
 test("trailingBracketFooter: undefined for an empty string", () => {
   expect(trailingBracketFooter("")).toBeUndefined();
+});
+
+// --- intentDisposition -----------------------------------------------------
+
+const NO_CONSUMED_KEYS: ReadonlySet<string> = new Set();
+
+test("intentDisposition: a stated string intent paints, and its key is consumed", () => {
+  const { text, leftovers } = intentDisposition(
+    { description: "Row words." },
+    { intent: "A different reason." },
+    NO_CONSUMED_KEYS,
+  );
+  expect(text).toBe("A different reason.");
+  expect(leftovers).toEqual({});
+});
+
+test("intentDisposition: a blank string intent paints nowhere and is consumed anyway", () => {
+  const { text, leftovers } = intentDisposition({}, { intent: "  " }, NO_CONSUMED_KEYS);
+  expect(text).toBeUndefined();
+  expect(leftovers).toEqual({});
+});
+
+test("intentDisposition: an intent the row already states is consumed, not repeated", () => {
+  const { text, leftovers } = intentDisposition(
+    { description: "Row words." },
+    { intent: " Row words.\n" },
+    NO_CONSUMED_KEYS,
+  );
+  expect(text).toBeUndefined();
+  expect(leftovers).toEqual({});
+});
+
+test("intentDisposition: a wrong-typed intent is not consumed, so it stays evidence", () => {
+  const { text, leftovers } = intentDisposition({}, { intent: 7 }, NO_CONSUMED_KEYS);
+  expect(text).toBeUndefined();
+  expect(leftovers).toEqual({ intent: 7 });
+});
+
+test("intentDisposition: keeps a body's own consumed keys out and other keys in the leftovers", () => {
+  const { text, leftovers } = intentDisposition(
+    {},
+    { note: "Mission.", intent: "Only here.", stray: true },
+    new Set(["note"]),
+  );
+  expect(text).toBe("Only here.");
+  expect(leftovers).toEqual({ stray: true });
+});
+
+test("intentDisposition: skip names a value a body treats as not provided", () => {
+  const { leftovers } = intentDisposition(
+    {},
+    { reload_skills: null },
+    NO_CONSUMED_KEYS,
+    (key, value) => key === "reload_skills" && value === null,
+  );
+  expect(leftovers).toEqual({});
 });

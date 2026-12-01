@@ -177,6 +177,24 @@ export function leftoverArgs(
   return leftovers;
 }
 
+/** The intent argument's disposition beside a body's own pretty blocks: `text`
+ * is what the body paints (see intentTextOf), and `leftovers` is what neither
+ * the blocks nor the intent consume. A string intent is consumed whether it
+ * painted or rode the row's line - a blank one is consumed and painted
+ * nowhere - while a wrong-typed intent stays a leftover. `consumed` holds the
+ * keys the body's own blocks already took; `skip` is leftoverArgs' escape for
+ * an absent-shaped value the tool treats as not provided. */
+export function intentDisposition(
+  step: { description?: string },
+  args: Record<string, unknown>,
+  consumed: ReadonlySet<string>,
+  skip?: (key: string, value: unknown) => boolean,
+): { text: string | undefined; leftovers: Record<string, unknown> } {
+  const intent = str(args, "intent");
+  const keys = intent === undefined ? consumed : new Set([...consumed, "intent"]);
+  return { text: intentTextOf(step, intent), leftovers: leftoverArgs(args, keys, skip) };
+}
+
 // nonblank keeps a string that has more than whitespace, else undefined.
 export function nonblank(value: string | undefined): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
