@@ -1573,9 +1573,16 @@ test("a replacement failure starts its Technical details collapsed and an identi
     detail: "sshconn: run failed: exit status 255: Host key verification failed.",
   };
   let diagnostic = first;
+  let address = "b.example";
   fake.on("evener/host/list", () => ({
     hosts: [
-      row({ name: "beta", attached: false, lastAttachError: diagnostic.summary, lastAttachDiagnostic: diagnostic }),
+      row({
+        name: "beta",
+        address,
+        attached: false,
+        lastAttachError: diagnostic.summary,
+        lastAttachDiagnostic: diagnostic,
+      }),
     ],
   }));
   render(<HostsSection sectionId="hosts" />);
@@ -1594,7 +1601,9 @@ test("a replacement failure starts its Technical details collapsed and an identi
 
   fireEvent.click(disclosure().querySelector("summary")!);
   await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(second.detail));
+  address = "b2.example";
   await act(async () => hostsStore.getState().refresh());
+  await waitFor(() => expect(betaSheet.querySelector('[data-field="address"] dd')?.textContent).toBe("b2.example"));
   expect(disclosure().open).toBe(true);
 });
 
