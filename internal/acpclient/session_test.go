@@ -54,6 +54,10 @@ func peer(mode string) int {
 		if json.Unmarshal(in.Bytes(), &f) != nil {
 			return 1
 		}
+		if mode == "reject:"+f.Method {
+			fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":"peer-message-canary","data":{"token":"peer-data-canary"}}}`+"\n", f.ID, os.Getenv("EVENER_ACP_TEST_CODE"))
+			continue
+		}
 		switch f.Method {
 		case "initialize":
 			var init acp.InitializeRequest
@@ -69,7 +73,7 @@ func peer(mode string) int {
 				version++
 			}
 			caps := `{"loadSession":true}`
-			if mode == "resume" {
+			if mode == "resume" || mode == "reject:session/resume" {
 				caps = `{"sessionCapabilities":{"resume":{}}}`
 			}
 			response(f.ID, fmt.Sprintf(`{"protocolVersion":%d,"agentCapabilities":%s,"authMethods":[]}`, version, caps))
@@ -303,6 +307,33 @@ func TestBadInitializeAndUnsupportedResumeDoNotBind(t *testing.T) {
 				t.Fatal("child not reaped")
 			}
 		})
+	}
+}
+
+func TestBindReportsAuthenticationWithoutVendorDiagnostics(t *testing.T) {
+	for _, method := range []string{"initialize", "session/new", "session/resume"} {
+		for _, code := range []string{"-32000", "-32055"} {
+			t.Run(method+"/"+code, func(t *testing.T) {
+				cmd := command(t, "reject:"+method)
+				cmd.Env = append(cmd.Env, "EVENER_ACP_TEST_CODE="+code)
+				resume := ""
+				if method == "session/resume" {
+					resume = "saved-8"
+				}
+				s, err := Open(deadline(t), cmd, cmd.Dir, resume, nil)
+				if err == nil {
+					_ = s.Close()
+					t.Fatal("bound rejected session")
+				}
+				if errors.Is(err, ErrAuthenticationRequired) != (code == "-32000") {
+					t.Fatalf("wrong authentication classification: %v", err)
+				}
+				var raw *acp.RequestError
+				if errors.As(err, &raw) || strings.Contains(err.Error(), "peer-message-canary") || strings.Contains(err.Error(), "peer-data-canary") {
+					t.Fatal("returned private vendor diagnostics")
+				}
+			})
+		}
 	}
 }
 func TestCrashAndOrphanReleaseWaiters(t *testing.T) {

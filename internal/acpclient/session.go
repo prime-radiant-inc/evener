@@ -59,6 +59,17 @@ func (w *promptPipe) Write(frame []byte) (int, error) {
 
 const closeLimit = 2 * time.Second
 
+var ErrAuthenticationRequired = errors.New("ACP authentication required: sign in to the harness on its owning host")
+
+// Preserve the recovery action without returning the peer's error message or data.
+func bindError(err error, fallback string) error {
+	var rpc *acp.RequestError
+	if errors.As(err, &rpc) && rpc.Code == acp.NewAuthRequired(nil).Code {
+		return ErrAuthenticationRequired
+	}
+	return errors.New(fallback)
+}
+
 // Open takes ownership of an unstarted command. A supplied SysProcAttr must
 // place it in its own process group. The context bounds negotiation only.
 func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Observer) (*Session, error) {
@@ -110,7 +121,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Obs
 func (s *Session) bind(ctx context.Context, cwd, resumeID string) error {
 	init, err := s.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
 	if err != nil {
-		return errors.New("ACP initialization failed")
+		return bindError(err, "ACP initialization failed")
 	}
 	if init.ProtocolVersion != acp.ProtocolVersionNumber {
 		return errors.New("incompatible ACP protocol version")
@@ -121,13 +132,13 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string) error {
 		}
 		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(resumeID), Cwd: cwd})
 		if err != nil {
-			return errors.New("ACP resume failed")
+			return bindError(err, "ACP resume failed")
 		}
 		return nil
 	}
 	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
 	if err != nil || r.SessionId == "" {
-		return errors.New("ACP new session failed")
+		return bindError(err, "ACP new session failed")
 	}
 	s.mu.Lock()
 	s.id = r.SessionId
