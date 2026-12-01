@@ -17,6 +17,15 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
+func (s *Session) Prompt(ctx context.Context, text string) (acp.StopReason, error) {
+	completed, err := s.StartPrompt(ctx, text)
+	if err != nil {
+		return "", err
+	}
+	r := <-completed
+	return r.Reason, r.Err
+}
+
 // The peer is a separate executable speaking newline-delimited JSON on its
 // real pipes. Its request IDs are independent of the client's.
 func TestMain(m *testing.M) {

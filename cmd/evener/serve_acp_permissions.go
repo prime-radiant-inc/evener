@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
 	"primeradiant.com/evener/appwire"
@@ -21,13 +22,7 @@ func (w *acpWorker) publishPermissionsLocked() {
 		cards = append(cards, pending.card)
 	}
 	slices.SortFunc(cards, func(a, b appwire.ACPPermission) int {
-		if a.RequestID < b.RequestID {
-			return -1
-		}
-		if a.RequestID > b.RequestID {
-			return 1
-		}
-		return 0
+		return strings.Compare(a.RequestID, b.RequestID)
 	})
 	w.srv.SetACPPermissions(cards)
 }

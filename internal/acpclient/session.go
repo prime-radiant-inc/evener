@@ -178,15 +178,6 @@ func (s *Session) Close() error {
 }
 func (s *Session) ID() string { s.mu.Lock(); defer s.mu.Unlock(); return string(s.id) }
 
-func (s *Session) Prompt(ctx context.Context, text string) (acp.StopReason, error) {
-	completed, err := s.StartPrompt(ctx, text)
-	if err != nil {
-		return "", err
-	}
-	r := <-completed
-	return r.Reason, r.Err
-}
-
 type PromptResult struct {
 	Reason acp.StopReason
 	Err    error
