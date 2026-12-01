@@ -1763,10 +1763,11 @@ indicator.
 Sessions drawer and persistent tablet Sessions board render an inline filter
 field (`Input type="text" role="searchbox"` with a quiet clear control when
 non-empty, avoiding a duplicate browser-native search cancel glyph) directly
-below the header; coarse-pointer surfaces omit the header Search magnifier
-button (`rail-search`), while narrowed fine-pointer desktop windows below 900px
-retain both the header `Search` (`⌘K`) palette trigger and compact session rows
-by default. Typing filters sessions in place (case-insensitive substring
+below the header; see §13's control placement matrix for when the header
+`Search` (`rail-search`) palette trigger also appears on fine-hover pointers
+(narrowed fine-pointer windows below 900px also keep compact session rows by
+default).
+Typing filters sessions in place (case-insensitive substring
 match across titles, status/subtitle text, project names, and remote host names),
 hides empty sections and groups, auto-expands matching ancestor groups (keeping
 matched unloaded projects collapsed and loadable on expand) without mutating
@@ -1837,12 +1838,13 @@ chrome sits:
    When neither condition holds, `StackHost` runs in **Single-Pane** mode with
    an overlay `Sessions` drawer and full-screen Overview.
 3. **Edge-control placement inside `StackHost`.** Independently of whether the
-   Board is docked or overlaid, when a Home Screen window has a `>= 44px` free
-   side safe area on one side (`useHomeScreenEdge()`) or the native iOS host
-   advertises `evenerEdgeToolbar`, workspace chrome moves into the
-   bottom-anchored side gutter (`EdgeGutterRail` or native
-   `EdgeSessionToolbar`). Edge-gutter chrome pairs with Single-Pane on the Duo
-   cover (`466x678`) and with a Docked Board on Duo inner landscape (`951x669`).
+   Board is docked or overlaid, workspace chrome moves into the bottom-anchored
+   side gutter (`EdgeGutterRail` or native `EdgeSessionToolbar`) under either of
+   two separate conditions: a Home Screen window has a `>= 44px` horizontal safe
+   area on one side and `0px` on the opposite side (`useHomeScreenEdge()` in
+   `useIsMobile.ts`), or the native iOS host advertises `evenerEdgeToolbar`.
+   Edge-gutter chrome pairs with Single-Pane on the Duo cover (`466x678`) and
+   with a Docked Board on Duo inner landscape (`951x669`).
 
 ### Control placement matrix
 
@@ -1852,7 +1854,7 @@ chrome sits:
 | **Overview toggle** | Closed: top-right workspace chrome (`Show Overview`). Open: Overview header inner-left seam (`Hide Overview`). | Session top-bar trailing cluster (`Overview`); full-screen Overview header trailing (`Hide Overview`). | Session top-bar trailing cluster (`Overview`); full-screen Overview header trailing (`Hide Overview`). | Stacked directly above the bottom-most `SidebarIcon` slot in conversation and Overview modes; mobile Overview omits its in-header close button. |
 | **Settings** | Rail header cluster. | Board header cluster. | Sessions drawer header trailing (`headerActions`). | Single-pane Sessions drawer: edge gutter above `Hide Sessions` (native adds `Hubs` between `New session` and `Settings`). Split landscape: docked Board header. |
 | **New session (`+`)** | Sticky floating `.newSessionRow` FAB at bottom-right of Rail scroll body (aligns with docked composer Send on wide iPad). | Sticky floating `.newSessionRow` FAB at bottom-right of Board scroll body, aligned with adjacent composer Send. | Sticky floating `.newSessionRow` FAB at bottom-right of drawer scroll body; rows scroll underneath and clear it at maximum scroll. | Single-pane Sessions drawer: quiet `+` action in the edge gutter above `Settings`/`Hubs` (`hideCreateAction`). Split landscape: floating FAB in docked Board. |
-| **Search / Find** | Rail header `Search` (`Mod+K`); session header direct `Find in session` (`Mod+F`). | Inline filter box in Board; session/workspace top-bar `Search` opens Command Palette (`searchFirst`, §9). | Inline filter box in drawer; session/workspace top-bar `Search` opens Command Palette (`searchFirst`, §9). Single-pane `/thread/{ref}` keeps direct `Find in session`. | Edge gutter above `Overview` on conversations (or above `Sessions`/`Board` on Welcome and workspace pages), appearing below `Back` when `Back` is available and opening Command Palette (`searchFirst`, §9). |
+| **Search / Find** | Rail header `Search` (`Mod+K`); session header direct `Find in session` (`Mod+F`). | Inline filter box in Board (plus Board header `Search` `rail-search` on `FINE_HOVER_POINTER_QUERY`); session/workspace top-bar `Search` opens Command Palette (`searchFirst`, §9). | Inline filter box in drawer (plus drawer header `Search` `rail-search` on `FINE_HOVER_POINTER_QUERY`); session/workspace top-bar `Search` opens Command Palette (`searchFirst`, §9). Single-pane `/thread/{ref}` keeps direct `Find in session`. | Edge gutter above `Overview` on conversations (or above `Sessions`/`Board` on Welcome and workspace pages), appearing below `Back` when `Back` is available and opening Command Palette (`searchFirst`, §9). |
 | **Back** | Browser history / cascade return. | Pane top-bar leading when a real destination exists (beside `Board` when collapsed). | Pane top-bar leading when a real destination exists: replaces `Sessions` on session panes; coexists with trailing `Sessions` on non-session panes such as Settings and New session. | Edge gutter top slot above `Search` whenever the active pane has a return destination. |
 | **Evener mark** | Docked Rail header top-left (`x = 16px`, row 1). Collapsed: leads `Show sidebar` chip at `x = 16px`. | Docked Board header top-left (`x = 16px`, row 1). Collapsed: leads `StackHost` top bar at `x = 16px`. | Leads `StackHost` top bar and native `SessionHeader` at `x = 16px` ahead of controls, and leads the non-gutter `Sessions` drawer via `Sheet` `headerLeading`. | Pinned `.compactBrandBar` above the inline filter inside the headerless edge-gutter drawer; leads `StackHost` top bar whenever the docked Board is hidden. |
 
