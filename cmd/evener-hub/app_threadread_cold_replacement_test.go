@@ -286,6 +286,11 @@ func TestColdHistoryItemsFetchReplacementThreadIDWinsOverWorkspaceRef(t *testing
 // that a bounded page hands the client a truncated item with a fetch cursor.
 var coldReplacementWithheldItem = strings.Repeat("界", 40_000)
 
+const (
+	coldPreClearMarker    = "PRE_CLEAR_MARKER"
+	coldReplacementMarker = "REPLACEMENT_MARKER"
+)
+
 // coldReplacementTruncatedFixture seeds the cleared pair with a replacement
 // journal whose only item is too large for a bounded page.
 func coldReplacementTruncatedFixture(t *testing.T) (hubcore.WebConfig, *appsource.Registry) {
@@ -371,34 +376,8 @@ func TestColdReplacementTruncatedItemFetchesWithWorkspaceRefAlone(t *testing.T) 
 // workspace ref, which is the pre-Clear journal, so the forwarded reread has
 // to name the replacement the cursor was minted from.
 func TestColdPeerTruncatedItemFetchWithWorkspaceRef(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
 	peerCfg, peerSources := coldReplacementTruncatedFixture(t)
-	peerHub := newHubAppServer(peerCfg, peerSources)
-	defer peerHub.Shutdown(ctx)
-	peerTransport, err := peerHub.NewInProcessTransport(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	peerClient := appwire.NewClient(peerTransport)
-	peerClient.Start(ctx)
-	defer peerClient.Close()
-	if _, err := peerClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		t.Fatal(err)
-	}
-
-	peerSource := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
-		return peerClient, nil
-	})
-	controllerSources := appsource.NewRegistry()
-	controllerSources.Add(peerSource)
-	controllerCfg := hubcore.WebConfig{}
-	controllerHub := newHubAppServer(controllerCfg, controllerSources)
-	defer controllerHub.Shutdown(ctx)
-	controller := &sessionOperations{
-		cfg: controllerCfg, sources: controllerSources,
-		server: controllerHub, relays: newHubRelay(controllerHub, controllerCfg, controllerSources),
-	}
+	controller, _ := coldPeerController(t, peerCfg, peerSources)
 
 	ref := "peer:" + coldPreClearThreadID
 	read := coldWindowedTruncatedItem(t, controller, ref, coldReplacementThreadID)
@@ -410,6 +389,119 @@ func TestColdPeerTruncatedItemFetchWithWorkspaceRef(t *testing.T) {
 	}
 	if restored.Text != strings.TrimSpace(coldReplacementWithheldItem) {
 		t.Fatalf("fetched item text = %d bytes, want the replacement turn's %d withheld bytes", len(restored.Text), len(strings.TrimSpace(coldReplacementWithheldItem)))
+	}
+}
+
+// coldPeerController starts a peer hub over the fixture's journals and returns a
+// controller whose only source is a remote connection to that hub.
+func coldPeerController(t *testing.T, peerCfg hubcore.WebConfig, peerSources *appsource.Registry) (*sessionOperations, *appsource.RemoteHubSource) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	peerHub := newHubAppServer(peerCfg, peerSources)
+	t.Cleanup(cancel)
+	t.Cleanup(func() { peerHub.Shutdown(ctx) })
+	peerTransport, err := peerHub.NewInProcessTransport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerClient := appwire.NewClient(peerTransport)
+	peerClient.Start(ctx)
+	t.Cleanup(func() { peerClient.Close() })
+	if _, err := peerClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+	peerSource := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
+		return peerClient, nil
+	})
+	controllerSources := appsource.NewRegistry()
+	controllerSources.Add(peerSource)
+	controllerCfg := hubcore.WebConfig{}
+	controllerHub := newHubAppServer(controllerCfg, controllerSources)
+	t.Cleanup(func() { controllerHub.Shutdown(ctx) })
+	controller := &sessionOperations{
+		cfg: controllerCfg, sources: controllerSources,
+		server: controllerHub, relays: newHubRelay(controllerHub, controllerCfg, controllerSources),
+	}
+	return controller, peerSource
+}
+
+// coldContinuationFixture seeds the cleared pair with journals long enough that
+// one windowed page withholds turns and truncates the items it does serve.
+func coldContinuationFixture(t *testing.T) (hubcore.WebConfig, *appsource.Registry) {
+	t.Helper()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-cleared-0000000000")
+	now := time.Unix(1700000000, 0).UTC()
+	for _, journal := range []struct{ id, marker string }{
+		{coldPreClearThreadID, coldPreClearMarker},
+		{coldReplacementThreadID, coldReplacementMarker},
+	} {
+		turnText := func(size int) string { return journal.marker + strings.Repeat("y", size) }
+		turns := []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User(turnText(4096)))}
+		for range 18 {
+			turns = append(turns,
+				schema.NewTurn(schema.TurnUserInput, llm.User(turnText(4096))),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant(turnText(4096))),
+			)
+		}
+		turns = append(turns, schema.NewTurn(schema.TurnAssistant, llm.Assistant(turnText(4096))))
+		seedPastJournal(t, stateDir, journal.id, "", schema.SessionMeta{
+			ProfileID: "openai", Model: "gpt-5", TurnCount: len(turns),
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
+		}, turns...)
+	}
+	sources := appsource.NewRegistry()
+	sources.Add(appsource.NewLocalDaemonSource(appwire.LocalSourceID, func() []rendezvous.Entry { return nil }, nil))
+	return hubcore.WebConfig{Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))}, sources
+}
+
+// A forwarded turns continuation names no journal of its own, so the journal it
+// retains is the threadId the client sent — and none when it sent none. With
+// none, the peer resolves the requested ref itself, and a cleared workspace ref
+// resolves to its live replacement, so recording the ref's own pre-Clear
+// session would send an explicit threadId the peer's daemon cannot follow.
+func TestPeerTurnsContinuationRetainsOnlyTheNamedThread(t *testing.T) {
+	cfg, sources := coldContinuationFixture(t)
+	controller, peerSource := coldPeerController(t, cfg, sources)
+	ref := "peer:" + coldPreClearThreadID
+	for _, tc := range []struct {
+		name     string
+		threadID string
+		marker   string
+	}{
+		{name: "ref only", marker: coldPreClearMarker},
+		{name: "named replacement", threadID: coldReplacementThreadID, marker: coldReplacementMarker},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page, err := continueLiveTranscriptWindowOwned(t.Context(), peerSource, appwire.ThreadTurnsListParams{
+				Ref: ref, ThreadID: tc.threadID,
+				TurnWindow:        &appwire.ThreadTurnWindow{Latest: 19},
+				WindowBudgetBytes: 16 << 10,
+				MessageBytes:      64,
+			}, controller)
+			if err != nil {
+				t.Fatalf("forwarded turns continuation: %v", err)
+			}
+			if page.Window == nil {
+				t.Fatal("continuation page carries no window")
+			}
+			item := truncatedItemWithCursor(t, appwire.ThreadReadResponse{Thread: appwire.Thread{Turns: page.Data}})
+			cursor, _, err := appitempaging.DecodeFetchCursorForRef(item.FetchCursor, ref)
+			if err != nil {
+				t.Fatalf("decode minted fetch cursor: %v", err)
+			}
+			if got := controller.canonicalItemStore().journalTarget(cursor.Token); got != tc.threadID {
+				t.Fatalf("retained journal = %q, want %q", got, tc.threadID)
+			}
+			fetched := fetchAllItemBytes(t, controller, ref, item.FetchCursor)
+			var restored appwire.ThreadItem
+			if err := json.Unmarshal(fetched, &restored); err != nil {
+				t.Fatalf("fetched bytes are not an item: %v", err)
+			}
+			if !strings.Contains(restored.Text, tc.marker) {
+				t.Fatalf("fetched item text = %q, want the %s journal's turn", restored.Text, tc.marker)
+			}
+		})
 	}
 }
 
