@@ -1,6 +1,6 @@
 # Host ACP harnesses as Evener sessions
 
-The [accepted decision paper](https://artifacts.trout-rigel.ts.net/p/evener-acp-harness-designs/) compares five ways to host an agent. This implementation uses one detached Evener worker per foreign thread on the machine that owns its workspace. The user chooses a host and a harness separately. AppWire connects Evener's clients, hubs and worker. The worker is the ACP v1 client; the vendor's executable is the agent. No Evener LLM, native agent loop or proxy provider runs a foreign turn.
+One detached Evener worker owns each foreign thread on the machine that holds its workspace. The user chooses a host and a harness separately. AppWire connects Evener's clients, hubs and worker. The worker is the ACP v1 client; the vendor's executable is the agent. No Evener LLM, native agent loop or proxy provider runs a foreign turn.
 
 ```mermaid
 flowchart LR
