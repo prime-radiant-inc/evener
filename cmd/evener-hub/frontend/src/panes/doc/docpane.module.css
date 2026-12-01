@@ -26,3 +26,13 @@
 .noticeText {
   composes: helpCaption from "../../styles/help.module.css";
 }
+
+/* The file's own actions sit above its content at every width, including the
+ * narrow stack layouts where PaneScaffold hides the header row. */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
