@@ -347,11 +347,9 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	timeout := resumeRendezvousTimeout
 	if req.ACPHarness != "" {
 		profile, err := lookupACPProfile(req.ACPHarness)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
 			return rendezvous.Entry{}, err
 		}
-		// A missing executable has no extra environment grants. The owner can
-		// still present its saved history and report the failed negotiation.
 		req.RunDir = h.RunDir
 		req.Env = h.acpOwnerEnvironment(profile, req.StateDir)
 		return resumeDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)

@@ -101,7 +101,7 @@ func TestSavedACPHistoryIsReadOnly(t *testing.T) {
 }
 
 func TestSavedACPReplacementSandboxAdmission(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	acpTestHost(t)
 	netOff := false
 	for _, tc := range []struct {
 		name          string

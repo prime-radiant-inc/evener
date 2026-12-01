@@ -27,7 +27,9 @@ import (
 // A separate executable at the vendor boundary. It has no Evener client or
 // agent library: only a successful exchange over stdin/stdout can advance it.
 func TestServeACPWirePeer(t *testing.T) {
-	if os.Args[len(os.Args)-1] != "acp-wire-peer" {
+	mode := os.Args[len(os.Args)-1]
+	resumable := mode == "acp-wire-resumable-peer"
+	if !resumable && mode != "acp-wire-peer" {
 		return
 	}
 	scan := bufio.NewScanner(os.Stdin)
@@ -46,8 +48,9 @@ func TestServeACPWirePeer(t *testing.T) {
 			Method string
 			Result struct{ Outcome struct{ OptionID string } }
 			Params struct {
-				Prompt []struct{ Text string }
-				CWD    string
+				Prompt    []struct{ Text string }
+				CWD       string
+				SessionID string
 			}
 		}
 		if json.Unmarshal(scan.Bytes(), &msg) != nil {
@@ -55,7 +58,16 @@ func TestServeACPWirePeer(t *testing.T) {
 		}
 		switch msg.Method {
 		case "initialize":
-			reply(msg.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}})
+			caps := map[string]any{}
+			if resumable {
+				caps["sessionCapabilities"] = map[string]any{"resume": struct{}{}}
+			}
+			reply(msg.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": caps})
+		case "session/resume":
+			if !resumable || msg.Params.SessionID != "vendor-wire-id" {
+				os.Exit(12)
+			}
+			reply(msg.ID, struct{}{})
 		case "session/new":
 			cwd, err := os.Getwd()
 			if err != nil || msg.Params.CWD != cwd {

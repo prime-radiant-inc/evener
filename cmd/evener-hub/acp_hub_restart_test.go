@@ -33,7 +33,11 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 	if err := os.MkdirAll(state, 0700); err != nil {
 		t.Fatal(err)
 	}
-	profile := fmt.Sprintf("[[harness]]\nid='fixture'\ncommand=%q\nargs=['-test.run=^TestServeACPWirePeer$','--','acp-wire-peer']\n", peer)
+	installed := filepath.Join(home, "acp-fixture")
+	if err := os.Symlink(peer, installed); err != nil {
+		t.Fatal(err)
+	}
+	profile := fmt.Sprintf("[[harness]]\nid='fixture'\ncommand=%q\nargs=['-test.run=^TestServeACPWirePeer$','--','acp-wire-resumable-peer']\n", installed)
 	if err := os.WriteFile(filepath.Join(state, "acp-harnesses.toml"), []byte(profile), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +62,7 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 	if ref == "" || owner == "" || first.Turn.ID == "" || first.Disposition != appwire.MutationDispositionApplied || first.ClientMutationID != params.ClientMutationID {
 		t.Fatalf("first receipt: ref=%q owner=%q turn=%q disposition=%q key=%q", ref, owner, first.Turn.ID, first.Disposition, first.ClientMutationID)
 	}
-	workerPID := func() int {
+	workerPID := func(t *testing.T) int {
 		t.Helper()
 		rvs, err := rendezvous.ListStrict(filepath.Join(state, "run"))
 		if err != nil || len(rvs) != 1 {
@@ -69,8 +73,8 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 		}
 		return rvs[0].PID
 	}
-	pid := workerPID()
-	awaitEcho := func() {
+	pid := workerPID(t)
+	awaitEcho := func(t *testing.T, turnID, prompt string) {
 		t.Helper()
 		testwait.Until(t, "live owner serving completed ACP echo", func() bool {
 			r, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull)})
@@ -78,9 +82,9 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 				return false
 			}
 			for _, turn := range r.Thread.Turns {
-				if turn.ID == first.Turn.ID && turn.Status == "completed" {
+				if turn.ID == turnID && turn.Status == "completed" {
 					for _, item := range turn.Items {
-						if item.Text == "echo:"+text {
+						if item.Text == "echo:"+prompt {
 							return true
 						}
 					}
@@ -89,7 +93,7 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 			return false
 		})
 	}
-	awaitEcho()
+	awaitEcho(t, first.Turn.ID, text)
 	const permission = "permission"
 	if _, err := client.TurnStart(ctx, appwire.TurnStartParams{Ref: ref, ExpectedInstanceID: owner, ClientMutationID: "second-prompt", Input: []appwire.InputItem{{Type: "text", Text: permission}}}); err != nil {
 		t.Fatalf("start permission turn: %v", err)
@@ -158,9 +162,9 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 		b, err := os.ReadFile(marker)
 		return err == nil && string(b) == "from-vendor"
 	})
-	awaitEcho()
+	awaitEcho(t, first.Turn.ID, text)
 	replay := start()
-	if replay.Disposition != appwire.MutationDispositionReplayed || replay.ClientMutationID != params.ClientMutationID || replay.Thread.Evener.Ref != ref || replay.Thread.Evener.InstanceID != owner || replay.Turn.ID != first.Turn.ID || workerPID() != pid {
+	if replay.Disposition != appwire.MutationDispositionReplayed || replay.ClientMutationID != params.ClientMutationID || replay.Thread.Evener.Ref != ref || replay.Thread.Evener.InstanceID != owner || replay.Turn.ID != first.Turn.ID || workerPID(t) != pid {
 		t.Fatalf("restart changed receipt or owner: ref=%q instance=%q turn=%q disposition=%q key=%q", replay.Thread.Evener.Ref, replay.Thread.Evener.InstanceID, replay.Turn.ID, replay.Disposition, replay.ClientMutationID)
 	}
 	count, err := os.ReadFile(filepath.Join(stack.workDir, "prompt-count"))
@@ -170,6 +174,61 @@ func TestACPHubRestartReattachesOwner(t *testing.T) {
 	if _, err := clientRequest[appwire.EmptyResponse](ctx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
 		t.Fatalf("shutting down the surviving worker via the replacement hub: %v", err)
 	}
+	t.Run("restore the missing harness and retry the saved thread", func(t *testing.T) {
+		testwait.Until(t, "old owner retired", func() bool {
+			entries, err := rendezvous.ListStrict(filepath.Join(state, "run"))
+			return err == nil && len(entries) == 0
+		})
+		if err := os.Remove(installed); err != nil {
+			t.Fatal(err)
+		}
+		resume := func() (appwire.ThreadResumeResponse, error) {
+			return clientRequest[appwire.ThreadResumeResponse](ctx, client, appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: ref})
+		}
+		result, err := resume()
+		if err == nil {
+			_ = client.ThreadShutdown(ctx, appwire.ThreadShutdownParams{Ref: ref})
+			t.Fatalf("missing executable acquired owner %q, send=%t", result.Thread.Evener.InstanceID, result.Thread.Evener.Capabilities.Send)
+		}
+		assertWireCode(t, err, appwire.CodeUnavailable)
+		entries, err := rendezvous.ListStrict(filepath.Join(state, "run"))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("owners after refused resume: %d, err=%v", len(entries), err)
+		}
+		saved, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true})
+		if err != nil || !saved.Thread.Evener.ResumeRequired || saved.Thread.Evener.Harness != "fixture" || len(saved.Thread.Turns) != 2 {
+			t.Fatalf("saved history: resume=%t harness=%q turns=%d err=%v", saved.Thread.Evener.ResumeRequired, saved.Thread.Evener.Harness, len(saved.Thread.Turns), err)
+		}
+		if err := os.Symlink(peer, installed); err != nil {
+			t.Fatal(err)
+		}
+		// This installation will resume the saved vendor session but refuse a new one.
+		if err := os.WriteFile(filepath.Join(stack.workDir, "session-new-error.json"), []byte(`{"code":-32603,"message":"fixture"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		result, err = resume()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := client.ThreadShutdown(ctx, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
+				t.Error(err)
+			}
+		}()
+		got := result.Thread.Evener
+		if got.Ref != ref || got.InstanceID != owner || !got.Capabilities.Send || got.ResumeRequired || workerPID(t) == pid {
+			t.Fatalf("reinstalled harness: ref=%q instance=%q send=%t resume=%t", got.Ref, got.InstanceID, got.Capabilities.Send, got.ResumeRequired)
+		}
+		const next = "after-reinstall"
+		third, err := client.TurnStart(ctx, appwire.TurnStartParams{Ref: ref, ExpectedInstanceID: got.InstanceID, ClientMutationID: "third-prompt", Input: []appwire.InputItem{{Type: "text", Text: next}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitEcho(t, third.Turn.ID, next)
+		if b, err := os.ReadFile(filepath.Join(stack.workDir, "prompt-count")); err != nil || string(b) != string(count)+next+"\n" {
+			t.Fatalf("vendor dispatches after reinstall: %q, err=%v", b, err)
+		}
+	})
 }
 
 // The caller retries the identical start after the host signs in, then replays
