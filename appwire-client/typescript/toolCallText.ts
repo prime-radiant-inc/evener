@@ -11,12 +11,34 @@
 import { formatDurationMs } from "./displayFormat";
 import { isPlainObject } from "./plainObject";
 
-// clip is a head-truncation: text at or under `max` passes through
-// unchanged; over budget, keeps the first `max` chars and appends a single
-// ellipsis character.
-export function clip(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max)}…`;
+// A UTF-16 surrogate pair (U+10000 and up) renders as two code units that mean
+// nothing alone. clip keeps a prefix and tailSlice a suffix; each steps its cut
+// one unit inward when the kept edge would be half of a pair whose mate fell on
+// the dropped side, so the pair is dropped whole and the kept run is one unit
+// short of `max`.
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
 }
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+// clip is a head-truncation: text at or under `max` passes through unchanged;
+// over budget, keeps at most the first `max` chars and appends a single
+// ellipsis character. A surrogate pair the cut would split is dropped whole,
+// so the body can hold `max`-1 units there.
+export function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = isHighSurrogate(text.charCodeAt(max - 1)) ? max - 1 : max;
+  return `${text.slice(0, cut)}…`;
+}
+
+// The one budget for a tool call's expanded body text (issue #4015). The web's
+// shared bodies and the descriptors that clip their own body text read it,
+// and the phone clips an agent note at the same budget, so a retune moves
+// both surfaces' head clip, tail fold and note together.
+export const TOOL_BODY_MAX_CHARS = 8000;
 
 // clipJobID keeps the random suffix visible because jobs from one session
 // share their owner prefix.
@@ -28,15 +50,14 @@ export function clipJobID(jobID: string): string {
   return `${jobID.slice(0, prefixLength)}…${suffix}`;
 }
 
-// tailSlice keeps the LAST `max` chars, advancing the cut point by one when
-// it would otherwise land inside a UTF-16 surrogate pair (dropping the
-// orphaned low surrogate rather than rendering U+FFFD). Used for shell/read's
+// tailSlice keeps the LAST `max` chars, advancing the cut one unit when the
+// kept run would start on a low surrogate whose high half was cut away
+// (dropping the half rather than rendering it alone). Used for shell/read's
 // live streaming tail and the tail-fold on success.
 export function tailSlice(text: string, max: number): string {
   if (text.length <= max) return text;
   let cut = text.length - max;
-  const code = text.charCodeAt(cut);
-  if (code >= 0xdc00 && code <= 0xdfff) cut += 1;
+  if (isLowSurrogate(text.charCodeAt(cut))) cut += 1;
   return text.slice(cut);
 }
 
@@ -174,6 +195,20 @@ export function leftoverArgs(
 // nonblank keeps a string that has more than whitespace, else undefined.
 export function nonblank(value: string | undefined): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+// A call's untouched argument text, for a body that paints it rather than
+// hiding it: text that decoded to no fields at all (malformed JSON, or a
+// value that is not an object - parseArgs degrades both to an empty map), or,
+// when `paint` is set, any non-blank argument text the body has nothing else
+// to show. `args` is the call's arguments as parseArgs read them.
+export function rawArgumentsText(
+  argumentsJSON: string | undefined,
+  args: Record<string, unknown>,
+  paint = false,
+): string | undefined {
+  if (argumentsJSON === undefined || argumentsJSON.trim() === "") return undefined;
+  return paint || Object.keys(args).length === 0 ? argumentsJSON : undefined;
 }
 
 // str reads a string-typed field off a parsed-args/output object, undefined

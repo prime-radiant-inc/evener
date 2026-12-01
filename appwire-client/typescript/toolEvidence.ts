@@ -2,8 +2,8 @@
 // step's evidence (spec 8.2: "Tapping a step shows its evidence") reads as
 // the words and not the envelope: a command's output without its exit
 // footer, a fetched page's answer, the skill an activation loaded, and JSON
-// pretty-printed. Shared by the web's tool bodies and the phone's step
-// evidence.
+// pretty-printed (as painted, for the argument blocks both clients show).
+// Shared by the web's tool bodies and the phone's step evidence.
 
 import { parseJSONObject, str } from "./toolCallText";
 
@@ -17,6 +17,12 @@ export function prettyJSON(text: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+// The text a body paints for a call's arguments: pretty-printed when the
+// whole of it is a JSON object or array, else as the call sent it.
+export function paintedJSONText(text: string): string {
+  return prettyJSON(text) ?? text;
 }
 
 // The shell tool's footer is one bracketed line of " · "-joined segments

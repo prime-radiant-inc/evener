@@ -161,37 +161,3 @@ export function pluginPreviewReadInputs(args: PluginPreviewReadArgs): ScopedHost
 export function pluginComponentsResultOrMissing(result: PluginComponentsResult | undefined): PluginComponentsResult {
   return result ?? { error: "the hub returned no result for this target" };
 }
-
-export interface PluginComponentsReadArgs {
-  client: Pick<AppwireClientLike, "request">;
-  /** The selected host: the components are read by that host's own hub
-   * through evener/host/request; "local" keeps the plain call. */
-  host?: string;
-  /** Exactly one of the two forms - an installed plugin/marketplace pair, or
-   * a directory path. The union cannot express the wire's malformed targets
-   * (both forms set, or neither), so this read never sends one. */
-  target: { plugin: string; marketplace: string } | { path: string };
-}
-
-/** The scoped read of one plugin's component inventory, for a host. The
- * launcher reads one target; the method is batch-shaped (the installed list
- * reads all its rows in one call), so this read sends a one-target batch and
- * takes that target's row back. */
-export function pluginComponentsReadInputs(
-  args: PluginComponentsReadArgs,
-): ScopedHostReadInputs<PluginComponentsResult> {
-  const { client, host = "local", target } = args;
-  return {
-    client,
-    host,
-    // The target names the plugin directory outright - an installed pair, or
-    // a path the caller resolved - so the read has no project to be scoped to.
-    cwd: "",
-    inputKey: JSON.stringify(target),
-    enabled: true,
-    read: async () => {
-      const response = await hostRequest(client, host, "evener/plugin/components", { targets: [target] });
-      return pluginComponentsResultOrMissing(response.results[0]);
-    },
-  };
-}

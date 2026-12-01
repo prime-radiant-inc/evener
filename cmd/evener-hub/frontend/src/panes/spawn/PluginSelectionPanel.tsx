@@ -1,5 +1,4 @@
 import {
-  type AppwireClientLike,
   type PluginPreviewResponse,
   type PluginSelectionState,
   pluginSelectionIssues,
@@ -8,23 +7,16 @@ import {
   selectNoPlugins,
   setPluginSelected,
 } from "@evener/appwire-client";
-import { Fragment, type ReactElement, useEffect, useId, useRef, useState } from "react";
+import { type ReactElement, useState } from "react";
 import { Button, Card, Disclosure, EmptyState, InlineNotice } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { LauncherPluginRow } from "../plugins/PluginRow";
-import { usePluginRowFocusRehome } from "../plugins/pluginRowFocus";
-import { LauncherPluginDetails } from "./LauncherPluginDetails";
 import styles from "./pluginSelection.module.css";
 
 export interface PluginSelectionPanelProps {
   preview: PluginPreviewResponse;
   selection: PluginSelectionState;
   removeOnly?: boolean;
-  /** The client a Details-expanded body reads component inventories through. */
-  client: Pick<AppwireClientLike, "request">;
-  /** The launch source the preview resolved against; the body's read follows
-   * it so its Contents describe the plugins that host would load. */
-  host?: string;
   onSelectionChange(next: PluginSelectionState): void;
   onRetry(): void;
 }
@@ -35,6 +27,7 @@ const CLASS = {
   actions: requireClass(styles.actions, "pluginSelection.module.css", "actions"),
   list: requireClass(styles.list, "pluginSelection.module.css", "list"),
   resultCount: requireClass(styles.resultCount, "pluginSelection.module.css", "resultCount"),
+  caption: requireClass(styles.caption, "pluginSelection.module.css", "caption"),
   diagnostics: requireClass(styles.diagnostics, "pluginSelection.module.css", "diagnostics"),
   issueList: requireClass(styles.issueList, "pluginSelection.module.css", "issueList"),
 };
@@ -43,29 +36,10 @@ export function PluginSelectionPanel({
   preview,
   selection,
   removeOnly = false,
-  client,
-  host,
   onSelectionChange,
   onRetry,
 }: PluginSelectionPanelProps): ReactElement {
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  // The panel owns the one expanded row: a row's Details expands its
-  // candidate's body under it, only one row is expanded at a time, and the
-  // same action collapses it. The body mounts only while it is expanded,
-  // so its read starts when it does.
-  const [expandedName, setExpandedName] = useState<string | null>(null);
-  // This panel instance's id segment: the launcher mounts the panel twice (the
-  // desktop form and the mobile sheet, one CSS-hidden), so body ids must not
-  // collide across the copies.
-  const detailBodyInstance = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  const expandedCandidate = preview.plugins.find((plugin) => plugin.name === expandedName);
-  // The list rows' focus-rehome root: collapsing a candidate's details
-  // unmounts the body's focused control, and the keyboard returns to the row.
-  const listRef = useRef<HTMLDivElement>(null);
-  usePluginRowFocusRehome(expandedName === null ? null : { plugin: expandedName }, listRef);
-  useEffect(() => {
-    if (expandedName !== null && expandedCandidate === undefined) setExpandedName(null);
-  }, [expandedName, expandedCandidate]);
   const selectedNames = selection.mode === "explicit" ? new Set(selection.names) : null;
   const issueNames =
     selectedNames ?? new Set(preview.plugins.filter((plugin) => plugin.selected).map((plugin) => plugin.name));
@@ -105,6 +79,10 @@ export function PluginSelectionPanel({
           </div>
         </div>
 
+        <p className={CLASS.caption} data-kind="session-scope-caption">
+          These switches apply only to this session. Defaults live in Settings.
+        </p>
+
         {diagnostics.length > 0 && (
           <div className={CLASS.diagnostics}>
             <Disclosure
@@ -127,42 +105,17 @@ export function PluginSelectionPanel({
           </div>
         )}
 
-        <div ref={listRef} className={CLASS.list} data-testid="plugin-selection-list">
+        <div className={CLASS.list} data-testid="plugin-selection-list">
           {preview.plugins.map((plugin) => {
             const selected = selectedNames?.has(plugin.name) ?? plugin.selected;
-            const isExpanded = expandedName === plugin.name;
             return (
-              <Fragment key={plugin.name}>
-                <LauncherPluginRow
-                  candidate={plugin}
-                  selected={selected}
-                  removeOnly={removeOnly}
-                  expanded={isExpanded}
-                  detailBodyInstance={detailBodyInstance}
-                  onToggleSelected={(next) =>
-                    onSelectionChange(setPluginSelected(selection, preview, plugin.name, next))
-                  }
-                  onOpen={() => setExpandedName(isExpanded ? null : plugin.name)}
-                />
-                {isExpanded && (
-                  <LauncherPluginDetails
-                    candidate={plugin}
-                    client={client}
-                    host={host}
-                    selected={selected}
-                    selectionDisabled={removeOnly && !selected}
-                    detailBodyInstance={detailBodyInstance}
-                    onCollapse={() => setExpandedName(null)}
-                    onToggleSelected={(next) => {
-                      // The same remove-only guard the row's own switch
-                      // applies: an unreadable preview still allows taking
-                      // plugins out.
-                      if (!removeOnly || !next)
-                        onSelectionChange(setPluginSelected(selection, preview, plugin.name, next));
-                    }}
-                  />
-                )}
-              </Fragment>
+              <LauncherPluginRow
+                key={plugin.name}
+                candidate={plugin}
+                selected={selected}
+                removeOnly={removeOnly}
+                onToggleSelected={(next) => onSelectionChange(setPluginSelected(selection, preview, plugin.name, next))}
+              />
             );
           })}
         </div>

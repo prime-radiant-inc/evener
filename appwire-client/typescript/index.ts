@@ -665,7 +665,6 @@ export {
   retryEligibility,
 } from "./retryEligibility";
 export type {
-  PluginComponentsReadArgs,
   PluginPreviewLoadState,
   PluginPreviewReadArgs,
   ScopedHostReadInputs,
@@ -675,7 +674,6 @@ export type {
 } from "./scopedHostRead";
 export {
   createScopedHostReadStore,
-  pluginComponentsReadInputs,
   pluginPreviewReadInputs,
   SCOPED_HOST_READ_DEBOUNCE_MS,
 } from "./scopedHostRead";
@@ -876,14 +874,17 @@ export {
   lineCount,
   parseArgs,
   parseJSONObject,
+  rawArgumentsText,
   statedIntentOf,
   str,
+  TOOL_BODY_MAX_CHARS,
   tailFold,
   tailFoldNote,
   tailSlice,
   trailingBracketFooter,
 } from "./toolCallText";
 export {
+  paintedJSONText,
   prettyJSON,
   type ShellOutput,
   shellOutput,

@@ -18,6 +18,7 @@ import {
   editOperationsOf,
   filePathOf,
   parseArgs,
+  TOOL_BODY_MAX_CHARS,
   tailFold,
   tailSlice,
 } from "@evener/appwire-client";
@@ -28,12 +29,6 @@ interface OutputBodyProps {
   item: { output?: string };
   live: boolean;
 }
-
-// The one budget for a tool call's expanded body text (issue #4015). The
-// shared bodies here and the descriptors that clip their own body text all
-// read it, so a retune moves the head clip, the tail fold and the shell tail
-// together.
-export const TOOL_BODY_MAX_CHARS = 8000;
 
 // HeadClippedOutputBody mirrors renderer-tools.js's generic cheapToolBody/
 // cheapToolBodyDelta/cheapToolBodyEnd shape (grep/ls/glob): a plain head clip

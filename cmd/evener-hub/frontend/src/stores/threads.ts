@@ -97,9 +97,10 @@ import {
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import { base64ToBytes } from "../panes/session/composer/attachments/encodeImage";
 import { releaseSubagentRows } from "../panes/session/transcript/tools/subagentModuleStore";
 import {
+  attachmentPreviewUrls,
+  base64ToBytes,
   computeBase64Digest,
   computeBlobDigest,
   hydrateMutationPayload,
@@ -4364,13 +4365,12 @@ function dehydratedAttachmentRefs(
   }));
 }
 
-// A queue preview's image, as the promoted row's own attachment. A row staged
-// on another client has no outbox Blob here, so the preview is all this client
-// holds of its bytes: an inline data URL's bytes ride the promoted input (an
-// item's `data`) so the projection keeps the thumbnail through the promotion's
-// in-flight and refused states. A preview served from an attachment carries no
-// recoverable bytes, so the attachment's identity rides instead and the
-// promoted row resolves the same preview the queue row already resolved.
+// A queue preview's image, as the promoted row's own attachment. A preview
+// served from an attachment takes the bytes this page served its URL from as a
+// staged attachment beside it (see promoteQueuedAsSteer), so the item carries
+// the attachment's identity; an inline data URL's bytes ride the item itself.
+// After a reload the cache starts empty, and a served preview with no staged
+// bytes resolves nothing until the daemon publishes the promoted turn.
 function previewImageRef(image: PendingMessageImage, marker: number): InputAttachment {
   const comma = image.src.startsWith("data:") ? image.src.indexOf(",") : -1;
   const header = comma < 0 ? "" : image.src.slice(5, comma);
@@ -8622,14 +8622,15 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // window in which the entry's Edit must stay refused.
     // The optimistic input previews the composition the promoted message
     // becomes. Locally staged attachments are dehydrated exactly like a
-    // composer send's: the bytes stay in the outbox attachments, and only the
+    // composer send's: the bytes stay in the record's attachments, and only the
     // markers and identity ride the payload. A queue row staged on another
     // client has no outbox Blob here, so the daemon's own preview is the only
     // copy of its bytes this client holds: an inline data URL's bytes ride the
     // input itself, because the projection renders the promoted row from this
-    // input through every in-flight and refused state. Without them the row
-    // keeps its counts but loses its thumbnails until the daemon publishes the
-    // promoted turn.
+    // input through every in-flight and refused state. A preview this page
+    // served from an attachment is staged beside the item, so the row resolves
+    // its thumbnail again after a reload; without either, the row keeps its
+    // counts but loses its thumbnails until the daemon publishes the turn.
     const durable = (display.attachments ?? []).map((attachment) => ({
       ...attachment,
       kind: attachment.kind ?? "image",
@@ -8647,7 +8648,31 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     const previewRefs: InputAttachment[] = [];
     if (!durable.some((attachment) => (attachment.kind ?? "image") === "image")) {
       for (const image of display.images ?? []) {
-        previewRefs.push(previewImageRef(image, nextMarker));
+        const preview = previewImageRef(image, nextMarker);
+        // The bytes the queue row's preview was served from, when this page
+        // still holds them: staged like a picked attachment, so the promoted
+        // row restores its own thumbnail after the reload that empties the
+        // preview cache. The cache is the one place a promotion can ask for
+        // them.
+        const served =
+          image.attachmentRefId === undefined ? undefined : attachmentPreviewUrls.blob(image.attachmentRefId);
+        if (served !== undefined && image.attachmentRefId !== undefined) {
+          durable.push({
+            presentationId: image.attachmentRefId,
+            marker: nextMarker,
+            kind: "image",
+            name: image.name ?? "image",
+            mediaType: served.type || preview.mediaType,
+            size: served.size,
+            ...(image.contentSha === undefined ? {} : { contentSha: image.contentSha }),
+            blob: served,
+          });
+          // The bytes carry their own type: the composer re-encodes most
+          // images to JPEG.
+          previewRefs.push({ ...preview, mediaType: served.type || preview.mediaType });
+        } else {
+          previewRefs.push(preview);
+        }
         nextMarker += 1;
       }
     }

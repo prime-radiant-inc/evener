@@ -6,11 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"path/filepath"
 	"slices"
-	"strings"
 
-	agentplugin "primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
@@ -99,6 +96,7 @@ func (c *hubPluginsController) Preview(ctx context.Context, params appwire.Plugi
 			Source: string(candidate.Source), Marketplace: candidate.Marketplace, Path: candidate.Path,
 			Selected: candidate.Selected, SkillCount: candidate.SkillCount, AgentCount: candidate.AgentCount,
 			CommandCount: candidate.CommandCount, HookCount: candidate.HookCount, MCPCount: candidate.MCPCount,
+			Components: pluginComponentsToWire(candidate.Components),
 		})
 	}
 	for _, diagnostic := range resolution.Diagnostics {
@@ -402,7 +400,7 @@ func (c *hubPluginsController) Components(ctx context.Context, params appwire.Pl
 		if err != nil {
 			result.Error = err.Error()
 		} else {
-			result.Components = pluginComponentsToWire(instance)
+			result.Components = pluginComponentsToWire(plugins.DescribeComponents(instance))
 		}
 		resp.Results = append(resp.Results, result)
 	}
@@ -423,92 +421,27 @@ func validatePluginComponentsTarget(index int, target appwire.PluginComponentsTa
 	return nil
 }
 
-// pluginComponentsToWire maps one loaded plugin Instance to the wire's
-// component inventory. The loader namespaces every name it discovers —
-// "plugin-name:" before skills, agents and commands, "plugin_<plugin-name>_"
-// before MCP servers — and the wire carries bare names, so each is stripped
-// back to what the plugin itself declared. Every list is sorted, so a batch
-// answer reads the same however the loader's maps iterate.
-func pluginComponentsToWire(instance agentplugin.Instance) *appwire.PluginComponents {
-	return &appwire.PluginComponents{
-		Skills:     barePluginNames(instance.Skills),
-		Agents:     barePluginNames(instance.Agents),
-		Commands:   barePluginNames(instance.Commands),
-		Hooks:      pluginHookEvents(instance.Hooks),
-		MCPServers: barePluginMCPServerNames(instance),
-		Warnings:   pluginLoadWarnings(instance),
-	}
-}
-
-// barePluginNames strips the loader's "plugin-name:" namespace from each key
-// and returns the bare names sorted. The manifest name is validated non-empty
-// kebab-case, so a key's first ":" is the namespace separator; a key without
-// one (impossible from the loader) keeps its whole text.
-func barePluginNames[V any](namespaced map[string]V) []string {
-	if len(namespaced) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(namespaced))
-	for _, key := range slices.Sorted(maps.Keys(namespaced)) {
-		if _, bare, ok := strings.Cut(key, ":"); ok {
-			names = append(names, bare)
-		} else {
-			names = append(names, key)
+// pluginComponentsToWire maps one described component inventory to the wire's
+// shape. Every list is already bare and sorted (plugins.DescribeComponents),
+// so preview and components answers read the same. The pointer is always
+// non-nil: an empty inventory is a loadable plugin with zero components, and
+// only an older hub omits the field entirely.
+func pluginComponentsToWire(components plugins.PluginComponents) *appwire.PluginComponents {
+	var hooks []appwire.PluginHookEvent
+	if len(components.Hooks) > 0 {
+		hooks = make([]appwire.PluginHookEvent, 0, len(components.Hooks))
+		for _, hook := range components.Hooks {
+			hooks = append(hooks, appwire.PluginHookEvent{Event: hook.Event, Count: hook.Count})
 		}
 	}
-	return names
-}
-
-// barePluginMCPServerNames strips the loader's "plugin_<plugin-name>_"
-// namespace from each server config's name and returns the bare server names
-// sorted.
-func barePluginMCPServerNames(instance agentplugin.Instance) []string {
-	if len(instance.MCPConfigs) == 0 {
-		return nil
+	return &appwire.PluginComponents{
+		Skills:     components.Skills,
+		Agents:     components.Agents,
+		Commands:   components.Commands,
+		Hooks:      hooks,
+		MCPServers: components.MCPServers,
+		Warnings:   components.Warnings,
 	}
-	prefix := "plugin_" + instance.Manifest.Name + "_"
-	names := make([]string, 0, len(instance.MCPConfigs))
-	for _, server := range instance.MCPConfigs {
-		names = append(names, strings.TrimPrefix(server.Name, prefix))
-	}
-	slices.Sort(names)
-	return names
-}
-
-// pluginHookEvents reduces the loader's per-event hook lists to one count row
-// per declared event, sorted by event name.
-func pluginHookEvents(hooks map[agentplugin.HookEvent][]agentplugin.RegisteredHook) []appwire.PluginHookEvent {
-	if len(hooks) == 0 {
-		return nil
-	}
-	events := make([]appwire.PluginHookEvent, 0, len(hooks))
-	for _, event := range slices.Sorted(maps.Keys(hooks)) {
-		events = append(events, appwire.PluginHookEvent{Event: string(event), Count: len(hooks[event])})
-	}
-	return events
-}
-
-// pluginLoadWarnings concatenates the diagnostics a plugin load itself
-// produced: the loader's MCP config warnings as-is, one row per skipped
-// component file (kind and file the loader recorded, then its own reason),
-// and one note per declared hook event evener will never fire. Reserved
-// events (recognized Claude events evener does not fire) and unrecognized
-// event names take their sentences from the plugin package, which the
-// session-load warnings use too, so a plugin's diagnostics read the same
-// wherever they surface.
-func pluginLoadWarnings(instance agentplugin.Instance) []string {
-	var warnings []string
-	warnings = append(warnings, instance.MCPConfigWarnings...)
-	for _, skipped := range instance.SkippedComponents {
-		warnings = append(warnings, fmt.Sprintf("%s %s skipped: %s", skipped.Kind, filepath.Base(skipped.File), skipped.Reason))
-	}
-	for _, event := range slices.Sorted(maps.Keys(instance.UnsupportedHooks)) {
-		warnings = append(warnings, agentplugin.UnsupportedHookEventWarning(instance.Manifest.Name, string(event)))
-	}
-	for _, event := range slices.Sorted(maps.Keys(instance.UnknownHooks)) {
-		warnings = append(warnings, agentplugin.UnknownHookEventWarning(instance.Manifest.Name, event))
-	}
-	return warnings
 }
 
 // CheckUpdates runs plugins.Manager.CheckUpdates and returns the list carrying

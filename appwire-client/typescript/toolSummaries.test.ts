@@ -831,10 +831,27 @@ test("decides what a notes_agent_set body shows", () => {
     output: "Agent note recorded.",
   });
   // A failed call stored nothing, so the note it asked to store is not what
-  // the note now says.
+  // the note now says; the body paints the call's own arguments, the only
+  // place that note survives.
   expect(
     agentNoteBody({ argumentsJSON: JSON.stringify({ note: "Drain first." }), error: "invalid arguments" }),
-  ).toEqual({ known: false });
+  ).toEqual({ known: false, rawArguments: JSON.stringify({ note: "Drain first." }) });
+  // A confirmation is a body of its own, so a failed call that printed one
+  // paints it instead of the arguments.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note: "Drain first." }),
+      error: "invalid arguments",
+      output: "Bad note.",
+    }),
+  ).toEqual({ known: false, output: "Bad note." });
+  // Argument text that decoded to no fields paints as it was sent, whether or
+  // not the note is known: the body never hides the call's only content.
+  expect(agentNoteBody({ argumentsJSON: "{", raw: { agentNote: note } })).toEqual({
+    known: true,
+    note,
+    rawArguments: "{",
+  });
 });
 
 // The rest of a notes_agent_set body: the call's intent when the row's line
@@ -864,6 +881,15 @@ test("separates a notes_agent_set call's intent from the row's line", () => {
       description: "Row words.",
     }),
   ).toEqual({ known: true, note, intent: "A different reason." });
+  // A failed call that paints its intent paints no arguments beside it: the
+  // body has something to show, so it does not repeat the call's JSON.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note, intent: "A different reason." }),
+      description: "Row words.",
+      error: "invalid arguments",
+    }),
+  ).toEqual({ known: false, intent: "A different reason." });
   // A row with no stated intent has nothing to agree with, so the call's
   // intent shows; a blank one is consumed but never painted.
   expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note, intent: "Only here." }), description: "  " })).toEqual({
