@@ -323,6 +323,7 @@ type SpawnRequest struct {
 
 // ResumeRequest carries the resolved state needed to resume a saved session.
 type ResumeRequest struct {
+	ACPHarness    string
 	Project       identifier.Project
 	SessionID     string
 	WorkingDir    string

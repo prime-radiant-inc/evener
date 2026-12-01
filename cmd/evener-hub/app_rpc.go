@@ -213,7 +213,7 @@ var (
 // turnStartResumeExplicit and sessionAdmitsResumeRequired (app_sources.go).
 func resumeTurnStartThreadResume(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams) (appwire.ThreadResumeResponse, error) {
 	if turnStartResumeExplicit(ctx, cfg, params.Ref, params.Session) {
-		return hubThreadResume(ctx, cfg, sources, params)
+		return resumeThread(ctx, cfg, sources, params, resumeBeforeSend, "")
 	}
 	return hubThreadAutoResume(ctx, cfg, sources, params)
 }

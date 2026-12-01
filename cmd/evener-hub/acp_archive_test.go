@@ -1,0 +1,255 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/rendezvous"
+)
+
+func savedACPThread(t *testing.T) (cfg hubcore.WebConfig, id, cwd string) {
+	t.Helper()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-past-0000000000")
+	cwd = t.TempDir()
+	id = identifier.MustNewSessionID()
+	s, err := acpbridge.Open(stateDir, id, "fixture", cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := s.Begin("first", "one observation", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(r.TurnID, schema.NewTurn(schema.TurnAssistant, llm.Assistant("observed"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish(r.TurnID, "completed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	indexPastTranscriptForTest(t, stateDir, id)
+	cfg = hubcore.WebConfig{StateDir: root, RunDir: t.TempDir(), Past: newRebuiltPastIndex(t, filepath.Join(root, "projects", "*")), ResumeLocks: hubcore.NewResumeLocks()}
+	return
+}
+
+func TestSavedACPHistoryIsReadOnly(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	ref := localAppRef(id)
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Data) != 1 || len(read.Thread.Turns) != 1 || len(read.Thread.Turns[0].Items) == 0 || read.Thread.Turns[0].Items[0].Text != "one observation" {
+		t.Fatalf("history turns=%+v list=%+v", read.Thread.Turns, list.Data)
+	}
+	for _, thread := range []appwire.Thread{read.Thread, list.Data[0]} {
+		if thread.Evener.Harness != "fixture" || thread.Evener.Profile != "" || thread.Evener.Capabilities != (appwire.ThreadCapabilities{PageBefore: true}) || !thread.Evener.ResumeRequired || thread.Evener.ResumeOnlyFoldable {
+			t.Errorf("saved owner=%+v", thread.Evener)
+		}
+	}
+	if err := client.ThreadNameSet(t.Context(), appwire.ThreadNameSetParams{Ref: ref, Name: "rewrite"}); err == nil {
+		t.Error("archive renamed")
+	}
+	if err := client.Request(t.Context(), appwire.MethodThreadFork, appwire.ThreadForkParams{Ref: ref, Aside: true}, &appwire.ThreadForkResponse{}); err == nil {
+		t.Error("archive forked into native session")
+	}
+}
+
+func TestSavedACPLossAndExplicitResume(t *testing.T) {
+	for _, mode := range []string{"indexed", "stopped", "unindexed", "damaged"} {
+		t.Run(mode, func(t *testing.T) {
+			acpTestHost(t)
+			cfg, id, cwd := savedACPThread(t)
+			ref := localAppRef(id)
+			if mode == "stopped" {
+				stageResumeOnlyFenceConfirmedExit(t, cfg.ResumeLocks, id)
+			}
+			if mode == "unindexed" {
+				cfg.Past = hubcore.NewPastIndex("")
+			}
+			if mode == "damaged" {
+				damageACPMarker(t, cfg, id)
+			}
+			capture := filepath.Join(t.TempDir(), "calls")
+			bin := filepath.Join(t.TempDir(), "owner")
+			err := os.WriteFile(bin, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" >> %q\nexit 7\n", capture)), 0700)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Spawner = &HubSpawner{EvenerBinary: bin, RunDir: cfg.RunDir}
+			hub := newHubRPCTestServer(t, cfg)
+			defer hub.Close()
+			client := dialHubRPCInitialized(t, hub)
+			read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: true})
+			if err != nil || read.Thread.Evener.Harness != "fixture" || read.Thread.Evener.Capabilities != (appwire.ThreadCapabilities{PageBefore: true}) || len(read.Thread.Turns) != 1 {
+				t.Errorf("cold history: turns=%d owner=%q err=%v", len(read.Thread.Turns), read.Thread.Evener.Harness, err)
+			}
+			_, err = client.TurnStart(t.Context(), appwire.TurnStartParams{Ref: ref, ExpectedInstanceID: id, ClientMutationID: "retry", Input: []appwire.InputItem{{Type: "text", Text: "do not resend"}}})
+			if err == nil {
+				t.Fatal("cold send admitted")
+			}
+			if b, err := os.ReadFile(capture); !os.IsNotExist(err) {
+				t.Fatalf("implicit launch %q, err=%v", b, err)
+			}
+			err = client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: ref}, &appwire.ThreadResumeResponse{})
+			if err == nil {
+				t.Fatal("worker exited without rendezvous")
+			}
+			b, err := os.ReadFile(capture)
+			if mode == "damaged" {
+				if !os.IsNotExist(err) {
+					t.Fatalf("damaged marker launched %q, err=%v", b, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Fields(string(b))
+			want := []string{"serve", "--addr", "127.0.0.1:0", "--resume", id, "--dir", cwd, "--state-dir", filepath.Join(cfg.StateDir, "projects", "project-past-0000000000"), "--run-dir", cfg.RunDir, "--acp-harness", "fixture"}
+			if !slices.Equal(args, want) {
+				t.Fatalf("resume argv = %q", args)
+			}
+		})
+	}
+}
+
+func TestSavedACPUnindexedHistoryPaging(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	cfg.Past = hubcore.NewPastIndex("")
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	ref := localAppRef(id)
+	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline, ItemLimit: 1})
+	if err != nil || read.Snapshot == nil || read.OlderCursor == "" {
+		t.Fatalf("unindexed opening read=%+v err=%v", read, err)
+	}
+	positions := outlineItemPositions(t, read.Thread.Turns)
+	fetched, err := client.ThreadHistoryItemsFetch(t.Context(), appwire.ThreadHistoryItemsFetchParams{Ref: ref, Incarnation: read.Snapshot.Incarnation, Positions: positions})
+	if err != nil || len(fetched.Items) != 1 {
+		t.Errorf("hydrated items=%+v err=%v", fetched.Items, err)
+	}
+	page, err := client.ThreadTurnsList(t.Context(), appwire.ThreadTurnsListParams{Ref: ref, Cursor: read.OlderCursor, ItemLimit: 1, ItemsView: appwire.ItemsViewOutline})
+	if err != nil || len(page.Data) != 1 {
+		t.Errorf("older page=%+v err=%v", page.Data, err)
+	}
+}
+
+func TestSavedACPReattachLiveOwner(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	thread := appwire.Thread{ID: id, SessionID: id, Source: "local", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}, Evener: appwire.EvenerThread{Ref: localAppRef(id), Harness: "fixture", InstanceID: "detached-owner", Capabilities: appwire.ThreadCapabilities{Send: true}}}
+	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "owner", SourceID: "local"})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadList, func(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+		return appwire.ThreadListResponse{Data: []appwire.Thread{thread}}, nil
+	})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{Thread: thread}, nil
+	})
+	owner := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	defer owner.Close()
+	writeRendezvous(t, cfg.RunDir, rendezvous.Entry{PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(owner.URL, "http"), SourceID: "local", ThreadID: id, SessionID: id})
+	cfg.Spawner = &HubSpawner{EvenerBinary: filepath.Join(t.TempDir(), "must-not-spawn")}
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	var response appwire.ThreadResumeResponse
+	if err := client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: thread.Evener.Ref}, &response); err != nil {
+		t.Fatal(err)
+	}
+	got := response.Thread.Evener
+	if got.Harness != thread.Evener.Harness || got.InstanceID != thread.Evener.InstanceID || !got.Capabilities.Send || got.Capabilities.ForkFromTurn || got.ResumeRequired {
+		t.Fatalf("live owner=%+v", got)
+	}
+	list, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
+	if err != nil || len(list.Data) != 1 {
+		t.Fatalf("reattached list: %+v %v", list, err)
+	}
+	if got := list.Data[0].Evener; got.Harness != thread.Evener.Harness || !got.Capabilities.Send || got.Capabilities.ForkFromTurn {
+		t.Fatalf("reattached list owner=%+v", got)
+	}
+}
+
+func damageACPMarker(t *testing.T, cfg hubcore.WebConfig, id string) {
+	t.Helper()
+	entry, ok := cfg.Past.Find(id)
+	if !ok {
+		t.Fatal("missing archive")
+	}
+	dir, err := schema.SessionDir(entry.StateDir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "acp.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSavedACPCrashMarkerListIsReadOnly(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	cfg.Past = hubcore.NewPastIndex("")
+	cfg.Roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{Entry: rendezvous.Entry{PID: 104, Endpoint: "ws://127.0.0.1:1/rpc", Protocol: appwire.ProtocolVersion, SourceID: "local", ThreadID: id, SessionID: id}, SessionID: id, Status: appwire.ThreadStatusSystemError, Crashed: true})
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	list, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
+	if err != nil || len(list.Data) != 1 {
+		t.Fatalf("list=%+v err=%v", list, err)
+	}
+	got := list.Data[0].Evener
+	if got.Harness != "fixture" || !got.Crashed || got.Capabilities != (appwire.ThreadCapabilities{PageBefore: true}) || !got.ResumeRequired || got.ResumeOnlyFoldable {
+		t.Fatalf("crashed archive=%+v", got)
+	}
+	if err := schema.SaveSessionMeta(cfg.StateDir, schema.SessionMeta{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	list, err = client.ThreadList(t.Context(), appwire.ThreadListParams{})
+	if err != nil || len(list.Data) != 1 || list.Data[0].Evener.Capabilities.Send || !list.Data[0].Evener.ResumeRequired {
+		t.Fatalf("ambiguous owner: list=%+v err=%v", list, err)
+	}
+}
+
+func TestSavedACPRelayCloseWithholdsNativeControls(t *testing.T) {
+	thread := appwire.Thread{ID: "archived", Source: "local", Evener: appwire.EvenerThread{Ref: "local:archived", Harness: "fixture"}}
+	deliveries := make(chan appsource.RelayDelivery, 1)
+	handoff := &recordingRelayHandoff{committed: make(chan struct{}), aborted: make(chan struct{})}
+	client := relayedNotificationClient(t, thread, deliveries, handoff)
+	deliveries <- appsource.RelayDelivery{Notification: appwire.Notification{Method: appwire.NotifyThreadStatusChanged, Params: testRawJSON(t, appwire.ThreadStatusChangedParams{ThreadID: thread.ID, Ref: thread.Evener.Ref, Status: appwire.ThreadStatus{Type: appwire.ThreadStatusClosed}})}, Acknowledge: func() {}}
+	var changed appwire.ThreadStatusChangedParams
+	if err := json.Unmarshal((<-client.Notifications()).Params, &changed); err != nil {
+		t.Fatal(err)
+	}
+	want := appwire.ThreadCapabilities{PageBefore: true}
+	if changed.Capabilities == nil || *changed.Capabilities != want {
+		t.Errorf("close capabilities=%+v", changed.Capabilities)
+	}
+	if got := relayGaveUpCapabilities(hubcore.WebConfig{}, thread.Evener.Ref, thread); got == nil || *got != want {
+		t.Errorf("lost owner capabilities=%+v", got)
+	}
+}
