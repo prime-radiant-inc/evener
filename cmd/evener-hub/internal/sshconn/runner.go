@@ -323,16 +323,45 @@ func rawCommandArgvWithOptions(o Options, h hostreg.Host, remote string, extraOp
 	return append(argv, remote)
 }
 
-// acceptNewHostKeyKey marks a context whose first contact may accept a never-seen host key (explicit Connect only).
+// acceptNewHostKeyKey marks a context whose first contact may accept a
+// never-seen host key when OpenSSH's effective config leaves
+// StrictHostKeyChecking at its default ("ask"). Only evener/host/attach sets it.
 type acceptNewHostKeyKey struct{}
 
-func withAcceptNewHostKey(ctx context.Context) context.Context {
+// WithAcceptNewHostKey marks ctx so an explicit Connect's initial preflight
+// contact may pass -o StrictHostKeyChecking=accept-new when ssh -G reports the
+// default "ask" policy. Explicit ssh_config policies such as
+// StrictHostKeyChecking yes are preserved.
+func WithAcceptNewHostKey(ctx context.Context) context.Context {
 	return context.WithValue(ctx, acceptNewHostKeyKey{}, true)
 }
 
 func acceptNewHostKeyFromContext(ctx context.Context) bool {
 	acceptNew, _ := ctx.Value(acceptNewHostKeyKey{}).(bool)
 	return acceptNew
+}
+
+// sshConfigDumpArgv builds the local-only `ssh ... -G -- <dest>` invocation
+// used to inspect OpenSSH's effective per-host configuration without dialing.
+func sshConfigDumpArgv(o Options, h hostreg.Host) []string {
+	argv := sshBaseArgv(o)
+	argv = append(argv, "-G")
+	argv = append(argv, sshIdentityArgv(h)...)
+	return append(argv, sshDest(h)...)
+}
+
+// sshConfigAllowsAcceptNew reports whether `ssh -G` output leaves
+// StrictHostKeyChecking at OpenSSH's unconfigured default ("ask"). Explicit
+// policies (such as "true"/"yes", "accept-new", or "no") and missing or
+// unparseable output return false so user ssh_config policy is never overridden.
+func sshConfigAllowsAcceptNew(out []byte) bool {
+	for line := range strings.SplitSeq(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "stricthostkeychecking") {
+			return strings.EqualFold(fields[1], "ask")
+		}
+	}
+	return false
 }
 
 // rawCommandArgvWithHostKey is rawCommandArgv plus accept-new when ctx carries

@@ -492,9 +492,26 @@ func (m *Manager) runRemote(ctx context.Context, host hostreg.Host, remote strin
 	return m.runRemoteArgv(ctx, host, remote, rawCommandArgv(m.opts, host, remote))
 }
 
-// runRemoteFirstContact is the only preflight command an explicit Connect may let accept a never-seen host key.
+// runRemoteFirstContact is the only preflight command an explicit Connect may
+// let accept a never-seen host key, and only when ssh -G reports OpenSSH's
+// default "ask" policy so an explicit StrictHostKeyChecking yes is preserved.
 func (m *Manager) runRemoteFirstContact(ctx context.Context, host hostreg.Host, remote string) ([]byte, error) {
-	return m.runRemoteArgv(ctx, host, remote, rawCommandArgvWithHostKey(ctx, m.opts, host, remote))
+	argv := rawCommandArgv(m.opts, host, remote)
+	if m.shouldAcceptNewHostKey(ctx, host) {
+		argv = rawCommandArgvWithHostKey(ctx, m.opts, host, remote)
+	}
+	return m.runRemoteArgv(ctx, host, remote, argv)
+}
+
+func (m *Manager) shouldAcceptNewHostKey(ctx context.Context, host hostreg.Host) bool {
+	if !acceptNewHostKeyFromContext(ctx) {
+		return false
+	}
+	out, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host), nil)
+	if err != nil {
+		return false
+	}
+	return sshConfigAllowsAcceptNew(out)
 }
 
 func (m *Manager) runRemoteArgv(ctx context.Context, host hostreg.Host, remote string, argv []string) ([]byte, error) {

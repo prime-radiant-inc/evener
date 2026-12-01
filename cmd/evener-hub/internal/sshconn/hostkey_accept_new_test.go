@@ -1,13 +1,18 @@
 package sshconn
 
 // These tests pin the host-key trust boundary: only the first contact of an
-// explicit Connect may ask OpenSSH to accept a never-seen host key, and every
-// other command — later preflight probes, deploy, the attach bridge, startup
-// and background reconnects, Preflight, and AttachUnderGate — keeps strict
-// verification. OpenSSH's StrictHostKeyChecking=no is never emitted.
+// explicit Connect (marked with WithAcceptNewHostKey) whose effective ssh
+// config leaves StrictHostKeyChecking at its default ("ask") may ask OpenSSH
+// to accept a never-seen host key. Explicit StrictHostKeyChecking yes,
+// unmarked Ensure calls (such as discovery), later preflight probes, deploy,
+// the attach bridge, startup and background reconnects, Preflight, and
+// AttachUnderGate keep strict verification. StrictHostKeyChecking=no is never
+// emitted.
 
 import (
 	"context"
+	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -65,7 +70,7 @@ func TestRawCommandArgvWithHostKeyOnlyAcceptsNewWhenMarked(t *testing.T) {
 		t.Fatalf("unmarked first contact = %v, want the ordinary raw argv %v", got, plain)
 	}
 
-	got := rawCommandArgvWithHostKey(withAcceptNewHostKey(context.Background()), opts, host, "uname -s")
+	got := rawCommandArgvWithHostKey(WithAcceptNewHostKey(context.Background()), opts, host, "uname -s")
 	want := slices.Concat(
 		sshBaseArgv(opts),
 		[]string{"-o", "StrictHostKeyChecking=accept-new"},
@@ -89,12 +94,13 @@ func TestSSHArgvBuildersNeverDisableHostKeyChecking(t *testing.T) {
 	t.Parallel()
 	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", KeyPath: "/keys/alpha", EvenerPath: "/opt/evener/bin/evener"}
 	opts := hostKeyTestOptions()
-	marked := withAcceptNewHostKey(context.Background())
+	marked := WithAcceptNewHostKey(context.Background())
 
 	unchanged := map[string][]string{
 		"rawCommandArgv":    rawCommandArgv(opts, host, "uname -s"),
 		"evenerCommandArgv": evenerCommandArgv(opts, host, "launch-check", "--json"),
 		"channelArgv":       channelArgv(opts, host),
+		"sshConfigDumpArgv": sshConfigDumpArgv(opts, host),
 	}
 	for name, argv := range unchanged {
 		if opt := strictHostKeyOption(argv); opt != "" {
@@ -106,6 +112,7 @@ func TestSSHArgvBuildersNeverDisableHostKeyChecking(t *testing.T) {
 		"rawCommandArgv":            unchanged["rawCommandArgv"],
 		"evenerCommandArgv":         unchanged["evenerCommandArgv"],
 		"channelArgv":               unchanged["channelArgv"],
+		"sshConfigDumpArgv":         unchanged["sshConfigDumpArgv"],
 		"rawCommandArgvWithHostKey": rawCommandArgvWithHostKey(marked, opts, host, "uname -s"),
 	}
 	for name, argv := range builders {
@@ -116,11 +123,12 @@ func TestSSHArgvBuildersNeverDisableHostKeyChecking(t *testing.T) {
 }
 
 // A hostile registry value still lands strictly after "--", so accepting a new
-// host key can never turn it into a controller-side ssh option.
+// host key or probing ssh -G can never turn it into a controller-side ssh option.
 func TestFirstContactArgvKeepsHostileHostAfterTerminator(t *testing.T) {
 	t.Parallel()
 	const hostile = "-oProxyCommand=touch /tmp/pwned"
-	argv := rawCommandArgvWithHostKey(withAcceptNewHostKey(context.Background()), Options{}, hostreg.Host{Name: "evil", SSH: hostile}, "uname -s")
+	host := hostreg.Host{Name: "evil", SSH: hostile}
+	argv := rawCommandArgvWithHostKey(WithAcceptNewHostKey(context.Background()), Options{}, host, "uname -s")
 	term := slices.Index(argv, "--")
 	if term < 0 {
 		t.Fatalf("first contact argv has no option terminator: %v", argv)
@@ -131,36 +139,108 @@ func TestFirstContactArgvKeepsHostileHostAfterTerminator(t *testing.T) {
 	if accept := slices.Index(argv, "StrictHostKeyChecking=accept-new"); accept < 0 || accept > term {
 		t.Fatalf("accept-new option is not before the terminator: %v", argv)
 	}
+	dump := sshConfigDumpArgv(Options{}, host)
+	dumpTerm := slices.Index(dump, "--")
+	if dumpTerm < 0 || slices.Index(dump, hostile) != dumpTerm+1 {
+		t.Fatalf("sshConfigDumpArgv did not keep hostile dest after --: %v", dump)
+	}
 }
 
-// Explicit Connect (Ensure) accepts a never-seen key on its first preflight
-// contact only: every later probe and the attach bridge stay strictly verified.
-func TestEnsureAcceptsNewHostKeyOnlyOnFirstContact(t *testing.T) {
+// isSSHConfigDump reports whether argv is an `ssh ... -G -- <dest>` config probe.
+func isSSHConfigDump(argv []string) bool {
+	term := slices.Index(argv, "--")
+	return term > 0 && slices.Contains(argv[:term], "-G")
+}
+
+// wrapSSHConfigDump intercepts ssh -G probes on fr and returns out/err while
+// forwarding every other ssh invocation to fr's existing runFn.
+func wrapSSHConfigDump(fr *fakeRunner, out []byte, err error) {
+	base := fr.runFn
+	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+		if isSSHConfigDump(argv) {
+			return out, err
+		}
+		return base(ctx, argv, stdin)
+	}
+}
+
+// Unmarked Ensure (e.g., Manager discovery through thread/list) must never
+// accept a new host key or override StrictHostKeyChecking.
+func TestUnmarkedEnsureDoesNotAcceptNewHostKey(t *testing.T) {
 	m, fr, _ := attachUnderGateManager(t, Options{})
 	if _, err := m.Ensure(t.Context(), "alpha"); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if got := len(fr.recordedStarts()); got != 1 {
-		t.Fatalf("attach bridge starts = %d, want 1", got)
+	runs := fr.recordedRuns()
+	if !sawRemoteCommand(runs, "uname -s") {
+		t.Fatalf("Ensure issued no preflight first contact: %v", runs)
 	}
-	all := append(fr.recordedRuns(), fr.recordedStarts()...)
-	firstContacts := 0
-	for _, argv := range all {
-		if sshRemoteCommand(argv) == "uname -s" {
-			firstContacts++
-			term := slices.Index(argv, "--")
-			accept := slices.Index(argv, "StrictHostKeyChecking=accept-new")
-			if term < 0 || accept < 0 || accept > term {
-				t.Fatalf("first contact did not accept-new before --: %v", argv)
+	for _, argv := range runs {
+		if isSSHConfigDump(argv) {
+			t.Fatalf("unmarked Ensure probed ssh -G unexpectedly: %v", argv)
+		}
+	}
+	requireNoHostKeyOverride(t, "unmarked Ensure", append(runs, fr.recordedStarts()...))
+}
+
+// Explicit Connect (WithAcceptNewHostKey) accepts a never-seen key on its first
+// preflight contact only when ssh -G reports the default "ask" policy; explicit
+// StrictHostKeyChecking yes ("true" in ssh -G) and unreadable config stay strict.
+func TestEnsureAcceptsNewHostKeyOnlyOnFirstContact(t *testing.T) {
+	t.Run("default ask policy upgrades first contact to accept-new", func(t *testing.T) {
+		m, fr, _ := attachUnderGateManager(t, Options{})
+		wrapSSHConfigDump(fr, []byte("hostname alpha.example\nstricthostkeychecking ask\n"), nil)
+		if _, err := m.Ensure(WithAcceptNewHostKey(t.Context()), "alpha"); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		if got := len(fr.recordedStarts()); got != 1 {
+			t.Fatalf("attach bridge starts = %d, want 1", got)
+		}
+		all := append(fr.recordedRuns(), fr.recordedStarts()...)
+		firstContacts := 0
+		for _, argv := range all {
+			if isSSHConfigDump(argv) {
+				if opt := strictHostKeyOption(argv); opt != "" {
+					t.Fatalf("ssh -G probe carried StrictHostKeyChecking=%s: %v", opt, argv)
+				}
+				continue
 			}
-			continue
+			if sshRemoteCommand(argv) == "uname -s" {
+				firstContacts++
+				term := slices.Index(argv, "--")
+				accept := slices.Index(argv, "StrictHostKeyChecking=accept-new")
+				if term < 0 || accept < 0 || accept > term {
+					t.Fatalf("first contact did not accept-new before --: %v", argv)
+				}
+				continue
+			}
+			if opt := strictHostKeyOption(argv); opt != "" {
+				t.Fatalf("a command other than the first contact set StrictHostKeyChecking=%s: %v", opt, argv)
+			}
 		}
-		if opt := strictHostKeyOption(argv); opt != "" {
-			t.Fatalf("a command other than the first contact set StrictHostKeyChecking=%s: %v", opt, argv)
+		if firstContacts != 1 {
+			t.Fatalf("first-contact commands = %d, want 1", firstContacts)
 		}
-	}
-	if firstContacts != 1 {
-		t.Fatalf("first-contact commands = %d, want 1", firstContacts)
+	})
+
+	for _, tc := range []struct {
+		name string
+		out  string
+		err  error
+	}{
+		{name: "explicit StrictHostKeyChecking yes (true in ssh -G)", out: "stricthostkeychecking true\n"},
+		{name: "explicit StrictHostKeyChecking yes literal", out: "stricthostkeychecking yes\n"},
+		{name: "explicit StrictHostKeyChecking accept-new", out: "stricthostkeychecking accept-new\n"},
+		{name: "ssh -G probe failed", err: errors.New("ssh -G failed")},
+	} {
+		t.Run(tc.name+" stays untouched", func(t *testing.T) {
+			m, fr, _ := attachUnderGateManager(t, Options{})
+			wrapSSHConfigDump(fr, []byte(tc.out), tc.err)
+			if _, err := m.Ensure(WithAcceptNewHostKey(t.Context()), "alpha"); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			requireNoHostKeyOverride(t, tc.name, append(fr.recordedRuns(), fr.recordedStarts()...))
+		})
 	}
 }
 

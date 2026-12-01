@@ -124,9 +124,7 @@ func (m *Manager) Ensure(ctx context.Context, name string) (*Channel, error) {
 	defer cancel()
 	stopClose := context.AfterFunc(m.baseCtx, cancel)
 	defer stopClose()
-	// An explicit Connect may accept a never-seen host's first key on its first
-	// preflight contact; every later command stays strictly verified.
-	ch, err := m.ensureOnce(withAcceptNewHostKey(attemptCtx), host, true)
+	ch, err := m.ensureOnce(attemptCtx, host, true)
 	if err != nil {
 		err = m.mapAttemptErr(err)
 		// Shutdown began while this attach was in flight. Close owns the last
