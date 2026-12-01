@@ -731,6 +731,7 @@ func (s *Session) deliverIfCommunicated(ctx context.Context, askedThisRound bool
 			// Don't finish — keep looping. The next Stop dispatch in this turn
 			// is a continuation, which is what stop_hook_active reports.
 			s.blockStopBoundary()
+			s.markReplyVetoed()
 			s.stopHookActive.Store(true)
 			return false, "", nil
 		}
@@ -833,6 +834,7 @@ func (s *Session) deliverBareReply(ctx context.Context, text string, result hook
 		s.mu.Lock()
 		s.stopHookReplacedReply = true
 		s.mu.Unlock()
+		s.markReplyVetoed()
 	} else if result.Blocked {
 		s.stopHookActive.Store(true)
 		return false, "", nil

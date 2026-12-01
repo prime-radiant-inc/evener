@@ -3183,6 +3183,60 @@ type delegateReportMark struct {
 	seq     uint64
 }
 
+// assistantTurnMark is the transcript position a generation records on entry,
+// for spokeSince.
+func (s *Session) assistantTurnMark() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.history)
+}
+
+// spokeSince reports whether the session said something after mark: an
+// assistant turn carrying text that a Stop hook did not replace. Text before a
+// tool-only acknowledgement still counts, because the turn that carried it is
+// the one the hook was given.
+func (s *Session) spokeSince(mark int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mark < 0 || mark > len(s.history) {
+		return true
+	}
+	for _, turn := range s.history[mark:] {
+		if turn.Kind == schema.TurnAssistant && !turn.StopVetoedReply && turn.Message.Text() != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// markReplyVetoed stamps the newest assistant turn as prose a Stop hook
+// replaced, so a transcript round-trips the same decision a live session makes.
+func (s *Session) markReplyVetoed() {
+	s.mu.Lock()
+	idx := -1
+	for i := len(s.history) - 1; i >= 0; i-- {
+		if s.history[i].Kind == schema.TurnAssistant {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || s.history[idx].StopVetoedReply {
+		s.mu.Unlock()
+		return
+	}
+	s.history[idx].StopVetoedReply = true
+	turn := s.history[idx]
+	s.mu.Unlock()
+	err := func() error {
+		s.attentionMu.Lock()
+		defer s.attentionMu.Unlock()
+		return s.writeTranscriptDeferredLocked(turn)
+	}()
+	if err != nil {
+		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
+	}
+}
+
 // settledReportMark identifies the most recent terminal communicate this
 // session settled. A generation that settles a report of its own moves it.
 func (s *Session) settledReportMark() delegateReportMark {

@@ -2611,11 +2611,11 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 	// request, the only window the latch holds it.
 	attentionRow := ""
 	reportBefore := delegateReportMark{}
-	textBefore := ""
+	turnMark := -1
 	if attentionRun {
 		attentionRow = a.sess.acceptedDelegateAttentionTriggerID()
 		reportBefore = a.sess.settledReportMark()
-		textBefore = a.lastAssistantText()
+		turnMark = a.sess.assistantTurnMark()
 	}
 	lease, stableRun := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease)
 	nudgeAvailable := true
@@ -2700,7 +2700,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			_, budgetExhausted = budgetExhaustionFromError(err)
 		}
 		if !deferStopHook && hookAvailable && !cancelRequested && !budgetExhausted {
-			if a.stopHookOwed(attentionRow, reportBefore, textBefore, err) {
+			if a.stopHookOwed(attentionRow, reportBefore, turnMark, err) {
 				hookAvailable = false
 				res, err = a.runSubagentStopHook(ctx, res, err, a.followUpProvenance(inputProvenance))
 			} else {
@@ -2756,7 +2756,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 				}
 			}
 		}
-		if stopHookPending && hookAvailable && !cancelRequested && !budgetExhausted && a.stopHookOwed(attentionRow, reportBefore, textBefore, err) {
+		if stopHookPending && hookAvailable && !cancelRequested && !budgetExhausted && a.stopHookOwed(attentionRow, reportBefore, turnMark, err) {
 			hookAvailable = false
 			if restoreParentDriveNotify != nil {
 				a.sess.SetNotifyFunc(restoreParentDriveNotify)
@@ -2796,7 +2796,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 					cancelRequested = true
 				}
 			}
-			if !cancelRequested && !budgetExhausted && a.stopHookOwed(attentionRow, reportBefore, textBefore, err) {
+			if !cancelRequested && !budgetExhausted && a.stopHookOwed(attentionRow, reportBefore, turnMark, err) {
 				hookAvailable = false
 				if restoreParentDriveNotify != nil {
 					a.sess.SetNotifyFunc(restoreParentDriveNotify)
@@ -3615,7 +3615,7 @@ func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateT
 // report of its own, or a failure. Without that, the completion wakes the
 // delegate a second time and a stop-blocking hook decides the same stop twice,
 // with nothing in the payload to review.
-func (a *subagent) stopHookOwed(attentionRow string, reportBefore delegateReportMark, textBefore string, err error) bool {
+func (a *subagent) stopHookOwed(attentionRow string, reportBefore delegateReportMark, turnMark int, err error) bool {
 	if !strings.HasPrefix(attentionRow, "shell:") || !reportBefore.settled || err != nil {
 		return true
 	}
@@ -3623,7 +3623,7 @@ func (a *subagent) stopHookOwed(attentionRow string, reportBefore delegateReport
 	// text the assistant turn still carries is what this generation said. A
 	// generation that only acknowledged the completion ends on a tool-only
 	// turn, whose text is empty.
-	if text := a.lastAssistantText(); text != "" && text != textBefore {
+	if a.sess.spokeSince(turnMark) {
 		return true
 	}
 	return a.sess.settledReportMark() != reportBefore

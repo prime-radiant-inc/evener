@@ -574,8 +574,12 @@ type AttachedFile struct {
 type Turn struct {
 	// AcceptedReply identifies bare assistant prose, or a Stop hook replacement,
 	// that settled the execution as a visible final reply.
-	AcceptedReply bool         `json:"accepted_reply,omitempty"`
-	Actor         SessionActor `json:"actor,omitzero"`
+	AcceptedReply bool `json:"accepted_reply,omitempty"`
+	// StopVetoedReply marks assistant prose whose reply a Stop hook replaced:
+	// the turn was said, but it was never the stop's outcome, so a delegate
+	// hook must not treat it as one.
+	StopVetoedReply bool         `json:"stop_vetoed_reply,omitempty"`
+	Actor           SessionActor `json:"actor,omitzero"`
 	// AnswerToTurnIDs names the pending question executions resolved by this
 	// accepted input. Missing evidence never establishes continuation.
 	AnswerToTurnIDs []string       `json:"answer_to_turn_ids,omitempty"`

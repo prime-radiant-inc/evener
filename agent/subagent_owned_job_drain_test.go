@@ -2279,6 +2279,62 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 			wantFinalReport:        `"reported early"`,
 		},
 		{
+			// Prose, then a tool-only acknowledgement. The prose is what the
+			// generation said, so its stop is reviewed even though the last
+			// turn carries no text.
+			name:     "successor_prose_before_tool_only_ack_fires_hook",
+			decision: `{}`,
+			steps: []func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
+				},
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+				},
+				func(llm.Request) llm.Response {
+					res := agenttest.ToolCallResponse(llm.ToolCallData{ID: "peek", Name: "job_list", Arguments: json.RawMessage(`{}`)})
+					res.Message.Content = append([]llm.ContentPart{{Kind: llm.ContentText, Text: "POST_WAKE_PROSE"}}, res.Message.Content...)
+					return res
+				},
+				func(llm.Request) llm.Response {
+					return quietYieldResponse("quiet-after-prose", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+				},
+			},
+			driveLeftoverAttention: true,
+			wantFiredAtDrain:       true,
+			wantHookCount:          2,
+			wantStdinSubstring:     "PRE_DRAIN_ASSISTANT_PROOF",
+			// The payload still carries the last turn, which is the tool-only
+			// acknowledgement; the prose is what made the stop a new one.
+			wantStdinLast:   `"reason":"complete"`,
+			wantFinalReport: `"reported early"`,
+		},
+		{
+			// The wake re-sends the same short status text with no new report.
+			// It spoke, so the stop is reviewed.
+			name:     "successor_repeats_status_text_fires_hook",
+			decision: `{}`,
+			steps: []func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
+				},
+				func(llm.Request) llm.Response {
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+				},
+				func(llm.Request) llm.Response {
+					res := quietYieldResponse("quiet-again", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					res.Message.Content = append([]llm.ContentPart{{Kind: llm.ContentText, Text: "PRE_DRAIN_ASSISTANT_PROOF"}}, res.Message.Content...)
+					return res
+				},
+			},
+			driveLeftoverAttention: true,
+			wantFiredAtDrain:       true,
+			wantHookCount:          2,
+			wantStdinSubstring:     "PRE_DRAIN_ASSISTANT_PROOF",
+			wantStdinLast:          "PRE_DRAIN_ASSISTANT_PROOF",
+			wantFinalReport:        `"reported early"`,
+		},
+		{
 			name:            "steer_during_post_drain_subagent_stop_preserves_drain_report",
 			decision:        `{}`,
 			steerDuringHook: "STEER_DURING_SUBAGENT_STOP_KEEP",
