@@ -176,15 +176,13 @@ opens through whichever root accepted the path, a session fenced for deletion
 serves nothing from it, and a scratch directory that no longer exists on disk
 answers as not-served rather than refused.
 
-`Thread.evener.scratchDir` announces that directory for a local session whose
-scratch exists, with the same absent-means-absent rule as the artifacts
-directory: empty for a remote thread, an unknown ref, a session with no
-scratch on disk, or a hub serving no state directory.
-
-`Thread.evener.artifactsDir` announces that directory for a local session, so a
-client can tell an openable `file://` link from one the hub would refuse without
-guessing. It is empty for a remote thread, an unknown ref, or a hub serving no
-state directory. Clients bind a link through the shared resolver
+The owning hub announces `Thread.evener.scratchDir` when the session's scratch
+exists and `Thread.evener.artifactsDir` when it serves an artifacts directory.
+An unknown session supplies neither root. For a session on another host, the
+controller forwards the roots its owner announced; it never substitutes its
+own directories. A client can therefore open an absolute path from a remote
+write without guessing where that session ran. Clients bind a link through
+the shared resolver
 ([docContent.ts](../appwire-client/typescript/docContent.ts)), which tries the
 working directory and then the artifacts and scratch roots, so the web
 transcript and the phone's Reader offer the same document for the same link.
