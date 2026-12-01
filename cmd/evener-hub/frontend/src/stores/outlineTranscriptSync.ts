@@ -63,11 +63,6 @@ export function currentTranscriptCachePort(): TranscriptCachePort {
   return portInstance;
 }
 
-/** True once this tab has opened the transcript cache for reading or writing. */
-export function transcriptCachePortInUse(): boolean {
-  return portInstance !== undefined;
-}
-
 /** Slice 4 installs the native port through this seam. */
 export function setTranscriptCachePortFactory(factory: () => TranscriptCachePort): void {
   portInstance?.close();
@@ -1214,7 +1209,6 @@ export async function countOutlineCache(): Promise<number | undefined> {
 
 /** Subscribes to cross-tab cache writes. */
 export function subscribeOutlineCacheWrites(listener: () => void): () => void {
-  if (!transcriptCachePortInUse()) return () => {};
   try {
     return currentTranscriptCachePort().subscribeWrites(listener);
   } catch {
@@ -1237,12 +1231,6 @@ export async function deleteOutlineCacheRefs(refs: readonly string[]): Promise<v
   } catch {
     // A deletion fault surfaces as a later miss; it must not throw into callers.
   }
-}
-
-/** Resumes live delta commits after an authoritative read repaired the cache. */
-export function resumeOutlineLiveWrites(ref: string): void {
-  const session = sessions.get(ref);
-  if (session !== undefined) session.paused = false;
 }
 
 /** Test-only: clears sessions, admission, port, and installed hooks. */

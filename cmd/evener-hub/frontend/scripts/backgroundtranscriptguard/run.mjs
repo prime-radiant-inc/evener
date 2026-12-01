@@ -1975,8 +1975,6 @@ async function runEntryProductionJourney(driver, harnessUrl) {
   const pageRequestCursors = targetPageRequestCursorsInWindow(SESSION_B, reopenBefore, reopenAfter);
   const retainedItemsPresent = restoredContainsRetained(retainedDomain, restoredDomain);
   const restoredHasSentinel = domainContent(restoredDomain).includes(laterPageSentinel);
-  writeFileSync(path.join(ARTIFACT_DIR, "diag-retained-domain.json"), JSON.stringify(retainedDomain));
-  writeFileSync(path.join(ARTIFACT_DIR, "diag-restored-domain.json"), JSON.stringify(restoredDomain));
   // A page request is older demand only when it carries the retained cursor
   // (content below the loaded window). A different cursor would be re-fetching
   // the window the durable rows already held.

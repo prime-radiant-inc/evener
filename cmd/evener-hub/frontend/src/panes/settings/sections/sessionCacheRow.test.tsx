@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settleProjectionWorkForTests } from "../../../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { IndexedDBTranscriptCachePort } from "../../../stores/indexedDBTranscriptCache";
 import {
+  currentTranscriptCachePort,
   outlineCacheKey,
   setTranscriptCachePortForTests,
   transcriptCacheHubScope,
@@ -16,6 +17,7 @@ import {
   neverSettlingFactory,
 } from "../../../stores/testing/stalledIndexedDB";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
+import type { TranscriptCachePort } from "../../../stores/transcriptCachePort";
 import { resetSessionCacheRowStoreForTests, SessionCacheStatus, sessionCacheRowStore } from "./sessionCacheRow";
 
 function isDisabled(el: Element): boolean {
@@ -29,7 +31,7 @@ function installCache(
   setTranscriptCachePortForTests(cache);
   return cache;
 }
-async function seedRecord(adapter: IndexedDBTranscriptCachePort, ref: string): Promise<void> {
+async function seedRecord(adapter: TranscriptCachePort, ref: string): Promise<void> {
   const hubScope = transcriptCacheHubScope();
   const fence = await adapter.readFence(hubScope, [ref]);
   const cacheKey = outlineCacheKey(hubScope, ref, "inc-1");
@@ -83,6 +85,9 @@ async function writeOneRecordThroughTheSeam(): Promise<void> {
   const cache = installedAdapters.at(-1);
   if (!cache) throw new Error("no entry cache installed");
   await seedRecord(cache, "local:refill");
+}
+async function writeOneRecordThroughTheCurrentPort(): Promise<void> {
+  await seedRecord(currentTranscriptCachePort(), "local:refill");
 }
 beforeEach(async () => {
   resetThreadsStoreForTests();
@@ -175,6 +180,19 @@ describe("SessionCacheStatus", () => {
       await writeOneRecordThroughTheSeam(); // the next record this tab writes
     });
     expect(await screen.findByText("cached")).toBeTruthy(); // the badge yielded
+  });
+
+  // The settings row subscribes in its first effect, before its count effect
+  // creates this tab's cache port. A tab that has not opened a session must
+  // still follow the port it creates a moment later: the subscription has to
+  // create the same port instead of skipping because nothing touched it yet.
+  it("a fresh tab that has not touched the cache port follows writes", { timeout: 3_000 }, async () => {
+    render(<SessionCacheStatus />);
+    expect(await screen.findByText("empty")).toBeTruthy();
+    await act(async () => {
+      await writeOneRecordThroughTheCurrentPort();
+    });
+    expect(await screen.findByText("cached")).toBeTruthy();
   });
 
   it("a clear missing its terminal event becomes unavailable and ignores late completion", {

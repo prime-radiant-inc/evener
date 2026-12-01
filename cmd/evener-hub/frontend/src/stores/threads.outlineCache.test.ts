@@ -43,7 +43,6 @@ import {
   outlineSessionForTests,
   prefetchOlderOutlineChunk,
   resetOutlineTranscriptSyncForTests,
-  resumeOutlineLiveWrites,
   setOutlineRepairRequester,
   setOutlineWriteSuppressionReader,
   setTranscriptCachePortForTests,
@@ -750,7 +749,9 @@ describe("outline live history", () => {
     }
     await flushLiveWrite(session as never);
     expect(gapPort.writes.length).toBe(pausedWrites);
-    resumeOutlineLiveWrites(REF);
+    // An applied authoritative read is what resumes writes in production;
+    // its commit clears the pause this test drove the session into.
+    if (session !== undefined) session.paused = false;
     if (session !== undefined) {
       session.pending.items.set("key_gap_3", { ...item, transcriptKey: "key_gap_3" });
     }
