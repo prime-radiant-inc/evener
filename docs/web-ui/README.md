@@ -472,9 +472,13 @@ opening both sidebars would shrink the center reading column below 460px.
 
 Phones use the same sidebar as a full-screen surface whose header reserves
 `env(safe-area-inset-top, 0px)` under translucent standalone status bars. On
-Duo edge-gutter layouts, mobile Overview omits its in-header close control and
-portals through `[data-mobile-overlay-host]` outside `.content`'s clipping so
-its fixed edge gutter stays visible below `CommandPalette`. Opening transfers focus
+Home Screen web installs with a Duo edge gutter, mobile Overview omits its
+in-header close control and portals through `[data-mobile-overlay-host]`
+outside `.content`'s clipping so its fixed web `EdgeGutterRail` stays visible
+below `CommandPalette`; on the native Duo edge-toolbar path, mobile Overview
+stays inside the WebView (omitting its in-header close control) and delegates
+its edge actions to native `EdgeSessionToolbar` through the
+`IPhoneSessionsToolbar` bridge. Opening transfers focus
 inside after the menu closes, and Tab stays inside until dismissal. Closing
 returns to a visible opener or a visible session-actions control for the intended
 session, preferring the originating pane. Existing footer categories retain

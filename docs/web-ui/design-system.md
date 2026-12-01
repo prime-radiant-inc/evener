@@ -1808,18 +1808,25 @@ into an `X` close glyph or jumping to the opposite side of the screen.
 
 ### Layout routing, Board fit, and edge-control placement
 
+The routing rules and placement matrix below describe the ordinary workspace.
+Single-pane `/thread/{ref}` share links use the same responsive host selection
+(`AppShell` desktop vs. `StackHost`), omit the workspace rail (`RailHost`),
+docked Board, and `Sessions` drawer (along with their Search, New session, and
+Settings chrome), and retain direct `Find in session`.
+
 Three separate decisions determine the active shell layout and where navigation
 chrome sits:
 
 1. **Host routing (`src/shell/useIsMobile.ts`).** `AppShell` mounts **Desktop
-   3-Column** (`RailHost`, `DockHost`, and right `ActivitySidebar`) at
-   `>= 900px`, except for keyboard-independent primary-touch landscape phones
-   matching `LANDSCAPE_PHONE_QUERY` (up to `1000x700` with short screen side
-   `<= 700px`) and Home Screen windows whose usable width after horizontal safe
-   areas is `< 900px`. Every other viewport mounts **`StackHost`**.
-2. **Board fit inside `StackHost` (`src/shell/mobile/StackHost.tsx`).** Inside
-   `StackHost` (outside single-pane `/thread/{ref}` share links), the shell
-   renders a **Docked Board (Tablet Split)** (`tabletSplit`) when either:
+   3-Column** (`RailHost`, `DockHost`, and right `ActivitySidebar` in the
+   ordinary workspace) at `>= 900px`, except for keyboard-independent
+   primary-touch landscape phones matching `LANDSCAPE_PHONE_QUERY` (up to
+   `1000x700` with short screen side `<= 700px`) and Home Screen windows whose
+   usable width after horizontal safe areas is `< 900px`. Every other viewport
+   mounts **`StackHost`**.
+2. **Board fit inside `StackHost` (`src/shell/mobile/StackHost.tsx`).** In the
+   ordinary workspace inside `StackHost`, the shell renders a **Docked Board
+   (Tablet Split)** (`tabletSplit`) when either:
    - `useIsTabletViewport()` holds (`TABLET_QUERY` `>= 768px` wide paired with
      keyboard-independent `useHasTabletHeight()` `>= 600px`, which covers iPads
      and Duo inner landscape `951x669` in Safari and preserves tablets when the
@@ -1900,10 +1907,14 @@ for the complete per-pose edge map and native bridge behavior.
   `document.body` at `--z-dialog`, guaranteeing modal dialogs and drawers always
   paint above docked and mobile sidebars. `ToastRegion` mounts outside
   `.shell[data-mobile]`'s fixed stacking context so `--z-toast` remains topmost.
-  Mobile Overview with an edge gutter portals through
-  `MobileOverlayPortalProvider` (`[data-mobile-overlay-host]`) outside
+  In Home Screen web installs with an `EdgeGutterRail`, mobile Overview portals
+  through `MobileOverlayPortalProvider` (`[data-mobile-overlay-host]`) outside
   `.content`'s `overflow-x: clip` and before `CommandPalette`, keeping its fixed
-  edge gutter visible without stacking above the command palette.
+  web edge gutter visible without stacking above the command palette. On the
+  native iPhone Duo edge-toolbar path, mobile Overview remains inside the
+  WebView (omitting its in-header close control) and delegates its `Hide
+  Overview` and `Sessions` edge actions to native `EdgeSessionToolbar` through
+  the `IPhoneSessionsToolbar` bridge.
 - **Touch reading and navigation chrome.** Native `EdgeSessionToolbar` remains
   mounted while non-modal menus open so edge actions never vanish on menu tap.
   The scroll-revealed `Add a note...` pill carries an opaque surface with a
