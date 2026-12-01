@@ -509,7 +509,7 @@ describe("compact session status", () => {
     if (expected === null) expect(screen.queryByTestId("rail-row-signal")).toBeNull();
     else expect(screen.getByRole("img", { name: expected })).toBeTruthy();
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByText("3 failed, 46 done")).toBeTruthy();
+    expect(within(panel).getByTestId("session-progress-subagents").textContent?.match(/\d+/g)).toEqual(["49"]);
   });
 
   test.each(["awaiting", "warning"])("a %s question stays visible with running and failed children", (state) => {
@@ -656,7 +656,7 @@ describe("compact session status", () => {
       running_job_count: 2,
       watch_count: 3,
       armed_watch_count: 1,
-      subagents: { running: 1, failed: 0, done: 4 },
+      subagents: { running: 5, failed: 3, done: 113 },
       tier: "archived",
     });
     render(<RailRow node={sessionRailNode(session)} info={info()} actions={actions()} />);
@@ -677,17 +677,27 @@ describe("compact session status", () => {
     expect(status.querySelectorAll('[data-state="working"][aria-hidden="true"]')).toHaveLength(1);
     expect(within(summary).getByText("Fix flaky test")).toBeTruthy();
 
-    // Activity is About's 2x2 metric grid.
     expect(activity.querySelector("dl")).toBeTruthy();
     expect(within(activity).getByTestId("rail-context-jobs").textContent).toBe("2 running");
-    expect(within(activity).getByTestId("rail-context-subagents").textContent).toBe("1 running, 4 done");
+    expect(within(activity).getByTestId("session-progress-subagents").textContent?.match(/\d+/g)).toEqual(["5", "116"]);
     expect(within(activity).getByTestId("rail-context-watches").textContent).toBe("3 watches · 1 armed");
 
     expect(within(workspace).getByText("prime-radiant")).toBeTruthy();
     expect(within(workspace).getByText("buildbox")).toBeTruthy();
     expect(within(workspace).getByText("sidebar-status-dots")).toBeTruthy();
     expect(within(sessionRegion).getByText("archived")).toBeTruthy();
-    expect(within(sessionRegion).getByText("2m")).toBeTruthy();
+    expect(within(panel).getByTestId("session-details-updated").textContent?.match(/\d+/g)).toEqual(["2"]);
+  });
+
+  test("failed-only subagents share the terminal tally; no activity leaves no tally", () => {
+    for (const count of [3, 0]) {
+      renderRow({ subagents: { running: 0, failed: count, done: 0 } });
+      const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+      const tally = within(panel).queryByTestId("session-progress-subagents");
+      if (count) expect(tally?.textContent?.match(/\d+/g)).toEqual([String(count)]);
+      else expect(tally).toBeNull();
+      cleanup();
+    }
   });
 
   // #3637: a working row's compact status names what the session last set out
@@ -943,9 +953,11 @@ describe("compact session status", () => {
       fireEvent.mouseEnter(screen.getByText("Fix flaky test"));
       act(() => vi.advanceTimersByTime(300));
       const panel = screen.getByRole("tooltip");
-      expect(within(panel).getByText("now")).toBeTruthy();
+      const updated = within(panel).getByTestId("session-details-updated");
+      const initial = updated.textContent;
       act(() => vi.advanceTimersByTime(60_000));
-      expect(within(panel).getByText("1m")).toBeTruthy();
+      expect(updated.textContent).not.toBe(initial);
+      expect(updated.textContent?.match(/\d+/g)).toEqual(["1"]);
     } finally {
       vi.useRealTimers();
     }
@@ -1177,16 +1189,16 @@ describe("session context card rail fields", () => {
     expect(within(panel).queryByTestId("rail-context-detail")).toBeNull();
   });
 
-  test("the Session region names the session id and start time from rail data alone", () => {
+  test("the card preserves identity and timing from rail data alone", () => {
     const createdAt = "2026-09-12T19:00:00Z";
     const session = renderRow({ created_at: createdAt });
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
     const sessionRegion = within(panel).getByRole("region", { name: "Session" });
     expect(within(sessionRegion).getByTestId("session-details-id").textContent).toBe(session.session_id);
-    expect(within(sessionRegion).getByTestId("session-details-created").textContent).toBe(
-      new Date(createdAt).toLocaleString(),
-    );
+    const started = within(panel).getByTestId("session-details-created");
+    expect(started.textContent).toBe(new Date(createdAt).toLocaleString());
+    expect(started.closest("section")).not.toBe(sessionRegion);
   });
 });
 
@@ -1214,6 +1226,11 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
     );
     const usage = within(panel).getByRole("region", { name: "Usage" });
+    const tasks = within(panel).getByTestId("rail-context-tasks");
+    expect(tasks.compareDocumentPosition(usage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const work = within(panel).getByTestId("session-details-work-time");
+    expect(work.closest("section")).toBe(within(panel).getByTestId("session-details-created").closest("section"));
+    expect(work.closest("section")).toBe(within(panel).getByTestId("session-details-updated").closest("section"));
     expect(within(usage).getByTestId("session-details-context")).toBeTruthy();
     expect(within(usage).getByTestId("session-details-cost").textContent).toBe("~$1.00");
     expect(within(usage).getByTestId("session-details-tokens")).toBeTruthy();
@@ -1371,7 +1388,7 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
       expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
       expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
-      expect(within(panel).getByText("3m")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-updated").textContent?.match(/\d+/g)).toEqual(["3"]);
 
       // Secondary accounting and deep identity stay in Overview About on short viewports.
       expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
@@ -1380,6 +1397,7 @@ describe("session context card hydration", () => {
       expect(within(panel).queryByTestId("session-details-id")).toBeNull();
       expect(within(panel).queryByTestId("session-details-manager")).toBeNull();
       expect(within(panel).queryByTestId("session-details-created")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-work-time")).toBeNull();
     } finally {
       restoreViewport();
     }
@@ -1409,7 +1427,7 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
       expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
       expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
-      expect(within(panel).getByText("3m")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-updated").textContent?.match(/\d+/g)).toEqual(["3"]);
 
       // Goal, Activity grid, secondary workspace/pin rows, and deep accounting
       // stay in Overview About on tight viewports so full titles remain unclipped.

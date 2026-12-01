@@ -42,7 +42,6 @@ import {
   SHUT_DOWN_STATUSES,
   sessionEffortLevels,
   type ThreadModel,
-  taskSettledCount,
   watchCadenceLabel,
   watchDurationLabel,
   watchGloss,
@@ -53,7 +52,6 @@ import {
   boardState,
   passedQuotaResetText,
   quotaWaitState,
-  taskLine,
   waitingForQuotaText,
   whyLine,
 } from "@evener/appwire-client/state/navigation";
@@ -69,18 +67,16 @@ import {
   useRef,
   useState,
 } from "react";
-import { formatTimestamp } from "../../panes/session/chrome/detailsAccounting";
 import {
   distinctProjectPath,
-  SessionAboutCaption,
-  SessionAboutGroup,
   SessionAboutHeader,
   SessionAboutPropertyGroup,
   SessionAboutStack,
   SessionGoalReadOnlyGroup,
   SessionHostValue,
-  SessionMetricGrid,
   SessionModelValue,
+  SessionProgressGroup,
+  SessionTimingGroup,
   SessionUsageGroup,
   sessionDetailRow,
 } from "../../panes/session/chrome/SessionAboutParts";
@@ -619,16 +615,6 @@ function sessionStatusLabel(
   return { kind: "state", text: label.charAt(0).toUpperCase() + label.slice(1) };
 }
 
-function subagentContext(session: RailSession): string | undefined {
-  const tally = session.subagents;
-  if (tally === undefined) return undefined;
-  const parts: string[] = [];
-  if (tally.running > 0) parts.push(`${tally.running} running`);
-  if (tally.failed > 0) parts.push(`${tally.failed} failed`);
-  if (tally.done > 0) parts.push(`${tally.done} done`);
-  return parts.length > 0 ? parts.join(", ") : undefined;
-}
-
 // useHoverThreadModel keeps the hover card fed from the store's model when a
 // pane or delegate watcher already holds one. Otherwise it issues one
 // non-subscribing `evener/thread/metadata/read` snapshot and keeps the hydrated
@@ -715,13 +701,10 @@ function SessionContextCard({
   const modelName =
     (hydrated && modelLabel(hydrated.modelProvider, hydrated.model)) || session.model_name || session.model;
   const threadId = hydrated?.threadId || session.session_id;
-  const startedAt = formatTimestamp(hydrated?.createdAt || session.created_at);
   const project = session.project || distinctProjectPath(hydrated);
   const branch = hydrated?.gitBranch || session.branch;
   const tier = session.tier !== undefined && session.tier !== "current" ? session.tier : undefined;
-  const age = relativeAge(session.updated_at, now);
-  const subagents = subagentContext(session);
-  const currentTask = taskLine(session);
+  const tally = session.subagents;
   const question = session.ask_pending === true ? session.question?.text.trim() : "";
   const approval =
     session.approval_pending === true && session.approval_tool
@@ -733,30 +716,6 @@ function SessionContextCard({
       ? session.last_message?.trim()
       : "";
   const detail = question || approval || failure || lastMessage || undefined;
-  // About's metric grid owns the 2x2 activity layout; a quiet session drops
-  // the whole group rather than leaving an empty section and its hairline.
-  const activityItems = [
-    jobs > 0 ? { key: "jobs", label: "Jobs", value: `${jobs} running`, testId: "rail-context-jobs" } : null,
-    subagents !== undefined
-      ? { key: "subagents", label: "Subagents", value: subagents, testId: "rail-context-subagents" }
-      : null,
-    watches > 0
-      ? {
-          key: "watches",
-          label: "Watches",
-          value: watchCountLabel(armedWatches, watches),
-          testId: "rail-context-watches",
-        }
-      : null,
-    session.tasks
-      ? {
-          key: "tasks",
-          label: "Tasks",
-          value: `${taskSettledCount(session.tasks)} / ${session.tasks.total}`,
-          testId: "rail-context-tasks",
-        }
-      : null,
-  ];
   return (
     <SessionAboutStack compact dataState={state}>
       <SessionAboutHeader
@@ -769,24 +728,24 @@ function SessionContextCard({
         detail={tightViewport ? undefined : detail}
         detailTestId="rail-context-detail"
       />
-      {hydrated ? (
-        <>
-          {!tightViewport ? (
-            <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
-          ) : null}
-          <SessionUsageGroup model={hydrated} now={now} summaryOnly={shortViewport} />
-        </>
+      {hydrated && !tightViewport ? (
+        <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
       ) : null}
-      {!tightViewport && (activityItems.some(Boolean) || currentTask !== null) ? (
-        <SessionAboutGroup label="Activity">
-          <SessionMetricGrid items={activityItems} />
-          {currentTask ? (
-            <SessionAboutCaption testId="rail-context-current-task" clamp>
-              {currentTask}
-            </SessionAboutCaption>
-          ) : null}
-        </SessionAboutGroup>
+      {!tightViewport ? (
+        <SessionProgressGroup
+          agents={tally && { running: tally.running, done: tally.done + tally.failed }}
+          tasks={session.tasks}
+          jobs={jobs}
+          watches={watches > 0 ? watchCountLabel(armedWatches, watches) : undefined}
+        />
       ) : null}
+      {hydrated ? <SessionUsageGroup model={hydrated} summaryOnly={shortViewport} /> : null}
+      <SessionTimingGroup
+        createdAt={shortViewport ? undefined : hydrated?.createdAt || session.created_at}
+        updatedAt={session.updated_at || hydrated?.updatedAt}
+        work={shortViewport ? undefined : hydrated}
+        now={now}
+      />
       <SessionAboutPropertyGroup
         label="Workspace"
         rows={[
@@ -811,10 +770,6 @@ function SessionContextCard({
             : null,
           !tightViewport && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
           !shortViewport && tier ? sessionDetailRow("Tier", tier) : null,
-          !shortViewport && startedAt
-            ? sessionDetailRow("Started", startedAt, { testId: "session-details-created" })
-            : null,
-          age ? sessionDetailRow("Updated", age) : null,
         ]}
       />
     </SessionAboutStack>

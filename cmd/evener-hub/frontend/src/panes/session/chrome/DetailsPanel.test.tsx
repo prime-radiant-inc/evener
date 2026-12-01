@@ -446,11 +446,19 @@ test("location rows the wire did not carry are omitted rather than shown blank",
   expect(screen.queryByTestId("session-details-project")).toBeNull();
 });
 
-test("created and updated instants render when the wire carried them", () => {
+test("started, updated and work time share a section separate from accounting", () => {
   const created = "2026-07-23T18:02:46.000Z";
-  openPanel(testModel({ createdAt: created, updatedAt: "2026-07-24T06:01:17.000Z" }));
-  expect(screen.getByTestId("session-details-created").textContent).toContain(new Date(created).toLocaleString());
-  expect(screen.getByTestId("session-details-updated")).toBeTruthy();
+  const updated = "2026-07-24T06:01:17.000Z";
+  openPanel(testModel({ createdAt: created, updatedAt: updated }), Date.parse(updated) + 120_000);
+  const started = screen.getByTestId("session-details-created");
+  const timing = started.closest("section");
+  expect(started.textContent).toContain(new Date(created).toLocaleString());
+  const lastUpdate = screen.getByTestId("session-details-updated");
+  expect(timing).toBe(lastUpdate.closest("section"));
+  expect(timing).toBe(screen.getByTestId("session-details-work-time").closest("section"));
+  expect(timing).not.toBe(screen.getByTestId("session-details-context").closest("section"));
+  expect(lastUpdate.querySelector("time")?.dateTime).toBe(updated);
+  expect(lastUpdate.textContent?.match(/\d+/g)).toEqual(["2"]);
 });
 
 test("no created/updated rows when the source did not know the instants", () => {
@@ -474,6 +482,7 @@ test("rows are grouped into semantic regions", () => {
 test("a section with no rows to show is dropped", () => {
   openPanel(
     testModel({
+      failedToolCalls: 3,
       status: { type: "ended" },
       contextWindow: 0,
       usage: null,
@@ -711,12 +720,7 @@ test("a session that reports neither access nor plugins has no launch disclosure
   expect(screen.getByText("Launch settings")).toBeTruthy();
 });
 
-test("failed tool calls are counted in the usage group once there are any", () => {
-  render(<DetailsPanelBody model={testModel({ failedToolCalls: 3 })} now={0} />);
-  expect(screen.getByTestId("session-details-failed-tool-calls").textContent).toContain("3");
-});
-
-test.each([0, undefined])("no failed-tool-calls row when the count is %s", (failedToolCalls) => {
+test.each([3, 0, undefined])("no failed-tool-calls row when the count is %s", (failedToolCalls) => {
   render(<DetailsPanelBody model={testModel({ failedToolCalls })} now={0} />);
   expect(screen.queryByTestId("session-details-failed-tool-calls")).toBeNull();
 });

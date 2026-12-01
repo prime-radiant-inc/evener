@@ -3,6 +3,7 @@ import { useNowTick, WORK_TICK_MS } from "../../panes/session/liveness";
 import { useThreadModel } from "../../stores/useThreadModel";
 import { Skeleton } from "../../widgets";
 import { useLocalSessionBranch } from "../gitLocation";
+import { watchCountLabel } from "../rail/railNodes";
 import type { ActivityScope } from "../statusbar/statusScope";
 
 export function AboutTab({ scope }: { scope: ActivityScope }) {
@@ -10,5 +11,21 @@ export function AboutTab({ scope }: { scope: ActivityScope }) {
   const now = useNowTick(WORK_TICK_MS);
   const resolvedBranch = useLocalSessionBranch(scope.leaf.ref, model);
   if (!model) return <Skeleton lines={2} />;
-  return <DetailsPanelBody model={model} now={now} resolvedBranch={resolvedBranch} />;
+  const { activeSubagents, delegatesTotal, runningJobs, armedWatches, watchesTotal } = scope.counts;
+  return (
+    <DetailsPanelBody
+      model={model}
+      now={now}
+      resolvedBranch={resolvedBranch}
+      progress={{
+        agents:
+          activeSubagents !== null && delegatesTotal !== null
+            ? { running: activeSubagents, done: delegatesTotal - activeSubagents }
+            : undefined,
+        tasks: scope.leaf.tasks,
+        jobs: runningJobs,
+        watches: watchesTotal && armedWatches !== null ? watchCountLabel(armedWatches, watchesTotal) : undefined,
+      }}
+    />
+  );
 }

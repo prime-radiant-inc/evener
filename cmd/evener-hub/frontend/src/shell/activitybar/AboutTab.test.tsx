@@ -17,7 +17,7 @@ import {
 } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { ClientProvider } from "../clientContext";
-import { installFocusedScope } from "../statusbar/scopeTestUtils";
+import { installFocusedScope, summaryOf } from "../statusbar/scopeTestUtils";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import { ActivitySidebar } from "./ActivitySidebar";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "./activitySidebarStore";
@@ -65,7 +65,14 @@ afterEach(() => {
 });
 
 test("About renders the explicit remote session's hydrated accounting", async () => {
+  const current = "Review the release notes";
   const client = activityClient();
+  client.on("evener/thread/activity/read", (params) => {
+    const summary = answerActivityRead(params);
+    if (params.scope === "subtree")
+      summary.delegates = { known: true, active: 5, failed: 3, completed: 113, total: 121 };
+    return summary;
+  });
   client.on("thread/read", ({ ref }) => {
     const response = activityDetailsThread(ref);
     if (response.thread.evener) {
@@ -85,7 +92,15 @@ test("About renders the explicit remote session's hydrated accounting", async ()
     return response;
   });
   connectionStore.getState().connect(client);
-  installFocusedScope(ref);
+  installFocusedScope(
+    ref,
+    summaryOf({
+      ref,
+      title: "Release",
+      subagents: { running: 1, done: 2, failed: 0 },
+      tasks: { total: 7, done: 3, cancelled: 1, current_id: 5, current },
+    }),
+  );
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
   await screen.findByText("about-owner");
@@ -99,6 +114,14 @@ test("About renders the explicit remote session's hydrated accounting", async ()
   expect(screen.getByTestId("session-details-tokens").textContent).toContain("↓20K");
   expect(screen.getByTestId("session-details-cost").textContent).toContain("~$1.00");
   expect(screen.getByTestId("session-details-work-time").textContent).toContain("4s");
+  const agents = await screen.findByTestId("session-progress-subagents");
+  expect(agents.textContent?.match(/\d+/g)).toEqual(["5", "116"]);
+  const progress = within(agents.closest("section") as HTMLElement);
+  expect(progress.getByTestId("rail-context-tasks").textContent?.match(/\d+/g)).toEqual(["4", "7"]);
+  expect(progress.getByTestId("rail-context-current-task").textContent).toContain(current);
+  expect(
+    agents.compareDocumentPosition(screen.getByTestId("session-details-context")) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   expect(screen.getByTestId("session-details-cwd").textContent).toContain("/work/session");
   expect(screen.getByTestId("session-details-project").textContent).toContain("/work");
   expect(screen.getByTestId("session-details-branch").textContent).toContain("feature/overview");
@@ -165,6 +188,7 @@ test.each(["ended", "closed"] as const)("About preserves %s accounting without l
   await screen.findByText("about-owner");
   expect(screen.getByText(status)).toBeTruthy();
   expect(screen.queryByTestId("session-details-context")).toBeNull();
+  expect(screen.getByTestId("session-details-work-time").textContent?.match(/\d+/g)).toEqual(["4"]);
   expect(screen.getByTestId("session-details-cost").textContent).toContain("~$1.00");
   expect(screen.getByTestId("session-details-tokens").textContent).toContain("↑100K");
   expect(screen.getByTestId("session-details-tokens").textContent).toContain("↓20K");
@@ -183,6 +207,7 @@ test("About omits unavailable accounting and empty sections", async () => {
   mountSidebar(client);
   await screen.findByText("owner");
   expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
+  expect(screen.queryByTestId("session-progress-subagents")).toBeNull();
   expect(screen.queryByTestId("about-link-u-web")).toBeNull();
   // This session runs on another host, which its ref alone establishes, so
   // Location keeps that one row; the directory the read left out stays absent.

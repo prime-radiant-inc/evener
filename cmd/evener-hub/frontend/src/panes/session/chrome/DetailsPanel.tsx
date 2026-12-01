@@ -1,17 +1,7 @@
-// DetailsPanelBody: the shared About body holding a session's goal, live
-// accounting, workspace, identity, and collapsible launch settings.
-//
-// Five calm, pill-free groups separated by hairlines:
-// 1. Goal (inline-editable everywhere when model.capabilities.goal is true,
-//    using the same seamless Textarea node at rest and in edit so text never
-//    shifts; explicit Save/Clear/Cancel so idle sessions are never kicked by
-//    accident on blur).
-// 2. Usage (context readout + 2x2 metric grid).
-// 3. Workspace (Directory with CopyButton, Project, Branch, Host — showing
-//    host state only when offline so healthy sessions keep one status dot).
-// 4. Session (THE single StatusDot on State, Model + inline effort, Session ID
-//    with CopyButton, Role, Started, Updated).
-// 5. Launch settings (collapsed Disclosure for Sandbox, Network, Plugins).
+// DetailsPanelBody: the About body shared by Overview, Sheet and pane. Goal
+// and progress lead; usage, timing, workspace and identity follow. Launch
+// settings stay collapsed. Goal edits require an explicit Save or Clear so
+// blur never starts a turn.
 //
 // EVERY accounting and location row is omitted when its value is absent: the
 // wire omits what was never measured, and rendering "~$0.00" or "0s" for an
@@ -48,7 +38,6 @@ import {
   useToasts,
 } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
-import { formatTimestamp } from "./detailsAccounting";
 import styles from "./detailspanel.module.css";
 import {
   distinctProjectPath,
@@ -61,7 +50,10 @@ import {
   SessionGoalReadOnlyGroup,
   SessionHostValue,
   SessionModelValue,
+  type SessionProgress,
+  SessionProgressGroup,
   SessionStateValue,
+  SessionTimingGroup,
   SessionUsageGroup,
   sessionDetailRow,
 } from "./SessionAboutParts";
@@ -71,6 +63,7 @@ import { useSessionHost } from "./useSessionHost";
 export interface DetailsPanelBodyProps {
   model: ThreadModel;
   now: number;
+  progress?: SessionProgress;
   /** Branch resolved at view time from the session's cwd on this hub - the
    * About tab's and the desktop Details pane's fallback for local sessions,
    * whose read paths never populated the wire's gitInfo. The model's own
@@ -270,7 +263,7 @@ function GoalSection({
 
 /** Shared details body used by the Overview About tab, mobile Sheet, and
  * standalone Details pane. */
-export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPanelBodyProps) {
+export function DetailsPanelBody({ model, now, progress, resolvedBranch = "" }: DetailsPanelBodyProps) {
   const [launchOpen, setLaunchOpen] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: model.ref resets the launch disclosure when switching sessions
   useEffect(() => {
@@ -278,8 +271,6 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
   }, [model.ref]);
   const objective = model.goal?.objective?.trim() ?? "";
   const goalStatus = model.goal?.status?.trim() ?? "";
-  const createdAt = formatTimestamp(model.createdAt);
-  const updatedAt = formatTimestamp(model.updatedAt);
   const projectPath = distinctProjectPath(model);
   const branch = model.gitBranch || resolvedBranch;
   const access = accessFacts(model);
@@ -325,8 +316,6 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
       copyAction: <CopyButton text={model.threadId} label="Copy session ID" size="xs" />,
     }),
     model.manager ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" }) : null,
-    createdAt ? sessionDetailRow("Started", createdAt, { testId: "session-details-created" }) : null,
-    updatedAt ? sessionDetailRow("Updated", updatedAt, { testId: "session-details-updated" }) : null,
   ];
 
   const launchRows = [
@@ -352,7 +341,11 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
         canEdit={model.capabilities.goal}
       />
 
-      <SessionUsageGroup model={model} now={now} />
+      {progress ? <SessionProgressGroup {...progress} /> : null}
+
+      <SessionUsageGroup model={model} />
+
+      <SessionTimingGroup createdAt={model.createdAt} updatedAt={model.updatedAt} work={model} now={now} />
 
       <SessionAboutPropertyGroup label="Workspace" rows={workspaceRows} />
 
