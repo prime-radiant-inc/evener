@@ -15,6 +15,7 @@ import {
   evaluate,
   navigateTo,
   openPage,
+  retireDocumentStorage,
 } from "../browserGuardCdp.mjs";
 import { startBrowserGuard, waitForBrowserReady } from "../browserGuardProcess.mjs";
 
@@ -131,6 +132,7 @@ export async function checkTopBarDrawerPlacement(endpoint, vitePort) {
   const page = await connectPage(endpoint, target.id);
   const { send } = page;
   try {
+    await retireDocumentStorage(send);
     await send("Page.addScriptToEvaluateOnNewDocument", { source: "try { localStorage.clear(); } catch {}" });
     await applyViewport(send, MOBILE_VIEWPORT);
     await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, {

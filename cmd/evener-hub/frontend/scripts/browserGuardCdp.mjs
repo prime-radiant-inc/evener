@@ -972,6 +972,33 @@ export async function evaluate(send, expression, { timeoutMs = CDP_EVALUATE_TRIP
 }
 
 /**
+ * Retire the outgoing document's storage before the next document starts.
+ *
+ * A guard that clears storage with `Page.addScriptToEvaluateOnNewDocument`
+ * clears it at the START of the new document, while the outgoing one is still
+ * live and still writing: the workspace's layout save is debounced, and it is
+ * also flushed on unmount, so a write from the document being replaced lands
+ * after that clear and the measured page boots restoring its predecessor's
+ * workspace instead of an empty one. Clear now, and stub
+ * `Storage.prototype.setItem` so the outgoing document's remaining writes are
+ * dropped; the new document gets a fresh realm, and therefore an unstubbed
+ * prototype, at navigation. Both steps are best-effort: a document that is
+ * already gone has nothing to retire, and the new-document clear still runs.
+ */
+export async function retireDocumentStorage(send) {
+  try {
+    await evaluate(
+      send,
+      `(() => {
+        try { localStorage.clear(); } catch {}
+        try { sessionStorage.clear(); } catch {}
+        try { Storage.prototype.setItem = () => {}; } catch {}
+      })()`,
+    );
+  } catch {}
+}
+
+/**
  * Block until the page's web fonts have settled, and fail if the page is not
  * measuring the product's own fonts - either because a face it asked for could
  * not be fetched, or because it never asked for any.

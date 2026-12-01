@@ -10,6 +10,7 @@ import {
   evaluate,
   navigateTo,
   openPage,
+  retireDocumentStorage,
   waitForFonts,
 } from "../browserGuardCdp.mjs";
 import { startBrowserGuard, waitForBrowserReady } from "../browserGuardProcess.mjs";
@@ -123,6 +124,7 @@ export async function checkSettingsGeometry(endpoint, vitePort) {
       const { send } = page;
       const label = `${viewport.width}px XL ${theme}`;
       try {
+        await retireDocumentStorage(send);
         await send("Page.addScriptToEvaluateOnNewDocument", { source: "try { localStorage.clear(); } catch {}" });
         await applyViewport(send, viewport);
         await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, {
