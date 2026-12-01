@@ -843,7 +843,22 @@ func webFetchByteCount(output string) int {
 func outlineAskUser(args map[string]any) *appwire.OutlineAskUserMeta {
 	rawQuestions, ok := args["questions"].([]any)
 	if !ok || len(rawQuestions) == 0 {
-		return nil
+		// The tool also accepts a one-question shorthand with question and
+		// options at the top level (NormalizeAskUserArgs); wrap it the same
+		// way so an oversized shorthand call still reaches the dock.
+		question, hasQuestion := args["question"].(string)
+		options, hasOptions := args["options"].([]any)
+		if !hasQuestion || !hasOptions {
+			return nil
+		}
+		rawQuestions = []any{map[string]any{
+			"header":        args["header"],
+			"question":      question,
+			"multi_select":  args["multi_select"],
+			"why":           args["why"],
+			"if_unanswered": args["if_unanswered"],
+			"options":       options,
+		}}
 	}
 	questions := make([]appwire.OutlineAskUserQuestion, 0, len(rawQuestions))
 	for _, raw := range rawQuestions {
@@ -852,14 +867,20 @@ func outlineAskUser(args map[string]any) *appwire.OutlineAskUserMeta {
 			continue
 		}
 		entry := appwire.OutlineAskUserQuestion{
-			Header:   stringArg(question, "header"),
-			Question: stringArg(question, "question"),
+			Header:       stringArg(question, "header"),
+			Question:     stringArg(question, "question"),
+			Why:          stringArg(question, "why"),
+			IfUnanswered: stringArg(question, "if_unanswered"),
+		}
+		if multiSelect, ok := question["multi_select"].(bool); ok {
+			entry.MultiSelect = multiSelect
 		}
 		if options, ok := question["options"].([]any); ok {
 			for _, rawOption := range options {
 				if option, ok := rawOption.(map[string]any); ok {
 					if label := stringArg(option, "label"); label != "" {
 						entry.OptionLabels = append(entry.OptionLabels, label)
+						entry.OptionDetails = append(entry.OptionDetails, stringArg(option, "detail"))
 					}
 				}
 			}

@@ -37,6 +37,7 @@
 // occupant - in flow, not stacked - with no hover to reveal them).
 
 import {
+  type AppwireClientLike,
   canReadSharedNotes,
   effortReadout,
   humanizeState,
@@ -45,7 +46,6 @@ import {
   SHUT_DOWN_STATUSES,
   sessionEffortLevels,
   type ThreadModel,
-  taskSettledCount,
   watchCadenceLabel,
   watchDurationLabel,
   watchGloss,
@@ -56,7 +56,6 @@ import {
   boardState,
   passedQuotaResetText,
   quotaWaitState,
-  taskLine,
   waitingForQuotaText,
   whyLine,
 } from "@evener/appwire-client/state/navigation";
@@ -72,21 +71,20 @@ import {
   useRef,
   useState,
 } from "react";
-import { formatTimestamp } from "../../panes/session/chrome/detailsAccounting";
 import { hasNoteText } from "../../panes/session/chrome/NotesPanel";
 import {
   distinctProjectPath,
-  SessionAboutCaption,
-  SessionAboutGroup,
   SessionAboutHeader,
   SessionAboutPropertyGroup,
   SessionAboutStack,
   SessionGoalReadOnlyGroup,
   SessionHostValue,
-  SessionMetricGrid,
   SessionModelValue,
+  SessionProgressGroup,
+  SessionTimingGroup,
   SessionUsageGroup,
   sessionDetailRow,
+  sessionGitRows,
 } from "../../panes/session/chrome/SessionAboutParts";
 import { modelLabel } from "../../panes/session/chrome/statusFormat";
 import { useSessionHost } from "../../panes/session/chrome/useSessionHost";
@@ -112,6 +110,7 @@ import {
 } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { useActivitySidebarOpenFor } from "../activitybar/activitySidebarStore";
+import { useLocalSessionGit } from "../gitLocation";
 import { navigate } from "../routing";
 import { type PinTarget, SessionMenu } from "../sessionMenu/SessionMenu";
 import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
@@ -617,16 +616,6 @@ function sessionStatusLabel(
   return { kind: "state", text: label.charAt(0).toUpperCase() + label.slice(1) };
 }
 
-function subagentContext(session: RailSession): string | undefined {
-  const tally = session.subagents;
-  if (tally === undefined) return undefined;
-  const parts: string[] = [];
-  if (tally.running > 0) parts.push(`${tally.running} running`);
-  if (tally.failed > 0) parts.push(`${tally.failed} failed`);
-  if (tally.done > 0) parts.push(`${tally.done} done`);
-  return parts.length > 0 ? parts.join(", ") : undefined;
-}
-
 // useHoverThreadModel keeps the hover card fed from the store's model when a
 // pane or delegate watcher already holds one. Otherwise it issues one
 // non-subscribing `evener/thread/metadata/read` snapshot and keeps the hydrated
@@ -634,14 +623,13 @@ function subagentContext(session: RailSession): string | undefined {
 // avoids starting a live subscription or growing `threadsStore` bookkeeping on
 // hover; rejections (including MethodNotFound on older hubs) degrade silently
 // to the instant rail fields.
-function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undefined {
+function useHoverThreadModel(ref: string, client: AppwireClientLike | null): ThreadModel | undefined {
   const storeModel = useThreadsStore((state) => state.threads.get(ref) ?? state.watchedThreads.get(ref));
-  const client = useConnectionStore((state) => (state.state === "ready" ? state.client : null));
-  const [preview, setPreview] = useState<{ ref: string; model: ThreadModel } | undefined>(undefined);
+  const [preview, setPreview] = useState<{ client: AppwireClientLike; ref: string; model: ThreadModel }>();
   const hasStoreModel = storeModel !== undefined;
 
   useEffect(() => {
-    if (!enabled || !client || hasStoreModel) {
+    if (!client || hasStoreModel) {
       setPreview(undefined);
       return;
     }
@@ -650,15 +638,15 @@ function useHoverThreadModel(ref: string, enabled: boolean): ThreadModel | undef
       .request("evener/thread/metadata/read", { ref })
       .then((response) => {
         if (cancelled) return;
-        setPreview({ ref, model: hydrateThread(response, ref, Date.now()) });
+        setPreview({ client, ref, model: hydrateThread(response, ref, Date.now()) });
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [ref, enabled, client, hasStoreModel]);
+  }, [ref, client, hasStoreModel]);
 
-  return storeModel ?? (preview?.ref === ref ? preview.model : undefined);
+  return storeModel ?? (preview?.ref === ref && preview.client === client ? preview.model : undefined);
 }
 
 const HOVER_STATE_TONE: Partial<Record<CadenceState, "attention" | "danger">> = {
@@ -704,17 +692,19 @@ function SessionContextCard({
   const tightViewport = useMediaQuery(TIGHT_VIEWPORT_QUERY);
   const shortViewport = useMediaQuery(SHORT_VIEWPORT_QUERY) || tightViewport;
   const isMobile = useIsMobile();
-  // Short viewports halve each note preview's clamp so the notes group fits
-  // the space the card already trims its other details to.
   const noteClamp: 1 | 2 = shortViewport ? 1 : 2;
-  const hydrated = useHoverThreadModel(session.ref, session.offline !== true && host?.online !== false);
+  const client = useConnectionStore((state) =>
+    state.state === "ready" && !session.offline && host?.online !== false ? state.client : null,
+  );
+  const hydrated = useHoverThreadModel(session.ref, client);
   const notesReadable = hydrated !== undefined && canReadSharedNotes(hydrated);
   const humanNote = notesReadable && hasNoteText(hydrated.humanNote) ? hydrated.humanNote : "";
   const agentNote = notesReadable && hasNoteText(hydrated.agentNote) ? hydrated.agentNote : "";
+  const hasNotes = humanNote !== "" || agentNote !== "";
   // A note preview on a short desktop card buys its room from the
   // project-location detail rows; with no preview, and on the phone drawer or a
   // tight card, the base visibility rules hold.
-  const previewsTrimRows = !isMobile && shortViewport && !tightViewport && (humanNote !== "" || agentNote !== "");
+  const previewsTrimRows = !isMobile && shortViewport && !tightViewport && hasNotes;
   const status = sessionStatusLabel(session, state, notStarted, read, now);
   const effortLevels = hydrated ? sessionEffortLevels(hydrated.reasoningEffortLevels, hydrated.supportsReasoning) : [];
   const effort =
@@ -724,13 +714,11 @@ function SessionContextCard({
   const modelName =
     (hydrated && modelLabel(hydrated.modelProvider, hydrated.model)) || session.model_name || session.model;
   const threadId = hydrated?.threadId || session.session_id;
-  const startedAt = formatTimestamp(hydrated?.createdAt || session.created_at);
   const project = session.project || distinctProjectPath(hydrated);
   const branch = hydrated?.gitBranch || session.branch;
+  const localGit = useLocalSessionGit(client, session.ref, hydrated, branch);
   const tier = session.tier !== undefined && session.tier !== "current" ? session.tier : undefined;
-  const age = relativeAge(session.updated_at, now);
-  const subagents = subagentContext(session);
-  const currentTask = taskLine(session);
+  const tally = session.subagents;
   const question = session.ask_pending === true ? session.question?.text.trim() : "";
   const approval =
     session.approval_pending === true && session.approval_tool
@@ -742,30 +730,6 @@ function SessionContextCard({
       ? session.last_message?.trim()
       : "";
   const detail = question || approval || failure || lastMessage || undefined;
-  // About's metric grid owns the 2x2 activity layout; a quiet session drops
-  // the whole group rather than leaving an empty section and its hairline.
-  const activityItems = [
-    jobs > 0 ? { key: "jobs", label: "Jobs", value: `${jobs} running`, testId: "rail-context-jobs" } : null,
-    subagents !== undefined
-      ? { key: "subagents", label: "Subagents", value: subagents, testId: "rail-context-subagents" }
-      : null,
-    watches > 0
-      ? {
-          key: "watches",
-          label: "Watches",
-          value: watchCountLabel(armedWatches, watches),
-          testId: "rail-context-watches",
-        }
-      : null,
-    session.tasks
-      ? {
-          key: "tasks",
-          label: "Tasks",
-          value: `${taskSettledCount(session.tasks)} / ${session.tasks.total}`,
-          testId: "rail-context-tasks",
-        }
-      : null,
-  ];
   return (
     <SessionAboutStack compact dataState={state}>
       <SessionAboutHeader
@@ -778,22 +742,10 @@ function SessionContextCard({
         detail={tightViewport ? undefined : detail}
         detailTestId="rail-context-detail"
       />
-      {hydrated ? (
-        <>
-          {!tightViewport ? (
-            <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
-          ) : null}
-          {/* Both previews are the card's densest addition, so the usage group
-              compresses to its summary line and Model and Updated keep their
-              place even at a tall-but-ordinary viewport. */}
-          <SessionUsageGroup
-            model={hydrated}
-            now={now}
-            summaryOnly={shortViewport || (humanNote !== "" && agentNote !== "")}
-          />
-        </>
+      {hydrated && !tightViewport ? (
+        <SessionGoalReadOnlyGroup objective={hydrated.goal?.objective ?? ""} status={hydrated.goal?.status} clamp />
       ) : null}
-      {!tightViewport && (humanNote !== "" || agentNote !== "") ? (
+      {!tightViewport && hasNotes ? (
         <SessionAboutPropertyGroup
           label="Notes"
           rows={[
@@ -812,25 +764,29 @@ function SessionContextCard({
           ]}
         />
       ) : null}
-      {!tightViewport && (activityItems.some(Boolean) || currentTask !== null) ? (
-        <SessionAboutGroup label="Activity">
-          <SessionMetricGrid items={activityItems} />
-          {currentTask ? (
-            <SessionAboutCaption testId="rail-context-current-task" clamp>
-              {currentTask}
-            </SessionAboutCaption>
-          ) : null}
-        </SessionAboutGroup>
+      {!tightViewport ? (
+        <SessionProgressGroup
+          agents={tally && { running: tally.running, done: tally.done + tally.failed }}
+          tasks={session.tasks}
+          jobs={jobs}
+          watches={watches > 0 ? watchCountLabel(armedWatches, watches) : undefined}
+        />
       ) : null}
-      {/* Workspace identity and pin placement yield to a note preview on a
-          short desktop card and stay in Overview About; otherwise they follow
-          the base rules, and Branch always stays unless a preview trades it. */}
+      {hydrated ? (
+        <SessionUsageGroup model={hydrated} summaryOnly={shortViewport || (humanNote !== "" && agentNote !== "")} />
+      ) : null}
+      <SessionTimingGroup
+        createdAt={shortViewport ? undefined : hydrated?.createdAt || session.created_at}
+        updatedAt={session.updated_at || hydrated?.updatedAt}
+        work={shortViewport ? undefined : hydrated}
+        now={now}
+      />
       <SessionAboutPropertyGroup
         label="Workspace"
         rows={[
+          ...(previewsTrimRows ? [] : sessionGitRows(branch, hydrated?.gitOriginUrl, localGit, true)),
           !shortViewport && hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
           !tightViewport && !previewsTrimRows && project ? sessionDetailRow("Project", project) : null,
-          !previewsTrimRows && branch ? machineDetailRow("Branch", branch, "session-details-branch", 2) : null,
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
       />
@@ -849,10 +805,6 @@ function SessionContextCard({
             : null,
           !tightViewport && !previewsTrimRows && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
           !shortViewport && tier ? sessionDetailRow("Tier", tier) : null,
-          !shortViewport && startedAt
-            ? sessionDetailRow("Started", startedAt, { testId: "session-details-created" })
-            : null,
-          age ? sessionDetailRow("Updated", age, { testId: "session-details-updated" }) : null,
         ]}
       />
     </SessionAboutStack>

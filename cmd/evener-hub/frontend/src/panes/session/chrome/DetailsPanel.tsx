@@ -1,21 +1,10 @@
-// DetailsPanelBody: the shared About body holding a session's goal, live
-// accounting, workspace, identity, and collapsible launch settings.
+// DetailsPanelBody: the About body shared by Overview, Sheet and pane. Goal
+// and progress lead; usage, timing, workspace and identity follow. Launch
+// settings stay collapsed. Goal edits require an explicit Save or Clear so
+// blur never starts a turn.
 //
-// Five calm, pill-free groups separated by hairlines:
-// 1. Goal (inline-editable everywhere when model.capabilities.goal is true,
-//    using the same seamless Textarea node at rest and in edit so text never
-//    shifts; explicit Save/Clear/Cancel so idle sessions are never kicked by
-//    accident on blur).
-// 2. Usage (context readout + 2x2 metric grid).
-// 3. Workspace (Directory with CopyButton, Project, Branch, Host — showing
-//    host state only when offline so healthy sessions keep one status dot).
-// 4. Session (THE single StatusDot on State, Model + inline effort, Session ID
-//    with CopyButton, Role, Started, Updated).
-// 5. Launch settings (collapsed Disclosure for Sandbox, Network, Plugins).
-//
-// EVERY accounting and location row is omitted when its value is absent: the
-// wire omits what was never measured, and rendering "~$0.00" or "0s" for an
-// unmeasured session would be inventing data. An empty group is dropped.
+// Omit unmeasured accounting. A known branch always has a Repo row, even
+// when the session cannot identify its repo. Empty groups are dropped.
 
 import type { ThreadModel } from "@evener/appwire-client";
 import {
@@ -34,6 +23,7 @@ import {
   useState,
 } from "react";
 import { animate, spatialTransition, useReducedMotion } from "../../../motion";
+import type { GitLocation } from "../../../shell/gitLocation";
 import { cadenceStateFor } from "../../../shell/sessionStatus";
 import { threadsStore } from "../../../stores/threads";
 import {
@@ -48,7 +38,6 @@ import {
   useToasts,
 } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
-import { formatTimestamp } from "./detailsAccounting";
 import styles from "./detailspanel.module.css";
 import {
   distinctProjectPath,
@@ -61,9 +50,13 @@ import {
   SessionGoalReadOnlyGroup,
   SessionHostValue,
   SessionModelValue,
+  type SessionProgress,
+  SessionProgressGroup,
   SessionStateValue,
+  SessionTimingGroup,
   SessionUsageGroup,
   sessionDetailRow,
+  sessionGitRows,
 } from "./SessionAboutParts";
 import { modelLabel } from "./statusFormat";
 import { useSessionHost } from "./useSessionHost";
@@ -71,12 +64,11 @@ import { useSessionHost } from "./useSessionHost";
 export interface DetailsPanelBodyProps {
   model: ThreadModel;
   now: number;
-  /** Branch resolved at view time from the session's cwd on this hub - the
-   * About tab's and the desktop Details pane's fallback for local sessions,
-   * whose read paths never populated the wire's gitInfo. The model's own
-   * gitBranch wins when present; empty means "looked, nothing to show" and
-   * renders no row. */
-  resolvedBranch?: string;
+  progress?: SessionProgress;
+  branch?: string;
+  updatedAt?: string;
+  /** Git facts observed together from a local session's cwd on this hub. */
+  resolvedGit?: GitLocation;
 }
 
 const CLASS = {
@@ -270,7 +262,14 @@ function GoalSection({
 
 /** Shared details body used by the Overview About tab, mobile Sheet, and
  * standalone Details pane. */
-export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPanelBodyProps) {
+export function DetailsPanelBody({
+  model,
+  now,
+  progress,
+  resolvedGit,
+  branch = model.gitBranch,
+  updatedAt = model.updatedAt,
+}: DetailsPanelBodyProps) {
   const [launchOpen, setLaunchOpen] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: model.ref resets the launch disclosure when switching sessions
   useEffect(() => {
@@ -278,10 +277,7 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
   }, [model.ref]);
   const objective = model.goal?.objective?.trim() ?? "";
   const goalStatus = model.goal?.status?.trim() ?? "";
-  const createdAt = formatTimestamp(model.createdAt);
-  const updatedAt = formatTimestamp(model.updatedAt);
   const projectPath = distinctProjectPath(model);
-  const branch = model.gitBranch || resolvedBranch;
   const access = accessFacts(model);
   const plugins = loadedPluginNames(model);
   const host = useSessionHost(model.ref);
@@ -291,6 +287,7 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
       ? effortReadout(model.reasoningEffort ?? "", effortLevels, model.defaultReasoningEffort)
       : null;
   const workspaceRows = [
+    ...sessionGitRows(branch, model.gitOriginUrl, resolvedGit),
     model.cwd
       ? sessionDetailRow("Directory", model.cwd, {
           testId: "session-details-cwd",
@@ -300,7 +297,6 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
         })
       : null,
     projectPath ? sessionDetailRow("Project", projectPath, { testId: "session-details-project", mono: true }) : null,
-    branch ? sessionDetailRow("Branch", branch, { testId: "session-details-branch", mono: true }) : null,
     host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
   ];
 
@@ -325,8 +321,6 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
       copyAction: <CopyButton text={model.threadId} label="Copy session ID" size="xs" />,
     }),
     model.manager ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" }) : null,
-    createdAt ? sessionDetailRow("Started", createdAt, { testId: "session-details-created" }) : null,
-    updatedAt ? sessionDetailRow("Updated", updatedAt, { testId: "session-details-updated" }) : null,
   ];
 
   const launchRows = [
@@ -352,7 +346,11 @@ export function DetailsPanelBody({ model, now, resolvedBranch = "" }: DetailsPan
         canEdit={model.capabilities.goal}
       />
 
-      <SessionUsageGroup model={model} now={now} />
+      {progress ? <SessionProgressGroup {...progress} /> : null}
+
+      <SessionUsageGroup model={model} />
+
+      <SessionTimingGroup createdAt={model.createdAt} updatedAt={updatedAt} work={model} now={now} />
 
       <SessionAboutPropertyGroup label="Workspace" rows={workspaceRows} />
 

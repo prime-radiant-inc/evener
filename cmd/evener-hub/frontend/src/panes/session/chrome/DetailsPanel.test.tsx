@@ -116,14 +116,16 @@ test.each([true, false, undefined])("Manager projection %s is read-only in sessi
   }
 });
 
-// The body's branch row: the wire's gitBranch is the source of truth, the
-// caller's locally resolved branch (About's fallback for local sessions,
-// whose read path never populated the wire's gitInfo) fills the gap, and
-// neither present means no row — the panel's central absent-means-omitted
-// rule.
-test("details body shows a locally resolved branch when the wire carries none", () => {
-  render(<DetailsPanelBody model={testModel()} now={0} resolvedBranch="trunk" />);
-  expect(screen.getByTestId("session-details-branch").textContent).toContain("trunk");
+test("details body shows a locally resolved pair when the wire carries none", () => {
+  render(
+    <DetailsPanelBody
+      model={testModel()}
+      now={0}
+      resolvedGit={{ branch: "trunk", originUrl: "git@github.com:lookup/repo.git" }}
+    />,
+  );
+  expect(screen.getByTestId("session-details-branch").textContent).toBe("trunk");
+  expect(screen.getByTestId("session-details-repo").textContent).toBe("lookup/repo");
 });
 
 // The overview sheet's Session facts include the reasoning effort
@@ -147,7 +149,7 @@ test("the details body omits the effort row when the model has no ladder", () =>
   expect(screen.queryByTestId("session-details-effort")).toBeNull();
 });
 
-// Queue depth rides the usage group beside work time, absent at zero like
+// Queue depth rides the usage group beside cost and tokens, absent at zero like
 // the status row's own figure: an empty queue is the normal case and a "0
 // queued" row would be noise on every session.
 test("the details body lists queue depth only while a queue holds work", () => {
@@ -159,9 +161,47 @@ test("the details body lists queue depth only while a queue holds work", () => {
 });
 
 test("details body keeps the wire's branch over a locally resolved one", () => {
-  render(<DetailsPanelBody model={testModel({ gitBranch: "feature/wire" })} now={0} resolvedBranch="trunk" />);
-  expect(screen.getByTestId("session-details-branch").textContent).toContain("feature/wire");
+  render(
+    <DetailsPanelBody
+      model={testModel({ gitBranch: "feature/wire" })}
+      now={0}
+      resolvedGit={{ branch: "trunk", originUrl: "git@github.com:lookup/repo.git" }}
+    />,
+  );
+  expect(screen.getByTestId("session-details-branch").textContent).toBe("feature/wire");
+  const repo = screen.getByTestId("session-details-repo").textContent;
+  expect(repo?.trim()).toBeTruthy();
+  expect(repo).not.toBe("lookup/repo");
 });
+
+test.each([
+  ["github.com", "git@github.com:snapshot/source.git", true],
+  ["github.com", "git@github.com:other/source.git", false],
+  ["code.example.org", "git@code.example.org:snapshot/source.git", true],
+  ["code.example.org", "git@different.example.org:snapshot/source.git", false],
+  ["code.example.org", "ssh://git@code.example.org:2222/snapshot/source.git", false],
+] as const)("details body pairs %s only with its own checkout: %s", (host, originUrl, sameRepo) => {
+  render(
+    <DetailsPanelBody
+      model={testModel({ gitOriginUrl: `https://reader@${host}/snapshot/source.git?ref=main` })}
+      now={0}
+      resolvedGit={{ branch: "current", originUrl }}
+    />,
+  );
+  expect(screen.getByTestId("session-details-repo").textContent).toBe("snapshot/source");
+  expect(screen.queryByTestId("session-details-branch")?.textContent).toBe(sameRepo ? "current" : undefined);
+});
+
+test.each(["/srv/git/work.git", "file://storage.example.org/srv/git/work.git"])(
+  "a file remote supplies no owner/repo label: %s",
+  (originUrl) => {
+    const { rerender } = render(<DetailsPanelBody model={testModel({ gitBranch: "main" })} now={0} />);
+    const unknown = screen.getByTestId("session-details-repo").textContent;
+    rerender(<DetailsPanelBody model={testModel({ gitBranch: "main", gitOriginUrl: originUrl })} now={0} />);
+    expect(screen.getByTestId("session-details-repo").textContent).toBe(unknown);
+    expect(screen.getByTestId("session-details-branch").textContent).toBe("main");
+  },
+);
 
 test("details body omits the branch row when neither wire nor lookup has one", () => {
   render(<DetailsPanelBody model={testModel()} now={0} />);
@@ -446,11 +486,19 @@ test("location rows the wire did not carry are omitted rather than shown blank",
   expect(screen.queryByTestId("session-details-project")).toBeNull();
 });
 
-test("created and updated instants render when the wire carried them", () => {
+test("started, updated and work time share a section separate from accounting", () => {
   const created = "2026-07-23T18:02:46.000Z";
-  openPanel(testModel({ createdAt: created, updatedAt: "2026-07-24T06:01:17.000Z" }));
-  expect(screen.getByTestId("session-details-created").textContent).toContain(new Date(created).toLocaleString());
-  expect(screen.getByTestId("session-details-updated")).toBeTruthy();
+  const updated = "2026-07-24T06:01:17.000Z";
+  openPanel(testModel({ createdAt: created, updatedAt: updated }), Date.parse(updated) + 120_000);
+  const started = screen.getByTestId("session-details-created");
+  const timing = started.closest("section");
+  expect(started.textContent).toContain(new Date(created).toLocaleString());
+  const lastUpdate = screen.getByTestId("session-details-updated");
+  expect(timing).toBe(lastUpdate.closest("section"));
+  expect(timing).toBe(screen.getByTestId("session-details-work-time").closest("section"));
+  expect(timing).not.toBe(screen.getByTestId("session-details-context").closest("section"));
+  expect(lastUpdate.querySelector("time")?.dateTime).toBe(updated);
+  expect(lastUpdate.textContent?.match(/\d+/g)).toEqual(["2"]);
 });
 
 test("no created/updated rows when the source did not know the instants", () => {
@@ -474,6 +522,7 @@ test("rows are grouped into semantic regions", () => {
 test("a section with no rows to show is dropped", () => {
   openPanel(
     testModel({
+      failedToolCalls: 3,
       status: { type: "ended" },
       contextWindow: 0,
       usage: null,
@@ -711,12 +760,7 @@ test("a session that reports neither access nor plugins has no launch disclosure
   expect(screen.getByText("Launch settings")).toBeTruthy();
 });
 
-test("failed tool calls are counted in the usage group once there are any", () => {
-  render(<DetailsPanelBody model={testModel({ failedToolCalls: 3 })} now={0} />);
-  expect(screen.getByTestId("session-details-failed-tool-calls").textContent).toContain("3");
-});
-
-test.each([0, undefined])("no failed-tool-calls row when the count is %s", (failedToolCalls) => {
+test.each([3, 0, undefined])("no failed-tool-calls row when the count is %s", (failedToolCalls) => {
   render(<DetailsPanelBody model={testModel({ failedToolCalls })} now={0} />);
   expect(screen.queryByTestId("session-details-failed-tool-calls")).toBeNull();
 });

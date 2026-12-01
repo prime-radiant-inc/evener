@@ -422,7 +422,7 @@ export function usualPlace(rows: readonly NavigationSessionSummary[]): Usual {
  * this one, which dependency-driven completion allows. That count is only a
  * fallback for a payload that, contrary to the contract, carries `current`
  * without `current_id`. */
-export function taskLine(row: NavigationSessionSummary): string | null {
+export function taskLine(row: Pick<NavigationSessionSummary, "tasks">): string | null {
   const tasks = row.tasks;
   if (!tasks?.current) return null;
   const position = tasks.current_id ?? taskSettledCount(tasks) + 1;

@@ -1,15 +1,24 @@
-// Shared About building blocks: the hairline-divided section stack, the 2x2
+// Shared About building blocks: the hairline-divided section stack, the two-column
 // metric grid, and the State/Host/Model value recipes that the Overview About
 // pane (DetailsPanelBody) and the sidebar session summary hover card compose.
 //
 // Presentational only: callers own their data and interactions, so the same
 // layout cannot drift between the two surfaces.
 
-import { formatTokenCount, normalizeWireState, type SessionHost, type ThreadModel } from "@evener/appwire-client";
+import {
+  formatTokenCount,
+  type NavigationTaskProgress,
+  normalizeWireState,
+  type SessionHost,
+  type ThreadModel,
+  taskSettledCount,
+} from "@evener/appwire-client";
+import { taskLine } from "@evener/appwire-client/state/navigation";
 import type { ReactNode } from "react";
-import { type CadenceState, Meter, PropertyList, type PropertyListRow, StatusDot } from "../../../widgets";
+import { type GitLocation, sessionGitIdentity } from "../../../shell/gitLocation";
+import { type CadenceState, Meter, PropertyList, type PropertyListRow, StatusDot, Timestamp } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
-import { sessionTokens, tokenUnitLabel } from "./detailsAccounting";
+import { formatTimestamp, sessionTokens, tokenUnitLabel } from "./detailsAccounting";
 import styles from "./sessionaboutparts.module.css";
 import {
   assumedWindowMark,
@@ -198,7 +207,7 @@ export interface SessionMetricItem {
   capitalizeLabel?: boolean;
 }
 
-/** About's 2x2 metric grid; absent items are dropped and an all-absent list
+/** About's two-column metric grid; absent items are dropped and an all-absent list
  * renders nothing at all. */
 export function SessionMetricGrid({ items }: { items: readonly (SessionMetricItem | null | undefined | false)[] }) {
   const presentItems = present(items);
@@ -223,19 +232,81 @@ export function distinctProjectPath(model: Pick<ThreadModel, "projectPath" | "cw
   return model?.projectPath && model.projectPath !== model.cwd ? model.projectPath : undefined;
 }
 
-/** About's Usage section: the live context ring and readout above the 2x2
+export interface SessionProgress {
+  agents?: { running: number; done: number };
+  tasks?: NavigationTaskProgress;
+  jobs?: number | null;
+  watches?: string;
+}
+
+export function SessionProgressGroup({ agents, tasks, jobs, watches }: SessionProgress) {
+  const tally = [agents?.running ? `${agents.running} running` : null, agents?.done ? `${agents.done} done` : null]
+    .filter(Boolean)
+    .join(", ");
+  const rows = present([
+    tally ? sessionDetailRow("Subagents", tally, { testId: "session-progress-subagents" }) : null,
+    tasks
+      ? sessionDetailRow("Tasks", `${taskSettledCount(tasks)} / ${tasks.total}`, { testId: "rail-context-tasks" })
+      : null,
+  ]);
+  const other = present([
+    jobs ? { key: "jobs", label: "Jobs", value: `${jobs} running`, testId: "rail-context-jobs" } : null,
+    watches ? { key: "watches", label: "Watches", value: watches, testId: "rail-context-watches" } : null,
+  ]);
+  if (!rows.length && !other.length) return null;
+  const currentTask = taskLine({ tasks });
+  return (
+    <SessionAboutGroup label="Activity">
+      {rows.length > 0 ? <PropertyList layout="inline" rows={rows} /> : null}
+      {currentTask ? (
+        <SessionAboutCaption testId="rail-context-current-task" clamp>
+          {currentTask}
+        </SessionAboutCaption>
+      ) : null}
+      <SessionMetricGrid items={other} />
+    </SessionAboutGroup>
+  );
+}
+
+export function SessionTimingGroup({
+  createdAt,
+  updatedAt,
+  work,
+  now,
+}: {
+  createdAt?: string;
+  updatedAt?: string;
+  work?: Pick<ThreadModel, "workMillis" | "activeTurnStartedAt">;
+  now: number;
+}) {
+  const started = formatTimestamp(createdAt);
+  const updated = Date.parse(updatedAt ?? "");
+  const workMs = work ? totalWorkMillis(work.workMillis, work.activeTurnStartedAt, now) : 0;
+  return (
+    <SessionAboutPropertyGroup
+      label="Timing"
+      rows={[
+        started
+          ? sessionDetailRow("Started", <time dateTime={createdAt}>{started}</time>, {
+              testId: "session-details-created",
+            })
+          : null,
+        Number.isFinite(updated)
+          ? sessionDetailRow("Updated", <Timestamp value={updated} now={now} />, { testId: "session-details-updated" })
+          : null,
+        workMs > 0
+          ? sessionDetailRow("Work time", formatWorkDuration(workMs), { testId: "session-details-work-time" })
+          : null,
+      ]}
+    />
+  );
+}
+
+/** About's Usage section: the live context ring and readout above the
  * accounting grid, or nothing at all for a session with neither. `summaryOnly`
  * keeps only the context ring for tight non-scrollable surfaces such as a
  * hover card in a short viewport. */
-export function SessionUsageGroup({
-  model,
-  now,
-  summaryOnly = false,
-}: {
-  model: ThreadModel;
-  now: number;
-  summaryOnly?: boolean;
-}) {
+export function SessionUsageGroup({ model, summaryOnly = false }: { model: ThreadModel; summaryOnly?: boolean }) {
   const status = effectiveContextStatus(model);
   // Finished sessions have no live context occupancy to report; the wire's
   // zeroes there mean "not measured", so omit the gauge row.
@@ -247,16 +318,12 @@ export function SessionUsageGroup({
     : ` (${formatTokenCount(model.contextWindow)} window)`;
   const windowSuffix = status.hasCustomThreshold ? customThresholdWindowNote : "";
 
-  const workMs = totalWorkMillis(model.workMillis, model.activeTurnStartedAt, now);
   const tokens = sessionTokens(model);
   // A derived sum over a windowed transcript covers only the turns in hand
   // (thread/read's itemLimit), so its label says exactly that rather than
   // passing a partial figure off as the session's total (tokenUnitLabel,
   // shared with the native transcript footer).
   const tokensLabel = tokenUnitLabel(tokens?.scope);
-  // Absent and zero both render nothing: absent is "nobody counted", and a
-  // counted zero is not news (model.ts, failedToolCalls).
-  const failedToolCalls = model.failedToolCalls ?? 0;
   const queueDepth = model.queue?.depth ?? 0;
 
   const metrics = summaryOnly
@@ -268,14 +335,6 @@ export function SessionUsageGroup({
               label: "Cost",
               testId: "session-details-cost",
               value: model.cost,
-            }
-          : null,
-        workMs > 0
-          ? {
-              key: "work",
-              label: "Work time",
-              testId: "session-details-work-time",
-              value: formatWorkDuration(workMs),
             }
           : null,
         tokens
@@ -291,14 +350,6 @@ export function SessionUsageGroup({
                   <span>↓{formatTokenCount(tokens.outputTokens)}</span>
                 </>
               ),
-            }
-          : null,
-        failedToolCalls > 0
-          ? {
-              key: "failed",
-              label: "Failed tools",
-              testId: "session-details-failed-tool-calls",
-              value: String(failedToolCalls),
             }
           : null,
         queueDepth > 0
@@ -381,6 +432,30 @@ export function sessionDetailRow(
       </span>
     ),
   };
+}
+
+export function sessionGitRows(
+  branch: string | undefined,
+  originUrl: string | undefined,
+  local?: GitLocation,
+  compact = false,
+) {
+  const { repo, head } = sessionGitIdentity(branch, originUrl, local);
+  if (!repo && !head) return [];
+  return [
+    sessionDetailRow("Repo", repo ?? "Unavailable", {
+      testId: "session-details-repo",
+      mono: !!repo,
+      clampLines: compact ? 1 : undefined,
+    }),
+    head
+      ? sessionDetailRow("Branch", head, {
+          testId: "session-details-branch",
+          mono: true,
+          clampLines: compact ? 2 : undefined,
+        })
+      : null,
+  ];
 }
 
 const TONE_CLASS = {

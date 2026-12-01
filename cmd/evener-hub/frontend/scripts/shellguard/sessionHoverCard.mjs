@@ -1,6 +1,7 @@
 // Production AppShell/Rail geometry and interaction checks. The oracle uses
 // measured DOM boxes and literal spacing from the approved sidebar contract,
 // never the production placement helper.
+import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -21,7 +22,8 @@ const titleSelector = (ref = DEFAULT_REF) => `[data-session-ref="${ref}"] [data-
 const CASES = [
   { width: 1400, height: 900, sidebar: 200, theme: "dark" },
   { width: 1400, height: 900, sidebar: 560, theme: "light" },
-  { width: 1400, height: 900, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
+  { width: 1400, height: 900, sidebar: 200, theme: "dark", shortViewport: true, summary: true, ref: "local:p0-s2" },
+  { width: 1400, height: 861, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
   { width: 1400, height: 500, sidebar: 200, theme: "dark", shortViewport: true, tightViewport: true },
   { width: 1400, height: 620, sidebar: 200, theme: "dark", shortViewport: true, ref: "local:p0-s2" },
   { width: 844, height: 390, mobile: true, touch: true, tightViewport: true, theme: "dark", ref: "local:p0-s2" },
@@ -30,6 +32,10 @@ const CASES = [
 
 async function settleCard(driver) {
   await driver.waitPage("window.__sessionHoverGuard.card() !== null", { label: "session context card revealed" });
+  await settleAnimations(driver);
+}
+
+async function settleAnimations(driver) {
   await evaluate(
     driver.send,
     `(async () => {
@@ -134,9 +140,9 @@ function assertCard(result, beside) {
   }
 }
 
-async function saveCard(driver, label) {
+async function saveCard(driver, label, clip) {
   if (!process.env.EVENER_SCRATCH_DIR) return;
-  const screenshot = await driver.send("Page.captureScreenshot", { format: "png" });
+  const screenshot = await driver.send("Page.captureScreenshot", { format: "png", clip });
   await writeFile(
     path.join(process.env.EVENER_SCRATCH_DIR, `session-hovercard-${label}.png`),
     Buffer.from(screenshot.result.data, "base64"),
@@ -339,6 +345,104 @@ async function desktopJourney(driver, viewport) {
   return { gap: initial.card.left - initial.sidebar.right, initial, changed, resized, bottom };
 }
 
+function summaryGeometry(surface) {
+  const fact = (id) => surface.querySelector(`[data-testid="${id}"]`);
+  const dd = fact("session-progress-subagents")?.closest("dd");
+  const ctx = document.createElement("canvas").getContext("2d");
+  // Range boxes include text behind an ellipsis or line clamp. Compare each
+  // fragment with its clipping ancestors, and account for each font's descent.
+  const fragments = (el) => {
+    const result = [];
+    if (!el?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return result;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      if (!text.data.trim()) continue;
+      const style = getComputedStyle(text.parentElement);
+      ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const descent = ctx.measureText(text.data).fontBoundingBoxDescent;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      for (const r of range.getClientRects()) {
+        let visible = r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0;
+        visible &&= r.right <= innerWidth && r.bottom <= innerHeight;
+        for (let p = text.parentElement; p && visible; p = p.parentElement) {
+          const b = p.getBoundingClientRect();
+          const s = getComputedStyle(p);
+          if (s.overflowX !== "visible" && (r.left < b.left - 1 || r.right > b.right + 1)) visible = false;
+          if (s.overflowY !== "visible" && (r.top < b.top - 1 || r.bottom > b.bottom + 1)) visible = false;
+        }
+        result.push({ left: r.left, right: r.right, baseline: r.bottom - descent, visible });
+      }
+    }
+    return result;
+  };
+  const detail = (key) => fact(`session-details-${key}`);
+  const git = [detail("repo"), detail("branch")];
+  const times = ["created", "updated", "work-time"].map(detail);
+  const timeBoxes = times.filter((el) => el?.checkVisibility()).map((el) => el.getBoundingClientRect());
+  timeBoxes.sort((a, b) => a.top - b.top);
+  const row = (el) => el?.closest("dd")?.parentElement;
+  const scrolls = (el) => ["auto", "scroll"].includes(getComputedStyle(el).overflowX);
+  const panel = surface.querySelector('[role="tabpanel"]') ?? surface;
+  const tabs = panel === surface ? null : surface.querySelector('[role="tablist"]');
+  const owners = [document.documentElement, document.body, surface, panel];
+  const { x, y, width, height } = surface.getBoundingClientRect();
+  return {
+    clip: { x, y, width, height: Math.ceil(height), scale: 1 },
+    extraHeight: panel.scrollHeight - panel.clientHeight,
+    scrollX: [...owners, ...Array.from(surface.querySelectorAll("*")).filter(scrolls)]
+      .filter((el) => el !== tabs && el.scrollWidth > el.clientWidth + 1)
+      .map((el) => el.getAttribute("role") || el.tagName),
+    label: fragments(dd?.previousElementSibling),
+    counts: fragments(dd),
+    numbers: dd?.textContent.match(/\d+/g)?.map(Number),
+    git: git.map(fragments),
+    adjacent: row(git[0])?.nextElementSibling === row(git[1]),
+    gitGap: git.every(Boolean) ? git[1].getBoundingClientRect().top - git[0].getBoundingClientRect().bottom : null,
+    timeGaps: timeBoxes.slice(1).map((box, i) => box.top - timeBoxes[i].bottom),
+    timeGroup: times.every((el) => el && el.closest("section") === times[0].closest("section")),
+  };
+}
+
+async function summaryJourney(driver, viewport) {
+  const measure = (surface) => evaluate(driver.send, `(${summaryGeometry.toString()})(${surface})`);
+  const hover = await measure("window.__sessionHoverGuard.card()");
+  await saveCard(driver, "summary-hover", hover.clip);
+  await driver.click(titleSelector(viewport.ref));
+  const toggle = "[data-overview-chip] [data-overview-toggle]";
+  await driver.waitPage(`Boolean(document.querySelector('${toggle}'))`, { label: "selected session Overview toggle" });
+  await driver.click(toggle);
+  const aside = "document.querySelector('[data-testid=\"activity-sidebar\"]')";
+  await driver.waitPage(`Boolean(${aside}?.querySelector('[data-testid="session-details-context"]'))`, {
+    label: "hydrated About",
+  });
+  await settleAnimations(driver);
+  // Motion updates the drawer's transform outside document.getAnimations().
+  await driver.waitPage(`${aside}?.getBoundingClientRect().right <= document.documentElement.clientWidth`, {
+    label: "Overview finishes sliding into the viewport",
+  });
+  const about = await measure(aside);
+  if (process.env.EVENER_SCRATCH_DIR) {
+    const height = viewport.height + about.extraHeight;
+    if (about.extraHeight) await applyViewport(driver.send, { width: viewport.width, height });
+    await saveCard(driver, "summary-about", { ...about.clip, height: about.clip.height + about.extraHeight });
+  }
+  for (const [name, g] of Object.entries({ hover, about })) {
+    const witness = `${name} summary geometry: ${JSON.stringify({ hover, about })}`;
+    assert.ok(name === "hover" ? g.clip.width <= 320 : Math.abs(g.clip.width - 280) <= 1, witness);
+    assert.deepEqual(g.scrollX, [], witness);
+    assert.deepEqual(g.numbers, [5, 116], witness);
+    const visible = (part) => part.length > 0 && part.every((r) => r.visible);
+    assert.ok([g.label, g.counts, ...g.git].every(visible), witness);
+    const baselines = [...g.label, ...g.counts].map((r) => r.baseline);
+    assert.ok(Math.max(...baselines) - Math.min(...baselines) <= 1, witness);
+    assert.ok(Math.max(...g.label.map((r) => r.right)) <= Math.min(...g.counts.map((r) => r.left)), witness);
+    assert.ok(g.adjacent && g.gitGap !== null && g.gitGap >= -1 && g.gitGap <= 16, witness);
+    assert.ok(g.timeGroup && g.timeGaps.length === 2 && g.timeGaps.every((gap) => gap >= -1 && gap <= 16), witness);
+  }
+  return { hover, about };
+}
+
 async function shortViewportJourney(driver, viewport) {
   await moveToTitle(driver, titleSelector(viewport.ref));
   await settleCard(driver);
@@ -390,6 +494,7 @@ async function shortViewportJourney(driver, viewport) {
       agentNoteLines: noteLines(agentNote),
       humanNoteBottom: humanNote?.getBoundingClientRect().bottom ?? null,
       agentNoteBottom: agentNote?.getBoundingClientRect().bottom ?? null,
+      hasRepo: Boolean(card.querySelector('[data-testid="session-details-repo"]')),
       hasBranch: Boolean(branch),
       branchClipped: Boolean(branch && branch.scrollHeight > branch.clientHeight + 1),
       hasModel: Boolean(model),
@@ -411,6 +516,8 @@ async function shortViewportJourney(driver, viewport) {
     };
   })()`,
   );
+  await saveCard(driver, `short-${viewport.height}-${viewport.theme}`);
+  const summary = viewport.summary ? await summaryJourney(driver, viewport) : undefined;
   if (
     !facts.hasStatus ||
     !facts.hasContext ||
@@ -419,11 +526,11 @@ async function shortViewportJourney(driver, viewport) {
   ) {
     throw new Error(`short-viewport hover card dropped primary facts: ${JSON.stringify(facts)}`);
   }
-  // A card with no note preview has nothing to trade the project-location rows
-  // for, so Branch stays; a short card showing previews may trade it.
-  const expectsBranch = measured.viewport.height > 860 || !facts.hasNotes;
-  if (expectsBranch && !facts.hasBranch) {
-    throw new Error(`hover card dropped its branch row: ${JSON.stringify(facts)}`);
+  // A short desktop card trades the Git pair for note previews. With no
+  // previews, or on a taller card, both rows stay.
+  const expectsGitPair = measured.viewport.height > 860 || !facts.hasNotes;
+  if (facts.hasRepo !== expectsGitPair || facts.hasBranch !== expectsGitPair) {
+    throw new Error(`hover card showed the wrong Git rows: ${JSON.stringify(facts)}`);
   }
   if (viewport.ref === "local:p0-s2") {
     if (!facts.hasNotes || !facts.hasHumanNote || !facts.hasAgentNote) {
@@ -455,19 +562,14 @@ async function shortViewportJourney(driver, viewport) {
     if (facts.modelClipped || !facts.hasEffort || !facts.effortVisible) {
       throw new Error(`short-viewport hover card clipped model version or effort: ${JSON.stringify(facts)}`);
     }
-    if (
-      !facts.hasUpdated ||
-      facts.modelBottom > measured.viewport.height - 7 ||
-      facts.updatedBottom > measured.viewport.height - 7
-    ) {
+    if (!facts.hasUpdated || Math.max(facts.modelBottom, facts.updatedBottom) > measured.viewport.height - 7) {
       throw new Error(`populated hover card pushed Model or Updated off-screen: ${JSON.stringify(facts)}`);
     }
   }
   if (facts.scrollHeight > facts.clientHeight + 1) {
     throw new Error(`short-viewport hover card clipped content: ${JSON.stringify(facts)}`);
   }
-  await saveCard(driver, `short-${viewport.height}-${viewport.theme}`);
-  return { gap: measured.card.left - measured.sidebar.right, measured, facts };
+  return { gap: measured.card.left - measured.sidebar.right, measured, facts, summary };
 }
 
 async function landscapeTouchJourney(driver, viewport) {
@@ -506,6 +608,7 @@ async function landscapeTouchJourney(driver, viewport) {
       titleHeight: titleBox?.height ?? 0,
       titleClipped: Boolean(titleEl && titleEl.scrollHeight > titleEl.clientHeight + 1),
       hasContext: Boolean(card.querySelector('[data-testid="session-details-context"]')),
+      hasRepo: Boolean(card.querySelector('[data-testid="session-details-repo"]')),
       hasBranch: Boolean(card.querySelector('[data-testid="session-details-branch"]')),
       hasModel: Boolean(model),
       hasEffort: Boolean(effort),
@@ -527,7 +630,7 @@ async function landscapeTouchJourney(driver, viewport) {
     };
   })()`,
   );
-  if (!facts.hasStatus || !facts.hasContext || !facts.hasBranch || !facts.hasModel || !facts.hasUpdated) {
+  if (!facts.hasStatus || !facts.hasContext || !facts.hasRepo || !facts.hasBranch || !facts.hasModel || !facts.hasUpdated) {
     throw new Error(`landscape phone hover card dropped primary facts: ${JSON.stringify(facts)}`);
   }
   if (facts.titleClipped || facts.titleHeight < 48) {
@@ -710,6 +813,7 @@ async function onPage(cdpEndpoint, vitePort, viewport) {
       prefsStore.getState().setTheme(${JSON.stringify(viewport.theme)});
       prefsStore.getState().setFontSize('m');
       ${viewport.sidebar ? `prefsStore.getState().setSidebarWidth(${viewport.sidebar});` : ""}
+      ${viewport.summary ? "prefsStore.getState().setOverviewWidth(280);" : ""}
     })()`,
     );
     await driver.waitPage(

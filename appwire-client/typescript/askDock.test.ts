@@ -474,3 +474,34 @@ describe("store shape", () => {
     expect(nextUnansweredKey(batch, { [first.key]: { resolution: { kind: "skip" }, note: "" } }, 1)).toBeUndefined();
   });
 });
+
+test("retains a pending ask_user whose arguments an outline stripped, marking it for hydration", () => {
+  const threads = fakeThreads();
+  const store = createAskDockStore();
+  store.followThreads(threads);
+  const model = recordedThread([askItem("i1", "call_1", DEPLOY)]);
+  threads.publish("ref_a", model);
+  expect(store.getState().byRef.get("ref_a")?.batches).toHaveLength(1);
+
+  const priorItem = model.history?.turns[0]?.items[0];
+  if (!priorItem) throw new Error("Missing canonical item");
+  const outlined: ItemModel = {
+    ...priorItem,
+    argumentsJSON: undefined,
+    text: "",
+    bodyOmitted: true,
+    outlineMeta: { askUser: { questions: [{ header: "Deploy?", question: "Ship now?" }] } },
+  };
+  threads.publish("ref_a", {
+    ...model,
+    turns: [],
+    history: { ...model.history, turns: [{ id: "turn_1", status: "completed", items: [outlined] }] },
+  } as ThreadModel);
+
+  const question = store
+    .getState()
+    .byRef.get("ref_a")
+    ?.batches.flatMap((batch) => batch.questions)[0];
+  expect(question?.key).toBe("call_1:0");
+  expect(question?.bodyOmitted).toBe(true);
+});

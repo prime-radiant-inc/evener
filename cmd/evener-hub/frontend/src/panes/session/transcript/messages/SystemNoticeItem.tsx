@@ -37,14 +37,16 @@ import {
   scopedDisclosureId,
   systemEventWords,
 } from "@evener/appwire-client";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
+import { layerHydratedItem } from "../../../../stores/bodyHydrator";
 import {
   disclosureScopeForSession,
   expandDetailsByDefault,
   useTranscriptRenderContext,
 } from "../../../../transcriptDisplay/renderContext";
-import { Disclosure, disclosureDefault, FailureGlyph, Markdown } from "../../../../widgets";
+import { Disclosure, disclosureDefault, FailureGlyph, isDisclosureOpen, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { useBodyHydration, useBodyHydratorRevision } from "../bodyHydration";
 import { stableItemKey } from "../stableEntryKey";
 import type { MemberAnchorAttributes } from "../ToolRunGroup";
 import { SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
@@ -130,6 +132,24 @@ function ScaffoldDisclosure({ item, sessionRef }: { item: ItemModel; sessionRef?
   const isNotesSnapshot = item.eventKind === "notes-context";
   const disclosureFallback =
     !isNotesSnapshot && (expandDetailsByDefault(context.config) || disclosureDefault(disclosureScope, item.id, false));
+  const expanded = isDisclosureOpen(
+    disclosureKey,
+    disclosureFallback,
+    isNotesSnapshot ? { ignoreBaseline: true } : undefined,
+  );
+  // Opening an outlined scaffold is a demand for its body: pin it and ask
+  // as a high-priority disclosure read, matching the tool and user rows.
+  const hydrator = useBodyHydration();
+  useBodyHydratorRevision(hydrator);
+  const hydratedItem = layerHydratedItem(item, hydrator);
+  const omittedBody = item.bodyOmitted === true;
+  const transcriptKey = item.transcriptKey;
+  useEffect(() => {
+    if (hydrator === undefined || !expanded || transcriptKey === undefined) return;
+    hydrator.pin("disclosure", transcriptKey);
+    if (omittedBody) hydrator.requestItems([item], "disclosure", true);
+    return () => hydrator.unpin("disclosure", transcriptKey);
+  }, [hydrator, expanded, omittedBody, transcriptKey, item]);
   return (
     <Disclosure
       variant="quiet"
@@ -138,13 +158,20 @@ function ScaffoldDisclosure({ item, sessionRef }: { item: ItemModel; sessionRef?
       ignoreBaseline={isNotesSnapshot}
       data-testid="system-notice-scaffold"
       summary={
-        <span data-kind={isSystemPromptItem(item) ? "system-prompt" : item.eventKind} data-chars={item.text.length}>
-          {scaffoldLabel(item)} · {formatCharCount(item.text.length)}
+        <span
+          data-kind={isSystemPromptItem(item) ? "system-prompt" : item.eventKind}
+          data-chars={hydratedItem.text.length}
+        >
+          {scaffoldLabel(hydratedItem)} · {formatCharCount(hydratedItem.text.length)}
         </span>
       }
     >
       <div className={CLASS.scaffoldBody} data-testid="system-notice-scaffold-body" data-message-body="">
-        {isNotesSnapshot ? <pre className={CLASS.literalBody}>{item.text}</pre> : <Markdown source={item.text} />}
+        {isNotesSnapshot ? (
+          <pre className={CLASS.literalBody}>{hydratedItem.text}</pre>
+        ) : (
+          <Markdown source={hydratedItem.text} />
+        )}
       </div>
     </Disclosure>
   );

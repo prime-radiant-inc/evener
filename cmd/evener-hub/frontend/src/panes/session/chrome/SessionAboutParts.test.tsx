@@ -342,7 +342,7 @@ test("SessionGoalReadOnlyGroup clamps a long objective only when asked", () => {
 });
 
 test("SessionUsageGroup renders the live context ring and the persisted metric grid", () => {
-  render(<SessionUsageGroup model={usageModel({ queue: { revision: 1, depth: 2 }, failedToolCalls: 3 })} now={0} />);
+  render(<SessionUsageGroup model={usageModel({ queue: { revision: 1, depth: 2 }, failedToolCalls: 3 })} />);
   const region = screen.getByRole("region", { name: "Usage" });
   const context = within(region).getByTestId("session-details-context");
   expect(context.textContent).toContain("42%");
@@ -351,19 +351,19 @@ test("SessionUsageGroup renders the live context ring and the persisted metric g
   expect(meter.getAttribute("aria-valuenow")).toBe("42000");
   expect(meter.getAttribute("aria-valuemax")).toBe("100000");
   expect(within(region).getByTestId("session-details-cost").textContent).toBe("~$1.00");
-  expect(within(region).getByTestId("session-details-work-time").textContent).toContain("4s");
+  expect(within(region).queryByTestId("session-details-work-time")).toBeNull();
   const tokens = within(region).getByTestId("session-details-tokens");
   expect(tokens.getAttribute("data-scope")).toBe("session");
-  expect(within(region).getByTestId("session-details-failed-tool-calls").textContent).toBe("3");
+  expect(within(region).queryByTestId("session-details-failed-tool-calls")).toBeNull();
   expect(within(region).getByTestId("session-details-queue").textContent).toContain("2");
 });
 
 test("SessionUsageGroup omits live context for an ended session while keeping persisted metrics", () => {
-  render(<SessionUsageGroup model={usageModel({ status: { type: "ended" } })} now={0} />);
+  render(<SessionUsageGroup model={usageModel({ status: { type: "ended" } })} />);
   expect(screen.getByRole("region", { name: "Usage" })).toBeTruthy();
   expect(screen.queryByTestId("session-details-context")).toBeNull();
   expect(screen.getByTestId("session-details-cost")).toBeTruthy();
-  expect(screen.getByTestId("session-details-work-time")).toBeTruthy();
+  expect(screen.queryByTestId("session-details-work-time")).toBeNull();
   expect(screen.getByTestId("session-details-tokens")).toBeTruthy();
 });
 
@@ -380,7 +380,6 @@ test("SessionUsageGroup renders nothing when a session has neither context nor m
         workMillis: 0,
         turns: [],
       })}
-      now={0}
     />,
   );
   expect(container.childElementCount).toBe(0);
@@ -388,14 +387,14 @@ test("SessionUsageGroup renders nothing when a session has neither context nor m
 });
 
 test("SessionUsageGroup summaryOnly keeps the context ring and drops the accounting grid", () => {
-  const { rerender, container } = render(<SessionUsageGroup model={usageModel()} now={0} summaryOnly />);
+  const { rerender, container } = render(<SessionUsageGroup model={usageModel()} summaryOnly />);
   const region = screen.getByRole("region", { name: "Usage" });
   expect(within(region).getByTestId("session-details-context")).toBeTruthy();
   expect(within(region).queryByTestId("session-details-cost")).toBeNull();
   expect(within(region).queryByTestId("session-details-work-time")).toBeNull();
   expect(within(region).queryByTestId("session-details-tokens")).toBeNull();
 
-  rerender(<SessionUsageGroup model={usageModel({ status: { type: "ended" } })} now={0} summaryOnly />);
+  rerender(<SessionUsageGroup model={usageModel({ status: { type: "ended" } })} summaryOnly />);
   expect(container.childElementCount).toBe(0);
   expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
 });

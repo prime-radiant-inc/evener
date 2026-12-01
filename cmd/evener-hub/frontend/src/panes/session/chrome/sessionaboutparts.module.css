@@ -1,5 +1,5 @@
 /* Shared About building blocks (SessionAboutParts.tsx): the hairline-divided
- * section stack, the 2x2 metric grid, and the value recipes the Overview About
+ * section stack, the two-column metric grid, and the value recipes the Overview About
  * pane and the sidebar session summary hover card both compose. Presentational
  * only, so the two surfaces cannot drift apart. */
 
@@ -257,13 +257,11 @@
   color: var(--tone-ink);
 }
 
-/* Compact non-interactive hover cards keep a tighter vertical rhythm and bound
- * runaway status intents, goals, and machine identifiers so even a dense open
- * session stays inside a 900px desktop viewport while Overview About stays
- * full-height and scrollable. */
+/* Hover sections share a compact rhythm so notes, progress, timing and the Git
+ * pair fit together. The scrollable Overview keeps the regular spacing. */
 .compact > .group {
   gap: var(--space-1);
-  padding: var(--space-2) 0;
+  padding: var(--space-1) 0;
 }
 
 .compact > .group:first-child {
@@ -293,8 +291,7 @@
   overflow: hidden;
 }
 
-/* Short viewports (matching SHORT_VIEWPORT_QUERY): tighten the goal clamp
- * further alongside the JS row trim so dense cards stay inside <= 860px. */
+/* Short viewports clamp the goal alongside the JS row trim. */
 @media (max-height: 860px) {
   .compact .goalReadOnlyClamp {
     -webkit-line-clamp: 1;

@@ -669,3 +669,32 @@ test("a free-prose recap carries only the reply's first line, with an ellipsis f
     " — answered: Option B — but see my notes below: …",
   );
 });
+
+test("answeredAskUserReply declines a body-omitted reply the recap would truncate", () => {
+  const ask = item({
+    id: "ask",
+    toolName: "ask_user",
+    status: "completed",
+    argumentsJSON: askUserArgs(ONE_QUESTION),
+  });
+  const reply = userMessage({ id: "reply", text: "yes, ship it", answerToTurnIds: ["turn_1"], bodyOmitted: true });
+
+  expect(answeredAskUserReply(threadModel([ask, reply]), ask)).toBeUndefined();
+});
+
+test("answeredAskUserReply declines a body-omitted composed reply", () => {
+  const ask = item({
+    id: "ask",
+    toolName: "ask_user",
+    status: "completed",
+    argumentsJSON: askUserArgs(ONE_QUESTION),
+  });
+  const reply = item({
+    id: "reply",
+    type: "userMessage",
+    text: '[answers]\n1. [Deploy?] → "Yes"',
+    bodyOmitted: true,
+  });
+
+  expect(answeredAskUserReply(threadModel([ask, reply]), ask)).toBeUndefined();
+});

@@ -1065,6 +1065,7 @@ export {
   joinedReasoningParagraphs,
   markItemIdentityOnly,
   markItemTextOmitted,
+  wireItemToModel,
 } from "./transcriptItems";
 export type {
   ProjectedAnchor,
