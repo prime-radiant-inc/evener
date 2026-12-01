@@ -1,8 +1,10 @@
 package apptranscript
 
 import (
+	"encoding/json"
 	"sort"
 
+	"primeradiant.com/evener/agent/argrepair"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -826,6 +828,12 @@ func MergeThreadItems(existing, incoming appwire.ThreadItem) appwire.ThreadItem 
 	if incoming.ArgumentsJSON == "" {
 		incoming.ArgumentsJSON = existing.ArgumentsJSON
 	}
+	// A settled successful write_file displays its recorded source. The model's
+	// bytes stay on the durable record; only this derived item carries the
+	// literal form argrepair recovered, which is what the live path executed.
+	if incoming.ToolName == "write_file" && incoming.Status == appwire.TurnStatusCompleted && incoming.Error == "" {
+		incoming.ArgumentsJSON = writtenSourceArguments(incoming.ArgumentsJSON)
+	}
 	if incoming.Description == "" {
 		incoming.Description = existing.Description
 	}
@@ -870,4 +878,23 @@ func MergeThreadItems(existing, incoming appwire.ThreadItem) appwire.ThreadItem 
 		incoming.ConversationProvenance.SourceItemID = incoming.ID
 	}
 	return incoming
+}
+
+// writtenSourceArguments returns the display form of a write_file's recorded
+// arguments: the bytes themselves when they already parse, otherwise the
+// literal bytes argrepair recovers when they name a content string. Every
+// other case keeps the recorded bytes, so a failed or sourceless call shows
+// only its receipt.
+func writtenSourceArguments(raw string) string {
+	if json.Valid([]byte(raw)) || argrepair.ValidateRawArguments([]byte(raw)) != nil {
+		return raw
+	}
+	repaired := argrepair.RepairJSON([]byte(raw))
+	var source struct {
+		Content *string `json:"content"`
+	}
+	if err := json.Unmarshal(repaired, &source); err != nil || source.Content == nil {
+		return raw
+	}
+	return string(repaired)
 }
