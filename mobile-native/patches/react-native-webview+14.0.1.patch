@@ -69,7 +69,7 @@ index 3890426..b8dbff8 100644
    [self writeCookiesToWebView:cookies completion:completion];
  }
 diff --git a/node_modules/react-native-webview/apple/RNCWebViewModule.mm b/node_modules/react-native-webview/apple/RNCWebViewModule.mm
-index 547b95f..6d1fc92 100644
+index 547b95f..2fba624 100644
 --- a/node_modules/react-native-webview/apple/RNCWebViewModule.mm
 +++ b/node_modules/react-native-webview/apple/RNCWebViewModule.mm
 @@ -1,4 +1,5 @@
@@ -78,7 +78,7 @@ index 547b95f..6d1fc92 100644
  
  #import "RNCWebViewDecisionManager.h"
  
-@@ -10,6 +11,24 @@ @implementation RNCWebViewModule
+@@ -10,6 +11,44 @@ @implementation RNCWebViewModule
  
  RCT_EXPORT_MODULE(RNCWebViewModule)
  
@@ -100,18 +100,39 @@ index 547b95f..6d1fc92 100644
 +    });
 +}
 +
++RCT_EXPORT_METHOD(transcriptCacheDirectory:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject) {
++    NSFileManager *fileManager = [NSFileManager defaultManager];
++    NSURL *support = [fileManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
++    if (!support) {
++        reject(@"transcript_cache_directory", @"The transcript cache directory could not be located.", nil);
++        return;
++    }
++    NSURL *directory = [support URLByAppendingPathComponent:@"EvenerTranscriptCache" isDirectory:YES];
++    NSError *error = nil;
++    if (![fileManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&error]) {
++        reject(@"transcript_cache_directory", @"The transcript cache directory could not be created.", error);
++        return;
++    }
++    if (![directory setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:&error]) {
++        reject(@"transcript_cache_directory", @"The transcript cache directory could not be excluded from backup.", error);
++        return;
++    }
++    resolve(directory.path);
++}
++
  RCT_EXPORT_METHOD(isFileUploadSupported:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject) {
      if (resolve) {
          resolve(@(YES));
 diff --git a/node_modules/react-native-webview/lib/NativeRNCWebViewModule.d.ts b/node_modules/react-native-webview/lib/NativeRNCWebViewModule.d.ts
-index ae60768..f236831 100644
+index ae60768..d9b473c 100644
 --- a/node_modules/react-native-webview/lib/NativeRNCWebViewModule.d.ts
 +++ b/node_modules/react-native-webview/lib/NativeRNCWebViewModule.d.ts
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,8 @@
  import type { TurboModule } from 'react-native';
  import { Double } from 'react-native/Libraries/Types/CodegenTypes';
  export interface Spec extends TurboModule {
 +    clearWebsiteDataStore?: (identifier: string) => Promise<void>;
++    transcriptCacheDirectory?: () => Promise<string>;
      shouldStartLoadWithLockIdentifier(shouldStart: boolean, lockIdentifier: Double): void;
  }
  declare const _default: Spec;
@@ -140,14 +161,15 @@ index f666e81..abc643f 100644
       * The URI to load in the `WebView`. Can be a local or remote file.
       */
 diff --git a/node_modules/react-native-webview/src/NativeRNCWebViewModule.ts b/node_modules/react-native-webview/src/NativeRNCWebViewModule.ts
-index 146bdf3..0907e4e 100644
+index 146bdf3..6bfdbef 100644
 --- a/node_modules/react-native-webview/src/NativeRNCWebViewModule.ts
 +++ b/node_modules/react-native-webview/src/NativeRNCWebViewModule.ts
-@@ -3,6 +3,7 @@ import { TurboModuleRegistry } from 'react-native';
+@@ -3,6 +3,8 @@ import { TurboModuleRegistry } from 'react-native';
  import { Double } from 'react-native/Libraries/Types/CodegenTypes';
  
  export interface Spec extends TurboModule {
 +  clearWebsiteDataStore?: (identifier: string) => Promise<void>;
++  transcriptCacheDirectory?: () => Promise<string>;
    shouldStartLoadWithLockIdentifier(shouldStart: boolean, lockIdentifier: Double): void;
  }
  

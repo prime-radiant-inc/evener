@@ -15,6 +15,7 @@ import type { SavedLocation } from "./location";
 import { drafts } from "./nativeDrafts";
 import { locations } from "./nativeLocation";
 import { removeOrganizationData } from "./nativeOrganization";
+import { devicePendingDeletedHubs, sweepPendingDeletedHubs } from "./pendingDeletedHubs";
 import { readerPositions } from "./nativeReaderPosition";
 import { forgetDocumentSummaries } from "./reader/documentSummaries";
 import { forgetDocumentsForHub } from "./reader/nativeDocumentMemory";
@@ -97,6 +98,11 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
 			.load()
 			.then((value) => {
 				if (!cancelled) {
+					void sweepPendingDeletedHubs(
+						devicePendingDeletedHubs,
+						value.map((profile) => profile.id),
+						clearHubWebData,
+					);
 					try {
 						const location = locations.read(value.map((profile) => profile.id));
 						setInitialLocation(location);
