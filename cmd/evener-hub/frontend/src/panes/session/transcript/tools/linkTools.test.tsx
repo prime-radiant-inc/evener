@@ -259,3 +259,29 @@ test("Find lands on a repeated add's diagnostic", () => {
     ) ?? [];
   expect(texts).toContain(diagnostic);
 });
+
+test("an unlabelled add whose stored URL dropped a fragment leaves the summary's longer URL unlinked", () => {
+  const add = toolRendererFor("urls_add");
+  const step = item({
+    toolName: "urls_add",
+    argumentsJSON: JSON.stringify({ url: "https://example.com/guide#setup" }),
+    raw: { id: "url_1", url: "https://example.com/guide" },
+  });
+  expect(add.summaryLink?.(step)).toBeUndefined();
+
+  const Body = add.body;
+  if (Body === undefined) throw new Error("urls_add has no body");
+  render(<Body item={step} live={false} />);
+  expect(screen.getByRole("link", { name: "https://example.com/guide" }).getAttribute("href")).toBe(
+    "https://example.com/guide",
+  );
+});
+
+test("an unlabelled add links the summary only when the stored URL is exactly the one it names", () => {
+  const step = item({
+    toolName: "urls_add",
+    argumentsJSON: JSON.stringify({ url: "https://example.com/ci/42" }),
+    raw: { id: "url_1", url: "https://example.com/ci/42" },
+  });
+  expect(toolRendererFor("urls_add").summaryLink?.(step)).toBe("https://example.com/ci/42");
+});

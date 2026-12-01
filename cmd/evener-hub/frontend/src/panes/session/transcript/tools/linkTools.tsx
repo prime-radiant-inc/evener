@@ -207,11 +207,18 @@ registerToolRenderer({
   // An unlabelled add's shared summary names the URL itself; a labelled one
   // names only the label, so ToolRow's literal-prefix contract leaves the
   // collapsed line plain and the destination waits in the body. A rejected
-  // call's URL was never stored, so the row leaves it unlinked.
+  // call's URL was never stored, so the row leaves it unlinked, and so does a
+  // stored URL the summary does not name exactly (the daemon drops a
+  // file-style fragment, and linking the longer prefix would open the page
+  // without the section the row names).
   summaryLink: (item) => {
     if (hasItemFailure(item)) return undefined;
-    const url = entryFor(item, parseArgs(item.argumentsJSON))?.url;
-    return isWebHref(url) ? url : undefined;
+    const args = parseArgs(item.argumentsJSON);
+    if (nonblank(str(args, "label")) !== undefined) return undefined;
+    const shown = nonblank(str(args, "url"));
+    if (!isWebHref(shown)) return undefined;
+    const stored = entryFromState(item.raw);
+    return stored !== undefined && stored.url !== shown ? undefined : shown;
   },
   body: AddLinkBody,
   bodyTexts: addBodyTexts,
