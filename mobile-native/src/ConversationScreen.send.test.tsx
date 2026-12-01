@@ -349,6 +349,7 @@ function hubClient(
 			}
 			// The page before the first read: older turns, and the start of history.
 			if (method === "thread/compact/start") await compacting;
+			if (method === "goal/set") return { started: true };
 			if (method === "thread/turns/list") {
 				await olderPage;
 				return { data: olderTurns };
@@ -538,6 +539,65 @@ it("offers only the commands destination in the ACP composer's Add menu", async 
 	expect(options.cancelButtonIndex).toBe(1);
 	act(() => choose(0));
 	expect(navigation.navigate).toHaveBeenCalledWith("CommandsSheet", { hubId: "hub-1", ref });
+});
+
+it("keeps a leading slash in the ACP draft without opening Commands", async () => {
+	const ref = "acp-slash";
+	const { tree } = await mount(acpThread(ref));
+	await type(tree, "/");
+	expect(navigation.navigate).not.toHaveBeenCalledWith("CommandsSheet", { hubId: "hub-1", ref });
+	expect(field(tree)?.props.value).toBe("/");
+});
+
+it.each(["/goal inspect the project", "/tasks"])("sends typed ACP text %s once to the vendor", async (text) => {
+	const ref = `acp-${text.split(" ")[0].slice(1)}`;
+	const { tree, hub } = await mount(acpThread(ref));
+	await type(tree, text);
+	await press(tree, "Send");
+	expect(hub.requests.filter(({ method }) => method.startsWith("turn/") || method === "goal/set")).toMatchObject([
+		{ method: "turn/start", params: { ref, input: [{ type: "text", text }] } },
+	]);
+	expect(await getNativeMutationRuntime().read(nativeMutationTargetKey("hub-1", ref))).toMatchObject({
+		outbox: [],
+		recovery: [],
+	});
+	expect(navigation.navigate).not.toHaveBeenCalledWith("TasksSheet", expect.objectContaining({ ref }));
+});
+
+it("still opens Tasks explicitly from an ACP session menu", async () => {
+	const ref = "acp-direct-tasks";
+	const { hub } = await mount(acpThread(ref));
+	chooseMenu("Tasks");
+	expect(navigation.navigate).toHaveBeenCalledWith("TasksSheet", expect.objectContaining({ ref }));
+	expect(hub.mutations()).toEqual([]);
+});
+
+it("still submits a native goal as a goal rather than a text turn", async () => {
+	const ref = "native-goal";
+	const served = thread(ref, "idle");
+	served.evener.capabilities = { ...CAPABILITIES, goal: true };
+	const { tree, hub } = await mount(served);
+	const objective = "inspect the project";
+	await type(tree, `/goal ${objective}`);
+	await press(tree, "Set goal");
+	expect(hub.requests.filter(({ method }) => method.startsWith("turn/") || method === "goal/set")).toEqual([
+		{ method: "goal/set", params: { ref, objective } },
+	]);
+});
+
+it("stops an interrupt-only ACP turn from the empty composer slot", async () => {
+	const ref = "acp-stop";
+	const served = acpThread(ref);
+	served.status = { type: "active" };
+	served.evener.capabilities.send = false;
+	const { tree, hub } = await mount(served);
+	for (const action of ["Send", "Queue message", "Steer", "Add"]) expect(pressable(tree, action)).toBeUndefined();
+	expect(composerSend(tree, "Stop")).toBeDefined();
+	expect(field(tree)?.props.editable).toBe(false);
+	await press(tree, "Stop");
+	expect(hub.requests.filter(({ method }) => method.startsWith("turn/"))).toMatchObject([
+		{ method: "turn/interrupt", params: { ref, expectedInstanceId: served.evener.instanceId } },
+	]);
 });
 
 it("keeps an ACP draft's image on a stale Send and sends only its text after removal", async () => {
