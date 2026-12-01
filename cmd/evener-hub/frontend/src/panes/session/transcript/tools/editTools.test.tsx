@@ -173,24 +173,32 @@ test("write_file: body shows the tool's own confirmation output verbatim", () =>
   expect(screen.getByText("wrote 128 bytes to new.ts")).toBeTruthy();
 });
 
-test("write_file: the recorded call's body shows the submitted source literally", () => {
+test("write_file: the recorded call's body shows the submitted source literally alongside its recorded result", () => {
   const Body = toolRendererFor("write_file").body!;
   const step = toolWireStep("call_write_file");
   const recorded = JSON.parse(step.argumentsJSON ?? "{}") as { content?: string };
-  const { container } = render(<Body item={step} live={false} />);
+  const recordedResult =
+    "[WARNING: Writing to file that has not been read in this session. Consider reading first.]\n" +
+    "wrote 14 bytes to agent/tree_order.go";
+  const { container } = render(<Body item={{ ...step, output: recordedResult }} live={false} />);
 
   expect(recorded.content).toBeDefined();
+  expect(container.querySelectorAll("pre code")).toHaveLength(1);
   expect(container.querySelector("pre code")?.textContent).toBe(recorded.content);
+  expect(container.textContent?.split(recordedResult)).toHaveLength(2);
 });
 
 test("write_file: a successful empty write is marked empty, distinct from a missing legacy source", () => {
   const Body = toolRendererFor("write_file").body!;
+  const emptyResult =
+    "[WARNING: Writing to file that has not been read in this session. Consider reading first.]\n" +
+    "wrote 0 bytes to empty.txt";
   const empty = render(
     <Body
       item={item({
         toolName: "write_file",
         argumentsJSON: JSON.stringify({ file_path: "empty.txt", content: "" }),
-        output: "wrote 0 bytes to empty.txt",
+        output: emptyResult,
         status: "completed",
       })}
       live={false}
@@ -198,6 +206,7 @@ test("write_file: a successful empty write is marked empty, distinct from a miss
   );
   expect(empty.container.querySelector("[data-empty-source]")).toBeTruthy();
   expect(empty.container.querySelector("pre")).toBeNull();
+  expect(empty.container.textContent?.split(emptyResult)).toHaveLength(2);
   empty.unmount();
 
   const legacy = render(

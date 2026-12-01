@@ -88,18 +88,28 @@ export function WriteFileBody({ item }: ToolRenderProps) {
 }
 
 // WriteFileSourceBody renders a settled success's literal args.content, never
-// disk. Missing or unsettled input keeps the receipt body; empty source is
-// marked; over-budget source clips visibly.
+// disk, with the recorded result beneath it. Missing or unsettled input keeps
+// the receipt body; empty source is marked; over-budget source clips visibly.
 export function WriteFileSourceBody({ item, live }: ToolRenderProps) {
   if (live || isInProgressStatus(item.status) || hasItemFailure(item)) {
     return <WriteFileBody item={item} live={live} />;
   }
   const content = str(parseArgs(item.argumentsJSON), "content");
   if (content === undefined) return <WriteFileBody item={item} live={live} />;
-  if (content === "") return <div data-empty-source="">Empty file</div>;
   // N code points span at most 2N UTF-16 units, so one unit past that bound
   // already proves overflow; clipping the whole source would walk every code
   // point of a huge write to show only the first N.
   const preview = clipCodePoints(content.slice(0, 2 * TOOL_BODY_MAX_CHARS + 1), TOOL_BODY_MAX_CHARS);
-  return <CodeBlock text={preview} copyText={content} copyLabel="Copy source" fold={false} />;
+  const source =
+    content === "" ? (
+      <div data-empty-source="">Empty file</div>
+    ) : (
+      <CodeBlock text={preview} copyText={content} copyLabel="Copy source" fold={false} />
+    );
+  return (
+    <>
+      {source}
+      <WriteFileBody item={item} live={live} />
+    </>
+  );
 }
