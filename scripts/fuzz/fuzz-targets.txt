@@ -29,6 +29,9 @@ native:.:./appwire:FuzzMessageDecodeStructured
 native:.:./appwire:FuzzTranscriptItemLimitNormalization
 native:.:./appwire:FuzzMethodParams
 native:.:./appwire:FuzzWireTypes
+native:.:./internal/acpbridge:FuzzACPJournalOwnership
+native:.:./internal/acpclient:FuzzPromptPipeWrite
+native:.:./internal/acpprofile:FuzzRegistryDiscovery
 native:.:./internal/appitempaging:FuzzCursorCodec
 native:.:./internal/apphistory:FuzzHistoryContentCursor
 native:.:./internal/transcriptindex:FuzzReadMeta
