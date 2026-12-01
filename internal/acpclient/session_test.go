@@ -15,6 +15,8 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+
+	"primeradiant.com/evener/internal/testfs"
 )
 
 func (s *Session) Prompt(ctx context.Context, text string) (acp.StopReason, error) {
@@ -222,7 +224,7 @@ func command(t *testing.T, mode string) *exec.Cmd {
 		t.Fatal(err)
 	}
 	c := exec.Command(exe)
-	c.Dir = t.TempDir()
+	c.Dir = testfs.CanonicalTempDir(t)
 	c.Env = []string{"EVENER_ACP_TEST_PEER=" + mode}
 	return c
 }

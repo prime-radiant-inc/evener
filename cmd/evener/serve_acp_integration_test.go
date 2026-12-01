@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -140,7 +141,7 @@ func TestServeACPWireConversation(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	wd, state, run := t.TempDir(), t.TempDir(), t.TempDir()
+	wd, state, run := testfs.CanonicalTempDir(t), t.TempDir(), t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
 	defer cancel()
 	connect := func(life context.Context, entry rendezvous.Entry) *appwire.Client {
