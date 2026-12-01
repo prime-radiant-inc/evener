@@ -365,9 +365,13 @@ type OutlineAskUserMeta struct {
 // OutlineAskUserQuestion is one ask_user question without its full option
 // objects.
 type OutlineAskUserQuestion struct {
-	Header       string   `json:"header,omitempty"`
-	Question     string   `json:"question,omitempty"`
-	OptionLabels []string `json:"optionLabels,omitempty"`
+	Header        string   `json:"header,omitempty"`
+	Question      string   `json:"question,omitempty"`
+	OptionLabels  []string `json:"optionLabels,omitempty"`
+	OptionDetails []string `json:"optionDetails,omitempty"`
+	MultiSelect   bool     `json:"multiSelect,omitempty"`
+	Why           string   `json:"why,omitempty"`
+	IfUnanswered  string   `json:"ifUnanswered,omitempty"`
 }
 
 // OutlineNotificationHeader names one notification inside an oversized

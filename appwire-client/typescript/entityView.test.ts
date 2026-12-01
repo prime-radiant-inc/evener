@@ -533,3 +533,19 @@ test.each([
     }
   },
 );
+
+test("watchFoldKey rotates on a body version bump behind an unchanged outline summary", () => {
+  const before = item({ version: 2, output: "", raw: undefined });
+  const bumped = item({ version: 3, output: "", raw: undefined });
+
+  expect(watchFoldKey([turn([bumped])])).not.toBe(watchFoldKey([turn([before])]));
+});
+
+test("watchFoldKey rotates when outlineMeta.watchRecords changes", () => {
+  const record = { id: "watch_x", state: "watching", deliveries: 1 };
+  const before = item({ raw: undefined, output: "", outlineMeta: { watchRecords: [record] } });
+  const changed = item({ raw: undefined, output: "", outlineMeta: { watchRecords: [{ ...record, deliveries: 2 }] } });
+
+  expect(watchFoldKey([turn([changed])])).not.toBe(watchFoldKey([turn([before])]));
+  expect(watchFoldKey([turn([{ ...changed }])])).toBe(watchFoldKey([turn([changed])]));
+});

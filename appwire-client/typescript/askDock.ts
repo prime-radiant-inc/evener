@@ -410,19 +410,27 @@ function retainedQuestions(
     }
     for (const item of items) {
       if (isResolutionItem(item)) retained.length = 0;
-      if (
-        !canonicalIds.has(item.id) ||
-        item.type !== "commandExecution" ||
-        itemTextPresence(item) !== "omitted" ||
-        item.toolName !== undefined ||
-        item.status !== undefined ||
-        item.argumentsJSON !== undefined ||
-        item.error !== undefined
-      )
-        continue;
+      if (!canonicalIds.has(item.id) || item.type !== "commandExecution") continue;
+      // Two shapes arrive here. A pruned background body is identity-only;
+      // an outline keeps the tool identity and marks the stripped body, so
+      // the canonical call is still provable and its known questions stay
+      // addressable until a fetch refills the arguments.
+      const identityOnly =
+        itemTextPresence(item) === "omitted" &&
+        item.toolName === undefined &&
+        item.status === undefined &&
+        item.argumentsJSON === undefined &&
+        item.error === undefined;
+      const outlinedAsk =
+        item.bodyOmitted === true &&
+        item.toolName === "ask_user" &&
+        item.argumentsJSON === undefined &&
+        item.error === undefined;
+      if (!identityOnly && !outlinedAsk) continue;
       const prior = priorItems.get(item.id);
       if (!prior || prior.turnId !== item.turnId || prior.callId !== item.callId) continue;
-      retained.push(...known.filter((question) => question.callId === (item.callId ?? item.id)));
+      const matches = known.filter((question) => question.callId === (item.callId ?? item.id));
+      retained.push(...(outlinedAsk ? matches.map((question) => ({ ...question, bodyOmitted: true })) : matches));
     }
   }
   return retained;

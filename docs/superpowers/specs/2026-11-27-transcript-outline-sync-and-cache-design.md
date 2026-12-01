@@ -134,7 +134,7 @@ Add optional fields to `appwire.ThreadItem`:
   - `Delegate *OutlineDelegateMeta` (`delegateId`, `transcriptRef`, `status`, `reason`, `error`, `exhaustionBudget`, `exhaustionLimit`, `promptPreview`, `action`, `runningInBackground` for `delegate` / `delegate_send` rows, `SubagentCard`, and `open ⤢` links)
   - `FirstSubstantiveLine string` (UTF-8-safe 256-byte cap for `> 16 KiB` `agentMessage` quotes in `SubagentCard`, matching full-body quote cap)
   - `JobSummary string` + `WatchSummary string` + `WatchHasBody *bool` + `WatchRecords []OutlineWatchRecord` (`job_*` summaries and `EntityRef` watch hover cards)
-  - `AskUser *OutlineAskUserMeta` (compact `{ questions: [{ header, question, optionLabels }] }`)
+  - `AskUser *OutlineAskUserMeta` (compact `{ questions: [{ header, question, optionLabels, optionDetails, multiSelect, why, ifUnanswered }] }`)
   - `BinaryPayloadKind string` (`"image"` or `"document"` for `read_file`)
   - `OutputImagePaths []string` (up to 8 image-extension paths extracted once from shell/patch output)
   - `ThoughtCharCount int` + `ThoughtPreview string` (exact token estimate and preview line for collapsed `ThinkBlock`)

@@ -155,6 +155,20 @@ describe("transcriptRowsForProjection item rows", () => {
     const settledRows = transcriptRowsForProjection(projectThread(settledModel, preset("intent")));
     expect(settledRows.some((row) => row.kind === "item" && row.item.id === settledThought.id)).toBe(false);
   });
+
+  test("keeps a settled body-omitted thought's row so its disclosure can hydrate", () => {
+    const omittedThought = item(rowId("omitted-thought"), "reasoning", {
+      turnId: "turn_3",
+      status: "completed",
+      reasoningSummaries: [],
+      bodyOmitted: true,
+      outlineMeta: { thoughtPreview: "Pondered the seam" },
+    });
+    const model = threadWith([turn("turn_3", [omittedThought])]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.some((row) => row.kind === "item" && row.item.id === omittedThought.id)).toBe(true);
+  });
 });
 
 describe("transcriptRowsForProjection system groups", () => {

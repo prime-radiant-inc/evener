@@ -76,12 +76,25 @@ const ROW_ICON_SIZE = 14;
 // the chevron if there is something to expand.
 import { type ComponentProps, Fragment, type ReactNode, useId, useMemo } from "react";
 import { MIDDLE_TRUNCATION_HEAD_SHARE, walkTruncationCut } from "../../../transcriptDisplay/middleTruncate";
-import { Chevron, FailureGlyph, ToolIcon, type ToolIconKind } from "../../../widgets";
+import { Chevron, FailureGlyph, Skeleton, ToolIcon, type ToolIconKind } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { EntityRef } from "./EntityRef";
 import { type EntityTextSegment, type ProtectedSpan, segmentEntityIds } from "./entitySegments";
 import { splitTrailingWord } from "./tailWord";
 import styles from "./toolcallitem.module.css";
+
+/**
+ * The body slot's house placeholder while an outlined disclosure hydrates.
+ * Shared by tool rows and the message surface so every hydrating body reads
+ * as loading, never as empty.
+ */
+export function ToolBodyPlaceholder() {
+  return (
+    <div data-testid="tool-body-hydrating">
+      <Skeleton lines={3} />
+    </div>
+  );
+}
 
 const CLASS = {
   row: requireClass(styles.row, "toolcallitem.module.css", "row"),

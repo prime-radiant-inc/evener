@@ -359,3 +359,36 @@ test("an explicit inspect miss reads missing", () => {
   const view = foldWatchSummaries([watchItem("a", { watch_id: "watch_x", watching: false })]);
   expect(view.get("watch_x")?.state).toBe("missing");
 });
+
+test("folds an outlined job_watch snapshot from outlineMeta.watchRecords with no raw body", () => {
+  const item = {
+    id: "a",
+    turnId: "t1",
+    type: "commandExecution",
+    toolName: "job_watch",
+    bodyOmitted: true,
+    text: "",
+    argumentsJSON: "",
+    outlineMeta: {
+      watchRecords: [
+        {
+          id: "watch_x",
+          state: "watching",
+          source: "job_y",
+          condition: "output_match: done",
+          deliveries: 2,
+          note: "watch note",
+        },
+      ],
+    },
+  } as unknown as ItemModel;
+
+  const view = foldWatchSummaries([item]);
+  expect(view.get("watch_x")).toMatchObject({
+    state: "watching",
+    source: "job_y",
+    condition: "output_match: done",
+    deliveries: 2,
+    note: "watch note",
+  });
+});
