@@ -72,9 +72,9 @@ Needs You support when those actions are used. An older workspace remains
 usable and the phone explains which hub to update. A share stays pending until
 its destination saves it. See [iPhone workspace recovery](message-recovery.md#iphone-workspace).
 
-Document Download is another per-feature check: an older remote hub still
-previews a file, but saving it needs an owning hub that serves whole files, and
-the pane says to update the hub on that session's host.
+Document Download requires Evener on the session's host to serve whole files:
+an older remote hub still previews a file, and the pane says to update that
+host before downloading.
 
 Code that serves no producer in any direction is dead code, not compatibility,
 and is deleted. New compatibility code names the version direction it serves

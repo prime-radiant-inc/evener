@@ -227,6 +227,7 @@ transfer, the download stops. Ordinary reads still stop at 512 KiB. Native
 saves the attachment to its cache and opens the system share sheet from the
 Reader or a touch-and-hold on a transcript document chip.
 
-An owning hub that predates this method answers 501, even when its working
-preview carried every byte; the pane's Download help tells the reader that
-updating the hub on the session's host enables downloads.
+When the owning hub predates this method and reports method-not-found, the
+controller's HTTP route answers 501, even when the owner's working preview
+carried every byte; the pane's Download help tells the reader that updating
+Evener on the session's host enables downloads.

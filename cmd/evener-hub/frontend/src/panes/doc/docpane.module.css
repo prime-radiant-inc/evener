@@ -23,11 +23,7 @@
   margin-bottom: var(--space-3);
 }
 
-.noticeText {
-  composes: helpCaption from "../../styles/help.module.css";
-}
-
-.downloadHelp {
+.caption {
   composes: helpCaption from "../../styles/help.module.css";
 }
 

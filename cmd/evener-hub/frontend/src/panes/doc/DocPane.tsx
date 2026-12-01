@@ -45,9 +45,8 @@ const CLASS = {
   image: requireClass(styles.image, "docpane.module.css", "image"),
   lightboxImg: requireClass(styles.lightboxImg, "docpane.module.css", "lightboxImg"),
   notice: requireClass(styles.notice, "docpane.module.css", "notice"),
-  noticeText: requireClass(styles.noticeText, "docpane.module.css", "noticeText"),
+  caption: requireClass(styles.caption, "docpane.module.css", "caption"),
   actions: requireClass(styles.actions, "docpane.module.css", "actions"),
-  downloadHelp: requireClass(styles.downloadHelp, "docpane.module.css", "downloadHelp"),
 };
 
 const ERROR_COPY: Record<DocFileErrorKind, { title: string; hint: string }> = {
@@ -114,8 +113,8 @@ function DocActions({
         Download
       </Button>
       {remote && (
-        <span className={CLASS.downloadHelp} id={downloadHelpId}>
-          Updating the hub on this session's host enables downloads.
+        <span className={CLASS.caption} id={downloadHelpId}>
+          On older hubs, update Evener on the session's host to download files.
         </span>
       )}
     </div>
@@ -142,7 +141,7 @@ function DocFileView({ content, path, downloadURL, remote }: DocFileViewProps) {
       {content.truncated && (
         <div className={CLASS.notice} data-testid="doc-truncated-notice">
           <Chip tone="attention">Truncated</Chip>
-          <span className={CLASS.noticeText}>
+          <span className={CLASS.caption}>
             {content.totalBytes !== undefined
               ? `Showing the first ${formatDocBytes(DOC_FILE_MAX_BYTES)} of ${formatDocBytes(content.totalBytes)}.`
               : `Showing the first ${formatDocBytes(DOC_FILE_MAX_BYTES)}.`}

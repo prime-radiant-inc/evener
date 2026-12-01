@@ -519,13 +519,31 @@ func TestDocDownloadRouteRefusesMalformedChunkMetadata(t *testing.T) {
 	}
 }
 
-// A host built before the chunk method cannot serve a whole file: the
-// controller reports method-not-found rather than a short or empty success.
+// A host built before the chunk method still answers a complete tiny preview
+// through the document method, but it cannot serve a whole file: the
+// controller's download route reports method-not-found rather than turning
+// that preview into the file.
 func TestDocDownloadRouteRefusesAnOwnerWithoutTheMethod(t *testing.T) {
-	srv, _ := controllerOverScriptedChunkHost(t, func(appwire.SessionDocumentChunkParams) any {
-		return appwire.WireError{Code: appwire.CodeMethodNotFound, Message: "method not found"}
+	content := []byte("tiny preview")
+	respond := scriptedRemoteHubReplying(appwire.MethodEvenerSessionDocument, appwire.SessionDocumentResponse{
+		Data: content, TotalSize: int64(len(content)), Revision: imageSha(content),
 	})
-	resp, body, err := getRemoteFile(t, srv, http.MethodGet, "download", "onboarding.mp4", nil)
+	client, calls := newScriptedRemoteHub(t, func(method string, params json.RawMessage) any {
+		if method == appwire.MethodEvenerSessionDocumentChunk {
+			return appwire.WireError{Code: appwire.CodeMethodNotFound, Message: "method not found"}
+		}
+		return respond(method, params)
+	})
+	srv := controllerOverHost(t, hubcore.WebConfig{}, client)
+
+	preview := func(stage string) {
+		resp, body := getRemoteDoc(t, srv, "tiny.txt", nil)
+		if resp.StatusCode != http.StatusOK || !bytes.Equal(body, content) {
+			t.Fatalf("%s preview: status=%d body=%q, want 200 and the whole tiny file", stage, resp.StatusCode, body)
+		}
+	}
+	preview("before")
+	resp, body, err := getRemoteFile(t, srv, http.MethodGet, "download", "tiny.txt", nil)
 	if err != nil {
 		t.Fatalf("read refusal: %v", err)
 	}
@@ -534,6 +552,14 @@ func TestDocDownloadRouteRefusesAnOwnerWithoutTheMethod(t *testing.T) {
 	}
 	if disposition := resp.Header.Get("Content-Disposition"); disposition != "" {
 		t.Fatalf("the refusal was shaped as a file download (%q)", disposition)
+	}
+	preview("after")
+
+	if previews := scriptedRemoteHubParams[appwire.SessionDocumentParams](t, calls(), appwire.MethodEvenerSessionDocument); len(previews) != 2 {
+		t.Fatalf("preview reads = %d, want only the two explicit reads", len(previews))
+	}
+	if chunks := scriptedRemoteHubParams[appwire.SessionDocumentChunkParams](t, calls(), appwire.MethodEvenerSessionDocumentChunk); len(chunks) != 1 {
+		t.Fatalf("download attempts = %d, want one refused chunk request and no preview fallback", len(chunks))
 	}
 }
 
