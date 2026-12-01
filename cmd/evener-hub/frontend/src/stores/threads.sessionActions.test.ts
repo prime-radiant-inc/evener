@@ -27,6 +27,7 @@ import { AttachmentPreviewUrlCache, attachmentPreviewUrls } from "./attachmentHy
 import { resetConnectionStoreForTests } from "./connection";
 import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
 import { editHumanNote, syncHumanNote, useHumanNoteDraft } from "./humanNoteDrafts";
+import type { MutationRecoveryRecord } from "./mutationOutbox";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
 import { SessionEntryCache } from "./sessionEntryCache";
@@ -2494,22 +2495,74 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
     const fake = connectMutationClient();
     await ensureActiveMutationTarget(fake, "ref_a");
     fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
-    // What the queue row's thumbnail was served from: the bytes this page
-    // staged, behind an object URL. The promotion is handed the identity and
-    // that URL, and no attachment table of its own.
+    // The refused promotion whose row the user presses Steer now on: its input
+    // names the attachment, and the record holds the bytes the queue row's
+    // thumbnail was served from. The projection is what seeds the preview
+    // cache, exactly as the rendered row does.
     const bytes = new Blob([new Uint8Array([1, 2, 3])], { type: "image/jpeg" });
-    const servedUrl = attachmentPreviewUrls.resolve({ presentationId: "image-1", blob: bytes });
-    if (servedUrl === undefined) throw new Error("served preview URL was not created");
+    const refused: MutationRecoveryRecord = {
+      version: 1,
+      clientMutationId: "promote-refused",
+      targetRef: "ref_a",
+      method: "turn/promoteQueuedAsSteer",
+      payload: {
+        ref: "ref_a",
+        input: [
+          {
+            type: "image",
+            mediaType: "image/jpeg",
+            name: "queued.png",
+            metadata: { marker: "1", attachmentRefId: "image-1" },
+          },
+        ],
+        clientMutationId: "promote-refused",
+      },
+      attachments: [
+        {
+          presentationId: "image-1",
+          marker: 1,
+          name: "queued.png",
+          mediaType: "image/jpeg",
+          size: bytes.size,
+          blob: bytes,
+        },
+      ],
+      optimisticDisplay: {
+        method: "turn/promoteQueuedAsSteer",
+        input: [
+          {
+            type: "image",
+            mediaType: "image/jpeg",
+            name: "queued.png",
+            metadata: { marker: "1", attachmentRefId: "image-1" },
+          },
+        ],
+      },
+      intentSequence: 0,
+      createdAt: 0,
+      state: "blockedUnknown",
+      recoveryKind: "rejected",
+    };
+    const [refusedRow] = projectPendingMessages({
+      ref: "ref_a",
+      outbox: [],
+      optimistic: [],
+      recovery: [refused],
+      model: undefined,
+      isOwnMutationRecord: () => true,
+      resolveAttachmentPreviewUrl: (candidate) => attachmentPreviewUrls.resolve(candidate),
+    });
+    if (refusedRow === undefined) throw new Error("the refused promote row was not projected");
 
     await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
       text: "",
-      images: [{ src: servedUrl, name: "queued.png", attachmentRefId: "image-1", contentSha: "sha-image" }],
+      images: refusedRow.images ?? [],
     });
     await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
 
-    // The reload: the preview cache starts empty and the queue row's own bytes
-    // left with it, so only the bytes the promoted record staged can resolve a
-    // thumbnail.
+    // The reload: the preview cache starts empty and the refused row's own
+    // bytes left with it, so only the bytes the promoted record staged can
+    // resolve a thumbnail.
     const [promoted] = await storage.listOutbox("ref_a");
     expect(promoted?.attachments).toHaveLength(1);
     expect(promoted?.attachments[0]?.blob).toEqual(bytes);
