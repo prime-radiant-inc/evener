@@ -1310,6 +1310,7 @@ Underlying Go kind: `string` (no struct fields).
 
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
+| `harness` | string | yes |  |
 | `conversationProvenance` | \*[appwire.ConversationProvenanceState](#conversationprovenancestate) | yes |  |
 | `pendingAsk` | \*[appwire.PendingAskState](#pendingaskstate) | yes |  |
 | `latestExecutionTurnId` | string | yes |  |

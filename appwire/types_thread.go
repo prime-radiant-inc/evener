@@ -68,6 +68,8 @@ const (
 )
 
 type EvenerThread struct {
+	// Harness identifies a foreign runtime on the owning Source. Native threads omit it.
+	Harness                string                       `json:"harness,omitempty"`
 	ConversationProvenance *ConversationProvenanceState `json:"conversationProvenance,omitempty"`
 	PendingAsk             *PendingAskState             `json:"pendingAsk,omitempty"`
 	LatestExecutionTurnID  string                       `json:"latestExecutionTurnId,omitempty"`

@@ -950,6 +950,10 @@ export interface EvenerSubagentPreviewResponse {
 }
 
 export interface EvenerThread {
+  /**
+   * Harness identifies a foreign runtime on the owning Source. Native threads omit it.
+   */
+  harness?: string;
   conversationProvenance?: ConversationProvenanceState;
   pendingAsk?: PendingAskState;
   latestExecutionTurnId?: string;

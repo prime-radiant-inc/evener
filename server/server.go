@@ -209,7 +209,8 @@ type ContextMetrics struct {
 
 // ServerConfig holds configuration for the HTTP server.
 type ServerConfig struct {
-	AppReplaySize int // default: 1000
+	AppReplaySize int    // default: 1000
+	ACPHarness    string // trusted host profile; empty for the native agent
 	HubToken      string
 	AllowedHost   string
 	StateDir      string
@@ -235,6 +236,7 @@ type taskPublicationCursor struct {
 
 // Server is the HTTP server that bridges an agent.Session to AppWire clients.
 type Server struct {
+	acpHarness  string
 	mux         *http.ServeMux
 	appServer   *appserver.Server
 	appNotifier *appserver.Notifier
@@ -419,8 +421,10 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	var runtime *Server
+	native := cfg.ACPHarness == ""
 	s := &Server{
-		mux: http.NewServeMux(),
+		acpHarness: cfg.ACPHarness,
+		mux:        http.NewServeMux(),
 		appServer: appserver.NewServer(appserver.ServerConfig{
 			ServerName: "evener-serve",
 			Version:    buildinfo.Version(),
@@ -430,19 +434,19 @@ func NewServer(cfg ServerConfig) *Server {
 				return runtime.resolveSubscriptionAdmission(msg)
 			},
 			Features: appwire.FeatureSet{
-				VoicePresentationContextV1: true,
+				VoicePresentationContextV1: native,
 				ConversationProvenance:     true,
-				FileInput:                  true,
+				FileInput:                  native,
 				MutationStatusV1:           true,
 				ThreadList:                 true,
 				ThreadTurnsList:            true,
 				TurnStart:                  true,
-				TurnSteer:                  true,
-				ThreadClear:                true,
+				TurnSteer:                  native,
+				ThreadClear:                native,
 				ThreadShutdown:             true,
 				ForkFromTurn:               false,
-				Tasks:                      true,
-				ModelList:                  true,
+				Tasks:                      native,
+				ModelList:                  native,
 				DirectoryComplete:          false,
 				HistoryOutlineV1:           true,
 			},
