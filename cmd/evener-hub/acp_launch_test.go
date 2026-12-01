@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/launchconfig"
 	"primeradiant.com/evener/envvars/userdirs"
 )
 
@@ -77,6 +78,85 @@ func TestACPStartRefusesNativeSelections(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = prepareLocalSpawn(t.Context(), cfg, appwire.ThreadStartParams{Harness: "fixture", CWD: dir})
+	assertWireCode(t, err, appwire.CodeInvalidParams)
+}
+
+func TestACPStartSandboxAdmission(t *testing.T) {
+	netOff, netOn := false, true
+	for _, tc := range []struct {
+		name            string
+		global, project appwire.LaunchConfigLayer
+		nativeMode      string
+		refuse          bool
+	}{
+		{
+			name: "explicit host Off with network disabled", nativeMode: "off",
+			global: appwire.LaunchConfigLayer{Sandbox: "off", SandboxNet: &netOff},
+		},
+		{
+			name: "network disabled with only the builtin mode", nativeMode: "off",
+			project: appwire.LaunchConfigLayer{SandboxNet: &netOff},
+		},
+		{
+			name: "project mode activates inherited policy", nativeMode: "workspace-write", refuse: true,
+			global: appwire.LaunchConfigLayer{SandboxNet: &netOff}, project: appwire.LaunchConfigLayer{Sandbox: "workspace-write"},
+		},
+		{
+			name: "network enabled under inherited confinement", nativeMode: "read-only", refuse: true,
+			global: appwire.LaunchConfigLayer{Sandbox: "read-only"}, project: appwire.LaunchConfigLayer{SandboxNet: &netOn},
+		},
+		{
+			name: "project settings save cannot waive host confinement", nativeMode: "off", refuse: true,
+			global: appwire.LaunchConfigLayer{Sandbox: "restricted"}, project: appwire.LaunchConfigLayer{Sandbox: "off"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := acpTestHost(t)
+			cfg := hubcore.WebConfig{Spawner: &fakeRPCSpawner{}, LaunchConfigRoot: t.TempDir()}
+			settings := newHubLaunchControllerWithEnv(cfg.LaunchConfigRoot, func(string) string { return "" }, false)
+			if _, err := settings.SetLayer(t.Context(), appwire.LaunchConfigSetLayerParams{CWD: dir, Layer: "global", Config: tc.global}); err != nil {
+				t.Fatal(err)
+			}
+			preview, err := settings.SetLayer(t.Context(), appwire.LaunchConfigSetLayerParams{CWD: dir, Layer: "project", Config: tc.project})
+			if err != nil || preview.Effective.Sandbox != tc.nativeMode {
+				t.Fatalf("native sandbox = %q, want %q; err = %v", preview.Effective.Sandbox, tc.nativeMode, err)
+			}
+			params := appwire.ThreadStartParams{Harness: "fixture", CWD: dir}
+			plan, err := prepareLocalSpawn(t.Context(), cfg, params)
+			if tc.refuse {
+				assertWireCode(t, err, appwire.CodeInvalidParams)
+			} else if err != nil || plan.acpHarness != params.Harness {
+				t.Fatalf("planned harness = %q, want %q; err = %v", plan.acpHarness, params.Harness, err)
+			}
+		})
+	}
+}
+
+func TestACPStartPreservesReviewedRepoSandbox(t *testing.T) {
+	dir := acpTestHost(t)
+	cfg := hubcore.WebConfig{Spawner: &fakeRPCSpawner{}, LaunchConfigRoot: t.TempDir()}
+	paths, err := launchconfig.PathsFor(cfg.LaunchConfigRoot, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launchconfig.SaveLayer(paths.Repo, launchconfig.Layer{Sandbox: "read-only"}); err != nil {
+		t.Fatal(err)
+	}
+	settings := newHubLaunchController(cfg.LaunchConfigRoot, false)
+	preview, err := settings.SetLayer(t.Context(), appwire.LaunchConfigSetLayerParams{
+		CWD: dir, Layer: "project", Config: appwire.LaunchConfigLayer{Sandbox: "off"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := appwire.ThreadStartParams{CWD: dir, Harness: "fixture"}
+	if _, err := prepareLocalSpawn(t.Context(), cfg, params); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := settings.TrustRepo(t.Context(), appwire.LaunchConfigTrustRepoParams{CWD: dir, Hash: preview.Repo.Hash}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = prepareLocalSpawn(t.Context(), cfg, params)
 	assertWireCode(t, err, appwire.CodeInvalidParams)
 }
 
