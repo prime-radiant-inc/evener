@@ -1,0 +1,477 @@
+// Package acpbridge records the local observations and send receipts of an ACP session owner.
+package acpbridge
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
+)
+
+var (
+	ErrConflict = errors.New("mutation ID already identifies different input")
+	ErrBusy     = errors.New("another ACP turn is active")
+)
+
+type Receipt struct {
+	Method string `json:"method"`
+	TurnID string `json:"turn_id"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type admission struct {
+	Receipt
+	Digest string `json:"digest"`
+}
+
+type journal struct {
+	ThreadID string                `json:"thread_id"`
+	Profile  string                `json:"profile"`
+	CWD      string                `json:"cwd"`
+	VendorID string                `json:"vendor_id,omitempty"`
+	Receipts map[string]*admission `json:"receipts"`
+	Active   string                `json:"active,omitempty"`
+	// Only an admitted user record crosses the two-file commit boundary here.
+	// Once the native transcript holds it, receipts retain no prompt contents.
+	PendingText string `json:"pending_text,omitempty"`
+}
+
+type Store struct {
+	mu                      sync.Mutex
+	disk                    journal
+	journalPath, path, boot string
+	release                 func()
+	writer                  *transcript.Writer
+	published               func(int64, *appwire.ConversationProvenanceState)
+	// A failed write may already be visible but not proven durable. Only reopen,
+	// under sole ownership, may decide what crossed the boundary.
+	fault error
+}
+
+// ProfileForSession distinguishes a native thread (no marker) from foreign
+// state that cannot be opened. A damaged foreign thread must stay foreign.
+func ProfileForSession(stateDir, id string) (string, error) {
+	dir, err := schema.SessionDir(stateDir, id)
+	if err != nil {
+		return "", err
+	}
+	j, err := readJournal(stateDir, filepath.Join(dir, "acp.json"), id)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return j.Profile, err
+}
+
+func readJournal(stateDir, path, id string) (journal, error) {
+	var j journal
+	f, err := identifier.OpenRegularNoFollow(path)
+	if err != nil {
+		return j, err
+	}
+	b, err := io.ReadAll(f)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return j, err
+	}
+	if err := json.Unmarshal(b, &j); err != nil {
+		return j, err
+	}
+	if j.ThreadID != id || j.Profile == "" || j.CWD == "" || j.Receipts == nil || j.Active != "" && j.Receipts[j.Active] == nil {
+		return j, errors.New("invalid ACP owner identity or active receipt")
+	}
+	for k, a := range j.Receipts {
+		if k == "" || a == nil || identifier.ValidateTurnID(a.TurnID) != nil {
+			return j, errors.New("invalid ACP turn identity")
+		}
+		switch a.Method {
+		case appwire.MethodTurnStart:
+			hash, err := hex.DecodeString(a.Digest)
+			if err != nil || len(hash) != sha256.Size || (a.Status == "dispatching" || a.Status == "admitted") && j.Active != k {
+				return j, errors.New("invalid ACP send receipt")
+			}
+		case appwire.MethodTurnInterrupt:
+			if k == j.Active || a.Status == "admitted" {
+				return j, errors.New("invalid ACP stop receipt")
+			}
+		default:
+			return j, errors.New("invalid ACP operation")
+		}
+		switch a.Status {
+		case "admitted", "dispatching", "failed", "completed", "interrupted", "uncertain":
+		default:
+			return j, errors.New("invalid ACP receipt status")
+		}
+	}
+	meta, err := schema.LoadSessionMeta(stateDir, id)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return j, err
+	}
+	if err == nil && (meta.ID != id || meta.ProfileID != j.Profile || meta.EnvInfo.WorkingDir != j.CWD) {
+		return j, errors.New("ACP metadata identity mismatch")
+	}
+	return j, nil
+}
+
+func Open(stateDir, threadID, profile, cwd string) (*Store, error) {
+	if stateDir == "" || profile == "" || cwd == "" {
+		return nil, errors.New("ACP owner requires project state, profile and workspace")
+	}
+	dir, err := schema.SessionDir(stateDir, threadID)
+	if err != nil {
+		return nil, err
+	}
+	release, applied, err := schema.AcquireSessionLivelock(stateDir, threadID)
+	if err != nil {
+		return nil, err
+	}
+	if !applied {
+		return nil, errors.New("ACP ownership lock unavailable")
+	}
+	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: filepath.Join(dir, "acp.json"), release: release}
+	if err := s.open(stateDir, threadID, profile, cwd); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	return s, nil
+}
+
+func (s *Store) open(stateDir, id, profile, cwd string) error {
+	j, err := readJournal(stateDir, s.journalPath, id)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		for _, path := range []string{schema.SessionMetaPath(stateDir, id), s.path} {
+			if _, err := os.Lstat(path); err == nil {
+				return fmt.Errorf("session %s already has native history or metadata", id)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(s.journalPath), 0700); err != nil {
+			return err
+		}
+		for _, d := range []string{schema.SessionsDir(stateDir), stateDir} {
+			if err := fsatomic.SyncDir(d); err != nil {
+				return err
+			}
+		}
+		s.disk = journal{ThreadID: id, Profile: profile, CWD: cwd, Receipts: make(map[string]*admission)}
+		if err := s.save(); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	default:
+		s.disk = j
+		if j.Profile != profile || j.CWD != cwd {
+			return errors.New("ACP session identity mismatch")
+		}
+	}
+	gen, err := schema.NextBootGeneration(stateDir, id, 0)
+	if err != nil {
+		return err
+	}
+	s.boot = appwire.BootGeneration(gen)
+	var entries []transcript.Entry
+	s.writer, entries, err = transcript.OpenWriterForSession(s.path, id)
+	if errors.Is(err, os.ErrNotExist) && len(s.disk.Receipts) == 0 {
+		s.writer, err = transcript.NewWriter(s.path, transcript.Header{SessionID: id, ProfileID: profile, WorkingDir: cwd, CreatedAt: time.Now().UTC()})
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.writer.EstablishDurability(); err != nil {
+		return err
+	}
+	if err := fsatomic.SyncDir(schema.SessionsDir(stateDir)); err != nil {
+		return err
+	}
+	header := s.writer.Header()
+	if header.WorkingDir != cwd || header.ProfileID != profile {
+		return errors.New("ACP transcript identity mismatch")
+	}
+	_, err = os.Lstat(schema.SessionMetaPath(stateDir, id))
+	if errors.Is(err, os.ErrNotExist) {
+		err = schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: id, ProfileID: profile, EnvInfo: schema.EnvironmentInfo{WorkingDir: cwd}, CreatedAt: header.CreatedAt, UpdatedAt: time.Now().UTC()})
+	}
+	if err != nil {
+		return err
+	}
+	return s.recover(entries)
+}
+
+func (s *Store) recover(entries []transcript.Entry) error {
+	if s.disk.Active == "" {
+		return nil
+	}
+	a := s.disk.Receipts[s.disk.Active]
+	if a == nil {
+		return errors.New("active ACP receipt is missing")
+	}
+	var user, terminal bool
+	for _, e := range entries {
+		if e.Turn.TurnID == a.TurnID {
+			user = user || e.Turn.Kind == schema.TurnUserInput
+			terminal = terminal || e.Turn.Kind == schema.TurnCompletion
+		}
+	}
+	if !user {
+		if a.Status != "admitted" {
+			return errors.New("dispatched ACP receipt is missing its user record")
+		}
+		if err := s.recordUser(a); err != nil {
+			return err
+		}
+	}
+	switch a.Status {
+	case "admitted":
+		a.Status, a.Reason = "interrupted", "owner stopped before dispatch"
+	case "dispatching":
+		a.Status, a.Reason = "uncertain", "owner stopped after dispatch became possible"
+	}
+	return s.settle(a, terminal)
+}
+
+func (s *Store) save() error {
+	data, err := json.Marshal(s.disk)
+	if err == nil {
+		err = fsatomic.Write(s.journalPath, data, 0600)
+	}
+	s.fault = err
+	return err
+}
+
+func (s *Store) TranscriptPath() string { return s.path }
+func (s *Store) BootGeneration() string { return s.boot }
+func (s *Store) RecordedLength() int64  { return s.writer.RecordedLength() }
+func (s *Store) VendorID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.disk.VendorID
+}
+
+func (s *Store) SetVendorID(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fault != nil {
+		return s.fault
+	}
+	if id == "" || s.disk.VendorID != "" && s.disk.VendorID != id {
+		return errors.New("cannot replace ACP conversation identity")
+	}
+	s.disk.VendorID = id
+	return s.save()
+}
+func (s *Store) Lookup(id string) (Receipt, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.disk.Receipts[id]
+	if a == nil || s.fault != nil {
+		return Receipt{}, false
+	}
+	return a.Receipt, true
+}
+
+// SetHistoryHooks installs the native append-lock observer and the durable byte
+// watermark handoff. Neither callback may enter a mutating Store method.
+func (s *Store) SetHistoryHooks(recorded func(transcript.Record), published func(int64, *appwire.ConversationProvenanceState)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writer.OnRecorded(recorded)
+	s.published = published
+	if published != nil {
+		published(s.RecordedLength(), nil)
+	}
+}
+
+// Begin grants exactly one caller permission to hand the prompt to ACP. payload
+// is the caller's canonical representation of the semantic AppWire input.
+func (s *Store) Begin(id, text string, payload []byte) (Receipt, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fault != nil {
+		return Receipt{}, false, s.fault
+	}
+	if id == "" {
+		return Receipt{}, false, errors.New("missing mutation ID")
+	}
+	hash := sha256.New()
+	_, _ = fmt.Fprintf(hash, "%d:%s", len(text), text)
+	hash.Write(payload)
+	digest := hex.EncodeToString(hash.Sum(nil))
+	if a := s.disk.Receipts[id]; a != nil {
+		if a.Method != appwire.MethodTurnStart || digest != a.Digest {
+			return Receipt{}, false, ErrConflict
+		}
+		return a.Receipt, false, nil
+	}
+	if s.disk.Active != "" {
+		return Receipt{}, false, ErrBusy
+	}
+	tid, err := identifier.NewTurnID()
+	if err != nil {
+		return Receipt{}, false, err
+	}
+	a := &admission{Method: appwire.MethodTurnStart, TurnID: tid, Status: "admitted", Digest: digest}
+	s.disk.Receipts[id] = a
+	s.disk.Active = id
+	s.disk.PendingText = text
+	if err := s.save(); err != nil {
+		return Receipt{}, false, err
+	}
+	if err := s.recordUser(a); err != nil {
+		return Receipt{}, false, err
+	}
+	a.Status = "dispatching"
+	s.disk.PendingText = ""
+	if err := s.save(); err != nil {
+		return Receipt{}, false, err
+	}
+	return a.Receipt, true, nil
+}
+
+func (s *Store) recordUser(a *admission) error {
+	s.writer.BeginExecution(a.TurnID, false)
+	turn := schema.NewTurn(schema.TurnUserInput, llm.User(s.disk.PendingText))
+	turn.ClientMutationID = s.disk.Active
+	turn.StableTurnID = a.TurnID
+	return s.record(turn, transcript.PlaceSession)
+}
+
+// Interrupt binds a session-scoped stop to the turn that was running when
+// the mutation first arrived. Redelivery never acquires a new target.
+func (s *Store) Interrupt(id, turnID string) (Receipt, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fault != nil {
+		return Receipt{}, false, s.fault
+	}
+	if a := s.disk.Receipts[id]; a != nil {
+		if a.Method != appwire.MethodTurnInterrupt {
+			return Receipt{}, false, ErrConflict
+		}
+		return a.Receipt, false, nil
+	}
+	if _, err := s.active(turnID); err != nil || id == "" {
+		return Receipt{}, false, ErrConflict
+	}
+	r := Receipt{Method: appwire.MethodTurnInterrupt, TurnID: turnID, Status: "dispatching"}
+	s.disk.Receipts[id] = &admission{Receipt: r}
+	if err := s.save(); err != nil {
+		return Receipt{}, false, err
+	}
+	return r, true, nil
+}
+
+func (s *Store) record(turn schema.Turn, p transcript.Placement) error {
+	rec, err := s.writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorSynced, Place: p})
+	if err == nil && !rec.Recorded {
+		err = errors.New("ACP transcript entry not recorded")
+	}
+	if err != nil {
+		s.fault = err
+		return err
+	}
+	if s.published != nil {
+		s.published(rec.Offset+rec.Length, nil)
+	}
+	return nil
+}
+
+func (s *Store) active(turnID string) (*admission, error) {
+	if s.fault != nil {
+		return nil, s.fault
+	}
+	a := s.disk.Receipts[s.disk.Active]
+	if a == nil || a.TurnID != turnID || a.Status != "dispatching" {
+		return nil, errors.New("no matching active ACP prompt")
+	}
+	return a, nil
+}
+
+func (s *Store) Append(turnID string, turn schema.Turn) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.active(turnID); err != nil {
+		return err
+	}
+	switch turn.Kind {
+	case schema.TurnAssistant, schema.TurnTool, schema.TurnToolResults:
+	default:
+		return errors.New("not an ACP text or tool observation")
+	}
+	return s.record(turn, transcript.PlaceInTurn(turnID))
+}
+
+func (s *Store) Finish(turnID, status, reason string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, err := s.active(turnID)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case "uncertain", "completed", "interrupted", "failed":
+	default:
+		return errors.New("invalid ACP terminal status")
+	}
+	a.Status, a.Reason = status, reason
+	return s.settle(a, false)
+}
+
+// The terminal intent is durable before its transcript marker. A replacement
+// owner can finish either half without appending a second marker.
+func (s *Store) settle(a *admission, terminal bool) error {
+	for _, cancel := range s.disk.Receipts {
+		if cancel.Method == appwire.MethodTurnInterrupt && cancel.TurnID == a.TurnID {
+			cancel.Status, cancel.Reason = "uncertain", a.Reason
+			if a.Status == "interrupted" {
+				cancel.Status = "completed"
+			}
+		}
+	}
+	s.disk.PendingText = ""
+	if err := s.save(); err != nil {
+		return err
+	}
+	if !terminal {
+		status := schema.TurnCompletionStatus(a.Status)
+		if a.Status == "uncertain" {
+			status = schema.TurnInterrupted
+		}
+		turn := schema.NewTurn(schema.TurnCompletion, llm.System(a.Reason))
+		turn.Completion = &schema.TurnCompletionInfo{Status: status, CompletedAt: turn.Timestamp}
+		if err := s.record(turn, transcript.PlaceInTurn(a.TurnID)); err != nil {
+			return err
+		}
+	}
+	s.disk.Active = ""
+	return s.save()
+}
+
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.release == nil {
+		return nil
+	}
+	var err error
+	if s.writer != nil && !s.writer.Closed() {
+		err = s.writer.Close()
+	}
+	s.fault = os.ErrClosed
+	s.release()
+	s.release = nil
+	return err
+}
