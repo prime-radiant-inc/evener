@@ -23,8 +23,7 @@ import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/
 import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../shell/workspace";
-import { AttachmentPreviewUrlCache, arrayBufferToBase64 } from "./attachmentHydration";
-import { attachmentPreviewUrls } from "./attachmentPreviewUrls";
+import { AttachmentPreviewUrlCache, attachmentPreviewUrls } from "./attachmentHydration";
 import { resetConnectionStoreForTests } from "./connection";
 import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
 import { editHumanNote, syncHumanNote, useHumanNoteDraft } from "./humanNoteDrafts";
@@ -2509,9 +2508,11 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
     await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
 
     // The reload: the preview cache starts empty and the queue row's own bytes
-    // left with it, so only what the promoted row itself carries can resolve a
+    // left with it, so only the bytes the promoted record staged can resolve a
     // thumbnail.
     const [promoted] = await storage.listOutbox("ref_a");
+    expect(promoted?.attachments).toHaveLength(1);
+    expect(promoted?.attachments[0]?.blob).toEqual(bytes);
     const reloaded = projectPendingMessages({
       ref: "ref_a",
       outbox: promoted === undefined ? [] : [promoted],
@@ -2522,9 +2523,8 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
       resolveAttachmentPreviewUrl: (candidate) => new AttachmentPreviewUrlCache().resolve(candidate),
     });
 
-    expect(reloaded[0]?.images).toEqual([
-      { src: `data:image/jpeg;base64,${arrayBufferToBase64(await bytes.arrayBuffer())}`, name: "queued.png" },
-    ]);
+    expect(reloaded[0]?.images?.[0]?.name).toBe("queued.png");
+    expect(reloaded[0]?.images?.[0]?.src).toMatch(/^blob:/);
   });
 
   test("cancelQueued durably enqueues turn/cancelQueued with {ref, index, expectedEntryId}", async () => {

@@ -25,6 +25,11 @@ export function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(binary);
 }
 
+/** The bytes of a staged Blob as the wire's base64. */
+export async function blobToBase64(blob: Blob): Promise<string> {
+  return arrayBufferToBase64(await blob.arrayBuffer());
+}
+
 export function base64ToBytes(data: string): Uint8Array<ArrayBuffer> {
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
@@ -105,7 +110,7 @@ export async function hydrateInputAttachmentsForWire(
         throw new HydrationError("permanent", "Attachment bytes are not available");
       }
       try {
-        data = arrayBufferToBase64(await attachment.blob.arrayBuffer());
+        data = await blobToBase64(attachment.blob);
       } catch {
         throw new HydrationError("permanent", "Attachment bytes could not be read");
       }
@@ -208,14 +213,10 @@ export async function hydrateMutationPayload(record: MutationRecord): Promise<Re
 // not replace the URL the rendered row is already showing; `retainOnly` is what
 // ends a URL, when its staging leaves the outbox, optimistic and recovery maps.
 export class AttachmentPreviewUrlCache {
-  readonly #urls = new Map<string, string>();
-  // The bytes each served URL was made from. A promoted row writes its preview
-  // into durable storage, and only these bytes can restore the thumbnail once a
-  // reload has emptied the URL map, so they live exactly as long as their URL.
-  readonly #blobs = new Map<string, Blob>();
+  readonly #served = new Map<string, { url: string; blob: Blob }>();
 
   get size(): number {
-    return this.#urls.size;
+    return this.#served.size;
   }
 
   // An attachment that names bytes the cache already served - a promoted row
@@ -223,33 +224,34 @@ export class AttachmentPreviewUrlCache {
   // the identity is enough when the bytes are not staged beside it.
   resolve(attachment: PendingPreviewAttachment): string | undefined {
     const blob = attachment.blob as Blob | undefined;
-    const existing = this.#urls.get(attachment.presentationId);
-    if (existing !== undefined) return existing;
+    const existing = this.#served.get(attachment.presentationId);
+    if (existing !== undefined) return existing.url;
     if (blob === undefined) return undefined;
     const url = URL.createObjectURL(blob);
-    this.#urls.set(attachment.presentationId, url);
-    this.#blobs.set(attachment.presentationId, blob);
+    this.#served.set(attachment.presentationId, { url, blob });
     return url;
   }
 
   /** The bytes behind a URL this cache served, for a row that must carry them
    * into durable storage rather than resolve the URL again after a reload. */
   blob(presentationId: string): Blob | undefined {
-    return this.#blobs.get(presentationId);
+    return this.#served.get(presentationId)?.blob;
   }
 
   retainOnly(livePresentationIds: ReadonlySet<string>): void {
-    for (const [presentationId, url] of this.#urls) {
+    for (const [presentationId, served] of this.#served) {
       if (livePresentationIds.has(presentationId)) continue;
-      URL.revokeObjectURL(url);
-      this.#urls.delete(presentationId);
-      this.#blobs.delete(presentationId);
+      URL.revokeObjectURL(served.url);
+      this.#served.delete(presentationId);
     }
   }
 
   clear(): void {
-    for (const url of this.#urls.values()) URL.revokeObjectURL(url);
-    this.#urls.clear();
-    this.#blobs.clear();
+    for (const served of this.#served.values()) URL.revokeObjectURL(served.url);
+    this.#served.clear();
   }
 }
+
+// The cache the projection serves queue-row previews from, and the one place a
+// promotion can ask for the bytes a preview URL was made from.
+export const attachmentPreviewUrls = new AttachmentPreviewUrlCache();

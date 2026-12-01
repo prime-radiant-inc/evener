@@ -22,7 +22,7 @@ import {
 } from "@evener/appwire-client/state/mutation";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
-import { attachmentPreviewUrls } from "../../../../stores/attachmentPreviewUrls";
+import { attachmentPreviewUrls } from "../../../../stores/attachmentHydration";
 import { isOwnMutationRecord } from "../../../../stores/mutationClientIdentity";
 import type {
   MutationAttachment,
