@@ -1,7 +1,6 @@
 import type { AnyNotification } from "@evener/appwire-client";
 import * as appwireClient from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
-import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -13,18 +12,9 @@ import * as StatusBarModule from "../../shell/statusbar/StatusBar";
 import { resetMobileViewportForTests } from "../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests } from "../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
-import { setProductionEntryCacheForTests } from "../../stores/entryTranscriptRoutes";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { setSessionCacheLookupDeadlineForTests } from "../../stores/sessionCacheSchema";
-import { SessionEntryCache } from "../../stores/sessionEntryCache";
-import {
-  acquireBackgroundThread,
-  resetThreadsStoreForTests,
-  setMutationStorageForTests,
-  settleEntryTranscriptForTests,
-  threadsStore,
-} from "../../stores/threads";
+import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import { Toast } from "../../widgets";
 import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
@@ -103,7 +93,6 @@ afterEach(() => {
   window.history.pushState({}, "", "/");
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  setSessionCacheLookupDeadlineForTests(250);
   if (offsetHeightDescriptor) {
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
   }
@@ -257,11 +246,10 @@ test("ensureThread is deferred until the client becomes ready, not attempted whi
   act(() => {
     fake.emitReady();
   });
-  // The connection-store ready notification lets Session claim the ref just
-  // before the client's onReady callback advances the hydration epoch. The
-  // epoch-current replacement read is intentional; only a matching client
-  // and epoch may share the pending hydration.
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/read")).toHaveLength(2));
+  // The connection-store ready notification lets Session claim the ref as the
+  // client's onReady callback advances the hydration epoch. The epoch-current
+  // read joins the claim instead of issuing a duplicate wire read.
+  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/read")).toHaveLength(1));
 });
 
 test("unmounting before the client ever becomes ready calls neither ensureThread nor releaseThread", async () => {
@@ -786,128 +774,6 @@ test("a failed older-page fetch surfaces inline with a retry instead of failing 
   await screen.findByText(/couldn't load older turns: boom/i);
   expect(screen.getByTestId("load-older-retry")).toBeTruthy();
 });
-
-test("the live older control loads cached bodies without a server cursor after a bounded opening", async () => {
-  const cache = new SessionEntryCache({
-    databaseName: "session-bounded-opening",
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-  });
-  setProductionEntryCacheForTests(cache);
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", (params) => ({
-    thread: testThread("ref_a", {
-      turns: [
-        {
-          id: "turn_1",
-          status: "completed",
-          itemsView: "full",
-          version: 225,
-          items: Array.from({ length: 225 }, (_, index) => ({
-            id: `row-${index + 1}`,
-            transcriptKey: `row-${index + 1}`,
-            turnId: "turn_1",
-            type: "agentMessage",
-            text: `row-${index + 1}`,
-            position: { entry: index + 1, item: 0 },
-            version: index + 1,
-          })),
-        },
-      ],
-    }),
-    bootGeneration: "1",
-    epoch: 0,
-    snapshot: { incarnation: "inc-a", length: 225 },
-    requestGeneration: params.requestGeneration,
-    overlay: [],
-  }));
-  fake.on("thread/unsubscribe", () => ({}));
-  const lease = acquireBackgroundThread("ref_a");
-  await lease.ready;
-  await settleEntryTranscriptForTests("ref_a");
-  // Freeze only the opening deadline, so CPU contention cannot substitute a
-  // full read for the bounded local-window stimulus this UI test exercises.
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    await threadsStore.getState().ensureThread("ref_a");
-  } finally {
-    vi.useRealTimers();
-  }
-  const reads = fake.calls.filter((call) => call.method === "thread/read").length;
-  // Rows 1..25 are still unrestored, so the displayed local continuation is
-  // defined even though the server supplied no opaque cursor.
-  expect(threadsStore.getState().threads.get("ref_a")?.olderCursor).toBeDefined();
-  const bodies = () =>
-    threadsStore
-      .getState()
-      .threads.get("ref_a")
-      ?.turns.flatMap((turn) => turn.items.map((item) => item.text))
-      .filter(Boolean);
-  expect(bodies()).toEqual(Array.from({ length: 200 }, (_, index) => `row-${index + 26}`));
-  const gate = deferred<void>();
-  const getBefore = cache.getBefore.bind(cache);
-  vi.spyOn(cache, "getBefore").mockImplementation(async (...args) => {
-    await gate.promise;
-    return getBefore(...args);
-  });
-  // This gate holds the paging decision's LOCAL read until the test observes
-  // the loading row and releases it. On a loaded worker that hold can exceed
-  // the product's 250ms lookup deadline, which makes the paging decision
-  // reconcile through a source read and fails the no-re-read assertion
-  // (#4616 follow-up). Widen only this test's deadline; production keeps 250ms.
-  setSessionCacheLookupDeadlineForTests(30_000);
-  const mounted = render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
-  try {
-    // The row's structured state is the observable; its loading label is copy.
-    // The auto-load is driven by a deferred render chain (Session mount ->
-    // projection -> virtualizer rows -> LoadOlderRow's own geometry check), and
-    // under a loaded gate that chain measured 52-563ms across nine runs here -
-    // one CI run expired Testing Library's 1s default (#4616). 2s leaves room
-    // for that chain and still fits this test's own 5s budget.
-    await waitFor(() => expect(screen.queryByTestId("load-older-row")?.getAttribute("data-state")).toBe("loading"), {
-      timeout: 2000,
-    });
-    await act(async () => {
-      gate.resolve();
-      await settleEntryTranscriptForTests("ref_a");
-    });
-    // The released local page publishes through a deferred store/render round
-    // trip; Testing Library's 1s default expired on one of ten loaded runs
-    // (#4616 follow-up). The assertion is unchanged; only the bound covers the
-    // work it waits for.
-    await waitFor(() => expect(bodies()).toEqual(Array.from({ length: 225 }, (_, index) => `row-${index + 1}`)), {
-      timeout: 5000,
-    });
-    // The oldest row sits above the virtualizer's window while the reader is
-    // at the bottom, so bring it into view to prove the page rendered it.
-    const port = scrollRootOf(mounted.container);
-    await act(async () => {
-      port.scrollTop = 0;
-      fireEvent.scroll(port);
-    });
-    await waitFor(() => expect(screen.getByText("row-1")).toBeTruthy());
-    // ConversationBody renders the row only while older history remains, so a
-    // completed load removes it. Either absence or idle proves paging stopped.
-    expect(screen.queryByTestId("load-older-row")?.getAttribute("data-state")).not.toBe("loading");
-    expect(threadsStore.getState().threads.get("ref_a")?.olderCursor).toBeUndefined();
-    expect(fake.calls.filter((call) => call.method === "thread/turns/list")).toHaveLength(0);
-    expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(reads);
-  } finally {
-    gate.resolve();
-    mounted.unmount();
-    threadsStore.getState().releaseThread("ref_a");
-    await lease.release();
-    cache.close();
-  }
-  // The bounded-opening setup (background lease, entry settle, a 225-item
-  // render, the paging round trip) measured 2.0-6.6s on a loaded 16-core host,
-  // so Vitest's 5s default trips on a correct run. 15s is a hang tripwire, not
-  // the wait above.
-}, 15_000);
 
 test("older turns load with no click at all once the paging trigger fires", async () => {
   const fake = connectReadyFakeClient();

@@ -18,7 +18,12 @@ import type {
   ThreadItemPosition,
   TurnModel,
 } from "@evener/appwire-client";
-import { wireItemToModel } from "@evener/appwire-client";
+import {
+  copyItemTextPresence,
+  itemIsIdentityOnly,
+  markItemIdentityOnly,
+  wireItemToModel,
+} from "@evener/appwire-client";
 import type { EntryWriteAdmission } from "./entryWriteAdmission";
 import { positionKey, type TranscriptCachePort } from "./transcriptCachePort";
 
@@ -239,7 +244,12 @@ function outlineDelegate(output: string | undefined): ThreadItemOutlineMeta["del
  * mutated, so a caller can keep rendering the full item.
  */
 export function normalizeItemToOutline(item: ItemModel): ItemModel {
-  const outline: ItemModel = { ...item };
+  // The clone must keep the omitted-text and identity-only markers: without
+  // them a bodyless background item would read as an authoritative empty
+  // settle and block the page that later brings its text. The markers are
+  // non-enumerable, so the spread alone drops both.
+  const outline: ItemModel = copyItemTextPresence(item, { ...item });
+  if (itemIsIdentityOnly(item)) markItemIdentityOnly(outline);
   const meta: ThreadItemOutlineMeta = { ...(item.outlineMeta ?? {}) };
   let metaChanged = false;
   const textBytes = byteLength(item.text);
@@ -310,7 +320,10 @@ export function normalizeItemToOutline(item: ItemModel): ItemModel {
         outline.raw = undefined;
         stripped = true;
       }
-      outline.bodyOmitted = stripped;
+      // A pruned skeleton reaches this function with its body already gone;
+      // re-normalizing it must not turn that absence into an authoritative
+      // inline body.
+      outline.bodyOmitted = stripped || item.bodyOmitted === true;
       if (stripped) outline.bodyBytes = Math.max(argsBytes, outputBytes, rawBytes);
       outline.argumentsJSON = outline.argumentsJSON ?? "";
       // The hub owns outlineMeta. Only a live row that has not been through

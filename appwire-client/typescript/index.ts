@@ -1028,6 +1028,7 @@ export {
   pruneBackgroundHistoryBodies,
   readDisposition,
   readWindowBounds,
+  withDisplay,
   withOlderFrontier,
 } from "./transcriptHistory";
 export {

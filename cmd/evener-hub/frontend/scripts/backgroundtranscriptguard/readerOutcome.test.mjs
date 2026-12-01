@@ -56,6 +56,18 @@ const readResWithSnapshot = (connection, id, cursor, turns, length, generation) 
       ...(turns === undefined ? {} : { thread: { turns } }),
     },
   });
+// v5 answers a read that carries the client's held snapshot with a delta: no
+// window, just the turn/item upserts the client lacks.
+const deltaRes = (connection, id, changes) =>
+  frame(connection, "hub_to_browser", {
+    id,
+    result: {
+      deltaOnly: true,
+      requestGeneration: 1,
+      snapshot: { incarnation: "inc_a", length: 99 },
+      changes,
+    },
+  });
 const sameConnPath = path.join(scratchRoot, "same-connection.jsonl");
 const newConnPath = path.join(scratchRoot, "new-connection.jsonl");
 writeFileSync(
@@ -89,6 +101,29 @@ writeFileSync(
     readRes("conn-1", 1, "c1"),
     readReq("conn-2", 1),
     readRes("conn-2", 1, "c2", WINDOW_TURNS),
+  ].join("\n"),
+);
+const GAP_TEXT = "BACKGROUND_GAP_TURN";
+const DELTA_CHANGES = {
+  turns: [{ id: "turn_new", status: "completed" }],
+  items: [
+    {
+      turnId: "turn_new",
+      id: "g1",
+      type: "agentMessage",
+      text: GAP_TEXT,
+      status: "completed",
+    },
+  ],
+};
+const deltaConnPath = path.join(scratchRoot, "delta-connection.jsonl");
+writeFileSync(
+  deltaConnPath,
+  [
+    readReq("conn-1", 1),
+    readRes("conn-1", 1, "c1"),
+    readReq("conn-2", 1),
+    deltaRes("conn-2", 1, DELTA_CHANGES),
   ].join("\n"),
 );
 
@@ -128,6 +163,27 @@ function appliedWindow(overrides = {}) {
   };
 }
 
+function deltaAppliedWindow(overrides = {}) {
+  const base = appliedWindow();
+  return {
+    ...base,
+    ...overrides,
+    turns: overrides.turns ?? [{ id: "turn_new", status: "completed" }],
+    items: overrides.items ?? [
+      ...base.items,
+      {
+        turnId: "turn_new",
+        id: "g1",
+        type: "agentMessage",
+        text: GAP_TEXT,
+        output: "",
+        arguments: undefined,
+        status: "completed",
+      },
+    ],
+  };
+}
+
 let evidenceModel = null;
 beforeAll(() => {
   Object.defineProperty(window, "backgroundTranscriptEvidence", {
@@ -135,6 +191,7 @@ beforeAll(() => {
     value: Object.freeze({
       connectionState: () => connectionStore.getState().state,
       model: () => evidenceModel,
+      entryRoute: () => ({ localOpening: false }),
     }),
   });
 });
@@ -309,6 +366,32 @@ describe("finding 1: reconnect window", () => {
   test("required: the exact normalized latest window is accepted", () => {
     const ev = guard.targetPagingEvidence(REF, newConnPath);
     expect(guard.reconnectValidator(before, ev, { cursor: "c2", domain: appliedWindow() }).appliedMatches).toBe(true);
+  });
+  test("required: a reconnect answered by a delta read is accepted when its changes are applied", () => {
+    const ev = guard.targetPagingEvidence(REF, deltaConnPath);
+    const check = guard.reconnectValidator(before, ev, { cursor: "c2", domain: deltaAppliedWindow() });
+    expect(check.reconnected).toBe(true);
+    expect(check.deltaOnly).toBe(true);
+    expect(check.appliedMatches).toBe(true);
+  });
+  test("RED: a delta change the applied model does not hold is rejected", () => {
+    const ev = guard.targetPagingEvidence(REF, deltaConnPath);
+    const missing = deltaAppliedWindow({
+      items: appliedWindow().items,
+    });
+    expect(guard.reconnectValidator(before, ev, { cursor: "c2", domain: missing }).appliedMatches).toBe(false);
+  });
+  test("RED: a delta change whose recorded body differs from the applied model is rejected", () => {
+    const ev = guard.targetPagingEvidence(REF, deltaConnPath);
+    const changed = deltaAppliedWindow({
+      items: deltaAppliedWindow().items.map((item) => (item.id === "g1" ? { ...item, text: "WRONG" } : item)),
+    });
+    expect(guard.reconnectValidator(before, ev, { cursor: "c2", domain: changed }).appliedMatches).toBe(false);
+  });
+  test("RED: a delta turn status the applied model does not show is rejected", () => {
+    const ev = guard.targetPagingEvidence(REF, deltaConnPath);
+    const stale = deltaAppliedWindow({ turns: [{ id: "turn_new", status: "running" }] });
+    expect(guard.reconnectValidator(before, ev, { cursor: "c2", domain: stale }).appliedMatches).toBe(false);
   });
   test("required: a model with equivalent argumentsJSON canonicalizes and matches", () => {
     const ev = guard.targetPagingEvidence(REF, newConnPath);
@@ -931,6 +1014,21 @@ describe("finding 4: reconnectPagedRange composition", () => {
     expect(back.noDuplicates).toBe(true);
     expect(back.sentinelVisible).toBe(true);
     expect(back.rangeCheck.ordered).toBe(true);
+    expect(back.complete).toBe(true);
+  });
+
+  test("control: an already complete reconnect range needs no older page", async () => {
+    let pageCalls = 0;
+    const back = await guard.reconnectPagedRange(null, REF, sentinel(7), expected, 6, {
+      read: async () => rangeDomain(allIndices),
+      page: async () => {
+        pageCalls += 1;
+      },
+      visible: async () => true,
+    });
+    expect(pageCalls).toBe(0);
+    expect(back.pages).toBe(0);
+    expect(back.alreadyComplete).toBe(true);
     expect(back.complete).toBe(true);
   });
 

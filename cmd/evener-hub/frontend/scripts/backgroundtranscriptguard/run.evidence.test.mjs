@@ -160,72 +160,49 @@ describe("real journey placement acceptance", () => {
 
 // --- entry-completed native evidence must read the renderer's own history ---
 //
-// transcriptMeta is keyed by historyKey, so a ref can own an earlier history's
-// metadata row (a Clear, or a new incarnation) beside the current one. The
-// production lookup (stores/sessionEntryCache.ts getSessionForRequestedRef)
-// resolves that set; the guard's previous `.find` took whichever row came first
-// in key order, so it could join renderer items against a different history's
-// rows and report item_user_237 as having no native row — the failure recorded
-// in #4832's linked CI job 119577335495 (run 39703296928).
+// sessionMeta is keyed by cacheKey, and sessionRefs maps one ref to the key of
+// its current incarnation, so a ref can own an earlier history's rows (a Clear,
+// or a new incarnation) beside the current one. The guard must join renderer
+// items against the history the renderer's route currently uses, never
+// whichever row happens to sort first.
 describe("native entry evidence selects the renderer's history", () => {
-  const binding = (ref) => [{ clientId: "https://hub.test", ref }];
-  const stale = {
-    historyKey: "history-old",
-    requestedRefs: binding("local:tgt"),
-    resolvedIdentity: { clientId: "https://hub.test" },
-    savedAt: 50,
-    accessedAt: 50,
-  };
-  const current = {
-    historyKey: "history-current",
-    requestedRefs: binding("local:tgt"),
-    resolvedIdentity: { clientId: "https://hub.test" },
-    savedAt: 100,
-    accessedAt: 100,
-  };
-  const otherRef = {
-    historyKey: "history-other",
-    requestedRefs: binding("local:other"),
-    resolvedIdentity: { clientId: "https://hub.test" },
-    savedAt: 900,
-    accessedAt: 900,
-  };
-  const otherClient = {
-    historyKey: "history-other-client",
-    requestedRefs: binding("local:tgt"),
-    resolvedIdentity: { clientId: "https://other.example" },
-    savedAt: 500,
-    accessedAt: 500,
-  };
+  const hubScope = "https://hub.test";
+  const meta = (cacheKey) => ({ cacheKey, outlineComplete: false, savedAt: 1 });
+  const refRow = (ref, cacheKey, updatedAt, scope = hubScope) => ({ hubScope: scope, ref, cacheKey, updatedAt });
+  const stale = meta("history-old");
+  const current = meta("history-current");
+  const otherRef = meta("history-other");
+  const otherHub = meta("history-other-hub");
+  const sessionRefs = [
+    refRow("local:tgt", "history-old", 50),
+    refRow("local:tgt", "history-current", 100),
+    refRow("local:other", "history-other", 900),
+    refRow("local:tgt", "history-other-hub", 500, "https://other.example"),
+  ];
+  const metaRows = [stale, current, otherRef, otherHub];
 
-  test("the route's historyKey wins even when an older row sorts first", () => {
-    expect(selectTranscriptMeta([stale, current, otherRef], "local:tgt", "https://hub.test", "history-current")).toBe(
-      current,
-    );
+  test("the route's cacheKey wins even when an older mapping sorts first", () => {
+    expect(selectTranscriptMeta(metaRows, sessionRefs, "local:tgt", hubScope, "history-current")).toBe(current);
   });
 
-  test("another ref's newer row is never selected", () => {
-    expect(selectTranscriptMeta([stale, current, otherRef], "local:tgt", "https://hub.test", "history-current")).not.toBe(
-      otherRef,
-    );
+  test("another ref's newer mapping is never selected", () => {
+    expect(selectTranscriptMeta(metaRows, sessionRefs, "local:tgt", hubScope, "history-current")).not.toBe(otherRef);
   });
 
-  test("without a route key the newest matching row matches production's recency rule", () => {
-    expect(selectTranscriptMeta([stale, current], "local:tgt", "https://hub.test", null)).toBe(current);
+  test("without a route key the newest matching mapping wins", () => {
+    expect(selectTranscriptMeta(metaRows, sessionRefs, "local:tgt", hubScope, null)).toBe(current);
   });
 
-  test("a route key with no matching row yet yields no metadata instead of a stale history", () => {
-    expect(selectTranscriptMeta([stale], "local:tgt", "https://hub.test", "history-current")).toBeUndefined();
+  test("a route key with no metadata row yet yields nothing instead of a stale history", () => {
+    expect(selectTranscriptMeta([stale], sessionRefs, "local:tgt", hubScope, "history-missing")).toBeUndefined();
   });
 
-  test("a row resolved to another client is never selected", () => {
-    expect(selectTranscriptMeta([otherClient, stale, current], "local:tgt", "https://hub.test", null)).toBe(current);
+  test("a mapping for another hub scope is never selected", () => {
+    expect(selectTranscriptMeta(metaRows, sessionRefs, "local:tgt", hubScope, null)).not.toBe(otherHub);
   });
 
-  test("the route's key does not override a different resolved identity", () => {
-    expect(
-      selectTranscriptMeta([otherClient, stale], "local:tgt", "https://hub.test", "history-other-client"),
-    ).toBeUndefined();
+  test("a ref with no mapping yields nothing", () => {
+    expect(selectTranscriptMeta(metaRows, sessionRefs, "local:absent", hubScope, null)).toBeUndefined();
   });
 
   test("the generated page expression parses as the driver evaluates it", () => {
@@ -867,5 +844,24 @@ describe("narrow-viewport repeat activation must preserve the transcript payload
     expect(narrowViewportContentPreserved(before, reordered)).toBe(false);
     const dropped = { items: [toolItem("b", "OUT")] };
     expect(narrowViewportContentPreserved(before, dropped)).toBe(false);
+  });
+
+  test("a body-omitted retained row is matched by identity while its restored body is accepted", () => {
+    const before = {
+      items: [
+        textItem("a", "hello"),
+        textItem("b", "", { bodyOmitted: true, status: null }),
+      ],
+    };
+    const restored = {
+      items: [textItem("a", "hello"), textItem("b", "BACKGROUND_TURN_DONE")],
+    };
+    expect(narrowViewportContentPreserved(before, restored)).toBe(true);
+    const dropped = { items: [textItem("a", "hello")] };
+    expect(narrowViewportContentPreserved(before, dropped)).toBe(false);
+    const replaced = {
+      items: [textItem("a", "hello"), textItem("other", "BACKGROUND_TURN_DONE")],
+    };
+    expect(narrowViewportContentPreserved(before, replaced)).toBe(false);
   });
 });

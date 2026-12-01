@@ -19,9 +19,9 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { startBackgroundTranscripts } from "../../stores/backgroundTranscripts";
 import { connectionStore } from "../../stores/connection";
-import { setProductionEntryCacheForTests } from "../../stores/entryTranscriptRoutes";
+import { IndexedDBTranscriptCachePort } from "../../stores/indexedDBTranscriptCache";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { SessionEntryCache } from "../../stores/sessionEntryCache";
+import { setTranscriptCachePortForTests } from "../../stores/outlineTranscriptSync";
 import { resetThreadsStoreForTests } from "../../stores/threads";
 import { ClientProvider } from "../clientContext";
 import { Rail } from "./Rail";
@@ -66,7 +66,7 @@ function resource(key: Extract<ResourceKey, { kind: "section" }>, refs: string[]
   };
 }
 
-let cache: SessionEntryCache | undefined;
+let cache: IndexedDBTranscriptCachePort | undefined;
 
 beforeEach(() => {
   resetNavigationStoreForTests();
@@ -172,12 +172,12 @@ test("Rail keeps a previously loaded later visible page and Load more through ba
     );
   }
 
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `rail-bg-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 
   const client = new FakeClient("ready");
   client.on("evener/navigation/read", navigationRead);

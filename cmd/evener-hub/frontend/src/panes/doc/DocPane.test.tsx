@@ -266,10 +266,13 @@ test.each([
   renderDoc("plan.md");
   expect(await screen.findByText(title)).toBeTruthy();
 });
-test("loading placeholder while HTTP response is deferred", () => {
+test("loading placeholder while HTTP response is deferred", async () => {
   answer = () => {};
-  renderDoc("slow.txt");
+  const view = renderDoc("slow.txt");
   expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy();
+  await act(async () => {});
+  view.unmount();
+  await act(async () => {});
 });
 test("restored document hydrates its exact serialized session, not focused navigation, and releases its lease", async () => {
   let hydrate: ((response: ThreadReadResponse) => void) | undefined;
@@ -319,14 +322,12 @@ test("restored document hydrates its exact serialized session, not focused navig
   ).toEqual([ref]);
   expect(requests[0]?.searchParams.get("path")).toBe("/work/a/plan.md");
   expect(documentPaneState(pane)?.reference.cwd).toBe("/work/a");
-  // Retirement captures one final versioned read before releasing the lease.
-  client.on("thread/read", ({ requestGeneration }) => readResponse(requestGeneration));
   view.unmount();
   await waitFor(() => expect(client.calls.some((call) => call.method === "thread/unsubscribe")).toBe(true));
   expect(threadsStore.getState().threads.has(ref)).toBe(false);
   expect(
     client.calls.filter((call) => call.method === "thread/read").map((call) => (call.params as { ref: string }).ref),
-  ).toEqual([ref, ref]);
+  ).toEqual([ref]);
 });
 test.each(["plan.md", "/work/a/plan.md"])(
   "owning cwd publication clears %s immediately, B failure and late A cannot publish, explicit B reopen recovers",

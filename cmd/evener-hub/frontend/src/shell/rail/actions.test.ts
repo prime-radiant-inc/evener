@@ -10,9 +10,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { archivedListKey, archivedListStore, resetArchivedListStoreForTests } from "../../stores/archivedList";
 import { setCacheChannelFactoryForTests } from "../../stores/cacheLifetime";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
-import { setProductionEntryCacheForTests } from "../../stores/entryTranscriptRoutes";
+import { IndexedDBTranscriptCachePort } from "../../stores/indexedDBTranscriptCache";
 import { navigationStore } from "../../stores/navigation/store";
-import { SessionEntryCache } from "../../stores/sessionEntryCache";
+import { setTranscriptCachePortForTests } from "../../stores/outlineTranscriptSync";
 import { holdNextTransaction } from "../../stores/testing/stalledIndexedDB";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import {
@@ -345,18 +345,24 @@ describe("delete response fences", () => {
       // Keep the real cache lookup's deadline still while its IndexedDB completion
       // is held. The transport and browser event gates determine the ordering.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const adapter = new SessionEntryCache({
+      const adapter = new IndexedDBTranscriptCachePort({
         indexedDB: new IDBFactory(),
         keyRange: IDBKeyRange,
         databaseName: `actions-${crypto.randomUUID()}`,
       });
-      setProductionEntryCacheForTests(adapter);
-      const lookup = holdNextTransaction(["transcriptMeta"], "readonly");
+      setTranscriptCachePortForTests(adapter);
+      // The v5 cached-open lookup reads both fences, the ref row, the metadata
+      // and the session rows in one readwrite transaction.
+      const lookup = holdNextTransaction(
+        ["cacheState", "refGenerations", "sessionRefs", "sessionMeta", "outlineItems", "turns"],
+        "readwrite",
+      );
       const postMessage = vi.fn();
       setCacheChannelFactoryForTests(
         () => Object.assign(new EventTarget(), { postMessage, close() {} }) as unknown as BroadcastChannel,
       );
       const client = new FakeClient();
+      client.scriptHandshake({ features: { historyOutlineV1: true } } as never);
       const response: SessionDeleteResponse = {
         deleted: ["gone", "local:gone", "local:also-gone"],
         skipped: [{ id: "kept", reason: "busy" }],
@@ -422,7 +428,9 @@ describe("delete response fences", () => {
         await hydration;
 
         expect(navigationFinished).toBe(false);
-        expect(threadsStore.getState().threads.has("local:gone")).toBe(false);
+        // The deletion fence admits no cached or read snapshot for the ref; the
+        // owned ref keeps only its empty shell until the pane releases it.
+        expect(threadsStore.getState().threads.get("local:gone")?.history).toBeUndefined();
         expect(client.calls.filter((call) => call.method === "thread/read")).toEqual([]);
         expect([...threadsStore.getState().deletedRefs]).toEqual(["local:gone", "local:also-gone"]);
         expect(postMessage).toHaveBeenCalledExactlyOnceWith(

@@ -10,12 +10,19 @@ import type {
   HistoryState,
   ItemModel,
   OutlineCacheWrite,
+  OverlayItem,
   ThreadItem,
   ThreadModel,
   ThreadReadResponse,
   Turn,
 } from "@evener/appwire-client";
-import { wireItemToModel } from "@evener/appwire-client";
+import {
+  itemIsIdentityOnly,
+  itemTextPresence,
+  markItemIdentityOnly,
+  markItemTextOmitted,
+  wireItemToModel,
+} from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
@@ -44,7 +51,7 @@ import {
   shouldPrefetchOlderOutline,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
-import { resetThreadsStoreForTests, threadsStore } from "./threads";
+import { acquireBackgroundThread, resetThreadsStoreForTests, threadsStore } from "./threads";
 import { MemoryTranscriptCachePort, type TranscriptCachePort } from "./transcriptCachePort";
 
 let REF = "local:outline-session";
@@ -86,7 +93,7 @@ function responseFixture(
   } as ThreadReadResponse;
 }
 
-function metaFor(cacheKey: string, snapshotLength: number): CachedSessionMeta {
+function metaFor(cacheKey: string, snapshotLength: number, overlay?: Record<string, OverlayItem>): CachedSessionMeta {
   return {
     cacheKey,
     hubScope: HUB,
@@ -105,6 +112,7 @@ function metaFor(cacheKey: string, snapshotLength: number): CachedSessionMeta {
       name: "Cached",
       modelProvider: "fake",
       model: "fake-model",
+      ...(overlay === undefined ? {} : { overlay }),
       savedAt: 1,
     },
     savedAt: 1,
@@ -114,7 +122,13 @@ function metaFor(cacheKey: string, snapshotLength: number): CachedSessionMeta {
   };
 }
 
-async function seedCachedOutline(port: TranscriptCachePort, snapshotLength = 40): Promise<CacheFence> {
+async function seedCachedOutline(
+  port: TranscriptCachePort,
+  snapshotLength = 40,
+  markers: { textOmitted?: boolean; identityOnly?: boolean } = {},
+  overlay?: Record<string, OverlayItem>,
+  outlineComplete = true,
+): Promise<CacheFence> {
   const fence = await port.readFence(HUB, [REF]);
   const cacheKey = outlineCacheKey(HUB, REF, INCARNATION);
   const item = wireItemToModel(itemFixture({ id: "item_cached", turnId: "turn_0", text: "cached hello" }));
@@ -124,12 +138,16 @@ async function seedCachedOutline(port: TranscriptCachePort, snapshotLength = 40)
     mode: "replace",
     fence,
     sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: INCARNATION, snapshotLength },
-    meta: metaFor(cacheKey, snapshotLength),
+    meta: {
+      ...metaFor(cacheKey, snapshotLength, overlay),
+      outlineComplete,
+    },
     items: [
       {
         transcriptKey: "key_cached",
         position: { entry: 1, item: 0 },
         version: 1,
+        ...markers,
         item: { ...item, transcriptKey: "key_cached", position: { entry: 1, item: 0 }, version: 1 },
       },
     ],
@@ -220,6 +238,37 @@ class ClearOnFencePort extends MemoryTranscriptCachePort {
   }
 }
 
+// Holds the next cached-outline lookup open until the test releases it, so a
+// second ensureThread claim can supersede the first while it is still looking
+// up the durable row.
+class GatedOpenPort extends RecordingPort {
+  private gate: Promise<void> | undefined;
+  private releaseGate: (() => void) | undefined;
+  gateReached = false;
+
+  holdNextOpen(): void {
+    this.gateReached = false;
+    this.gate = new Promise((resolve) => {
+      this.releaseGate = resolve;
+    });
+  }
+
+  openReleased(): void {
+    this.releaseGate?.();
+    this.releaseGate = undefined;
+  }
+
+  override async getSessionByRef(hubScope: string, ref: string) {
+    const gate = this.gate;
+    if (gate !== undefined) {
+      this.gate = undefined;
+      this.gateReached = true;
+      await gate;
+    }
+    return super.getSessionByRef(hubScope, ref);
+  }
+}
+
 let port: RecordingPort;
 
 beforeEach(() => {
@@ -248,25 +297,137 @@ function featureClient(): never {
 }
 
 describe("cached outline open", () => {
-  it("paints the cached model and sends the fence-verified heldSnapshot", async () => {
+  it("answers a background owner from a complete cached outline without a read", async () => {
     await seedCachedOutline(port);
-    let resolveRead: ((value: ThreadReadResponse) => void) | undefined;
-    let params: { itemsView?: string; itemLimit?: number; heldSnapshot?: unknown } | undefined;
-    const fake = connectOutlineClient((client) => {
-      client.on("thread/read", (readParams) => {
-        params = readParams;
-        return new Promise<ThreadReadResponse>((resolve) => {
-          resolveRead = resolve;
-        });
-      });
+    const fake = connectOutlineClient();
+    const lease = acquireBackgroundThread(REF);
+    try {
+      await lease.ready;
+      expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
+      expect(threadsStore.getState().threads.get(REF)?.name).toBe("Cached");
+    } finally {
+      await lease.release();
+    }
+  });
+
+  it("stops a superseded ensure claim on the complete cached outline instead of reading", async () => {
+    const gated = new GatedOpenPort();
+    setTranscriptCachePortForTests(gated);
+    await seedCachedOutline(gated);
+    const fake = connectOutlineClient();
+    gated.holdNextOpen();
+    const staleEnsure = threadsStore.getState().ensureThread(REF);
+    await flushUntil(() => gated.gateReached, "the stale claim's cached-outline lookup");
+    // A close/reopen releases the pane and claims the ref again while the
+    // stale claim is still awaiting its lookup; the newer claim owns the load.
+    threadsStore.getState().releaseThread(REF);
+    await threadsStore.getState().ensureThread(REF);
+    gated.openReleased();
+    await staleEnsure;
+    expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
+    expect(threadsStore.getState().threads.get(REF)?.name).toBe("Cached");
+  });
+
+  it("restores the omitted-text and identity-only markers persisted beside a cached row", async () => {
+    await seedCachedOutline(port, 40, { textOmitted: true, identityOnly: true });
+    const stored = await port.getSessionByRef(HUB, REF);
+    expect(stored.session?.items[0]?.textOmitted).toBe(true);
+    expect(stored.session?.items[0]?.identityOnly).toBe(true);
+    const opened = await openCachedOutline(featureClient(), REF);
+    const item = opened?.model?.history?.turns[0]?.items[0];
+    expect(item).toBeDefined();
+    expect(itemTextPresence(item!)).toBe("omitted");
+    expect(itemIsIdentityOnly(item!)).toBe(true);
+  });
+
+  it("restores the overlay persisted beside a cached outline", async () => {
+    const noticeItem = itemFixture({
+      id: "notice:3",
+      turnId: "turn_0",
+      type: "systemMessage",
+      text: "cached notice",
     });
+    const notice: OverlayItem = { key: "notice:3", kind: "notice", turnId: "turn_0", item: noticeItem };
+    await seedCachedOutline(port, 40, {}, { "notice:3": notice });
+    const opened = await openCachedOutline(featureClient(), REF);
+    expect(opened?.model?.overlay?.["notice:3"]?.item.id).toBe("notice:3");
+    const shown = opened?.model?.turns.flatMap((turn) => turn.items).find((item) => item.id === "notice:3");
+    expect(shown?.text).toBe("cached notice");
+  });
+
+  it("persists an overlay notice so the next cached open paints it", async () => {
+    await seedCachedOutline(port);
+    const fake = connectOutlineClient();
     const ensuring = threadsStore.getState().ensureThread(REF);
     await flushUntil(() => threadsStore.getState().threads.get(REF)?.name === "Cached", "cached paint");
-    expect(params?.itemsView).toBe("outline");
-    expect(params?.itemLimit).toBe(1000);
-    expect(params?.heldSnapshot).toEqual({ incarnation: INCARNATION, length: 40 });
-    resolveRead?.(responseFixture({ response: { deltaOnly: true, changes: { turns: [], items: [] } } }));
     await ensuring;
+    const noticeItem = itemFixture({
+      id: "notice:3",
+      turnId: "turn_0",
+      type: "systemMessage",
+      text: "live notice",
+    });
+    fake.emitNotification({
+      method: "overlay/upserted",
+      params: {
+        ref: REF,
+        threadId: THREAD_ID,
+        item: { key: "notice:3", kind: "notice", turnId: "turn_0", item: noticeItem },
+      },
+    });
+    await flushUntil(
+      () => threadsStore.getState().threads.get(REF)?.overlay?.["notice:3"] !== undefined,
+      "overlay applied",
+    );
+    let storedOverlay: Record<string, OverlayItem> | undefined;
+    for (let attempt = 0; attempt < 300 && storedOverlay === undefined; attempt += 1) {
+      const stored = await port.getSessionByRef(HUB, REF);
+      storedOverlay = stored.session?.meta.cachedHeader?.overlay;
+      if (storedOverlay === undefined) await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(storedOverlay?.["notice:3"]?.item.id).toBe("notice:3");
+    const reopened = await openCachedOutline(featureClient(), REF);
+    expect(reopened?.model?.overlay?.["notice:3"]?.item.id).toBe("notice:3");
+  });
+
+  it("paints the cached overlay when a pane claims the ref", async () => {
+    const noticeItem = itemFixture({
+      id: "notice:3",
+      turnId: "turn_0",
+      type: "systemMessage",
+      text: "cached notice",
+    });
+    await seedCachedOutline(
+      port,
+      40,
+      {},
+      {
+        "notice:3": { key: "notice:3", kind: "notice", turnId: "turn_0", item: noticeItem },
+      },
+    );
+    const fake = connectOutlineClient();
+    const ensuring = threadsStore.getState().ensureThread(REF);
+    await flushUntil(
+      () => threadsStore.getState().threads.get(REF)?.overlay?.["notice:3"] !== undefined,
+      "cached overlay paint",
+    );
+    await ensuring;
+    expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
+    const shown = threadsStore
+      .getState()
+      .threads.get(REF)
+      ?.turns.flatMap((turn) => turn.items)
+      .find((item) => item.id === "notice:3");
+    expect(shown?.text).toBe("cached notice");
+  });
+
+  it("paints a complete cached outline without a network read", async () => {
+    await seedCachedOutline(port);
+    const fake = connectOutlineClient();
+    const ensuring = threadsStore.getState().ensureThread(REF);
+    await flushUntil(() => threadsStore.getState().threads.get(REF)?.name === "Cached", "cached paint");
+    await ensuring;
+    expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(0);
     expect(threadsStore.getState().threads.get(REF)?.name).toBeDefined();
     expect(port.writes).toEqual(["replace"]);
     const stored = await port.getSessionByRef(HUB, REF);
@@ -330,6 +491,26 @@ describe("outline read commits", () => {
       model,
     );
     expect(port.writes.length).toBe(before);
+  });
+
+  it("keeps a truncated outline incomplete when a delta read confirms the held snapshot", async () => {
+    await seedCachedOutline(port, 40, {}, undefined, false);
+    await openCachedOutline(featureClient(), REF);
+    expect(outlineSessionForTests(REF)?.outlineComplete).toBe(false);
+    const fence = await port.readFence(HUB, [REF]);
+    await commitOutlineRead({
+      client: featureClient(),
+      ref: REF,
+      model: testThread(REF) as never,
+      response: responseFixture({
+        response: { deltaOnly: true, changes: { turns: [], items: [] } },
+      }),
+      fence,
+      cachedKey: outlineCacheKey(HUB, REF, INCARNATION),
+    });
+    expect(outlineSessionForTests(REF)?.outlineComplete).toBe(false);
+    const stored = await port.getSessionByRef(HUB, REF);
+    expect(stored.session?.meta.outlineComplete).toBe(false);
   });
 
   it("merges a non-empty delta from the committed snapshot length", async () => {
@@ -763,6 +944,43 @@ describe("outline normalization", () => {
     const item = normalized.history?.turns[0]?.items[0];
     expect(item?.bodyOmitted).toBe(true);
     expect(session?.hydrator.bodyFor({ transcriptKey: "key_norm", version: 1 })?.text).toBe(bigText);
+  });
+
+  it("does not admit an outline skeleton as a complete body", async () => {
+    connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns: [turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })])],
+        }),
+      );
+    });
+    await threadsStore.getState().ensureThread(REF);
+    const session = outlineSessionForTests(REF);
+    const skeleton = markItemIdentityOnly(
+      markItemTextOmitted({
+        id: "item_skel",
+        turnId: "turn_1",
+        type: "userMessage",
+        text: "",
+        transcriptKey: "key_skel",
+        position: { entry: 2, item: 0 },
+        version: 1,
+      }),
+    );
+    const model = testThread(REF) as unknown as ThreadModel;
+    model.turns = [{ id: "turn_1", items: [skeleton] } as never];
+    model.history = {
+      bootGeneration: "1",
+      epoch: 1,
+      incarnation: INCARNATION,
+      length: 41,
+      appliedGeneration: 0,
+      issuedGeneration: 0,
+      deferredPages: [],
+      turns: [{ id: "turn_1", items: [skeleton] } as never],
+    };
+    captureOutlineHistory(REF, model, undefined, false);
+    expect(session?.hydrator.bodyFor({ transcriptKey: "key_skel", version: 1 })).toBeUndefined();
   });
 });
 

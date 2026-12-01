@@ -2951,6 +2951,66 @@ test("an admitted delta skips changes before the loaded range", () => {
   // page it holds, so only the append joins the held window.
   expect(itemIds(next)).toEqual(["kept", "appended"]);
   expect(next.olderCursor).toBe("before-2");
+})
+
+// A delta names what changed since the held snapshot. The tab may have missed
+// the live frame for a row created after that snapshot, so the client does
+// not hold it yet; the delta is the only copy that will ever deliver it.
+test("an admitted delta adds a changes item the held model does not have", () => {
+  const held = outlineDeltaModel();
+  const response = {
+    ...historyRead(),
+    epoch: 2,
+    snapshot: { incarnation: "inc-1", length: 3 },
+    thread: testThread(),
+    deltaOnly: true,
+    changes: {
+      turns: [],
+      items: [
+        {
+          id: "arrived",
+          turnId: "turn_1",
+          type: "agentMessage",
+          text: "created after the held snapshot",
+          position: { entry: 3, item: 0 },
+          version: 3,
+        },
+      ],
+    },
+  } as ThreadReadResponse;
+  const next = applyReadResponse(held, response, 2000);
+  expect(itemIds(next)).toEqual(["kept", "arrived"]);
+  expect(itemById(next, "arrived").text).toBe("created after the held snapshot");
+});
+
+test("applyReadModel adds a delta changes item the held model does not have", () => {
+  const held = outlineDeltaModel();
+  const changes: ThreadReadResponse["changes"] = {
+    items: [
+      {
+        id: "arrived",
+        turnId: "turn_1",
+        type: "agentMessage",
+        text: "created after the held snapshot",
+        position: { entry: 3, item: 0 },
+        version: 3,
+      },
+    ],
+  };
+  const fresh = hydrateThread(
+    {
+      ...historyRead(),
+      epoch: 2,
+      snapshot: { incarnation: "inc-1", length: 3 },
+      thread: testThread(),
+      deltaOnly: true,
+      changes,
+    } as ThreadReadResponse,
+    "ref_t",
+    2000,
+  );
+  const after = applyReadModel(held, fresh, changes, undefined, { deltaOnly: true });
+  expect(after.turns[0]?.items.map((item) => item.id)).toEqual(["kept", "arrived"]);
 });
 
 test("a restarted daemon's newer boot applies even when its epoch restarts", () => {

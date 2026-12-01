@@ -5,7 +5,13 @@ import type {
   TranscriptDisplayConfigV1,
   TranscriptProjection,
 } from "@evener/appwire-client";
-import { configFingerprint, projectThread, scopedDisclosureId } from "@evener/appwire-client";
+import {
+  configFingerprint,
+  itemIsIdentityOnly,
+  itemTextPresence,
+  projectThread,
+  scopedDisclosureId,
+} from "@evener/appwire-client";
 import type { ReactNode, RefObject } from "react";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
@@ -87,8 +93,17 @@ const SCAFFOLD_SYSTEM_KINDS: ReadonlySet<string> = new Set([
   "memory-context",
 ]);
 
+// A restored outline row can record its missing body client-side instead of
+// on the wire: cache skeletons carry the omitted-text marker, and
+// identity-only rows carry nothing else. Both must hydrate like a row whose
+// read set bodyOmitted, or a cached transcript shows empty prose forever.
+function itemBodyOmitted(item: ItemModel): boolean {
+  if (item.bodyOmitted === true) return true;
+  return itemTextPresence(item) === "omitted" || itemIsIdentityOnly(item);
+}
+
 function disclosurelessHydrationItem(item: ItemModel): boolean {
-  if (item.bodyOmitted !== true) return false;
+  if (!itemBodyOmitted(item)) return false;
   if (item.type === "userMessage" || item.type === "agentMessage" || item.type === "steering") return true;
   return item.type === "systemMessage" && !SCAFFOLD_SYSTEM_KINDS.has(item.eventKind ?? "");
 }
@@ -501,9 +516,10 @@ export function TranscriptBody({
       const end = Math.min(rows.length - 1, to);
       for (let index = start; index <= end; index += 1) {
         const row = rows[index];
-        if (row?.kind !== "item") continue;
+        if (row === undefined) continue;
+        if (row.kind !== "item") continue;
         const item = row.item;
-        if (item.bodyOmitted !== true || hydrator.bodyFor(item) !== undefined) continue;
+        if (!itemBodyOmitted(item) || hydrator.bodyFor(item) !== undefined) continue;
         collect(item);
       }
     };

@@ -7,10 +7,10 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
-import { productionEntryTranscriptForTests, setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
-import { SessionEntryCache } from "./sessionEntryCache";
-import { holdNextWriteTransaction, nextRealTask } from "./testing/stalledIndexedDB";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
+import { nextRealTask } from "./testing/stalledIndexedDB";
 import {
   acquireBackgroundThread,
   installHydrationRetrySchedulerForTests,
@@ -20,19 +20,19 @@ import {
   threadsStore,
 } from "./threads";
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 const mutationStorages: MutationOutboxIndexedDB[] = [];
 const activityLeases: Array<ReturnType<typeof acquireThreadSubscription>> = [];
 
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `background-entry-owners-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 });
 
 afterEach(() => {
@@ -79,6 +79,7 @@ function waitForHydration(ref: string, count: number): Promise<void> {
 
 function connectCurrentClient(): FakeClient {
   const fake = new FakeClient("ready");
+  fake.scriptHandshake({ features: { historyOutlineV1: true, threadTurnsList: true } } as never);
   fake.on("thread/read", (params) => ({
     ...currentRead(params.ref ?? "local:one"),
     requestGeneration: params.requestGeneration,
@@ -157,15 +158,16 @@ describe("background thread claims", () => {
     // only a live overlay, and admission has lost no coverage. Unlike an
     // overflow-dropped empty model, this needs no recovery read on adoption.
     expect(resident?.history?.turns.flatMap((turn) => turn.items)).toEqual([]);
-    expect(productionEntryTranscriptForTests("local:one").repository?.getRecoveryStateForTesting()).toMatchObject({
-      cacheContinuityLost: false,
-    });
     expect(
       resident?.turns
         .flatMap((turn) => turn.items)
         .map((item) => item.text)
         .join(""),
     ).toContain("alpha");
+    // The background write is issued a task after its read publishes; let it
+    // land so adoption opens the warm cache rather than racing the write.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await settleEntryTranscriptForTests("local:one");
     const readsBeforeAdoption = fake.calls.filter((call) => call.method === "thread/read").length;
     const subscribedReads = membershipReads(fake);
     expect(subscribedReads).toBe(1);
@@ -177,9 +179,18 @@ describe("background thread claims", () => {
     // R45: adoption replaces the background projection with the canonical model.
     // This fixture prunes no substantive body, so only here do the values match.
     const adopted = threadsStore.getState().threads.get("local:one");
-    expect(adopted).toStrictEqual(resident);
+    // Adoption stamps its own read generation and frame time; every other
+    // field must still match the background projection.
+    expect({
+      ...adopted,
+      history: adopted?.history && {
+        ...adopted.history,
+        appliedGeneration: resident?.history?.appliedGeneration,
+        issuedGeneration: resident?.history?.issuedGeneration,
+      },
+      lastFrameAt: resident?.lastFrameAt,
+    }).toEqual(resident);
     expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(readsBeforeAdoption);
-    expect(adopted).toBe(productionEntryTranscriptForTests("local:one").repository?.getSnapshot());
     expect(membershipReads(fake)).toBe(subscribedReads);
 
     const ownerCalls = fake.calls.length;
@@ -554,102 +565,5 @@ describe("background thread claims", () => {
     }
     await expect(storage.getOutbox(clientMutationId)).resolves.toBeUndefined();
     expect(threadsStore.getState().threads.has("local:one")).toBe(false);
-  });
-
-  test("a new canonical claim during held final persistence keeps the model resident", async () => {
-    const fake = connectCurrentClient();
-    await cache.getClearEpoch();
-    const background = acquireBackgroundThread("local:one");
-    await background.ready;
-    fake.emitNotification(textDelta("local:one", "-persist-me"));
-    expect(threadsStore.getState().threads.get("local:one")?.overlay?.["stream:s1:agentMessage"]?.item.text).toBe(
-      "alpha-persist-me",
-    );
-    // A genuine fresh final read must report the text this source already emitted.
-    fake.on("thread/read", (params) => {
-      const source = currentRead(params.ref ?? "local:one");
-      return {
-        ...source,
-        requestGeneration: params.requestGeneration,
-        overlay: source.overlay?.map((slot) => ({ ...slot, item: { ...slot.item, text: "alpha-persist-me" } })),
-      };
-    });
-    await settleEntryTranscriptForTests("local:one");
-    const transaction = holdNextWriteTransaction([
-      "transcriptItems",
-      "transcriptTurns",
-      "transcriptCoverage",
-      "transcriptMeta",
-    ]);
-    try {
-      const release = background.release();
-      await transaction.reached;
-      expect(
-        fake.calls.filter(
-          (call) => call.method === "thread/read" && (call.params as { subscribe?: boolean }).subscribe === false,
-        ),
-      ).toHaveLength(1);
-      const replacement = acquireBackgroundThread("local:one");
-      await replacement.ready;
-      expect(unsubscriptions(fake)).toBe(0);
-      transaction.release();
-      await release;
-      expect(threadsStore.getState().threads.has("local:one")).toBe(true);
-      fake.emitNotification(textDelta("local:one", "-after-held-save"));
-      expect(
-        threadsStore
-          .getState()
-          .threads.get("local:one")
-          ?.turns.flatMap((turn) => turn.items)
-          .map((item) => item.text)
-          .join(""),
-      ).toContain("persist-me-after-held-save");
-      fake.on("thread/read", (params) => {
-        const source = currentRead(params.ref ?? "local:one");
-        return {
-          ...source,
-          requestGeneration: params.requestGeneration,
-          overlay: source.overlay?.map((slot) => ({
-            ...slot,
-            item: { ...slot.item, text: "alpha-persist-me-after-held-save" },
-          })),
-        };
-      });
-      await replacement.release();
-    } finally {
-      transaction.release();
-    }
-  });
-
-  test("a pane claim during held final persistence keeps actual wire membership", async () => {
-    const fake = connectCurrentClient();
-    await cache.getClearEpoch();
-    const background = acquireBackgroundThread("local:one");
-    await background.ready;
-    await settleEntryTranscriptForTests("local:one");
-    const transaction = holdNextWriteTransaction([
-      "transcriptItems",
-      "transcriptTurns",
-      "transcriptCoverage",
-      "transcriptMeta",
-    ]);
-    try {
-      const release = background.release();
-      await transaction.reached;
-      expect(
-        fake.calls.filter(
-          (call) => call.method === "thread/read" && (call.params as { subscribe?: boolean }).subscribe === false,
-        ),
-      ).toHaveLength(1);
-      await threadsStore.getState().ensureThread("local:one");
-      expect(unsubscriptions(fake)).toBe(0);
-      transaction.release();
-      await release;
-      expect(unsubscriptions(fake)).toBe(0);
-    } finally {
-      transaction.release();
-      await background.release();
-      threadsStore.getState().releaseThread("local:one");
-    }
   });
 });

@@ -10,21 +10,21 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { resetConnectionStoreForTests } from "./connection";
-import { productionEntryTranscriptForTests, setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
-import { SessionEntryCache } from "./sessionEntryCache";
+import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
 import { emitAtResponseCut, markResponseCut } from "./threadHydrationTestUtils";
 import { putThreadModel, resetThreadsStoreForTests, threadsStore } from "./threads";
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
-  cache = new SessionEntryCache({
+  cache = new IndexedDBTranscriptCachePort({
     indexedDB: new IDBFactory(),
     keyRange: IDBKeyRange,
     databaseName: `notification-routing-${crypto.randomUUID()}`,
   });
-  setProductionEntryCacheForTests(cache);
+  setTranscriptCachePortForTests(cache);
 });
 afterEach(() => {
   resetThreadsStoreForTests();
@@ -440,26 +440,8 @@ describe("notification routing index (ref / threadId fast path)", () => {
     const fake = connectFakeClient();
     fake.on("thread/read", (params) => readResponse((params as { ref: string }).ref, {}, params.requestGeneration));
     await threadsStore.getState().ensureThread("ref_a");
-    const repository = productionEntryTranscriptForTests("ref_a").repository;
-    expect(repository).toBeDefined();
-    if (!repository) throw new Error("ordinary acquisition published no repository");
-    const retire = vi.spyOn(repository, "retire");
     threadsStore.getState().releaseThread("ref_a");
-    // R36: the finite final owner retains the indexed model at this same boundary.
-    expect(threadsStore.getState().threads.has("ref_a")).toBe(true);
-    expect(retire).toHaveBeenCalledTimes(1);
-
-    // R36: routing remains live until retirement settles, not just until pane release.
-    const before = threadsStore.getState().threads;
-    fake.emitNotification({
-      method: "thread/status/changed",
-      params: { threadId: "thr_ref_a", ref: "ref_a", status: { type: "active" } },
-    });
-    expect(threadsStore.getState().threads).not.toBe(before);
-    expect(threadsStore.getState().threads.get("ref_a")?.status).toEqual({ type: "active" });
-
-    // Actual terminal retirement removes and de-indexes the released model.
-    expect(await retire.mock.results[0]?.value).toEqual({ kind: "saved" });
+    // v5: the last release retires the indexed model synchronously.
     expect(threadsStore.getState().threads.has("ref_a")).toBe(false);
     const afterRetirement = threadsStore.getState().threads;
     fake.emitNotification({

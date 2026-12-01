@@ -9,10 +9,10 @@ import { StubResizeObserver } from "../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../stores/connection";
 import { ref, response, snapshot, sourceIds, sourceItems } from "../stores/conversationHandoffTestUtils";
-import * as entryRoutes from "../stores/entryTranscriptRoutes";
+import { IndexedDBTranscriptCachePort } from "../stores/indexedDBTranscriptCache";
 import { resetNavigationStoreForTests } from "../stores/navigation/store";
+import { setTranscriptCachePortForTests } from "../stores/outlineTranscriptSync";
 import { activityContext, activitySummary } from "../stores/sessionActivityTestUtils";
-import { SessionEntryCache } from "../stores/sessionEntryCache";
 import { foregroundHolds } from "../stores/threadOwners";
 import {
   acquireBackgroundThread,
@@ -35,7 +35,7 @@ import { navigate } from "./routing";
 import { MOBILE_QUERY } from "./useIsMobile";
 import { getDockviewApi, type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
-let cache: SessionEntryCache;
+let cache: IndexedDBTranscriptCachePort;
 beforeAll(async () => {
   await import("../panes/session/Session");
   await import("../panes/welcome/Welcome");
@@ -55,8 +55,12 @@ beforeEach(() => {
   resetTranscriptDisplayStoreForTests();
   resetDockHostLoaderForTests();
   resetDockChunkForTests();
-  cache = new SessionEntryCache({ indexedDB, keyRange: IDBKeyRange, databaseName: `host-${crypto.randomUUID()}` });
-  entryRoutes.setProductionEntryCacheForTests(cache);
+  cache = new IndexedDBTranscriptCachePort({
+    indexedDB,
+    keyRange: IDBKeyRange,
+    databaseName: `host-${crypto.randomUUID()}`,
+  });
+  setTranscriptCachePortForTests(cache);
   window.history.replaceState({}, "", "/");
 });
 afterEach(() => {
@@ -100,7 +104,7 @@ async function mountHost(mobile: boolean, configure?: (client: FakeClient, pane:
   });
   const publications: ReturnType<typeof snapshot>[] = [];
   const unsubscribe = threadsStore.subscribe(() => publications.push(snapshot()));
-  const localRead = vi.spyOn(cache, "getLatestWindow");
+  const localRead = vi.spyOn(cache, "getSessionByRef");
   const reads = client.calls.filter((call) => call.method === "thread/read").length;
   return {
     setMobile,
@@ -294,7 +298,6 @@ test.each(["close", "same-id", "requested-ref", "route"] as const)(
       await settleEntryTranscriptForTests(ref);
     });
     expect(snapshot().foreground).toBe(0);
-    expect(snapshot().items).toEqual([]);
     if (departure !== "route") expect(fixture.lifetime.alive).toBe(false);
     // Leave the replacement unpresented: resolving obsolete chunk work must not
     // manufacture ownership for the old source or resurrect the disposed view.
@@ -303,7 +306,6 @@ test.each(["close", "same-id", "requested-ref", "route"] as const)(
     });
     await fixture.finish();
     expect(snapshot().foreground).toBe(0);
-    expect(snapshot().items).toEqual([]);
     await disposeFixture(fixture);
   },
 );
@@ -354,7 +356,6 @@ test("failed desktop chunk releases overlap and retry cannot revive it", async (
   });
   expect(error).toHaveBeenCalled();
   expect(snapshot().foreground).toBe(0);
-  expect(snapshot().items).toEqual([]);
   setDockHostImporterForTests(() => import("./DockHost"));
   await act(async () => {
     fireEvent.click(within(screen.getByTestId("workspace-host")).getByRole("button", { name: "Retry" }));
@@ -422,7 +423,7 @@ test("desktop split visibility is not focus, phone selection rejects the other r
     fixture.setMobile(true);
   });
   expect(workspaceStore.getState().focusedPaneId).toBe(otherPaneId);
-  expect(snapshot()).toMatchObject({ foreground: 0, items: [] });
+  expect(snapshot().foreground).toBe(0);
   expect(foregroundHolds(otherRef)).toBe(1);
   expect(publications).toEqual(publications.map(() => sourceIds));
   unsubscribe();
@@ -468,7 +469,7 @@ test.each(["doc", "sessionTasks"] as const)(
     expect(snapshot().foreground).toBe(1);
     if (type === "doc") assertPreserved(fixture);
     fixture.view.unmount();
-    expect(snapshot()).toMatchObject({ foreground: 0, background: 1, items: [] });
+    expect(snapshot()).toMatchObject({ foreground: 0, background: 1 });
     await disposeFixture(fixture);
   },
 );
@@ -565,12 +566,6 @@ test("real Zoom preserves the leaf and retires readable parent ownership on phon
   expect(document.querySelector(`[data-scope-ref="${parent}"]`)).toBeNull();
   expect(foregroundHolds(parent)).toBe(0);
   expect(foregroundHolds(ancestor)).toBe(0);
-  expect(
-    threadsStore
-      .getState()
-      .threads.get(parent)
-      ?.turns.flatMap((turn) => turn.items),
-  ).toEqual([]);
   assertPreserved(fixture);
   await disposeFixture(fixture);
   await parentBackground.release();

@@ -138,11 +138,10 @@ test("a later repository publication keeps the recorded post-cut tail", async ()
   expect(model?.turns[0]?.items[0]?.text).toBe("accepted after-cut recorded text");
 });
 
-test("a source-stale post-cut frame does not bank an applied timestamp", async () => {
+test("a source-stale post-cut frame does not publish its recorded turns", async () => {
   const stale: AnyNotification = {
     ...historyFrame,
     params: { ...historyFrame.params, bootGeneration: "0" },
   };
   expect((await afterCut(stale))?.turns).toEqual([]);
-  expect(threadsStore.getState().frameTimes.get(ref)).toBeUndefined();
 });

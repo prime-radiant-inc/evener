@@ -876,6 +876,9 @@ export function pruneBackgroundHistoryBodies<M extends ThreadModel>(model: M): T
             turnId: item.turnId,
             type: item.type,
             text: "",
+            // The body is absent, so the row must hydrate like any other
+            // omitted body before its text can be shown.
+            bodyOmitted: true,
             // Pending-question owners still need resolution boundaries when
             // the body is absent, including the non-resolving human-note case.
             ...(item.type === "steering" && item.source !== undefined ? { source: item.source } : {}),
@@ -1690,11 +1693,13 @@ export function applyReadModel<M extends ThreadModel>(
   } else if (disposition === "delta-merge") {
     // A delta names only what changed: held rows stay, minus the previous
     // read's ephemeral flush rows the next read re-delivers. The delta's
-    // window is not a page range and says nothing about older history.
+    // window is not a page range and says nothing about older history. Its
+    // changes are the only copy of a row the tab missed live, so they add
+    // rows the held model lacks instead of refreshing held rows alone.
     turns = withoutEphemeralFlushRows(held.turns);
     if (changes) {
       const imageSessionRoute = imageSessionRouteForSession(fresh.imageSessionId ?? fresh.threadId);
-      turns = mergeHistory(turns, wireFragment(changes.turns, changes.items, imageSessionRoute), true, false);
+      turns = mergeHistory(turns, wireFragment(changes.turns, changes.items, imageSessionRoute), false, false);
     }
     olderCursor = model.olderCursor;
     olderFrontier = olderFrontierOf(model);

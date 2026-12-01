@@ -125,6 +125,8 @@ export function outlineRow(cacheKey: string, item: CachedOutlineItem): Transcrip
     posItem: item.position.item,
     posSub: item.position.sub ?? 0,
     version: item.version,
+    ...(item.textOmitted === true ? { textOmitted: true } : {}),
+    ...(item.identityOnly === true ? { identityOnly: true } : {}),
     item: item.item,
   };
 }
