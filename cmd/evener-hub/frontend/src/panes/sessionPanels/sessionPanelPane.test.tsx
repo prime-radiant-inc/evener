@@ -222,17 +222,23 @@ test("Details owns a clock after hydration", () => {
   expect(screen.getByTestId("session-details-work-time").textContent).toContain(`${1 + WORK_TICK_MS / 1000}s`);
 });
 
-test("Details resolves a local session's branch for its branch row", async () => {
+test("Details resolves a local session's repo and branch for its workspace rows", async () => {
   const fake = connectFakeClient();
-  fake.on("evener/git/head", () => ({ head: "trunk" }));
+  fake.on("evener/git/head", ({ includeOrigin }) => ({
+    head: "trunk",
+    originUrl: includeOrigin ? "https://github.com/team/source.git" : undefined,
+  }));
   const model = testModel({ ref: "local:ref_branch", cwd: "/tmp/project" });
   seedModel(model);
 
   render(panel({ params: { ref: model.ref }, paneId: "panel-branch", focused: true, kind: "details" }, fake));
 
   expect((await screen.findByTestId("session-details-branch")).textContent).toContain("trunk");
-  // Branch-only caller, like the About tab: the cwd is sent and origin is not asked for.
-  expect(fake.calls.find((call) => call.method === "evener/git/head")?.params).toEqual({ cwd: "/tmp/project" });
+  expect(screen.getByTestId("session-details-repo").textContent).toBe("team/source");
+  expect(fake.calls.find((call) => call.method === "evener/git/head")?.params).toEqual({
+    cwd: "/tmp/project",
+    includeOrigin: true,
+  });
 });
 
 test("retains Details rendering and the current clock value across a pane remount", () => {

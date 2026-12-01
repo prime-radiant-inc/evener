@@ -116,8 +116,10 @@ func hubHostAttach(ctx context.Context, cfg hubcore.WebConfig, sources *appsourc
 	// Ensure-backed dial: a remote-originated request (it arrived over a peer
 	// hub's attach bridge) may not make this hub attach a host, which would
 	// bypass the depth-1 topology cap (component 07, §"Host-routing origin
-	// guard").
-	client, err := dialRemoteHost(ctx, cfg, name)
+	// guard"). Explicit Connect marks its context so a never-seen host with
+	// OpenSSH's default host-key policy can be enrolled on first contact while
+	// read-only discovery callers keep strict checking.
+	client, err := dialRemoteHost(sshconn.WithAcceptNewHostKey(ctx), cfg, name)
 	if err != nil {
 		// A caller cancellation or deadline is the caller's own context ending,
 		// not host unavailability, so it stays raw before the classifier runs —

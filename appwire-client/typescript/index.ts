@@ -400,7 +400,8 @@ export {
 } from "./hostMutations";
 export type { HostDependentDiscoveryMethod } from "./hostRouting";
 export { HOST_DEPENDENT_DISCOVERY_METHODS, hostRequest, isLocalHost, LOCAL_HOST, normalizeHost } from "./hostRouting";
-export { housekeepingAction, noteLeft } from "./housekeepingSteps";
+export type { AgentNoteBody } from "./housekeepingSteps";
+export { agentNoteBody, housekeepingAction, noteLeft } from "./housekeepingSteps";
 export type { HubOverviewClient, HubOverviewListener, HubOverviewState, HubOverviewStore } from "./hubOverview";
 export { createHubOverviewStore } from "./hubOverview";
 export type {
@@ -869,10 +870,14 @@ export {
   clipJobID,
   formatByteCount,
   formatToolDuration,
+  intentTextOf,
+  leftoverArgs,
   lineCount,
   parseArgs,
   parseJSONObject,
+  statedIntentOf,
   str,
+  TOOL_BODY_MAX_CHARS,
   tailFold,
   tailFoldNote,
   tailSlice,
@@ -933,6 +938,31 @@ export {
   threadModelFromCache,
   threadModelFromCurrentState,
 } from "./transcriptCache";
+export type {
+  AppliedOutlineWrite,
+  BodyWritePlan,
+  BodyWritePlanInput,
+  EvictionBody,
+  EvictionPlan,
+  EvictionPlanInput,
+  EvictionSession,
+  OutlineWritePlan,
+  OutlineWritePlanInput,
+  TranscriptOutlineRow,
+  TranscriptTurnRow,
+} from "./transcriptCachePlanners";
+export {
+  compareOutlineRows,
+  outlineRow,
+  planBodyWrite,
+  planEviction,
+  planOutlineWrite,
+  positionKey,
+  transcriptCacheFence,
+  transcriptCacheKey,
+  transcriptFenceHolds,
+  turnRow,
+} from "./transcriptCachePlanners";
 // TranscriptDisplayConfig (an unused alias of TranscriptDisplayConfigV1) is
 // deliberately absent: the root publishes the wire type of that name from
 // types.gen, which it would shadow.
@@ -1039,6 +1069,7 @@ export {
   joinedReasoningParagraphs,
   markItemIdentityOnly,
   markItemTextOmitted,
+  wireItemToModel,
 } from "./transcriptItems";
 export type {
   ProjectedAnchor,

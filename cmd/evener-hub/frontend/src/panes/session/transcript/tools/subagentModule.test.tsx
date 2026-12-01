@@ -9,7 +9,13 @@ import visuallyHiddenStyles from "../../../../widgets/visuallyhidden/visuallyhid
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
 import { seedCurrentDelegate } from "./currentDelegate.testFixture";
-import { classifyJobStatus, delegateOutputHasCard, resolveRowKey, rowFromDelegateItem } from "./subagentModule";
+import {
+  classifyJobStatus,
+  delegateOutputHasCard,
+  deriveQuotes,
+  resolveRowKey,
+  rowFromDelegateItem,
+} from "./subagentModule";
 import { resetSubagentModuleStoreForTests } from "./subagentModuleStore";
 import "./subagentModule";
 import type { EvenerDelegateInfo } from "@evener/appwire-client";
@@ -1683,4 +1689,57 @@ test("the delegate card watches the projection's controller-qualified child ref"
   expect(
     fake.calls.filter((call) => call.method === "thread/read").map((call) => (call.params as { ref: string }).ref),
   ).toEqual(["host:child"]);
+});
+
+test("rowFromDelegateItem mounts a card from outlineMeta.delegate when output is stripped", () => {
+  const item = {
+    id: "delegate_item",
+    turnId: "turn_1",
+    type: "commandExecution",
+    toolName: "delegate",
+    text: "",
+    callId: "call_1",
+    bodyOmitted: true,
+    outlineMeta: {
+      delegate: {
+        delegateId: "dlg_outlined",
+        transcriptRef: "host:child",
+        status: "completed",
+        reason: "goal_met",
+        promptPreview: "do the thing",
+      },
+    },
+  } as unknown as ItemModel;
+
+  const projected = rowFromDelegateItem(item);
+  expect(projected?.row.delegateId).toBe("dlg_outlined");
+  expect(projected?.row.transcriptRef).toBe("host:child");
+  expect(projected?.row.receiptStatus).toBe("completed");
+  expect(projected?.rowKey).toBe(resolveRowKey("dlg_outlined", "call_1"));
+});
+
+test("deriveQuotes reads outlineMeta.firstSubstantiveLine for a stripped agent message", () => {
+  const item = {
+    id: "quoted",
+    turnId: "turn_1",
+    type: "agentMessage",
+    text: "",
+    bodyOmitted: true,
+    outlineMeta: { firstSubstantiveLine: "Did the thing" },
+  } as unknown as ItemModel;
+
+  expect(deriveQuotes([item])).toEqual([{ id: "quoted", text: "Did the thing", msg: true }]);
+});
+
+test("deriveQuotes falls back to outlineMeta.firstSubstantiveLine when the preview is only headings", () => {
+  const item = {
+    id: "quoted_heading",
+    turnId: "turn_1",
+    type: "agentMessage",
+    text: "## Summary\n### Details",
+    bodyOmitted: true,
+    outlineMeta: { firstSubstantiveLine: "Did the thing" },
+  } as unknown as ItemModel;
+
+  expect(deriveQuotes([item])).toEqual([{ id: "quoted_heading", text: "Did the thing", msg: true }]);
 });

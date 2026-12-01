@@ -43,6 +43,14 @@ const OUTLINE_ITEM_STORE = "outlineItems";
 const TURN_STORE = "turns";
 const ITEM_BODY_STORE = "itemBodies";
 
+interface IndexedEvictionSession extends EvictionSession<string> {
+  readonly cacheKey: string;
+}
+
+interface IndexedEvictionBody extends EvictionBody<string> {
+  readonly cacheKey: string;
+}
+
 const TRANSCRIPT_CACHE_STORES = [
   CACHE_STATE_STORE,
   REF_GENERATION_STORE,
@@ -313,18 +321,20 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     maxBytes: number,
     now: number,
     replaced: readonly string[] = [],
-  ): Promise<EvictionPlan> {
+  ): Promise<EvictionPlan<IndexedEvictionSession, IndexedEvictionBody>> {
     const metaStore = transaction.objectStore(SESSION_META_STORE);
     const bodyStore = transaction.objectStore(ITEM_BODY_STORE);
     const metaRows = (await requestResult(metaStore.getAll())) as CachedSessionMeta[];
     const bodyRows = (await requestResult(bodyStore.getAll())) as TranscriptBodyRow[];
-    const sessions: EvictionSession[] = metaRows.map((meta) => ({
+    const sessions: IndexedEvictionSession[] = metaRows.map((meta) => ({
+      key: meta.cacheKey,
       cacheKey: meta.cacheKey,
       outlineBytes: meta.outlineBytes,
       bodyBytes: meta.bodyBytes,
       accessedAt: meta.accessedAt,
     }));
-    const bodies: EvictionBody[] = bodyRows.map((row) => ({
+    const bodies: IndexedEvictionBody[] = bodyRows.map((row) => ({
+      key: row.cacheKey,
       cacheKey: row.cacheKey,
       transcriptKey: row.transcriptKey,
       encodedBytes: row.encodedBytes,
@@ -333,17 +343,17 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     const plan = planEviction({
       sessions,
       bodies,
-      activeCacheKey,
+      activeKey: activeCacheKey,
       incomingBytes,
       maxBytes,
       ttlMs: this.#ttlMs,
       now,
-      replacedBodies: replaced.map((transcriptKey) => ({ cacheKey: activeCacheKey, transcriptKey })),
+      replacedBodies: replaced.map((transcriptKey) => ({ key: activeCacheKey, transcriptKey })),
     });
     for (const row of plan.deleteBodies) {
       await requestResult(bodyStore.delete([row.cacheKey, row.transcriptKey]));
     }
-    for (const cacheKey of plan.deleteSessions) await this.#deleteSessionRows(transaction, cacheKey);
+    for (const session of plan.deleteSessions) await this.#deleteSessionRows(transaction, session.cacheKey);
     const byKey = new Map<string, CachedSessionMeta>();
     for (const meta of metaRows) byKey.set(meta.cacheKey, meta);
     for (const [cacheKey, bodyBytes] of plan.bodyBytes) {

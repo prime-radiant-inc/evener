@@ -1,4 +1,9 @@
-import type { NavigationManifest, NavigationSessionSummary } from "@evener/appwire-client";
+import type {
+  NavigationInvalidationTarget,
+  NavigationManifest,
+  NavigationProjectSummary,
+  NavigationSessionSummary,
+} from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, manifest, wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { navigationInvalidatedNotification } from "@evener/appwire-client/testing/notifications";
@@ -64,11 +69,20 @@ function session(id: string, overrides: Partial<NavigationSessionSummary> = {}):
 // page with nothing remaining.
 type NeedsYouPage = { sessions: NavigationSessionSummary[]; remaining: number; fail?: boolean };
 type NeedsYouPages = ReadonlyMap<number, NeedsYouPage>;
+// A project's and a pin section's rows, served from the same hub copy the
+// bands read, so one session can appear under every placement at once.
+type ProjectFixture = { summary: NavigationProjectSummary; sessions: NavigationSessionSummary[] };
+type PinSectionFixture = { id: string; name: string; sessions: NavigationSessionSummary[] };
+// Every resource kind this harness waits to settle: the manifest's sections,
+// and the catalogs, projects and pin sections a placement fixture adds.
+const TRACKED_RESOURCES: ReadonlySet<string> = new Set(["section", "catalog", "project", "pin_catalog", "pin_section"]);
 async function mountRail(
   initial: {
     live: NavigationSessionSummary[];
     needsYou?: NavigationSessionSummary[];
     sources?: NavigationManifest["sources"];
+    project?: ProjectFixture;
+    pinSection?: PinSectionFixture;
   },
   props: RailProps = {},
   // The phone renders the rail inside the Sessions drawer, itself a modal.
@@ -76,6 +90,8 @@ async function mountRail(
   needsYouPages?: NeedsYouPages,
 ) {
   const hub = { live: initial.live, needsYou: initial.needsYou ?? [] };
+  const project = initial.project;
+  const pinSection = initial.pinSection;
   let revision = 1;
   const client = new FakeClient("ready");
   client.on("evener/navigation/read", (params) => {
@@ -91,7 +107,12 @@ async function mountRail(
               ? [...needsYouPages.values()].reduce((total, page) => total + page.sessions.length, 0)
               : hub.needsYou.length,
           },
-          pin_sections: { count: 0 },
+          pin_sections: { count: pinSection ? 1 : 0 },
+        },
+        catalogs: {
+          projects: { count: project ? 1 : 0 },
+          archived_projects: { count: 0 },
+          test_runs: { count: 0 },
         },
       });
     } else if (params.resource === "section") {
@@ -101,9 +122,24 @@ async function mountRail(
         ? { sessions: page.sessions, remaining: page.remaining }
         : { sessions: params.section === "live" ? hub.live : hub.needsYou, remaining: 0 };
     } else if (params.resource === "catalog") {
-      data = { projects: [], remaining: 0 };
+      data = { projects: project ? [project.summary] : [], remaining: 0 };
+    } else if (params.resource === "project" && project) {
+      data = {
+        key: project.summary.key,
+        current: { sessions: project.sessions, remaining: 0 },
+        recent: { sessions: [], remaining: 0 },
+        archived: { sessions: [], remaining: 0 },
+        truncated: false,
+      };
     } else if (params.resource === "pin_catalog") {
-      data = { pin_sections: [], remaining: 0 };
+      data = {
+        pin_sections: pinSection
+          ? [{ id: pinSection.id, name: pinSection.name, count: pinSection.sessions.length }]
+          : [],
+        remaining: 0,
+      };
+    } else if (params.resource === "pin_section" && pinSection && params.sectionId === pinSection.id) {
+      data = { sessions: pinSection.sessions, remaining: 0 };
     } else {
       throw new Error(`Unexpected live-bands resource: ${params.resource}`);
     }
@@ -120,27 +156,38 @@ async function mountRail(
     await waitFor(() => {
       const state = navigationStore.getState();
       expect(state.manifest?.loadedRevision).toBe(revision);
-      // A section the manifest counts empty is never read at all, and a
-      // paged one holds more than its first page: every loaded page counts.
+      // A section, catalog or project the manifest counts empty is never read
+      // at all, and a paged one holds more than its first page: every loaded
+      // page counts.
       for (const resource of state.resources.values()) {
-        if (resource.key.kind !== "section") continue;
+        if (!TRACKED_RESOURCES.has(resource.key.kind)) continue;
         expect(resource.loadedRevision).toBe(revision);
         expect(resource.loading).toBe(false);
       }
     });
   };
   const announce = async () => {
+    const targets: NavigationInvalidationTarget[] = [
+      { kind: "manifest", revision },
+      { kind: "section", section: "live", revision },
+      { kind: "section", section: "needs_you", revision },
+    ];
+    if (project) {
+      targets.push(
+        { kind: "catalog", catalog: "projects", revision },
+        { kind: "project", projectKey: project.summary.key, revision },
+      );
+    }
+    if (pinSection) {
+      targets.push({ kind: "pin_catalog", revision }, { kind: "pin_section", sectionId: pinSection.id, revision });
+    }
     await act(async () => {
       revision++;
       client.emitNotification(
         navigationInvalidatedNotification({
           generationId: "generation_test",
           sequence: revision - 1,
-          targets: [
-            { kind: "manifest", revision },
-            { kind: "section", section: "live", revision },
-            { kind: "section", section: "needs_you", revision },
-          ],
+          targets,
         }),
       );
     });
@@ -191,6 +238,11 @@ function rowFor(ref: string): HTMLElement {
   const row = document.querySelector<HTMLElement>(`[data-session-ref="${ref}"]`);
   if (!row) throw new Error(`${ref} has not rendered`);
   return row;
+}
+// One session renders in every placement the rail composes, so a ref can name
+// several rows at once.
+function rowsFor(ref: string): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(`[data-session-ref="${ref}"]`)];
 }
 // A row's second line and the words it reaches the reader with.
 function whyFor(ref: string): HTMLElement {
@@ -555,16 +607,29 @@ test("a needs-you row from a later page stays in the band across a refresh and a
 test("an unread session marks its row, and reading it clears the mark without leaving Needs you", async () => {
   const unreadTurn = "2026-11-22T04:00:00.000Z";
   const readTurn = "2026-11-22T03:00:00.000Z";
-  const { hub, announce } = await mountRail({
-    live: [
-      session("new", { state: "awaiting", ask_pending: true, turn_ended_at: unreadTurn, unseen: true }),
-      session("read", { state: "awaiting", ask_pending: true, turn_ended_at: readTurn }),
-    ],
+  // The same unread session reaches the reader in every placement the rail
+  // composes: the Live band, a project's children and a pin section. One
+  // shared rule must mark all three, or a placement has its own idea of unread.
+  const newSession = session("new", {
+    state: "awaiting",
+    ask_pending: true,
+    turn_ended_at: unreadTurn,
+    unseen: true,
   });
+  const readSession = session("read", { state: "awaiting", ask_pending: true, turn_ended_at: readTurn });
+  const project = {
+    summary: { key: "p1", name: "Pinned project", session_count: 1, default_expanded: true },
+    sessions: [newSession],
+  };
+  const pinSection = { id: "pins", name: "Pinned", sessions: [newSession] };
+  const { hub, announce } = await mountRail({ live: [newSession, readSession], project, pinSection });
 
   // Two sessions that need a person; only one has a reply the browser has not read.
-  expect(within(rowFor("local:new")).getByTestId("rail-row-unread")).toBeTruthy();
-  expect(within(rowFor("local:read")).queryByTestId("rail-row-unread")).toBeNull();
+  const titlesFor = (ref: string) => rowsFor(ref).map((row) => within(row).getByTestId("rail-row-title"));
+  const unreadFlags = (ref: string) => titlesFor(ref).map((title) => title.hasAttribute("data-unread"));
+  await waitFor(() => expect(rowsFor("local:new")).toHaveLength(3));
+  expect(unreadFlags("local:new")).toEqual([true, true, true]);
+  expect(titlesFor("local:read")[0]?.hasAttribute("data-unread")).toBe(false);
 
   // Opening the session records its read mark at once, before the hub's rows
   // catch up. The needs-you band does not move: reading is not answering.
@@ -572,12 +637,16 @@ test("an unread session marks its row, and reading it clears the mark without le
   if (unread === undefined || unread.turn_ended_at === undefined) throw new Error("fixture row lost its turn end");
   const seenThrough = Date.parse(unread.turn_ended_at);
   act(() => sessionReadProgress.markRead(unread, seenThrough));
-  await waitFor(() => expect(within(rowFor("local:new")).queryByTestId("rail-row-unread")).toBeNull());
+  await waitFor(() => expect(unreadFlags("local:new")).toEqual([false, false, false]));
   expect(rowsOf("needsYou")).toContain("local:new");
 
-  // The hub's next build carries the mark.
+  // The hub's next build carries the mark, and every placement keeps reading
+  // the cleared state once the fresh copies land.
   hub.live[0] = { ...unread, unseen: false };
+  project.sessions[0] = hub.live[0];
+  pinSection.sessions[0] = hub.live[0];
   await announce();
-  expect(within(rowFor("local:new")).queryByTestId("rail-row-unread")).toBeNull();
+  expect(rowsFor("local:new")).toHaveLength(3);
+  expect(unreadFlags("local:new")).toEqual([false, false, false]);
   expect(rowsOf("needsYou")).toContain("local:new");
 });

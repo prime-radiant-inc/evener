@@ -53,3 +53,9 @@ func UpgradeChannel() string {
 	}
 	return "release"
 }
+
+// ChannelAllowsTipMove reports whether channel publishes mutable tips that may
+// advance past the controller's own build commit.
+func ChannelAllowsTipMove(channel string) bool {
+	return channel == "snapshot"
+}

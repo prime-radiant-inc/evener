@@ -911,6 +911,14 @@ type Session struct {
 	// accepted. Unlike comm it survives the next input's reset, so a drain
 	// can restore the report that input erased.
 	latestReport communicateResult
+	// runProse is this generation's own prose signal: set when an assistant
+	// turn carrying text is appended, taken back when a reply Stop hook vetoes
+	// that turn. Guarded by s.mu.
+	runProse bool
+	// proseBeforeTurn is what runProse was before the appended assistant turn
+	// added its text, so a veto takes back only the turn it discarded and not
+	// commentary from an earlier round of the same generation. Guarded by s.mu.
+	proseBeforeTurn bool
 	// restBeforeInput is the resting state the session had when the current
 	// input started, read only by finishNotificationNoop: a notification wake
 	// that turns out to have nothing to deliver runs no turn, so it settles
@@ -3171,6 +3179,32 @@ func (s *Session) communicatedUnblockedLocked() bool {
 	return s.comm.isUnblocked()
 }
 
+// hasSettledReport reports whether this session has settled a terminal
+// communicate at any point, which is what a generation that continues a
+// stopped delegate inherits.
+func (s *Session) hasSettledReport() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.latestReport.hasAccepted()
+}
+
+// beginProseTracking starts a generation's prose signal at "said nothing".
+func (s *Session) beginProseTracking() {
+	s.mu.Lock()
+	s.runProse = false
+	s.proseBeforeTurn = false
+	s.mu.Unlock()
+}
+
+// spokeInRun reports whether this generation produced assistant prose a reply
+// Stop hook did not veto. It is run-local rather than read from the transcript:
+// automatic compaction can shorten history below the generation's entry length.
+func (s *Session) spokeInRun() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runProse
+}
+
 func (s *Session) communicatedUnblocked() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3218,6 +3252,13 @@ func (s *Session) clearQuietBoundaryForBatchStop() {
 func (s *Session) blockStopBoundary() {
 	s.mu.Lock()
 	if s.comm.hasAccepted() {
+		// The first block discards the draft it rejects, taking that draft's
+		// prose with it. A later block of the same held reply reviews the
+		// draft already taken back, so commentary written beside the retry is
+		// prose the hook has not seen.
+		if s.comm.phase != commBoundaryStopBlocked {
+			s.runProse = s.proseBeforeTurn
+		}
 		s.comm.phase = commBoundaryStopBlocked
 	}
 	s.mu.Unlock()
@@ -4109,6 +4150,10 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 			func() error { return s.writeTranscriptDeferredLocked(t) },
 			func() {
 				s.history = append(s.history, t)
+				s.proseBeforeTurn = s.runProse
+				if t.Message.Text() != "" {
+					s.runProse = true
+				}
 				// The round's entry is recorded: the next model call is a new
 				// round (a pause_turn continuation, a bare-text retry, the next
 				// tool round).

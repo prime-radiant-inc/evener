@@ -1,8 +1,10 @@
+import { clip, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
+import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import type { ReactTestInstance } from "react-test-renderer";
 import { act } from "react-test-renderer";
-import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { describe, expect, it, vi } from "vitest";
 import { render, textOf } from "../renderNative.testkit";
+import { activityDetail } from "../projectedRows";
 import type { RunStep } from "../timeline";
 import { stepEvidence } from "./evidence";
 import { StepEvidence } from "./StepEvidence";
@@ -190,6 +192,141 @@ describe("a write and an error", () => {
 			lineHeight: 20,
 		});
 		expect(byText(tree.root, "Exit 1")?.props.style).toMatchObject({ color: INK_LOW });
+	});
+});
+
+// The note a notes_agent_set call left is what its body paints, its line
+// breaks kept, drawn from the row the projection builds (evidence.ts, then
+// this renderer). A result-only row - the call's arguments not retained -
+// still shows what the note now says, from the stored note its result carried.
+describe("the agent's note", () => {
+	it("paints the stored note's own line breaks, not its arguments or confirmation", () => {
+		const note = "Mission: fix the importer.\nNow: checking the exporter.\nNext: report back.";
+		const detail = activityDetail({
+			id: "note-1",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			output: "Agent note recorded.",
+			raw: { agentNote: note },
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const painted = texts(tree.root).map(textOf);
+		expect(painted).toContain(note);
+		expect(painted.join("\n")).not.toContain("Agent note recorded.");
+		expect(painted.join("\n")).not.toContain('"note"');
+	});
+
+	it("paints a set note's own text and line breaks, not the raw arguments", () => {
+		const note = "Mission: ship the note body.\nNow: drawing it.\nNext: hand it to the web.";
+		const detail = activityDetail({
+			id: "note-2",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			argumentsJSON: JSON.stringify({ note }),
+			output: "Agent note recorded.",
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const painted = texts(tree.root).map(textOf);
+		expect(painted).toContain(note);
+		expect(painted.join("\n")).not.toContain("Agent note recorded.");
+		expect(painted.join("\n")).not.toContain("{");
+	});
+
+	it("paints a differing intent and the arguments the note body does not consume", () => {
+		const note = "Mission: fix the importer.\nNow: checking the exporter.";
+		const intent = "Because the two row counts disagree.";
+		const detail = activityDetail({
+			id: "note-3",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			description: "Row words.",
+			argumentsJSON: JSON.stringify({ note, intent, extra: "leftover-value" }),
+			output: "Agent note recorded.",
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const painted = texts(tree.root).map(textOf);
+		expect(painted).toContain(note);
+		// The body paints, in the web body's order, a differing intent as
+		// markdown, the note, and the arguments neither consumes. The intent
+		// reaches the markdown view as it was written, because the row's line
+		// says something else.
+		expect(stepEvidence(noted).map((item) => item.kind)).toEqual(["markdown", "agentNote", "json"]);
+		expect(tree.root.findAll((node) => node.props.markdown === intent)).not.toHaveLength(0);
+		expect(painted.join("\n")).toContain("leftover-value");
+		expect(painted.join("\n")).not.toContain("Agent note recorded.");
+	});
+
+	it("paints no intent or additional arguments for a result-only row", () => {
+		const note = "Mission: the call's arguments are on an earlier page.";
+		const detail = activityDetail({
+			id: "note-4",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			description: "Row words.",
+			output: "Agent note recorded.",
+			raw: { agentNote: note },
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		expect(texts(tree.root).map(textOf)).toContain(note);
+		expect(stepEvidence(noted).map((item) => item.kind)).toEqual(["agentNote"]);
+	});
+
+	// A stored note is normalized to the server's 1,000-rune ceiling
+	// (agent/session_notes.go's sessionNoteMaxRunes), but a settled result that
+	// carried no state - a transcript from a daemon that predates it - falls back
+	// to the call's own `note` argument (housekeepingSteps.ts's noteLeft), which
+	// nothing bounds, and the web body clips that fallback too. The row must not
+	// paint the argument's whole text on the phone.
+	it("clips a note longer than the shared body budget, as the web body does", () => {
+		const note = "x".repeat(TOOL_BODY_MAX_CHARS + 10);
+		const detail = activityDetail({
+			id: "note-5",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			argumentsJSON: JSON.stringify({ note }),
+			output: "Agent note recorded.",
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const painted = texts(tree.root).map(textOf);
+		expect(painted).not.toContain(note);
+		expect(painted).toContain(clip(note, TOOL_BODY_MAX_CHARS));
+	});
+
+	// The same row's differing intent is the web body's other clipped field
+	// (notesTools.tsx clips its Intent markdown at the same budget), so a long
+	// intent must not paint an unbounded block under the note.
+	it("clips a differing intent longer than the shared body budget, as the web body does", () => {
+		const intent = "y".repeat(TOOL_BODY_MAX_CHARS + 10);
+		const detail = activityDetail({
+			id: "note-6",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			description: "Row words.",
+			argumentsJSON: JSON.stringify({ note: "Mission.", intent }),
+			output: "Agent note recorded.",
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const markdown = tree.root.findAll((node) => typeof node.props.markdown === "string");
+		expect(markdown.map((node) => node.props.markdown)).not.toContain(intent);
+		expect(markdown.map((node) => node.props.markdown)).toContain(clip(intent, TOOL_BODY_MAX_CHARS));
 	});
 });
 

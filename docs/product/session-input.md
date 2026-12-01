@@ -33,13 +33,16 @@ the mutation, so an older auto-resumed daemon refuses the file item instead of
 silently dropping it.
 
 `evener/mutation/status` settles a reconnecting client's journaled mutations by
-id. The live daemon or owning remote hub answers from its journal; a retired
-local session answers from its persisted `mutations/<sessionID>.json` without
-launching a daemon. When a status query names a replacement `threadId` beside a
-ref, that thread's journal is the one read: Clear keeps the client's workspace ref
-while the replacement session gets a new ID, so the ref's own thread ID is the
-session the replacement superseded. Unknown ids are omitted, so a client resends
-only what the target does not already know.
+id, and a cold history read answers a retired session from its saved
+transcript. The live daemon or owning remote hub answers from its journal; a
+retired local session answers from its persisted journal (for status, its
+`mutations/<sessionID>.json`) without launching a daemon. When either query
+names a replacement `threadId` beside a ref, that thread's journal is the one
+read and the ref only decides whether this hub's own saved index answers: Clear
+keeps the client's workspace ref while the replacement session gets a new ID,
+so the ref's own thread ID is the session the replacement superseded. A query
+with no `threadId` reads the journal the ref names. Unknown status ids are
+omitted, so a client resends only what the target does not already know.
 
 ## Inline images
 

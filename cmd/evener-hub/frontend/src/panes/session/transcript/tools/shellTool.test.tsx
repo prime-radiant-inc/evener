@@ -1,10 +1,9 @@
-import { stripRedundantCd, tailFold, toolExitCode } from "@evener/appwire-client";
+import { stripRedundantCd, TOOL_BODY_MAX_CHARS, tailFold, toolExitCode } from "@evener/appwire-client";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
 import { toolRendererFor } from "../toolRenderers";
-import { TOOL_BODY_MAX_CHARS } from "./bodies";
 import "./shellTool";
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
 

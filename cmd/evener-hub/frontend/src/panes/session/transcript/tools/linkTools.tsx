@@ -17,7 +17,7 @@
 // control for the path it rejected.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { hasItemFailure, parseArgs, str } from "@evener/appwire-client";
+import { hasItemFailure, intentTextOf, leftoverArgs, parseArgs, str } from "@evener/appwire-client";
 import { fileURLToPath } from "@evener/appwire-client/docContent";
 import { CodeBlock } from "../../../../widgets";
 import { isWebHref } from "../../../../widgets/contextcard";
@@ -26,7 +26,7 @@ import { FileOpenBesideButton, fileBesideReference } from "../fileOpenBeside";
 import { defaultToolBody, defaultToolBodyTexts, registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import { WriteFileBody } from "./bodies";
 import styles from "./linktools.module.css";
-import { Field, intentTextOf, leftoverArgs } from "./toolFields";
+import { Field } from "./toolFields";
 
 const CLASS = {
   body: requireClass(styles.body, "linktools.module.css", "body"),

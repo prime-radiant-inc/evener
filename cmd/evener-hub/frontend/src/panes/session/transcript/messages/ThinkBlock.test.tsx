@@ -346,6 +346,30 @@ test("redacted keeps the projector's summary as the collapsed label and unfolds 
   expect(screen.getByText("the failure reasoning")).toBeTruthy();
 });
 
+test("redacted keeps a disclosure for an outlined thought whose body is omitted", () => {
+  renderTools(
+    <ThinkBlock
+      item={item({
+        id: "redacted_outlined",
+        status: "failed",
+        text: "",
+        reasoningSummaries: [],
+        bodyOmitted: true,
+      })}
+      turn={turn}
+      live={false}
+      redacted={true}
+      projectedSummary="Thought failed"
+    />,
+  );
+  const details = screen.getByRole("group") as HTMLDetailsElement;
+  expect(details.open).toBe(false);
+  expect(screen.getByTestId("think-block-redacted").textContent).toContain("Thought failed");
+  fireEvent.click(details.querySelector("summary")!);
+  expect(details.open).toBe(true);
+  expect(screen.getByTestId("think-block-hydrating")).toBeTruthy();
+});
+
 test("redacted rows open with the thinking switch like every other thinking disclosure", () => {
   const thinkingOpenConfig = makeTranscriptDisplayConfig({
     kind: "custom",

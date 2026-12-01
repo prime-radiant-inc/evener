@@ -580,6 +580,7 @@ func (r *hubRuntime) connectHosts() (func(), error) {
 		DeployArtifactTarget: deploy.artifactTarget,
 		DeployDisabled:       deploy.disabled,
 		DeployHelp:           deploy.help,
+		CheckChannelTip:      checkPublishedChannelTip,
 		OnEvent:              r.onSSHEvent,
 	})
 	// Close the manager first: every lifecycle event an in-flight attach still

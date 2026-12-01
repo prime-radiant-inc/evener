@@ -7,6 +7,7 @@
 // Pure, so the rules live apart from how StepEvidence draws them.
 import {
 	capitalized,
+	clip,
 	delegateSendEarlierLabel,
 	diffStats,
 	editBatchDiffText,
@@ -26,10 +27,12 @@ import {
 	str,
 	toolFamily,
 	toolJSONResult,
+	TOOL_BODY_MAX_CHARS,
 	turns,
 	webFetchResult,
 	worktreeMessage,
 } from "@evener/appwire-client";
+import type { AgentNoteBody } from "@evener/appwire-client";
 import type { ActivityDetail, DetailTask } from "../projectedRows";
 import type { RunStep } from "../timeline";
 
@@ -49,8 +52,11 @@ export type Evidence =
 	// The task list a task_list call returned, each task with the note this
 	// call added to it.
 	| { kind: "tasks"; tasks: ChecklistTask[] }
-	// A tool's arguments or result, pretty-printed.
-	| { kind: "json"; label: "Arguments" | "Result"; text: string }
+	// The note a notes_agent_set call left, as written (its line breaks kept).
+	| { kind: "agentNote"; text: string }
+	// A tool's arguments or result, pretty-printed, or the note body's
+	// arguments it did not consume.
+	| { kind: "json"; label: "Arguments" | "Result" | "Additional arguments"; text: string }
 	| { kind: "error"; text: string; exitCode?: number };
 
 /** A task in a task_list step's checklist, with the note the call added. */
@@ -219,11 +225,46 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 			return evidence;
 		}
 		case "mcp":
-		case "tool":
 			return jsonEvidence(detail, text);
+		case "tool":
+			// The agent's whiteboard: what the note now says, the call's intent
+			// when the row's line does not say it, and the arguments the note body
+			// did not consume, not the call's raw {intent, note} JSON and the
+			// confirmation line. The projection sets the body only for a
+			// notes_agent_set step, as it does for a watch, so the render layer
+			// reads the data it was given.
+			return detail.agentNote !== undefined ? notesEvidence(detail, detail.agentNote) : jsonEvidence(detail, text);
 		default:
 			return rawOutput(text);
 	}
+}
+
+// The note a notes_agent_set call left, as written (its line breaks kept),
+// the call's intent when the row's line does not already say it, the
+// arguments the note body did not consume, and the confirmation the body
+// paints only when the note itself is not shown. The decision is the
+// package's (agentNoteBody), projected onto the row's detail once, so the
+// web's body and the phone's paint the same thing. A call whose note the row
+// cannot say still paints its confirmation; a cleared note paints nothing,
+// its row's own words saying it.
+function notesEvidence(detail: ActivityDetail, agentNote: AgentNoteBody): Evidence[] {
+	const evidence: Evidence[] = [];
+	// The web's whiteboard body clips its Intent and Agent note fields at the
+	// shared body budget; the same heads here keep the notes row bounded on both
+	// surfaces.
+	if (agentNote.intent !== undefined)
+		evidence.push({ kind: "markdown", title: "Intent", markdown: clip(agentNote.intent, TOOL_BODY_MAX_CHARS) });
+	if (agentNote.note !== undefined)
+		evidence.push({ kind: "agentNote", text: clip(agentNote.note, TOOL_BODY_MAX_CHARS) });
+	if (agentNote.leftovers !== undefined)
+		evidence.push({
+			kind: "json",
+			label: "Additional arguments",
+			text: JSON.stringify(agentNote.leftovers, null, 2),
+		});
+	if (agentNote.output !== undefined) evidence.push(...rawOutput(agentNote.output));
+	if (evidence.length === 0 && !agentNote.known) return jsonEvidence(detail, detail.output ?? "");
+	return evidence;
 }
 
 // A tool's arguments and result, pretty-printed when they're JSON.

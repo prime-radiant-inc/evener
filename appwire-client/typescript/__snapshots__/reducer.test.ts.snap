@@ -32,6 +32,7 @@ exports[`fixture basic-turn reduces to the expected model 1`] = `
   "delegates": [],
   "failedToolCalls": undefined,
   "gitBranch": undefined,
+  "gitOriginUrl": undefined,
   "goal": null,
   "history": {
     "appliedGeneration": 1,
@@ -350,6 +351,7 @@ exports[`fixture queue-and-status reduces to the expected model 1`] = `
   "delegates": [],
   "failedToolCalls": undefined,
   "gitBranch": undefined,
+  "gitOriginUrl": undefined,
   "goal": null,
   "humanNote": "",
   "imageSessionId": "sess_4001",
@@ -504,6 +506,7 @@ exports[`fixture streaming-with-reset reduces to the expected model 1`] = `
   "delegates": [],
   "failedToolCalls": undefined,
   "gitBranch": undefined,
+  "gitOriginUrl": undefined,
   "goal": null,
   "history": {
     "appliedGeneration": 1,
@@ -756,6 +759,7 @@ exports[`fixture tool-and-jobs reduces to the expected model 1`] = `
   "delegates": [],
   "failedToolCalls": undefined,
   "gitBranch": undefined,
+  "gitOriginUrl": undefined,
   "goal": null,
   "history": {
     "appliedGeneration": 1,

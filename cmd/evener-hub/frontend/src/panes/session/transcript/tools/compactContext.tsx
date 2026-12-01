@@ -15,14 +15,14 @@
 // it.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { clip, parseArgs, str } from "@evener/appwire-client";
+import { clip, intentTextOf, leftoverArgs, parseArgs, str, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MCPToolArguments } from "../MCPToolArguments";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
-import { TOOL_BODY_MAX_CHARS, WriteFileBody } from "./bodies";
+import { WriteFileBody } from "./bodies";
 import styles from "./compactcontext.module.css";
-import { Field, intentTextOf, leftoverArgs, rawArgsText, weakMemo } from "./toolFields";
+import { Field, rawArgsText, weakMemo } from "./toolFields";
 
 const CLASS = {
   skills: requireClass(styles.skills, "compactcontext.module.css", "skills"),

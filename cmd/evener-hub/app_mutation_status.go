@@ -3,7 +3,6 @@ package hub
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
@@ -44,7 +43,7 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			return appwire.MutationStatusResponse{}, srcErr
 		}
 	}
-	if entry, ok := pastEntryForRead(cfg, coldReadParams(params)); ok {
+	if entry, ok := pastEntryForRead(cfg, appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}); ok {
 		receipts, err := agent.ReadPersistedClientMutationStatus(entry.StateDir, entry.Meta.ID, params.ClientMutationIDs)
 		if err != nil {
 			return appwire.MutationStatusResponse{}, appwire.InternalError("read persisted mutation status: " + err.Error())
@@ -55,22 +54,4 @@ func hubMutationStatus(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		return appwire.MutationStatusResponse{Receipts: receipts}, nil
 	}
 	return appwire.MutationStatusResponse{}, srcErr
-}
-
-// coldReadParams names the session whose persisted journal answers this query.
-// An explicit ThreadID names it, because a ref can outlive the session it was
-// minted for: Clear keeps the client's workspace ref while the replacement
-// session gets a new ID, so the ref's own thread ID is then the pre-Clear
-// session. The ref still routed the call; it is kept only for the source gate
-// that lets the saved-journal index answer, and that index is this hub's own.
-// Rewriting the ref here is what overrides localPastThreadID's ref-over-threadId
-// precedence (app_threadread.go), which every other cold read still follows.
-func coldReadParams(params appwire.MutationStatusParams) appwire.ThreadReadParams {
-	readParams := appwire.ThreadReadParams{Ref: params.Ref, ThreadID: params.ThreadID}
-	if threadID := strings.TrimSpace(params.ThreadID); threadID != "" {
-		if ref, err := appwire.ParseRef(params.Ref); err == nil && ref.SourceID == appwire.LocalSourceID {
-			readParams.Ref = appwire.LocalRef(threadID).String()
-		}
-	}
-	return readParams
 }

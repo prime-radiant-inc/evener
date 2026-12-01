@@ -37,7 +37,7 @@ import railRowStyles from "../shell/rail/RailRow.module.css";
 import { RailRenderObserver } from "../shell/rail/railRenderObserver";
 import { StatusBar } from "../shell/statusbar/StatusBar";
 import { workspaceStore } from "../shell/workspace";
-import { type FontSizePref, prefsStore, type ThemePref } from "../stores/prefs";
+import { type FontSizePref, prefsStore, type SessionListStylePref, type ThemePref } from "../stores/prefs";
 import {
   activityContext,
   activityDelegate,
@@ -136,7 +136,7 @@ function sessionValue(projectKey: string, projectName: string, index: number) {
       running_job_intent: "横向きスマートフォンの狭い表示領域で背景ジョブとコンテキスト使用量の集計確認中。".repeat(5),
       watch_count: 2,
       armed_watch_count: 1,
-      subagents: { running: 1, failed: 1, done: 4 },
+      subagents: { running: 5, failed: 3, done: 113 },
       tasks: {
         total: 7,
         done: 3,
@@ -146,6 +146,9 @@ function sessionValue(projectKey: string, projectName: string, index: number) {
       children: [],
     };
   }
+  // An unread title below the fold exercises the scroll boundary with its
+  // screen-reader label mounted, even before anyone scrolls the rail.
+  const unread = projectKey === "p5" && index === 0;
   return {
     ref: `local:${projectKey}-s${index}`,
     host_id: "local",
@@ -154,7 +157,8 @@ function sessionValue(projectKey: string, projectName: string, index: number) {
     project: projectName,
     state: "idle",
     kind: "session",
-    live: false,
+    live: unread,
+    ...(unread && { unseen: true, turn_ended_at: "2026-10-04T23:55:00Z" }),
     tasks: { total: 100, done: 100 },
     children: [],
   };
@@ -432,6 +436,7 @@ async function navigationRead(params: NavigationReadParams): Promise<NavigationR
 window.history.replaceState({}, "", "/");
 
 function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: boolean | undefined) {
+  const dense = ref === "local:p0-s2";
   const turns =
     includeTurns && ref === "local:p0-s1"
       ? Array.from({ length: 24 }, (_, i) => ({
@@ -449,13 +454,14 @@ function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: bo
         }))
       : undefined;
   const response = activityDetailsThread(ref, {
-    id: "sessionidentifier".repeat(12),
+    id: dense ? "019b7619-5ada-74af-be45-1c5ef4c3908c" : "sessionidentifier".repeat(12),
     ...(ref === "local:p0-s1" ? { name: "Tablet session" } : {}),
-    modelProvider: ref === "local:p0-s2" ? "anthropic/claude-sonnet-4-5" : `anthropic/${"modelidentifier".repeat(12)}`,
-    cwd: `/work/${"directorysegment".repeat(12)}/session`,
+    modelProvider: dense ? "anthropic/claude-sonnet-4-5" : `anthropic/${"modelidentifier".repeat(12)}`,
+    cwd: dense ? "/work/evener/worktrees/session-summary" : `/work/${"directorysegment".repeat(12)}/session`,
     projectPath: "/work",
     gitInfo: {
-      branch: ref === "local:p0-s2" ? "feature/session-hover-card-about" : `feature/${"branchidentifier".repeat(12)}`,
+      branch: dense ? "feature/session-hover-card-about" : `feature/${"branchidentifier".repeat(12)}`,
+      ...(dense ? { originUrl: "https://github.com/prime-radiant-inc/evener.git" } : {}),
     },
     ...(turns ? { turns } : {}),
   });
@@ -484,9 +490,17 @@ function buildShellGuardThreadResponse(ref: string | undefined, includeTurns: bo
               reasoningEffortLevels: ["low", "medium", "high"],
               supportsReasoning: true,
               manager: true,
+              // Both previews, long enough to wrap: the short-viewport card
+              // has to keep them, and the rows below them, inside the
+              // viewport it already trims other details for.
+              humanNote: "Keep the note preview inside the card's short viewport.\nIt clamps to one line here.",
+              agentNote: "The agent's note is the second preview.\nIt clamps the same way.",
             }
           : {}),
-        capabilities: { ...response.thread.evener.capabilities, sharedNotes: ref === "local:p0-s1" },
+        capabilities: {
+          ...response.thread.evener.capabilities,
+          sharedNotes: ref === "local:p0-s1" || ref === "local:p0-s2",
+        },
         sessionUrls: [
           {
             id: "guard-web-link",
@@ -509,7 +523,10 @@ async function boot(): Promise<void> {
   fake.on("evener/thread/activity/read", ({ ref, scope }) => ({
     ...activitySummary(ref, scope),
     context: overviewActivityContext(ref),
-    delegates: { ...CROWDED_ACTIVITY_COUNTS },
+    delegates:
+      ref === "local:p0-s2"
+        ? { known: true, total: 121, active: 5, failed: 3, completed: 113 }
+        : { ...CROWDED_ACTIVITY_COUNTS },
     jobs: { ...CROWDED_ACTIVITY_COUNTS },
     watches: { ...CROWDED_ACTIVITY_COUNTS },
   }));
@@ -778,6 +795,7 @@ function measureShell() {
     },
     shell: shell === null ? null : rect(shell),
     rail: rail === null ? null : rect(rail),
+    unreadTitleTop: railBody?.querySelector('[data-unread="true"]')?.getBoundingClientRect().top ?? null,
     railBody:
       railBody === null
         ? null
@@ -927,6 +945,7 @@ const target = window as typeof window & {
   shellGuardCalls: () => string[] | undefined;
   activityRowFixture: (open: boolean) => void;
   configureOverview: (theme: ThemePref, fontSize?: FontSizePref) => void;
+  setRailStyle: (style: SessionListStylePref) => void;
   overviewGuardState: () => unknown;
   overviewPane: (action: "duplicate" | "other" | "focus" | "close", id?: string) => string | undefined;
   measureShell: typeof measureShell;
@@ -1066,6 +1085,12 @@ target.shellGuardCalls = () => shellClient?.calls.map((call) => call.method);
 target.configureOverview = (theme, fontSize = "xl") => {
   prefsStore.getState().setFontSize(fontSize);
   prefsStore.getState().setTheme(theme);
+};
+// The rail's row layout is the sessionListStyle.desktop pref: a guard that
+// needs the Three-lines rows flips it at runtime rather than seeding storage
+// before boot, where the first render would miss it.
+target.setRailStyle = (style) => {
+  prefsStore.getState().setSessionListStyle("desktop", style);
 };
 target.overviewGuardState = () => ({
   panes: workspaceStore.getState().panes,

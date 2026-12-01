@@ -113,7 +113,7 @@ it.each([false, true])("accepts the delivered launcher share once (WebKit has na
 	expect(offered).toHaveBeenCalledWith(other);
 	message(receipt, profile.origin + (webNavigated ? nextPath : share.path));
 	message(receipt, profile.origin + (webNavigated ? nextPath : share.path));
-	expect(onSharePlaced.mock.calls).toEqual([[share.id]]);
+	expect(onSharePlaced.mock.calls).toEqual([[share.id, share.path]]);
 	await onSharePlaced.mock.results[0]?.value;
 	expect(await pendingShares(port)).toEqual([other]);
 	expect(intake.busy).toBe(true);
@@ -184,11 +184,11 @@ it("accepts a late conversation share receipt from its document only", () => {
 	message({ type: "sharePlaced", path: "/new", id: share.id }, "/s/local%3Atwo");
 	expect(onSharePlaced).not.toHaveBeenCalled();
 	message({ type: "sharePlaced", path: share.path, id: share.id }, "/s/local%3Atwo");
-	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id);
+	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id, share.path);
 
 	act(() => view().props.onLoadStart());
 	message({ type: "sharePlaced", path: share.path, id: share.id }, "/s/local%3Atwo");
-	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id);
+	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id, share.path);
 	act(() => tree.unmount());
 });
 
@@ -1080,7 +1080,7 @@ it("streams a file-bearing share in chunks and completes it only after placement
 	// share's receipt stays valid for that document until it is placed.
 	message({ type: "sharePlaced", path: share.path, id: share.id }, "/s/local%3Aafter");
 	await settle();
-	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id);
+	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id, share.path);
 	expect(await pendingShares(port)).toEqual([]);
 	expect(port.fileUri?.("share-files/files-share/a.txt")).toBeNull();
 	expect(port.fileUri?.("share-files/files-share/b.txt")).toBeNull();
@@ -1147,7 +1147,7 @@ it("streams a file-bearing share again for a different conversation and once the
 	// first conversation keeps its files and needs no second stream.
 	message({ type: "sharePlaced", path: conversation, id: staged.id }, conversation);
 	await settle();
-	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(staged.id);
+	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(staged.id, conversation);
 	message({ type: "shareTarget", path: null, from: conversation }, conversation);
 	message({ type: "shareTarget", path: conversation }, conversation);
 	await settle();
@@ -1426,7 +1426,7 @@ it("releases an interrupted file share and streams it again when the workspace r
 	expect(frames().slice(settled)).toEqual([]);
 	message({ type: "sharePlaced", path: share.path, id: share.id });
 	await settle();
-	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id);
+	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id, share.path);
 	act(() => tree.unmount());
 });
 
@@ -1499,6 +1499,6 @@ it("aborts a file share when the web withdraws its target and streams again when
 	expect(commits()).toHaveLength(1);
 	message({ type: "sharePlaced", path: share.path, id: share.id });
 	await settle();
-	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id);
+	expect(onSharePlaced).toHaveBeenCalledExactlyOnceWith(share.id, share.path);
 	act(() => tree.unmount());
 });

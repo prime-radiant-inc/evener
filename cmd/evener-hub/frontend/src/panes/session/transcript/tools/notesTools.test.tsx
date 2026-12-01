@@ -7,14 +7,19 @@
 // own stated-intent rule: blank means absent). The spec of record is
 // docs/superpowers/specs/2026-11-29-whiteboard-update-renderer-design.md.
 
-import { type ItemModel, makeTranscriptDisplayConfig, type TurnModel, toolStepSummary } from "@evener/appwire-client";
+import {
+  type ItemModel,
+  makeTranscriptDisplayConfig,
+  TOOL_BODY_MAX_CHARS,
+  type TurnModel,
+  toolStepSummary,
+} from "@evener/appwire-client";
 import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { render, screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
-import { TOOL_BODY_MAX_CHARS } from "./bodies";
 import "./notesTools";
 
 function item(overrides: Partial<ItemModel> = {}): ItemModel {

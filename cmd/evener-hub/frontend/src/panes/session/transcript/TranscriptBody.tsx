@@ -1,18 +1,27 @@
-import type { ThreadModel, TranscriptDisplayConfigV1, TranscriptProjection } from "@evener/appwire-client";
+import type { ItemModel, ThreadModel, TranscriptDisplayConfigV1, TranscriptProjection } from "@evener/appwire-client";
 import { configFingerprint, projectThread, scopedDisclosureId } from "@evener/appwire-client";
 import type { ReactNode, RefObject } from "react";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
 import { workspaceStore } from "../../../shell/workspace";
+import { type BodyHydrator, layerHydratedTurns } from "../../../stores/bodyHydrator";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import {
   createTranscriptRenderContext,
   disclosureScopeForSession,
+  expandDetailsByDefault,
   TranscriptRenderProvider,
+  thinkingOpenByDefault,
 } from "../../../transcriptDisplay/renderContext";
 import { type CommittedVirtualListLayout, VirtualList, type VirtualListHandle } from "../../../widgets";
-import { isDisclosureOpenNow, migrateDisclosureChoice } from "../../../widgets/disclosure/disclosureStore";
+import {
+  disclosureDefault,
+  isDisclosureOpenExplicitly,
+  isDisclosureOpenNow,
+  migrateDisclosureChoice,
+} from "../../../widgets/disclosure/disclosureStore";
 import { modelLabel } from "../chrome/statusFormat";
+import { BodyHydrationProvider, useBodyHydratorRevision } from "./bodyHydration";
 import { exchangeClosersFor } from "./exchangeClosers";
 import { exchangeOpenersFor } from "./exchangeOpeners";
 import { FlowOverlay } from "./flow/FlowOverlay";
@@ -36,6 +45,7 @@ import {
   TranscriptToolRunRowView,
   TranscriptTurnFooterRowView,
 } from "./TurnBlock";
+import { toolRendererFor } from "./toolRenderers";
 import { toolRunRowKey } from "./toolRuns";
 import type { TranscriptReadView } from "./transcriptReadView";
 import {
@@ -55,6 +65,26 @@ const ESTIMATED_END_INSET_HEIGHT = 150;
 // A desktop reading column is the safest first-paint guess; the widget
 // re-seeds every offscreen row once the real width bucket is known.
 const FALLBACK_VIEWPORT_WIDTH = 720;
+// Oversized disclosure-less messages hydrate a little beyond the viewport so
+// a short scroll does not present a skeleton where prose belongs. Expanded
+// disclosures use a tighter window: their body was explicitly asked for.
+const DISCLOSURELESS_HYDRATION_OVERSCAN_ROWS = 20;
+const EXPANDED_HYDRATION_OVERSCAN_ROWS = 15;
+// Scaffold system rows are one-line labels; their bodies are never worth a
+// fetch, so viewport hydration skips them.
+const SCAFFOLD_SYSTEM_KINDS: ReadonlySet<string> = new Set([
+  "system_prompt",
+  "compaction",
+  "context_compaction",
+  "notes-context",
+  "memory-context",
+]);
+
+function disclosurelessHydrationItem(item: ItemModel): boolean {
+  if (item.bodyOmitted !== true) return false;
+  if (item.type === "userMessage" || item.type === "agentMessage" || item.type === "steering") return true;
+  return item.type === "systemMessage" && !SCAFFOLD_SYSTEM_KINDS.has(item.eventKind ?? "");
+}
 
 // The end inset row: the phone's floating composer overlays the transcript's
 // bottom edge (PaneScaffold's footer overlay), so the scroll content carries
@@ -167,6 +197,12 @@ export interface TranscriptBodyProps {
   surface: "live" | "readOnly" | "preview";
   disclosureScope: string;
   sessionRef?: string;
+  /**
+   * The session's body store. Omitted by previews and by callers that have not
+   * wired one yet; when present, resident bodies are layered over outline
+   * items at projection time and the viewport requests the bodies it shows.
+   */
+  hydrator?: BodyHydrator;
   showSeenDividerTurnId?: string;
   /**
    * The open places the reader on a row (the unseen reply) instead of the
@@ -274,6 +310,7 @@ export function TranscriptBody({
   surface,
   disclosureScope,
   sessionRef,
+  hydrator,
   showSeenDividerTurnId,
   opensAtRow = false,
   loadOlderRow,
@@ -295,20 +332,42 @@ export function TranscriptBody({
   const inheritedSourcePaneId = useContext(TranscriptSourcePaneContext);
   const sourcePaneId = explicitSourcePaneId ?? inheritedSourcePaneId;
   const focusFallbackRef = useRef<HTMLElement>(null);
-  const entities = useEntityView(sessionRef ?? model.ref, model);
+  const hydrationRevision = useBodyHydratorRevision(hydrator);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a hydration revision invalidates the layering even though the hydrator identity stays stable
+  const hydratedModel = useMemo(() => {
+    if (hydrator === undefined) return model;
+    const turns = layerHydratedTurns(model.turns, hydrator);
+    const historyTurns = model.history === undefined ? undefined : layerHydratedTurns(model.history.turns, hydrator);
+    const turnsChanged = turns !== model.turns;
+    const historyChanged = model.history !== undefined && historyTurns !== model.history.turns;
+    if (!turnsChanged && !historyChanged) return model;
+    return {
+      ...model,
+      turns,
+      ...(model.history === undefined || historyTurns === undefined
+        ? {}
+        : { history: { ...model.history, turns: historyTurns } }),
+    };
+  }, [model, hydrator, hydrationRevision]);
+  const entities = useEntityView(sessionRef ?? model.ref, hydratedModel);
   const projection = useMemo(
-    () => preparedView?.projection ?? projectThread(model, config),
-    [preparedView, model, config],
+    () =>
+      hydrator === undefined
+        ? (preparedView?.projection ?? projectThread(model, config))
+        : projectThread(hydratedModel, config),
+    [preparedView, model, config, hydrator, hydratedModel],
   );
-  const preparedRowsMatch = preparedView !== undefined && preparedView.seenDividerTurnId === showSeenDividerTurnId;
+  const preparedRowsMatch =
+    hydrator === undefined && preparedView !== undefined && preparedView.seenDividerTurnId === showSeenDividerTurnId;
   const rows = useMemo(() => {
-    if (preparedView === undefined) return transcriptRowsForProjection(projection, showSeenDividerTurnId);
+    if (preparedView === undefined || hydrator !== undefined)
+      return transcriptRowsForProjection(projection, showSeenDividerTurnId);
     // Reuse the caller's rows whenever they were already derived for the same
     // seen-divider boundary; otherwise re-derive so the rendered list carries
     // the exact divider state the caller asked for.
     if (preparedRowsMatch) return preparedView.rows;
     return transcriptRowsForProjection(preparedView.projection, showSeenDividerTurnId);
-  }, [preparedView, preparedRowsMatch, projection, showSeenDividerTurnId]);
+  }, [preparedView, preparedRowsMatch, projection, showSeenDividerTurnId, hydrator]);
   // Source item ids from the projector plus the stable keys of the
   // disclosures the rendered rows actually own, so the Full-view baseline
   // reaches every disclosure on screen.
@@ -316,8 +375,8 @@ export function TranscriptBody({
     () => transcriptEligibleDisclosureIdsForRows(rows, projection),
     [projection, rows],
   );
-  const openers = useMemo(() => exchangeOpenersFor(model.turns), [model.turns]);
-  const closers = useMemo(() => exchangeClosersFor(model.turns), [model.turns]);
+  const openers = useMemo(() => exchangeOpenersFor(hydratedModel.turns), [hydratedModel.turns]);
+  const closers = useMemo(() => exchangeClosersFor(hydratedModel.turns), [hydratedModel.turns]);
   const agentLabel = modelLabel(model.modelProvider, model.model);
   const itemRenderFingerprint = [
     configFingerprint(config),
@@ -327,6 +386,7 @@ export function TranscriptBody({
     sessionRef,
     disclosureScope,
     sourcePaneId,
+    String(hydrationRevision),
   ].join("\0");
   // biome-ignore lint/correctness/useExhaustiveDependencies: itemRenderFingerprint covers projection semantics; retaining its identity avoids settled-row rerenders for unrelated stream deltas
   const itemRenderContext = useMemo(
@@ -386,6 +446,65 @@ export function TranscriptBody({
     () => disclosureScopeForSession(itemRenderContext, sessionRef),
     [itemRenderContext, sessionRef],
   );
+  // The viewport decides which omitted bodies are worth a fetch. A row with
+  // no disclosure to open hydrates inside the visible window; an expanded
+  // disclosure hydrates slightly beyond it. Everything else stays outline
+  // only, so a collapsed transcript costs zero body reads.
+  const requestViewportHydration = () => {
+    if (hydrator === undefined) return;
+    const range = listRef?.current?.getVisibleRange();
+    if (range === null || range === undefined) return;
+    const disclosureless: ItemModel[] = [];
+    const expanded: ItemModel[] = [];
+    const scan = (from: number, to: number, collect: (item: ItemModel) => void) => {
+      const start = Math.max(0, from);
+      const end = Math.min(rows.length - 1, to);
+      for (let index = start; index <= end; index += 1) {
+        const row = rows[index];
+        if (row?.kind !== "item") continue;
+        const item = row.item;
+        if (item.bodyOmitted !== true || hydrator.bodyFor(item) !== undefined) continue;
+        collect(item);
+      }
+    };
+    scan(
+      range.startIndex - DISCLOSURELESS_HYDRATION_OVERSCAN_ROWS,
+      range.endIndex + DISCLOSURELESS_HYDRATION_OVERSCAN_ROWS,
+      (item) => {
+        if (disclosurelessHydrationItem(item)) disclosureless.push(item);
+      },
+    );
+    scan(
+      range.startIndex - EXPANDED_HYDRATION_OVERSCAN_ROWS,
+      range.endIndex + EXPANDED_HYDRATION_OVERSCAN_ROWS,
+      (item) => {
+        const open =
+          item.type === "reasoning"
+            ? isDisclosureOpenNow(scopedDisclosureId(disclosureScopeId, item.id), thinkingOpenByDefault(config))
+            : item.type === "commandExecution"
+              ? (() => {
+                  const descriptor = toolRendererFor(item.toolName ?? "");
+                  const fallback =
+                    expandDetailsByDefault(config) ||
+                    disclosureDefault(disclosureScopeId, item.id, false) ||
+                    (descriptor.autoExpand?.(item) ?? false);
+                  const disclosureId = scopedDisclosureId(disclosureScopeId, item.id);
+                  return descriptor.foldByDefault
+                    ? isDisclosureOpenExplicitly(disclosureId)
+                    : isDisclosureOpenNow(disclosureId, fallback);
+                })()
+              : false;
+        if (open) expanded.push(item);
+      },
+    );
+    if (disclosureless.length > 0) hydrator.requestItems(disclosureless, "visible");
+    if (expanded.length > 0) hydrator.requestItems(expanded, "overscan");
+  };
+  // Runs after each committed render (a hydration revision included), and
+  // again from the list's own layout callback once real geometry exists.
+  useLayoutEffect(() => {
+    requestViewportHydration();
+  });
   // A stream that settled keeps the expansion the reader gave it while it was
   // streaming: the mounted stream id held the choice, the recorded item key
   // owns it from the settle on. Migrations are applied in an effect, never
@@ -513,7 +632,7 @@ export function TranscriptBody({
       index,
       sessionRef,
       renderContext: itemRenderContext,
-      thread: model,
+      thread: hydratedModel,
       exchangeOpeners: openers,
       exchangeClosers: closers,
       agentLabel,
@@ -614,6 +733,7 @@ export function TranscriptBody({
         onLayout={(layout) => {
           recordMeasuredHeights(layout);
           viewRegistration.restoreAfterLayout(layout);
+          requestViewportHydration();
           if (onMeasurementsChange && !viewRegistration.isPlacementPending() && layout.isCurrent())
             onMeasurementsChange(layout);
         }}
@@ -668,11 +788,11 @@ export function TranscriptBody({
       surface={surface}
       sessionRef={sessionRef}
       disclosureScope={disclosureScope}
-      thread={model}
+      thread={hydratedModel}
       sourcePaneId={sourcePaneId}
       entities={entities}
     >
-      {content}
+      <BodyHydrationProvider hydrator={hydrator}>{content}</BodyHydrationProvider>
     </TranscriptRenderProvider>
   );
 }

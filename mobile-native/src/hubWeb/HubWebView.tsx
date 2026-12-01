@@ -37,7 +37,10 @@ interface HubWebViewProps {
 	onPath(path: string): void;
 	onHubMenu(): void;
 	share?: WorkspaceShare;
-	onSharePlaced?(id: string): void;
+	/** The share was placed in the destination `path`. The app's intake decides
+	 * whether that acknowledgement owns the share, so a superseded destination's
+	 * receipt cannot finish one a newer destination is still streaming. */
+	onSharePlaced?(id: string, path: string): void;
 	/** The App Group directory shares read from. Production uses the app group;
 	 * tests and the app hand in one port so intake and delivery read the same
 	 * files. */
@@ -483,7 +486,7 @@ export function HubWebView({
 					delivery.hasFiles;
 				if (accepted) {
 					deliveredShares.current.delete(key);
-					onSharePlaced?.(data.id);
+					onSharePlaced?.(data.id, delivery.path);
 				}
 				break;
 			}

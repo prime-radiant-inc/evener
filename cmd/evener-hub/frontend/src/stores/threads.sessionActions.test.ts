@@ -2420,6 +2420,72 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
     expect(image && `data:${image.mediaType};base64,${image.data}`).toBe(preview);
   });
 
+  test("promoteQueuedAsSteer keeps a served preview's attachment identity in the optimistic input", async () => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-served-preview" });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    // Hold the dispatch so the promoted row stays readable in the outbox.
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+      text: "",
+      images: [{ src: "blob:queued-preview", name: "queued.png", attachmentRefId: "image-1", contentSha: "sha-image" }],
+    });
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    const [record] = await storage.listOutbox("ref_a");
+    // The queue row's thumbnail came from a served attachment URL this client
+    // holds no bytes for. The promoted row names that same attachment, so the
+    // projection resolves the preview the queue row already resolved instead
+    // of falling back to a bare placeholder.
+    const input =
+      (
+        record?.optimisticDisplay as
+          | { input?: { type: string; data?: string; metadata?: Record<string, string> }[] }
+          | undefined
+      )?.input ?? [];
+    const image = input.find((item) => item.type === "image");
+    expect(image?.metadata).toEqual({ marker: "1", attachmentRefId: "image-1", contentSha: "sha-image" });
+    expect(image?.data).toBeUndefined();
+  });
+
+  test("promoteQueuedAsSteer keeps inline bytes and a served preview side by side", async () => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-mixed-preview" });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+      text: "",
+      images: [
+        { src: "data:image/png;base64,AQID", name: "inline.png" },
+        { src: "blob:served", name: "served.png", attachmentRefId: "image-2", contentSha: "sha-served" },
+      ],
+    });
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    const [record] = await storage.listOutbox("ref_a");
+    // Each preview keeps what its own shape carries, in the queue's order: the
+    // inline one its bytes, the served one the attachment identity.
+    const input =
+      (
+        record?.optimisticDisplay as
+          | { input?: { type: string; name?: string; data?: string; metadata?: Record<string, string> }[] }
+          | undefined
+      )?.input ?? [];
+    expect(input.filter((item) => item.type === "image")).toEqual([
+      { type: "image", mediaType: "image/png", name: "inline.png", data: "AQID", metadata: { marker: "1" } },
+      {
+        type: "image",
+        mediaType: "image/png",
+        name: "served.png",
+        metadata: { marker: "2", attachmentRefId: "image-2", contentSha: "sha-served" },
+      },
+    ]);
+  });
+
   test("cancelQueued durably enqueues turn/cancelQueued with {ref, index, expectedEntryId}", async () => {
     const fake = connectMutationClient();
     fake.on("turn/cancelQueued", (params) => ({

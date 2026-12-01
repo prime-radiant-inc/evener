@@ -1,5 +1,6 @@
 // Text and argument helpers for rendering a tool call: truncation, duration and
-// byte counts, and the defensive JSON readers a per-tool descriptor uses.
+// byte counts, and the defensive JSON readers and body-field rules a per-tool
+// descriptor uses.
 // Ground-truth note: the model carries the tool call's own output TEXT
 // (item.output), input arguments (item.argumentsJSON), error/denial message
 // (item.error), typed shell exit code (item.exitCode), and optional direct
@@ -16,6 +17,12 @@ import { isPlainObject } from "./plainObject";
 export function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}…`;
 }
+
+// The one budget for a tool call's expanded body text (issue #4015). The web's
+// shared bodies and the descriptors that clip their own body text read it,
+// and the phone clips an agent note at the same budget, so a retune moves
+// both surfaces' head clip, tail fold and note together.
+export const TOOL_BODY_MAX_CHARS = 8000;
 
 // clipJobID keeps the random suffix visible because jobs from one session
 // share their owner prefix.
@@ -130,6 +137,44 @@ export function trailingBracketFooter(text: string): string | undefined {
   const openIdx = trimmed.lastIndexOf("[");
   if (openIdx === -1) return undefined;
   return trimmed.slice(openIdx + 1, trimmed.length - 1);
+}
+
+/** The one rule for reading a tool call's stated intent (its description):
+ * trimmed, and blank means ABSENT. The transcript's tool row, the subagent
+ * activity feed and every body's intent decision read this rule, so a
+ * whitespace-only description is a line in one surface and nothing in the
+ * others. */
+export function statedIntentOf(step: { description?: string }): string | undefined {
+  const trimmed = step.description?.trim();
+  return trimmed === undefined || trimmed === "" ? undefined : trimmed;
+}
+
+// The intent a body paints when the row's line does not already say it: the
+// call's intent argument unless it is blank or matches the row's own intent.
+// Never duplicated, never dropped.
+export function intentTextOf(step: { description?: string }, intent: string | undefined): string | undefined {
+  const trimmed = intent?.trim();
+  if (trimmed === undefined || trimmed === "") return undefined;
+  return trimmed === statedIntentOf(step) ? undefined : intent;
+}
+
+// Everything a body's pretty blocks did not consume: keys outside the tool's
+// schema, and known keys whose values came in the wrong type. A null-prototype
+// accumulator (warningFold.ts's prunedForStringify idiom) keeps a key literally
+// named __proto__ an own property, so it survives into the block like the
+// generic dump shows it. `skip` names an absent-shaped value a tool treats as
+// "not provided" (compact_context's null reload_skills).
+export function leftoverArgs(
+  args: Record<string, unknown>,
+  consumed: ReadonlySet<string>,
+  skip?: (key: string, value: unknown) => boolean,
+): Record<string, unknown> {
+  const leftovers: Record<string, unknown> = Object.create(null);
+  for (const [key, value] of Object.entries(args)) {
+    if (consumed.has(key) || skip?.(key, value)) continue;
+    leftovers[key] = value;
+  }
+  return leftovers;
 }
 
 // nonblank keeps a string that has more than whitespace, else undefined.

@@ -96,13 +96,22 @@ function Navigation() {
 		intake.release();
 	}, [share, hubId, intake]);
 
-	function finishShare(id: string) {
+	/** Whether this receipt finished the share, so its caller can close a picker
+	 * it opened for it. */
+	function finishShare(id: string, placedPath?: string): boolean {
+		// One share has one owner at a time: the destination its files stream
+		// into. A superseded destination's receipt is a no-op while a newer
+		// destination still owns the share, so a conversation the person sent
+		// earlier cannot abort the stream a later one is reading.
+		const owner = (share?.id === id ? share.path : undefined) ?? assignedShares.current.get(id)?.path;
+		if (placedPath !== undefined && owner !== undefined && owner !== placedPath) return false;
 		if (picker.current === id) picker.current = null;
 		assignedShares.current.delete(id);
 		setShare((current) => (current?.id === id ? undefined : current));
 		setOffer((current) => (current?.id === id ? null : current));
 		intake.forget(id);
 		void intake.advance(id);
+		return true;
 	}
 
 	function report(next: NavigationState | undefined) {
@@ -152,9 +161,9 @@ function Navigation() {
 								{...props}
 								share={share}
 								sharePort={sharePort}
-								onSharePlaced={(id) => {
+								onSharePlaced={(id, path) => {
 									const front = navigationRef.getCurrentRoute();
-									finishShare(id);
+									if (!finishShare(id, path)) return;
 									if (front?.name === "ShareTarget" && (front.params as Routes["ShareTarget"]).item.id === id) {
 										navigationRef.goBack();
 									}

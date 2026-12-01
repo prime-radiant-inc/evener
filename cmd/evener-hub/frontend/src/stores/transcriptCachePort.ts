@@ -1,16 +1,51 @@
 import type {
   CachedItemBody,
-  CachedOutlineItem,
   CachedSessionMeta,
   CachedSessionOutline,
-  CachedTurnScalars,
   CacheFence,
-  CacheSourceAuthority,
   CacheWriteOutcome,
+  EvictionBody,
+  EvictionPlan,
+  EvictionSession,
   OutlineCacheWrite,
-  ThreadItemPosition,
+  TranscriptOutlineRow,
+  TranscriptTurnRow,
 } from "@evener/appwire-client";
-import { compareBootGeneration, comparePositions } from "@evener/appwire-client";
+import {
+  compareOutlineRows,
+  planBodyWrite,
+  planEviction,
+  planOutlineWrite,
+  positionKey,
+  transcriptCacheFence,
+  transcriptFenceHolds,
+} from "@evener/appwire-client";
+
+export type {
+  AppliedOutlineWrite,
+  BodyWritePlan,
+  BodyWritePlanInput,
+  EvictionBody,
+  EvictionPlan,
+  EvictionPlanInput,
+  EvictionSession,
+  OutlineWritePlan,
+  OutlineWritePlanInput,
+  TranscriptOutlineRow,
+  TranscriptTurnRow,
+} from "@evener/appwire-client";
+export {
+  compareOutlineRows,
+  outlineRow,
+  planBodyWrite,
+  planEviction,
+  planOutlineWrite,
+  positionKey,
+  transcriptCacheFence,
+  transcriptCacheKey,
+  transcriptFenceHolds,
+  turnRow,
+} from "@evener/appwire-client";
 
 /** Web cache budget cap before the browser quota fraction is applied. */
 export const TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
@@ -51,18 +86,6 @@ export interface TranscriptCachePort {
   close(): void;
 }
 
-/** A stored outline row: the shared record plus the keys a store needs. */
-export interface TranscriptOutlineRow extends CachedOutlineItem {
-  readonly cacheKey: string;
-  readonly posEntry: number;
-  readonly posItem: number;
-  readonly posSub: number;
-}
-
-export interface TranscriptTurnRow extends CachedTurnScalars {
-  readonly cacheKey: string;
-}
-
 export interface TranscriptBodyRow extends CachedItemBody {
   readonly cacheKey: string;
 }
@@ -85,385 +108,12 @@ export interface TranscriptRefGenerationRow {
   generation: number;
 }
 
-/** The cache key of one incarnation of one session. */
-export function transcriptCacheKey(hubScope: string, hostId: string, sessionId: string, incarnation: string): string {
-  return JSON.stringify([hubScope, hostId, sessionId, incarnation]);
-}
-
-/** Builds the fence a read returns, defaulting unseen refs to generation 0. */
-export function transcriptCacheFence(
-  clearEpoch: number,
-  refs: readonly string[],
-  generation: (ref: string) => number,
-): CacheFence {
-  const refGenerations: Record<string, number> = {};
-  for (const ref of refs) refGenerations[ref] = generation(ref);
-  return { clearEpoch, refGenerations };
-}
-
-/** True when a write's captured fence still matches durable storage. */
-export function transcriptFenceHolds(
-  fence: CacheFence,
-  clearEpoch: number,
-  refs: readonly string[],
-  generation: (ref: string) => number,
-): boolean {
-  if (fence.clearEpoch !== clearEpoch) return false;
-  return refs.every((ref) => (fence.refGenerations[ref] ?? 0) === generation(ref));
-}
-
-export function positionKey(position: ThreadItemPosition): string {
-  return `${position.entry}:${position.item}:${position.sub ?? 0}`;
-}
-
-export function outlineRow(cacheKey: string, item: CachedOutlineItem): TranscriptOutlineRow {
-  return {
-    cacheKey,
-    transcriptKey: item.transcriptKey,
-    position: item.position,
-    posEntry: item.position.entry,
-    posItem: item.position.item,
-    posSub: item.position.sub ?? 0,
-    version: item.version,
-    item: item.item,
-  };
-}
-
-export function turnRow(cacheKey: string, turn: CachedTurnScalars): TranscriptTurnRow {
-  return { cacheKey, turnId: turn.turnId, version: turn.version, metadata: turn.metadata };
-}
-
-export interface OutlineWritePlanInput {
-  readonly write: OutlineCacheWrite;
-  readonly stored: CachedSessionMeta | undefined;
-  readonly storedItems: readonly TranscriptOutlineRow[];
-  readonly storedTurns: readonly TranscriptTurnRow[];
-  readonly clearEpoch: number;
-  readonly generations: Readonly<Record<string, number>>;
-  readonly now: number;
-}
-
-export interface AppliedOutlineWrite {
-  readonly outcome: "applied";
-  readonly meta: CachedSessionMeta;
-  readonly items: readonly TranscriptOutlineRow[];
-  readonly turns: readonly TranscriptTurnRow[];
-  readonly prunedCacheKeys: readonly string[];
-}
-
-export type OutlineWritePlan = AppliedOutlineWrite | { readonly outcome: Exclude<CacheWriteOutcome, "applied"> };
-
-function authorityOutcome(
-  stored: CachedSessionMeta | undefined,
-  incoming: CacheSourceAuthority,
-): "accept" | "ignored" | "source-authority" {
-  if (stored === undefined) return "accept";
-  const action = compareBootGeneration(stored.bootGeneration, incoming.bootGeneration);
-  if (action === "ignore") return "ignored";
-  if (action === "apply") {
-    if (incoming.epoch < stored.epoch) return "source-authority";
-    if (
-      incoming.epoch === stored.epoch &&
-      incoming.incarnation === stored.incarnation &&
-      incoming.snapshotLength < stored.snapshotLength
-    ) {
-      return "source-authority";
-    }
-  }
-  return "accept";
-}
-
-function durableItems(write: OutlineCacheWrite): CachedOutlineItem[] {
-  return write.items.filter((item) => item.item.ephemeralFlush !== true);
-}
-
-function mergeOutlineItem(rows: Map<string, TranscriptOutlineRow>, row: TranscriptOutlineRow): void {
-  const key = positionKey(row.position);
-  const existing = rows.get(key);
-  if (existing === undefined || row.version > existing.version) rows.set(key, row);
-}
-
-function mergeTurn(rows: Map<string, TranscriptTurnRow>, row: TranscriptTurnRow): void {
-  const existing = rows.get(row.turnId);
-  if (existing === undefined || (row.version ?? 0) > (existing.version ?? 0)) rows.set(row.turnId, row);
-}
-
-function unionRefs(left: readonly string[], right: readonly string[]): string[] {
-  return [...new Set([...left, ...right])];
-}
-
-function oldestOf(rows: readonly TranscriptOutlineRow[]): ThreadItemPosition | undefined {
-  let oldest: ThreadItemPosition | undefined;
-  for (const row of rows) {
-    if (oldest === undefined || comparePositions(row.position, oldest) < 0) oldest = row.position;
-  }
-  return oldest;
-}
-
-function compareOutlineRows(left: TranscriptOutlineRow, right: TranscriptOutlineRow): number {
-  return comparePositions(left.position, right.position) || left.transcriptKey.localeCompare(right.transcriptKey);
-}
-
-const encoder = new TextEncoder();
-
-function outlineBytesOf(items: readonly TranscriptOutlineRow[], turns: readonly TranscriptTurnRow[]): number {
-  return encoder.encode(JSON.stringify([items, turns])).byteLength;
-}
-
-/**
- * Plans one outline write against the stored session, refusing stale fences,
- * older sources, holes, and prepend cut mismatches before any store mutates.
- * Both adapters apply the returned rows, so the ordering rules live here once.
- */
-export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan {
-  const { write, stored, now } = input;
-  const refs = write.meta.requestedRefs;
-  if (!transcriptFenceHolds(write.fence, input.clearEpoch, refs, (ref) => input.generations[ref] ?? 0)) {
-    return { outcome: "stale-fence" };
-  }
-  const authority = authorityOutcome(stored, write.sourceAuthority);
-  if (authority !== "accept") return { outcome: authority };
-
-  const incoming = durableItems(write);
-  let cacheKey: string;
-  let items: Map<string, TranscriptOutlineRow>;
-  let turns: Map<string, TranscriptTurnRow>;
-  let prunedCacheKeys: readonly string[] = [];
-  let incarnation: string;
-  let snapshotLength: number;
-  let outlineComplete: boolean;
-  let oldest: ThreadItemPosition | undefined;
-  let requestedRefs: readonly string[];
-
-  if (write.mode === "replace") {
-    cacheKey = write.cacheKey;
-    incarnation = write.sourceAuthority.incarnation;
-    snapshotLength = write.sourceAuthority.snapshotLength;
-    items = new Map();
-    for (const item of incoming) mergeOutlineItem(items, outlineRow(cacheKey, item));
-    turns = new Map();
-    for (const turn of write.turns) mergeTurn(turns, turnRow(cacheKey, turn));
-    outlineComplete = write.meta.outlineComplete;
-    oldest = oldestOf([...items.values()]) ?? write.meta.oldestOutlinePosition;
-    requestedRefs = write.meta.requestedRefs;
-    prunedCacheKeys = stored !== undefined && stored.cacheKey !== cacheKey ? [stored.cacheKey] : [];
-  } else {
-    if (stored === undefined) return { outcome: "session-missing" };
-    if (write.sourceAuthority.incarnation !== stored.incarnation) return { outcome: "incarnation-mismatch" };
-    if (stored.snapshotLength > write.sourceAuthority.snapshotLength) return { outcome: "source-authority" };
-    cacheKey = stored.cacheKey;
-    incarnation = stored.incarnation;
-    items = new Map();
-    for (const row of input.storedItems) mergeOutlineItem(items, row);
-    turns = new Map();
-    for (const row of input.storedTurns) mergeTurn(turns, row);
-    if (write.mode === "delta") {
-      if (write.baseSnapshotLength === undefined) return { outcome: "invalid" };
-      if (write.baseSnapshotLength > stored.snapshotLength) return { outcome: "predecessor-gap" };
-      const cut = stored.oldestOutlinePosition;
-      for (const item of incoming) {
-        if (!stored.outlineComplete && cut !== undefined && comparePositions(item.position, cut) < 0) continue;
-        mergeOutlineItem(items, outlineRow(cacheKey, item));
-      }
-      for (const turn of write.turns) mergeTurn(turns, turnRow(cacheKey, turn));
-      snapshotLength = write.sourceAuthority.snapshotLength;
-      outlineComplete = stored.outlineComplete;
-      oldest = stored.oldestOutlinePosition;
-    } else {
-      if (comparePositions(write.expectedOldestPosition, stored.oldestOutlinePosition) !== 0) {
-        return { outcome: "prepend-position" };
-      }
-      if (write.pageSnapshotLength === undefined) return { outcome: "invalid" };
-      if (write.pageSnapshotLength < stored.snapshotLength) return { outcome: "page-authority" };
-      for (const item of incoming) mergeOutlineItem(items, outlineRow(cacheKey, item));
-      for (const turn of write.turns) mergeTurn(turns, turnRow(cacheKey, turn));
-      snapshotLength = stored.snapshotLength;
-      outlineComplete = stored.outlineComplete || write.meta.outlineComplete;
-      oldest = oldestOf([...items.values()]) ?? stored.oldestOutlinePosition;
-    }
-    requestedRefs = unionRefs(stored.requestedRefs, write.meta.requestedRefs);
-  }
-
-  const finalItems = [...items.values()].sort(compareOutlineRows);
-  const finalTurns = [...turns.values()].sort((left, right) => left.turnId.localeCompare(right.turnId));
-  const meta: CachedSessionMeta = {
-    cacheKey,
-    hubScope: write.hubScope,
-    hostId: write.meta.resolvedIdentity.hostId,
-    sessionId: write.meta.resolvedIdentity.sessionId,
-    requestedRefs,
-    resolvedIdentity: { ...write.meta.resolvedIdentity, hubScope: write.hubScope, incarnation },
-    incarnation,
-    bootGeneration: write.sourceAuthority.bootGeneration,
-    epoch: write.sourceAuthority.epoch,
-    snapshotLength,
-    outlineComplete,
-    oldestOutlinePosition: oldest,
-    cachedHeader: write.meta.cachedHeader ?? stored?.cachedHeader,
-    savedAt: write.meta.savedAt,
-    accessedAt: now,
-    outlineBytes: outlineBytesOf(finalItems, finalTurns),
-    bodyBytes: 0,
-  };
-  return { outcome: "applied", meta, items: finalItems, turns: finalTurns, prunedCacheKeys };
-}
-
-export interface EvictionSession {
+interface WebEvictionSession extends EvictionSession<string> {
   readonly cacheKey: string;
-  readonly outlineBytes: number;
-  readonly bodyBytes: number;
-  readonly accessedAt: number;
 }
 
-export interface EvictionBody {
+interface WebEvictionBody extends EvictionBody<string> {
   readonly cacheKey: string;
-  readonly transcriptKey: string;
-  readonly encodedBytes: number;
-  readonly accessedAt: number;
-}
-
-export interface EvictionPlanInput {
-  readonly sessions: readonly EvictionSession[];
-  readonly bodies: readonly EvictionBody[];
-  readonly activeCacheKey: string;
-  readonly incomingBytes: number;
-  readonly maxBytes: number;
-  readonly ttlMs: number;
-  readonly now: number;
-  /** Stored rows the incoming write replaces; never evict them. */
-  readonly replacedBodies?: readonly { readonly cacheKey: string; readonly transcriptKey: string }[];
-}
-
-export interface EvictionPlan {
-  readonly deleteBodies: readonly { readonly cacheKey: string; readonly transcriptKey: string }[];
-  readonly deleteSessions: readonly string[];
-  /** Remaining body bytes per surviving session, after body deletions. */
-  readonly bodyBytes: ReadonlyMap<string, number>;
-  /** The cache total after every planned deletion. */
-  readonly used: number;
-}
-
-interface SessionSize {
-  outlineBytes: number;
-  bodyBytes: number;
-  accessedAt: number;
-  deleted: boolean;
-}
-
-/**
- * Orders eviction for one write: expired sessions first, then non-active
- * bodies, then active bodies, then whole non-active sessions. It deletes only
- * as much as the incoming bytes need, never the active session's outline, and
- * reports the resulting total so a caller can skip optional bytes that still
- * do not fit.
- */
-export function planEviction(input: EvictionPlanInput): EvictionPlan {
-  const states = new Map<string, SessionSize>();
-  for (const session of input.sessions) {
-    states.set(session.cacheKey, {
-      outlineBytes: session.outlineBytes,
-      bodyBytes: session.bodyBytes,
-      accessedAt: session.accessedAt,
-      deleted: false,
-    });
-  }
-  const deleteSessions: string[] = [];
-  for (const [cacheKey, state] of states) {
-    if (cacheKey !== input.activeCacheKey && input.now - state.accessedAt > input.ttlMs) {
-      state.deleted = true;
-      deleteSessions.push(cacheKey);
-    }
-  }
-  let used = 0;
-  for (const state of states.values()) {
-    if (!state.deleted) used += state.outlineBytes + state.bodyBytes;
-  }
-  const deleteBodies: { cacheKey: string; transcriptKey: string }[] = [];
-  const replaced = new Set(
-    (input.replacedBodies ?? []).map((row) => JSON.stringify([row.cacheKey, row.transcriptKey])),
-  );
-  if (used + input.incomingBytes > input.maxBytes) {
-    const bodies = input.bodies
-      .filter(
-        (row) =>
-          states.get(row.cacheKey)?.deleted === false &&
-          !replaced.has(JSON.stringify([row.cacheKey, row.transcriptKey])),
-      )
-      .sort((left, right) => {
-        const leftActive = left.cacheKey === input.activeCacheKey ? 1 : 0;
-        const rightActive = right.cacheKey === input.activeCacheKey ? 1 : 0;
-        return (
-          leftActive - rightActive ||
-          left.accessedAt - right.accessedAt ||
-          left.cacheKey.localeCompare(right.cacheKey) ||
-          left.transcriptKey.localeCompare(right.transcriptKey)
-        );
-      });
-    for (const row of bodies) {
-      if (used + input.incomingBytes <= input.maxBytes) break;
-      const state = states.get(row.cacheKey);
-      if (state === undefined || state.deleted) continue;
-      state.bodyBytes -= row.encodedBytes;
-      used -= row.encodedBytes;
-      deleteBodies.push({ cacheKey: row.cacheKey, transcriptKey: row.transcriptKey });
-    }
-  }
-  if (used + input.incomingBytes > input.maxBytes) {
-    const sessions = [...states]
-      .filter(([cacheKey, state]) => !state.deleted && cacheKey !== input.activeCacheKey)
-      .sort((left, right) => left[1].accessedAt - right[1].accessedAt || left[0].localeCompare(right[0]));
-    for (const [cacheKey, state] of sessions) {
-      if (used + input.incomingBytes <= input.maxBytes) break;
-      state.deleted = true;
-      deleteSessions.push(cacheKey);
-      used -= state.outlineBytes + state.bodyBytes;
-    }
-  }
-  const bodyBytes = new Map<string, number>();
-  for (const [cacheKey, state] of states) {
-    if (!state.deleted) bodyBytes.set(cacheKey, state.bodyBytes);
-  }
-  return { deleteBodies, deleteSessions, bodyBytes, used };
-}
-
-export interface BodyWritePlanInput {
-  readonly bodies: readonly CachedItemBody[];
-  readonly stored: ReadonlyMap<string, CachedItemBody>;
-  readonly maxBytes: number;
-}
-
-export type BodyWritePlan =
-  | { readonly outcome: "skipped" }
-  | { readonly outcome: "noop" }
-  | {
-      readonly outcome: "write";
-      readonly effective: readonly CachedItemBody[];
-      readonly addedBytes: number;
-      /** Stored rows this write replaces, which the fit check already counts. */
-      readonly replaced: readonly string[];
-    };
-
-/**
- * Plans which bodies a write actually changes. A body larger than the whole
- * cache cap can never fit; a body already stored at an equal or newer version
- * is a no-op. The returned added bytes feed eviction and the post-eviction fit
- * check.
- */
-export function planBodyWrite(input: BodyWritePlanInput): BodyWritePlan {
-  const candidates = input.bodies.filter((body) => body.encodedBytes <= input.maxBytes);
-  if (candidates.length === 0) return { outcome: "skipped" };
-  let addedBytes = 0;
-  const effective: CachedItemBody[] = [];
-  const replaced: string[] = [];
-  for (const candidate of candidates) {
-    const existing = input.stored.get(candidate.transcriptKey);
-    if (existing !== undefined && existing.version >= candidate.version) continue;
-    addedBytes += candidate.encodedBytes - (existing?.encodedBytes ?? 0);
-    effective.push(candidate);
-    if (existing !== undefined) replaced.push(candidate.transcriptKey);
-  }
-  if (effective.length === 0) return { outcome: "noop" };
-  return { outcome: "write", effective, addedBytes, replaced };
 }
 
 interface MemorySession {
@@ -537,11 +187,16 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     }
   }
 
-  #applyEviction(activeCacheKey: string, incomingBytes: number, replaced: readonly string[] = []): EvictionPlan {
-    const sessions: EvictionSession[] = [];
-    const bodies: EvictionBody[] = [];
+  #applyEviction(
+    activeCacheKey: string,
+    incomingBytes: number,
+    replaced: readonly string[] = [],
+  ): EvictionPlan<WebEvictionSession, WebEvictionBody> {
+    const sessions: WebEvictionSession[] = [];
+    const bodies: WebEvictionBody[] = [];
     for (const session of this.#sessions.values()) {
       sessions.push({
+        key: session.meta.cacheKey,
         cacheKey: session.meta.cacheKey,
         outlineBytes: session.meta.outlineBytes,
         bodyBytes: session.meta.bodyBytes,
@@ -549,6 +204,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
       });
       for (const row of session.bodies.values()) {
         bodies.push({
+          key: row.cacheKey,
           cacheKey: row.cacheKey,
           transcriptKey: row.transcriptKey,
           encodedBytes: row.encodedBytes,
@@ -559,15 +215,15 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     const plan = planEviction({
       sessions,
       bodies,
-      activeCacheKey,
+      activeKey: activeCacheKey,
       incomingBytes,
       maxBytes: this.#maxBytes,
       ttlMs: this.#ttlMs,
       now: this.#now(),
-      replacedBodies: replaced.map((transcriptKey) => ({ cacheKey: activeCacheKey, transcriptKey })),
+      replacedBodies: replaced.map((transcriptKey) => ({ key: activeCacheKey, transcriptKey })),
     });
     for (const row of plan.deleteBodies) this.#sessions.get(row.cacheKey)?.bodies.delete(row.transcriptKey);
-    for (const cacheKey of plan.deleteSessions) this.#deleteSession(cacheKey);
+    for (const session of plan.deleteSessions) this.#deleteSession(session.cacheKey);
     for (const [cacheKey, bodyBytes] of plan.bodyBytes) {
       const session = this.#sessions.get(cacheKey);
       if (session !== undefined && session.meta.bodyBytes !== bodyBytes) {

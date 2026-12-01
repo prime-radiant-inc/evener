@@ -732,6 +732,8 @@ export interface ThreadModel {
   // model's artifacts directory, or this directory.
   scratchDir?: string;
   gitBranch?: string;
+  // Display-only input to remote parsing; keep raw origins out of checkpoints.
+  gitOriginUrl?: string;
   projectPath?: string;
   // When the session began and when its state was last written, as ISO
   // strings (the model's timestamp convention) converted from the wire's

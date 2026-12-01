@@ -167,7 +167,7 @@ warnings](#misconfiguration-warnings-loud-not-silent)).
 | `PostToolBatch` | after a round that executed tools, before the next model request | (none — any configured matcher is ignored) |
 | `Stop` | before the assistant/session stops | (none — any configured matcher is ignored) |
 | `SubagentStart` | before a delegate child run's first model request | child agent type |
-| `SubagentStop` | after a delegate run finishes and before it settles | child agent type |
+| `SubagentStop` | after a delegate run finishes and before it settles (a job-completion wake that adds no assistant turn, report, or failure of its own does not dispatch it again) | child agent type |
 | `StopFailure` | when a turn ends on a provider/model failure | Claude error name (`rate_limit`, `server_error`, `unknown`, …) |
 | `PreCompact` | before context compaction | `manual`/`auto` |
 | `PostCompact` | after a fold that actually compacted | `manual`/`auto` |
@@ -439,8 +439,11 @@ For the events Evener fires, the matcher is tested against:
 
 `SubagentStop` runs once for a completed stable delegate generation before
 terminal settlement. A blocking result starts one continuation; subtree stop
-suppresses hook replay. Restart reconciliation never replays this hook, the
-built-in communicate nudge, or final-round salvage.
+suppresses hook replay. A generation that a delegate's own job completion wakes
+continues a delegate that already reported, so it dispatches the hook again only
+when it produces an assistant turn, settles a report, or fails of its own; that
+is why a completed job never reviews the same stop twice. Restart reconciliation
+never replays this hook, the built-in communicate nudge, or final-round salvage.
 
 ### Go RE2, not JavaScript regex
 

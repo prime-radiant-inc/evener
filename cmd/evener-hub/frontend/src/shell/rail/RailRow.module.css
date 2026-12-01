@@ -49,27 +49,30 @@
 }
 
 /* The right slot: ONE grid cell shared by the slot's occupant (the relative
- * timestamp or "Not started") and the row's
- * hover-revealed actions menu (a session row's "..." trigger, a project
- * row's "+"/"..." pair). Both children occupy the same grid area, so the
- * slot's width is the WIDER of the two - the menu borrows the timestamp's
- * space instead of claiming a slot beside it, which is what used to narrow
- * every row's title column by the menu's full width at rest as much as on
- * hover (2026-08 sidebar UX rework: the occupant's space was already there;
- * the menu now shares it rather than adding to it).
+ * timestamp or "Not started") and the row's actions menu (a session row's
+ * "..." trigger, a project row's "+"/"..." pair) - hover-revealed on
+ * compact and project rows, always visible on a flat (Three-lines) session
+ * row. Both children occupy the same grid area, so the slot's width is the
+ * WIDER of the two - the menu borrows the timestamp's space instead of
+ * claiming a slot beside it, which is what used to narrow every row's title
+ * column by the menu's full width at rest as much as on hover (2026-08
+ * sidebar UX rework: the occupant's space was already there; the menu now
+ * shares it rather than adding to it).
  *
  * At rest the occupant shows and .actions is opacity: 0 AND visibility:
  * hidden - visibility, not opacity alone, because opacity never disables
  * hit-testing (the invisible overlay of issue #196 ate clicks through it).
  * On reveal - row hover, treeitem focus, or the row's own menu held open -
- * the two flip: the menu covers the timestamp. The trailing disclosure
- * chevron lives in .textCol, LEFT of this slot, and the slot is a real
- * in-flow flex item, so flexbox reserves its width in every state and the
- * chevron can never be laid out, or hit-tested, underneath the revealed
- * menu at any rail width - the structural guarantee the issue #196 rework
- * established, kept. layoutguard's rail-row-chevron-actions-overlap case
- * pins all of it: disjoint boxes in both states, per-state hit-testing, and
- * the slot never wider than max(occupant, actions). */
+ * the two flip: the menu covers the timestamp. A flat session row renders
+ * no occupant here and keeps the menu visible instead, with its age in the
+ * title's own metadata line. The trailing disclosure chevron lives in
+ * .textCol, LEFT of this slot, and the slot is a real in-flow flex item, so
+ * flexbox reserves its width in every state and the chevron can never be
+ * laid out, or hit-tested, underneath the revealed menu at any rail width -
+ * the structural guarantee the issue #196 rework established, kept.
+ * layoutguard's rail-row-chevron-actions-overlap case pins all of it:
+ * disjoint boxes in both states, per-state hit-testing, and the slot never
+ * wider than max(occupant, actions). */
 .rightSlot {
   display: grid;
   align-items: center;
@@ -82,10 +85,10 @@
   grid-area: 1 / 1;
 }
 
-/* The slot's occupant at rest: the age (or "Not started") and, when there are
- * replies the person has not read, the unread marker beside it. Wrapping them
- * keeps the marker in the same shared grid cell as the hover actions instead
- * of claiming a slot of its own that would narrow the title column. */
+/* The slot's occupant at rest: the age (or "Not started"). It sits in the same
+ * shared grid cell as the actions menu instead of claiming a slot of its own
+ * that would narrow the title column. Flat session rows render no occupant
+ * here; their age lives in the title's metadata line. */
 .meta {
   display: inline-flex;
   align-items: center;
@@ -93,30 +96,20 @@
   min-width: 0;
 }
 
-/* The unread marker: the phone Board's blue dot for replies this browser has
- * not read. Not a status glyph - needs-you owns the attention hues and their
- * motion - so it stays a still accent dot with no accessible text of its own
- * beyond the name the span carries. */
-.unreadDot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: var(--accent);
-}
-
 /* Row actions (RailRow's "+"/"..." trigger buttons; both a session row's
  * single "..." and a project row's "+" pair): quiet by default -
  * transparent, borderless, invisible - revealed on row hover/focus so the
  * rail reads as dense and quiet (design bar: Linear/VS Code-quality sidebar)
- * instead of every row showing a permanently-loud bordered button. `.railRow` is
- * a child of the Tree widget's own role=treeitem element, which is what
- * actually receives roving-tabindex focus - so the row carries that focus as
- * data-row-focused (from Tree's row info) and the reveal keys on it, rather
- * than on :focus-within (a descendant-focus check would never match the
- * ANCESTOR treeitem being focused). `:has([data-open="true"])` keys on the
- * Menu trigger's public open-state hook (widgets/menu), keeping a row
- * revealed while ITS OWN menu is open (closing on blur/Escape already
+ * instead of every row showing a permanently-loud bordered button. A
+ * Three-lines session row is the exception - the .railRow.flatSession arm
+ * keeps its menu visible on every surface, matching the phone drawer.
+ * `.railRow` is a child of the Tree widget's own role=treeitem element,
+ * which is what actually receives roving-tabindex focus - so the row carries
+ * that focus as data-row-focused (from Tree's row info) and the reveal keys
+ * on it, rather than on :focus-within (a descendant-focus check would never
+ * match the ANCESTOR treeitem being focused). `:has([data-open="true"])`
+ * keys on the Menu trigger's public open-state hook (widgets/menu), keeping
+ * a row revealed while ITS OWN menu is open (closing on blur/Escape already
  * reverts it via Menu's own isOpen state); the ancestor selector is scoped
  * to `.actions` so an open menu on one row never reveals another's.
  *
@@ -137,7 +130,8 @@
 
 .railRow[data-row-focused="true"] .actions,
 .actions:has([data-open="true"]),
-.railRow:hover .actions {
+.railRow:hover .actions,
+.railRow.flatSession .actions {
   opacity: 1;
   visibility: visible;
   transition-delay: 0s;
@@ -312,6 +306,8 @@
  * reads as the row's title, and own the width HoverCard's block wrapper gives
  * it. The .label rule above supplies the ellipsis contract. */
 .sessionTitleButton {
+  /* Keep the absolute unread label inside its title as the rail body scrolls. */
+  position: relative;
   display: block;
   width: 100%;
   min-width: 0;
@@ -323,6 +319,22 @@
   font-weight: inherit;
   line-height: inherit;
   text-align: left;
+}
+
+/* Unread is carried by the title's own weight, one rung above the row's
+ * baseline; the row has no unread glyph. Flat rows and the phone/tablet rail
+ * set every title semibold, so there unread steps to bold and the delta still
+ * names it. */
+.sessionTitleButton[data-unread="true"] {
+  font-weight: var(--font-weight-semibold);
+}
+
+/* A selected row already prints semibold, so an unread title inside one steps
+ * to bold: with no dot carrying unread, that extra rung is what keeps selected
+ * unread apart from selected read. Only the wide non-flat rail needs it - flat
+ * rows and the phone/tablet rail already print unread at bold. */
+:is([aria-selected="true"], [aria-current]:not([aria-current="false"])) .sessionTitleButton[data-unread="true"] {
+  font-weight: var(--font-weight-bold);
 }
 
 /* The drawn host glyph a host group row leads with (RailRow's HostGlyph):
@@ -484,6 +496,10 @@
   line-height: var(--line-height-ui);
 }
 
+.flatSession .sessionTitleButton[data-unread="true"] {
+  font-weight: var(--font-weight-bold);
+}
+
 .flatStatus,
 .flatMeta {
   min-height: 1lh;
@@ -528,6 +544,10 @@
     justify-content: center;
     font-weight: var(--font-weight-semibold);
     line-height: var(--line-height-ui);
+  }
+
+  .railRow .sessionTitleButton[data-unread="true"] {
+    font-weight: var(--font-weight-bold);
   }
 
   .bandLabel {

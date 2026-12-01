@@ -151,6 +151,22 @@ func relaySnapshot(threadID, text string) appwire.ThreadReadResponse {
 	}}
 }
 
+// startRecoveryForTest claims the session's recovery pass and starts it, the way
+// disconnect and the failed-read paths do, so the pass a test drives is the
+// session's only one. A call without the claim lets the first dial error start a
+// second worker beside this one.
+func startRecoveryForTest(session *relaySession) <-chan struct{} {
+	session.mu.Lock()
+	session.recovering = true
+	session.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		session.recoverCanonicalFeed()
+		close(done)
+	}()
+	return done
+}
+
 // relaySessionFor reaches the single live actor a test source owns. Frames can
 // then be handed to its ordered observer directly, which is the only way to
 // know a notification has actually landed in the open capture: the scripted
@@ -1795,10 +1811,7 @@ func TestRelaySessionDisconnectRevokesBlockedPublicationBeforeRecovery(t *testin
 	<-barrier.listener.out
 	<-barrier.listener.out
 
-	session.mu.Lock()
-	session.recovering = false
-	session.mu.Unlock()
-	go session.recoverCanonicalFeed()
+	_ = startRecoveryForTest(session)
 	recoveryCall := <-daemon.reads
 	recoveryCall.transport.recv <- appwire.ResponseMessage(
 		recoveryCall.request.ID,
@@ -1864,10 +1877,7 @@ func TestRelaySessionPreparedHandoffDisconnectRevokesBlockedPublicationBeforeRec
 	<-barrier.listener.out
 	<-barrier.listener.out
 
-	session.mu.Lock()
-	session.recovering = false
-	session.mu.Unlock()
-	go session.recoverCanonicalFeed()
+	_ = startRecoveryForTest(session)
 	recoveryCall := <-daemon.reads
 	recoveryCall.transport.recv <- appwire.ResponseMessage(
 		recoveryCall.request.ID,

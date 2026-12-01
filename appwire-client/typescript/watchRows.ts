@@ -457,8 +457,16 @@ export function compareTranscriptPosition(left: ItemModel, right: ItemModel): nu
 export function foldWatchSummaries(items: ItemModel[]): Map<string, WatchSummary> {
   const byId = new Map<string, WatchSummary>();
   for (const item of [...items].sort(compareTranscriptPosition)) {
+    if (item.toolName !== "job_watch") continue;
+    // Outline rows replace the oversized list result with the records the
+    // producer already extracted, so hover cards stay faithful with zero
+    // body fetch. A live full row still wins when both are present.
+    for (const record of outlineWatchSummaries(item)) {
+      const prior = byId.get(record.id);
+      byId.set(record.id, prior === undefined ? record : { ...prior, ...record, state: record.state });
+    }
     const raw = asJsonObject(item.raw);
-    if (!raw || item.toolName !== "job_watch") continue;
+    if (!raw) continue;
     const args = asJsonObject(parseArgs(item.argumentsJSON));
     const entries =
       Array.isArray(raw.watches) || Array.isArray(raw.recent_watches)
@@ -475,4 +483,41 @@ export function foldWatchSummaries(items: ItemModel[]): Map<string, WatchSummary
     }
   }
   return byId;
+}
+
+const WATCH_DISPLAY_STATES: ReadonlySet<string> = new Set([
+  "watching",
+  "pending",
+  "missing",
+  "ended",
+  "cleared",
+  "terminal-catch-up",
+]);
+
+function outlineWatchState(record: { state?: string; source?: string; endReason?: string }): WatchDisplayState {
+  if (record.state !== undefined && WATCH_DISPLAY_STATES.has(record.state)) {
+    return record.state as WatchDisplayState;
+  }
+  if (record.endReason !== undefined) return "ended";
+  if (record.source !== undefined) return "pending";
+  return "missing";
+}
+
+function outlineWatchSummaries(item: ItemModel): WatchSummary[] {
+  const records = item.outlineMeta?.watchRecords;
+  if (records === undefined) return [];
+  const summaries: WatchSummary[] = [];
+  for (const record of records) {
+    if (record.id === undefined || record.id === "") continue;
+    summaries.push({
+      id: record.id,
+      state: outlineWatchState(record),
+      ...(record.source === undefined ? {} : { source: record.source }),
+      ...(record.condition === undefined ? {} : { condition: record.condition }),
+      ...(record.deliveries === undefined ? {} : { deliveries: record.deliveries }),
+      ...(record.note === undefined ? {} : { note: record.note }),
+      ...(record.endReason === undefined ? {} : { endReason: record.endReason }),
+    });
+  }
+  return summaries;
 }

@@ -70,6 +70,7 @@ func TestPastThreadReadPreservesProjectIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta.EnvInfo.WorkingDir = t.TempDir()
+	meta.EnvInfo.GitBranch = "work/no-origin"
 	project, err := identifier.ResolveProject(meta.EnvInfo.WorkingDir)
 	if err != nil {
 		t.Fatal(err)
@@ -86,5 +87,8 @@ func TestPastThreadReadPreservesProjectIdentity(t *testing.T) {
 	}
 	if thread.ProjectID != project.ID || thread.ProjectPath != project.CanonicalPath {
 		t.Fatalf("project = (%q, %q), want (%q, %q)", thread.ProjectID, thread.ProjectPath, project.ID, project.CanonicalPath)
+	}
+	if thread.GitInfo == nil || thread.GitInfo.Branch != "work/no-origin" || thread.GitInfo.OriginURL != "" {
+		t.Fatal("thread read did not preserve the branch without a recorded origin")
 	}
 }

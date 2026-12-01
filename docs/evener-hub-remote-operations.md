@@ -147,6 +147,8 @@ It uses a new test-owned localhost SSH directory and reaps fixture daemons befor
 
 Connect still provisions a missing installation or upgrades a proven older one. A host whose protocol is newer than the controller's is refused rather than downgraded; update the controller. An explicit Connect can start a stopped compatible installation after proving no hub is listening; mid-run background reconnect cannot. Authentication, transport and malformed-handshake failures remain connection errors and do not authorize deployment. Explicit Deploy keeps its plan, confirmation and requested-build verification.
 
+On a `snapshot` controller, Connect verifies an installer-installed commit against the published `snapshot` channel tip rather than the controller's own commit, so a controller behind the tip still provisions and upgrades hosts. A newer AppWire protocol or endpoint schema is refused, and a commit the channel does not name stays an unverified-commit refusal.
+
 **Startup reconnects the hosts that were attached last run.** The controller
 records the registration identity of each remote host that reaches attached
 state in `<hub_state_root>/attached-hosts/state.json`, outside `hub.toml`. On
@@ -273,6 +275,8 @@ Keep logs private. Redirected and supervisor startup logs contain a safe browser
 ## Managed SSH attachment
 
 The controller invokes `evener hub attach --stdio [--config PATH]` on the selected host executable. Attachment resolves the selected config and live endpoint on that host before reading its token. It never uses `[[hosts]].addr` as a connect URL or takes `public_url` as a local target. `addr` remains a server-listener override for authorized fresh bootstrap, and the server retains `--addr`. The attachment command rejects its former `--addr` option.
+
+An explicit Connect (`evener/host/attach`) marks its dial context (`sshconn.WithAcceptNewHostKey`) so the initial `uname -s` preflight probe runs one native `ssh -G -v -E <log>` check and adds `-o StrictHostKeyChecking=accept-new` only when the effective value is `ask` and every loaded config file in OpenSSH's trace is readable and omits `StrictHostKeyChecking` (preserving explicit `ask`, `yes`, and `no` policies while allowing unrelated drop-ins such as `SendEnv`). OpenSSH then honors `ssh_config` and records a never-seen host's first key in the controller account's `known_hosts`, allowing a brand-new machine to be added without editing that file first. Every later command in the same attempt, Manager/thread-list discovery dials, startup and background reconnects, `AttachUnderGate`, and `Plan`'s preflight keep strict verification, and a changed key still fails closed as `ssh-host-key`.
 
 For an explicit direct attachment, `evener hub attach --stdio --hub-url http://127.0.0.1:PORT [--config PATH]` must agree with the verified selected instance. The bridge requires literal-loopback HTTP, bypasses proxies, refuses redirects and verifies each authenticated socket before sending the token. A listener reachable only on a non-loopback interface remains usable by direct clients, but not by this SSH bridge.
 
