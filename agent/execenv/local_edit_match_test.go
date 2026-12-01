@@ -285,19 +285,74 @@ func TestFindFuzzyMatchSpans_BlankLineTolerantUniqueFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("leading or trailing blank line in oldString disables fallback", func(t *testing.T) {
+	t.Run("trailing newline in oldString is matched as a terminator", func(t *testing.T) {
 		t.Parallel()
-		content := "alpha\n}\n\n\nfunction boundaryRank(x) {\n  return x\n}\n"
-		for _, old := range []string{
-			"\n}\nfunction boundaryRank(x) {",
-			"}\nfunction boundaryRank(x) {\n",
-			"   \n}\nfunction boundaryRank(x) {",
-			"}\nfunction boundaryRank(x) {\n\t ",
-		} {
-			spans, ambigLines, limitExceeded, blankTolerant := findFuzzyMatchSpans(content, old, false, 10)
-			if spans != nil || ambigLines != nil || limitExceeded || blankTolerant {
-				t.Fatalf("boundary-blank old=%q = (%v, %v, %v, %v), want (nil, nil, false, false)", old, spans, ambigLines, limitExceeded, blankTolerant)
-			}
+		cases := []struct {
+			name    string
+			content string
+			old     string
+			want    string // empty means the fallback declines
+		}{
+			{
+				name:    "included in the matched span",
+				content: "Overview\nVersion 1\nFooter\n",
+				old:     "Overview\n\nVersion 1\n",
+				want:    "Overview\nVersion 1\n",
+			},
+			{
+				name:    "required in the file",
+				content: "Overview\nVersion 1",
+				old:     "Overview\n\nVersion 1\n",
+			},
+			{
+				name:    "unterminated EOF occurrence is not a second match",
+				content: "Overview\nVersion 1\nmid\nOverview\nVersion 1",
+				old:     "Overview\n\nVersion 1\n",
+				want:    "Overview\nVersion 1\n",
+			},
+			{
+				name:    "trailing blank line still disables fallback",
+				content: "Overview\nVersion 1\nFooter\n",
+				old:     "Overview\n\nVersion 1\n\n",
+			},
+			{
+				name:    "trailing whitespace-only line still disables fallback",
+				content: "Overview\nVersion 1\nFooter\n",
+				old:     "Overview\n\nVersion 1\n  \n",
+			},
+			{
+				name:    "leading blank line disables fallback",
+				content: "alpha\n}\n\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+				old:     "\n}\nfunction boundaryRank(x) {",
+			},
+			{
+				name:    "leading whitespace-only line disables fallback",
+				content: "alpha\n}\n\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+				old:     "   \n}\nfunction boundaryRank(x) {",
+			},
+			{
+				name:    "trailing whitespace-only line disables fallback",
+				content: "alpha\n}\n\n\nfunction boundaryRank(x) {\n  return x\n}\n",
+				old:     "}\nfunction boundaryRank(x) {\n\t ",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				spans, ambigLines, limitExceeded, blankTolerant := findFuzzyMatchSpans(tc.content, tc.old, false, 10)
+				if tc.want == "" {
+					if spans != nil || ambigLines != nil || limitExceeded || blankTolerant {
+						t.Fatalf("findFuzzyMatchSpans(%q) = (%v, %v, %v, %v), want declined", tc.content, spans, ambigLines, limitExceeded, blankTolerant)
+					}
+					return
+				}
+				if limitExceeded || ambigLines != nil || len(spans) != 1 || !blankTolerant {
+					t.Fatalf("findFuzzyMatchSpans(%q) = (%v, %v, %v, %v), want one blank-tolerant span", tc.content, spans, ambigLines, limitExceeded, blankTolerant)
+				}
+				if got := tc.content[spans[0].start:spans[0].end]; got != tc.want {
+					t.Fatalf("matched span = %q, want %q", got, tc.want)
+				}
+			})
 		}
 	})
 

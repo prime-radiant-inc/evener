@@ -113,6 +113,14 @@ func TestOutputImagesForToolCallReadFileStructuredRead(t *testing.T) {
 	if len(imgs) != 1 || imgs[0].Source != "read-file" || imgs[0].Path != "screenshot.png" || imgs[0].URL == "" {
 		t.Fatalf("outputImagesForToolCall read_file=%+v, want one read-file screenshot.png descriptor", imgs)
 	}
+
+	// A file tool's result names images only when the call itself produced
+	// them: a read_file result that merely mentions an image path keeps its
+	// file-argument preview and advertises no output image of its own.
+	mentioned := outputImagesForToolCall("01DOC", cwd, "read_file", `{"file_path":"notes.md"}`, "see screenshot.png\n")
+	if len(mentioned) != 0 {
+		t.Fatalf("outputImagesForToolCall read_file mention=%+v, want no images", mentioned)
+	}
 }
 
 func TestOutputImagesForToolCallApplyPatchOutputPath(t *testing.T) {
@@ -300,6 +308,13 @@ func TestOutputImagesForToolCallShellOutput(t *testing.T) {
 	imgs := outputImagesForToolCall("01DOC", cwd, "shell", `{}`, "created ./plot.png\n")
 	if len(imgs) != 1 || imgs[0].Source != "shell-path" || imgs[0].Path != "plot.png" || imgs[0].URL == "" {
 		t.Fatalf("outputImagesForToolCall shell=%+v, want one shell-path plot.png descriptor", imgs)
+	}
+
+	// run_shell_command is the Google surface's wire name for shell, so its
+	// result is scanned the same way.
+	alias := outputImagesForToolCall("01DOC", cwd, "run_shell_command", `{}`, "created ./plot.png\n")
+	if len(alias) != 1 || alias[0].Source != "shell-path" || alias[0].Path != "plot.png" {
+		t.Fatalf("outputImagesForToolCall run_shell_command=%+v, want one shell-path plot.png descriptor", alias)
 	}
 }
 

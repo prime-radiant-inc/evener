@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/searchresult"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/envvars"
 )
@@ -184,7 +185,7 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 			meta.WatchHasBody = new(hasBody)
 		}
 	}
-	if len(meta.OutputImagePaths) == 0 {
+	if len(meta.OutputImagePaths) == 0 && ProducesOutputImages(item.ToolName) {
 		meta.OutputImagePaths = ScanOutputImagePaths(item.Output, outlineOutputImagePathLimit)
 	}
 	if meta.SummaryTarget == "" {
@@ -1358,6 +1359,15 @@ func joinDetail(target, detail string) string {
 		return target
 	}
 	return target + " · " + detail
+}
+
+// ProducesOutputImages reports whether a tool's result can name files the call
+// produced. Full history (outputImagesForToolCall) and outline extraction both
+// scope their ScanOutputImagePaths call to this, so a file tool's preview comes
+// from its own file argument rather than paths its result happens to mention.
+// ShellToolNames carries the shell-family names, run_shell_command included.
+func ProducesOutputImages(toolName string) bool {
+	return toolName == "apply_patch" || slices.Contains(transcript.ShellToolNames, toolName)
 }
 
 // ScanOutputImagePaths returns up to limit unique image paths named in tool
