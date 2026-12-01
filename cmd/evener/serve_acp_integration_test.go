@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -330,6 +331,15 @@ func TestServeACPWireConversation(t *testing.T) {
 	replay, err := stop(client, "stop-b")
 	if err != nil || replay.Receipt.TurnID != blocked.Turn.ID || replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
 		t.Fatalf("stop replay: %+v %v", replay, err)
+	}
+	var live appwire.MutationStatusResponse
+	if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"stop-b", "unknown", "start-b", "idle-stop", "stop-b"}}, &live); err != nil {
+		t.Fatal(err)
+	}
+	wantSend := blocked.Receipt
+	wantSend.Disposition = appwire.MutationDispositionReplayed
+	if want := []appwire.MutationReceipt{replay.Receipt, wantSend, replay.Receipt}; !reflect.DeepEqual(live.Receipts, want) {
+		t.Fatalf("live receipts = %+v, want %+v", live.Receipts, want)
 	}
 	if err := os.WriteFile(filepath.Join(wd, "resume-reads"), nil, 0600); err != nil {
 		t.Fatal(err)

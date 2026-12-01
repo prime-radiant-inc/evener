@@ -130,7 +130,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	srv.SetWorkingDir(cwd)
 	srv.SetState(appwire.ThreadStatusIdle)
 	srv.SetShutdownFunc(cancel)
-	srv.SetClientMutationStatusFunc(w.receipts)
+	srv.SetClientMutationStatusFunc(w.store.MutationStatus)
 	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{Start: w.start, Interrupt: w.interrupt})
 	srv.SetACPPermissionResolver(w.resolvePermission)
 	if openErr != nil {

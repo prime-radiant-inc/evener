@@ -77,18 +77,32 @@ type Store struct {
 // ProfileForSession returns the saved owner even when its journal cannot be
 // used. Readers may display that identity; mutations require a nil error.
 func ProfileForSession(stateDir string, meta schema.SessionMeta) (string, error) {
-	dir, err := schema.SessionDir(stateDir, meta.ID)
-	if err != nil {
-		return meta.ACPHarness, err
-	}
-	j, err := readJournal(stateDir, filepath.Join(dir, "acp.json"), meta.ID)
-	if errors.Is(err, os.ErrNotExist) && meta.ACPHarness == "" {
-		return "", nil
-	}
+	j, err := sessionJournal(stateDir, meta)
 	if err != nil {
 		return meta.ACPHarness, err
 	}
 	return j.Profile, nil
+}
+
+func sessionJournal(stateDir string, meta schema.SessionMeta) (journal, error) {
+	dir, err := schema.SessionDir(stateDir, meta.ID)
+	if err != nil {
+		return journal{}, err
+	}
+	j, err := readJournal(stateDir, filepath.Join(dir, "acp.json"), meta.ID)
+	if errors.Is(err, os.ErrNotExist) && meta.ACPHarness == "" {
+		return journal{}, nil
+	}
+	return j, err
+}
+
+// ReadMutationStatus returns nil receipts only for a native session or an error.
+func ReadMutationStatus(stateDir string, meta schema.SessionMeta, keys []string) ([]appwire.MutationReceipt, error) {
+	j, err := sessionJournal(stateDir, meta)
+	if err != nil || j.Profile == "" {
+		return nil, err
+	}
+	return j.mutationStatus(keys), nil
 }
 
 func readJournal(stateDir, path, id string) (journal, error) {
@@ -299,10 +313,39 @@ func (s *Store) Lookup(id string) (Receipt, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a := s.disk.Receipts[id]
-	if a == nil || a.Status == statusRejected || s.fault != nil {
+	if !a.accepted() || s.fault != nil {
 		return Receipt{}, false
 	}
 	return a.Receipt, true
+}
+
+func (a *admission) accepted() bool { return a != nil && a.Status != statusRejected }
+
+func (s *Store) MutationStatus(keys []string) []appwire.MutationReceipt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fault != nil {
+		return nil
+	}
+	return s.disk.mutationStatus(keys)
+}
+
+func (j *journal) mutationStatus(keys []string) []appwire.MutationReceipt {
+	out := make([]appwire.MutationReceipt, 0, len(keys))
+	for _, key := range keys {
+		if a := j.Receipts[key]; a.accepted() {
+			out = append(out, a.MutationReceipt(j.ThreadID, key, true))
+		}
+	}
+	return out
+}
+
+func (r Receipt) MutationReceipt(threadID, key string, replay bool) appwire.MutationReceipt {
+	disposition := appwire.MutationDispositionApplied
+	if replay {
+		disposition = appwire.MutationDispositionReplayed
+	}
+	return appwire.MutationReceipt{ClientMutationID: key, ThreadID: threadID, InstanceID: threadID, TurnID: r.TurnID, Disposition: disposition, ProjectionState: appwire.MutationProjectionReflected}
 }
 
 // SetHistoryHooks installs the native append-lock observer and the durable byte
