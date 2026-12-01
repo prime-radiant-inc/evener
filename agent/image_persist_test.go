@@ -375,6 +375,38 @@ func TestProcessInput_StoredNameFollowsEncodedMediaType(t *testing.T) {
 	}
 }
 
+// TestInlineImageStoredName pins the naming decision itself, including the
+// degenerate names the end-to-end test does not carry.
+func TestInlineImageStoredName(t *testing.T) {
+	t.Parallel()
+	jpeg := validJPEGFixture(t)
+	png := validPNGFixture(t)
+	cases := []struct {
+		label     string
+		origName  string
+		mediaType string
+		data      []byte
+		want      string
+	}{
+		{label: "re-encoded name takes the encoded extension", origName: "shot.png", mediaType: "image/jpeg", data: jpeg, want: "shot.jpg"},
+		{label: "agreeing extension is kept", origName: "photo.jpeg", mediaType: "image/jpeg", data: jpeg, want: "photo.jpeg"},
+		{label: "name without an extension gains one", origName: "screenshot", mediaType: "image/jpeg", data: jpeg, want: "screenshot.jpg"},
+		{label: "all-extension name that agrees is kept", origName: ".png", mediaType: "image/png", data: png, want: ".png"},
+		{label: "all-extension name that disagrees falls back", origName: ".png", mediaType: "image/jpeg", data: jpeg, want: "attachment.jpg"},
+		{label: "no name falls back", origName: "", mediaType: "image/jpeg", data: jpeg, want: "attachment.jpg"},
+		{label: "undeclared type follows the bytes", origName: "shot.png", data: jpeg, want: "shot.jpg"},
+		{label: "opaque bytes keep the original name", origName: "notes.bin", mediaType: "application/octet-stream", data: []byte("plain text"), want: "notes.bin"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			t.Parallel()
+			if got := inlineImageStoredName(tc.origName, tc.mediaType, tc.data); got != tc.want {
+				t.Errorf("inlineImageStoredName(%q, %q) = %q, want %q", tc.origName, tc.mediaType, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestPersistInputImagesPersistsScratchMeta pins the durability point for the
 // scratch a turn-1 upload creates: materializing an image must save the
 // session metadata that names the scratch base, before any turn references a
