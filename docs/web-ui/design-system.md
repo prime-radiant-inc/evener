@@ -1497,8 +1497,10 @@ and `In session` sections, while `pickDefaultActiveIndex` initially highlights t
 Enter activates that highlighted transcript row and lands on the active conversation first. Desktop
 session headers and single-pane `/thread/{ref}` share links keep direct `Find in session`.
 
-Inside a focused session, the palette's `In session` section shares `useOlderSearchDemand`
-and a standalone `useTranscriptReader` with `FindBar`, offering an inline `Search older
+Inside a focused session, the palette's `In session` section mounts its own
+standalone `useTranscriptReader` while `FindBar` uses the conversation pane's
+existing transcript reader; both share the `useOlderSearchDemand` loop against
+the same session's `HistoryPaging` owner, offering an inline `Search older
 messages in this session` action that pages unloaded older history on demand (across server
 cursors and bounded local cache), stopping on recorded-item position/order boundaries (split
 turns and clipped job-notification raw disclosures while ignoring live overlay streams).

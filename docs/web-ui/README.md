@@ -227,8 +227,10 @@ command palette in `searchFirst` mode, where matching commands still display
 above session sections while initial selection highlights the first **In
 session** match when available so Enter lands on the active conversation first,
 **Search older messages in this session** pages older unloaded history
-inline through the shared `useOlderSearchDemand` and `useTranscriptReader`
-owners, and choosing a hit hands off to `FindBar` on the typed words for
+inline through the palette's own standalone `useTranscriptReader` (sharing
+`useOlderSearchDemand` against the focused session's `HistoryPaging` owner
+while `FindBar` uses the conversation pane's existing reader), and choosing a
+hit hands off to `FindBar` on the typed words for
 in-transcript stepping. `/find` is a session command, so the palette does not run
 it: typing it there hands it to the composer, as for every session command. The
 menu row is left out where the viewport is too short for the menu to hold it
