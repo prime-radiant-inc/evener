@@ -707,14 +707,14 @@ function SessionContextCard({
   // Short viewports halve each note preview's clamp so the notes group fits
   // the space the card already trims its other details to.
   const noteClamp: 1 | 2 = shortViewport ? 1 : 2;
-  // A phone drawer is short at its normal shape, so its card keeps the
-  // workspace facts - Branch is one there - while the desktop card treats
-  // project-location detail as droppable at short heights.
-  const desktopShort = shortViewport && !isMobile;
   const hydrated = useHoverThreadModel(session.ref, session.offline !== true && host?.online !== false);
   const notesReadable = hydrated !== undefined && canReadSharedNotes(hydrated);
   const humanNote = notesReadable && hasNoteText(hydrated.humanNote) ? hydrated.humanNote : "";
   const agentNote = notesReadable && hasNoteText(hydrated.agentNote) ? hydrated.agentNote : "";
+  // A note preview on a short desktop card buys its room from the
+  // project-location detail rows; with no preview, and on the phone drawer or a
+  // tight card, the base visibility rules hold.
+  const previewsTrimRows = !isMobile && shortViewport && !tightViewport && (humanNote !== "" || agentNote !== "");
   const status = sessionStatusLabel(session, state, notStarted, read, now);
   const effortLevels = hydrated ? sessionEffortLevels(hydrated.reasoningEffortLevels, hydrated.supportsReasoning) : [];
   const effort =
@@ -822,15 +822,15 @@ function SessionContextCard({
           ) : null}
         </SessionAboutGroup>
       ) : null}
-      {/* Workspace identity and pin placement drop with the machine-detail
-          family on a short desktop card and stay in Overview About; the phone
-          drawer keeps them because its short height is its normal shape. */}
+      {/* Workspace identity and pin placement yield to a note preview on a
+          short desktop card and stay in Overview About; otherwise they follow
+          the base rules, and Branch always stays unless a preview trades it. */}
       <SessionAboutPropertyGroup
         label="Workspace"
         rows={[
           !shortViewport && hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
-          !desktopShort && project ? sessionDetailRow("Project", project) : null,
-          !desktopShort && branch ? machineDetailRow("Branch", branch, "session-details-branch", 2) : null,
+          !tightViewport && !previewsTrimRows && project ? sessionDetailRow("Project", project) : null,
+          !previewsTrimRows && branch ? machineDetailRow("Branch", branch, "session-details-branch", 2) : null,
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
       />
@@ -847,7 +847,7 @@ function SessionContextCard({
           !shortViewport && hydrated?.manager
             ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" })
             : null,
-          !desktopShort && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
+          !tightViewport && !previewsTrimRows && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
           !shortViewport && tier ? sessionDetailRow("Tier", tier) : null,
           !shortViewport && startedAt
             ? sessionDetailRow("Started", startedAt, { testId: "session-details-created" })

@@ -1425,15 +1425,15 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("session-details-context")).toBeTruthy();
       expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
       expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
-      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
-      expect(within(panel).getByText("Client")).toBeTruthy();
       expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
       expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
       expect(within(panel).getByText("3m")).toBeTruthy();
 
-      // Goal, Activity grid, and deep accounting stay in Overview About on
-      // tight viewports so full titles remain unclipped; the phone drawer keeps
-      // its workspace facts and pin placement.
+      // Goal, Activity grid, project and pin placement, and deep accounting
+      // stay in Overview About on tight viewports so full titles remain
+      // unclipped; Branch stays in the card.
+      expect(within(panel).queryByText("prime-radiant")).toBeNull();
+      expect(within(panel).queryByText("Pinned")).toBeNull();
       expect(within(panel).queryByTestId("session-details-goal")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-detail")).toBeNull();
       expect(within(panel).queryByTestId("rail-context-jobs")).toBeNull();
@@ -1461,6 +1461,50 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
       expect(within(panel).getByText("prime-radiant")).toBeTruthy();
       expect(within(panel).getByText("Client")).toBeTruthy();
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  test("a short desktop card with no note preview keeps the project, pinned, and branch rows", () => {
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY]);
+    try {
+      const ref = "local:a";
+      threadsStore.setState({
+        threads: new Map([
+          [ref, hydrateThread(detailedThread(ref, { humanNote: "", agentNote: "" }), ref, Date.now())],
+        ]),
+      });
+      renderRow({ project: "prime-radiant", pin_section_id: "sec_1", updated_at: minutesAgo(3) });
+
+      const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+      // With nothing to preview, the card keeps the project-location rows.
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).getByText("prime-radiant")).toBeTruthy();
+      expect(within(panel).getByText("Client")).toBeTruthy();
+      expect(within(panel).queryByRole("region", { name: "Notes" })).toBeNull();
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  test("a tight desktop card keeps its branch row", () => {
+    const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY]);
+    try {
+      const ref = "local:a";
+      threadsStore.setState({
+        threads: new Map([
+          [ref, hydrateThread(detailedThread(ref, { humanNote: "", agentNote: "" }), ref, Date.now())],
+        ]),
+      });
+      renderRow({ project: "prime-radiant", pin_section_id: "sec_1", updated_at: minutesAgo(3) });
+
+      const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
+      // The very-short card trades goal, detail, and the activity grid, and the
+      // contract keeps Branch among what stays.
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).queryByText("prime-radiant")).toBeNull();
+      expect(within(panel).queryByText("Pinned")).toBeNull();
     } finally {
       restoreViewport();
     }
