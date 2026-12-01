@@ -164,13 +164,14 @@ func TestACPUpdatesToolSnapshot(t *testing.T) {
 	}
 	result := rows[1].Message.Content[0].ToolResult
 	var state struct {
-		ACP struct {
-			RawOutput map[string]int     `json:"rawOutput"`
-			Status    acp.ToolCallStatus `json:"status"`
-		} `json:"acp"`
+		ACP acp.ToolCall `json:"acp"`
 	}
-	if err := json.Unmarshal(result.ToolState, &state); err != nil || result.Content != "formatted" || state.ACP.RawOutput["count"] != 2 || state.ACP.Status != acp.ToolCallStatusCompleted {
+	if err := json.Unmarshal(result.ToolState, &state); err != nil || result.Content != "formatted" || state.ACP.Status != acp.ToolCallStatusCompleted {
 		t.Fatalf("result: %+v, state: %+v, err: %v", result, state, err)
+	}
+	var output map[string]int
+	if err := json.Unmarshal(state.ACP.RawOutput, &output); err != nil || output["count"] != 2 {
+		t.Fatalf("raw output: %s, err: %v", state.ACP.RawOutput, err)
 	}
 }
 
