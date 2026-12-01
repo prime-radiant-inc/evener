@@ -44,6 +44,7 @@ import {
   outlineHydratorFor,
   outlineReadParams,
   outlineSessionForTests,
+  prefetchOlderOutlineAtMidpoint,
   prefetchOlderOutlineChunk,
   resetOutlineTranscriptSyncForTests,
   setOutlineRepairRequester,
@@ -868,6 +869,13 @@ describe("outline older pages and ask_user", () => {
           turns: [
             turnFixture("turn_5", [
               itemFixture({ id: "item_5", turnId: "turn_5", position: { entry: 5, item: 0 }, transcriptKey: "key_5" }),
+              itemFixture({ id: "item_9", turnId: "turn_5", position: { entry: 9, item: 0 }, transcriptKey: "key_9" }),
+              itemFixture({
+                id: "item_15",
+                turnId: "turn_5",
+                position: { entry: 15, item: 0 },
+                transcriptKey: "key_15",
+              }),
             ]),
           ],
           response: { olderCursor: "cursor-1" },
@@ -884,28 +892,48 @@ describe("outline older pages and ask_user", () => {
       }),
     ).toBe(true);
     const fake = connectionStore.getState().client as FakeClient;
-    let pageParams: { cursor?: string; itemsView?: string; itemLimit?: number } | undefined;
+    const pageRequests: { cursor?: string; itemsView?: string; itemLimit?: number }[] = [];
     fake.on("thread/turns/list", (params) => {
-      pageParams = params;
+      pageRequests.push(params);
+      const first = pageRequests.length === 1;
       return {
         data: [
-          turnFixture("turn_1", [
-            itemFixture({ id: "item_1", turnId: "turn_1", position: { entry: 1, item: 0 }, transcriptKey: "key_1" }),
+          turnFixture("turn_page", [
+            itemFixture({
+              id: first ? "item_3" : "item_1",
+              turnId: "turn_page",
+              position: { entry: first ? 3 : 1, item: 0 },
+              transcriptKey: first ? "key_3" : "key_1",
+            }),
           ]),
         ],
+        ...(first ? { nextCursor: "cursor-2" } : {}),
         bootGeneration: "1",
         epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
+        snapshot: { incarnation: INCARNATION, length: first ? 41 : 42 },
       } as never;
     });
     const outcome = await prefetchOlderOutlineChunk(REF, "cursor-1");
     expect(outcome).toBe("applied");
-    expect(pageParams).toMatchObject({ cursor: "cursor-1", itemsView: "outline" });
-    expect(pageParams).not.toHaveProperty("fetchCursor");
-    expect(pageParams).not.toHaveProperty("includeTurns");
+    expect(pageRequests[0]).toMatchObject({ cursor: "cursor-1", itemsView: "outline" });
+    expect(pageRequests[0]).not.toHaveProperty("fetchCursor");
+    expect(pageRequests[0]).not.toHaveProperty("includeTurns");
     expect(port.writes.at(-1)).toBe("prepend");
+    expect(outlineSessionForTests(REF)?.olderCursor).toBe("cursor-2");
+    const afterFirst = await port.getSessionByRef(HUB, REF);
+    expect(afterFirst.session?.items).toHaveLength(4);
+    expect(afterFirst.session?.meta.oldestOutlinePosition).toEqual({ entry: 3, item: 0 });
+    expect(afterFirst.session?.meta.outlineComplete).toBe(false);
+
+    // The next midpoint crossing pages from the returned cursor instead of
+    // asking for the chunk it already stored.
+    const model = threadsStore.getState().threads.get(REF);
+    if (model === undefined) throw new Error("thread model missing");
+    prefetchOlderOutlineAtMidpoint(REF, model, { entry: 9, item: 0 });
+    await settleOutlineWritesForTests();
+    expect(pageRequests.map((request) => request.cursor)).toEqual(["cursor-1", "cursor-2"]);
     const stored = await port.getSessionByRef(HUB, REF);
-    expect(stored.session?.items).toHaveLength(2);
+    expect(stored.session?.items).toHaveLength(5);
     expect(stored.session?.meta.oldestOutlinePosition).toEqual({ entry: 1, item: 0 });
     expect(stored.session?.meta.outlineComplete).toBe(true);
   });

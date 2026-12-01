@@ -285,6 +285,12 @@ export interface OutlineSession {
   storedAuthority: CacheSourceAuthority;
   outlineComplete: boolean;
   oldest: ThreadItemPosition | undefined;
+  /**
+   * The cursor the next older outline chunk pages from. A prefetched page
+   * moves this past the rows it stored, so the next midpoint crossing asks
+   * for the chunk above it instead of refetching the same page.
+   */
+  olderCursor: string | undefined;
   /** The display scalars and overlay the next write commits. */
   header: CachedSessionHeader | undefined;
   hydrator: BodyHydrator;
@@ -619,6 +625,7 @@ function ensureSession(input: {
     storedAuthority: input.authority,
     outlineComplete: input.outlineComplete ?? true,
     oldest: input.oldest,
+    olderCursor: input.header?.olderCursor,
     header: input.header,
     hydrator,
     admission: sharedAdmission(),
@@ -904,6 +911,7 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
   // windowed read can decide whether the stored outline reaches the top.
   if (input.response.deltaOnly !== true) {
     session.outlineComplete = input.response.olderCursor === undefined;
+    session.olderCursor = input.response.olderCursor;
   }
   const items = outlineItemsOfModel(input.model);
   session.oldest = earliestPosition(items.map((row) => row.item));
@@ -1141,6 +1149,7 @@ async function writeOlderOutlinePage(
   if (outcome === "applied") {
     session.outlineComplete = page.nextCursor === undefined;
     session.oldest = earliestPosition(items);
+    session.olderCursor = page.nextCursor;
   }
   return outcome;
 }
@@ -1183,7 +1192,7 @@ export function prefetchOlderOutlineAtMidpoint(
   const newest = latestPosition((model.history?.turns ?? []).flatMap((turn) => turn.items));
   if (oldest === undefined || newest === undefined) return;
   if (!shouldPrefetchOlderOutline({ outlineComplete: session.outlineComplete, oldest, newest, firstVisible })) return;
-  const cursor = model.olderCursor;
+  const cursor = session.olderCursor ?? model.olderCursor;
   if (cursor === undefined) return;
   const requestKey = `${oldest.entry}:${oldest.item}\0${cursor}`;
   if (olderPrefetchFor.get(ref) === requestKey) return;
