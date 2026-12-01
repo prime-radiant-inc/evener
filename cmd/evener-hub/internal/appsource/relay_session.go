@@ -462,6 +462,13 @@ func (s *relaySession) readWithRoutePublication(
 
 	connection, err := s.ensureConnection(ctx)
 	if err != nil {
+		// The read failed with no connection to describe, so nothing has
+		// recorded the target recovery must resume: a dial that failed and a
+		// connection revoked before it was installed both land here, and
+		// without this record recovery plans nothing and never redials.
+		s.mu.Lock()
+		s.readParams = params
+		s.mu.Unlock()
 		s.releaseCommand()
 		return RelayReadResult{}, err
 	}
@@ -475,6 +482,9 @@ func (s *relaySession) readWithRoutePublication(
 	rollback := relayDemandRollback{lease: lease}
 	s.mu.Lock()
 	if s.closed || s.connection != connection || (lease != nil && s.leases[lease.id] != lease) {
+		// The connection is already gone, before an accepted read could record
+		// its target: keep the target so recovery redials it.
+		s.readParams = params
 		s.mu.Unlock()
 		s.releaseCommand()
 		return RelayReadResult{}, appwire.SessionUnavailable("relay session is closed")
