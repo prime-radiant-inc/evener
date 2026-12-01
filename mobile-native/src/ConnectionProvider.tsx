@@ -96,20 +96,19 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
 		let cancelled = false;
 		selection
 			.load()
-			.then((value) => {
-				if (!cancelled) {
-					void sweepPendingDeletedHubs(
-						devicePendingDeletedHubs,
-						value.map((profile) => profile.id),
-						clearHubWebData,
-					);
-					try {
-						const location = locations.read(value.map((profile) => profile.id));
-						setInitialLocation(location);
-						selection.restore(location?.hubId ?? null);
-					} catch {
-						setRestorationError("Your last location could not be restored. Choose a saved hub.");
-					}
+			.then(async (value) => {
+				if (cancelled) return;
+				// The readable roster can omit a hub whose record failed to
+				// load; the saved index is what says the hub still exists.
+				const savedIds = await repository.savedIds().catch(() => null);
+				if (cancelled) return;
+				if (savedIds) void sweepPendingDeletedHubs(devicePendingDeletedHubs, savedIds, clearHubWebData);
+				try {
+					const location = locations.read(value.map((profile) => profile.id));
+					setInitialLocation(location);
+					selection.restore(location?.hubId ?? null);
+				} catch {
+					setRestorationError("Your last location could not be restored. Choose a saved hub.");
 				}
 			})
 			.catch(() => {

@@ -145,3 +145,24 @@ it("keeps pending hub removals when the saved hubs cannot load", async () => {
 	expect(JSON.parse(harness.kv.get(PENDING_DELETED_HUBS_KEY) ?? "[]")).toEqual(["hub-orphan"]);
 	expect(app.connection().error).toBeTruthy();
 });
+
+it("leaves a saved hub's data alone when its record cannot be read", async () => {
+	harness.kv.set(PENDING_DELETED_HUBS_KEY, JSON.stringify(["hub-saved"]));
+	harness.secure.set("evener.hubs", JSON.stringify(["hub-saved"]));
+	harness.secure.set("evener.hub.hub-saved", "{not json");
+	const app = await mount();
+	await settle();
+	expect(harness.clearWebData).not.toHaveBeenCalled();
+	expect(JSON.parse(harness.kv.get(PENDING_DELETED_HUBS_KEY) ?? "[]")).toEqual([]);
+	expect(app.connection().profiles).toEqual([]);
+});
+
+it("keeps pending hub removals when the saved hub index cannot be parsed", async () => {
+	harness.kv.set(PENDING_DELETED_HUBS_KEY, JSON.stringify(["hub-orphan"]));
+	harness.secure.set("evener.hubs", "{not json");
+	const app = await mount();
+	await settle();
+	expect(harness.clearWebData).not.toHaveBeenCalled();
+	expect(JSON.parse(harness.kv.get(PENDING_DELETED_HUBS_KEY) ?? "[]")).toEqual(["hub-orphan"]);
+	expect(app.connection().profiles).toEqual([]);
+});
