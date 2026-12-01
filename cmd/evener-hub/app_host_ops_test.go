@@ -987,11 +987,12 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		host := planTestHost()
 		host.EvenerPath = "/opt/old/bin/evener"
 		m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
-			Version:            "v0.3.34",
-			RunningHealthy:     true,
-			LaunchPath:         "/Users/jesse/.local/bin/evener",
-			ResolvedLaunchPath: "/Users/jesse/.local/share/evener/bin/evener",
-			RestartSupported:   true,
+			Version:                  "v0.3.36",
+			RunningHealthy:           true,
+			LaunchPath:               "/Users/jesse/.local/bin/evener",
+			ResolvedLaunchPath:       "/Users/jesse/.local/share/evener/bin/evener",
+			ResolvedLaunchPathPinned: true,
+			RestartSupported:         true,
 		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
 			switch p {
 			case "/opt/old/bin/evener":
@@ -1225,6 +1226,38 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 		}
 		if danglingRes.Diagnostic == nil || danglingRes.Diagnostic.Heal == nil || danglingRes.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
 			t.Fatalf("heal(dangling symlink at backing path) = %+v, want edit-host", danglingRes.Diagnostic)
+		}
+	})
+
+	t.Run("unpinned older probe does not trigger plan-time mismatch or adopt a repointed launcher", func(t *testing.T) {
+		const (
+			configuredLink = "/opt/install-a/bin/evener"
+			installABack   = "/opt/install-a/share/evener/bin/evener"
+			repointedAlias = "/opt/alias/bin/evener"
+			installBBack   = "/opt/install-b/share/evener/bin/evener"
+		)
+		host := planTestHost()
+		host.EvenerPath = configuredLink
+		m, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:                  "v0.3.35",
+			RunningHealthy:           true,
+			LaunchPath:               repointedAlias,
+			ResolvedLaunchPath:       installBBack, // Live probe-time EvalSymlinks from pre-pin snapshot
+			ResolvedLaunchPathPinned: false,
+			RestartSupported:         true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			switch p {
+			case configuredLink:
+				return installABack, nil
+			case repointedAlias:
+				return installBBack, nil
+			default:
+				return "", sshconn.ErrRemotePathMissing
+			}
+		})
+		res, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || res.HostPlanPlanned == nil {
+			t.Fatalf("Plan(unpinned older probe) = (%+v, %v), want planned (must not adopt repointed unpinned launcher)", res, err)
 		}
 	})
 }

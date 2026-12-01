@@ -456,7 +456,7 @@ func (m *hubHostManager) probeAndMint(ctx context.Context, name string, in planM
 		return planNoToken(appwire.HostPlanReasonProbeFailed,
 			fmt.Sprintf("probing host %q's running state failed: %v", name, err), in.attached, "")
 	}
-	if mismatchRes, mismatched, mismatchErr := m.checkProbePathMismatch(ctx, name, in.entry, &probe, in.attached); mismatchErr != nil || mismatched {
+	if mismatchRes, mismatched, mismatchErr := m.checkProbePathMismatch(ctx, name, in.entry, probe, in.attached); mismatchErr != nil || mismatched {
 		return mismatchRes, mismatchErr
 	}
 	in.probe = probe
@@ -530,30 +530,26 @@ func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name str
 	if probeErr != nil {
 		return appwire.HostPlanResult{}, false, nil
 	}
-	return m.checkProbePathMismatch(ctx, name, entry, &probe, true)
+	return m.checkProbePathMismatch(ctx, name, entry, probe, true)
 }
 
-// checkProbePathMismatch compares the running hub's reported executable path
-// against entry.EvenerPath and returns a target-path-mismatch refusal when
-// they point to different installations.
-func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string, entry hostreg.Host, probe *hubcore.HostRuntimeProbe, attached bool) (appwire.HostPlanResult, bool, error) {
-	if strings.TrimSpace(entry.EvenerPath) == "" {
+// checkProbePathMismatch compares the running hub's startup-pinned executable
+// backing path against entry.EvenerPath and returns a target-path-mismatch
+// refusal when they point to different installations. Unpinned probes from
+// older peers skip plan-time mismatch decisions and rely on execution-time SSH
+// ownership checks so a probe-time symlink lookup cannot misclassify drift.
+func (m *hubHostManager) checkProbePathMismatch(ctx context.Context, name string, entry hostreg.Host, probe hubcore.HostRuntimeProbe, attached bool) (appwire.HostPlanResult, bool, error) {
+	resolved := strings.TrimSpace(probe.ResolvedLaunchPath)
+	if strings.TrimSpace(entry.EvenerPath) == "" || !probe.ResolvedLaunchPathPinned || resolved == "" {
 		return appwire.HostPlanResult{}, false, nil
 	}
-	if strings.TrimSpace(probe.ResolvedLaunchPath) == "" && strings.TrimSpace(probe.LaunchPath) != "" && m.cfg.resolveRemotePath != nil {
-		if resolved, canonicalErr := m.resolveRemotePathWithTimeout(ctx, entry, probe.LaunchPath); canonicalErr == nil && strings.TrimSpace(resolved) != "" {
-			probe.ResolvedLaunchPath = strings.TrimSpace(resolved)
-		}
-	}
-	adopt, mismatch := m.runningPathMismatch(ctx, entry, probe.LaunchPath, probe.ResolvedLaunchPath)
+	adopt, mismatch := m.runningPathMismatch(ctx, entry, probe.LaunchPath, resolved)
 	if !mismatch {
 		return appwire.HostPlanResult{}, false, nil
 	}
-	running := runningLaunchPath(*probe)
+	running := runningLaunchPath(probe)
 	if running == "" || sameCleanPath(running, strings.TrimSpace(entry.EvenerPath)) {
-		if strings.TrimSpace(probe.ResolvedLaunchPath) != "" {
-			running = strings.TrimSpace(probe.ResolvedLaunchPath)
-		}
+		running = resolved
 	}
 	res, err := targetPathMismatchResult(name, entry, running, adopt, attached)
 	return res, true, err
@@ -775,9 +771,18 @@ func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg
 	wantCanonical, err := m.cfg.resolveRemotePath(resolveCtx, entry, want)
 	wantCanonical = strings.TrimSpace(wantCanonical)
 	if err != nil {
-		if allowCreateTarget && probe.ResolvedLaunchPathPinned && resolved != "" &&
-			errors.Is(err, sshconn.ErrRemotePathMissing) && m.cfg.resolveCreateTarget != nil {
-			return m.creatableTargetMatches(resolveCtx, entry, want, launch, resolved), nil
+		if allowCreateTarget && errors.Is(err, sshconn.ErrRemotePathMissing) && m.cfg.resolveCreateTarget != nil {
+			if probe.ResolvedLaunchPathPinned && resolved != "" {
+				return m.creatableTargetMatches(resolveCtx, entry, want, launch, resolved), nil
+			}
+			if !probe.ResolvedLaunchPathPinned && sameCleanPath(want, launch) {
+				created, createErr := m.cfg.resolveCreateTarget(resolveCtx, entry, want)
+				created = strings.TrimSpace(created)
+				if createErr != nil || created == "" {
+					return false, nil
+				}
+				return resolved == "" || sameCleanPath(created, resolved), nil
+			}
 		}
 		return false, nil
 	}
@@ -919,8 +924,10 @@ func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMint
 	if !channelAllowsTipMove(channel) {
 		// Immutable channel artifacts (release tags) cannot move between Plan
 		// and install, so a host already running that exact healthy build needs
-		// no restart after confirming.
-		restartFollows = planRestartFollows(in.probe, revision)
+		// no restart after confirming unless the remote installer will convert
+		// the serving executable into a managed launcher at a new backing path.
+		restartFollows = planRestartFollows(in.probe, revision) ||
+			m.remoteInstallerChangesBackingPath(ctx, in.entry, in.target, in.probe)
 	}
 	return &planStrategy{
 		strategy:       appwire.HostDeployStrategyRemoteInstaller,
@@ -928,6 +935,36 @@ func (m *hubHostManager) chooseAttachedStrategy(ctx context.Context, in planMint
 		targetRevision: revision,
 		restartFollows: restartFollows,
 	}, nil, nil
+}
+
+// remoteInstallerChangesBackingPath reports whether install.sh will place the
+// installed binary at a different backing path than the hub's pinned startup
+// backing path (for example replacing a standalone file or versioned symlink
+// with a symlink to <prefix>/share/evener/bin/evener). When true, even a
+// same-release install must restart so the running hub's pinned backing path
+// stays aligned with the installed symlink.
+func (m *hubHostManager) remoteInstallerChangesBackingPath(ctx context.Context, entry hostreg.Host, target string, probe hubcore.HostRuntimeProbe) bool {
+	if !probe.ResolvedLaunchPathPinned {
+		return false
+	}
+	resolved := strings.TrimSpace(probe.ResolvedLaunchPath)
+	target = strings.TrimSpace(target)
+	if resolved == "" || target == "" {
+		return false
+	}
+	if path.Base(path.Clean(resolved)) != "evener" || sameCleanPath(target, resolved) {
+		return true
+	}
+	if launcher, ok := sshconn.ManagedBackingLauncher(resolved); ok && sameCleanPath(launcher, target) {
+		return false
+	}
+	if m.cfg.resolveSymlinkAlias != nil {
+		resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
+		aliasTarget, err := m.cfg.resolveSymlinkAlias(resolveCtx, entry, target)
+		cancel()
+		return err != nil || !sameCleanPath(strings.TrimSpace(aliasTarget), resolved)
+	}
+	return sameCleanPath(path.Dir(target), path.Dir(resolved))
 }
 
 // resolvePublishedChannelRevision validates a cross-platform published channel

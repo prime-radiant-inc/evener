@@ -402,6 +402,13 @@ func (m *Manager) ResolveCreateTarget(ctx context.Context, host hostreg.Host, ta
 	return m.resolveCreateTarget(ctx, host, target, nil)
 }
 
+// ResolveSymlinkAlias resolves target only when target itself is a symlink
+// whose canonical file lies in a different physical directory than target's
+// parent directory (matching deployInstallerWithSpec's EVENER_SHARE_BINDIR rule).
+func (m *Manager) ResolveSymlinkAlias(ctx context.Context, host hostreg.Host, target string) (string, error) {
+	return m.resolveSymlinkAlias(ctx, host, target)
+}
+
 // MarkInPlaceRestartDispatched records that the hub's own restart RPC was sent.
 // The intent stays active (and unverified) so ensureOnce attaches to the
 // restarted hub directly instead of running a duplicate SSH restart leg.

@@ -2835,6 +2835,38 @@ func TestDeployPushKeepsOwnerProbeWhenTargetDiffersOrLaunchPathOmitted(t *testin
 			wantSkipOwnerProbe: true,
 		},
 		{
+			name:               "unpinned peer deleted standalone binary with creatable parent directory keeps fast owner-probe skip",
+			configuredPath:     "/opt/standalone/evener",
+			launchPath:         "/opt/standalone/evener",
+			resolvedLaunchPath: "",
+			pinned:             false,
+			missingTarget:      true,
+			creatableTarget:    "/opt/standalone/evener",
+			wantSkipOwnerProbe: true,
+		},
+		{
+			name:               "unpinned peer remote-installer deleted standalone binary keeps fast owner-probe skip",
+			configuredPath:     "/opt/standalone/evener",
+			launchPath:         "/opt/standalone/evener",
+			resolvedLaunchPath: "",
+			pinned:             false,
+			missingTarget:      true,
+			creatableTarget:    "/opt/standalone/evener",
+			installerFallback:  true,
+			remoteInstaller:    true,
+			wantSkipOwnerProbe: true,
+		},
+		{
+			name:               "unpinned peer dangling configured symlink preserves owner probe",
+			configuredPath:     "/opt/standalone/evener",
+			launchPath:         "/opt/standalone/evener",
+			resolvedLaunchPath: "",
+			pinned:             false,
+			missingTarget:      true,
+			creatableTarget:    "",
+			wantSkipOwnerProbe: false,
+		},
+		{
 			name:               "dangling configured symlink preserves owner probe even on pinned hub",
 			configuredPath:     "/opt/standalone/evener",
 			launchPath:         "/opt/standalone/evener",
@@ -3569,6 +3601,62 @@ func TestCrossPlatformRemoteInstallerPlanAndDeploy(t *testing.T) {
 		}
 		if sameRelease.Plan.RestartFollows {
 			t.Fatalf("same-version healthy release plan set restartFollows=true, want false")
+		}
+
+		// When a pinned hub serves from a standalone regular file, install.sh
+		// converts that file into a symlink to share/evener/bin/evener, so even
+		// a same-version release plan must restart to align the pinned path.
+		m.cfg.planProbe = probeScript(t,
+			hubcore.HostRuntimeProbe{
+				Version:                  buildinfo.Version(),
+				RunningHealthy:           true,
+				ProcessStartTime:         &before,
+				LaunchPath:               entry.EvenerPath,
+				ResolvedLaunchPath:       entry.EvenerPath,
+				ResolvedLaunchPathPinned: true,
+				RestartSupported:         true,
+			},
+		)
+		standaloneRelease, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: entry.Name})
+		if err != nil || standaloneRelease.HostPlanPlanned == nil {
+			t.Fatalf("standalone same-version release Plan = (%+v, %v), want planned", standaloneRelease, err)
+		}
+		if !standaloneRelease.Plan.RestartFollows {
+			t.Fatalf("standalone same-version release plan set restartFollows=false, want true (install.sh converts standalone file to managed launcher)")
+		}
+
+		// When the hub already serves through a managed launcher whose backing
+		// path stays unchanged, same-version healthy release keeps restartFollows=false.
+		managedHost := deployTestHost()
+		managedHost.EvenerPath = "/opt/custom/bin/evener"
+		managedCfg := deployTestConfigPath(t, managedHost)
+		mManaged, _, _ := deployTestHub(t, managedCfg, []hostreg.Host{managedHost}, deploySeams{
+			probe: probeScript(t,
+				hubcore.HostRuntimeProbe{
+					Version:                  buildinfo.Version(),
+					RunningHealthy:           true,
+					ProcessStartTime:         &before,
+					LaunchPath:               "/opt/custom/bin/evener",
+					ResolvedLaunchPath:       "/opt/custom/share/evener/bin/evener",
+					ResolvedLaunchPathPinned: true,
+					RestartSupported:         true,
+				},
+			),
+			clientAttached: func(string) (*appwire.Client, bool) { return &appwire.Client{}, true },
+		})
+		mManaged.cfg.willPush = func(sshconn.Preflight) bool { return false }
+		mManaged.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == "/opt/custom/bin/evener" || p == "/opt/custom/share/evener/bin/evener" {
+				return "/opt/custom/share/evener/bin/evener", nil
+			}
+			return "", sshconn.ErrRemotePathMissing
+		}
+		managedRelease, err := mManaged.Plan(context.Background(), appwire.HostPlanParams{Name: managedHost.Name})
+		if err != nil || managedRelease.HostPlanPlanned == nil {
+			t.Fatalf("managed same-version release Plan = (%+v, %v), want planned", managedRelease, err)
+		}
+		if managedRelease.Plan.RestartFollows {
+			t.Fatalf("managed same-version healthy release plan set restartFollows=true, want false")
 		}
 	})
 
