@@ -680,12 +680,8 @@ type Turn struct {
 	// input drained as steering), empty for daemon/system nudges. Persisted
 	// so replay/hydration can render user steering as user speech
 	// (issue #24). Empty on non-steering turns.
-	SteeringSource string `json:"steering_source,omitempty"`
-	// StopVetoedReply marks assistant prose whose reply a Stop hook replaced:
-	// the turn was said, but it was never the stop's outcome, so a delegate
-	// hook must not treat it as one.
-	StopVetoedReply bool      `json:"stop_vetoed_reply,omitempty"`
-	Timestamp       time.Time `json:"timestamp"` // when the turn was recorded (UTC)
+	SteeringSource string    `json:"steering_source,omitempty"`
+	Timestamp      time.Time `json:"timestamp"` // when the turn was recorded (UTC)
 	// TurnID is the turn this entry belongs to: turn_m<N> for a
 	// client-mutation turn, turn_system for the prelude, t_<id> otherwise.
 	// Unlike StableTurnID it is set on every entry that carries identity.
