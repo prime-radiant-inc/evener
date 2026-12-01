@@ -203,11 +203,14 @@ losing the conversation that made the evidence relevant.
   direct Find in session. On desktop, the ordinary composer menu leaves Find to the header and
   Overview to the sidebar's Hide/Show control, and retains Verbosity, turn verbs, and session
   management. Rail and embedded-column menus keep their existing inspection access. Mobile
-  session titles align left. A session with no real Back destination gets Sessions as its only
-  leading navigation control; a retained parent, valid back-stack destination, or attention Back
-  uses Back instead. Non-session top bars keep Back leading with the drawer trigger trailing;
-  a pane with no Back (Welcome) leads with the Sessions drawer trigger, matching the no-back
-  session bar.
+  session titles align left. On a non-gutter single-pane top bar, a session with no real Back
+  destination gets Sessions as its only leading navigation control, and a retained parent, valid
+  back-stack destination, or attention Back uses Back instead; non-session top bars keep Back
+  leading with the drawer trigger trailing, and a pane with no Back (Welcome) leads with the
+  Sessions drawer trigger, matching the no-back session bar. On non-gutter collapsed Tablet
+  Split top bars, Board leads beside Back when a return destination exists; on edge-gutter
+  layouts, Sessions or Board stays in the fixed bottom-most slot while Back occupies the gutter's
+  top slot whenever the pane has a return destination (§13).
 - **Keep session status inside its pane.** Every visible desktop session pane ends
   with its own
   flush status footer, never one strip spanning sibling panes. The footer leads with that
