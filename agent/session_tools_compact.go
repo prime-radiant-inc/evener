@@ -19,20 +19,19 @@ func defCompact() llm.ToolDefinition {
 			"additionalProperties": false,
 			"properties": map[string]any{
 				"note_to_self": map[string]any{
-					"type":        "string",
-					"description": "Verbatim note returned after compaction (IDs, paths, numbers, decisions, next steps). \"\" clears a pending note and skips compaction only when `compaction_instructions` is empty and `reload_skills` is omitted or null (`[]` still compacts; an earlier request still runs).",
+					"type":        []string{"string", "null"},
+					"description": "Verbatim note returned after compaction (IDs, paths, numbers, decisions, next steps). Omitted or null is the empty note: \"\" clears a pending note and skips compaction only when `compaction_instructions` is empty and `reload_skills` is omitted or null (`[]` still compacts; an earlier request still runs).",
 				},
 				"compaction_instructions": map[string]any{
-					"type":        "string",
-					"description": "Optional steering on what to keep vs. drop.",
+					"type":        []string{"string", "null"},
+					"description": "Optional steering on what to keep vs. drop (omit or null for none).",
 				},
 				"reload_skills": map[string]any{
-					"type":        "array",
+					"type":        []string{"array", "null"},
 					"items":       map[string]any{"type": "string"},
 					"description": "Loaded skill names to reload in order (`[]` reloads none; omit or null skips).",
 				},
 			},
-			"required": []string{"note_to_self"},
 		},
 	}
 }
