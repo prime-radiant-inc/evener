@@ -11,17 +11,20 @@
 // IndexedDBTranscriptCachePort exactly.
 import {
 	type CachedItemBody,
-	type CachedOutlineItem,
 	type CachedSessionMeta,
 	type CachedSessionOutline,
-	type CachedTurnScalars,
 	type CacheFence,
-	type CacheSourceAuthority,
 	type CacheWriteOutcome,
-	compareBootGeneration,
-	comparePositions,
+	type EvictionBody,
+	type EvictionPlan,
+	type EvictionSession,
 	type OutlineCacheWrite,
-	type ThreadItemPosition,
+	planBodyWrite,
+	planEviction,
+	planOutlineWrite,
+	type TranscriptOutlineRow,
+	type TranscriptTurnRow,
+	transcriptFenceHolds,
 } from "@evener/appwire-client";
 
 /** One SQLite bind value. The store binds only text, integers, and nulls. */
@@ -48,7 +51,6 @@ export const HUB_TRANSCRIPT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const DATABASE_NAME = "evener-transcript-cache.db";
 const CLEAR_EPOCH_KEY = "clear_epoch";
-const encoder = new TextEncoder();
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS cache_state (
@@ -228,360 +230,19 @@ export interface CacheCountResult {
 	readonly count: number | null;
 }
 
-/** The row shape the web port stores: the shared item plus its store keys. */
-interface StoredOutlineItem extends CachedOutlineItem {
-	readonly cacheKey: string;
-	readonly posEntry: number;
-	readonly posItem: number;
-	readonly posSub: number;
-}
-
-interface StoredTurn extends CachedTurnScalars {
-	readonly cacheKey: string;
-}
-
-function positionKey(position: ThreadItemPosition): string {
-	return `${position.entry}:${position.item}:${position.sub ?? 0}`;
-}
-
-function outlineRow(cacheKey: string, item: CachedOutlineItem): StoredOutlineItem {
-	return {
-		cacheKey,
-		transcriptKey: item.transcriptKey,
-		position: item.position,
-		posEntry: item.position.entry,
-		posItem: item.position.item,
-		posSub: item.position.sub ?? 0,
-		version: item.version,
-		item: item.item,
-	};
-}
-
-function turnRow(cacheKey: string, turn: CachedTurnScalars): StoredTurn {
-	return { cacheKey, turnId: turn.turnId, version: turn.version, metadata: turn.metadata };
-}
-
-function outlineBytesOf(items: readonly StoredOutlineItem[], turns: readonly StoredTurn[]): number {
-	return encoder.encode(JSON.stringify([items, turns])).byteLength;
-}
-
-function mergeOutlineItem(rows: Map<string, StoredOutlineItem>, row: StoredOutlineItem): void {
-	const key = positionKey(row.position);
-	const existing = rows.get(key);
-	if (existing === undefined || row.version > existing.version) rows.set(key, row);
-}
-
-function mergeTurn(rows: Map<string, StoredTurn>, row: StoredTurn): void {
-	const existing = rows.get(row.turnId);
-	if (existing === undefined || (row.version ?? 0) > (existing.version ?? 0)) rows.set(row.turnId, row);
-}
-
-function unionRefs(left: readonly string[], right: readonly string[]): string[] {
-	return [...new Set([...left, ...right])];
-}
-
-function oldestOf(rows: readonly StoredOutlineItem[]): ThreadItemPosition | undefined {
-	let oldest: ThreadItemPosition | undefined;
-	for (const row of rows) {
-		if (oldest === undefined || comparePositions(row.position, oldest) < 0) oldest = row.position;
-	}
-	return oldest;
-}
-
-function compareOutlineRows(left: StoredOutlineItem, right: StoredOutlineItem): number {
-	return comparePositions(left.position, right.position) || left.transcriptKey.localeCompare(right.transcriptKey);
-}
-
-function durableItems(write: OutlineCacheWrite): CachedOutlineItem[] {
-	return write.items.filter((item) => item.item.ephemeralFlush !== true);
-}
-
-function authorityOutcome(
-	stored: { bootGeneration: string; epoch: number; incarnation: string; snapshotLength: number } | undefined,
-	incoming: CacheSourceAuthority,
-): "accept" | "ignored" | "source-authority" {
-	if (stored === undefined) return "accept";
-	const action = compareBootGeneration(stored.bootGeneration, incoming.bootGeneration);
-	if (action === "ignore") return "ignored";
-	if (action === "apply") {
-		if (incoming.epoch < stored.epoch) return "source-authority";
-		if (
-			incoming.epoch === stored.epoch &&
-			incoming.incarnation === stored.incarnation &&
-			incoming.snapshotLength < stored.snapshotLength
-		)
-			return "source-authority";
-	}
-	return "accept";
-}
-
-interface AppliedOutlineWrite {
-	readonly outcome: "applied";
-	readonly meta: CachedSessionMeta;
-	readonly items: readonly StoredOutlineItem[];
-	readonly turns: readonly StoredTurn[];
-	readonly prunedCacheKeys: readonly string[];
-}
-
-type OutlineWritePlan = AppliedOutlineWrite | { readonly outcome: Exclude<CacheWriteOutcome, "applied"> };
-
-interface OutlinePlanInput {
-	readonly write: OutlineCacheWrite;
-	readonly stored: CachedSessionMeta | undefined;
-	readonly storedItems: readonly StoredOutlineItem[];
-	readonly storedTurns: readonly StoredTurn[];
-	readonly clearEpoch: number;
-	readonly generations: Readonly<Record<string, number>>;
-	readonly now: number;
-}
-
-function fenceHolds(
-	fence: CacheFence,
-	clearEpoch: number,
-	refs: readonly string[],
-	generation: (ref: string) => number,
-): boolean {
-	if (fence.clearEpoch !== clearEpoch) return false;
-	return refs.every((ref) => (fence.refGenerations[ref] ?? 0) === generation(ref));
-}
-
-/**
- * Plans one outline write against the stored session, refusing stale fences,
- * older sources, holes, and prepend cut mismatches before any row mutates.
- * This is the same decision the web port's planOutlineWrite makes; both
- * adapters must accept and refuse exactly alike.
- */
-function planOutlineWrite(input: OutlinePlanInput): OutlineWritePlan {
-	const { write, stored, now } = input;
-	const refs = write.meta.requestedRefs;
-	if (!fenceHolds(write.fence, input.clearEpoch, refs, (ref) => input.generations[ref] ?? 0))
-		return { outcome: "stale-fence" };
-	const authority = authorityOutcome(stored, write.sourceAuthority);
-	if (authority !== "accept") return { outcome: authority };
-
-	const incoming = durableItems(write);
-	let cacheKey: string;
-	let items: Map<string, StoredOutlineItem>;
-	let turns: Map<string, StoredTurn>;
-	let prunedCacheKeys: readonly string[] = [];
-	let incarnation: string;
-	let snapshotLength: number;
-	let outlineComplete: boolean;
-	let oldest: ThreadItemPosition | undefined;
-	let requestedRefs: readonly string[];
-
-	if (write.mode === "replace") {
-		cacheKey = write.cacheKey;
-		incarnation = write.sourceAuthority.incarnation;
-		snapshotLength = write.sourceAuthority.snapshotLength;
-		items = new Map();
-		for (const item of incoming) mergeOutlineItem(items, outlineRow(cacheKey, item));
-		turns = new Map();
-		for (const turn of write.turns) mergeTurn(turns, turnRow(cacheKey, turn));
-		outlineComplete = write.meta.outlineComplete;
-		oldest = oldestOf([...items.values()]) ?? write.meta.oldestOutlinePosition;
-		requestedRefs = write.meta.requestedRefs;
-		prunedCacheKeys = stored !== undefined && stored.cacheKey !== cacheKey ? [stored.cacheKey] : [];
-	} else {
-		if (stored === undefined) return { outcome: "session-missing" };
-		if (write.sourceAuthority.incarnation !== stored.incarnation) return { outcome: "incarnation-mismatch" };
-		if (stored.snapshotLength > write.sourceAuthority.snapshotLength) return { outcome: "source-authority" };
-		cacheKey = stored.cacheKey;
-		incarnation = stored.incarnation;
-		items = new Map();
-		for (const row of input.storedItems) mergeOutlineItem(items, row);
-		turns = new Map();
-		for (const row of input.storedTurns) mergeTurn(turns, row);
-		if (write.mode === "delta") {
-			if (write.baseSnapshotLength === undefined) return { outcome: "invalid" };
-			if (write.baseSnapshotLength > stored.snapshotLength) return { outcome: "predecessor-gap" };
-			const cut = stored.oldestOutlinePosition;
-			for (const item of incoming) {
-				if (!stored.outlineComplete && cut !== undefined && comparePositions(item.position, cut) < 0) continue;
-				mergeOutlineItem(items, outlineRow(cacheKey, item));
-			}
-			for (const turn of write.turns) mergeTurn(turns, turnRow(cacheKey, turn));
-			snapshotLength = write.sourceAuthority.snapshotLength;
-			outlineComplete = stored.outlineComplete;
-			oldest = stored.oldestOutlinePosition;
-		} else {
-			if (comparePositions(write.expectedOldestPosition, stored.oldestOutlinePosition) !== 0)
-				return { outcome: "prepend-position" };
-			if (write.pageSnapshotLength === undefined) return { outcome: "invalid" };
-			if (write.pageSnapshotLength < stored.snapshotLength) return { outcome: "page-authority" };
-			for (const item of incoming) mergeOutlineItem(items, outlineRow(cacheKey, item));
-			for (const turn of write.turns) mergeTurn(turns, turnRow(cacheKey, turn));
-			snapshotLength = stored.snapshotLength;
-			outlineComplete = stored.outlineComplete || write.meta.outlineComplete;
-			oldest = oldestOf([...items.values()]) ?? stored.oldestOutlinePosition;
-		}
-		requestedRefs = unionRefs(stored.requestedRefs, write.meta.requestedRefs);
-	}
-
-	const finalItems = [...items.values()].sort(compareOutlineRows);
-	const finalTurns = [...turns.values()].sort((left, right) => left.turnId.localeCompare(right.turnId));
-	const meta: CachedSessionMeta = {
-		cacheKey,
-		hubScope: write.hubScope,
-		hostId: write.meta.resolvedIdentity.hostId,
-		sessionId: write.meta.resolvedIdentity.sessionId,
-		requestedRefs,
-		resolvedIdentity: { ...write.meta.resolvedIdentity, hubScope: write.hubScope, incarnation },
-		incarnation,
-		bootGeneration: write.sourceAuthority.bootGeneration,
-		epoch: write.sourceAuthority.epoch,
-		snapshotLength,
-		outlineComplete,
-		oldestOutlinePosition: oldest,
-		cachedHeader: write.meta.cachedHeader ?? stored?.cachedHeader,
-		savedAt: write.meta.savedAt,
-		accessedAt: now,
-		outlineBytes: outlineBytesOf(finalItems, finalTurns),
-		bodyBytes: 0,
-	};
-	return { outcome: "applied", meta, items: finalItems, turns: finalTurns, prunedCacheKeys };
-}
-
-interface EvictionSession {
-	readonly key: string;
+interface NativeEvictionSession extends EvictionSession<string> {
 	readonly hubId: string;
 	readonly cacheKey: string;
 	readonly metaJson: string;
-	readonly outlineBytes: number;
-	readonly bodyBytes: number;
-	readonly accessedAt: number;
 }
 
-interface EvictionBody {
-	readonly key: string;
+interface NativeEvictionBody extends EvictionBody<string> {
 	readonly hubId: string;
 	readonly cacheKey: string;
-	readonly transcriptKey: string;
-	readonly encodedBytes: number;
-	readonly accessedAt: number;
-}
-
-interface EvictionPlan {
-	readonly deleteBodies: readonly EvictionBody[];
-	readonly deleteSessions: readonly EvictionSession[];
-	readonly bodyBytes: ReadonlyMap<string, number>;
-	readonly used: number;
 }
 
 function sessionKey(hubId: string, cacheKey: string): string {
 	return JSON.stringify([hubId, cacheKey]);
-}
-
-/**
- * Orders eviction for one write: expired sessions first, then non-active
- * bodies, then active bodies, then whole non-active sessions. It frees only as
- * much as the incoming bytes need, never the active session's outline, and
- * reports the resulting total so a caller can skip optional bytes that still
- * do not fit.
- */
-function planEviction(input: {
-	sessions: readonly EvictionSession[];
-	bodies: readonly EvictionBody[];
-	activeKey: string;
-	replacedBodies: readonly string[];
-	incomingBytes: number;
-	maxBytes: number;
-	ttlMs: number;
-	now: number;
-}): EvictionPlan {
-	const states = new Map<string, { session: EvictionSession; bodyBytes: number; deleted: boolean }>();
-	for (const session of input.sessions) {
-		states.set(session.key, { session, bodyBytes: session.bodyBytes, deleted: false });
-	}
-	const deleteSessions: EvictionSession[] = [];
-	for (const [key, state] of states) {
-		if (key !== input.activeKey && input.now - state.session.accessedAt > input.ttlMs) {
-			state.deleted = true;
-			deleteSessions.push(state.session);
-		}
-	}
-	let used = 0;
-	for (const state of states.values()) {
-		if (!state.deleted) used += state.session.outlineBytes + state.bodyBytes;
-	}
-	const deleteBodies: EvictionBody[] = [];
-	const replaced = new Set(input.replacedBodies);
-	if (used + input.incomingBytes > input.maxBytes) {
-		const bodies = input.bodies
-			.filter(
-				(row) =>
-					states.get(row.key)?.deleted === false && !(row.key === input.activeKey && replaced.has(row.transcriptKey)),
-			)
-			.sort((left, right) => {
-				const leftActive = left.key === input.activeKey ? 1 : 0;
-				const rightActive = right.key === input.activeKey ? 1 : 0;
-				return (
-					leftActive - rightActive ||
-					left.accessedAt - right.accessedAt ||
-					left.key.localeCompare(right.key) ||
-					left.transcriptKey.localeCompare(right.transcriptKey)
-				);
-			});
-		for (const row of bodies) {
-			if (used + input.incomingBytes <= input.maxBytes) break;
-			const state = states.get(row.key);
-			if (state === undefined || state.deleted) continue;
-			state.bodyBytes -= row.encodedBytes;
-			used -= row.encodedBytes;
-			deleteBodies.push(row);
-		}
-	}
-	if (used + input.incomingBytes > input.maxBytes) {
-		const sessions = [...states]
-			.map(([key, state]) => ({ key, state }))
-			.filter(({ key, state }) => !state.deleted && key !== input.activeKey)
-			.sort(
-				(left, right) =>
-					left.state.session.accessedAt - right.state.session.accessedAt || left.key.localeCompare(right.key),
-			);
-		for (const { state } of sessions) {
-			if (used + input.incomingBytes <= input.maxBytes) break;
-			state.deleted = true;
-			deleteSessions.push(state.session);
-			used -= state.session.outlineBytes + state.bodyBytes;
-		}
-	}
-	const bodyBytes = new Map<string, number>();
-	for (const [key, state] of states) if (!state.deleted) bodyBytes.set(key, state.bodyBytes);
-	return { deleteBodies, deleteSessions, bodyBytes, used };
-}
-
-interface BodyWritePlanInput {
-	readonly bodies: readonly CachedItemBody[];
-	readonly stored: ReadonlyMap<string, CachedItemBody>;
-	readonly maxBytes: number;
-}
-
-type BodyWritePlan =
-	| { readonly outcome: "skipped" }
-	| { readonly outcome: "noop" }
-	| {
-			readonly outcome: "write";
-			readonly effective: readonly CachedItemBody[];
-			readonly addedBytes: number;
-			readonly replaced: readonly string[];
-	  };
-
-function planBodyWrite(input: BodyWritePlanInput): BodyWritePlan {
-	const candidates = input.bodies.filter((body) => body.encodedBytes <= input.maxBytes);
-	if (candidates.length === 0) return { outcome: "skipped" };
-	let addedBytes = 0;
-	const effective: CachedItemBody[] = [];
-	const replaced: string[] = [];
-	for (const candidate of candidates) {
-		const existing = input.stored.get(candidate.transcriptKey);
-		if (existing !== undefined && existing.version >= candidate.version) continue;
-		addedBytes += candidate.encodedBytes - (existing?.encodedBytes ?? 0);
-		effective.push(candidate);
-		if (existing !== undefined) replaced.push(candidate.transcriptKey);
-	}
-	if (effective.length === 0) return { outcome: "noop" };
-	return { outcome: "write", effective, addedBytes, replaced };
 }
 
 function parseMeta(row: SessionMetaRow): CachedSessionMeta {
@@ -698,25 +359,25 @@ export class HubTranscriptCache {
 		return row ?? undefined;
 	}
 
-	async #outlineRows(database: AsyncSQLiteDatabase, hubId: string, cacheKey: string): Promise<StoredOutlineItem[]> {
+	async #outlineRows(database: AsyncSQLiteDatabase, hubId: string, cacheKey: string): Promise<TranscriptOutlineRow[]> {
 		const rows = await database.getAllAsync<OutlineItemRow>(
 			"SELECT * FROM outline_items WHERE hub_id = ? AND cache_key = ? ORDER BY pos_entry, pos_item, pos_sub",
 			hubId,
 			cacheKey,
 		);
 		return rows.map((row) => {
-			const stored = JSON.parse(row.item_json) as StoredOutlineItem;
+			const stored = JSON.parse(row.item_json) as TranscriptOutlineRow;
 			return { ...stored, cacheKey: row.cache_key, transcriptKey: row.transcript_key };
 		});
 	}
 
-	async #turnRows(database: AsyncSQLiteDatabase, hubId: string, cacheKey: string): Promise<StoredTurn[]> {
+	async #turnRows(database: AsyncSQLiteDatabase, hubId: string, cacheKey: string): Promise<TranscriptTurnRow[]> {
 		const rows = await database.getAllAsync<TurnRow>(
 			"SELECT * FROM turns WHERE hub_id = ? AND cache_key = ? ORDER BY turn_id",
 			hubId,
 			cacheKey,
 		);
-		return rows.map((row) => JSON.parse(row.turn_json) as StoredTurn);
+		return rows.map((row) => JSON.parse(row.turn_json) as TranscriptTurnRow);
 	}
 
 	async #bodyRows(database: AsyncSQLiteDatabase, hubId: string, cacheKey: string): Promise<CachedItemBody[]> {
@@ -826,12 +487,12 @@ export class HubTranscriptCache {
 		incomingBytes: number,
 		now: number,
 		replacedBodies: readonly string[],
-	): Promise<EvictionPlan> {
+	): Promise<EvictionPlan<NativeEvictionSession, NativeEvictionBody>> {
 		const metaRows = await database.getAllAsync<SessionMetaRow>("SELECT * FROM session_meta");
 		const bodyRows = await database.getAllAsync<BodyIndexRow>(
 			"SELECT hub_id, cache_key, transcript_key, encoded_bytes, accessed_at FROM item_bodies",
 		);
-		const sessions: EvictionSession[] = metaRows.map((row) => ({
+		const sessions: NativeEvictionSession[] = metaRows.map((row) => ({
 			key: sessionKey(row.hub_id, row.cache_key),
 			hubId: row.hub_id,
 			cacheKey: row.cache_key,
@@ -840,7 +501,7 @@ export class HubTranscriptCache {
 			bodyBytes: row.body_bytes,
 			accessedAt: row.accessed_at,
 		}));
-		const bodies: EvictionBody[] = bodyRows.map((row) => ({
+		const bodies: NativeEvictionBody[] = bodyRows.map((row) => ({
 			key: sessionKey(row.hub_id, row.cache_key),
 			hubId: row.hub_id,
 			cacheKey: row.cache_key,
@@ -852,7 +513,10 @@ export class HubTranscriptCache {
 			sessions,
 			bodies,
 			activeKey: sessionKey(activeHubId, activeCacheKey),
-			replacedBodies,
+			replacedBodies: replacedBodies.map((transcriptKey) => ({
+				key: sessionKey(activeHubId, activeCacheKey),
+				transcriptKey,
+			})),
 			incomingBytes,
 			maxBytes: this.#maxBytes,
 			ttlMs: this.#ttlMs,
@@ -1069,7 +733,12 @@ export class HubTranscriptCache {
 				await database.withExclusiveTransactionAsync(async (txn) => {
 					const durableFence = await this.#fenceIn(txn, hubId, requestedRefs);
 					if (
-						!fenceHolds(fence, durableFence.clearEpoch, requestedRefs, (ref) => durableFence.refGenerations[ref] ?? 0)
+						!transcriptFenceHolds(
+							fence,
+							durableFence.clearEpoch,
+							requestedRefs,
+							(ref) => durableFence.refGenerations[ref] ?? 0,
+						)
 					) {
 						outcome = "stale-fence";
 						return;
