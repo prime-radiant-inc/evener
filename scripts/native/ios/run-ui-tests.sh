@@ -476,11 +476,12 @@ if [ "$test_exit" != "0" ]; then
 fi
 log "all three qualification journeys passed"
 
-# The last journey removes the saved hub, whose cleanup opens the transcript
-# cache through the production native directory before deleting the hub's
-# rows. The database file must therefore exist under Application Support, not
-# in another container directory: that path is what the native method excludes
-# from backup and what the opener hands to SQLite.
+# The last journey removes a saved hub and waits for its details page to close,
+# which follows the awaited cleanup. That cleanup opens the transcript cache
+# through the production native directory before deleting the hub's rows. The
+# database file must therefore exist under Application Support, not in another
+# container directory: that path is what the native method excludes from
+# backup and what the opener hands to SQLite.
 cache_container="$(xcrun simctl get_app_container "$sim_udid" "$bundle_id" data)"
 cache_directory="$cache_container/Library/Application Support/EvenerTranscriptCache"
 cache_database="$cache_directory/evener-transcript-cache.db"

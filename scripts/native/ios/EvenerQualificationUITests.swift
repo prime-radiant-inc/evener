@@ -31,6 +31,7 @@ final class EvenerQualificationUITests: XCTestCase {
 	}
 
 	private static let draft = "QUALIFICATION_draft_d0"
+	private static let secondHubName = "Qualification second hub"
 
 	override func setUp() {
 		continueAfterFailure = false
@@ -123,10 +124,10 @@ final class EvenerQualificationUITests: XCTestCase {
 	/// the foreground from the background (warm) and from a terminated state
 	/// (cold), and ordinary controls must keep working after activation.
 	/// Delivery through Safari's share sheet is a separate, unclaimed journey.
-	/// This last journey also removes the saved hub through its ordinary
-	/// details sheet, which opens and deletes the hub's transcript cache
-	/// through the production native directory before the app returns to
-	/// first run.
+	/// This last journey also saves a second hub and removes the first,
+	/// unselected one. The details page returns to the hubs list only after
+	/// the awaited removal, so the transcript cache has opened and deleted
+	/// through the production native directory before the journey ends.
 	func testWarmAndColdShareSchemeActivation() {
 		let app = XCUIApplication()
 		app.launch()
@@ -160,7 +161,7 @@ final class EvenerQualificationUITests: XCTestCase {
 			showSessions(app)
 			tap(app.buttons["workspace-new-session"], "scheme activation lost the workspace controls")
 			XCTAssertTrue(app.webViews.descendants(matching: .any)["Prompt"].waitForExistence(timeout: tripwire))
-			removeSavedHub(app)
+			removeUnselectedSavedHub(app)
 		}
 	}
 
@@ -279,12 +280,43 @@ final class EvenerQualificationUITests: XCTestCase {
 		)
 	}
 
-	/// Removes the saved hub through its ordinary details sheet. The removal
-	/// opens the hub's transcript cache through the production native
-	/// directory, deletes its rows, and leaves the app at first run. The
-	/// qualification runner then checks the database exists under the
-	/// backup-excluded directory.
-	private func removeSavedHub(_ app: XCUIApplication) {
+	/// Saves a second hub, then removes the first, unselected hub through its
+	/// ordinary details sheet. Removing an unselected hub returns to the hubs
+	/// list only after `removeHub` resolves, so waiting for that transition
+	/// proves the transcript cache opened and deleted through the production
+	/// native directory. The qualification runner then checks the database
+	/// exists under the backup-excluded directory.
+	private func removeUnselectedSavedHub(_ app: XCUIApplication) {
+		showSessions(app)
+		tap(app.buttons["Hubs on this iPhone"], "the saved hubs sheet was unreachable")
+		tap(app.buttons["Enter the address"], "the saved hubs sheet offered no address entry")
+		let address = app.textFields["hub-address"]
+		tap(address, "the address field never appeared")
+		typeWholeText(app, address, hubOrigin, "the hub address never landed whole") { $0 == hubOrigin }
+		let token = app.secureTextFields["hub-token"]
+		tap(token, "the token field never appeared")
+		typeWholeText(app, token, hubToken, "the hub token never landed whole") { $0.count == hubToken.count }
+		dismissKeyboard(app, draggingOn: app.staticTexts["Token (optional)"].firstMatch)
+		tap(app.buttons["hub-continue"], "the Continue row never appeared")
+		let name = app.textFields["Name"]
+		tap(name, "the hub name field never appeared")
+		typeWholeText(app, name, Self.secondHubName, "the second hub name never landed whole") {
+			$0 == Self.secondHubName
+		}
+		dismissKeyboard(app, draggingOn: app.staticTexts["Name"].firstMatch)
+		// iOS's save-password sheet can lie over the review and swallow the
+		// Connect press until it is answered. The app's own guard makes a
+		// repeat press safe.
+		let board = app.webViews.firstMatch
+		let shown = Date().addingTimeInterval(tripwire)
+		while Date() < shown && !board.waitForExistence(timeout: 4) {
+			answerSavePasswordSheet(app)
+			let connect = app.buttons["Connect"]
+			guard connect.waitForExistence(timeout: 4) else { break }
+			tap(connect, "the review step never appeared")
+		}
+		XCTAssertTrue(board.waitForExistence(timeout: tripwire), "the second saved hub never opened its board")
+
 		showSessions(app)
 		tap(app.buttons["Hubs on this iPhone"], "the saved hubs sheet was unreachable")
 		let hubName = URL(string: hubOrigin)?.host ?? ""
@@ -294,8 +326,12 @@ final class EvenerQualificationUITests: XCTestCase {
 		XCTAssertTrue(confirmation.waitForExistence(timeout: tripwire), "the removal confirmation never appeared")
 		tap(confirmation.buttons["Remove"], "the removal confirmation could not be accepted")
 		XCTAssertTrue(
-			app.descendants(matching: .any)["add-hub:address"].waitForExistence(timeout: tripwire),
-			"removing the only saved hub did not return the app to first run"
+			app.buttons["Remove this hub"].waitForNonExistence(timeout: tripwire),
+			"the hub's details page did not close after the removal"
+		)
+		XCTAssertTrue(
+			app.buttons["Details for \(Self.secondHubName)"].waitForExistence(timeout: tripwire),
+			"the remaining saved hub disappeared"
 		)
 	}
 
