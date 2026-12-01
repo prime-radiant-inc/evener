@@ -3434,6 +3434,14 @@ describe("unread title", () => {
     expect(compactTitle.hasAttribute("data-unread")).toBe(false);
     expect(within(compactTitle).queryByTestId("rail-row-unread-label")).toBeNull();
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+    // A read row carries no label, so it carries no separator either: the
+    // button's own text nodes are exactly the title, with no space left over
+    // for text extraction to pick up.
+    const ownText = Array.from(compactTitle.childNodes)
+      .filter((child) => child.nodeType === Node.TEXT_NODE)
+      .map((child) => child.textContent)
+      .join("");
+    expect(ownText).toBe(node.session.title);
 
     rerender(
       <RailFlatContext.Provider value={true}>
@@ -3444,6 +3452,8 @@ describe("unread title", () => {
     expect(flatTitle.hasAttribute("data-unread")).toBe(false);
     expect(within(flatTitle).queryByTestId("rail-row-unread-label")).toBeNull();
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
+    const flatTitleSpan = flatTitle.querySelector<HTMLElement>(`:scope > span.${railStyles.label}`);
+    expect(flatTitleSpan?.textContent).toBe(node.session.title);
   });
 
   test("a row that needs you but has been read shows the needs-you dot and no unread title", () => {

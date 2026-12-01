@@ -58,11 +58,30 @@ async function measureCard(driver) {
     const state = window.__sessionHoverGuard;
     const card = state.card();
     if (!card) throw new Error('session context card is absent');
+    // The hidden unread label rides beside the title (stacked rows: inside the
+    // title span), and its separator space would otherwise glue onto the
+    // extracted title. Strip it from clones, then read the button's own leading
+    // text - the title - falling back to its first element when the title
+    // lives in a span. Read and unread rows yield the same title text.
+    const withoutUnreadLabel = (element) => {
+      const clone = element.cloneNode(true);
+      for (const label of clone.querySelectorAll('[data-testid="rail-row-unread-label"]')) label.remove();
+      return clone;
+    };
+    const titleText = (button) => {
+      const clone = withoutUnreadLabel(button);
+      const ownText = Array.from(clone.childNodes)
+        .filter((node) => node.nodeType === Node.TEXT_NODE)
+        .map((node) => node.textContent)
+        .join('')
+        .trim();
+      return ownText || clone.firstElementChild?.textContent?.trim() || '';
+    };
     return { sidebar: state.box(state.rail), row: state.box(state.row), before: state.before,
       card: state.box(card), bodyPortal: card.parentElement === document.body,
       pointerEvents: getComputedStyle(card).pointerEvents,
       associated: state.row.getAttribute('aria-describedby')?.split(/\\s+/).includes(card.id),
-      title: (state.title.firstElementChild ?? state.title).textContent, content: card.textContent, id: card.id,
+      title: titleText(state.title), content: withoutUnreadLabel(card).textContent, id: card.id,
       viewport: { width: innerWidth, height: innerHeight },
       focusUnchanged: document.activeElement === state.initialFocus,
       panes: window.overviewGuardState().panes, errors: window.__shellGuardErrors || [] };
@@ -425,10 +444,7 @@ async function shortViewportJourney(driver, viewport) {
       throw new Error(`short-viewport hover card did not halve a note clamp: ${JSON.stringify(facts)}`);
     }
     // Above the short cutoff the card shows each preview at its full clamp.
-    if (
-      measured.viewport.height > 860 &&
-      (facts.humanNoteLines !== 2 || facts.agentNoteLines !== 2)
-    ) {
+    if (measured.viewport.height > 860 && (facts.humanNoteLines !== 2 || facts.agentNoteLines !== 2)) {
       throw new Error(`full-height hover card did not show both previews at two lines: ${JSON.stringify(facts)}`);
     }
   }

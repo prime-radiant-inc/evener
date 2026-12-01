@@ -884,10 +884,17 @@ function SessionTitle({
     if (!row || !rail) return null;
     return { rowRect: row.getBoundingClientRect(), sideRight: rail.getBoundingClientRect().right };
   }, [focusTarget]);
+  // The separator rides with the label: it keeps the title and the announced
+  // state apart in the button's name, and the label's own element would trim
+  // a leading space before the name is assembled. A read row renders neither,
+  // so its title has no text after it.
   const unreadLabel = unread ? (
-    <span data-testid="rail-row-unread-label">
-      <VisuallyHidden>Unread</VisuallyHidden>
-    </span>
+    <>
+      {" "}
+      <span data-testid="rail-row-unread-label">
+        <VisuallyHidden>Unread</VisuallyHidden>
+      </span>
+    </>
   ) : null;
   return (
     <HoverCard
@@ -915,11 +922,13 @@ function SessionTitle({
         >
           {stacked ? (
             <span className={CLASS.label}>
-              {session.title} {unreadLabel}
+              {session.title}
+              {unreadLabel}
             </span>
           ) : (
             <>
-              {session.title} {unreadLabel}
+              {session.title}
+              {unreadLabel}
             </>
           )}
           {detail}
