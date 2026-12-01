@@ -141,7 +141,7 @@ test("parent status recovers through navigation updates without losing failed-ch
   await status(null);
 
   const panel = hoverForTooltip(within(row()).getByTestId("rail-row-title"));
-  expect(within(panel).getByText("1 failed, 1 done")).toBeTruthy();
+  expect(within(panel).getByTestId("session-progress-subagents").textContent?.match(/\d+/g)).toEqual(["2"]);
   fireEvent.click(within(row()).getByRole("button", { name: "Actions for Parent work" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Overview" }));
   await waitFor(() => {

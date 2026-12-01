@@ -461,12 +461,16 @@ test("the phone header pairs Command-K Search with Overview opening the tabbed i
   const paneId = "pane_phone_sheet";
   const cwd = "/tmp/overview-project";
   const branch = "fixture-overview-branch";
+  const repo = "team/phone-ui";
   const link = "https://example.com/docs";
   const goal = { objective: "Review the recorded fixture", status: "blocked", iterations: 2 };
   const user = userEvent.setup();
   const asked = renderHook(() => useFindRequest(ref, paneId));
   const fake = connectFakeClient();
-  fake.on("evener/git/head", () => ({ head: branch }));
+  fake.on("evener/git/head", ({ includeOrigin }) => ({
+    head: branch,
+    originUrl: includeOrigin ? `https://git.example/${repo}.git` : undefined,
+  }));
   fake.on("evener/tasks/list", () => ({ data: [] }));
   fake.on("thread/read", () =>
     readResponse(ref, {
@@ -518,7 +522,8 @@ test("the phone header pairs Command-K Search with Overview opening the tabbed i
   expect(within(sidebar).getByTestId("session-details-goal").textContent).toContain(goal.objective);
   expect(within(sidebar).getByTestId("session-details-goal-status").textContent).toBe(goal.status);
   expect((await within(sidebar).findByTestId("session-details-branch")).textContent).toContain(branch);
-  expect(fake.calls.find((call) => call.method === "evener/git/head")?.params).toEqual({ cwd });
+  expect(within(sidebar).getByTestId("session-details-repo").textContent).toBe(repo);
+  expect(fake.calls.find((call) => call.method === "evener/git/head")?.params).toEqual({ cwd, includeOrigin: true });
   await user.click(within(sidebar).getByRole("tab", { name: /^Links/ }));
   const savedLink = await within(sidebar).findByTestId("about-link-u1");
   expect(savedLink.getAttribute("href")).toBe(link);

@@ -30,7 +30,10 @@ last update and active work time, omitting unmeasured values. Both summaries
 use the selected navigation row's update time when available. Workspace pairs
 each branch with its Git repository, or an explicit unavailable marker when
 the branch is all the session knows. Project and directory never stand in for
-the Git identity. A private Git remote can name its repo without offering a
+the Git identity. The owning hub includes the session's recorded branch and
+sanitized origin in saved reads and fills a live read's missing Git identity
+only for the same working directory. Connected hubs forward that answer.
+A private Git remote can name its repo without offering a
 forge link. A local session can fill a missing Git fact from its checkout
 with `evener/git/head` if the result agrees with the session's known branch or
 origin. A complete pair needs no lookup. An offline hover or a session owned

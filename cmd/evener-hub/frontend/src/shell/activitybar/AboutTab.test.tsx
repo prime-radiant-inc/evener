@@ -500,15 +500,8 @@ test("About keeps accepted accounting during disconnection and refreshes on read
   await waitFor(() => expect(screen.getByTestId("session-details-cost").textContent).toContain("~$2.00"));
 });
 
-// A local session's About is the phone's only branch surface: the footer's
-// RepoLocation line is a desktop line (Session.tsx folds the phone's bottom
-// chrome into the composer), and the hub's local read paths never populate
-// the wire's thread.gitInfo, so the model alone cannot answer "what branch is
-// this on". About resolves the branch at view time from the session's cwd on
-// this hub — the same evener/git/head lookup the Spawn pane's branch chip
-// uses — and only for local refs: a source-backed session's cwd belongs to
-// another host, whose repositories this hub cannot speak for (RepoLocation's
-// own locality rule).
+// About is the phone's Git surface. Only a local ref can fill a gap in the
+// recorded identity by looking at a checkout on this hub.
 const localRef = "local:about-owner";
 
 test("About resolves a local session's repo and branch together when the wire carries neither", async () => {
@@ -546,10 +539,10 @@ test("About resolves no branch for a source-backed session's cwd", async () => {
   expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
 });
 
-test("About keeps the wire's full repo and branch and skips the local lookup", async () => {
+test.each([localRef, ref])("About uses the recorded Git pair for %s without a local lookup", async (target) => {
   const repo = `org/${"repository-".repeat(14)}source`;
   const branch = `feature/${"branch-".repeat(22)}tip`;
-  const client = mountAbout(localRef, {
+  const client = mountAbout(target, {
     thread: (threadRef) =>
       activityDetailsThread(threadRef, { gitInfo: { branch, originUrl: `https://github.com/${repo}.git` } }),
   });
