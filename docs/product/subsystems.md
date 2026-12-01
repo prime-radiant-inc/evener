@@ -347,9 +347,12 @@ Missing archived metadata is a not-found result; other metadata read or decode
 failures are session-unavailable results. S05's shared document read demand
 preserves and paces visible, connected readers' retry intent through those faults.
 The next read after metadata recovery uses its fresh directory without an index
-rebuild. Browser DocPane, native Reader, raw HTTP, image HTTP and the native
-share download retain the same owning-session boundary; the download format
-serves the whole file where a pane read stops at its cap. See
+rebuild. Browser DocPane, native Reader, raw HTTP, image HTTP and attachment
+downloads retain the same owning-session boundary. The web transcript shows
+the recorded write; opening it beside the transcript reads the current file.
+The web pane can show Markdown or its raw source from that read. Download
+serves the whole file, in bounded chunks from the owning hub for a remote
+session, even when the pane shows only the first 512 KiB. See
 [session document reads](../evener-hub-web-routing.md#session-document-reads).
 Served roots are the session's working directory, its retained artifacts
 directory, and its named scratch directory (absolute paths only, each resolved

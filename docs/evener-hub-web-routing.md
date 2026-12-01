@@ -191,6 +191,14 @@ transcript and the phone's Reader offer the same document for the same link.
 A link that names no root is left an ordinary link rather than promising a
 read the hub would refuse.
 
+Expanding a successful `write_file` in the web transcript shows the literal
+text recorded with the call. If the transcript lacks the text, it shows the
+tool result. **Open beside** opens the current file from the session that
+wrote it, so later edits appear in the pane without changing the transcript.
+For Markdown, **Raw** shows the source of the same preview; **Rendered**
+switches back without another read. **Download** saves the file's original
+bytes in either view, including bytes beyond the preview limit.
+
 A missing archived metadata file returns `ResourceNotFound` (HTTP 404). Other
 metadata read or decode failures return `SessionUnavailable` (HTTP 503), so the
 shared document read owner keeps its paced retry demand instead of treating a
@@ -207,18 +215,12 @@ retry series. Reload, reopen, visibility or connection re-entry, and reader
 refresh triggers start a new series. Image load callbacks do not expose HTTP
 status, so failed image loads keep paced retries.
 
-`/doc/file?format=download` is the one representation that does not stop at the
-pane cap: the body is the file itself, with its type from its extension and its
-own name in `Content-Disposition`. It shares the raw read's containment rules
-(the path must resolve inside the session's folder or its retained artifacts
-directory, and the open goes through whichever of those roots accepted it) and
-refuses a non-regular file. The body is served as
-content, so `HEAD` and `Range` work and an interrupted transfer resumes. Its
-type table is the whole answer: an extension it does not list is
-`application/octet-stream`, never a type borrowed from the host's mime tables.
-It serves local sessions only; a host-qualified id answers 501 rather than
-reading locally. Proxying a whole file to the owning host is not implemented:
-`evener/session/document` answers only the first 512 KiB, so a session on
-another host cannot be shared yet. Native saves the body to its cache and opens
-the system share sheet for it (the Reader, and a touch-and-hold on a transcript
-document chip).
+`/doc/file?format=download` serves the whole regular file through the same
+three roots as a raw read. It supplies the filename in `Content-Disposition`,
+supports `HEAD` and byte ranges, and uses `application/octet-stream` for an
+extension outside its type table. For a host-qualified session the controller
+requests bounded chunks from the owning hub. It never opens a same-named file
+on the controller. If the owner disconnects or the file changes during the
+transfer, the download stops. Ordinary reads still stop at 512 KiB. Native
+saves the attachment to its cache and opens the system share sheet from the
+Reader or a touch-and-hold on a transcript document chip.
