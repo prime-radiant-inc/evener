@@ -319,6 +319,18 @@ it("splits a large reply into UTF-8 safe chunks that echo the document nonce", a
 	}
 });
 
+it("keeps every serialized reply frame within the byte cap", async () => {
+	const recorded = recorder();
+	const { bridge, posted } = harness({ backend: recorded.backend, maxChunkBytes: 110 });
+	bridge.handleMessage(request("getSessionByRef", { ref: REF }));
+	const reply = await waitForReply(posted);
+	expect(reply).toEqual({ ok: true, result: { fence: fenceFor([REF]) } });
+	expect(posted.some((frame) => frame.type === "transcriptCacheChunk")).toBe(true);
+	for (const frame of posted) {
+		expect(encoder.encode(JSON.stringify(frame)).byteLength).toBeLessThanOrEqual(110);
+	}
+});
+
 it("drops a partial request after its chunk window expires", async () => {
 	let now = NOW;
 	const recorded = recorder();

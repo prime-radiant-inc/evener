@@ -6,7 +6,7 @@ import type {
 	OutlineCacheWrite,
 } from "@evener/appwire-client";
 
-/** The largest UTF-8 payload a single bridge frame carries. */
+/** The largest UTF-8 byte length a single bridge frame may have. */
 export const TRANSCRIPT_CACHE_MAX_CHUNK_BYTES = 256 * 1024;
 /** How long a partial inbound chunk buffer survives without a new chunk. */
 export const TRANSCRIPT_CACHE_CHUNK_TTL_MS = 30_000;
@@ -124,8 +124,6 @@ interface ReplyEnvelope {
 	readonly storageFailure?: boolean;
 }
 
-const encoder = new TextEncoder();
-
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -190,23 +188,51 @@ function countResult(value: unknown): { count: number | null } {
 	throw new Error("invalid count result");
 }
 
+/** The UTF-8 byte length of `text`, without allocating an encoded copy. */
+function utf8Length(text: string): number {
+	let bytes = 0;
+	for (let index = 0; index < text.length; ) {
+		const codePoint = text.codePointAt(index) ?? 0;
+		bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+		index += codePoint > 0xffff ? 2 : 1;
+	}
+	return bytes;
+}
+
 /** Splits a string into pieces whose UTF-8 encoding fits `maxBytes`. */
 function splitUtf8(text: string, maxBytes: number): string[] {
 	const chunks: string[] = [];
-	let current = "";
+	let start = 0;
 	let bytes = 0;
-	for (const char of text) {
-		const size = encoder.encode(char).byteLength;
-		if (current !== "" && bytes + size > maxBytes) {
-			chunks.push(current);
-			current = "";
+	for (let index = 0; index < text.length; ) {
+		const codePoint = text.codePointAt(index) ?? 0;
+		const size = codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+		if (index > start && bytes + size > maxBytes) {
+			chunks.push(text.slice(start, index));
+			start = index;
 			bytes = 0;
 		}
-		current += char;
 		bytes += size;
+		index += codePoint > 0xffff ? 2 : 1;
 	}
-	if (current !== "") chunks.push(current);
+	if (start < text.length) chunks.push(text.slice(start));
 	return chunks;
+}
+
+/** Builds chunk frames whose serialized UTF-8 bytes each fit `maxBytes`. */
+function chunkFrames(
+	text: string,
+	maxBytes: number,
+	frame: (data: string, index: number, total: number) => Record<string, unknown>,
+): Record<string, unknown>[] {
+	let budget = maxBytes;
+	for (;;) {
+		const pieces = splitUtf8(text, budget);
+		const frames = pieces.map((data, index) => frame(data, index, pieces.length));
+		if (frames.every((value) => utf8Length(JSON.stringify(value)) <= maxBytes)) return frames;
+		budget = Math.floor(budget / 2);
+		if (budget < 1) throw new Error("transcript cache frame budget exhausted");
+	}
 }
 
 function chunkKey(docNonce: string, id: string): string {
@@ -346,7 +372,7 @@ class Bridge implements TranscriptCacheBridge {
 		const now = this.#now();
 		this.#sweepExpired(now);
 		const key = chunkKey(docNonce, id);
-		const bytes = encoder.encode(part).byteLength;
+		const bytes = utf8Length(part);
 		let buffer = this.#chunks.get(key);
 		if (buffer !== undefined && buffer.total !== total) {
 			this.#drop(key);
@@ -375,7 +401,7 @@ class Bridge implements TranscriptCacheBridge {
 		}
 		const prior = buffer.data.get(index);
 		if (prior !== undefined) {
-			const priorBytes = encoder.encode(prior).byteLength;
+			const priorBytes = utf8Length(prior);
 			buffer.bytes -= priorBytes;
 			this.#pendingBytes -= priorBytes;
 		}
@@ -447,21 +473,22 @@ class Bridge implements TranscriptCacheBridge {
 
 	#send(docNonce: string, id: string, envelope: ReplyEnvelope): void {
 		if (this.#disposed) return;
-		const json = JSON.stringify({ ...envelope });
-		if (encoder.encode(json).byteLength <= this.#maxChunkBytes) {
-			this.#postMessage({ type: "transcriptCacheRes", docNonce, id, ...envelope });
+		const single = { type: "transcriptCacheRes", docNonce, id, ...envelope };
+		if (utf8Length(JSON.stringify(single)) <= this.#maxChunkBytes) {
+			this.#postMessage(single);
 			return;
 		}
-		const chunks = splitUtf8(json, this.#maxChunkBytes);
-		for (let index = 0; index < chunks.length; index += 1) {
-			this.#postMessage({
-				type: "transcriptCacheChunk",
-				docNonce,
-				id,
-				index,
-				total: chunks.length,
-				data: chunks[index],
-			});
+		const json = JSON.stringify({ ...envelope });
+		const frames = chunkFrames(json, this.#maxChunkBytes, (data, index, total) => ({
+			type: "transcriptCacheChunk",
+			docNonce,
+			id,
+			index,
+			total,
+			data,
+		}));
+		for (const frame of frames) {
+			this.#postMessage(frame);
 		}
 	}
 

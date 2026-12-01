@@ -11,7 +11,7 @@ import type { TranscriptCachePort } from "./transcriptCachePort";
 
 /** The bridge reply deadline before a cache request becomes a miss. */
 export const IOS_SQLITE_TRANSCRIPT_CACHE_TIMEOUT_MS = 5_000;
-/** The largest UTF-8 payload a single bridge frame carries. */
+/** The largest UTF-8 byte length a single bridge frame may have. */
 export const IOS_SQLITE_TRANSCRIPT_CACHE_MAX_CHUNK_BYTES = 256 * 1024;
 
 export interface IOSQLiteTranscriptCachePortOptions {
@@ -62,8 +62,6 @@ const WRITE_OUTCOMES: ReadonlySet<string> = new Set<CacheWriteOutcome>([
   "skipped",
 ]);
 
-const encoder = new TextEncoder();
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -107,23 +105,51 @@ function isCountResult(value: unknown): value is { count: number | null } {
   return isRecord(value) && (value.count === null || typeof value.count === "number");
 }
 
+/** The UTF-8 byte length of `text`, without allocating an encoded copy. */
+function utf8Length(text: string): number {
+  let bytes = 0;
+  for (let index = 0; index < text.length; ) {
+    const codePoint = text.codePointAt(index) ?? 0;
+    bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+    index += codePoint > 0xffff ? 2 : 1;
+  }
+  return bytes;
+}
+
 /** Splits a string into pieces whose UTF-8 encoding fits `maxBytes`. */
 function splitUtf8(text: string, maxBytes: number): string[] {
   const chunks: string[] = [];
-  let current = "";
+  let start = 0;
   let bytes = 0;
-  for (const char of text) {
-    const size = encoder.encode(char).byteLength;
-    if (current !== "" && bytes + size > maxBytes) {
-      chunks.push(current);
-      current = "";
+  for (let index = 0; index < text.length; ) {
+    const codePoint = text.codePointAt(index) ?? 0;
+    const size = codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+    if (index > start && bytes + size > maxBytes) {
+      chunks.push(text.slice(start, index));
+      start = index;
       bytes = 0;
     }
-    current += char;
     bytes += size;
+    index += codePoint > 0xffff ? 2 : 1;
   }
-  if (current !== "") chunks.push(current);
+  if (start < text.length) chunks.push(text.slice(start));
   return chunks;
+}
+
+/** Builds chunk frames whose serialized UTF-8 bytes each fit `maxBytes`. */
+function chunkFrames(
+  text: string,
+  maxBytes: number,
+  frame: (data: string, index: number, total: number) => Record<string, unknown>,
+): Record<string, unknown>[] {
+  let budget = maxBytes;
+  for (;;) {
+    const pieces = splitUtf8(text, budget);
+    const frames = pieces.map((data, index) => frame(data, index, pieces.length));
+    if (frames.every((value) => utf8Length(JSON.stringify(value)) <= maxBytes)) return frames;
+    budget = Math.floor(budget / 2);
+    if (budget < 1) throw new Error("transcript cache frame budget exhausted");
+  }
 }
 
 function chunkKey(docNonce: string, id: string): string {
@@ -273,8 +299,10 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
     const id = this.#createRequestId();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.#pending.get(id) === undefined) return;
+        const pending = this.#pending.get(id);
+        if (pending === undefined) return;
         this.#pending.delete(id);
+        this.#chunks.delete(chunkKey(pending.docNonce, id));
         reject(new CacheBridgeFailure("transcript cache bridge timed out", "timeout"));
       }, this.#timeoutMs);
       const pending: PendingRequest = { docNonce, timer, resolve, reject };
@@ -295,23 +323,22 @@ export class IOSQLiteTranscriptCachePort implements TranscriptCachePort {
   }
 
   #sendRequest(docNonce: string, id: string, op: string, payload: Record<string, unknown>): void {
-    const json = JSON.stringify({ op, payload });
-    if (encoder.encode(json).byteLength <= this.#maxChunkBytes) {
-      this.#post(JSON.stringify({ type: "transcriptCacheReq", docNonce, id, op, payload }));
+    const single = JSON.stringify({ type: "transcriptCacheReq", docNonce, id, op, payload });
+    if (utf8Length(single) <= this.#maxChunkBytes) {
+      this.#post(single);
       return;
     }
-    const chunks = splitUtf8(json, this.#maxChunkBytes);
-    for (let index = 0; index < chunks.length; index += 1) {
-      this.#post(
-        JSON.stringify({
-          type: "transcriptCacheReqChunk",
-          docNonce,
-          id,
-          index,
-          total: chunks.length,
-          data: chunks[index],
-        }),
-      );
+    const json = JSON.stringify({ op, payload });
+    const frames = chunkFrames(json, this.#maxChunkBytes, (data, index, total) => ({
+      type: "transcriptCacheReqChunk",
+      docNonce,
+      id,
+      index,
+      total,
+      data,
+    }));
+    for (const frame of frames) {
+      this.#post(JSON.stringify(frame));
     }
   }
 

@@ -114,6 +114,7 @@ interface HarnessOptions {
   readonly deliver?: boolean;
   readonly backend?: Partial<HubTranscriptCacheBackend>;
   readonly timeoutMs?: number;
+  readonly maxChunkBytes?: number;
   readonly createDocNonce?: () => string;
   readonly createRequestId?: () => string;
 }
@@ -150,6 +151,7 @@ function harness(options: HarnessOptions = {}): Harness {
   });
   const port = new IOSQLiteTranscriptCachePort({
     timeoutMs: options.timeoutMs,
+    maxChunkBytes: options.maxChunkBytes,
     createDocNonce: options.createDocNonce,
     createRequestId: options.createRequestId,
     postMessage: (json) => {
@@ -340,6 +342,46 @@ it("falls back to misses on a bridge timeout", async () => {
   expect(cleared).toEqual({ committed: false, epoch: 0 });
   expect(counted).toBeUndefined();
   await expect(harnessed.port.deleteSessionsByRefs(HUB, [REF])).resolves.toBeUndefined();
+});
+
+it("keeps every serialized request frame within the byte cap", async () => {
+  const harnessed = harness({ maxChunkBytes: 100, createDocNonce: () => "n", createRequestId: () => "r" });
+  expect((await harnessed.port.getBodies(HUB, "cache-key", ["key"])).size).toBe(0);
+  const frames = harnessed.webFrames;
+  expect(frames.some((frame) => frame.type === "transcriptCacheReqChunk")).toBe(true);
+  for (const frame of frames) {
+    expect(encoder.encode(JSON.stringify(frame)).byteLength).toBeLessThanOrEqual(100);
+  }
+});
+
+it("releases a chunked reply buffer when its request times out", async () => {
+  const harnessed = harness({
+    deliver: false,
+    timeoutMs: 20,
+    createDocNonce: () => "nonce-1",
+    createRequestId: () => "shared-id",
+  });
+  const first = harnessed.port.getBodies(HUB, "cache-key", ["key"]);
+  const firstRequest = await waitForFrame(harnessed.webFrames);
+  const docNonce = firstRequest.docNonce as string;
+  const id = firstRequest.id as string;
+  window.dispatchEvent(
+    windowMessage({
+      type: "transcriptCacheChunk",
+      docNonce,
+      id,
+      index: 0,
+      total: 2,
+      data: '{"ok":true,"result":{"bodies":[["leaked","x"]]',
+    }),
+  );
+  expect((await first).size).toBe(0);
+  // A late chunk after the deadline has no pending request to complete.
+  window.dispatchEvent(windowMessage({ type: "transcriptCacheChunk", docNonce, id, index: 1, total: 2, data: "}}" }));
+  const second = harnessed.port.getBodies(HUB, "cache-key", ["key"]);
+  await waitForFrame(harnessed.webFrames, 1);
+  window.dispatchEvent(windowMessage({ type: "transcriptCacheChunk", docNonce, id, index: 1, total: 2, data: "}}" }));
+  expect((await second).size).toBe(0);
 });
 
 it("falls back to misses when the backend reports storage failures", async () => {
