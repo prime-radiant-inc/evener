@@ -3288,6 +3288,8 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 		for i, tc := range []struct {
 			name             string
 			configuredPath   string
+			launchPath       string
+			startupResolved  string
 			launchTarget     string
 			wantHubRestart   bool
 			wantSSHRestarts  int64
@@ -3315,6 +3317,15 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 				wantHubRestart:  true,
 				wantSSHRestarts: 0,
 			},
+			{
+				name:            "same-prefix standalone-to-managed installer conversion preserves in-place hub/restart",
+				configuredPath:  configuredLink,
+				launchPath:      configuredLink,
+				startupResolved: configuredLink,
+				launchTarget:    installABack,
+				wantHubRestart:  true,
+				wantSSHRestarts: 0,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				entry := deployTestHost()
@@ -3330,6 +3341,14 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 				}
 				client := newScriptedHubClient(t, script)
 				counters := &deployCounters{}
+				probeLaunch := tc.launchPath
+				if probeLaunch == "" {
+					probeLaunch = launchAlias
+				}
+				probeResolved := tc.startupResolved
+				if probeResolved == "" {
+					probeResolved = installABack
+				}
 				m, store, registry := deployTestHub(t, configPath, []hostreg.Host{entry}, deploySeams{
 					restartVersion: "v1.0.0",
 					probe: probeScript(t,
@@ -3337,8 +3356,8 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 							Version:                  "v1.0.0",
 							RunningHealthy:           true,
 							ProcessStartTime:         &before,
-							LaunchPath:               launchAlias,
-							ResolvedLaunchPath:       installABack,
+							LaunchPath:               probeLaunch,
+							ResolvedLaunchPath:       probeResolved,
 							ResolvedLaunchPathPinned: true,
 							RestartSupported:         true,
 						},
@@ -3346,7 +3365,7 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 							Version:                  "v1.0.0",
 							RunningHealthy:           true,
 							ProcessStartTime:         &after,
-							LaunchPath:               launchAlias,
+							LaunchPath:               probeLaunch,
 							ResolvedLaunchPath:       installABack,
 							ResolvedLaunchPathPinned: true,
 							RestartSupported:         true,
@@ -3360,6 +3379,9 @@ func TestStandaloneRestartHubAssistedPendingUpdateAndProtocolGuard(t *testing.T)
 				m.cfg.resolveRemotePath = func(_ context.Context, _ hostreg.Host, p string) (string, error) {
 					switch p {
 					case configuredLink, installABack:
+						if p == configuredLink && tc.launchPath == configuredLink {
+							return tc.launchTarget, nil
+						}
 						return installABack, nil
 					case launchAlias:
 						return tc.launchTarget, nil

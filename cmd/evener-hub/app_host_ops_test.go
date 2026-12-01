@@ -1316,4 +1316,53 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 			t.Fatalf("heal(matching custom-named hub) = %+v, want edit-host", sameRes.Diagnostic)
 		}
 	})
+
+	t.Run("same-prefix standalone-to-managed installer conversion is accepted in Plan while cross-prefix redirect stays refused", func(t *testing.T) {
+		const (
+			launcher      = "/Users/jesse/.local/bin/evener"
+			samePrefixBak = "/Users/jesse/.local/share/evener/bin/evener"
+			otherPrefixBk = "/opt/install-b/share/evener/bin/evener"
+		)
+		host := planTestHost()
+		host.EvenerPath = launcher
+
+		// Hub started from standalone <prefix>/bin/evener; install.sh replaced
+		// it with a symlink to <prefix>/share/evener/bin/evener.
+		mSame, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:                  "v0.3.36",
+			RunningHealthy:           true,
+			LaunchPath:               launcher,
+			ResolvedLaunchPath:       launcher,
+			ResolvedLaunchPathPinned: true,
+			RestartSupported:         true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == launcher || p == samePrefixBak {
+				return samePrefixBak, nil
+			}
+			return "", sshconn.ErrRemotePathMissing
+		})
+		okRes, err := mSame.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || okRes.HostPlanPlanned == nil {
+			t.Fatalf("Plan(same-prefix managed conversion) = (%+v, %v), want planned", okRes, err)
+		}
+
+		// Redirect to a different prefix's managed backing path must still refuse.
+		mOther, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{
+			Version:                  "v0.3.36",
+			RunningHealthy:           true,
+			LaunchPath:               launcher,
+			ResolvedLaunchPath:       launcher,
+			ResolvedLaunchPathPinned: true,
+			RestartSupported:         true,
+		}, nil, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			if p == launcher || p == otherPrefixBk {
+				return otherPrefixBk, nil
+			}
+			return "", sshconn.ErrRemotePathMissing
+		})
+		refused, err := mOther.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || refused.HostPlanNoToken == nil || refused.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan(cross-prefix redirect) = (%+v, %v), want target-path-mismatch", refused, err)
+		}
+	})
 }

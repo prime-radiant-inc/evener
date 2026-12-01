@@ -632,6 +632,18 @@ func sameCleanPath(a, b string) bool {
 	return path.Clean(a) == path.Clean(b)
 }
 
+// backingMatchesStartup reports whether canonical names the same executable as
+// startupResolved, including the same-prefix standalone-to-managed conversion
+// install.sh performs when it replaces <prefix>/bin/evener with a symlink to
+// <prefix>/share/evener/bin/evener.
+func backingMatchesStartup(canonical, startupResolved string) bool {
+	if sameCleanPath(canonical, startupResolved) {
+		return true
+	}
+	launcher, ok := sshconn.ManagedBackingLauncher(canonical)
+	return ok && sameCleanPath(launcher, startupResolved)
+}
+
 func (m *hubHostManager) resolveRemotePathWithTimeout(ctx context.Context, entry hostreg.Host, p string) (string, error) {
 	resolveCtx, cancel := context.WithTimeout(ctx, hostProbeTimeoutFor(m.cfg.probeTimeout))
 	defer cancel()
@@ -671,7 +683,7 @@ func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.
 			missing = true
 		}
 	}
-	if !missing && sameCleanPath(canonical, resolved) {
+	if !missing && backingMatchesStartup(canonical, resolved) {
 		return "", false
 	}
 	if missing {
@@ -692,7 +704,7 @@ func (m *hubHostManager) runningPathMismatch(ctx context.Context, entry hostreg.
 	}
 	if m.cfg.resolveRemotePath != nil {
 		gotLaunch, err := m.resolveRemotePathWithTimeout(ctx, entry, launch)
-		if err != nil || !sameCleanPath(strings.TrimSpace(gotLaunch), resolved) {
+		if err != nil || !backingMatchesStartup(strings.TrimSpace(gotLaunch), resolved) {
 			return "", true
 		}
 	}
@@ -807,7 +819,7 @@ func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg
 		launchCanonical, err = m.cfg.resolveRemotePath(resolveCtx, entry, launch)
 		launchCanonical = strings.TrimSpace(launchCanonical)
 		if err != nil || launchCanonical == "" {
-			if probe.ResolvedLaunchPathPinned && resolved != "" && !sameCleanPath(wantCanonical, resolved) {
+			if probe.ResolvedLaunchPathPinned && resolved != "" && !backingMatchesStartup(wantCanonical, resolved) {
 				return false, fmt.Errorf("%w: %w", sshconn.ErrRestart, &sshconn.ExecutableMismatchError{
 					Host:                   entry.Name,
 					ResolvedRunningPath:    resolved,
@@ -818,9 +830,9 @@ func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg
 			return false, nil
 		}
 	}
-	if probe.ResolvedLaunchPathPinned && resolved != "" && !sameCleanPath(wantCanonical, resolved) {
+	if probe.ResolvedLaunchPathPinned && resolved != "" && !backingMatchesStartup(wantCanonical, resolved) {
 		runningPath := ""
-		if sameCleanPath(launchCanonical, resolved) && !sameCleanPath(launch, want) {
+		if backingMatchesStartup(launchCanonical, resolved) && !sameCleanPath(launch, want) {
 			runningPath = launch
 		}
 		return false, fmt.Errorf("%w: %w", sshconn.ErrRestart, &sshconn.ExecutableMismatchError{
@@ -834,7 +846,7 @@ func (m *hubHostManager) inPlaceTargetMatches(ctx context.Context, entry hostreg
 	if !sameCleanPath(wantCanonical, launchCanonical) {
 		return false, nil
 	}
-	if resolved != "" && !sameCleanPath(wantCanonical, resolved) {
+	if resolved != "" && !backingMatchesStartup(wantCanonical, resolved) {
 		return false, nil
 	}
 	return true, nil
