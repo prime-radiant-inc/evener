@@ -121,7 +121,7 @@ and `rm -rf` `$WORK` plus your own run dir. Leave any real hub untouched.
   containing `://`, caps at 20 candidates in the hub
   (`outputImageMaxCandidates`, `cmd/evener-hub/output_images.go:25`), renders at
   most 8 descriptors (`:26`), and the output scan runs for the tools in
-  `apptranscript.ProducesOutputImages` (`output_images.go:63-68`), so a file
+  `apptranscript.ProducesOutputImages` at `:63-68`, so a file
   tool's result never names its row's output images. Traversal, out-of-cwd,
   missing, non-image and SVG
   candidates are `unsafe-image-path-ignored.md`'s subject.
