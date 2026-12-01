@@ -196,7 +196,7 @@ function BoundDocument({
   // serves the whole file even when only a preview was read here.
   const local = hostIdOf(params.session) === LOCAL_HOST;
   const canShare = hasContent && (local || read.imageGeneration !== undefined);
-  const downloadURL = docDownloadURL(browserDocPort.origin, params.session, reference.readTarget);
+  const downloadURL = docDownloadURL(browserDocPort.origin, params.session, reference.readTarget, reference.path);
   let body: ReactNode;
   if (params.kind === "image" && read.imageGeneration) {
     body = (

@@ -66,6 +66,39 @@ func TestDocDownload_NamesTheFileAndItsType(t *testing.T) {
 	}
 }
 
+// A composer upload keeps the name the person attached while its bytes are
+// staged under a different name. Download reads the staged target and suggests
+// the display name; the suggested name never decides what the bytes are.
+func TestDocDownload_SuggestsTheDisplayNameForStagedBytes(t *testing.T) {
+	web, _, sessionID, scratch := docScratchTestServer(t)
+	stored := filepath.Join(scratch, "report-cfb8a6b9.csv")
+	if err := os.WriteFile(stored, []byte("gamma,3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	request := func(name string) *httptest.ResponseRecorder {
+		u := "/doc/file?format=download&session=" + sessionID + "&path=" + stored + "&name=" + name
+		req := httptest.NewRequest(http.MethodGet, u, nil)
+		req.Host = "127.0.0.1:9180"
+		rec := httptest.NewRecorder()
+		web.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	resp := request("report.csv")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.Code)
+	}
+	if got := resp.Body.String(); got != "gamma,3\n" {
+		t.Fatalf("body = %q, want the staged bytes", got)
+	}
+	_, params, err := mime.ParseMediaType(resp.Header().Get("Content-Disposition"))
+	if err != nil || params["filename"] != "report.csv" {
+		t.Fatalf("Content-Disposition = %q, want an attachment named report.csv", resp.Header().Get("Content-Disposition"))
+	}
+	if ct := request("report.png").Header().Get("Content-Type"); ct != "text/csv" {
+		t.Fatalf("Content-Type = %q, want the stored file's text/csv", ct)
+	}
+}
+
 // An unlisted extension is opaque bytes, never a type borrowed from the host's
 // own mime tables: a download is an attachment, and a host-dependent type would
 // make the same file arrive differently on two hubs.

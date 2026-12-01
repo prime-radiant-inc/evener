@@ -132,6 +132,37 @@ describe("shareSessionDocument", () => {
 		expect(a).not.toBe(b);
 	});
 
+	it("offers same-named uploads under their display name without sharing a cache destination", async () => {
+		const { shareSessionDocument } = await import("./shareDocumentNative");
+		const first = shareSessionDocument({
+			...target("uploads/report-cfb8a6b9.csv"),
+			namePath: "report.csv",
+			explicitDownload: true,
+		});
+		await settle();
+		harness.release.shift()?.();
+		await settle();
+		harness.sheet.shift()?.();
+		await first;
+		const second = shareSessionDocument({
+			...target("uploads/report-0d4e1f2a.csv"),
+			namePath: "report.csv",
+			explicitDownload: true,
+		});
+		await settle();
+		harness.release.shift()?.();
+		await settle();
+		harness.sheet.shift()?.();
+		await second;
+		const [a, b] = harness.downloads.map((download) => download.destination.uri);
+		expect(a?.split("/").at(-1)).toBe("report.csv");
+		expect(b?.split("/").at(-1)).toBe("report.csv");
+		expect(a).not.toBe(b);
+		const url = new URL(harness.downloads[0]?.url ?? "");
+		expect(url.searchParams.get("path")).toBe("uploads/report-cfb8a6b9.csv");
+		expect(url.searchParams.get("name")).toBe("report.csv");
+	});
+
 	it("waits for the first sheet to close before downloading the second", async () => {
 		const { shareSessionDocument } = await import("./shareDocumentNative");
 		const first = shareSessionDocument(target("a.mp4"));

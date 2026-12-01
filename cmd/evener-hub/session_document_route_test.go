@@ -322,6 +322,38 @@ func TestDocDownloadRouteReadsAWholeRemoteFile(t *testing.T) {
 	}
 }
 
+// A staged upload keeps its display name on the controller's download too: the
+// path still selects the owner's bytes, while the name is what the pane showed.
+func TestDocDownloadRouteSuggestsTheDisplayName(t *testing.T) {
+	cwd := docTestRoot(t)
+	content := []byte("gamma,3\n")
+	writeDocAt(t, filepath.Join(cwd, "report-cfb8a6b9.csv"), content, time.UnixMilli(1_790_000_000_123))
+	host := sessionDocumentServer(t, cwd)
+	client := dialHubRPC(t, host)
+	t.Cleanup(func() { _ = client.Close() })
+	mustInitializeHubClient(t, client)
+	controller := controllerOverHost(t, hubcore.WebConfig{}, client)
+
+	u := controller.URL + "/doc/file?format=download&session=h1%3A" + sessionImageTestSession +
+		"&path=report-cfb8a6b9.csv&name=report.csv"
+	resp, err := controller.Client().Get(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, content) {
+		t.Fatalf("status=%d body=%q, want 200 and the owner's staged bytes", resp.StatusCode, body)
+	}
+	_, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
+	if err != nil || params["filename"] != "report.csv" {
+		t.Fatalf("Content-Disposition = %q, want an attachment named report.csv", resp.Header.Get("Content-Disposition"))
+	}
+}
+
 // HEAD answers the host file's metadata with no body, and an empty remote file
 // downloads as an empty attachment instead of a refusal or a short body.
 func TestDocDownloadRouteRemoteHeadAndEmptyFile(t *testing.T) {

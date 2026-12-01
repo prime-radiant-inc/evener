@@ -587,7 +587,7 @@ export function HubWebView({
 			const ref = url.searchParams.get("session");
 			const path = url.searchParams.get("path");
 			if (url.pathname === "/doc/file" && url.searchParams.get("format") === "download" && ref && path) {
-				void shareFile(ref, path, true);
+				void shareFile(ref, path, true, url.searchParams.get("name") || undefined);
 			} else {
 				const page = hubPagePath(origin, href);
 				if (page && page !== currentPath.current)

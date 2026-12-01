@@ -127,7 +127,7 @@ func (s *WebServer) serveRemoteSessionDocumentDownload(w http.ResponseWriter, r 
 	if meta.ModifiedAt > 0 {
 		modified = time.UnixMilli(meta.ModifiedAt)
 	}
-	writeDocAttachment(w, r, filepath.Base(rel), modified, reader)
+	writeDocAttachment(w, r, filepath.Base(rel), docDownloadName(r, rel), modified, reader)
 }
 
 // errRemoteDocumentChanged aborts a window outside the response's version.

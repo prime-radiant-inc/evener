@@ -458,14 +458,26 @@ func (s *WebServer) writeDocDownload(w http.ResponseWriter, r *http.Request, cwd
 		return
 	}
 	defer f.Close() //nolint:errcheck // read-only file; close error is not actionable
-	writeDocAttachment(w, r, filepath.Base(abs), info.ModTime(), f)
+	writeDocAttachment(w, r, filepath.Base(abs), docDownloadName(r, abs), info.ModTime(), f)
+}
+
+// docDownloadName is the filename a download suggests: the display name a
+// client saw for the file, or the stored file's own base when the client names
+// none. It never selects the bytes or their media type.
+func docDownloadName(r *http.Request, stored string) string {
+	if name := r.URL.Query().Get("name"); name != "" {
+		return filepath.Base(name)
+	}
+	return filepath.Base(stored)
 }
 
 // writeDocAttachment is the one attachment response: a read error aborts the
-// transfer instead of sending a short body under a full Content-Length.
-func writeDocAttachment(w http.ResponseWriter, r *http.Request, name string, modified time.Time, content io.ReadSeeker) {
+// transfer instead of sending a short body under a full Content-Length. `name`
+// is the stored file, which decides the media type; `suggested` is the name the
+// download offers.
+func writeDocAttachment(w http.ResponseWriter, r *http.Request, name, suggested string, modified time.Time, content io.ReadSeeker) {
 	w.Header().Set("Content-Type", downloadMediaType(name))
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": suggested}))
 	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeContent(w, r, name, modified, content)
 }

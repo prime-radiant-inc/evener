@@ -1053,3 +1053,28 @@ test("an attached image that cannot preview still offers its staged original dow
 
   expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/scratch/uploads/broken.png", "broken.png");
 });
+
+// Two uploads can share a display name while the hub stages each under its own
+// name. The pane shows report.csv, so the download it offers is named
+// report.csv too, even though the bytes come from the staged target.
+test("an attached upload downloads its staged bytes under its display name", async () => {
+  respond("gamma,3\n");
+  const sourcePaneId = workspaceStore.getState().openPane("session", { ref });
+  const reference = bindAttachedFilePath("/state/scratch/uploads/report-cfb8a6b9.csv", "report.csv");
+  if (!reference) throw new Error("expected an attached reference");
+  openDocBeside({ session: ref, sourcePaneId, reference });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected real document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Download" }));
+
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/state/scratch/uploads/report-cfb8a6b9.csv", "report.csv");
+  const url = new URL(anchors[0]?.getAttribute("href") ?? "", "http://fixture");
+  expect(url.searchParams.get("name")).toBe("report.csv");
+});

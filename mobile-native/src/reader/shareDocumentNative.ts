@@ -25,16 +25,18 @@ async function downloadForShare(target: DocumentShareTarget): Promise<string> {
 	let directory = cache;
 	let name = shareFileBaseName(target.sessionRef, source);
 	if (target.explicitDownload) {
-		directory = new Directory(new Directory(cache, DOWNLOAD_DIR), shareFileBaseName(target.sessionRef, source));
+		// Two uploads can share a display name, so the folder is keyed by the
+		// staged path while the file offered carries the display name.
+		directory = new Directory(new Directory(cache, DOWNLOAD_DIR), shareFileBaseName(target.sessionRef, target.path));
 		name = filenameOf(source);
 	}
 	directory.create({ intermediates: true, idempotent: true });
 	const destination = new File(directory, name);
-	const urlFor =
-		target.explicitDownload || hostIdOf(target.sessionRef) === LOCAL_HOST || !isImagePath(target.path)
-			? docDownloadURL
-			: docImageURL;
-	const file = await File.downloadFileAsync(urlFor(target.origin, target.sessionRef, target.path), destination, {
+	const whole = target.explicitDownload || hostIdOf(target.sessionRef) === LOCAL_HOST || !isImagePath(target.path);
+	const url = whole
+		? docDownloadURL(target.origin, target.sessionRef, target.path, source)
+		: docImageURL(target.origin, target.sessionRef, target.path);
+	const file = await File.downloadFileAsync(url, destination, {
 		headers: docAuthHeaders(target.token),
 		idempotent: true,
 	});

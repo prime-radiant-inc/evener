@@ -65,7 +65,9 @@ file object's identity, change time, size and nanosecond modification time.
 The controller refuses a chunk that is short, misaligned or from another
 version, and the download ends as an incomplete transfer rather than a
 complete-looking file. Filename, media type, `HEAD` and `Range` behave as they
-do for a local download, and a remote download never reads the controller's own
+do for a local download: a download is named for the file the pane shows (an
+upload keeps the name it was attached with), while the stored path supplies its
+bytes and media type. A remote download never reads the controller's own
 filesystem.
 
 ## Recovery

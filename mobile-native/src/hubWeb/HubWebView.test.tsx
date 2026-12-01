@@ -540,6 +540,26 @@ it("routes an explicit Download through the native whole-file share, while the i
 
 	native.share.mockClear();
 	act(() =>
+		view().props.onShouldStartLoadWithRequest({
+			url:
+				profile.origin +
+				"/doc/file?format=download&session=local%3Aone&path=uploads%2Freport-cfb8a6b9.csv&name=report.csv",
+			isTopFrame: true,
+			navigationType: "click",
+		}),
+	);
+	await settle();
+	expect(native.share).toHaveBeenLastCalledWith({
+		origin: profile.origin,
+		token: "saved",
+		sessionRef: "local:one",
+		path: "uploads/report-cfb8a6b9.csv",
+		namePath: "report.csv",
+		explicitDownload: true,
+	});
+
+	native.share.mockClear();
+	act(() =>
 		view().props.onMessage({
 			nativeEvent: {
 				url: profile.origin + "/",
