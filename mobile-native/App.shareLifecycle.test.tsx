@@ -136,14 +136,14 @@ it("routes an incoming share through its picker target and waits for the matchin
 	expect(await port.list()).toHaveLength(1);
 
 	await act(async () => {
-		workspace().props.onSharePlaced("another-share");
+		workspace().props.onSharePlaced("another-share", "/s/local%3Awork");
 		await settleMicrotasks();
 	});
 	expect(workspace().props.share).toMatchObject({ id: "incoming", hubId: "hub-1", path: "/s/local%3Awork" });
 	expect(await port.list()).toHaveLength(1);
 
 	await act(async () => {
-		workspace().props.onSharePlaced("incoming");
+		workspace().props.onSharePlaced("incoming", "/s/local%3Awork");
 		await settleMicrotasks();
 	});
 	expect(workspace().props.share).toBeUndefined();
@@ -190,7 +190,7 @@ it("forwards a file-bearing share intact and removes its record and copied files
 	expect(workspace().props.sharePort).toBe(port);
 
 	await act(async () => {
-		workspace().props.onSharePlaced("files-in");
+		workspace().props.onSharePlaced("files-in", "/new");
 		await settleMicrotasks();
 	});
 	expect(workspace().props.share).toBeUndefined();
@@ -284,7 +284,7 @@ it("offers a second share while the first waits unsent, then commits both on the
 	expect(port.fileUri?.(secondFile.relPath)).not.toBeNull();
 
 	await act(async () => {
-		workspace().props.onSharePlaced("share-one");
+		workspace().props.onSharePlaced("share-one", "/s/local%3Awork");
 		await settleMicrotasks();
 	});
 	expect(await port.list()).toHaveLength(1);
@@ -292,7 +292,7 @@ it("offers a second share while the first waits unsent, then commits both on the
 	expect(port.fileUri?.(secondFile.relPath)).not.toBeNull();
 
 	await act(async () => {
-		workspace().props.onSharePlaced("share-two");
+		workspace().props.onSharePlaced("share-two", "/s/local%3Awork");
 		await settleMicrotasks();
 	});
 	expect(workspace().props.share).toBeUndefined();
