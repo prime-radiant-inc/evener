@@ -539,17 +539,38 @@ test("About resolves no branch for a source-backed session's cwd", async () => {
   expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
 });
 
-test.each([localRef, ref])("About uses the recorded Git pair for %s without a local lookup", async (target) => {
+test.each([
+  [localRef, "active", "github.com", "current"],
+  [localRef, "idle", "gitlab.com", "unverified"],
+  [localRef, "idle", "", "unverified"],
+  [localRef, "notLoaded", "github.com", "unprobed"],
+  [localRef, "restartRequired", "github.com", "unprobed"],
+  [localRef, "resumeRequired", "github.com", "unprobed"],
+  [ref, "idle", "github.com", "unprobed"],
+] as const)("About reconciles %s (%s) with checkout origin %s", async (target, state, host, result) => {
   const repo = `org/${"repository-".repeat(14)}source`;
   const branch = `feature/${"branch-".repeat(22)}tip`;
+  const current = "release/current";
+  const checkout = deferred<GitHeadResponse>();
   const client = mountAbout(target, {
-    thread: (threadRef) =>
-      activityDetailsThread(threadRef, { gitInfo: { branch, originUrl: `https://github.com/${repo}.git` } }),
+    thread: (threadRef) => {
+      const read = activityDetailsThread(threadRef, {
+        status: { type: state === "resumeRequired" ? "idle" : state },
+        gitInfo: { branch, originUrl: `https://github.com/${repo}.git` },
+      });
+      if (state === "resumeRequired" && read.thread.evener) read.thread.evener.resumeRequired = true;
+      return read;
+    },
+    gitHead: () => checkout.promise,
   });
   await screen.findByText("about-owner");
   expect(screen.getByTestId("session-details-branch").textContent).toBe(branch);
+  await act(async () => checkout.resolve({ head: current, originUrl: host ? `git@${host}:${repo}.git` : undefined }));
+  expect(screen.getByTestId("session-details-branch").textContent).toBe(result === "current" ? current : branch);
   expect(screen.getByTestId("session-details-repo").textContent).toBe(repo);
-  expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
+  expect(client.calls.filter((call) => call.method === "evener/git/head").map((call) => call.params)).toEqual(
+    result === "unprobed" ? [] : [{ cwd: "/work/session", includeOrigin: true }],
+  );
 });
 
 test("About does not pair a wire branch with the origin of a different local HEAD", async () => {

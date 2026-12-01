@@ -16,7 +16,7 @@
 // path of its own - the same contract the Spawn pane's branch chip has always
 // had (floor §1.7).
 import type { AppwireClientLike, ThreadModel } from "@evener/appwire-client";
-import { hostRequest } from "@evener/appwire-client";
+import { hostRequest, SHUT_DOWN_STATUSES } from "@evener/appwire-client";
 import { useEffect, useState } from "react";
 import { parseRepoIdentity } from "../panes/session/composer/repoRemote";
 
@@ -33,8 +33,8 @@ export interface GitLocation {
 // to show" result in the app.
 const EMPTY: GitLocation = Object.freeze({ branch: "", originUrl: "" });
 
-/** A checkout can fill a missing fact only if it still agrees with the
- * session's known branch and origin. The directory may have changed hands. */
+/** A matching repository can change branches. A different checkout at the
+ * same directory cannot supply either half of the recorded Git identity. */
 export function sessionGitIdentity(branch: string | undefined, originUrl: string | undefined, local?: GitLocation) {
   const snapshot = parseRepoIdentity(originUrl ?? "");
   const checkout = parseRepoIdentity(local?.originUrl ?? "");
@@ -47,7 +47,7 @@ export function sessionGitIdentity(branch: string | undefined, originUrl: string
   const repo = snapshot ?? (agrees ? checkout : null);
   return {
     repo: repo ? `${repo.owner}/${repo.repo}` : undefined,
-    head: branch || (agrees ? local?.branch : undefined),
+    head: (sameRepo && local?.branch) || branch || (agrees ? local?.branch : undefined),
   };
 }
 
@@ -115,12 +115,22 @@ export function useGitLocation(client: AppwireClientLike | null, cwd: string, en
   return enabled && resolved !== null && resolved.client === client && resolved.cwd === cwd ? resolved.location : EMPTY;
 }
 
-/** Only this hub's checkout can fill gaps in a local session's Git facts. */
+/** Live local sessions follow their checkout. A stopped session keeps its
+ * recorded pair; a lookup can only fill a missing fact. */
 export function useLocalSessionGit(
   client: AppwireClientLike | null,
   ref: string,
   model: ThreadModel | undefined,
   branch = model?.gitBranch,
 ): GitLocation {
-  return useGitLocation(client, model?.cwd ?? "", ref.startsWith("local:") && (!branch || !model?.gitOriginUrl));
+  const live =
+    model &&
+    !model.resumeRequired &&
+    model.status.type !== "restartRequired" &&
+    !SHUT_DOWN_STATUSES.has(model.status.type);
+  return useGitLocation(
+    client,
+    model?.cwd ?? "",
+    ref.startsWith("local:") && (live || !branch || !model?.gitOriginUrl),
+  );
 }

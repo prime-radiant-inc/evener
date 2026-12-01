@@ -1212,10 +1212,13 @@ function metadataReadParams(client: FakeClient): unknown[] {
 }
 
 describe("session context card hydration", () => {
+  const switchedCheckout = { head: "release/current", originUrl: "https://github.com/source-owner/session-repo.git" };
+
   test("hovering an unopened session reads metadata via evener/thread/metadata/read without subscribing or touching threadsStore", async () => {
     const ref = "local:a";
     const client = new FakeClient();
     client.on("evener/thread/metadata/read", ({ ref: readRef }) => detailedThread(readRef));
+    client.on("evener/git/head", () => switchedCheckout);
     connectionStore.setState({ state: "ready", client });
     renderRow({ tasks: { total: 2, done: 1 } });
 
@@ -1240,10 +1243,12 @@ describe("session context card hydration", () => {
     const repo = within(workspace).getByTestId("session-details-repo");
     const branch = within(workspace).getByTestId("session-details-branch");
     expect(repo.textContent).toBe("source-owner/session-repo");
-    expect(branch.textContent).toBe("feature/overview");
+    await waitFor(() => expect(branch.textContent).toBe(switchedCheckout.head));
     expect(workspace.querySelector("dd")).toBe(repo.closest("dd"));
     expect(repo.closest("dd")?.parentElement?.nextElementSibling).toBe(branch.closest("dd")?.parentElement);
-    expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
+    expect(client.calls.filter((call) => call.method === "evener/git/head").map((call) => call.params)).toEqual([
+      { cwd: "/work/session", includeOrigin: true },
+    ]);
     const sessionRegion = within(panel).getByRole("region", { name: "Session" });
     expect(within(sessionRegion).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
     expect(within(sessionRegion).getByTestId("session-details-effort").textContent).toBe("high");
@@ -1312,16 +1317,20 @@ describe("session context card hydration", () => {
 
     const next = new FakeClient();
     next.on("evener/thread/metadata/read", ({ ref }) => detailedThread(ref));
+    next.on("evener/git/head", () => ({ head: "main", originUrl: "git@github.com:source-owner/session-repo.git" }));
     act(() => connectionStore.setState({ state: "ready", client: next }));
     await waitFor(() =>
       expect(within(panel).getByTestId("session-details-repo").textContent).toBe("source-owner/session-repo"),
     );
-    expect(next.calls.filter((call) => call.method === "evener/git/head")).toEqual([]);
+    expect(next.calls.filter((call) => call.method === "evener/git/head").map((call) => call.params)).toEqual([
+      { cwd: "/work/session", includeOrigin: true },
+    ]);
   });
 
-  test("a session already open in a pane renders its Goal, Usage, Directory, effort, and Role without a read", () => {
+  test("a session already open in a pane renders its Goal, Usage, Directory, effort, and Role without a thread read", async () => {
     const ref = "local:a";
     const client = new FakeClient();
+    client.on("evener/git/head", () => switchedCheckout);
     connectionStore.setState({ state: "ready", client });
     threadsStore.setState({ threads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
     renderRow({ tasks: { total: 2, done: 1 } });
@@ -1333,6 +1342,7 @@ describe("session context card hydration", () => {
     expect(within(usage).getByTestId("session-details-cost").textContent).toBe("~$1.00");
     expect(within(usage).getByTestId("session-details-tokens")).toBeTruthy();
     const workspace = within(panel).getByRole("region", { name: "Workspace" });
+    await within(workspace).findByText(switchedCheckout.head);
     expect(within(workspace).getByTestId("session-details-cwd").textContent).toBe("/work/session");
     const sessionRegion = within(panel).getByRole("region", { name: "Session" });
     expect(within(sessionRegion).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
@@ -1342,14 +1352,16 @@ describe("session context card hydration", () => {
     expect(threadReadParams(client)).toHaveLength(0);
   });
 
-  test("a session already watched in threadsStore renders its Goal and Usage without a read", () => {
+  test("a session already watched in threadsStore renders its Goal and Usage without a thread read", async () => {
     const ref = "local:a";
     const client = new FakeClient();
+    client.on("evener/git/head", () => switchedCheckout);
     connectionStore.setState({ state: "ready", client });
     threadsStore.setState({ watchedThreads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
     renderRow();
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    await within(panel).findByText(switchedCheckout.head);
     expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
     expect(within(panel).getByRole("region", { name: "Usage" })).toBeTruthy();
     expect(metadataReadParams(client)).toHaveLength(0);
