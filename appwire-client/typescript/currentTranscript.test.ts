@@ -10,6 +10,8 @@ import {
   cachedSessionRecord,
   currentTranscriptState,
   decodeCurrentTranscriptState,
+  decodeTranscriptItem,
+  encodeTranscriptItem,
   threadModelFromCache,
   threadModelFromCurrentState,
 } from "./transcriptCache";
@@ -1657,6 +1659,39 @@ describe("current transcript checkpoints", () => {
     if (!decoded) throw new Error("a turn with every generated field was rejected");
 
     expect(threadModelFromCurrentState(decoded).history?.deferredPages[0]?.data[0]).toEqual(everyTurnField);
+  });
+
+  it("keeps an outlined row's projection when it is encoded for entry storage", () => {
+    const item: ItemModel = {
+      id: "item_outline",
+      turnId: "turn_1",
+      type: "toolCall",
+      text: "",
+      bodyOmitted: true,
+      bodyBytes: 4096,
+      ephemeralFlush: true,
+      outlineMeta: {
+        summaryTarget: "agent/tree.go",
+        summaryDetail: "read",
+        taskMutation: true,
+        delegate: { delegateId: "dlg_1", status: "running" },
+      },
+    };
+
+    const restored = decodeTranscriptItem(JSON.parse(JSON.stringify(encodeTranscriptItem(item))));
+
+    expect(restored).toMatchObject({
+      id: "item_outline",
+      bodyOmitted: true,
+      bodyBytes: 4096,
+      ephemeralFlush: true,
+      outlineMeta: {
+        summaryTarget: "agent/tree.go",
+        summaryDetail: "read",
+        taskMutation: true,
+        delegate: { delegateId: "dlg_1", status: "running" },
+      },
+    });
   });
 
   it("keeps omitted text distinct from explicit empty text", () => {

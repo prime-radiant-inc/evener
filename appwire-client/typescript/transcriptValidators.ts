@@ -166,6 +166,10 @@ const ITEM_MODEL_KEYS = new Set([
   "roundId",
   "completedAtEntry",
   "overlayKey",
+  "bodyOmitted",
+  "bodyBytes",
+  "ephemeralFlush",
+  "outlineMeta",
   "textOmitted",
   "identityOnly",
 ]);
@@ -230,6 +234,12 @@ export function validItem(value: unknown): value is CachedSessionItem {
     return false;
   if (value.resolvedAskLegacyCount !== undefined && !isNonNegativeInteger(value.resolvedAskLegacyCount)) return false;
   if (value.prevalOnly !== undefined && typeof value.prevalOnly !== "boolean") return false;
+  if (value.bodyOmitted !== undefined && typeof value.bodyOmitted !== "boolean") return false;
+  if (value.ephemeralFlush !== undefined && typeof value.ephemeralFlush !== "boolean") return false;
+  if (value.bodyBytes !== undefined && !isNonNegativeInteger(value.bodyBytes)) return false;
+  // An outline projection is the generated ThreadItemOutlineMeta the wire
+  // decoder copies as one value; its nested shape is owned there.
+  if (value.outlineMeta !== undefined && !isRecord(value.outlineMeta)) return false;
   if (
     value.warning !== undefined &&
     (!isRecord(value.warning) ||

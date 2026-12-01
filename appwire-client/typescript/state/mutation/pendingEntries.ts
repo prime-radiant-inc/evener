@@ -1,5 +1,5 @@
 import { canonicalSkillNames } from "../../composerInput";
-import type { ThreadModel } from "../../model";
+import type { ThreadModel, TurnModel } from "../../model";
 import type { InputItem, PendingMutation } from "../../types.gen";
 import { type ComposerVerb, composerVerb } from "./composerMethods";
 import type { ConsumedQueueEntry } from "./pendingMessages";
@@ -309,14 +309,19 @@ export function outboxRecordPreview(record: PendingRecord): {
 }
 
 // The transcript-item half of the reflected-identity rule, shared by the
-// reflected set below and the pending projection's retirement check.
+// reflected set below and the pending projection's retirement check. A caller
+// may name the turns to scan: a delta read names only changed rows, so its
+// held identities come from the recorded history turns, not the display.
 // A fresh set every call, deliberately: callers that need to test membership
 // against extra identities add to the result (settleConsumedFromModel), so a
 // shared instance would corrupt every later read of the same model. The
 // pending store memoizes its own copy in transcriptIdsFor when it needs one.
-export function transcriptMutationIds(model: ThreadModel | undefined): Set<string> {
+export function transcriptMutationIds(
+  model: ThreadModel | undefined,
+  turns: readonly TurnModel[] | undefined = model?.turns,
+): Set<string> {
   const ids = new Set<string>();
-  for (const turn of model?.turns ?? []) {
+  for (const turn of turns ?? []) {
     for (const item of turn.items) {
       const clientMutationId = (item as typeof item & { clientMutationId?: string }).clientMutationId;
       if (clientMutationId) ids.add(clientMutationId);

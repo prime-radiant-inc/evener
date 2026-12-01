@@ -393,15 +393,14 @@ function fragmentHasOutlineRows(fragment: HistoryFragment): boolean {
   return fragment.items.some((item) => item.bodyOmitted === true);
 }
 
-// Drops rows a previous read marked ephemeralFlush. Every read re-delivers a
-// live flush row while it is still ephemeral, so a read whose snapshot grew
-// past held history supersedes the copy held until then. Returns turns itself
-// when it drops nothing.
-export function withoutEphemeralFlushRows(turns: TurnModel[]): TurnModel[] {
+// Drops the items a predicate rejects, removing a turn left with no items and
+// preserving the reference of every untouched turn. Returns turns itself when
+// it drops nothing.
+function filterTurnItems(turns: TurnModel[], keep: (item: ItemModel) => boolean | undefined): TurnModel[] {
   let changed = false;
   const kept: TurnModel[] = [];
   for (const turn of turns) {
-    const items = turn.items.filter((item) => item.ephemeralFlush !== true);
+    const items = turn.items.filter(keep);
     if (items.length === turn.items.length) {
       kept.push(turn);
       continue;
@@ -410,6 +409,13 @@ export function withoutEphemeralFlushRows(turns: TurnModel[]): TurnModel[] {
     if (items.length > 0) kept.push({ ...turn, items });
   }
   return changed ? kept : turns;
+}
+
+// Drops rows a previous read marked ephemeralFlush. Every read re-delivers a
+// live flush row while it is still ephemeral, so a read whose snapshot grew
+// past held history supersedes the copy held until then.
+export function withoutEphemeralFlushRows(turns: TurnModel[]): TurnModel[] {
+  return filterTurnItems(turns, (item) => item.ephemeralFlush !== true);
 }
 
 // The earliest held item's position: turns are ordered by position, but a
@@ -462,18 +468,7 @@ function dropItemsInRange(
     position !== undefined &&
     comparePositions(position, from) >= 0 &&
     (to === undefined || comparePositions(position, to) <= 0);
-  let changed = false;
-  const kept: TurnModel[] = [];
-  for (const turn of turns) {
-    const items = turn.items.filter((item) => !inRange(item.position) || keep?.(item));
-    if (items.length === turn.items.length) {
-      kept.push(turn);
-      continue;
-    }
-    changed = true;
-    if (items.length > 0) kept.push({ ...turn, items });
-  }
-  return changed ? kept : turns;
+  return filterTurnItems(turns, (item) => !inRange(item.position) || keep?.(item));
 }
 
 function newerPageObservation(
@@ -1037,21 +1032,20 @@ interface ReadDispositionSignal {
 // its own disposition outright — see that function's own doc comment for why
 // a generation gate would misfire there).
 function identityDisposition(held: HistoryState, identity: ReadIdentity): ReadDisposition {
-  if (held.invalidatedAtGeneration !== undefined) {
-    const { bootGeneration, epoch } = identity;
-    return classifySignal(held, { bootGeneration, epoch }) === "ignore" ? "discard" : "replace";
-  }
+  if (staleRead(held, identity)) return "discard";
+  if (held.invalidatedAtGeneration !== undefined) return "replace";
   const action = compareBootGeneration(held.bootGeneration, identity.bootGeneration);
-  if (action !== "apply") return action === "ignore" ? "discard" : "replace";
-  if (identity.epoch < held.epoch) return "discard";
+  if (action !== "apply") return "replace";
   if (identity.epoch > held.epoch || identity.incarnation !== held.incarnation) return "replace";
   return identity.length < held.length ? "discard" : "merge";
 }
 
-// Whether an identity is stale relative to held history. The boot-generation
-// verdict always runs first: a restarted daemon's newer boot is applied even
-// when its epoch restarts at zero, while a read from an older boot is stale
-// no matter what epoch it names. Only an applied boot compares epochs.
+// Whether an identity is stale relative to held history, shared by both read
+// dispositions. The boot-generation verdict always runs first: a restarted
+// daemon's newer boot is applied even when its epoch restarts at zero, while a
+// read from an older boot is stale no matter what epoch it names. Only an
+// applied boot compares epochs; length and incarnation stay each disposition's
+// own rule.
 function staleRead(held: HistoryState, identity: ReadIdentity): boolean {
   if (held.invalidatedAtGeneration !== undefined) {
     const { bootGeneration, epoch } = identity;

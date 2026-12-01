@@ -90,27 +90,30 @@ transport recovery remain owned by their existing subsystems.
 
 A transcript read can ask for outline rows with `itemsView: "outline"` on
 `evener/thread/history/read` and `evener/thread/history/turns/list`. Clients
-negotiate the view through `HistoryOutlineV1`; a daemon that does not serve it
-answers with a full view. An outline row keeps its identity, lifecycle and
-scalar fields, replaces stripped bodies with `bodyOmitted` and `bodyBytes`, and
-carries `outlineMeta` with the display summary the collapsed row needs
+negotiate the view through `HistoryOutlineV1` and choose a full read when the
+peer does not advertise it; an explicit outline request to such a peer fails
+with a typed unsupported error. An outline row keeps its identity, lifecycle
+and scalar fields, replaces stripped bodies with `bodyOmitted` and `bodyBytes`,
+and carries `outlineMeta` with the display summary the collapsed row needs
 (`summaryTarget`, `summaryDetail`, watch records, first substantive line).
 
 `evener/thread/history/items/fetch` returns the bodies of the rows the view
-stripped. A fetch naming a row the source no longer holds, or a body the daemon
-cannot serve, fails with a typed stale or unsupported error instead of an empty
-body.
+stripped. A successful fetch reports a row the snapshot no longer holds in
+`missingPositions` and a row the batch bounded out in `remainingPositions`,
+alongside the items it served. A fetch naming a different incarnation than the
+request fails with a typed stale error, and a body the daemon cannot serve
+fails with a typed unsupported error instead of an empty body.
 
 `deltaOnly` responses name only the rows that changed since the snapshot the
-client held, with that snapshot in `heldSnapshot`; a client merges them into
-the history it holds. `replacedHeldHistory` marks a full window that replaces
-the held history even under an unchanged identity. Both are gated by boot
-generation first and epoch second: a read from an older boot or an older epoch
-is discarded, while a restarted daemon's newer boot is applied even when its
-epoch restarts. A saved-index fallback stays additive to held history even when
-it names a replacement window. Ephemeral flush rows are re-delivered by every
-read and are never persisted; a read that advances the snapshot drops the
-previous copy.
+client held, which the request names in `heldSnapshot`; a client merges them
+into the history it holds. `replacedHeldHistory` marks a full window that
+replaces the held history even under an unchanged identity. Both are gated by
+boot generation first and epoch second: a read from an older boot or an older
+epoch is discarded, while a restarted daemon's newer boot is applied even when
+its epoch restarts. A saved-index fallback stays additive to held history even
+when it names a replacement window. Ephemeral flush rows are re-delivered by
+every read and are never persisted; a read that advances the snapshot drops
+the previous copy.
 
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
 Version skew is explicit: a client that does not advertise `HistoryOutlineV1`

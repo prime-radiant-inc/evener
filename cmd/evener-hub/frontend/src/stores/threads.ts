@@ -6270,15 +6270,7 @@ function replayEntryHydrationNotifications(
 // rows that changed, so the rows held before it are still present even though
 // the response does not repeat them.
 function heldTranscriptMutationIds(model: ThreadModel | undefined): Set<string> {
-  if (model?.history === undefined) return transcriptMutationIds(model);
-  const ids = new Set<string>();
-  for (const turn of model.history.turns) {
-    for (const item of turn.items) {
-      const clientMutationId = (item as typeof item & { clientMutationId?: string }).clientMutationId;
-      if (clientMutationId) ids.add(clientMutationId);
-    }
-  }
-  return ids;
+  return transcriptMutationIds(model, model?.history?.turns);
 }
 
 // The mutation identities a tracked hydration's response proves present. A
