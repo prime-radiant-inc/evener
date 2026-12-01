@@ -155,6 +155,7 @@ import {
   captureOutlineHistory,
   captureOutlineOverlay,
   clearOutlineCache,
+  closeOutlineSession,
   commitOutlineRead,
   countOutlineCache,
   deleteOutlineCacheRefs,
@@ -176,6 +177,7 @@ import {
   settleOutlineWritesForTests,
   stashOlderOutlinePage,
   subscribeOutlineCacheWrites,
+  takePrefetchedOlderPage,
 } from "./outlineTranscriptSync";
 import { createReadyGenerationCallback } from "./readyGenerationCallback";
 import { isRecoveryFenced, isResumeOnly, isSendResumes, type ResumeOnlySignals } from "./recoveryFence";
@@ -1655,7 +1657,11 @@ function syncThreadSubscription(ref: string, client = getWiredClient()): ThreadS
     previous.lease.release();
     threadSubscriptions.delete(ref);
   }
-  if (!held || !client) return;
+  if (!held) {
+    closeOutlineSession(ref);
+    return;
+  }
+  if (!client) return;
   const existing = threadSubscriptions.get(ref);
   if (existing) return existing.lease;
   const lease = acquireThreadSubscription(client, ref);
@@ -5908,10 +5914,11 @@ function publishThreadHydration(
     preserveLiveActiveTurn(model, live),
     pending.notifications,
   );
-  const backgroundModel = isEntryTranscriptBackgroundOnly(ref) ? pruneBackgroundHistoryBodies(hydrated) : hydrated;
-  // An outline session publishes outline rows only; complete recorded bodies
-  // stay addressable through the session's hydrator.
-  const outlineModel = captureOutlineHistory(ref, backgroundModel);
+  // Normalize recorded items into outline rows and remember resident bodies
+  // before background pruning strips them, matching the live-frame path so
+  // captureOutlineHistory never composes display rows from a pruned model.
+  const captured = captureOutlineHistory(ref, hydrated);
+  const outlineModel = isEntryTranscriptBackgroundOnly(ref) ? pruneBackgroundHistoryBodies(captured) : captured;
   // A frame buffered across this read's cut can invalidate the history it
   // replayed onto. The store's ordinary fold does not see a pending ref's
   // frames, so this publish is the one place that reacts: publish the
@@ -7937,6 +7944,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         openingToken = beginLocalOpening(ref);
       }
       try {
+        await settleOutlineWrites(5000);
         const opened = await openCachedOutline(client, ref, {
           stillValid: () => !threadsStore.getState().deletedRefs.has(ref) && !outlineWritesSuppressed(ref),
         });
@@ -8411,6 +8419,20 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       if (!stillOwned()) return;
       // Never manufacture a wire cursor from a display-only boundary.
       if (!capturedCursor) return;
+      const prefetched = takePrefetchedOlderPage(ref, capturedCursor);
+      if (prefetched !== undefined) {
+        const current = threadsStore.getState().threads.get(ref);
+        if (!current || !stillOwned()) return;
+        advanceOlderPageGeneration(ref, capturedPageGeneration);
+        putThreadModel(ref, mergeOlderItemPage(current, prefetched));
+        const nextCursor = threadsStore.getState().threads.get(ref)?.olderCursor;
+        if (nextCursor !== undefined && outlineHydratorFor(ref) !== undefined) {
+          void prefetchOlderOutlineChunk(ref, nextCursor).catch(() => {
+            // A missed prefetch is only a slower next page, never a lost one.
+          });
+        }
+        return;
+      }
       let resp: ThreadTurnsListResponse;
       let savedPageRequest: ReturnType<typeof savedFallbackPageParams>;
       try {
@@ -9252,13 +9274,14 @@ export function acquireBackgroundThread(ref: string): BackgroundThreadLease {
         await inflight.catch(() => null);
         return;
       }
-      // A complete durable outline answers a background owner without a read.
-      // The pane and this owner share the same rows, so a cached open that
-      // reaches the oldest item is the whole model the wire would return.
+      // Paint a complete durable outline immediately; when no wire subscription
+      // is established yet, still run the confirming read with heldSnapshot so
+      // the hub subscribes this owner and streams subsequent live updates.
+      let paintedUnsubscribedCache = false;
       if (!threadsStore.getState().threads.has(ref)) {
         // A pane that just closed leaves its final outline write in flight;
         // read the row it wrote, not the row it is replacing.
-        await settleOutlineWrites();
+        await settleOutlineWrites(5000);
         const opened = await openCachedOutline(client, ref, {
           stillValid: () => !threadsStore.getState().deletedRefs.has(ref),
         });
@@ -9269,10 +9292,11 @@ export function acquireBackgroundThread(ref: string): BackgroundThreadLease {
           canonicalThreadOwnerActive(ref)
         ) {
           putThreadModel(ref, opened.model);
-          return;
+          if (syncThreadSubscription(ref, client)?.metadata() !== null) return;
+          paintedUnsubscribedCache = true;
         }
       }
-      if (threadsStore.getState().threads.has(ref)) return;
+      if (!paintedUnsubscribedCache && threadsStore.getState().threads.has(ref)) return;
       await refreshTrackedThread(client, epoch, ref, false, { intent: "background" });
     } catch {
       // `ready` settles after its first bounded attempt, not as a currentness

@@ -1,19 +1,30 @@
 // @vitest-environment node
 
-import type { AnyNotification, Thread, ThreadReadResponse } from "@evener/appwire-client";
+import type {
+  AnyNotification,
+  Thread,
+  ThreadHistoryItemsFetchResponse,
+  ThreadReadResponse,
+} from "@evener/appwire-client";
 import { hydrateThread } from "@evener/appwire-client";
 import { askUserArgs } from "@evener/appwire-client/testing/askUserFixtures";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { appliedReceipt } from "../../../../mutationReceiptTestUtils";
 import { resetConnectionStoreForTests } from "../../../../stores/connection";
+import {
+  outlineHydratorFor,
+  resetOutlineTranscriptSyncForTests,
+  setTranscriptCachePortForTests,
+} from "../../../../stores/outlineTranscriptSync";
 import {
   putThreadModel,
   readMutationPersistence,
   resetThreadsStoreForTests,
   threadsStore,
 } from "../../../../stores/threads";
+import { MemoryTranscriptCachePort } from "../../../../stores/transcriptCachePort";
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../../../threadTestUtils";
 import { askDockStore, resetAskDockStoreForTests } from "./askDockStore";
@@ -650,5 +661,137 @@ describe("activation epochs", () => {
     expect(state?.batches.length).toBeGreaterThan(0);
     expect(state?.pendingGreeted).toBe(true);
     expect(state?.activationEpoch).toBe(epoch);
+  });
+});
+
+describe("hydrated ask_user reconciliation", () => {
+  afterEach(() => {
+    resetOutlineTranscriptSyncForTests();
+  });
+
+  test("restores recommended option and ordering after an omitted ask_user body hydrates while preserving entered answers", async () => {
+    setTranscriptCachePortForTests(new MemoryTranscriptCachePort());
+    const fake = connectReadyFakeClient((client) => {
+      client.scriptHandshake({
+        serverInfo: { name: "outline-fake", version: "0.0.0" },
+        protocolVersion: 1,
+        sourceId: "outline-test",
+        features: { historyOutlineV1: true },
+      } as never);
+    });
+    const fullArgs = askUserArgs([
+      {
+        header: "Strategy",
+        question: "Which approach?",
+        options: [
+          { label: "Recommended", detail: "Full detail ".repeat(80), recommended: true },
+          { label: "Fallback", detail: "Other detail ".repeat(80) },
+        ],
+      },
+      {
+        header: "Scope",
+        question: "How broad?",
+        options: [
+          { label: "Narrow", detail: "Just this" },
+          { label: "Wide", detail: "Everything" },
+        ],
+      },
+    ]);
+    let resolveFetch: ((value: ThreadHistoryItemsFetchResponse) => void) | undefined;
+    fake.on("thread/read", () => ({
+      thread: testThread("ref_ask_hydrated", {
+        evener: { ref: "ref_ask_hydrated", capabilities: CAPABILITIES, queue: { revision: 0 }, askPending: true },
+        turns: [
+          {
+            id: "turn_1",
+            status: "completed",
+            itemsView: "outline",
+            items: [
+              {
+                id: "item_ask",
+                turnId: "turn_1",
+                type: "commandExecution",
+                toolName: "ask_user",
+                callId: "call_big",
+                status: "completed",
+                transcriptKey: "key_ask",
+                position: { entry: 1, item: 0 },
+                version: 1,
+                bodyOmitted: true,
+                outlineMeta: {
+                  askUser: {
+                    questions: [
+                      {
+                        header: "Strategy",
+                        question: "Which approach?",
+                        // Wire outline omits the recommended flag and may list options differently.
+                        optionLabels: ["Fallback", "Recommended"],
+                        optionDetails: ["Other", "Full"],
+                      },
+                      {
+                        header: "Scope",
+                        question: "How broad?",
+                        optionLabels: ["Narrow", "Wide"],
+                        optionDetails: ["Just this", "Everything"],
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          } as never,
+        ],
+      }),
+      bootGeneration: "1",
+      epoch: 1,
+      snapshot: { incarnation: "inc-1", length: 2 },
+    }));
+    fake.on(
+      "evener/thread/history/items/fetch",
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+
+    await threadsStore.getState().ensureThread("ref_ask_hydrated");
+    expect(outlineHydratorFor("ref_ask_hydrated")).toBeDefined();
+
+    // Before hydration, the outline question is answerable without the recommended flag.
+    const before = askDockStore.getState().byRef.get("ref_ask_hydrated");
+    expect(before?.batches[0]?.questions.map((q) => q.key)).toEqual(["call_big:0", "call_big:1"]);
+    expect(before?.batches[0]?.questions[0]?.options.some((o) => o.recommended)).toBe(false);
+
+    // User already answered the second question while hydration is still in flight.
+    askDockStore.setAnswer("ref_ask_hydrated", "call_big:1", { kind: "option", labels: ["Wide"] });
+
+    // Wait for the hydrator batch timer to issue thread/history/items/fetch, then resolve it.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(resolveFetch).toBeDefined();
+    resolveFetch?.({
+      items: [
+        {
+          id: "item_ask",
+          turnId: "turn_1",
+          type: "commandExecution",
+          toolName: "ask_user",
+          callId: "call_big",
+          status: "completed",
+          transcriptKey: "key_ask",
+          position: { entry: 1, item: 0 },
+          version: 1,
+          argumentsJson: fullArgs,
+        },
+      ],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const after = askDockStore.getState().byRef.get("ref_ask_hydrated");
+    const first = after?.batches[0]?.questions[0];
+    expect(first?.key).toBe("call_big:0");
+    expect(first?.options.map((o) => o.label)).toEqual(["Recommended", "Fallback"]);
+    expect(first?.options[0]?.recommended).toBe(true);
+    expect(after?.answers["call_big:0"]?.resolution).toEqual({ kind: "option", labels: ["Recommended"] });
+    expect(after?.answers["call_big:1"]?.resolution).toEqual({ kind: "option", labels: ["Wide"] });
   });
 });

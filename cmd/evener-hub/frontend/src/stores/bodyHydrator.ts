@@ -368,7 +368,7 @@ const SCAFFOLD_EVENT_KINDS = new Set([
 export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | undefined): ItemModel {
   const body = hydrator?.bodyFor(item);
   if (body === undefined) return item;
-  return {
+  const layered: ItemModel = {
     ...body,
     id: item.id,
     turnId: item.turnId,
@@ -378,6 +378,16 @@ export function layerHydratedItem(item: ItemModel, hydrator: BodyHydrator | unde
     outlineMeta: item.outlineMeta ?? body.outlineMeta,
     bodyOmitted: false,
   };
+  // A running tool overlay lays live output, status, and images over the
+  // recorded call row; layering a resident body keeps those overlay-owned
+  // fields instead of reverting them to the recorded snapshot.
+  if (item.overlayKey !== undefined) {
+    layered.overlayKey = item.overlayKey;
+    if (item.output !== undefined) layered.output = item.output;
+    if (item.status !== undefined) layered.status = item.status;
+    if (item.outputImages !== undefined) layered.outputImages = item.outputImages;
+  }
+  return layered;
 }
 
 /** Layers resident bodies over a whole turn list, preserving untouched turns. */

@@ -1205,7 +1205,7 @@ describe("background outline warm-up", () => {
     }
   });
 
-  test("a complete cached outline answers the background warm-up without a read", async () => {
+  test("a complete cached outline paints immediately and subscribes with heldSnapshot during background warm-up", async () => {
     const REF = "local:outline-complete";
     world.pages = onePage([liveRow(REF)]);
     await seedCachedOutline(outlinePort, REF);
@@ -1215,11 +1215,16 @@ describe("background outline warm-up", () => {
     try {
       await owner.settled();
       await settleOutlineWritesForTests();
-      expect(
-        fake.calls.find((call) => call.method === "thread/read" && (call.params as { ref?: string }).ref === REF),
-      ).toBeUndefined();
+      const read = fake.calls.find(
+        (call) => call.method === "thread/read" && (call.params as { ref?: string }).ref === REF,
+      );
+      expect(read?.params).toMatchObject({
+        subscribe: true,
+        itemsView: "outline",
+        includeTurns: true,
+        heldSnapshot: { incarnation: "inc-1", length: 40 },
+      });
       expect(threadsStore.getState().threads.get(REF)).toBeDefined();
-      expect(outlinePort.writes).toHaveLength(0);
     } finally {
       await owner.dispose();
     }

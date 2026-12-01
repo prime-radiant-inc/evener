@@ -18,6 +18,7 @@ import type {
   ThreadItemPosition,
   ThreadModel,
   ThreadReadResponse,
+  ThreadTurnsListResponse,
   Turn,
   TurnModel,
 } from "@evener/appwire-client";
@@ -29,6 +30,7 @@ import {
   readDisposition,
   threadModelFromCache,
   wireItemToModel,
+  withDisplay,
 } from "@evener/appwire-client";
 import { BODY_HYDRATOR_MAX_BATCH, BodyHydrator, normalizeItemToOutline } from "./bodyHydrator";
 import {
@@ -296,6 +298,8 @@ export interface OutlineSession {
   hydrator: BodyHydrator;
   admission: EntryWriteAdmission;
   admissionOwner: object;
+  /** Older pages a prefetch already read, keyed by the cursor they answered. */
+  prefetchedOlder: Map<string, ThreadTurnsListResponse>;
   pending: PendingLive;
   paused: boolean;
 }
@@ -338,14 +342,20 @@ function trackWrite<T>(work: Promise<T>): Promise<T> {
 }
 
 /**
- * Waits for every cache write this module started. A close-and-reopen handoff
- * reads the durable row the closing pane just wrote, so the reader must not
- * race that write.
+ * Waits for every cache write this module started, optionally bounded by a
+ * deadline so a stalled IndexedDB transaction never wedges a pane open.
  */
-export async function settleOutlineWrites(): Promise<void> {
-  while (inFlightWrites.size > 0) {
-    await Promise.allSettled([...inFlightWrites]);
+export async function settleOutlineWrites(timeoutMs?: number): Promise<void> {
+  const drain = async (): Promise<void> => {
+    while (inFlightWrites.size > 0) {
+      await Promise.allSettled([...inFlightWrites]);
+    }
+  };
+  if (timeoutMs === undefined) {
+    await drain();
+    return;
   }
+  await withTimeout(drain(), timeoutMs, undefined);
 }
 
 /** Test-only alias for {@link settleOutlineWrites}. */
@@ -630,6 +640,7 @@ function ensureSession(input: {
     hydrator,
     admission: sharedAdmission(),
     admissionOwner,
+    prefetchedOlder: new Map(),
     pending: {
       items: new Map(),
       turns: new Map(),
@@ -653,6 +664,33 @@ export function outlineHydratorFor(ref: string): BodyHydrator | undefined {
 /** Test-only: the live session record for a ref. */
 export function outlineSessionForTests(ref: string): OutlineSession | undefined {
   return sessions.get(ref);
+}
+
+/**
+ * Retires a ref's in-memory outline session once its last owner lets go. Any
+ * queued live write finishes through the tracked writer so a quick reopen sees
+ * the committed durable outline while resident bodies are released.
+ */
+export function closeOutlineSession(ref: string): void {
+  const session = sessions.get(ref);
+  if (session === undefined) return;
+  sessions.delete(ref);
+  olderPrefetchFor.delete(ref);
+  session.prefetchedOlder.clear();
+  void flushLiveWrite(session).catch(() => {
+    // The durable row keeps the last committed outline either way.
+  });
+  session.hydrator.close();
+}
+
+/** Takes a prefetched older page for this cursor when one is already held. */
+export function takePrefetchedOlderPage(ref: string, cursor: string): ThreadTurnsListResponse | undefined {
+  const pages = sessions.get(ref)?.prefetchedOlder;
+  if (pages === undefined) return undefined;
+  const page = pages.get(cursor);
+  if (page === undefined) return undefined;
+  pages.delete(cursor);
+  return page;
 }
 
 /** Whether a v5 outline session (a cache-backed display) exists for the ref. */
@@ -960,6 +998,7 @@ async function commitOutlineReadNow(input: OutlineCommitInput): Promise<OutlineC
     session.cacheSnapshotLength = authority.snapshotLength;
     session.storedAuthority = { ...authority };
     session.incarnation = authority.incarnation;
+    session.prefetchedOlder.clear();
     session.paused = false;
   }
   return { session, outcome };
@@ -988,7 +1027,6 @@ export function captureOutlineHistory(
   }
   const isNew = (item: ItemModel): boolean =>
     item.transcriptKey !== undefined && (previousVersions.get(item.transcriptKey) ?? -1) < (item.version ?? 0);
-  const normalized = new Map<string, ItemModel>();
   const queued: ItemModel[] = [];
   let changed = false;
   const turns = model.history.turns.map((turn) => {
@@ -1013,7 +1051,6 @@ export function captureOutlineHistory(
       }
       const outline = normalizeItemToOutline(item);
       if (outline !== item) turnChanged = true;
-      if (item.transcriptKey !== undefined) normalized.set(item.transcriptKey, outline);
       return outline;
     });
     if (turnChanged) changed = true;
@@ -1026,18 +1063,6 @@ export function captureOutlineHistory(
     return turnChanged ? { ...turn, items } : turn;
   });
   const history: HistoryState = changed ? { ...model.history, turns } : model.history;
-  const display = changed
-    ? model.turns.map((turn) => {
-        let turnChanged = false;
-        const items = turn.items.map((item) => {
-          const outline = item.transcriptKey === undefined ? undefined : normalized.get(item.transcriptKey);
-          if (outline === undefined || outline === item) return item;
-          turnChanged = true;
-          return outline;
-        });
-        return turnChanged ? { ...turn, items } : turn;
-      })
-    : model.turns;
   if (queueLiveWrites && history.incarnation !== undefined) {
     session.pending.authority = {
       bootGeneration: history.bootGeneration,
@@ -1056,7 +1081,9 @@ export function captureOutlineHistory(
     retainLiveBodies(session, queued);
     scheduleLiveWrite(session);
   }
-  return changed ? { ...model, history, turns: display } : model;
+  // Compose the display from the normalized history and active overlay so a
+  // running tool overlay keeps its streaming output, status, and images.
+  return changed ? withDisplay(model, history, model.overlay ?? {}) : model;
 }
 
 /**
@@ -1165,13 +1192,24 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
     itemLimit: OUTLINE_ITEM_LIMIT,
     cursor,
   });
-  return writeOlderOutlinePage(session, {
+  const outcome = await writeOlderOutlinePage(session, {
     data: response.data,
     ...(response.nextCursor === undefined ? {} : { nextCursor: response.nextCursor }),
     bootGeneration: response.bootGeneration,
     epoch: response.epoch,
     snapshot: response.snapshot,
   });
+  if (outcome === "applied") {
+    // Hold the prefetched page by its cursor so the upcoming scroll-back
+    // applies it directly instead of re-fetching the same page from the wire.
+    session.prefetchedOlder.set(cursor, response);
+    while (session.prefetchedOlder.size > 3) {
+      const oldest = session.prefetchedOlder.keys().next().value;
+      if (oldest === undefined) break;
+      session.prefetchedOlder.delete(oldest);
+    }
+  }
+  return outcome;
 }
 
 /**
@@ -1284,6 +1322,7 @@ export function resetOutlineTranscriptSyncForTests(): void {
   }
   sessions.clear();
   olderPrefetchFor.clear();
+  inFlightWrites.clear();
   outlineFallbackRefs.clear();
   resetOutlineWriteAdmissionForTests();
   repairRequester = undefined;

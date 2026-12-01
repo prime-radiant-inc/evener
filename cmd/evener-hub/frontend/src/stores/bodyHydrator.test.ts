@@ -563,4 +563,36 @@ describe("normalizeItemToOutline", () => {
     );
     expect(normalizeItemToOutline(explicit).exitCode).toBe(4);
   });
+
+  test("layerHydratedItem preserves overlay-owned streaming output, status, and images on a running tool row", () => {
+    const hydrator = new BodyHydrator({
+      client: { threadHistoryItemsFetch: async () => ({ items: [] }) },
+      incarnation: "inc-1",
+    });
+    const recordedBody = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "run_shell_command",
+        callId: "call_1",
+        argumentsJson: JSON.stringify({ command: "make test" }),
+        output: "stale recorded output",
+        status: "inProgress",
+      }),
+    );
+    hydrator.remember([recordedBody]);
+    const liveOverlayRow: ItemModel = {
+      ...normalizeItemToOutline(recordedBody),
+      overlayKey: "tool:call_1",
+      output: "live streaming chunk 1\nchunk 2",
+      status: "inProgress",
+      outputImages: [{ src: "blob:live-frame", name: "live.png" }],
+    };
+
+    const layered = layerHydratedItem(liveOverlayRow, hydrator);
+    expect(layered.argumentsJSON).toBe(JSON.stringify({ command: "make test" }));
+    expect(layered.overlayKey).toBe("tool:call_1");
+    expect(layered.output).toBe("live streaming chunk 1\nchunk 2");
+    expect(layered.status).toBe("inProgress");
+    expect(layered.outputImages).toEqual([{ src: "blob:live-frame", name: "live.png" }]);
+  });
 });

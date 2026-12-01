@@ -16,7 +16,7 @@ import type { ReactNode, RefObject } from "react";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
 import { workspaceStore } from "../../../shell/workspace";
-import { type BodyHydrator, layerHydratedTurns } from "../../../stores/bodyHydrator";
+import type { BodyHydrator } from "../../../stores/bodyHydrator";
 import { prefetchOlderOutlineAtMidpoint } from "../../../stores/outlineTranscriptSync";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import {
@@ -34,7 +34,7 @@ import {
   migrateDisclosureChoice,
 } from "../../../widgets/disclosure/disclosureStore";
 import { modelLabel } from "../chrome/statusFormat";
-import { BodyHydrationProvider, useBodyHydratorRevision } from "./bodyHydration";
+import { BodyHydrationProvider, useBodyHydratorRevision, useHydratedThreadModel } from "./bodyHydration";
 import { exchangeClosersFor } from "./exchangeClosers";
 import { exchangeOpenersFor } from "./exchangeOpeners";
 import { FlowOverlay } from "./flow/FlowOverlay";
@@ -238,6 +238,8 @@ export interface TranscriptBodyProps {
      */
     settlement?: StreamSettlementMap;
     settlementMigrations?: readonly StreamSettlement[];
+    /** Hydrator revision that `projection` and `rows` already layered. */
+    hydrationRevision?: number;
   };
   surface: "live" | "readOnly" | "preview";
   disclosureScope: string;
@@ -378,41 +380,23 @@ export function TranscriptBody({
   const sourcePaneId = explicitSourcePaneId ?? inheritedSourcePaneId;
   const focusFallbackRef = useRef<HTMLElement>(null);
   const hydrationRevision = useBodyHydratorRevision(hydrator);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a hydration revision invalidates the layering even though the hydrator identity stays stable
-  const hydratedModel = useMemo(() => {
-    if (hydrator === undefined) return model;
-    const turns = layerHydratedTurns(model.turns, hydrator);
-    const historyTurns = model.history === undefined ? undefined : layerHydratedTurns(model.history.turns, hydrator);
-    const turnsChanged = turns !== model.turns;
-    const historyChanged = model.history !== undefined && historyTurns !== model.history.turns;
-    if (!turnsChanged && !historyChanged) return model;
-    return {
-      ...model,
-      turns,
-      ...(model.history === undefined || historyTurns === undefined
-        ? {}
-        : { history: { ...model.history, turns: historyTurns } }),
-    };
-  }, [model, hydrator, hydrationRevision]);
+  const preparedHydrated =
+    preparedView !== undefined && (hydrator === undefined || preparedView.hydrationRevision === hydrationRevision);
+  const hydratedModel = useHydratedThreadModel(model, preparedHydrated ? undefined : hydrator) ?? model;
   const entities = useEntityView(sessionRef ?? model.ref, hydratedModel);
   const projection = useMemo(
-    () =>
-      hydrator === undefined
-        ? (preparedView?.projection ?? projectThread(model, config))
-        : projectThread(hydratedModel, config),
-    [preparedView, model, config, hydrator, hydratedModel],
+    () => (preparedHydrated ? preparedView.projection : projectThread(hydratedModel, config)),
+    [preparedHydrated, preparedView, hydratedModel, config],
   );
-  const preparedRowsMatch =
-    hydrator === undefined && preparedView !== undefined && preparedView.seenDividerTurnId === showSeenDividerTurnId;
+  const preparedRowsMatch = preparedHydrated && preparedView.seenDividerTurnId === showSeenDividerTurnId;
   const rows = useMemo(() => {
-    if (preparedView === undefined || hydrator !== undefined)
-      return transcriptRowsForProjection(projection, showSeenDividerTurnId);
+    if (!preparedHydrated) return transcriptRowsForProjection(projection, showSeenDividerTurnId);
     // Reuse the caller's rows whenever they were already derived for the same
-    // seen-divider boundary; otherwise re-derive so the rendered list carries
-    // the exact divider state the caller asked for.
+    // seen-divider boundary and hydration revision; otherwise re-derive so the
+    // rendered list carries the exact divider state the caller asked for.
     if (preparedRowsMatch) return preparedView.rows;
     return transcriptRowsForProjection(preparedView.projection, showSeenDividerTurnId);
-  }, [preparedView, preparedRowsMatch, projection, showSeenDividerTurnId, hydrator]);
+  }, [preparedHydrated, preparedView, preparedRowsMatch, projection, showSeenDividerTurnId]);
   // Source item ids from the projector plus the stable keys of the
   // disclosures the rendered rows actually own, so the Full-view baseline
   // reaches every disclosure on screen.
