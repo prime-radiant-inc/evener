@@ -643,7 +643,7 @@ type hostKeySpyRunner struct {
 func (r *hostKeySpyRunner) Run(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
 	r.runs = append(r.runs, append([]string(nil), argv...))
 	if slices.Contains(argv, "-G") {
-		return []byte("stricthostkeychecking ask\n"), nil
+		return []byte("stricthostkeychecking accept-new\n"), nil
 	}
 	return nil, errors.New("stop after first contact")
 }

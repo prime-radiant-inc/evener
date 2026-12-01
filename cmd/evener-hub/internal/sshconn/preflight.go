@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -493,8 +494,8 @@ func (m *Manager) runRemote(ctx context.Context, host hostreg.Host, remote strin
 }
 
 // runRemoteFirstContact is the only preflight command an explicit Connect may
-// let accept a never-seen host key, and only when ssh -G reports OpenSSH's
-// default "ask" policy so an explicit StrictHostKeyChecking yes is preserved.
+// let accept a never-seen host key, and only when OpenSSH's effective config
+// leaves StrictHostKeyChecking unset (preserving explicit ask, yes, and no).
 func (m *Manager) runRemoteFirstContact(ctx context.Context, host hostreg.Host, remote string) ([]byte, error) {
 	argv := rawCommandArgv(m.opts, host, remote)
 	if m.shouldAcceptNewHostKey(ctx, host) {
@@ -507,7 +508,20 @@ func (m *Manager) shouldAcceptNewHostKey(ctx context.Context, host hostreg.Host)
 	if !acceptNewHostKeyFromContext(ctx) {
 		return false
 	}
-	out, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host), nil)
+	cfgFile, err := os.CreateTemp("", "evener-ssh-config-*")
+	if err != nil {
+		return false
+	}
+	cfgPath := cfgFile.Name()
+	defer func() { _ = os.Remove(cfgPath) }()
+	if _, err := cfgFile.WriteString(sshHostKeyProbeConfig); err != nil {
+		_ = cfgFile.Close()
+		return false
+	}
+	if err := cfgFile.Close(); err != nil {
+		return false
+	}
+	out, err := m.runner.Run(ctx, sshConfigDumpArgv(m.opts, host, cfgPath), nil)
 	if err != nil {
 		return false
 	}

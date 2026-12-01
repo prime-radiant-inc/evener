@@ -341,24 +341,31 @@ func acceptNewHostKeyFromContext(ctx context.Context) bool {
 	return acceptNew
 }
 
-// sshConfigDumpArgv builds the local-only `ssh ... -G -- <dest>` invocation
-// used to inspect OpenSSH's effective per-host configuration without dialing.
-func sshConfigDumpArgv(o Options, h hostreg.Host) []string {
+// sshHostKeyProbeConfig asks OpenSSH itself to evaluate the user's and
+// system's ssh_config files first and fall back to accept-new only in a final
+// block, so any explicit StrictHostKeyChecking directive (including "ask",
+// "yes", or "no", even inside Match final) wins ahead of the fallback.
+const sshHostKeyProbeConfig = "Include ~/.ssh/config\nInclude /etc/ssh/ssh_config\nMatch final all\n\tStrictHostKeyChecking accept-new\n"
+
+// sshConfigDumpArgv builds the local-only `ssh ... -G -F <cfg> -- <dest>`
+// invocation used to inspect whether OpenSSH's effective per-host config left
+// StrictHostKeyChecking unset without dialing.
+func sshConfigDumpArgv(o Options, h hostreg.Host, configPath string) []string {
 	argv := sshBaseArgv(o)
-	argv = append(argv, "-G")
+	argv = append(argv, "-G", "-F", configPath)
 	argv = append(argv, sshIdentityArgv(h)...)
 	return append(argv, sshDest(h)...)
 }
 
-// sshConfigAllowsAcceptNew reports whether `ssh -G` output leaves
-// StrictHostKeyChecking at OpenSSH's unconfigured default ("ask"). Explicit
-// policies (such as "true"/"yes", "accept-new", or "no") and missing or
-// unparseable output return false so user ssh_config policy is never overridden.
+// sshConfigAllowsAcceptNew reports whether the fallback probe's `ssh -G` output
+// resolved StrictHostKeyChecking to "accept-new". Any explicit setting ("ask",
+// "true"/"yes", "no") in ~/.ssh/config or /etc/ssh/ssh_config wins ahead of
+// the probe's trailing fallback and returns false.
 func sshConfigAllowsAcceptNew(out []byte) bool {
 	for line := range strings.SplitSeq(string(out), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && strings.EqualFold(fields[0], "stricthostkeychecking") {
-			return strings.EqualFold(fields[1], "ask")
+			return strings.EqualFold(fields[1], "accept-new")
 		}
 	}
 	return false

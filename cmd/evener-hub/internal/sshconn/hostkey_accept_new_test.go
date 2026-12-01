@@ -13,6 +13,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -100,7 +103,7 @@ func TestSSHArgvBuildersNeverDisableHostKeyChecking(t *testing.T) {
 		"rawCommandArgv":    rawCommandArgv(opts, host, "uname -s"),
 		"evenerCommandArgv": evenerCommandArgv(opts, host, "launch-check", "--json"),
 		"channelArgv":       channelArgv(opts, host),
-		"sshConfigDumpArgv": sshConfigDumpArgv(opts, host),
+		"sshConfigDumpArgv": sshConfigDumpArgv(opts, host, "/tmp/probe.cfg"),
 	}
 	for name, argv := range unchanged {
 		if opt := strictHostKeyOption(argv); opt != "" {
@@ -139,7 +142,7 @@ func TestFirstContactArgvKeepsHostileHostAfterTerminator(t *testing.T) {
 	if accept := slices.Index(argv, "StrictHostKeyChecking=accept-new"); accept < 0 || accept > term {
 		t.Fatalf("accept-new option is not before the terminator: %v", argv)
 	}
-	dump := sshConfigDumpArgv(Options{}, host)
+	dump := sshConfigDumpArgv(Options{}, host, "/tmp/probe.cfg")
 	dumpTerm := slices.Index(dump, "--")
 	if dumpTerm < 0 || slices.Index(dump, hostile) != dumpTerm+1 {
 		t.Fatalf("sshConfigDumpArgv did not keep hostile dest after --: %v", dump)
@@ -184,12 +187,13 @@ func TestUnmarkedEnsureDoesNotAcceptNewHostKey(t *testing.T) {
 }
 
 // Explicit Connect (WithAcceptNewHostKey) accepts a never-seen key on its first
-// preflight contact only when ssh -G reports the default "ask" policy; explicit
-// StrictHostKeyChecking yes ("true" in ssh -G) and unreadable config stay strict.
+// preflight contact only when the fallback ssh -G probe resolves
+// StrictHostKeyChecking to "accept-new" (i.e. unset in ssh_config); explicit
+// ask, yes ("true"), no, and unreadable config stay untouched.
 func TestEnsureAcceptsNewHostKeyOnlyOnFirstContact(t *testing.T) {
-	t.Run("default ask policy upgrades first contact to accept-new", func(t *testing.T) {
+	t.Run("unset StrictHostKeyChecking upgrades first contact to accept-new", func(t *testing.T) {
 		m, fr, _ := attachUnderGateManager(t, Options{})
-		wrapSSHConfigDump(fr, []byte("hostname alpha.example\nstricthostkeychecking ask\n"), nil)
+		wrapSSHConfigDump(fr, []byte("hostname alpha.example\nstricthostkeychecking accept-new\n"), nil)
 		if _, err := m.Ensure(WithAcceptNewHostKey(t.Context()), "alpha"); err != nil {
 			t.Fatalf("Ensure: %v", err)
 		}
@@ -228,9 +232,10 @@ func TestEnsureAcceptsNewHostKeyOnlyOnFirstContact(t *testing.T) {
 		out  string
 		err  error
 	}{
+		{name: "explicit StrictHostKeyChecking ask", out: "stricthostkeychecking ask\n"},
 		{name: "explicit StrictHostKeyChecking yes (true in ssh -G)", out: "stricthostkeychecking true\n"},
 		{name: "explicit StrictHostKeyChecking yes literal", out: "stricthostkeychecking yes\n"},
-		{name: "explicit StrictHostKeyChecking accept-new", out: "stricthostkeychecking accept-new\n"},
+		{name: "explicit StrictHostKeyChecking no", out: "stricthostkeychecking no\n"},
 		{name: "ssh -G probe failed", err: errors.New("ssh -G failed")},
 	} {
 		t.Run(tc.name+" stays untouched", func(t *testing.T) {
@@ -313,4 +318,58 @@ func TestPreflightAndAttachUnderGateDoNotAcceptNewHostKey(t *testing.T) {
 		t.Fatal("AttachUnderGate ran no remote command")
 	}
 	requireNoHostKeyOverride(t, "AttachUnderGate", append(attachedRuns, attachedStarts...))
+}
+
+// Exercise real OpenSSH (`ssh -G -F <probe>`) against an isolated HOME's
+// ~/.ssh/config so explicit `StrictHostKeyChecking ask`, `yes`, and `Match
+// final` directives are preserved while an unset host allows first-contact
+// accept-new.
+func TestShouldAcceptNewHostKeyRespectsExplicitSSHConfig(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh not available on PATH")
+	}
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatalf("mkdir .ssh: %v", err)
+	}
+	cfg := strings.Join([]string{
+		"Host explicit-ask",
+		"  StrictHostKeyChecking ask",
+		"Host explicit-yes",
+		"  StrictHostKeyChecking yes",
+		"Host explicit-no",
+		"  StrictHostKeyChecking no",
+		"Host unset-host",
+		"  User bob",
+		"Match final host final-ask",
+		"  StrictHostKeyChecking ask",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(cfg), 0o600); err != nil {
+		t.Fatalf("write ssh config: %v", err)
+	}
+	t.Setenv("HOME", home)
+
+	m := New(nil, Options{Runner: execRunner{}, Stderr: io.Discard})
+	t.Cleanup(func() { _ = m.Close() })
+	marked := WithAcceptNewHostKey(t.Context())
+	for _, tc := range []struct {
+		host string
+		want bool
+	}{
+		{host: "explicit-ask", want: false},
+		{host: "explicit-yes", want: false},
+		{host: "explicit-no", want: false},
+		{host: "final-ask", want: false},
+		{host: "unset-host", want: true},
+		{host: "brand-new-host", want: true},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			got := m.shouldAcceptNewHostKey(marked, hostreg.Host{Name: tc.host, SSH: tc.host})
+			if got != tc.want {
+				t.Fatalf("shouldAcceptNewHostKey(%q) = %t, want %t", tc.host, got, tc.want)
+			}
+		})
+	}
 }
