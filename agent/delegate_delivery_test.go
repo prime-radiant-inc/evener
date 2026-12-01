@@ -13,7 +13,6 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
-	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -416,40 +415,14 @@ func TestDelegateRequeueWhileReceiverProcessingHoldsTheHead(t *testing.T) {
 func TestDelegateControllerTransientRefusalDoesNotBlockAttentionStart(t *testing.T) {
 	fixture := newColdDelegateFixture(t, "")
 	root := restoreSupervisionRoot(t, fixture, nil)
-	// The warm send acknowledges its result before it releases the generation
-	// (announceFinishedGeneration announces first, releases second), so a
-	// reservation landing in that window is refused target_busy by design. Hold
-	// the release at its boundary to make that window the test's starting
-	// point, rather than a window a loaded host may happen to open.
-	released := make(chan struct{})
-	releaseWarm := sync.OnceFunc(func() { close(released) })
-	// Registered after root.Close, so the held run is unblocked before the
-	// close joins it.
-	t.Cleanup(releaseWarm)
-	atReleaseBoundary := make(chan struct{}, 1)
-	root.cfg.testOnly.subagentBeforeGenerationReleased = func(_ *subagent, lease delegateLease) {
-		if lease.generation == 1 {
-			select {
-			case atReleaseBoundary <- struct{}{}:
-			default:
-			}
-			<-released
-		}
-	}
 	owner := warmDelegateUnservedRoot(t, root, fixture).sess
-	waitForTestSignal(t, atReleaseBoundary, "the warm generation to reach its release boundary")
+	// The warm send acknowledges its result before it releases the generation
+	// (announceFinishedGeneration announces first, releases second), so an
+	// admission landing in that window is refused target_busy by design. Wait
+	// for the release rather than for the acknowledgement, so this test's start
+	// does not race a window a loaded host may leave open.
+	waitForStableSupervisionRun(t, root, fixture.childID)
 	c := root.delegateController
-	// Release the held generation, then wait for the delegate to accept a
-	// start: the acknowledgement alone leaves it refused.
-	releaseWarm()
-	testwait.UntilSeen(t, "the warm generation to release before the attention start", func() (bool, string) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.delegateAttentionWakeEligibleLocked(fixture.delegateID) {
-			return true, ""
-		}
-		return false, c.delegateAttentionRefusalLocked(fixture.delegateID)
-	})
 
 	// The owner begins a real attention turn before the child's report lands.
 	const attentionID = "attention:start-window"
