@@ -773,11 +773,18 @@ func (a *ensureAttempt) runDeployLeg() error {
 		intent = m.deploymentIntent(a.restart, a.running)
 	}
 	spec := m.ensureDeploySpec(a.facts)
-	outcome, err := m.deploySelectedWithOutcome(deployCtx, host, a.facts, deployOpts{
-		realEndpointAuthority: a.liveIncompatible || (intent.deployment && intent.selected != nil),
-		record:                m.deploymentRecorder(host.Name, intent),
-		spec:                  spec,
-	})
+	outcome, verified, err := a.verifyRetainedChannelInstall(deployCtx, intent, &spec)
+	if err != nil {
+		cancelDeploy()
+		return err
+	}
+	if !verified {
+		outcome, err = m.deploySelectedWithOutcome(deployCtx, host, a.facts, deployOpts{
+			realEndpointAuthority: a.liveIncompatible || (intent.deployment && intent.selected != nil),
+			record:                m.deploymentRecorder(host.Name, intent),
+			spec:                  spec,
+		})
+	}
 	cancelDeploy()
 	if err != nil {
 		return err
@@ -792,6 +799,48 @@ func (a *ensureAttempt) runDeployLeg() error {
 		a.finishRecord(nil)
 	}
 	return nil
+}
+
+// verifyRetainedChannelInstall retries read-only verification of an already-
+// written recorded install target before attempting another write. If a prior
+// snapshot installer wrote the published build and only the controller's
+// channel-tip lookup timed out, this settles the write without re-running the
+// installer or tripping retained-target overwrite refusals.
+func (a *ensureAttempt) verifyRetainedChannelInstall(ctx context.Context, intent pendingRestartState, spec *DeployTargetSpec) (deployOutcome, bool, error) {
+	if !intent.deployment || spec == nil || !spec.AllowChannelTip || intent.installTarget == "" {
+		return deployOutcome{}, false, nil
+	}
+	if err := a.m.checkEffectBinding(intent.binding); err != nil {
+		return deployOutcome{}, false, err
+	}
+	if intent.selected != nil {
+		if err := checkSelectedRestartRegistration(a.host, intent.selected.host); err != nil {
+			return deployOutcome{}, false, err
+		}
+	}
+	probeHost := a.host
+	probeHost.EvenerPath = intent.installTarget
+	lc, probeErr := a.m.probeLaunchCheck(ctx, probeHost)
+	if probeErr != nil {
+		if ctx.Err() != nil {
+			return deployOutcome{}, false, ctx.Err()
+		}
+		// An unreadable or missing recorded target falls through to the normal
+		// deploy/recovery path, which owns its error classification.
+		return deployOutcome{}, false, nil //nolint:nilerr // fall through to normal deploy/recovery path
+	}
+	if lc.Version == "" {
+		return deployOutcome{}, false, nil
+	}
+	matched, checkErr := a.m.channelTipMatches(ctx, spec, lc.Version, "")
+	if checkErr != nil {
+		return deployOutcome{}, false, fmt.Errorf("%w: host %q verify installed %s channel commit %q: %w", ErrDeploy, a.host.Name, spec.Channel, lc.Version, checkErr)
+	}
+	if !matched {
+		return deployOutcome{}, false, nil
+	}
+	a.m.stampPendingRestartVersion(a.host.Name, lc.Version)
+	return deployOutcome{target: intent.installTarget, acceptedTip: lc.Version}, true, nil
 }
 
 // ensureDeploySpec narrows an Ensure-triggered deploy to the published channel
@@ -906,7 +955,7 @@ func (a *ensureAttempt) bootstrapAndAttach() (*Channel, error) {
 	// The host keeps the build it has: nothing installed this controller's, and the
 	// protocol — not the build label — decides compatibility. Say so, so accepting
 	// the difference is never silent.
-	if hostBuildDiffers(facts, expected) {
+	if !a.deploy && hostBuildDiffers(facts, expected) {
 		m.logf("sshconn: host %s runs build %q, controller is %q; attaching anyway (a protocol-compatible host need not run this controller's build, and no deploy path replaced it)", host.Name, facts.Version, expected)
 	}
 	m.stateEvent(host.Name, StateAttaching)
@@ -1074,7 +1123,11 @@ func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.H
 	expected := expectedVersion
 	tipAccepted := false
 	if hostBuildDiffers(after, expected) {
-		tipAccepted = m.channelTipMatches(ctx, spec, after.Version, acceptedTip)
+		var checkErr error
+		tipAccepted, checkErr = m.channelTipMatches(ctx, spec, after.Version, acceptedTip)
+		if checkErr != nil {
+			return facts, fmt.Errorf("%w: host %q verify installed %s channel commit %q: %w", ErrDeploy, host.Name, spec.Channel, after.Version, checkErr)
+		}
 		if !tipAccepted {
 			return facts, m.deployedBuildNotStamped(host.Name, after, expected)
 		}
@@ -1095,23 +1148,28 @@ func (m *Manager) completeDeployLegWithSpec(ctx context.Context, host *hostreg.H
 }
 
 // channelTipMatches reports whether an installed build is a commit a confirmed
-// channel plan accepted: a commit already accepted by the installer step (or
-// captured immediately before install.sh ran), the planned commit itself, or
-// the channel's current tip resolved by the plan's checker.
-func (m *Manager) channelTipMatches(ctx context.Context, spec *DeployTargetSpec, installed, knownTip string) bool {
+// channel plan or Ensure snapshot fallback accepted: a commit already accepted
+// by the installer step (or captured immediately before install.sh ran), the
+// planned commit itself, or the channel's current tip resolved by the checker.
+// A non-nil error means the metadata lookup failed so callers can treat it as
+// retryable rather than a definitive version mismatch.
+func (m *Manager) channelTipMatches(ctx context.Context, spec *DeployTargetSpec, installed, knownTip string) (bool, error) {
 	if spec == nil || !spec.AllowChannelTip || installed == "" {
-		return false
+		return false, nil
 	}
 	for _, candidate := range []string{knownTip, spec.ExpectedVersion} {
 		if candidate != "" && selfupdate.CommitIsCurrent(candidate, installed) {
-			return true
+			return true, nil
 		}
 	}
 	if spec.CheckChannelTip == nil {
-		return false
+		return false, nil
 	}
 	tip, err := spec.CheckChannelTip(ctx, spec.Channel)
-	return err == nil && selfupdate.CommitIsCurrent(tip, installed)
+	if err != nil {
+		return false, err
+	}
+	return selfupdate.CommitIsCurrent(tip, installed), nil
 }
 
 // deployedBuildNotStamped is the terminal refusal a deploy that left the host on a

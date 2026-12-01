@@ -311,3 +311,90 @@ func TestEnsureUpgradeToMovedSnapshotTipRestartsOnTheInstalledCommit(t *testing.
 		t.Fatalf("restarted=%t attempts=%d, want one upgrade restart and a post-restart attach", restarted, attempts)
 	}
 }
+
+// When the remote installer writes a published snapshot commit but the
+// controller's channel-metadata lookup temporarily fails, Ensure must report a
+// retryable deploy error rather than terminal ErrVersionMismatch, and the next
+// Connect must verify the already-installed recorded target read-only without
+// re-running the installer or wedging on retained-write recovery.
+func TestEnsureUpgradeRecoversAfterTransientChannelTipLookupFailure(t *testing.T) {
+	tip := snapshotController(t, "e19745c")
+	kernel, _ := crossPlatformUname(t)
+	hostOS, hostArch := "darwin", "arm64"
+	if kernel == "Linux" {
+		hostOS, hostArch = "linux", "amd64"
+	}
+	diskVersion, diskProtocol := "old-build", "evener-appwire-v5"
+	runningVersion := "old-build"
+	installs, restarted := 0, false
+	fr, selected := deployRunnerForFixture(t, hostOS, hostArch, func(int) ([]byte, error) {
+		return []byte(fmt.Sprintf(`{"hub_endpoint_schema":1,"protocol":%q,"version":%q,"launch_flags":["api-log"]}`, diskProtocol, diskVersion)), nil
+	}, func(int) ([]byte, error) {
+		started := "2026-01-01T00:00:00Z"
+		if restarted {
+			started = "2026-01-02T00:00:00Z"
+		}
+		return []byte(fmt.Sprintf(`{"version":%q,"mobile_api_version":1,"hub_addr":"127.0.0.1:9180","started_at":%q}`, runningVersion, started)), nil
+	})
+	base := fr.runFn
+	fr.runFn = func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+		switch classifyRemote(argv) {
+		case opBinaryInstall:
+			installs++
+			diskVersion, diskProtocol = "29e22a5", appwire.ProtocolVersion
+		case opSystemdRestart:
+			restarted = true
+			runningVersion = "29e22a5"
+		case opLaunchdKick:
+			restarted = true
+			runningVersion = "29e22a5"
+			selected.mutated = true
+			return nil, nil
+		}
+		return base(ctx, argv, stdin)
+	}
+	fr.startFn = func(ctx context.Context, argv []string, stderr io.Writer) (Stdio, error) {
+		if !restarted {
+			return initializeReplyBridge(func(request appwire.Request) appwire.Message {
+				return appwire.ErrorMessage(request.ID, legacyIncompatibleRefusal("evener-appwire-v5"))
+			}), nil
+		}
+		return goodStartFn(t)(ctx, argv, stderr)
+	}
+	tipAvailable := false
+	host := hostreg.Host{Name: "alpha", SSH: "alpha.example", EvenerPath: "/opt/evener/bin/evener"}
+	m := newTestManager(t, testRegistry(t, host), fr, Options{
+		controllerVersionOverride: "e19745c",
+		BuildBinary:               writeStageBinary,
+		OwnExecutable:             true,
+		CheckChannelTip: func(context.Context, string) (string, error) {
+			if !tipAvailable {
+				return "", errors.New("metadata lookup timed out")
+			}
+			return tip, nil
+		},
+		sleep: func(context.Context, time.Duration) error { return nil },
+	})
+	testDeployRecorder(t, m)
+	testRestartRecorder(t, m)
+
+	ch, err := m.Ensure(t.Context(), "alpha")
+	if ch != nil || !errors.Is(err, ErrDeploy) || errors.Is(err, ErrVersionMismatch) || isTerminal(err) {
+		t.Fatalf("first Ensure = (ch=%v, err=%v, terminal=%v), want retryable ErrDeploy (not terminal ErrVersionMismatch)", ch, err, isTerminal(err))
+	}
+	if installs != 1 || restarted {
+		t.Fatalf("after failed metadata lookup: installs=%d restarted=%t, want 1 and false", installs, restarted)
+	}
+
+	tipAvailable = true
+	ch, err = m.Ensure(t.Context(), "alpha")
+	if err != nil || ch == nil {
+		t.Fatalf("retry Ensure after metadata recovery: ch=%v err=%v, want recovery and attach", ch, err)
+	}
+	if installs != 1 {
+		t.Fatalf("installs after recovery = %d, want 1 (must verify installed target read-only without re-writing)", installs)
+	}
+	if !restarted {
+		t.Fatal("retry Ensure did not restart the remote hub into the verified installed build")
+	}
+}

@@ -1244,11 +1244,18 @@ func (m *Manager) deployInstallerWithSpec(ctx context.Context, host hostreg.Host
 	// is told how to stop depending on the moved channel.
 	acceptedTip := ""
 	if want := m.opts.controllerVersion(); lc.Version != want {
-		// A confirmed channel plan may be ahead of this controller: accept the
-		// installed commit when it matches the planned commit, the pre-install
-		// tip, or the channel's current tip, then stamp that commit on the
-		// pending intent and return it for completeDeployLegWithSpec.
-		if !m.channelTipMatches(ctx, &spec, lc.Version, preInstallTip) {
+		// A confirmed channel plan or Ensure snapshot fallback may be ahead of
+		// this controller: accept the installed commit when it matches the
+		// planned commit, the pre-install tip, or the channel's current tip,
+		// then stamp that commit on the pending intent and return it for
+		// completeDeployLegWithSpec. A failed metadata lookup is retryable
+		// (ErrDeploy); only a completed comparison that rules out the installed
+		// commit is a terminal ErrVersionMismatch.
+		matched, checkErr := m.channelTipMatches(ctx, &spec, lc.Version, preInstallTip)
+		if checkErr != nil {
+			return deployOutcome{}, fmt.Errorf("%w: host %q verify installed %s channel commit %q: %w", ErrDeploy, host.Name, spec.Channel, lc.Version, checkErr)
+		}
+		if !matched {
 			return deployOutcome{}, fmt.Errorf("%w: host %q installer installed version %q, want %q (the pinned artifact %q does not match the controller's build; a moved channel cannot be resolved by retrying); %s", ErrVersionMismatch, host.Name, lc.Version, want, ref, m.installerRemedy())
 		}
 		acceptedTip = lc.Version
