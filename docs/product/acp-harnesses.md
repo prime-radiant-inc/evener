@@ -34,7 +34,7 @@ env = ["ANTHROPIC_API_KEY"]
 
 A custom ID needs an explicit command. The same override works for a built-in ID (for OpenCode, include `args = ["acp"]`). The profile passes eligible path, home, XDG, temp, and locale settings; extra variables need an explicit name. `EVENER_*` variables stay out of the child environment. Protect the registry as executable configuration. Set up a dedicated OS account or isolation outside Evener if the harness should not see your normal workspace, home, network, or credentials. The bridge provides no default sandbox for the vendor process tree.
 
-New Session refuses to start a foreign harness when the host or project requires Evener’s sandbox. A project file cannot waive the host’s isolation setting. A saved network preference has no effect when the sandbox is off.
+When the host or project requires Evener’s sandbox, the hub will neither start a new harness nor restart a stopped one. You can still read saved history and reattach to a running owner. A project file cannot waive the host’s isolation setting. A saved network preference has no effect when the sandbox is off.
 
 To start a conversation from the web or phone, open a new session, select the workspace host and its registered harness, then choose the working directory. The hub starts the worker. To run the same worker directly from a terminal on that host, use the workspace as your current directory:
 
@@ -129,7 +129,9 @@ In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`
 
 If the selected harness disappears, the web and phone keep your draft. Check the installation and `acp-harnesses.toml` on that host, then retry discovery. You can also choose Evener to start the draft as a native session. Evener remains available if its optional ACP registry is malformed.
 
-Foreign threads support text turns, observed text and tool activity, Stop, and permission choices the harness actually offers. Closing a client never grants permission. Native goals, steering, jobs, delegates, Evener tools, and file attachments are outside this contract. Evener does not implement ACP client filesystem, terminal, or credential callbacks for the harness.
+If the harness asks you to sign in before it creates a conversation, sign in on the workspace host and submit the draft again. If Evener cannot confirm whether the conversation was created, it keeps the outcome uncertain rather than creating a second thread automatically.
+
+Foreign threads support text turns, observed text and tool activity, Stop, and permission choices the harness actually offers. Closing a client never grants permission. The web and phone composers accept text only. If a draft already contains an attachment, it stays visible until you remove it; then you can send the text. Native goals, steering, jobs, delegates, and Evener tools are outside this contract. Evener does not implement ACP client filesystem, terminal, or credential callbacks for the harness.
 
 Once the worker accepts Stop, it carries out the request even if the client disconnects. Retrying that Stop cannot cancel a later turn. If the harness will not stop, the worker retires it and records that the outcome is unknown.
 
