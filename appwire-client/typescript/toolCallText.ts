@@ -18,6 +18,12 @@ export function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}…`;
 }
 
+// The one budget for a tool call's expanded body text (issue #4015). The web's
+// shared bodies and the descriptors that clip their own body text read it,
+// and the phone clips an agent note at the same budget, so a retune moves
+// both surfaces' head clip, tail fold and note together.
+export const TOOL_BODY_MAX_CHARS = 8000;
+
 // clipJobID keeps the random suffix visible because jobs from one session
 // share their owner prefix.
 export function clipJobID(jobID: string): string {

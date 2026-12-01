@@ -15,12 +15,11 @@
 // when it disagrees with the row or the row has none.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { agentNoteBody, clip, parseArgs, prettyJSON } from "@evener/appwire-client";
+import { agentNoteBody, clip, parseArgs, prettyJSON, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MCPToolArguments } from "../MCPToolArguments";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
-import { TOOL_BODY_MAX_CHARS } from "./bodies";
 import styles from "./notestools.module.css";
 import { Field, rawArgsText, weakMemo } from "./toolFields";
 

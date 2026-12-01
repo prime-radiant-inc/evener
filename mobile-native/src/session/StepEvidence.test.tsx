@@ -1,6 +1,7 @@
+import { clip, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
+import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import type { ReactTestInstance } from "react-test-renderer";
 import { act } from "react-test-renderer";
-import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { describe, expect, it, vi } from "vitest";
 import { render, textOf } from "../renderNative.testkit";
 import { activityDetail } from "../projectedRows";
@@ -280,6 +281,26 @@ describe("the agent's note", () => {
 		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
 		expect(texts(tree.root).map(textOf)).toContain(note);
 		expect(stepEvidence(noted).map((item) => item.kind)).toEqual(["agentNote"]);
+	});
+
+	// The web's whiteboard body clips the note at the shared tool-body budget; a
+	// note past it must not paint a taller row on the phone than on the web.
+	it("clips a note longer than the shared body budget, as the web body does", () => {
+		const note = "x".repeat(TOOL_BODY_MAX_CHARS + 10);
+		const detail = activityDetail({
+			id: "note-5",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			output: "Agent note recorded.",
+			raw: { agentNote: note },
+		});
+		const noted = step("notes_agent_set", detail);
+		const tree = render(<StepEvidence step={noted} evidence={stepEvidence(noted)} hubId="hub-1" />);
+		const painted = texts(tree.root).map(textOf);
+		expect(painted).not.toContain(note);
+		expect(painted).toContain(clip(note, TOOL_BODY_MAX_CHARS));
 	});
 });
 

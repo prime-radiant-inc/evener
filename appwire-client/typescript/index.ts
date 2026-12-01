@@ -877,6 +877,7 @@ export {
   parseJSONObject,
   statedIntentOf,
   str,
+  TOOL_BODY_MAX_CHARS,
   tailFold,
   tailFoldNote,
   tailSlice,
