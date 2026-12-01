@@ -307,6 +307,33 @@ describe("the agent's note", () => {
 		expect(painted).toContain(clip(note, TOOL_BODY_MAX_CHARS));
 	});
 
+	// A call that failed after its arguments took the note: the note the call
+	// left is unknown, its result says nothing, and its arguments carry a valid
+	// note. Both bodies paint those arguments from the shared agentNoteBody
+	// decision, so the phone shows exactly what the web body shows for it.
+	it("paints a failed call's arguments, as the web body does, when the note is unknown", () => {
+		const note = "Mission: fix the importer.";
+		const argumentsJSON = JSON.stringify({ note });
+		const detail = activityDetail({
+			id: "note-7",
+			turnId: "turn_1",
+			type: "commandExecution",
+			text: "",
+			toolName: "notes_agent_set",
+			argumentsJSON,
+			error: "invalid arguments: additional properties not allowed",
+		});
+		// The shared decision reports the call's arguments, which is what the
+		// web body's own hasBody reads.
+		expect(detail.agentNote?.rawArguments).toBe(argumentsJSON);
+		const failed = step("notes_agent_set", detail, { state: "failed" });
+		const evidence = stepEvidence(failed);
+		expect(evidence.map((item) => item.kind)).toEqual(["json", "error"]);
+		const tree = render(<StepEvidence step={failed} evidence={evidence} hubId="hub-1" />);
+		const painted = texts(tree.root).map(textOf).join("\n");
+		expect(painted).toContain(note);
+	});
+
 	// The same row's differing intent is the web body's other clipped field
 	// (notesTools.tsx clips its Intent markdown at the same budget), so a long
 	// intent must not paint an unbounded block under the note.

@@ -82,14 +82,23 @@ row and has no body unless one of those blocks renders - or the registry's
 repetition nudge does. A repeated identical update still shows that nudge below
 the note, so the step never hides the diagnostic.
 
+A call whose note is unknown and which has nothing else to show (no differing
+intent, no leftover arguments, no output) paints the arguments it sent, so a
+failure after the call consumed its `note` still shows the note it asked to
+store - on the web and on the phone, from the one `agentNoteBody` decision
+(`appwire-client/typescript/housekeepingSteps.ts`). Neither surface paints
+that note as the whiteboard note; the row's own words and the error line say
+what happened.
+
 The row's words follow the note the call left, by one rule the body and the
 words share (`noteLeft` in `appwire-client/typescript/housekeepingSteps.ts`):
 the stored note the result carried, else the `note` the call asked to store. A
 call that failed cleared nothing: one whose `note` the registry rejected
 (missing, or not a string) reads as an update and its body shows the offending
 argument, and one the registry rejected past that check, or that errored, keeps
-the tool's usual action however its arguments look. A row whose call's arguments
-are not retained reads the stored note the result carried, so a whiteboard the
+the tool's usual action however its arguments look, its body painting the
+arguments it sent (above). A row whose call's arguments are not retained reads
+the stored note the result carried, so a whiteboard the
 call emptied still reads as cleared - in the step's line and in a run's line, on
 the web and the phone alike. A run's line reads the step's own decision rather
 than deciding again.
