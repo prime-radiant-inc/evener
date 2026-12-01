@@ -2675,6 +2675,10 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			!a.sess.hookStoppedTheInput() &&
 			(err == nil || errors.Is(err, errBareTextWithoutResultTool) || errors.Is(err, errEmptyResponseExhausted))
 		deferStopHook := false
+		// The pre-drain stop is the one the hook already reviewed, but the
+		// drain that follows presents the completion and the model can settle
+		// a report or speak on that turn: the decision is taken again after it.
+		stopHookPending := false
 		if needsNudge && !cancelRequested && !budgetExhausted && !a.sess.hookStoppedTheInput() && err == nil && a.sess.quietlyYielded() {
 			// An explicit quiet yield parks the generation until its owned work
 			// wakes it. Both the report nudge and SubagentStop wait until the
@@ -2693,9 +2697,13 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			res, err = a.deliverCommunicateNudge(ctx, inputProvenance)
 			_, budgetExhausted = budgetExhaustionFromError(err)
 		}
-		if !deferStopHook && hookAvailable && !cancelRequested && !budgetExhausted && a.stopHookOwed(attentionRow, reportBefore, err) {
-			hookAvailable = false
-			res, err = a.runSubagentStopHook(ctx, res, err, a.followUpProvenance(inputProvenance))
+		if !deferStopHook && hookAvailable && !cancelRequested && !budgetExhausted {
+			if a.stopHookOwed(attentionRow, reportBefore, err) {
+				hookAvailable = false
+				res, err = a.runSubagentStopHook(ctx, res, err, a.followUpProvenance(inputProvenance))
+			} else {
+				stopHookPending = true
+			}
 		}
 		restoreParentDriveNotify = nil
 		if a.hookStoppedRun() || a.sess.stopHookReplacedReplyNow() || a.sess.hookStoppedTheInput() {
@@ -2744,6 +2752,20 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 				if err == nil && !a.hookStoppedRun() && !a.sess.stopHookReplacedReplyNow() && !a.sess.hookStoppedTheInput() {
 					res, restoreParentDriveNotify, err = a.drainForFinalization(ctx, res)
 				}
+			}
+		}
+		if stopHookPending && hookAvailable && !cancelRequested && !budgetExhausted && a.stopHookOwed(attentionRow, reportBefore, err) {
+			hookAvailable = false
+			if restoreParentDriveNotify != nil {
+				a.sess.SetNotifyFunc(restoreParentDriveNotify)
+				restoreParentDriveNotify = nil
+			}
+			a.mu.Lock()
+			a.finalizing = false
+			a.mu.Unlock()
+			res, err = a.runSubagentStopHook(ctx, res, err, a.followUpProvenance(inputProvenance))
+			if err == nil && !a.hookStoppedRun() && !a.sess.stopHookReplacedReplyNow() && !a.sess.hookStoppedTheInput() {
+				res, restoreParentDriveNotify, err = a.drainForFinalization(ctx, res)
 			}
 		}
 		if deferStopHook && hookAvailable {
@@ -3595,12 +3617,9 @@ func (a *subagent) stopHookOwed(attentionRow string, reportBefore delegateReport
 	if !strings.HasPrefix(attentionRow, "shell:") || !reportBefore.settled || err != nil {
 		return true
 	}
-	// lastAssistantText is the hook's own last_assistant_message, and the last
-	// assistant turn is this generation's whenever it made one; a generation
-	// that only drained said nothing the hook has not seen.
-	if a.lastAssistantText() != "" {
-		return true
-	}
+	// A report is the stop's outcome, so a generation that settles one of its
+	// own has a stop to review; text alone is a draft the stop hook may still
+	// block, and the settled report it leaves standing is the reviewed one.
 	return a.sess.settledReportMark() != reportBefore
 }
 
