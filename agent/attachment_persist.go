@@ -33,6 +33,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/llm"
 )
 
 // uploadsSubdir is the per-session directory, under the session's scratch
@@ -444,16 +445,21 @@ func inlineImageStoredName(origName, mediaType string, data []byte) string {
 			return origName
 		}
 	}
-	base := filepath.Base(strings.ReplaceAll(origName, `\`, "/"))
-	stem, ext := splitAttachmentExtension(base)
-	if ext != "" {
-		if media, _, err := mime.ParseMediaType(mime.TypeByExtension(ext)); err == nil && media == want {
-			return origName
-		}
+	stem, ext := splitAttachmentExtension(attachmentBaseName(origName))
+	if ext == "" && strings.HasPrefix(stem, ".") {
+		// splitAttachmentExtension folds an all-extension name (".png") into
+		// the stem; it still names the stored type and nothing else.
+		stem, ext = "", stem
 	}
-	wantExt := attachmentImageExtension(want)
+	if ext != "" && llm.InferMimeTypeFromPath(ext) == want {
+		return origName
+	}
+	wantExt := attachmentExtensionForMediaType(want)
 	if wantExt == "" {
 		return origName
+	}
+	if stem == "" {
+		return attachmentFallbackName + wantExt
 	}
 	return stem + wantExt
 }
@@ -461,11 +467,8 @@ func inlineImageStoredName(origName, mediaType string, data []byte) string {
 // sniffedImageMediaType returns the media type the image bytes themselves
 // name, or "" when the bytes do not carry a recognizable image magic number.
 func sniffedImageMediaType(data []byte) string {
-	if len(data) == 0 {
-		return ""
-	}
 	media, _, err := mime.ParseMediaType(http.DetectContentType(data))
-	if err != nil || !strings.HasPrefix(media, "image/") {
+	if err != nil || !llm.IsImageMediaType(media) {
 		return ""
 	}
 	return media
@@ -482,25 +485,11 @@ func attachmentParsedMediaType(mediaType string) string {
 	return media
 }
 
-// attachmentImageExtensions pins the extension each inline image type is
-// stored under. The platform MIME table lists several for JPEG (".jfif",
-// ".jpe", ".jpeg", ".jpg") and its first entry is not the name a person
-// expects, so the common spellings are named here.
-var attachmentImageExtensions = map[string]string{
-	"image/jpeg": ".jpg",
-	"image/png":  ".png",
-	"image/gif":  ".gif",
-	"image/webp": ".webp",
-}
-
-// attachmentImageExtension maps an inline image's media type to the extension
-// its stored name carries, falling back to the platform MIME table for types
-// not named here.
-func attachmentImageExtension(mediaType string) string {
-	if ext, ok := attachmentImageExtensions[mediaType]; ok {
-		return ext
-	}
-	return attachmentExtensionForMediaType(mediaType)
+// attachmentBaseName strips both path separators and returns the final
+// element, so a client-supplied name never reaches the filesystem with a
+// directory component.
+func attachmentBaseName(origName string) string {
+	return filepath.Base(strings.ReplaceAll(origName, `\`, "/"))
 }
 
 // sanitizeAttachmentFilename derives the stored filename for an attachment:
@@ -511,9 +500,7 @@ func attachmentImageExtension(mediaType string) string {
 // directory, never begins with a dot (so a planted ".staging-*" cannot be
 // impersonated), and never ends in a bare dot or underscore.
 func sanitizeAttachmentFilename(origName, mediaType string) string {
-	base := strings.ReplaceAll(origName, `\`, "/")
-	base = filepath.Base(base)
-	stem, ext := splitAttachmentExtension(base)
+	stem, ext := splitAttachmentExtension(attachmentBaseName(origName))
 	stem = sanitizeAttachmentComponent(stem)
 	ext = sanitizeAttachmentExtension(ext)
 	if stem == "" {
@@ -594,12 +581,25 @@ func truncateAttachmentStem(stem string) string {
 	return strings.TrimRight(stem, "._")
 }
 
-// attachmentExtensionForMediaType maps a MIME type to a canonical extension for
-// a fallback filename, or "" when the platform's MIME table knows none.
+// attachmentExtensionForMediaType maps a MIME type to its canonical extension
+// for a stored filename, or "" when the platform's MIME table knows none. The
+// common image spellings are pinned because the platform table lists several
+// for JPEG (".jfif", ".jpe", ".jpeg", ".jpg") and its first entry is not the
+// name a person expects.
+var canonicalAttachmentExtensions = map[string]string{
+	"image/jpeg": ".jpg",
+	"image/png":  ".png",
+	"image/gif":  ".gif",
+	"image/webp": ".webp",
+}
+
 func attachmentExtensionForMediaType(mediaType string) string {
 	trimmed := strings.ToLower(strings.TrimSpace(mediaType))
 	if trimmed == "" {
 		return ""
+	}
+	if ext, ok := canonicalAttachmentExtensions[trimmed]; ok {
+		return ext
 	}
 	exts, err := mime.ExtensionsByType(trimmed)
 	if err != nil {
@@ -622,8 +622,8 @@ func detectAttachmentMediaType(origName, mediaType string, data []byte) string {
 	if trimmed != "" && trimmed != "application/octet-stream" {
 		return trimmed
 	}
-	base := strings.ReplaceAll(origName, `\`, "/")
-	if ext := filepath.Ext(filepath.Base(base)); ext != "" {
+	base := attachmentBaseName(origName)
+	if ext := filepath.Ext(base); ext != "" {
 		if byExt := mime.TypeByExtension(ext); byExt != "" {
 			return byExt
 		}

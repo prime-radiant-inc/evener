@@ -125,10 +125,11 @@ func expectedUploadsDir(t *testing.T, sess *Session) string {
 }
 
 // expectedAttachmentPath derives the contract path for an attachment: the
-// sanitized original name under <scratchDir>/uploads/.
+// sanitized stored name under <scratchDir>/uploads/.
 func expectedAttachmentPath(t *testing.T, sess *Session, img ImageAttachment) string {
 	t.Helper()
-	return filepath.Join(expectedUploadsDir(t, sess), sanitizeAttachmentFilename(img.Name, img.MediaType))
+	stored := inlineImageStoredName(img.Name, img.MediaType, img.Data)
+	return filepath.Join(expectedUploadsDir(t, sess), sanitizeAttachmentFilename(stored, img.MediaType))
 }
 
 // collisionPathFor derives the SHA fallback path a promotion takes when the
@@ -304,72 +305,74 @@ func TestProcessInput_PersistsImageAttachmentToDisk(t *testing.T) {
 // already agrees is kept verbatim.
 func TestProcessInput_StoredNameFollowsEncodedMediaType(t *testing.T) {
 	t.Parallel()
-	t.Run("re-encoded image takes the encoded type's extension", func(t *testing.T) {
-		t.Parallel()
-		sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-		jpeg := validJPEGFixture(t)
-		img := ImageAttachment{MediaType: "image/jpeg", Data: jpeg, Name: "shot.png"}
+	cases := []struct {
+		label     string
+		mediaType string
+		fileName  string
+		wantFile  string
+		wantMedia string
+		staleFile string
+		wantNote  bool
+	}{
+		{
+			label:     "re-encoded image takes the encoded type's extension",
+			mediaType: "image/jpeg",
+			fileName:  "shot.png",
+			wantFile:  "shot.jpg",
+			wantMedia: "image/jpeg",
+			staleFile: "shot.png",
+			wantNote:  true,
+		},
+		{
+			// A client that omits the media type leaves detection to the name's
+			// extension unless the bytes themselves are consulted.
+			label:     "undeclared type follows the bytes",
+			fileName:  "shot.png",
+			wantFile:  "shot.jpg",
+			wantMedia: "image/jpeg",
+			staleFile: "shot.png",
+		},
+		{
+			label:     "agreeing name is kept verbatim",
+			mediaType: "image/jpeg",
+			fileName:  "photo.jpeg",
+			wantFile:  "photo.jpeg",
+			wantMedia: "image/jpeg",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			t.Parallel()
+			sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+			jpeg := validJPEGFixture(t)
+			img := ImageAttachment{MediaType: tc.mediaType, Data: jpeg, Name: tc.fileName}
 
-		if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-			t.Fatalf("ProcessInput: %v", err)
-		}
+			if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
+				t.Fatalf("ProcessInput: %v", err)
+			}
 
-		uploads := expectedUploadsDir(t, sess)
-		wantPath := filepath.Join(uploads, "shot.jpg")
-		if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, jpeg) {
-			t.Fatalf("re-encoded image not persisted under %q: %v", wantPath, err)
-		}
-		if media := mime.TypeByExtension(filepath.Ext(wantPath)); media != img.MediaType {
-			t.Errorf("stored name %q maps to media type %q, want the encoded %q", filepath.Base(wantPath), media, img.MediaType)
-		}
-		if _, err := os.Stat(filepath.Join(uploads, "shot.png")); !os.IsNotExist(err) {
-			t.Errorf("the stale .png name survived the write: %v", err)
-		}
-		turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
-		note, ok := findSystemNotificationPart(turn.Message)
-		if !ok || !strings.Contains(note, wantPath) {
-			t.Errorf("the turn must announce the stored path %q: note=%q", wantPath, note)
-		}
-	})
-
-	t.Run("undeclared type follows the bytes", func(t *testing.T) {
-		t.Parallel()
-		sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-		jpeg := validJPEGFixture(t)
-		// A client that omits the media type leaves detection to the name's
-		// extension unless the bytes themselves are consulted.
-		img := ImageAttachment{Data: jpeg, Name: "shot.png"}
-
-		if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-			t.Fatalf("ProcessInput: %v", err)
-		}
-
-		uploads := expectedUploadsDir(t, sess)
-		wantPath := filepath.Join(uploads, "shot.jpg")
-		if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, jpeg) {
-			t.Fatalf("image with no declared type not persisted under the bytes' own extension %q: %v", wantPath, err)
-		}
-		if _, err := os.Stat(filepath.Join(uploads, "shot.png")); !os.IsNotExist(err) {
-			t.Errorf("the stale .png name survived the write: %v", err)
-		}
-	})
-
-	t.Run("agreeing name is kept verbatim", func(t *testing.T) {
-		t.Parallel()
-		sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-		jpeg := validJPEGFixture(t)
-		img := ImageAttachment{MediaType: "image/jpeg", Data: jpeg, Name: "photo.jpeg"}
-
-		if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
-			t.Fatalf("ProcessInput: %v", err)
-		}
-
-		uploads := expectedUploadsDir(t, sess)
-		wantPath := filepath.Join(uploads, "photo.jpeg")
-		if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, jpeg) {
-			t.Fatalf("agreeing attachment not persisted under its own name %q: %v", wantPath, err)
-		}
-	})
+			uploads := expectedUploadsDir(t, sess)
+			wantPath := filepath.Join(uploads, tc.wantFile)
+			if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, jpeg) {
+				t.Fatalf("attachment not persisted under %q: %v", wantPath, err)
+			}
+			if media := mime.TypeByExtension(filepath.Ext(wantPath)); media != tc.wantMedia {
+				t.Errorf("stored name %q maps to media type %q, want %q", filepath.Base(wantPath), media, tc.wantMedia)
+			}
+			if tc.staleFile != "" {
+				if _, err := os.Stat(filepath.Join(uploads, tc.staleFile)); !os.IsNotExist(err) {
+					t.Errorf("the stale %q name survived the write: %v", tc.staleFile, err)
+				}
+			}
+			if tc.wantNote {
+				turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
+				note, ok := findSystemNotificationPart(turn.Message)
+				if !ok || !strings.Contains(note, wantPath) {
+					t.Errorf("the turn must announce the stored path %q: note=%q", wantPath, note)
+				}
+			}
+		})
+	}
 }
 
 // TestPersistInputImagesPersistsScratchMeta pins the durability point for the

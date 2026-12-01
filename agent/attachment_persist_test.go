@@ -336,6 +336,7 @@ func TestSanitizeAttachmentFilename(t *testing.T) {
 		{name: "...", media: "", want: "attachment"},
 		{name: "", media: "", want: "attachment"},
 		{name: "", media: "image/png", want: "attachment.png"},
+		{name: "", media: "image/jpeg", want: "attachment.jpg"},
 		{name: "archive.tar.gz", media: "application/gzip", want: "archive.tar.gz"},
 		{name: "backup.tar.bz2", media: "", want: "backup.tar.bz2"},
 		{name: "backup.tar.xz", media: "", want: "backup.tar.xz"},
