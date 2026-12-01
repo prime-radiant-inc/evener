@@ -1179,6 +1179,33 @@ func TestHostPlanTargetPathMismatchAndAdoption(t *testing.T) {
 			t.Fatalf("heal(dangling configured launcher) = %+v, want edit-host", res.Diagnostic)
 		}
 
+		// Same case with a tilde-prefixed evener_path ("~/.local/bin/evener"):
+		// the probe reports the expanded absolute LaunchPath while SSH expands
+		// the configured spelling directly.
+		tildeHost := planTestHost()
+		tildeHost.EvenerPath = "~/.local/bin/evener"
+		var resolvedArg string
+		mTilde, _ := newPlanManager(t, tildeHost, hubcore.HostRuntimeProbe{
+			Version:            "v0.3.36",
+			RunningHealthy:     true,
+			LaunchPath:         launcher,
+			ResolvedLaunchPath: "",
+			RestartSupported:   true,
+		}, sshconn.ErrEndpointMigration, func(_ context.Context, _ hostreg.Host, p string) (string, error) {
+			resolvedArg = p
+			return "", sshconn.ErrRemotePathMissing
+		})
+		tildeRes, err := mTilde.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
+		if err != nil || tildeRes.HostPlanNoToken == nil || tildeRes.StaleFacts.Reason != appwire.HostPlanReasonTargetPathMismatch {
+			t.Fatalf("Plan(tilde dangling configured launcher) = (%+v, %v), want target-path-mismatch", tildeRes, err)
+		}
+		if tildeRes.Diagnostic == nil || tildeRes.Diagnostic.Heal == nil || tildeRes.Diagnostic.Heal.Kind != appwire.HostHealKindEditHost {
+			t.Fatalf("heal(tilde dangling configured launcher) = %+v, want edit-host", tildeRes.Diagnostic)
+		}
+		if resolvedArg != "~/.local/bin/evener" {
+			t.Fatalf("resolveRemotePath arg = %q, want configured spelling %q", resolvedArg, "~/.local/bin/evener")
+		}
+
 		// A peer that lacks the running probe keeps its legacy upgrade offer.
 		mLegacy, _ := newPlanManager(t, host, hubcore.HostRuntimeProbe{}, sshconn.ErrEndpointMigration, func(_ context.Context, _ hostreg.Host, _ string) (string, error) {
 			return "", sshconn.ErrRemotePathMissing

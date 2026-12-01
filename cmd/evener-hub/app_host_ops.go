@@ -553,9 +553,8 @@ func (m *hubHostManager) probeAttachedPathMismatch(ctx context.Context, name str
 	}
 	if checkDanglingLauncher && strings.TrimSpace(probe.ResolvedLaunchPath) == "" && m.cfg.resolveRemotePath != nil {
 		configured := strings.TrimSpace(entry.EvenerPath)
-		launch := strings.TrimSpace(probe.LaunchPath)
-		if configured != "" && launch != "" && sameCleanPath(launch, configured) {
-			if _, resolveErr := m.resolveRemotePathWithTimeout(ctx, entry, launch); errors.Is(resolveErr, sshconn.ErrRemotePathMissing) {
+		if configured != "" && strings.TrimSpace(probe.LaunchPath) != "" {
+			if _, resolveErr := m.resolveRemotePathWithTimeout(ctx, entry, configured); errors.Is(resolveErr, sshconn.ErrRemotePathMissing) {
 				res, err := planNoTokenWithDiagnostic(appwire.HostPlanReasonTargetPathMismatch,
 					fmt.Sprintf("host %q's configured launcher %q is dangling while the hub is still running; restore the launcher target or edit the host configuration",
 						name, entry.EvenerPath),
