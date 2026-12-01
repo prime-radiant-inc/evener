@@ -82,9 +82,9 @@ without opening it.
   semibold, so there an unread title steps one rung up to
   `var(--font-weight-bold)` — the weight delta, not the absolute rung, is
   the signal.
-- The row is unread when its node carries the Live bands' stamp
-  (`node.unseen === true`) or the provided classifier says so; the existing
-  `notStarted` gate stays.
+- The row is unread when its node carries the build-time stamp
+  (`node.unseen === true`) — the single carrier, set by the builders' verdict
+  function; the existing `notStarted` gate stays.
 - Card notes: a "Notes" group with the rows "Your note" and "Agent note"
   (the Notes panel's vocabulary), values in the shared `.proseLines` pre-wrap
   recipe, clamped to two lines, suppressed on tight viewports, each row
