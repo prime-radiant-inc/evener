@@ -8,17 +8,11 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 )
 
-// A damaged ACP journal still marks foreign history. The saved profile names
-// that archive for readers; no mutation may proceed on the fallback identity.
 func savedACPHarness(entry hubcore.PastEntry) (string, error) {
 	if entry.StateDir == "" {
 		return "", nil
 	}
-	profile, err := acpbridge.ProfileForSession(entry.StateDir, entry.Meta.ID)
-	if err != nil {
-		return entry.Meta.ProfileID, err
-	}
-	return profile, nil
+	return acpbridge.ProfileForSession(entry.StateDir, entry.Meta)
 }
 
 func refuseACPArchiveMutation(entry hubcore.PastEntry) error {

@@ -82,7 +82,7 @@ func TestSavedACPHistoryIsReadOnly(t *testing.T) {
 }
 
 func TestSavedACPLossAndExplicitResume(t *testing.T) {
-	for _, mode := range []string{"indexed", "stopped", "unindexed", "damaged"} {
+	for _, mode := range []string{"indexed", "stopped", "unindexed", "damaged", "missing"} {
 		t.Run(mode, func(t *testing.T) {
 			acpTestHost(t)
 			cfg, id, cwd := savedACPThread(t)
@@ -94,7 +94,14 @@ func TestSavedACPLossAndExplicitResume(t *testing.T) {
 				cfg.Past = hubcore.NewPastIndex("")
 			}
 			if mode == "damaged" {
-				damageACPMarker(t, cfg, id)
+				if err := os.WriteFile(acpMarkerPath(t, cfg, id), []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "missing" {
+				if err := os.Remove(acpMarkerPath(t, cfg, id)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			capture := filepath.Join(t.TempDir(), "calls")
 			bin := filepath.Join(t.TempDir(), "owner")
@@ -107,8 +114,11 @@ func TestSavedACPLossAndExplicitResume(t *testing.T) {
 			defer hub.Close()
 			client := dialHubRPCInitialized(t, hub)
 			read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: true})
-			if err != nil || read.Thread.Evener.Harness != "fixture" || read.Thread.Evener.Capabilities != (appwire.ThreadCapabilities{PageBefore: true}) || len(read.Thread.Turns) != 1 {
-				t.Errorf("cold history: turns=%d owner=%q err=%v", len(read.Thread.Turns), read.Thread.Evener.Harness, err)
+			if err != nil || read.Thread.Evener.Harness != "fixture" || read.Thread.Evener.Capabilities != (appwire.ThreadCapabilities{PageBefore: true}) || len(read.Thread.Turns) != 1 || len(read.Thread.Turns[0].Items) == 0 || read.Thread.Turns[0].Items[0].Text != "one observation" {
+				t.Errorf("cold history: turns=%d owner=%q send=%t err=%v", len(read.Thread.Turns), read.Thread.Evener.Harness, read.Thread.Evener.Capabilities.Send, err)
+			}
+			if mode == "missing" && client.ThreadNameSet(t.Context(), appwire.ThreadNameSetParams{Ref: ref, Name: "changed"}) == nil {
+				t.Error("rewrote a partial archive")
 			}
 			_, err = client.TurnStart(t.Context(), appwire.TurnStartParams{Ref: ref, ExpectedInstanceID: id, ClientMutationID: "retry", Input: []appwire.InputItem{{Type: "text", Text: "do not resend"}}})
 			if err == nil {
@@ -122,7 +132,7 @@ func TestSavedACPLossAndExplicitResume(t *testing.T) {
 				t.Fatal("worker exited without rendezvous")
 			}
 			b, err := os.ReadFile(capture)
-			if mode == "damaged" {
+			if mode == "damaged" || mode == "missing" {
 				if !os.IsNotExist(err) {
 					t.Fatalf("damaged marker launched %q, err=%v", b, err)
 				}
@@ -196,7 +206,7 @@ func TestSavedACPReattachLiveOwner(t *testing.T) {
 	}
 }
 
-func damageACPMarker(t *testing.T, cfg hubcore.WebConfig, id string) {
+func acpMarkerPath(t *testing.T, cfg hubcore.WebConfig, id string) string {
 	t.Helper()
 	entry, ok := cfg.Past.Find(id)
 	if !ok {
@@ -206,9 +216,7 @@ func damageACPMarker(t *testing.T, cfg hubcore.WebConfig, id string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "acp.json"), []byte("{"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	return filepath.Join(dir, "acp.json")
 }
 
 func TestSavedACPCrashMarkerListIsReadOnly(t *testing.T) {
