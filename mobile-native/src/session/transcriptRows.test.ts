@@ -508,7 +508,8 @@ describe("a run's one line", () => {
 	});
 
 	// A call that only clears a note says so in the run's line, as its own
-	// step line does, apart from calls that set one.
+	// step line does, apart from calls that set one. A call that failed cleared
+	// nothing, so it groups with the sets however its arguments look.
 	it("says a housekeeping call that only cleared a note apart", () => {
 		const note = (id: string, text: string) =>
 			step(id, "notes_agent_set", { detail: { arguments: JSON.stringify({ note: text }) } });
@@ -520,9 +521,15 @@ describe("a run's one line", () => {
 					detail: { arguments: JSON.stringify({ note_to_self: "" }), output: "Note cleared. No compaction requested." },
 				}),
 				step("d", "compact_context", { detail: { arguments: JSON.stringify({ note_to_self: "Next: race." }) } }),
+				step("e", "notes_agent_set", {
+					detail: {
+						arguments: JSON.stringify({ note: "" }),
+						error: "invalid arguments: additional properties not allowed",
+					},
+				}),
 			]).parts.map((part) => part.text),
 		).toEqual([
-			"updated its note once",
+			"updated its note 2 times",
 			"cleared its note once",
 			"cleared its compaction note once",
 			"asked for a context compaction once",

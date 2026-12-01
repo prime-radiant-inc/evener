@@ -539,6 +539,18 @@ test.each<[string, ToolStep, string, string]>([
     "Updated its note",
     "Updating its note",
   ],
+  // A call that failed after the schema let its arguments through stored
+  // nothing, so it reads as the tool's usual action however they look.
+  [
+    "a note cleared by a call that failed",
+    {
+      toolName: "notes_agent_set",
+      argumentsJSON: JSON.stringify({ note: "", bogus: 1 }),
+      error: "invalid arguments: additional properties 'bogus' not allowed",
+    },
+    "Updated its note",
+    "Updating its note",
+  ],
   // The cases a change to what a tool prints must break: each reads a real
   // recording (agent/testdata/toolwire/calls.json) rather than hand-built text.
   ["a note cleared", toolWireStep("call_notes_agent_set"), "Cleared its note", "Clearing its note"],
@@ -675,6 +687,13 @@ test("phrases a housekeeping call as its step line does", () => {
   expect(housekeepingAction("notes_agent_set", housekeeping("notes_agent_set", { note: 42 }))).toBe("updated its note");
   expect(housekeepingAction("notes_agent_set", { raw: { agentNote: "" } })).toBe("cleared its note");
   expect(housekeepingAction("notes_agent_set", { raw: { agentNote: "Drain first." } })).toBe("updated its note");
+  // A failed call cleared nothing: its step and run lines say the usual action.
+  expect(
+    housekeepingAction("notes_agent_set", {
+      argumentsJSON: JSON.stringify({ note: "" }),
+      error: "invalid arguments",
+    }),
+  ).toBe("updated its note");
   expect(housekeepingAction("compact_context", toolWireStep("call_compact_context"))).toBe(
     "cleared its compaction note",
   );

@@ -471,6 +471,7 @@ function partOf(step: RunStep): { key: string; family: ToolFamily; phrase: strin
 		const action = housekeepingAction(label, {
 			argumentsJSON: step.detail.arguments,
 			output: step.detail.output,
+			error: step.detail.error,
 			raw: step.detail.agentNote === undefined ? undefined : { agentNote: step.detail.agentNote },
 		});
 		if (action !== undefined) return { key: `tool:${action}`, family, phrase: action };
