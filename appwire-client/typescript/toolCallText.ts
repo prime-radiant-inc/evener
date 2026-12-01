@@ -10,19 +10,7 @@
 // state parses item.raw at its own domain boundary.
 import { formatDurationMs } from "./displayFormat";
 import { isPlainObject } from "./plainObject";
-
-// A UTF-16 surrogate pair (U+10000 and up) renders as two code units that mean
-// nothing alone. clip keeps a prefix and tailSlice a suffix; each steps its cut
-// one unit inward when the kept edge would be half of a pair whose mate fell on
-// the dropped side, so the pair is dropped whole and the kept run is one unit
-// short of `max`.
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
-
-function isLowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff;
-}
+import { isHighSurrogate, isLowSurrogate } from "./surrogates";
 
 // clip is a head-truncation: text at or under `max` passes through unchanged;
 // over budget, keeps at most the first `max` chars and appends a single
