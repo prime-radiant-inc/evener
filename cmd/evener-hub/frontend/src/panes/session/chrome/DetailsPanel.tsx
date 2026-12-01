@@ -7,7 +7,7 @@
 //    shifts; explicit Save/Clear/Cancel so idle sessions are never kicked by
 //    accident on blur).
 // 2. Usage (context readout + 2x2 metric grid).
-// 3. Workspace (Directory with CopyButton, Project, Repo, Branch, Host — showing
+// 3. Workspace (Repo, Branch, Directory with CopyButton, Project, Host — showing
 //    host state only when offline so healthy sessions keep one status dot).
 // 4. Session (THE single StatusDot on State, Model + inline effort, Session ID
 //    with CopyButton, Role, Started, Updated).
@@ -287,6 +287,7 @@ export function DetailsPanelBody({ model, now, resolvedGit }: DetailsPanelBodyPr
       ? effortReadout(model.reasoningEffort ?? "", effortLevels, model.defaultReasoningEffort)
       : null;
   const workspaceRows = [
+    ...sessionGitRows(model.gitBranch, model.gitOriginUrl, resolvedGit),
     model.cwd
       ? sessionDetailRow("Directory", model.cwd, {
           testId: "session-details-cwd",
@@ -296,7 +297,6 @@ export function DetailsPanelBody({ model, now, resolvedGit }: DetailsPanelBodyPr
         })
       : null,
     projectPath ? sessionDetailRow("Project", projectPath, { testId: "session-details-project", mono: true }) : null,
-    ...sessionGitRows(model.gitBranch, model.gitOriginUrl, resolvedGit),
     host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
   ];
 

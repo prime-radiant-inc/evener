@@ -1224,6 +1224,7 @@ describe("session context card hydration", () => {
     const branch = within(workspace).getByTestId("session-details-branch");
     expect(repo.textContent).toBe("source-owner/session-repo");
     expect(branch.textContent).toBe("feature/overview");
+    expect(workspace.querySelector("dd")).toBe(repo.closest("dd"));
     expect(repo.closest("dd")?.parentElement?.nextElementSibling).toBe(branch.closest("dd")?.parentElement);
     expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
     const sessionRegion = within(panel).getByRole("region", { name: "Session" });

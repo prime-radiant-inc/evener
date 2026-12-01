@@ -796,9 +796,9 @@ function SessionContextCard({
       <SessionAboutPropertyGroup
         label="Workspace"
         rows={[
+          ...sessionGitRows(branch, hydrated?.gitOriginUrl, localGit, true),
           !shortViewport && hydrated?.cwd ? machineDetailRow("Directory", hydrated.cwd, "session-details-cwd") : null,
           !tightViewport && project ? sessionDetailRow("Project", project) : null,
-          ...sessionGitRows(branch, hydrated?.gitOriginUrl, localGit, true),
           host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
         ]}
       />

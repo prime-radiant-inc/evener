@@ -497,6 +497,7 @@ test("About resolves a local session's repo and branch together when the wire ca
   expect(branch.textContent).toBe("trunk");
   const repo = screen.getByTestId("session-details-repo");
   expect(repo.textContent).toBe("forge/team/repo");
+  expect(repo.closest("dl")?.querySelector("dd")).toBe(repo.closest("dd"));
   expect(repo.closest("dd")?.parentElement?.nextElementSibling).toBe(branch.closest("dd")?.parentElement);
   expect(client.calls.find((call) => call.method === "evener/git/head")?.params).toEqual({
     cwd: "/work/session",
