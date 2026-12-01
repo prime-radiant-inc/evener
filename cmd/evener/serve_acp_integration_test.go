@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -29,6 +30,7 @@ func TestServeACPWirePeer(t *testing.T) {
 		return
 	}
 	scan := bufio.NewScanner(os.Stdin)
+	scan.Buffer(nil, 2<<20)
 	send := func(message map[string]any) {
 		message["jsonrpc"] = "2.0"
 		if json.NewEncoder(os.Stdout).Encode(message) != nil {
@@ -63,7 +65,7 @@ func TestServeACPWirePeer(t *testing.T) {
 			if len(msg.Params.Prompt) != 1 {
 				os.Exit(5)
 			}
-			text := msg.Params.Prompt[0].Text
+			text := strings.TrimSpace(msg.Params.Prompt[0].Text)
 			f, err := os.OpenFile("prompt-count", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 			if err != nil {
 				os.Exit(6)
@@ -96,6 +98,10 @@ func TestServeACPWirePeer(t *testing.T) {
 			send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "vendor-tool", "status": "completed", "rawOutput": "from-vendor"}}})
 			reply(active, map[string]string{"stopReason": "end_turn"})
 			active = nil
+			testwait.Until(t, "peer may read its next prompt", func() bool {
+				_, err := os.Stat("resume-reads")
+				return err == nil
+			})
 		case "session/cancel":
 			if active != nil {
 				reply(active, map[string]string{"stopReason": "cancelled"})
@@ -137,6 +143,23 @@ func TestServeACPWireConversation(t *testing.T) {
 	wd, state, run := t.TempDir(), t.TempDir(), t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
 	defer cancel()
+	connect := func(life context.Context, entry rendezvous.Entry) *appwire.Client {
+		t.Helper()
+		transport, err := appwire.DialWebSocket(ctx, entry.Endpoint, http.DefaultClient)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := appwire.NewClient(transport)
+		client.Start(life)
+		initialized, err := client.Initialize(ctx, appwire.InitializeParams{ClientInfo: appwire.ClientInfo{Name: "wire-test", Version: "1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if initialized.Features.TurnSteer || initialized.Features.ModelList || initialized.Features.FileInput || !initialized.Features.ThreadTurnsList {
+			t.Fatal(initialized.Features)
+		}
+		return client
+	}
 	boot := func(extra ...string) (*appwire.Client, rendezvous.Entry, func()) {
 		t.Helper()
 		life, stop := context.WithCancel(ctx)
@@ -171,21 +194,7 @@ func TestServeACPWireConversation(t *testing.T) {
 			stop()
 			t.Fatal(ctx.Err())
 		}
-		transport, err := appwire.DialWebSocket(ctx, entry.Endpoint, http.DefaultClient)
-		if err != nil {
-			stop()
-			t.Fatal(err)
-		}
-		client := appwire.NewClient(transport)
-		client.Start(life)
-		initialized, err := client.Initialize(ctx, appwire.InitializeParams{ClientInfo: appwire.ClientInfo{Name: "wire-test", Version: "1"}})
-		if err != nil {
-			stop()
-			t.Fatal(err)
-		}
-		if initialized.Features.TurnSteer || initialized.Features.ModelList || initialized.Features.FileInput || !initialized.Features.ThreadTurnsList {
-			t.Fatal(initialized.Features)
-		}
+		client := connect(life, entry)
 		closeOwner := sync.OnceFunc(func() {
 			client.Close()
 			stop()
@@ -278,16 +287,55 @@ func TestServeACPWireConversation(t *testing.T) {
 		row := read()
 		return string(b) == "from-vendor" && len(row.Evener.PendingACPPermissions) == 0 && row.Evener.Capabilities.Send
 	})
-	blocked, err := prompt("start-b", "hold")
+	stop := func(c *appwire.Client, key string) (appwire.TurnInterruptResponse, error) {
+		var response appwire.TurnInterruptResponse
+		err := c.Request(ctx, appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{Ref: ref, ExpectedInstanceID: entry.SessionID, ClientMutationID: key}, &response)
+		return response, err
+	}
+	checkIdleStop := func() {
+		t.Helper()
+		_, err := stop(client, "idle-stop")
+		if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeConflict {
+			t.Fatalf("idle stop conflict: %v", err)
+		}
+		var r appwire.MutationStatusResponse
+		if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"idle-stop"}}, &r); err != nil || len(r.Receipts) != 0 {
+			t.Fatalf("idle stop status: %+v %v", r, err)
+		}
+	}
+	checkIdleStop()
+	// The peer isn't reading stdin. This prompt fills the pipe, so the
+	// transport cannot dispatch a session/cancel until we release the peer.
+	heldPrompt := "hold" + strings.Repeat(" ", 1<<20)
+	blocked, err := prompt("start-b", heldPrompt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var interrupted appwire.TurnInterruptResponse
-	err = client.Request(ctx, appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{Ref: ref, ExpectedInstanceID: entry.SessionID, ClientMutationID: "stop-b"}, &interrupted)
-	if err != nil || interrupted.Receipt.TurnID != blocked.Turn.ID {
-		t.Fatalf("stop: %+v %v", interrupted, err)
+	checkIdleStop()
+	phone := connect(ctx, entry)
+	go func() { _, _ = stop(phone, "stop-b") }()
+	testwait.Until(t, "stop admitted while prompt dispatch is blocked", func() bool {
+		var r appwire.MutationStatusResponse
+		if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"stop-b"}}, &r); err != nil {
+			t.Fatal(err)
+		}
+		return len(r.Receipts) == 1 && r.Receipts[0].TurnID == blocked.Turn.ID
+	})
+	phone.Close()
+	replay, err := stop(client, "stop-b")
+	if err != nil || replay.Receipt.TurnID != blocked.Turn.ID || replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
+		t.Fatalf("stop replay: %+v %v", replay, err)
 	}
-	testwait.Until(t, "cancelled turn released", func() bool { return read().Evener.Capabilities.Send })
+	if err := os.WriteFile(filepath.Join(wd, "resume-reads"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "cancelled turn released", func() bool {
+		row := read()
+		if row.Evener.Failure != nil {
+			t.Fatalf("accepted stop retired the harness: %+v", row.Evener.Failure)
+		}
+		return row.Evener.Capabilities.Send
+	})
 	crashed, err := prompt("start-c", "crash")
 	if err != nil {
 		t.Fatal(err)

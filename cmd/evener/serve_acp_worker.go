@@ -20,6 +20,7 @@ type acpRun struct {
 	id      string
 	updates *acpUpdates
 	done    chan struct{}
+	stop    chan struct{}
 }
 
 type acpWorker struct {
@@ -119,7 +120,8 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 	if !fresh {
 		return out, nil
 	}
-	run := &acpRun{id: r.TurnID, updates: newACPUpdates(r.TurnID, w.emit, w.store.Append), done: make(chan struct{})}
+	stop := make(chan struct{})
+	run := &acpRun{id: r.TurnID, updates: newACPUpdates(r.TurnID, w.emit, w.store.Append), done: make(chan struct{}), stop: stop}
 	w.active = run
 	w.srv.SetProcessingTurn(run.id)
 	w.emit(events.New(events.ExecutionStartedData{TurnID: run.id}))
@@ -128,14 +130,12 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 		w.settleLocked(run, acpclient.PromptResult{Err: err})
 		return out, nil
 	}
-	w.wg.Add(1)
-	go func() {
-		defer w.wg.Done()
-		result := <-results
+	w.wg.Go(func() {
+		result := w.awaitPrompt(results, stop)
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.settleLocked(run, result)
-	}()
+	})
 	return out, nil
 }
 
@@ -168,7 +168,7 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	w.srv.SetProcessing(false)
 }
 
-func (w *acpWorker) interrupt(ctx context.Context, p appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
 	var out appwire.TurnInterruptResponse
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -181,49 +181,43 @@ func (w *acpWorker) interrupt(ctx context.Context, p appwire.TurnInterruptParams
 		return out, acpAdmissionError(err)
 	}
 	out.Receipt = w.receipt(p.ClientMutationID, r, !fresh)
-	if !fresh {
-		return out, nil
+	if fresh && !w.unavailableLocked() && w.active.stop != nil {
+		close(w.active.stop)
+		w.active.stop = nil
 	}
-	if w.unavailableLocked() {
-		return out, nil
-	}
-	// A confirmed receipt records admission, not the vendor's eventual stop reason.
-	timeout, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err = w.child.Cancel(timeout)
-	cancel()
-	child := w.child
-	run := w.active
-	w.wg.Add(1)
-	go func() {
-		defer w.wg.Done()
-		if err == nil {
-			timer := time.NewTimer(5 * time.Second)
-			defer timer.Stop()
-			select {
-			case <-run.done:
-				return
-			case <-w.ctx.Done():
-				return
-			case <-timer.C:
-			}
-		}
-		w.mu.Lock()
-		retire := w.active == run
-		if retire {
-			w.dead = true
-		}
-		w.mu.Unlock()
-		if retire {
-			_ = child.Close()
-		}
-	}()
 	return out, nil
 }
 
+// Only this run's waiter may send its cancel. The next prompt cannot start
+// until the waiter returns and settles this one, even if the peer finishes first.
+func (w *acpWorker) awaitPrompt(results <-chan acpclient.PromptResult, stop <-chan struct{}) acpclient.PromptResult {
+	select {
+	case r := <-results:
+		return r
+	case <-stop:
+	}
+	timeout, cancel := context.WithTimeout(w.ctx, 5*time.Second)
+	err := w.child.Cancel(timeout)
+	cancel()
+	if err == nil {
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case r := <-results:
+			return r
+		case <-w.ctx.Done():
+		case <-timer.C:
+		}
+	}
+	w.mu.Lock()
+	w.dead = true
+	w.mu.Unlock()
+	_ = w.child.Close()
+	return <-results
+}
+
 func (w *acpWorker) observeExit(child *acpclient.Session) {
-	w.wg.Add(1)
-	go func() {
-		defer w.wg.Done()
+	w.wg.Go(func() {
 		<-child.Done()
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -231,7 +225,7 @@ func (w *acpWorker) observeExit(child *acpclient.Session) {
 			w.srv.SetACPHarnessFailure("The harness exited. Saved history is available; start a new thread to continue.")
 		}
 		w.dead = true
-	}()
+	})
 }
 
 func (w *acpWorker) close() {
