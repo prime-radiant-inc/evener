@@ -7,8 +7,8 @@
 // data-plugin (and data-marketplace, where a row is addressed by pair) is
 // the stable handle: it keeps its identity across the reshape, so focus can
 // return to the row's main target - the whole-row button when installed, the
-// split row's main area when not, the row's switch in the launcher, the
-// first tabbable inside the row either way.
+// split row's main area when not, the first tabbable inside the row either
+// way.
 
 import { pluginComponentsKey } from "@evener/appwire-client/state/extensions";
 import { type KeyboardEvent, type RefObject, useEffect, useRef } from "react";
@@ -16,12 +16,9 @@ import { rehomeFocus } from "../../widgets";
 
 /** The id an expanded row's detail body carries, so its opener can point at
  * it with aria-controls. One function for opener and body, so the two cannot
- * disagree. The launcher addresses a row by name alone, and a surface mounted
- * twice (the launcher's desktop panel and mobile sheet, one of them only CSS
- * hidden) passes its own `instance` so the copies keep distinct ids. */
-export function pluginDetailBodyId(plugin: string, marketplace?: string, instance?: string): string {
+ * disagree. */
+export function pluginDetailBodyId(plugin: string, marketplace?: string): string {
   const parts = ["plugin-details"];
-  if (instance !== undefined) parts.push(instance);
   parts.push(encodeURIComponent(plugin));
   if (marketplace !== undefined) parts.push(encodeURIComponent(marketplace));
   return parts.join("-");
@@ -68,8 +65,8 @@ export function samePluginTarget(
 
 /** Focuses the row for `target`, if it is rendered under `root`; a row hidden
  * behind a collapsed marketplace or a filter miss is not, and focus stays
- * where it was. The launcher addresses rows by name alone; a target carrying
- * a marketplace must match it. */
+ * where it was. A target that names no marketplace matches the row by plugin
+ * name alone; one that carries a marketplace must match it too. */
 export function focusPluginRow(root: ParentNode | null, target: { plugin: string; marketplace?: string }): void {
   if (root === null) return;
   const row = [...root.querySelectorAll<HTMLElement>("[data-plugin]")].find(

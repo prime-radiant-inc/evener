@@ -49,7 +49,7 @@ test("keyboard expansion keeps focus inside the detail body", async () => {
   const user = userEvent.setup();
   render(
     <PluginDetail
-      mode="launcher"
+      mode="installed"
       metadata={[]}
       contents={<PluginContents components={{ mcpServers: NINE_SERVERS }} />}
     />,
@@ -76,7 +76,7 @@ test.each([undefined, { status: "loading" as const }])(
       });
       return <PluginContentsBlock entry={entry} onRetry={() => setEntry(loading)} />;
     }
-    render(<PluginDetail mode="launcher" metadata={[]} contents={<Contents />} />);
+    render(<PluginDetail mode="installed" metadata={[]} contents={<Contents />} />);
     const detail = document.querySelector('[data-kind="plugin-detail"]');
     if (!(detail instanceof HTMLElement)) throw new Error("no detail body renders");
     const retry = within(within(detail).getByRole("status")).getByRole("button");

@@ -36,9 +36,12 @@
   white-space: nowrap;
 }
 
-/* The inline detail body a row's Details action expands under it. */
-.detailBody {
-  margin: 0 0 var(--space-2) var(--space-5);
+/* The one explanation both the desktop form and the mobile sheet share: these
+ * switches are per-session, and defaults live in Settings. */
+.caption {
+  margin: 0;
+  color: var(--ink-low);
+  font-size: var(--font-size-caption);
 }
 
 .diagnostics {
