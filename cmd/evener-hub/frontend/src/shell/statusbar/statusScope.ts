@@ -1,5 +1,5 @@
 // Activity context and summary are authoritative for the selected session.
-// Navigation supplies a title and embedded Tasks when that exact row exists.
+// Navigation supplies title, Tasks, branch and update time for that exact row.
 import type { NavigationSessionSummary, SessionActivitySnapshot, SessionActivitySummary } from "@evener/appwire-client";
 import { taskSettledCount } from "@evener/appwire-client";
 import { type NavigationStoreState, selectSessionSummary } from "../../stores/navigation/selectors";
@@ -21,7 +21,8 @@ export interface ScopeCounts {
   tasksTotal: number;
 }
 export interface ActivityScope {
-  leaf: Pick<NavigationSessionSummary, "ref" | "title" | "tasks" | "ask_pending" | "approval_pending">;
+  leaf: Pick<NavigationSessionSummary, "ref" | "title" | "tasks" | "ask_pending" | "approval_pending"> &
+    Partial<Pick<NavigationSessionSummary, "branch" | "updated_at">>;
   path: ScopeCrumb[];
   ancestryKnown: boolean;
   counts: ScopeCounts;
@@ -68,6 +69,7 @@ export function deriveScope(
   const leaf = {
     ref,
     title: rowMatches ? row.title : ref,
+    ...(rowMatches ? { branch: row.branch, updated_at: row.updated_at } : {}),
     ...(rowMatches && row.tasks ? { tasks: row.tasks } : {}),
     ...(askPending ? { ask_pending: true } : {}),
     ...(approvalPending ? { approval_pending: true } : {}),

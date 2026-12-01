@@ -593,6 +593,15 @@ the title. Hovering the title or focusing the owning tree row exposes it; on a h
 long press on the title exposes it and a tap activates the row. Session pin stars
 do not appear on the row.
 
+The title card and Overview About use the same summary layout at their existing
+widths. After the goal, give subagents the full row (`5 running, 116 done`),
+then show the task fraction and current task. Done uses ordinary ink: it means
+finished, including failed agents. Context, cost and tokens follow progress.
+Group Started, Updated and Work time together so an age cannot be mistaken for
+time spent working. Put Repo immediately above Branch. When the repository is
+unknown, say so and keep the branch. Overview wraps full Git names; the hover
+bounds them for short viewports. See [session activity](../product/session-activity.md).
+
 **Live bands.** The Live section reads top to bottom as Needs you, Working, Idle: each
 band that has sessions is a fold in the section's `Tree`, its name in medium ink followed
 inline by a middot and uncolored low-ink tabular count before its trailing chevron

@@ -511,7 +511,7 @@ describe("compact session status", () => {
     if (expected === null) expect(screen.queryByTestId("rail-row-signal")).toBeNull();
     else expect(screen.getByRole("img", { name: expected })).toBeTruthy();
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
-    expect(within(panel).getByText("3 failed, 46 done")).toBeTruthy();
+    expect(within(panel).getByTestId("session-progress-subagents").textContent?.match(/\d+/g)).toEqual(["49"]);
   });
 
   test.each(["awaiting", "warning"])("a %s question stays visible with running and failed children", (state) => {
@@ -658,7 +658,7 @@ describe("compact session status", () => {
       running_job_count: 2,
       watch_count: 3,
       armed_watch_count: 1,
-      subagents: { running: 1, failed: 0, done: 4 },
+      subagents: { running: 5, failed: 3, done: 113 },
       tier: "archived",
     });
     render(<RailRow node={sessionRailNode(session)} info={info()} actions={actions()} />);
@@ -679,17 +679,27 @@ describe("compact session status", () => {
     expect(status.querySelectorAll('[data-state="working"][aria-hidden="true"]')).toHaveLength(1);
     expect(within(summary).getByText("Fix flaky test")).toBeTruthy();
 
-    // Activity is About's 2x2 metric grid.
     expect(activity.querySelector("dl")).toBeTruthy();
     expect(within(activity).getByTestId("rail-context-jobs").textContent).toBe("2 running");
-    expect(within(activity).getByTestId("rail-context-subagents").textContent).toBe("1 running, 4 done");
+    expect(within(activity).getByTestId("session-progress-subagents").textContent?.match(/\d+/g)).toEqual(["5", "116"]);
     expect(within(activity).getByTestId("rail-context-watches").textContent).toBe("3 watches · 1 armed");
 
     expect(within(workspace).getByText("prime-radiant")).toBeTruthy();
     expect(within(workspace).getByText("buildbox")).toBeTruthy();
     expect(within(workspace).getByText("sidebar-status-dots")).toBeTruthy();
     expect(within(sessionRegion).getByText("archived")).toBeTruthy();
-    expect(within(sessionRegion).getByText("2m")).toBeTruthy();
+    expect(within(panel).getByTestId("session-details-updated").textContent?.match(/\d+/g)).toEqual(["2"]);
+  });
+
+  test("failed-only subagents share the terminal tally; no activity leaves no tally", () => {
+    for (const count of [3, 0]) {
+      renderRow({ subagents: { running: 0, failed: count, done: 0 } });
+      const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+      const tally = within(panel).queryByTestId("session-progress-subagents");
+      if (count) expect(tally?.textContent?.match(/\d+/g)).toEqual([String(count)]);
+      else expect(tally).toBeNull();
+      cleanup();
+    }
   });
 
   // #3637: a working row's compact status names what the session last set out
@@ -945,9 +955,11 @@ describe("compact session status", () => {
       fireEvent.mouseEnter(screen.getByText("Fix flaky test"));
       act(() => vi.advanceTimersByTime(300));
       const panel = screen.getByRole("tooltip");
-      expect(within(panel).getByText("now")).toBeTruthy();
+      const updated = within(panel).getByTestId("session-details-updated");
+      const initial = updated.textContent;
       act(() => vi.advanceTimersByTime(60_000));
-      expect(within(panel).getByText("1m")).toBeTruthy();
+      expect(updated.textContent).not.toBe(initial);
+      expect(updated.textContent?.match(/\d+/g)).toEqual(["1"]);
     } finally {
       vi.useRealTimers();
     }
@@ -1120,6 +1132,7 @@ function detailedThread(
   return {
     thread: {
       ...read.thread,
+      gitInfo: { ...read.thread.gitInfo, originUrl: "git@github.com:source-owner/session-repo.git" },
       evener: {
         ...read.thread.evener,
         capabilities: { ...read.thread.evener.capabilities, sharedNotes: notes.sharedNotes ?? true },
@@ -1185,16 +1198,16 @@ describe("session context card rail fields", () => {
     expect(within(panel).queryByTestId("rail-context-detail")).toBeNull();
   });
 
-  test("the Session region names the session id and start time from rail data alone", () => {
+  test("the card preserves identity and timing from rail data alone", () => {
     const createdAt = "2026-09-12T19:00:00Z";
     const session = renderRow({ created_at: createdAt });
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
     const sessionRegion = within(panel).getByRole("region", { name: "Session" });
     expect(within(sessionRegion).getByTestId("session-details-id").textContent).toBe(session.session_id);
-    expect(within(sessionRegion).getByTestId("session-details-created").textContent).toBe(
-      new Date(createdAt).toLocaleString(),
-    );
+    const started = within(panel).getByTestId("session-details-created");
+    expect(started.textContent).toBe(new Date(createdAt).toLocaleString());
+    expect(started.closest("section")).not.toBe(sessionRegion);
   });
 });
 
@@ -1207,11 +1220,14 @@ function metadataReadParams(client: FakeClient): unknown[] {
 }
 
 describe("session context card hydration", () => {
+  const switchedCheckout = { head: "release/current", originUrl: "https://github.com/source-owner/session-repo.git" };
+
   test("hovering an unopened session reads metadata via evener/thread/metadata/read without subscribing or touching threadsStore", async () => {
     const ref = "local:a";
     const client = new FakeClient();
     // One note preview keeps the full usage rows this test reads.
     client.on("evener/thread/metadata/read", ({ ref: readRef }) => detailedThread(readRef, { agentNote: "" }));
+    client.on("evener/git/head", () => switchedCheckout);
     connectionStore.setState({ state: "ready", client });
     renderRow({ tasks: { total: 2, done: 1 } });
 
@@ -1223,11 +1239,25 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card"),
     );
     const usage = within(panel).getByRole("region", { name: "Usage" });
+    const tasks = within(panel).getByTestId("rail-context-tasks");
+    expect(tasks.compareDocumentPosition(usage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const work = within(panel).getByTestId("session-details-work-time");
+    expect(work.closest("section")).toBe(within(panel).getByTestId("session-details-created").closest("section"));
+    expect(work.closest("section")).toBe(within(panel).getByTestId("session-details-updated").closest("section"));
     expect(within(usage).getByTestId("session-details-context")).toBeTruthy();
     expect(within(usage).getByTestId("session-details-cost").textContent).toBe("~$1.00");
     expect(within(usage).getByTestId("session-details-tokens")).toBeTruthy();
     const workspace = within(panel).getByRole("region", { name: "Workspace" });
     expect(within(workspace).getByTestId("session-details-cwd").textContent).toBe("/work/session");
+    const repo = within(workspace).getByTestId("session-details-repo");
+    const branch = within(workspace).getByTestId("session-details-branch");
+    expect(repo.textContent).toBe("source-owner/session-repo");
+    await waitFor(() => expect(branch.textContent).toBe(switchedCheckout.head));
+    expect(workspace.querySelector("dd")).toBe(repo.closest("dd"));
+    expect(repo.closest("dd")?.parentElement?.nextElementSibling).toBe(branch.closest("dd")?.parentElement);
+    expect(client.calls.filter((call) => call.method === "evener/git/head").map((call) => call.params)).toEqual([
+      { cwd: "/work/session", includeOrigin: true },
+    ]);
     const sessionRegion = within(panel).getByRole("region", { name: "Session" });
     expect(within(sessionRegion).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
     expect(within(sessionRegion).getByTestId("session-details-effort").textContent).toBe("high");
@@ -1264,9 +1294,52 @@ describe("session context card hydration", () => {
     expect(metadataReadParams(client)).toEqual([{ ref }]);
   });
 
-  test("a session already open in a pane renders its Goal, Usage, Directory, effort, and Role without a read", () => {
+  test("a local card pairs its rail branch with a matching checkout without subscribing", async () => {
+    const ref = "local:a";
+    const read = detailedThread(ref);
+    delete read.thread.gitInfo;
+    const client = new FakeClient();
+    client.on("evener/thread/metadata/read", () => read);
+    client.on("evener/git/head", ({ includeOrigin }) => ({
+      head: "branch-on-rail",
+      originUrl: includeOrigin ? "git@github.com:actual/project.git" : undefined,
+    }));
+    connectionStore.setState({ state: "ready", client });
+    renderRow({ branch: "branch-on-rail", project: "rail-project" });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    await waitFor(() => expect(within(panel).getByTestId("session-details-repo").textContent).toBe("actual/project"));
+    expect(within(panel).getByTestId("session-details-branch").textContent).toBe("branch-on-rail");
+    expect(threadReadParams(client)).toHaveLength(0);
+  });
+
+  test("a replacement client never probes the directory from the previous hub's preview", async () => {
+    const first = new FakeClient();
+    first.on("evener/thread/metadata/read", ({ ref }) =>
+      activityDetailsThread(ref, { cwd: "/first-hub-only", gitInfo: { branch: "main" } }),
+    );
+    first.on("evener/git/head", () => ({ head: "main", originUrl: "git@github.com:first/repo.git" }));
+    connectionStore.setState({ state: "ready", client: first });
+    renderRow();
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    await waitFor(() => expect(within(panel).getByTestId("session-details-repo").textContent).toBe("first/repo"));
+
+    const next = new FakeClient();
+    next.on("evener/thread/metadata/read", ({ ref }) => detailedThread(ref));
+    next.on("evener/git/head", () => ({ head: "main", originUrl: "git@github.com:source-owner/session-repo.git" }));
+    act(() => connectionStore.setState({ state: "ready", client: next }));
+    await waitFor(() =>
+      expect(within(panel).getByTestId("session-details-repo").textContent).toBe("source-owner/session-repo"),
+    );
+    expect(next.calls.filter((call) => call.method === "evener/git/head").map((call) => call.params)).toEqual([
+      { cwd: "/work/session", includeOrigin: true },
+    ]);
+  });
+
+  test("a session already open in a pane renders its Goal, Usage, Directory, effort, and Role without a thread read", async () => {
     const ref = "local:a";
     const client = new FakeClient();
+    client.on("evener/git/head", () => switchedCheckout);
     connectionStore.setState({ state: "ready", client });
     threadsStore.setState({
       threads: new Map([[ref, hydrateThread(detailedThread(ref, { agentNote: "" }), ref, Date.now())]]),
@@ -1280,6 +1353,7 @@ describe("session context card hydration", () => {
     expect(within(usage).getByTestId("session-details-cost").textContent).toBe("~$1.00");
     expect(within(usage).getByTestId("session-details-tokens")).toBeTruthy();
     const workspace = within(panel).getByRole("region", { name: "Workspace" });
+    await within(workspace).findByText(switchedCheckout.head);
     expect(within(workspace).getByTestId("session-details-cwd").textContent).toBe("/work/session");
     const sessionRegion = within(panel).getByRole("region", { name: "Session" });
     expect(within(sessionRegion).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
@@ -1289,14 +1363,16 @@ describe("session context card hydration", () => {
     expect(threadReadParams(client)).toHaveLength(0);
   });
 
-  test("a session already watched in threadsStore renders its Goal and Usage without a read", () => {
+  test("a session already watched in threadsStore renders its Goal and Usage without a thread read", async () => {
     const ref = "local:a";
     const client = new FakeClient();
+    client.on("evener/git/head", () => switchedCheckout);
     connectionStore.setState({ state: "ready", client });
     threadsStore.setState({ watchedThreads: new Map([[ref, hydrateThread(detailedThread(ref), ref, Date.now())]]) });
     renderRow();
 
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    await within(panel).findByText(switchedCheckout.head);
     expect(within(panel).getByTestId("session-details-goal").textContent).toBe("Ship the session hover card");
     expect(within(panel).getByRole("region", { name: "Usage" })).toBeTruthy();
     expect(metadataReadParams(client)).toHaveLength(0);
@@ -1308,11 +1384,17 @@ describe("session context card hydration", () => {
     connectionStore.setState({ state: "ready", client });
     renderRow({
       offline: true,
+      branch: "branch-on-rail",
+      project: "rail-project",
       tasks: { total: 3, done: 1, current: "Drain the queue", current_id: 2 },
     });
     const offlinePanel = hoverForTooltip(screen.getByText("Fix flaky test"));
     expect(within(offlinePanel).getByTestId("rail-context-tasks").textContent).toBe("1 / 3");
     expect(within(offlinePanel).queryByTestId("session-details-goal")).toBeNull();
+    expect(within(offlinePanel).getByTestId("session-details-branch").textContent).toBe("branch-on-rail");
+    const unavailable = within(offlinePanel).getByTestId("session-details-repo").textContent;
+    expect(unavailable?.trim()).toBeTruthy();
+    expect(unavailable).not.toBe("rail-project");
     cleanup();
 
     seedSources([
@@ -1339,6 +1421,9 @@ describe("session context card hydration", () => {
 
     expect(metadataReadParams(client)).toHaveLength(0);
     expect(threadReadParams(client)).toHaveLength(0);
+    expect(
+      client.calls.some((call) => call.method === "evener/git/head" || call.method === "evener/host/request"),
+    ).toBe(false);
   });
 
   test("a rejected metadata read degrades silently and keeps instant rail fields", async () => {
@@ -1358,6 +1443,28 @@ describe("session context card hydration", () => {
       warnings.mockRestore();
     }
   });
+
+  test.each([
+    ["local", true, "ready"],
+    ["remote", false, "ready"],
+    ["local", false, "reconnecting"],
+  ] as const)(
+    "a retained cwd on %s (offline %s, connection %s) cannot supply another checkout's repo",
+    (host, offline, state) => {
+      const ref = `${host}:a`;
+      const read = detailedThread(ref);
+      delete read.thread.gitInfo;
+      const client = new FakeClient();
+      connectionStore.setState({ state, client });
+      threadsStore.setState({ threads: new Map([[ref, hydrateThread(read, ref, Date.now())]]) });
+      renderRow({ ref, host_id: host, offline, branch: "on-rail" });
+
+      const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+      expect(within(panel).getByTestId("session-details-branch").textContent).toBe("on-rail");
+      expect(within(panel).getByTestId("session-details-repo").textContent?.trim()).toBeTruthy();
+      expect(client.calls).toHaveLength(0);
+    },
+  );
 
   test("a short viewport keeps an enriched card to primary facts while Overview About keeps full accounting", () => {
     const restoreViewport = installMobileViewport([SHORT_VIEWPORT_QUERY]);
@@ -1381,7 +1488,7 @@ describe("session context card hydration", () => {
       );
       expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
       expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
-      expect(within(panel).getByText("3m")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-updated").textContent?.match(/\d+/g)).toEqual(["3"]);
       expect(within(panel).getByRole("region", { name: "Notes" })).toBeTruthy();
 
       // Workspace identity and pin placement are machine details: they drop at
@@ -1389,6 +1496,7 @@ describe("session context card hydration", () => {
       // goal, notes, and Updated stay in the card.
       expect(within(panel).queryByText("prime-radiant")).toBeNull();
       expect(within(panel).queryByText("Pinned")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-repo")).toBeNull();
       expect(within(panel).queryByTestId("session-details-branch")).toBeNull();
       // Secondary accounting and deep identity stay in Overview About on short viewports.
       expect(within(panel).queryByTestId("session-details-cost")).toBeNull();
@@ -1397,6 +1505,7 @@ describe("session context card hydration", () => {
       expect(within(panel).queryByTestId("session-details-id")).toBeNull();
       expect(within(panel).queryByTestId("session-details-manager")).toBeNull();
       expect(within(panel).queryByTestId("session-details-created")).toBeNull();
+      expect(within(panel).queryByTestId("session-details-work-time")).toBeNull();
     } finally {
       restoreViewport();
     }
@@ -1425,9 +1534,10 @@ describe("session context card hydration", () => {
       expect(within(panel).getByTestId("session-details-context")).toBeTruthy();
       expect(within(panel).getByTestId("rail-context-status")).toBeTruthy();
       expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
+      expect(within(panel).getByTestId("session-details-repo").textContent).toBe("source-owner/session-repo");
       expect(within(panel).getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
       expect(within(panel).getByTestId("session-details-effort").textContent).toBe("high");
-      expect(within(panel).getByText("3m")).toBeTruthy();
+      expect(within(panel).getByTestId("session-details-updated").textContent?.match(/\d+/g)).toEqual(["3"]);
 
       // Goal, Activity grid, project and pin placement, and deep accounting
       // stay in Overview About on tight viewports so full titles remain
@@ -1458,6 +1568,7 @@ describe("session context card hydration", () => {
       const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
       // A phone drawer is short at its normal shape, so its card keeps the
       // workspace facts and pin placement a short desktop card drops for room.
+      expect(within(panel).getByTestId("session-details-repo").textContent).toBe("source-owner/session-repo");
       expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
       expect(within(panel).getByText("prime-radiant")).toBeTruthy();
       expect(within(panel).getByText("Client")).toBeTruthy();
@@ -1479,6 +1590,7 @@ describe("session context card hydration", () => {
 
       const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
       // With nothing to preview, the card keeps the project-location rows.
+      expect(within(panel).getByTestId("session-details-repo").textContent).toBe("source-owner/session-repo");
       expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
       expect(within(panel).getByText("prime-radiant")).toBeTruthy();
       expect(within(panel).getByText("Client")).toBeTruthy();
@@ -1500,8 +1612,9 @@ describe("session context card hydration", () => {
       renderRow({ project: "prime-radiant", pin_section_id: "sec_1", updated_at: minutesAgo(3) });
 
       const panel = hoverForTooltip(screen.getByRole("button", { name: "Fix flaky test" }));
-      // The very-short card trades goal, detail, and the activity grid, and the
-      // contract keeps Branch among what stays.
+      // The very-short card trades goal, detail and progress for room while
+      // keeping the Git pair.
+      expect(within(panel).getByTestId("session-details-repo").textContent).toBe("source-owner/session-repo");
       expect(within(panel).getByTestId("session-details-branch").textContent).toBe("feature/overview");
       expect(within(panel).queryByText("prime-radiant")).toBeNull();
       expect(within(panel).queryByText("Pinned")).toBeNull();

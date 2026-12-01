@@ -11,29 +11,50 @@ the exception: on a working row it reads that session's pulse from the
 hub-level [`evener/activity/read`](pulse-meter.md) while the card is open.
 While the card is open it reuses the session's `ThreadModel` from
 `threadsStore` (`threads` or `watchedThreads`) when the session is already open
-in a pane or watched by a delegate card, surfacing About's read-only goal,
-usage (context ring, cost, work time and tokens), working directory, model
-reasoning effort, Manager role, live session id and refreshed start time with
-zero additional RPCs. For an unopened online session, it calls the hub's
+in a pane or watched by a delegate card. That model supplies About's read-only
+goal, usage, work time, working directory, reasoning effort, Manager role,
+session id and start time without another thread read. For an unopened online session, it calls the hub's
 non-subscribing `evener/thread/metadata/read` snapshot (without turns,
 overlays, or diagnostics) and holds the hydrated model only in local card state
 until the card closes, without starting a `thread/read` subscription or
 growing `threadsStore` watch state. An offline session, offline host, or failed
 metadata read (including `MethodNotFound` on older hubs) keeps its instant
-navigation rows and shows no error. The hover card always wraps the
+navigation rows and shows no error.
+
+The hover and Overview About both put progress before usage. The subagent row
+shows running and done; done counts every terminal agent regardless of outcome.
+The Agents tab retains individual outcomes. Task progress and the current task
+sit together. Context, cost and tokens stay in Usage; failed-tool counts do not
+appear in either summary. Timing groups the local start date, the age of the
+last update and active work time, omitting unmeasured values. Both summaries
+use the selected navigation row's update time when available. Workspace pairs
+each branch with its Git repository, or an explicit unavailable marker when
+the branch is all the session knows. Project and directory never stand in for
+the Git identity. The owning hub includes the session's recorded branch and
+sanitized origin in saved reads and fills a live read's missing Git identity
+only for the same working directory. Connected hubs forward that answer.
+A private Git remote can name its repo without offering a forge link.
+For a running local session, `evener/git/head` supplies the current branch
+when the checkout's origin identifies the recorded repository. A different
+or unreadable origin leaves the recorded branch in place. A stopped local
+session keeps its recorded pair. A checkout may fill a missing Git fact when
+it agrees with the facts the session knows. An offline hover or a session
+owned by another host never probes the local checkout.
+
+The hover card always wraps the
 full session title untruncated while clamping long status intents and machine
 strings so enriched desktop cards fit inside the viewport. On short viewports
 (`max-height: 860px`), it trims secondary accounting and identity rows; on very
 short viewports (`max-height: 560px`, such as a landscape phone) it also trims
-goal, detail, the activity grid, project and pinned rows and tightens the
-status-intent clamp so the full title, status, context ring, branch, host,
+goal, detail, progress, project and pinned rows and tightens the
+status-intent clamp so the full title, status, context ring, Git pair, host,
 model with effort and updated time stay inside the viewport while Overview
 About retains full details. The card lists a session's notes when the
 shared-notes capability allows and a note is non-blank: Your note and Agent
 note rows, each clamped to two lines and to one on a short viewport. When both
-previews show, usage compresses to its summary line, and on a short desktop
-viewport the project, pinned, and branch rows yield their room to the previews;
-a card with no preview keeps them.
+previews show, Usage keeps only its context line. On a short desktop card, a
+note preview takes the space of Project, Pinned, and the Repo and Branch pair.
+A card with no preview keeps those rows; Overview About keeps the full details.
 Hovering the title or focusing its tree row reveals that context; on a
 hoverless device, a long press on the title reveals it, and a tap activates the
 session. The card floats beside the sidebar, aligned with the row, with
@@ -1106,14 +1127,15 @@ supports goals) and the dedicated Links view (recency/grouped toggle, inline
 filter, hover-underlined labels, hover/focus destination bar, and Open beside
 for local files). The Links tab count reads any already-tracked thread model
 without starting a read of its own. That model owner supplies hydration,
-accounting, subscriptions and reconnect recovery. About and Links add no
-collection demand or cache of their own: a local session's branch row resolves
-at view time through the [shared git-head
-lookup](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts) the session
-location line rides — for local refs only, suppressed while the wire's own
-gitBranch answers, and failing soft to no row. Their category choices use the
-same per-session persistence without changing another category's disclosure or
-scroll intent.
+accounting, subscriptions and reconnect recovery. About uses the selected
+session's existing activity counts (subtree for agents, session for jobs and
+watches) and its own navigation task summary. About and Links add no collection
+demand or cache of their own. About and the hover use the same
+[Git lookup](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts) to show a
+running local checkout's current branch when its repository still matches.
+Neither surface probes another host's working directory. The hover also skips
+the lookup for an offline row. Overview's category choices use the same
+per-session persistence without changing another category's disclosure or scroll intent.
 
 The composer names its receiving conversation even when a child or output pane
 has focus. Job rows and output tabs use the job description when present, and

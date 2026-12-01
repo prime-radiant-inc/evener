@@ -37,7 +37,11 @@ func seedPastMetadataSession(t *testing.T, id string) (hubcore.WebConfig, string
 		ProfileID: "anthropic",
 		Model:     "claude-sonnet-4-5",
 		Manager:   true,
-		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/work/meta-preview"},
+		EnvInfo: schema.EnvironmentInfo{
+			WorkingDir:   "/work/meta-preview",
+			GitBranch:    "work/metadata",
+			GitOriginURL: "https://builder@git.example/team/widgets.git?view=internal#checkout",
+		},
 		CreatedAt: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC),
 	}); err != nil {
 		t.Fatal(err)
@@ -65,6 +69,16 @@ func seedPastMetadataSession(t *testing.T, id string) (hubcore.WebConfig, string
 		t.Fatal(err)
 	}
 	return hubcore.WebConfig{Past: past}, path
+}
+
+func checkMetadataSessionGit(t *testing.T, thread appwire.Thread) {
+	t.Helper()
+	if thread.GitInfo == nil {
+		t.Fatal("thread read omitted the recorded Git identity")
+	}
+	if thread.GitInfo.Branch != "work/metadata" || thread.GitInfo.OriginURL != "https://git.example/team/widgets.git" {
+		t.Error("thread read did not return the recorded branch and sanitized origin")
+	}
 }
 
 func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
@@ -151,9 +165,11 @@ func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
 	if _, err := subClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := subClient.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, Subscribe: true}); err != nil {
+	subscribed, err := subClient.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, Subscribe: true})
+	if err != nil {
 		t.Fatalf("subscribed ThreadRead: %v", err)
 	}
+	checkMetadataSessionGit(t, subscribed.Thread)
 	if got := hub.SubscriberCount(ref); got != 1 {
 		t.Fatalf("hub subscribers after subscribe = %d, want 1", got)
 	}
@@ -371,6 +387,7 @@ func TestHubRPCThreadMetadataReadSavedAndValidation(t *testing.T) {
 	if saved.Thread.ID != id || saved.Thread.CWD != "/work/meta-preview" {
 		t.Fatalf("saved thread = %+v, want id %q cwd /work/meta-preview", saved.Thread, id)
 	}
+	checkMetadataSessionGit(t, saved.Thread)
 	if len(saved.Thread.Turns) != 0 || saved.Thread.Evener.Diagnostics != nil {
 		t.Fatalf("saved metadata read leaked turns (%d) or diagnostics (%+v)", len(saved.Thread.Turns), saved.Thread.Evener.Diagnostics)
 	}
@@ -551,6 +568,7 @@ func TestHubRPCThreadMetadataReadRemotePeerSkipsRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	daemon.ReplaceAppIdentity(identity.WithBootGeneration("11"), nil)
+	daemon.SetWorkingDir("/work/meta-preview")
 
 	daemonSrv := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	defer daemonSrv.Close()
@@ -614,6 +632,7 @@ func TestHubRPCThreadMetadataReadRemotePeerSkipsRelay(t *testing.T) {
 	if resp.Thread.Evener.Ref != controllerRef {
 		t.Fatalf("translated ref = %q, want %q", resp.Thread.Evener.Ref, controllerRef)
 	}
+	checkMetadataSessionGit(t, resp.Thread)
 	if len(resp.Thread.Turns) != 0 || len(resp.Overlay) != 0 || resp.Thread.Evener.Diagnostics != nil {
 		t.Fatalf("leaked turns (%d), overlay (%d), or diagnostics (%+v)", len(resp.Thread.Turns), len(resp.Overlay), resp.Thread.Evener.Diagnostics)
 	}
@@ -628,5 +647,16 @@ func TestHubRPCThreadMetadataReadRemotePeerSkipsRelay(t *testing.T) {
 	}
 	if got := daemon.AppServer().SubscriberCount(peerLocalRef); got != 0 {
 		t.Fatalf("daemon subscribers = %d, want 0", got)
+	}
+	// The daemon has moved before its next metadata save. The old checkout
+	// must not lend its identity to the new one.
+	const movedCWD = "/work/another-checkout"
+	daemon.SetWorkingDir(movedCWD)
+	var moved appwire.ThreadReadResponse
+	if err := ctrlClient.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: controllerRef}, &moved); err != nil {
+		t.Fatal(err)
+	}
+	if moved.Thread.CWD != movedCWD || moved.Thread.GitInfo != nil {
+		t.Fatal("the remote read did not keep the new checkout separate from the saved one")
 	}
 }

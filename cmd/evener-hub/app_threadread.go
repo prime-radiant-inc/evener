@@ -1247,6 +1247,10 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	if live.CWD == "" {
 		live.CWD = past.CWD
 	}
+	// A daemon can move to another worktree before its next metadata save.
+	if live.GitInfo == nil && live.CWD == past.CWD {
+		live.GitInfo = past.GitInfo
+	}
 	if live.Source == "" {
 		live.Source = past.Source
 	}
@@ -1928,6 +1932,10 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	thread, err := pastEntryThreadForList(ctx, cfg, entry)
 	if err != nil {
 		return appwire.Thread{}, err
+	}
+	branch, origin := entry.Meta.EnvInfo.GitBranch, sanitizeGitRemote(entry.Meta.EnvInfo.GitOriginURL)
+	if branch != "" || origin != "" {
+		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}
 	}
 	if projection.tasks {
 		thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, entry.Meta.ID)
