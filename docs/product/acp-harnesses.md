@@ -127,6 +127,8 @@ In AppWire, ask the selected host for `evener/harnesses/list`. In `thread/start`
 
 Foreign threads support text turns, observed text and tool activity, Stop, and permission choices the harness actually offers. Closing a client never grants permission. Native goals, steering, jobs, delegates, Evener tools, and file attachments are outside this contract. Evener does not implement ACP client filesystem, terminal, or credential callbacks for the harness.
 
+Once the worker accepts Stop, it carries out the request even if the client disconnects. Retrying that Stop cannot cancel a later turn. If the harness will not stop, the worker retires it and records that the outcome is unknown.
+
 Long assistant replies are saved in segments. Tool fields larger than 256 KiB are shown as previews or marked as omitted; the harness still receives its original inputs and results. Once a completed tool is saved, it no longer counts against the buffer. If an unfinished tool holds up history, the worker can retain up to 128 tool calls and 384 rows while it waits. Crossing either limit interrupts the harness and preserves the history already written.
 
 The detached owner can keep running while a hub reconnects. You can read a saved thread on the web or phone without starting the harness. Choose **Reconnect harness** to continue. Reconnecting does not send a parked prompt. Send returns only when the owner can accept a new turn.
