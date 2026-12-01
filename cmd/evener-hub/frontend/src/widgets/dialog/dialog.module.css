@@ -192,3 +192,21 @@
     max-height: calc(100dvh - var(--dialog-vertical-gutters, var(--space-8)));
   }
 }
+
+/* Under iOS black-translucent standalone mode (notably Duo inner portrait,
+ * 669x951), fixed inset: 0 can stop at documentElement.clientHeight (869px)
+ * while the standalone shell spans 100dvh (951px). Matching the shell's 100dvh
+ * height keeps modal backdrops and anchored bottom sheets flush with the
+ * physical bottom edge while leaving browser-tab inset: 0 unchanged. */
+@media (display-mode: standalone) {
+  .scrim {
+    bottom: auto;
+    height: 100vh;
+  }
+
+  @supports (height: 100dvh) {
+    .scrim {
+      height: 100dvh;
+    }
+  }
+}

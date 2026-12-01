@@ -491,6 +491,96 @@ func TestDeployWiringPrefersDeployBinary(t *testing.T) {
 	if err := dw.buildBinary(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
 		t.Fatalf("constructed BuildBinary: %v", err)
 	}
+	// artifactTarget reads the current file on disk rather than freezing
+	// startup GOOS/GOARCH, so replacing --deploy-binary updates Plan live.
+	swappable := filepath.Join(t.TempDir(), "evener")
+	if err := os.WriteFile(swappable, []byte("not-a-go-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	swapDW := hubOptions{deployBinary: swappable}.deployWiring()
+	if swapDW.artifactTarget == nil {
+		t.Fatal("deployWiring left artifactTarget nil for explicit -deploy-binary")
+	}
+	if gotOS, gotArch := swapDW.artifactTarget(); gotOS != "" || gotArch != "" {
+		t.Fatalf("artifactTarget(before swap) = (%q, %q), want empty", gotOS, gotArch)
+	}
+	realBytes, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(swappable, realBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if gotOS, gotArch := swapDW.artifactTarget(); gotOS != runtime.GOOS || gotArch != runtime.GOARCH {
+		t.Fatalf("artifactTarget(after swap) = (%q, %q), want (%q, %q)", gotOS, gotArch, runtime.GOOS, runtime.GOARCH)
+	}
+}
+
+func TestOwnExecutableDriftChecksStagedArtifactNotRepointedLaunchSymlink(t *testing.T) {
+	dir := t.TempDir()
+	origBytes, err := os.ReadFile(evenerArtifact(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origBin := filepath.Join(dir, "evener-v1")
+	if err := os.WriteFile(origBin, origBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stagedBin := filepath.Join(dir, "evener-v2")
+	if err := os.WriteFile(stagedBin, append(append([]byte(nil), origBytes...), []byte("\n# staged")...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launchLink := filepath.Join(dir, "evener")
+	if err := os.Symlink(origBin, launchLink); err != nil {
+		t.Fatal(err)
+	}
+
+	origEntrypoint := hubLaunchEntrypoint
+	origDigest := hubLaunchBinarySHA256
+	t.Cleanup(func() {
+		hubLaunchEntrypoint = origEntrypoint
+		hubLaunchBinarySHA256 = origDigest
+	})
+	hubLaunchEntrypoint = launchLink
+	digest, err := launchBinaryDigest(launchLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubLaunchBinarySHA256 = digest
+
+	// defaultDeployBinary resolves the canonical artifact path at startup.
+	canonicalOrig, err := filepath.EvalSymlinks(launchLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dw := hubOptions{deployBinary: canonicalOrig, deployDefault: true}.deployWiring()
+	if dw.ownExecutableDrifted == nil {
+		t.Fatal("deployWiring left ownExecutableDrifted nil for own-executable default")
+	}
+
+	// Repoint launch symlink to stagedBin while retaining origBin untouched:
+	// launch-entrypoint drift is true (for restart diagnostics), while the
+	// canonical push artifact has not drifted and can still be staged safely.
+	if err := os.Remove(launchLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(stagedBin, launchLink); err != nil {
+		t.Fatal(err)
+	}
+	if !controllerLaunchDrift() {
+		t.Fatal("controllerLaunchDrift() = false after repointing launch symlink, want true for restart diagnostics")
+	}
+	if dw.ownExecutableDrifted() {
+		t.Fatal("ownExecutableDrifted() = true after repointing launch symlink while canonical push artifact stayed intact, want false")
+	}
+
+	// Overwriting the canonical push artifact itself flips ownExecutableDrifted to true.
+	if err := os.WriteFile(canonicalOrig, append(append([]byte(nil), origBytes...), []byte("\n# replaced")...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !dw.ownExecutableDrifted() {
+		t.Fatal("ownExecutableDrifted() = false after overwriting canonical push artifact, want true")
+	}
 }
 
 // TestDeployWiringUsesBuildSourceWhenNoBinary pins the fallback leg: with only

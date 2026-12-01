@@ -244,6 +244,16 @@ type hostManagerConfig struct {
 	checkChannelTip func(ctx context.Context, channel string) (string, error)
 	// deployDisabled reports whether deploying is turned off (--no-deploy).
 	deployDisabled func() bool
+	// pushesOwnExecutable reports whether direct pushes deploy this controller's
+	// own running binary (whose on-disk drift blocks push plans).
+	pushesOwnExecutable func() bool
+	// hasExplicitSource reports whether an operator pinned -deploy-binary or
+	// -build-source, so a target mismatch refuses terminally instead of falling
+	// back to a published channel.
+	hasExplicitSource func() bool
+	// controllerRestartPending reports whether this controller's executable
+	// changed on disk since startup. Nil disables the plan-time drift check.
+	controllerRestartPending func() bool
 	// restartDropTimeout bounds both the evener/hub/restart RPC and waiting for
 	// the attached channel to drop afterwards; zero uses hubRestartDropTimeout.
 	restartDropTimeout time.Duration
@@ -445,7 +455,7 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		m.cfg.checkInstalledProtocol = manager.CheckInstalledProtocol
 		m.cfg.validateEndpointConfig = manager.ValidateEndpointConfig
 		m.cfg.isServiceManaged = manager.HostServiceManaged
-		m.cfg.willPush = manager.WillPush
+		m.cfg.willPush = manager.CanPushTarget
 		m.cfg.resolveRemotePath = manager.ResolveRemotePath
 		m.cfg.markInPlaceDispatched = manager.MarkInPlaceRestartDispatched
 		m.cfg.clearPendingRestart = manager.ClearPendingRestartForOperation
@@ -474,6 +484,11 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		// restart's probe source. PreflightIfAttached never dials.
 		m.cfg.attachedFacts = manager.PreflightIfAttached
 		m.cfg.deployDisabled = manager.DeployDisabled
+		m.cfg.pushesOwnExecutable = manager.PushesOwnExecutable
+		m.cfg.hasExplicitSource = manager.HasExplicitDeploySource
+		m.cfg.controllerRestartPending = manager.OwnExecutableDrifted
+	} else {
+		m.cfg.controllerRestartPending = controllerLaunchDrift
 	}
 	m.cfg.checkChannelTip = func(ctx context.Context, channel string) (string, error) {
 		result, err := selfupdate.Check(ctx, selfupdate.CheckOptions{Channel: channel, CurrentSHA: buildinfo.GitSHA})

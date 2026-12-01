@@ -89,6 +89,35 @@
   flex: none;
 }
 
+/* Mobile Overview fills from top: 0 of the viewport; reserve the top safe-area
+ * inset so Hide Overview clears translucent standalone status bars while the
+ * header surface paints behind them. */
+.sidebarMobile .head {
+  padding-top: calc(var(--space-2) + env(safe-area-inset-top, 0px));
+}
+
+@media (display-mode: standalone) {
+  .mobilePortal {
+    bottom: auto;
+    height: 100vh;
+  }
+
+  .mobileSurface {
+    bottom: auto;
+    height: calc(100vh - var(--keyboard-inset, 0px));
+  }
+
+  @supports (height: 100dvh) {
+    .mobilePortal {
+      height: 100dvh;
+    }
+
+    .mobileSurface {
+      height: calc(100dvh - var(--keyboard-inset, 0px));
+    }
+  }
+}
+
 /* Desktop Overview keeps Hide Overview in a dedicated single chrome row whose
  * padding matches PaneScaffold's header, so the top divider stays aligned even
  * when the breadcrumb row below wraps to multiple lines. */

@@ -10,8 +10,10 @@
 // value the check recorded, then reloads so the SPA bundle matches the
 // backend. Fetch failures while polling are the expected mid-restart state.
 //
-// Like settingsOverview.ts, this store reads connectionStore's current
-// client at call time and holds no subscription of its own.
+// This store reads connectionStore's current client at call time and subscribes
+// to connection readiness solely to reconcile a dropped `evener/upgrade`
+// response (`installReconcile`) once the WebSocket reconnects — one shared
+// owner for both Settings -> Hub -> Updates and Settings -> Hosts.
 
 import {
   createHubUpdateController,
@@ -24,7 +26,7 @@ import {
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { reloadPage } from "../shell/pageReload";
-import { connectedClientPort } from "./connection";
+import { connectedClientPort, connectionStore, readyConnectionTransition } from "./connection";
 
 export type { UpdateChannel } from "@evener/appwire-client";
 export { APPLY_TIMEOUT_MS } from "@evener/appwire-client";
@@ -33,7 +35,7 @@ export const RESTART_POLL_MS = 1000;
 export const RESTART_TIMEOUT_MS = 30_000;
 
 export interface HubUpdateStoreState extends HubUpdateState {
-  setChannel(channel: UpdateChannel): void;
+  setChannel(channel: UpdateChannel | null): void;
   runCheck(): Promise<void>;
   install(): Promise<void>;
   installAndRestart(): Promise<void>;
@@ -124,6 +126,28 @@ function createController(): HubUpdateController {
 }
 
 controller = createController();
+
+// Reconcile a dropped `evener/upgrade` response once the connection becomes
+// ready (including a replaced client) or immediately if a ready socket sees
+// installReconcile rise, regardless of which settings section is mounted.
+function reconcileInstallIfReady(): void {
+  const state = hubUpdateStore.getState();
+  if (connectionStore.getState().state === "ready" && state.installReconcile && !state.checking) {
+    void state.runCheck();
+  }
+}
+
+connectionStore.subscribe((state, previous) => {
+  if (readyConnectionTransition(state, previous)) {
+    reconcileInstallIfReady();
+  }
+});
+
+hubUpdateStore.subscribe((state, previous) => {
+  if (state.installReconcile && !previous.installReconcile) {
+    reconcileInstallIfReady();
+  }
+});
 
 export function useHubUpdateStore(): HubUpdateStoreState;
 export function useHubUpdateStore<T>(selector: (state: HubUpdateStoreState) => T): T;

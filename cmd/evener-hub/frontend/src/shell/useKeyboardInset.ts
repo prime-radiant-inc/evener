@@ -6,7 +6,7 @@
 // and this hook reports 0px. When the layout viewport stays full height, this
 // hook mirrors the occluded bottom strip into --keyboard-inset so the mobile
 // .shell rule spends it as padding-bottom.
-import { useEffect } from "react";
+import { type RefObject, useEffect } from "react";
 
 const VAR_NAME = "--keyboard-inset";
 
@@ -37,18 +37,25 @@ export function keyboardInset(
 }
 
 /**
- * Layout viewport height in CSS pixels. Fixed elements (`position: fixed;
- * inset: 0`) resolve against `documentElement.clientHeight`, whereas
- * `window.innerHeight` can stay at the pre-keyboard height under
- * `interactive-widget=resizes-content` and double-count the keyboard inset.
- * Falls back to `window.innerHeight` when `clientHeight` is 0 (unstyled jsdom).
+ * Layout viewport height in CSS pixels. When a fixed shell element is passed
+ * (e.g. a standalone 100dvh mobile shell under iOS black-translucent mode,
+ * where `documentElement.clientHeight` can stay at `100svh` while the shell
+ * spans `100dvh`), its border-box height is the exact box `--keyboard-inset`
+ * pads. Otherwise falls back to `documentElement.clientHeight` (which shrinks
+ * under `interactive-widget=resizes-content` even when `window.innerHeight`
+ * stays stale), and finally `window.innerHeight` when `clientHeight` is 0
+ * (unstyled jsdom).
  */
-function layoutViewportHeight(root: HTMLElement): number {
+function layoutViewportHeight(root: HTMLElement, shell?: HTMLElement | null): number {
+  if (shell) {
+    const shellHeight = shell.getBoundingClientRect().height;
+    if (shellHeight > 0) return shellHeight;
+  }
   const height = root.clientHeight;
   return height > 0 ? height : window.innerHeight;
 }
 
-export function useKeyboardInset(): void {
+export function useKeyboardInset(shellRef?: RefObject<HTMLElement | null>): void {
   useEffect(() => {
     const vv = window.visualViewport;
     // Guard covers both null (stubbed) and undefined (jsdom, old browsers).
@@ -57,9 +64,9 @@ export function useKeyboardInset(): void {
     let lastValue: string | null = null;
     const apply = (): void => {
       // Scroll events fire per-frame with an almost-always-unchanged value;
-      // skip the clientHeight layout read while pinch-zoomed and only write on
+      // skip the layout read while pinch-zoomed and only write on
       // a real change so redundant events earn no style recalc.
-      const inset = isPinchZoomed(vv) ? 0 : keyboardInset(vv, layoutViewportHeight(root));
+      const inset = isPinchZoomed(vv) ? 0 : keyboardInset(vv, layoutViewportHeight(root, shellRef?.current));
       const next = `${inset}px`;
       if (next === lastValue) return;
       lastValue = next;
@@ -77,5 +84,5 @@ export function useKeyboardInset(): void {
       window.removeEventListener("resize", apply);
       root.style.removeProperty(VAR_NAME);
     };
-  }, []);
+  }, [shellRef]);
 }

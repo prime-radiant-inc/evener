@@ -93,10 +93,6 @@ const COMPOSER_SEND_STATES = [
   { theme: "dark", fontSize: "xl" },
   { theme: "light", fontSize: "xl" },
 ];
-const NARROW_DESKTOP_SEND_GEOMETRY = {
-  m: { width: 70.890625, height: 24 },
-  xl: { width: 81.53125, height: 24 },
-};
 
 // The unbooted-page seam (see navigateTo in browserGuardCdp.mjs): a network
 // change can kill the dev-server module burst mid-boot while the page still
@@ -382,6 +378,9 @@ async function measureComposerSend(cdpEndpoint, url, width) {
               ? [...button.querySelectorAll('span')].find((candidate) => candidate.textContent?.trim() === 'Send')
               : null;
             const box = button?.getBoundingClientRect();
+            const iconBox = button?.querySelector('svg')?.getBoundingClientRect();
+            const labelBox = label?.getBoundingClientRect();
+            const style = button && getComputedStyle(button);
             return {
               theme: ${JSON.stringify(state.theme)},
               fontSize: ${JSON.stringify(state.fontSize)},
@@ -391,6 +390,9 @@ async function measureComposerSend(cdpEndpoint, url, width) {
               width: box?.width ?? null,
               height: box?.height ?? null,
               labelDisplay: label ? getComputedStyle(label).display : null,
+              leftPadding: iconBox && box ? iconBox.left - box.left - parseFloat(style.borderLeftWidth) : null,
+              rightPadding: labelBox && box ? box.right - labelBox.right - parseFloat(style.borderRightWidth) : null,
+              iconLabelGap: labelBox && iconBox ? labelBox.left - iconBox.right : null,
             };
           })()`,
         ),
@@ -2230,18 +2232,15 @@ async function main() {
         ) {
           sendFailures.push(`${label} Send is ${measurement.width}x${measurement.height}px, expected at least 44x44px`);
         }
-        if (width === 900) {
-          const expected = NARROW_DESKTOP_SEND_GEOMETRY[measurement.fontSize];
-          if (
-            !expected ||
-            !nearlyEqual(measurement.width, expected.width) ||
-            !nearlyEqual(measurement.height, expected.height)
-          ) {
-            sendFailures.push(
-              `${label} narrow desktop Send is ${measurement.width}x${measurement.height}px, ` +
-                `expected ${expected?.width ?? "unknown"}x${expected?.height ?? "unknown"}px`,
-            );
+        if (!shouldCollapseLabel) {
+          for (const spacing of ["leftPadding", "rightPadding", "iconLabelGap"]) {
+            if (!(measurement[spacing] >= 8 - GEOMETRY_TOLERANCE)) {
+              sendFailures.push(`${label} Send ${spacing}=${measurement[spacing]}px, expected at least 8px`);
+            }
           }
+        }
+        if (width === 900 && !nearlyEqual(measurement.height, 24)) {
+          sendFailures.push(`${label} narrow desktop Send is ${measurement.height}px tall, expected 24px`);
         }
       }
       if (sendFailures.length > 0) {

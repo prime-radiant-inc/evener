@@ -29,8 +29,17 @@ action strip.
 
 ## Home Screen and Safari
 
-A hub added to the Home Screen rotates on both displays. The installed workspace
-subtracts the horizontal safe-area insets before choosing its layout. When iOS
+A hub added to the Home Screen rotates on both displays and opts into iOS's
+`black-translucent` standalone status bar (`index.html`), keeping
+`manifest.webmanifest` on `display: "standalone"` so Android and desktop PWAs
+stay unchanged. In inner landscape, WebKit gives the workspace the full screen
+height (`safe-area-inset-top: 0px`) with no unused top band above the header; in
+inner portrait, the standalone mobile shell sizes to `100dvh` so the composer
+stays flush with the bottom edge while the header and Board extend seamlessly
+behind the top-right status cluster via `env(safe-area-inset-top)` and
+`useKeyboardInset` measures against the rendered mobile shell height. The
+installed workspace subtracts the horizontal safe-area insets before choosing
+its layout. When iOS
 leaves one side wide enough for touch controls, a shared bottom-anchored
 `EdgeGutterRail` moves `Sessions`/`Board` (bottom-most), `Overview`, `Search`
 (opening the command palette across Welcome, workspace, and conversation

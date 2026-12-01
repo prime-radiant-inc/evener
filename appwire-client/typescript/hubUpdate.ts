@@ -84,7 +84,7 @@ export interface HubUpdatePorts {
 export interface HubUpdateController {
   getState(): HubUpdateState;
   subscribe(listener: () => void): () => void;
-  setChannel(channel: UpdateChannel): void;
+  setChannel(channel: UpdateChannel | null): void;
   runCheck(): Promise<void>;
   install(): Promise<void>;
   installAndRestart(): Promise<void>;

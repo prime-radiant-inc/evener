@@ -120,6 +120,40 @@ describe("useKeyboardInset", () => {
     unmount();
   });
 
+  test("measures the rendered mobile shell height when 100dvh exceeds documentElement.clientHeight in standalone black-translucent portrait", () => {
+    const vv = installVisualViewport();
+    setInnerHeight(951);
+    setClientHeight(869);
+    vv.height = 951;
+    const shell = document.createElement("div");
+    let shellHeight = 951;
+    vi.spyOn(shell, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 669, shellHeight));
+    const shellRef = { current: shell };
+
+    const { rerender, unmount } = renderHook(({ ref }: { ref: typeof shellRef | undefined }) => useKeyboardInset(ref), {
+      initialProps: { ref: shellRef as typeof shellRef | undefined },
+    });
+    expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("0px");
+
+    // Keyboard opens without shrinking 100dvh: occluded height is 951 - 600 = 351px.
+    vv.height = 600;
+    vv.fire("resize");
+    expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("351px");
+
+    // On engines where interactive-widget=resizes-content shrinks 100dvh alongside
+    // visualViewport while window.innerHeight stays stale, inset settles back to 0px.
+    shellHeight = 600;
+    window.dispatchEvent(new Event("resize"));
+    expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("0px");
+
+    // When the caller omits the ref (desktop shell), fall back to clientHeight.
+    shellHeight = 951;
+    rerender({ ref: undefined });
+    expect(document.documentElement.style.getPropertyValue("--keyboard-inset")).toBe("269px");
+
+    unmount();
+  });
+
   test("unmount removes the variable and every listener it added", () => {
     const vv = installVisualViewport();
     setInnerHeight(768);

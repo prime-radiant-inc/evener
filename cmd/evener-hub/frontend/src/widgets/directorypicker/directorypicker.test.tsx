@@ -624,3 +624,21 @@ test("the chooser draws its navigation glyphs with the shared chevron and disclo
   await user.click(summary);
   expect(within(details).getAllByRole("button")).toHaveLength(2);
 });
+
+test("standalone mobile directory picker insets top, side gutters, and keyboard clearance inside the 100dvh scrim", () => {
+  const css = readModuleCss(import.meta.url, "directorypicker.module.css");
+  const mobileBlock = css.match(/@media \(max-width: 899px\) \{([\s\S]*?)\n\}/);
+  expect(mobileBlock?.[1]).toMatch(
+    /\.panel\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0 0 var\(--keyboard-inset, 0px\);/,
+  );
+
+  const standaloneBlock = css.match(/@media \(max-width: 899px\) and \(display-mode: standalone\) \{([\s\S]*?)\n\}/);
+  expect(standaloneBlock).not.toBeNull();
+  const panelRule = standaloneBlock![1]!.match(/\.panel\s*\{([^}]*)\}/)?.[1] ?? "";
+  expect(panelRule).toContain("position: absolute;");
+  expect(panelRule).toContain("env(safe-area-inset-top, 0px)");
+  expect(panelRule).toContain("var(--home-safe-right, 0px)");
+  expect(panelRule).toContain("var(--keyboard-inset, 0px)");
+  expect(panelRule).toContain("var(--home-safe-left, 0px)");
+  expect(panelRule).toContain("width: auto;");
+});

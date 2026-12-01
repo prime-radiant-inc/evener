@@ -308,7 +308,6 @@ export function HubUpdates() {
   const checkError = useHubUpdateStore((s) => s.checkError);
   const installing = useHubUpdateStore((s) => s.installing);
   const installError = useHubUpdateStore((s) => s.installError);
-  const installReconcile = useHubUpdateStore((s) => s.installReconcile);
   const applying = useHubUpdateStore((s) => s.applying);
   const applyError = useHubUpdateStore((s) => s.applyError);
   const restarting = useHubUpdateStore((s) => s.restarting);
@@ -318,10 +317,9 @@ export function HubUpdates() {
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const toasts = useToasts();
   const manualCheckRef = useRef(false);
-  const prevCheckTrigger = useRef<{ channel: UpdateChannel | null; ready: boolean; reconcile: boolean }>({
+  const prevCheckTrigger = useRef<{ channel: UpdateChannel | null; ready: boolean }>({
     channel: null,
     ready: false,
-    reconcile: false,
   });
   const announcedErrors = useRef({
     check: null as string | null,
@@ -343,21 +341,18 @@ export function HubUpdates() {
     }
   }, [channel, seededChannel]);
 
-  // Run one update check whenever the selected channel changes, the socket
-  // transitions to ready, or a lost install asks to reconcile on a ready
-  // socket — collapsing reconnect + reconcile into a single request.
+  // Run one update check whenever the selected channel changes or the socket
+  // transitions to ready; dropped-install reconciliation is owned by
+  // hubUpdateStore itself so every surface shares one check.
   useEffect(() => {
     const ready = connectionState === "ready";
     const prev = prevCheckTrigger.current;
     const channelChanged = channel !== prev.channel;
     const becameReady = ready && !prev.ready;
-    const needsReconcile = installReconcile && !prev.reconcile;
-    prevCheckTrigger.current = { channel, ready, reconcile: installReconcile };
-    const shouldCheck =
-      ready &&
-      ((channel !== null && (channelChanged || becameReady)) || (installReconcile && (becameReady || needsReconcile)));
-    if (shouldCheck) void hubUpdateStore.getState().runCheck();
-  }, [channel, connectionState, installReconcile]);
+    prevCheckTrigger.current = { channel, ready };
+    const shouldCheck = ready && channel !== null && (channelChanged || becameReady);
+    if (shouldCheck && !hubUpdateStore.getState().checking) void hubUpdateStore.getState().runCheck();
+  }, [channel, connectionState]);
 
   // Track check settlement time and inform manual re-checks that find no update.
   useEffect(() => {

@@ -1687,6 +1687,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `code` | string |  |  |
 | `summary` | string |  |  |
 | `detail` | string | yes |  |
+| `heal` | \*[appwire.HostHealAction](#hosthealaction) | yes |  |
 
 
 ### `HostEntry`
@@ -1706,6 +1707,14 @@ Underlying Go kind: `struct` (no struct fields).
 ### `HostForwardedResult`
 
 Underlying Go kind: `struct` (no struct fields).
+
+
+### `HostHealAction`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `kind` | string |  |  |
+| `targetPath` | string | yes |  |
 
 
 ### `HostListResponse`
@@ -1836,6 +1845,7 @@ Underlying Go kind: `string` (no struct fields).
 | `staleFacts` | [appwire.HostPlanStaleFacts](#hostplanstalefacts) |  |  |
 | `terminal` | bool |  |  |
 | `remnantId` | string | yes |  |
+| `diagnostic` | \*[appwire.HostDiagnostic](#hostdiagnostic) | yes |  |
 
 
 ### `HostPlanParams`
