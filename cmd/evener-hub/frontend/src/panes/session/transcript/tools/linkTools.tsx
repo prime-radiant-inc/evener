@@ -10,18 +10,23 @@
 // label (the Notes panel's anti-phishing rule), web URLs are real anchors, and
 // file URLs get the same in-app open-beside control the Notes panel offers.
 // The link row is a mutation, so it folds into a run as consequential.
+//
+// A rejected call (the daemon refuses file URLs with fragments, say) paints
+// the generic arguments and result instead: an entry the server did not accept
+// must not read as a stored link, nor offer an anchor or the open-beside
+// control for the path it rejected.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { parseArgs, prettyJSON, str } from "@evener/appwire-client";
+import { hasItemFailure, parseArgs, str } from "@evener/appwire-client";
 import { fileURLToPath } from "@evener/appwire-client/docContent";
 import { CodeBlock } from "../../../../widgets";
 import { isWebHref } from "../../../../widgets/contextcard";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { FileOpenBesideButton } from "../fileOpenBeside";
-import { defaultToolBody, registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
+import { defaultToolBody, defaultToolBodyTexts, registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import { WriteFileBody } from "./bodies";
 import styles from "./linktools.module.css";
-import { Field, intentTextOf, leftoverArgs, rawArgsText, weakMemo } from "./toolFields";
+import { Field, intentTextOf, leftoverArgs } from "./toolFields";
 
 const CLASS = {
   body: requireClass(styles.body, "linktools.module.css", "body"),
@@ -60,73 +65,61 @@ function entryFromArgs(args: Record<string, unknown>): SessionURLEntry | undefin
   return { url, label: nonblank(str(args, "label")) };
 }
 
-function entryFor(item: ItemModel): SessionURLEntry | undefined {
-  return entryFromState(item.raw) ?? entryFromArgs(parseArgs(item.argumentsJSON));
+function entryFor(item: ItemModel, args: Record<string, unknown>): SessionURLEntry | undefined {
+  return entryFromState(item.raw) ?? entryFromArgs(args);
 }
 
-function consumedArgs(args: Record<string, unknown>, keys: readonly string[]): Set<string> {
-  const consumed = new Set(keys);
-  // The intent key is consumed whether its value rides the row or the Intent
-  // field; a wrong-typed (non-string) intent stays unconsumed so it surfaces
-  // in the additional-arguments block.
-  if (str(args, "intent") !== undefined) consumed.add("intent");
-  return consumed;
+// A string-typed intent is consumed whether it rides the row's intent line,
+// the Intent field, or neither; a wrong-typed one stays in the leftover block
+// so a type mismatch is never hidden.
+function consumed(keys: readonly string[], args: Record<string, unknown>): Set<string> {
+  const into = new Set(keys);
+  if (str(args, "intent") !== undefined) into.add("intent");
+  return into;
 }
 
 interface LinkParts {
+  entry: SessionURLEntry | undefined;
+  id: string | undefined;
   intentText: string | undefined;
   leftovers: Record<string, unknown>;
-  rawArgs: string | undefined;
 }
 
-function linkParts(item: ItemModel, keys: readonly string[]): LinkParts {
+function partsFor(item: ItemModel, idKeys: readonly string[]): LinkParts {
   const args = parseArgs(item.argumentsJSON);
+  const rawId = isRecord(item.raw) ? nonblank(str(item.raw, "id")) : undefined;
   return {
+    entry: entryFor(item, args),
+    id: rawId ?? nonblank(str(args, "id")),
     intentText: intentTextOf(item, str(args, "intent")),
-    leftovers: leftoverArgs(args, consumedArgs(args, keys)),
-    rawArgs: rawArgsText(item.argumentsJSON, args),
+    leftovers: leftoverArgs(args, consumed(idKeys, args)),
   };
 }
 
-// The generic fallback body (a malformed call) paints the arguments and the
-// output dump, so Find is told about those instead of the fields the custom
-// body would have shown.
-function genericBodyTexts(item: ItemModel): string[] {
-  const texts: string[] = [];
-  const output = item.output ?? "";
-  if (output !== "") texts.push(prettyJSON(output) ?? output);
-  const args = parseArgs(item.argumentsJSON);
-  texts.push(
-    Object.keys(args).length > 0 ? JSON.stringify(args, null, 2) : (rawArgsText(item.argumentsJSON, args) ?? ""),
-  );
-  return texts.filter((text) => text !== "");
-}
-
-// The custom body's own texts: the fields it paints whole, a differing intent,
-// and the additional-arguments block.
-function fieldBodyTexts(parts: LinkParts, fields: readonly (string | undefined)[]): string[] {
-  const texts = fields.filter((text): text is string => text !== undefined && text !== "");
-  if (Object.keys(parts.leftovers).length > 0) texts.push(JSON.stringify(parts.leftovers, null, 2));
-  return texts;
-}
-
-const addEntry = weakMemo((item: ItemModel) => entryFor(item));
-const addArguments = weakMemo((item: ItemModel) => linkParts(item, ["url", "label"]));
-
-function AdditionalArguments({ leftovers }: { leftovers: Record<string, unknown> }) {
+function FieldTexts({ parts }: { parts: LinkParts }) {
   return (
-    <section aria-label="Additional arguments">
-      <CodeBlock text={JSON.stringify(leftovers, null, 2)} copyLabel="Copy arguments" fold={false} />
-    </section>
+    <>
+      {parts.intentText !== undefined && (
+        <Field label="Intent" section="intent">
+          {parts.intentText}
+        </Field>
+      )}
+      {Object.keys(parts.leftovers).length > 0 && (
+        <section aria-label="Additional arguments">
+          <CodeBlock text={JSON.stringify(parts.leftovers, null, 2)} copyLabel="Copy arguments" fold={false} />
+        </section>
+      )}
+    </>
   );
 }
 
-function AddLinkBody({ item, live, sessionRef, cwd }: ToolRenderProps) {
-  const entry = addEntry(item);
-  // No URL anywhere (a malformed call): keep the generic arguments and result
-  // so the body is never emptier than the default renderer.
-  if (entry === undefined) return defaultToolBody({ item, live });
-  const { intentText, leftovers } = addArguments(item);
+function AddLinkBody(props: ToolRenderProps) {
+  const { item, sessionRef, cwd } = props;
+  const parts = partsFor(item, ["url", "label"]);
+  const entry = parts.entry;
+  // No URL anywhere, or a rejected one: the generic body keeps the evidence,
+  // and a rejected entry offers no anchor and no file action.
+  if (entry === undefined || hasItemFailure(item)) return defaultToolBody(props);
   const filePath = fileURLToPath(entry.url);
 
   return (
@@ -145,57 +138,50 @@ function AddLinkBody({ item, live, sessionRef, cwd }: ToolRenderProps) {
         )}
         {entry.id !== undefined && <span className={CLASS.id}>id: {entry.id}</span>}
       </div>
-      {intentText !== undefined && (
-        <Field label="Intent" section="intent">
-          {intentText}
-        </Field>
-      )}
-      {Object.keys(leftovers).length > 0 && <AdditionalArguments leftovers={leftovers} />}
+      <FieldTexts parts={parts} />
     </div>
   );
 }
 
+// What the body paints beyond the error line, in the same texts: the link's
+// own fields and the leftover block. A call that falls back to the generic
+// body defers to the generic body's own texts.
 function addBodyTexts(item: ItemModel): readonly string[] {
-  const entry = addEntry(item);
-  if (entry === undefined) return genericBodyTexts(item);
-  const parts = addArguments(item);
-  return fieldBodyTexts(parts, [entry.label, entry.url, entry.id, parts.intentText]);
+  const parts = partsFor(item, ["url", "label"]);
+  if (parts.entry === undefined || hasItemFailure(item)) return defaultToolBodyTexts(item);
+  return fieldsAndLeftovers(parts, [parts.entry.label, parts.entry.url, parts.entry.id]);
 }
 
-const removeId = weakMemo((item: ItemModel) => {
-  const rawId = isRecord(item.raw) ? nonblank(str(item.raw, "id")) : undefined;
-  return rawId ?? nonblank(str(parseArgs(item.argumentsJSON), "id"));
-});
-const removeArguments = weakMemo((item: ItemModel) => linkParts(item, ["id"]));
-
-function RemoveLinkBody({ item, live }: ToolRenderProps) {
-  const id = removeId(item);
-  // A malformed removal has no id to name: keep the generic evidence.
-  if (id === undefined) return defaultToolBody({ item, live });
-  const { intentText, leftovers } = removeArguments(item);
+function RemoveLinkBody(props: ToolRenderProps) {
+  const { item, live } = props;
+  const parts = partsFor(item, ["id"]);
+  // A malformed or rejected removal has no accepted entry to name: keep the
+  // generic evidence.
+  if (parts.id === undefined || hasItemFailure(item)) return defaultToolBody(props);
 
   return (
     <div className={CLASS.body}>
       <div className={CLASS.linkRow}>
         <span className={CLASS.fieldLabel}>Entry id</span>
-        <span className={CLASS.id}>{id}</span>
+        <span className={CLASS.id}>{parts.id}</span>
       </div>
-      {intentText !== undefined && (
-        <Field label="Intent" section="intent">
-          {intentText}
-        </Field>
-      )}
-      {Object.keys(leftovers).length > 0 && <AdditionalArguments leftovers={leftovers} />}
+      <FieldTexts parts={parts} />
       <WriteFileBody item={item} live={live} />
     </div>
   );
 }
 
 function removeBodyTexts(item: ItemModel): readonly string[] {
-  const id = removeId(item);
-  if (id === undefined) return genericBodyTexts(item);
-  const parts = removeArguments(item);
-  return fieldBodyTexts(parts, [id, parts.intentText, item.output]);
+  const parts = partsFor(item, ["id"]);
+  if (parts.id === undefined || hasItemFailure(item)) return defaultToolBodyTexts(item);
+  return fieldsAndLeftovers(parts, [parts.id, item.output]);
+}
+
+function fieldsAndLeftovers(parts: LinkParts, fields: readonly (string | undefined)[]): string[] {
+  const texts = fields.filter((text): text is string => text !== undefined && text !== "");
+  if (parts.intentText !== undefined) texts.push(parts.intentText);
+  if (Object.keys(parts.leftovers).length > 0) texts.push(JSON.stringify(parts.leftovers, null, 2));
+  return texts;
 }
 
 registerToolRenderer({
@@ -204,9 +190,11 @@ registerToolRenderer({
   fold: "consequential",
   // An unlabelled add's shared summary names the URL itself; a labelled one
   // names only the label, so ToolRow's literal-prefix contract leaves the
-  // collapsed line plain and the destination waits in the body.
+  // collapsed line plain and the destination waits in the body. A rejected
+  // call's URL was never stored, so the row leaves it unlinked.
   summaryLink: (item) => {
-    const url = addEntry(item)?.url;
+    if (hasItemFailure(item)) return undefined;
+    const url = entryFor(item, parseArgs(item.argumentsJSON))?.url;
     return isWebHref(url) ? url : undefined;
   },
   body: AddLinkBody,

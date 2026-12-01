@@ -190,3 +190,44 @@ test("a malformed add tells Find about the generic arguments and output it falls
   expect(texts.join("\n")).toContain("orphan");
   expect(texts.join("\n")).toContain("urls/add: url is required");
 });
+
+test("a rejected add falls back to the generic body, with no anchor or file action", () => {
+  const Body = toolRendererFor("urls_add").body;
+  if (Body === undefined) throw new Error("urls_add has no body");
+  const rejected = item({
+    toolName: "urls_add",
+    argumentsJSON: JSON.stringify({ url: "file:///repo/README.md#setup" }),
+    error: "urls/add: file URLs may not carry a fragment",
+    output: "urls/add: file URLs may not carry a fragment",
+  });
+  render(<Body item={rejected} live={false} sessionRef="ref_a" cwd="/repo" />);
+
+  expect(screen.getByText(/may not carry a fragment/)).toBeTruthy();
+  expect(screen.queryByRole("link")).toBe(null);
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
+});
+
+test("a rejected add's summary leaves the rejected URL unlinked", () => {
+  const add = toolRendererFor("urls_add");
+  const rejected = item({
+    toolName: "urls_add",
+    argumentsJSON: JSON.stringify({ url: "https://example.com/ci/42" }),
+    error: "urls/add: rejected",
+  });
+  expect(add.summaryLink?.(rejected)).toBeUndefined();
+});
+
+test("the generic Find path names argument values, never field names", () => {
+  const texts =
+    toolRendererFor("urls_add").bodyTexts?.(
+      item({
+        toolName: "urls_add",
+        argumentsJSON: JSON.stringify({ label: "orphan" }),
+        output: "urls/add: url is required",
+      }),
+    ) ?? [];
+  const joined = texts.join("\n");
+  expect(joined).toContain("orphan");
+  expect(joined).toContain("urls/add: url is required");
+  expect(joined).not.toMatch(/label/);
+});

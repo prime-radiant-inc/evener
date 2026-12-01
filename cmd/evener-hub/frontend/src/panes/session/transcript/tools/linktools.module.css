@@ -32,12 +32,6 @@
   font-size: var(--font-size-caption);
 }
 
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
 .fieldLabel {
   font-size: var(--font-size-caption);
   color: var(--ink-mid);
