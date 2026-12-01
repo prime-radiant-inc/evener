@@ -1635,6 +1635,10 @@ func (m *Manager) reinstallRetainedTarget(ctx context.Context, host hostreg.Host
 // report "" (not discovered): this is a read-only fallback for a legacy upgrade
 // plan, never restart authority.
 func (m *Manager) DiscoverLegacyRunningTarget(ctx context.Context, host hostreg.Host, facts Preflight) string {
+	return m.discoverRunningTarget(ctx, host, facts, false)
+}
+
+func (m *Manager) discoverRunningTarget(ctx context.Context, host hostreg.Host, facts Preflight, preferPIDBacking bool) string {
 	if p := strings.TrimSpace(host.EvenerPath); p != "" {
 		return p
 	}
@@ -1658,16 +1662,21 @@ func (m *Manager) DiscoverLegacyRunningTarget(ctx context.Context, host hostreg.
 		if err != nil {
 			continue
 		}
-		named, canonical, err := m.discoverCandidateExecutable(ctx, host, facts, pid, argv[0])
+		named, canonical, err := m.discoverCandidateExecutable(ctx, host, facts, pid, argv[0], preferPIDBacking)
 		if err != nil {
 			continue
 		}
 		installPath := ""
-		if path.IsAbs(named) && checkRunTarget(host.Name, named) == nil {
+		switch {
+		case path.IsAbs(named) && checkRunTarget(host.Name, named) == nil:
 			installPath = named
-		} else if path.IsAbs(canonical) && checkRunTarget(host.Name, canonical) == nil {
+		case path.IsAbs(canonical) && checkRunTarget(host.Name, canonical) == nil:
 			installPath = canonical
-		} else {
+		case preferPIDBacking && path.IsAbs(canonical):
+			// Read-only endpoint inspection only needs an executable that can
+			// answer `hub endpoint --json`, even with a non-evener basename.
+			installPath = canonical
+		default:
 			continue
 		}
 		if foundCanonical != "" && foundCanonical != canonical {
@@ -1681,14 +1690,19 @@ func (m *Manager) DiscoverLegacyRunningTarget(ctx context.Context, host hostreg.
 	return foundInstall
 }
 
-func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string) (named, canonical string, err error) {
-	if !path.IsAbs(argv0) {
+func (m *Manager) discoverCandidateExecutable(ctx context.Context, host hostreg.Host, facts Preflight, pid, argv0 string, preferPIDBacking bool) (named, canonical string, err error) {
+	if preferPIDBacking || !path.IsAbs(argv0) {
 		if exe, procErr := m.discoverProcessExecutable(ctx, host, facts, pid, argv0); procErr == nil {
 			canonical, err = m.resolveRemotePath(ctx, host, exe)
 			if err != nil {
 				return "", "", err
 			}
-			return m.discoverLaunchSymlinkForCanonical(ctx, host, argv0, canonical), canonical, nil
+			if path.IsAbs(argv0) {
+				if resolvedArgv, argvErr := m.resolveRemotePath(ctx, host, argv0); argvErr == nil && resolvedArgv == canonical {
+					return argv0, canonical, nil
+				}
+			}
+			return m.discoverLaunchSymlinkForCanonical(ctx, host, path.Base(argv0), canonical), canonical, nil
 		}
 	}
 	named, err = m.resolveExecutableName(ctx, host, argv0)

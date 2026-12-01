@@ -2652,6 +2652,100 @@ func TestManagedLinuxOwnerResolvesBareArgvViaProcExe(t *testing.T) {
 			t.Fatalf("mismatch = (%q, %q), want (%q, %q)", mismatch.RunningPath, mismatch.ResolvedRunningPath, realTarget, realTarget)
 		}
 	})
+
+	t.Run("ad hoc Linux hub with repointed absolute launcher verifies /proc/<pid>/exe and relaunches via adopted companion launcher", func(t *testing.T) {
+		const (
+			repointedLauncher = "/usr/local/bin/evener"
+			otherInstall      = "/opt/install-b/share/evener/bin/evener"
+			adoptedLauncher   = "/opt/install-a/bin/evener"
+			adoptedBacking    = "/opt/install-a/share/evener/bin/evener"
+		)
+		adoptedHost := host
+		adoptedHost.EvenerPath = adoptedLauncher
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := argv[len(argv)-1]
+			switch {
+			case strings.Contains(remote, "boot_id"):
+				return []byte("kernel-boot\n12500\n"), nil
+			case strings.Contains(remote, "ps -o user="):
+				return []byte("jesse\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return []byte(repointedLauncher + "\x00hub\x00"), nil
+			case remote == "readlink /proc/"+pid+"/cwd":
+				return []byte("/home/jesse\n"), nil
+			case remote == "readlink /proc/"+pid+"/exe":
+				return []byte(adoptedBacking + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, repointedLauncher):
+				return []byte(otherInstall + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, adoptedLauncher) || strings.Contains(remote, adoptedBacking)):
+				return []byte(adoptedBacking + "\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/environ"):
+				return []byte("HOME=/home/jesse\x00"), nil
+			case strings.Contains(remote, "endpoint --json"):
+				if !strings.Contains(remote, adoptedLauncher) {
+					return nil, fmt.Errorf("config check used repointed launcher instead of adopted companion launcher: %s", remote)
+				}
+				return reportJSON, nil
+			case strings.Contains(remote, "list-units"):
+				return []byte(""), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cgroup"):
+				return []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), nil
+			case strings.Contains(remote, "/proc/locks"), strings.Contains(remote, "fdinfo"):
+				return []byte(pid + "\n"), nil
+			case !strings.Contains(remote, "evener_resolve") && strings.Contains(remote, "pwd -P"):
+				return []byte("/home/jesse\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, adoptedHost), fr, Options{})
+		owner, err := m.resolveLinuxOwner(context.Background(), adoptedHost, report, pid, true)
+		if err != nil {
+			t.Fatalf("resolveLinuxOwner(drifted absolute launcher after adoption) = %v, want nil", err)
+		}
+		if len(owner.argv) == 0 || owner.argv[0] != repointedLauncher {
+			t.Fatalf("owner.argv = %v, want raw cmdline [%s hub]", owner.argv, repointedLauncher)
+		}
+		if got := owner.launchArguments(); len(got) == 0 || got[0] != adoptedLauncher {
+			t.Fatalf("owner.launchArguments() = %v, want adopted companion launcher %q", got, adoptedLauncher)
+		}
+		if relaunchCmd := selectedRelaunch(owner); !strings.Contains(relaunchCmd, adoptedLauncher) {
+			t.Fatalf("selectedRelaunch(owner) = %q, want adopted companion launcher %q", relaunchCmd, adoptedLauncher)
+		}
+		relaunchTarget, err := m.selectedRelaunchTarget(context.Background(), adoptedHost, owner)
+		if err != nil || relaunchTarget != adoptedBacking {
+			t.Fatalf("selectedRelaunchTarget = (%q, %v), want (%q, nil)", relaunchTarget, err, adoptedBacking)
+		}
+		if _, err := m.checkSelectedReplacement(context.Background(), adoptedHost, Preflight{OS: "linux"}, owner, false, nil); err != nil {
+			t.Fatalf("checkSelectedReplacement(adopted drifted absolute launcher) = %v, want nil", err)
+		}
+		successor := owner.clone()
+		successor.pid = "5555"
+		successor.generation = "kernel-boot:12600"
+		successor.argv = []string{adoptedLauncher, "hub"}
+		successor.launchArgv = nil
+		if !sameLaunchWithEnv(successor, owner, owner.env) {
+			t.Fatalf("sameLaunchWithEnv(relaunched adopted successor, drifted predecessor) = false, want true")
+		}
+
+		// A systemd-supervised hub whose ExecStart still names the drifted launcher
+		// must remain refused rather than relaxing supervisor checks.
+		supRunner := &fakeRunner{runFn: func(ctx context.Context, argv []string, stdin io.Reader) ([]byte, error) {
+			remote := argv[len(argv)-1]
+			switch {
+			case strings.Contains(remote, "list-units") && strings.Contains(remote, "--user"):
+				return []byte("evener-hub.service loaded active running Evener Hub\n"), nil
+			case strings.Contains(remote, "systemctl --user show") && strings.Contains(remote, "MainPID"):
+				return []byte("Id=evener-hub.service\nMainPID=" + pid + "\nUser=jesse\nExecStart={ path=" + repointedLauncher + " ; argv[]=" + repointedLauncher + " hub ; ignore_errors=no ; start_time=[n/a] ; }\nWorkingDirectory=/home/jesse\n"), nil
+			default:
+				return fr.runFn(ctx, argv, stdin)
+			}
+		}}
+		mSup := newTestManager(t, testRegistry(t, adoptedHost), supRunner, Options{})
+		if _, err := mSup.resolveLinuxOwner(context.Background(), adoptedHost, report, pid, true); err == nil {
+			t.Fatal("resolveLinuxOwner(systemd-supervised drifted launcher) = nil, want refusal")
+		}
+	})
 }
 
 func TestManagedDarwinOwnerResolvesBareArgvViaMappedTxt(t *testing.T) {
@@ -3037,6 +3131,57 @@ func TestResolveRunningExecutable(t *testing.T) {
 		}
 		if gotLaunch != linkA || gotResolved != backingA {
 			t.Fatalf("got (%q, %q), want (%q, %q)", gotLaunch, gotResolved, linkA, backingA)
+		}
+	})
+
+	t.Run("repointed configured symlink to pre-endpoint binary outside default location and SSH PATH recovers custom-prefix hub via PID", func(t *testing.T) {
+		const (
+			customLink    = "/opt/custom-prefix/bin/evener"
+			customBacking = "/opt/custom-prefix/share/evener/bin/evener"
+			legacyBin     = "/opt/legacy-v0.3.15/evener"
+		)
+		fr := &fakeRunner{runFn: func(_ context.Context, argv []string, _ io.Reader) ([]byte, error) {
+			remote := sshRemoteCommand(argv)
+			switch {
+			case strings.Contains(remote, alias) && strings.Contains(remote, "endpoint --json"):
+				// Repointed symlink points at a pre-endpoint v0.3.15 binary.
+				return []byte("unknown subcommand \"endpoint\"\n"), fakeExitCodeError(2)
+			case strings.Contains(remote, "HOME") && strings.Contains(remote, "printf"):
+				// Default installer location is the same repointed alias or absent.
+				return []byte("/home/jesse\n"), nil
+			case strings.Contains(remote, "/home/jesse/.local/bin/evener") && strings.Contains(remote, "endpoint --json"):
+				return nil, fakeExitCodeError(127)
+			case strings.Contains(remote, "command -v evener"):
+				// Custom prefix is not on SSH login PATH.
+				return nil, fakeExitCodeError(1)
+			case strings.Contains(remote, "list-units"):
+				return []byte(""), nil
+			case remote == "ps -A -o pid=,user=,command=":
+				return []byte("  " + pid + " jesse " + alias + " hub\n"), nil
+			case strings.Contains(remote, "ps -o user="):
+				return []byte("jesse\n"), nil
+			case strings.Contains(remote, "/proc/"+pid+"/cmdline"):
+				return []byte(alias + "\x00hub\x00"), nil
+			case remote == "readlink /proc/"+pid+"/exe":
+				return []byte(customBacking + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && strings.Contains(remote, alias):
+				// Repointed target exists on disk (the legacy binary).
+				return []byte(legacyBin + "\n"), nil
+			case strings.Contains(remote, "evener_resolve") && (strings.Contains(remote, customBacking) || strings.Contains(remote, customLink)):
+				return []byte(customBacking + "\n"), nil
+			case strings.Contains(remote, customLink) && strings.Contains(remote, "endpoint --json"):
+				return reportJSON, nil
+			default:
+				return nil, fmt.Errorf("unexpected remote command: %s", remote)
+			}
+		}}
+		m := newTestManager(t, testRegistry(t, host), fr, Options{})
+		gotLaunch, gotResolved, err := m.ResolveRunningExecutable(context.Background(), host, Preflight{OS: "linux"})
+		if err != nil {
+			t.Fatalf("ResolveRunningExecutable(repointed to pre-endpoint binary) = %v", err)
+		}
+		if gotLaunch != customLink || gotResolved != customBacking {
+			t.Fatalf("got (%q, %q), want (%q, %q)", gotLaunch, gotResolved, customLink, customBacking)
 		}
 	})
 }

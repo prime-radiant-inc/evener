@@ -798,7 +798,7 @@ func (m *Manager) readRunningEndpointForInspection(ctx context.Context, host hos
 			return installer
 		},
 		func() string { return m.DiscoverInstalledPathTarget(ctx, unpinned) },
-		func() string { return m.DiscoverLegacyRunningTarget(ctx, unpinned, facts) },
+		func() string { return m.discoverRunningTarget(ctx, unpinned, facts, true) },
 	}
 	for _, next := range discoverers {
 		if ctx.Err() != nil {
