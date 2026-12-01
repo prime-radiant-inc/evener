@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"mime"
 	"os"
 	"path/filepath"
 	"slices"
@@ -291,6 +292,65 @@ func TestProcessInput_PersistsImageAttachmentToDisk(t *testing.T) {
 	if !ok || !strings.Contains(note2, wantPath) {
 		t.Errorf("second turn's system-notification part missing or wrong path: %q", note2)
 	}
+}
+
+// TestProcessInput_StoredNameFollowsEncodedMediaType pins the rename half of
+// the storage contract: the browser composer downsizes an oversized image and
+// re-encodes it before it reaches the session, so the attachment's bytes and
+// media type are authoritative while the name still carries the type it was
+// read from ("shot.png" for bytes now encoded as image/jpeg). The stored
+// extension must follow the encoded type, because the document route derives a
+// download's filename and Content-Type from that extension; a name that
+// already agrees is kept verbatim.
+func TestProcessInput_StoredNameFollowsEncodedMediaType(t *testing.T) {
+	t.Parallel()
+	t.Run("re-encoded image takes the encoded type's extension", func(t *testing.T) {
+		t.Parallel()
+		sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+		jpeg := validJPEGFixture(t)
+		img := ImageAttachment{MediaType: "image/jpeg", Data: jpeg, Name: "shot.png"}
+
+		if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+
+		uploads := expectedUploadsDir(t, sess)
+		wantPath := filepath.Join(uploads, "shot.jpg")
+		if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, jpeg) {
+			t.Fatalf("re-encoded image not persisted under %q: %v", wantPath, err)
+		}
+		if media := mime.TypeByExtension(filepath.Ext(wantPath)); media != img.MediaType {
+			t.Errorf("stored name %q maps to media type %q, want the encoded %q", filepath.Base(wantPath), media, img.MediaType)
+		}
+		if _, err := os.Stat(filepath.Join(uploads, "shot.png")); !os.IsNotExist(err) {
+			t.Errorf("the stale .png name survived the write: %v", err)
+		}
+		turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
+		note, ok := findSystemNotificationPart(turn.Message)
+		if !ok || !strings.Contains(note, wantPath) {
+			t.Errorf("the turn must announce the stored path %q: note=%q", wantPath, note)
+		}
+	})
+
+	t.Run("agreeing name is kept verbatim", func(t *testing.T) {
+		t.Parallel()
+		sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+		jpeg := validJPEGFixture(t)
+		img := ImageAttachment{MediaType: "image/jpeg", Data: jpeg, Name: "photo.jpeg"}
+
+		if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+
+		uploads := expectedUploadsDir(t, sess)
+		wantPath := filepath.Join(uploads, "photo.jpeg")
+		if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, jpeg) {
+			t.Fatalf("agreeing attachment not persisted under its own name %q: %v", wantPath, err)
+		}
+		if got := sanitizeAttachmentFilename(img.Name, img.MediaType); got != "photo.jpeg" {
+			t.Errorf("stored name = %q, want the original %q", got, "photo.jpeg")
+		}
+	})
 }
 
 // TestPersistInputImagesPersistsScratchMeta pins the durability point for the

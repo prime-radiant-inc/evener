@@ -24,6 +24,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/appwire"
 )
 
 // sha256Hex is the exact digest the attachment pipeline records.
@@ -353,6 +354,37 @@ func TestSanitizeAttachmentFilename(t *testing.T) {
 	}
 	if got := sanitizeAttachmentFilename(strings.Repeat("a", 300)+".txt", ""); len(got) != len(strings.Repeat("a", 120))+len(".txt") {
 		t.Errorf("capped name %q does not fit the 120-byte stem plus extension", got)
+	}
+}
+
+// TestStageClientMutationFiles_GenericAttachmentKeepsOriginalExtension pins
+// the scope of the encoded-type rename: a generic file attachment's bytes are
+// sent as-is (never re-encoded), so its original name, extension included, is
+// the file's identity and is preserved verbatim even when the extension's
+// usual media type differs from the declared one.
+func TestStageClientMutationFiles_GenericAttachmentKeepsOriginalExtension(t *testing.T) {
+	t.Parallel()
+	sess := newImagePersistenceSession(t, t.TempDir())
+	data := validJPEGFixture(t)
+
+	uploadsDir, staged, err := sess.stageClientMutationFiles([]appwire.InputItem{{
+		Type: "file", Name: "photo.png", MediaType: "image/jpeg", Data: data,
+	}})
+	if err != nil {
+		t.Fatalf("stageClientMutationFiles: %v", err)
+	}
+	files, err := promoteClientMutationFiles(uploadsDir, staged)
+	if err != nil {
+		t.Fatalf("promoteClientMutationFiles: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("promoted %d files, want 1", len(files))
+	}
+	if want := "photo.png"; filepath.Base(files[0].Path) != want {
+		t.Errorf("generic attachment stored as %q, want the original name %q", filepath.Base(files[0].Path), want)
+	}
+	if got, err := os.ReadFile(files[0].Path); err != nil || !bytes.Equal(got, data) {
+		t.Errorf("generic attachment bytes differ: err=%v len=%d", err, len(got))
 	}
 }
 

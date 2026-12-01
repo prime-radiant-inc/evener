@@ -112,8 +112,9 @@ func (s *Session) persistInputImages(images []ImageAttachment) []ImageAttachment
 		if out[i].Path != "" {
 			continue // already persisted by an earlier build of the same input
 		}
-		name := sanitizeAttachmentFilename(out[i].Name, out[i].MediaType)
-		staged, err := stageAttachmentBytes(uploadsDir, out[i].Data, out[i].Name, out[i].MediaType, 0)
+		storedName := inlineImageStoredName(out[i].Name, out[i].MediaType)
+		name := sanitizeAttachmentFilename(storedName, out[i].MediaType)
+		staged, err := stageAttachmentBytes(uploadsDir, out[i].Data, storedName, out[i].MediaType, 0)
 		if err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("persist input attachment %q: %v", name, err)})
 			continue
@@ -419,6 +420,66 @@ func sweepStagedAttachmentTemps(uploadsRoot *os.Root) {
 		}
 		_ = uploadsRoot.Remove(entry.Name())
 	}
+}
+
+// inlineImageStoredName returns the filename an inline image is materialized
+// under. The browser composer downsizes and re-encodes an oversized image
+// before sending it, so the attachment's bytes and media type are
+// authoritative while its name may still carry the type it was read from
+// ("shot.png" for bytes now encoded as image/jpeg). The stored extension
+// follows the encoded type, because a download's filename and Content-Type are
+// derived from that extension. A name whose extension already names the same
+// type is kept verbatim. Generic file attachments never reach this: their
+// bytes are not re-encoded, so they keep their original name and extension.
+func inlineImageStoredName(origName, mediaType string) string {
+	want := attachmentParsedMediaType(mediaType)
+	if want == "" {
+		return origName
+	}
+	base := filepath.Base(strings.ReplaceAll(origName, `\`, "/"))
+	stem, ext := splitAttachmentExtension(base)
+	if ext != "" {
+		if media, _, err := mime.ParseMediaType(mime.TypeByExtension(ext)); err == nil && media == want {
+			return origName
+		}
+	}
+	wantExt := attachmentImageExtension(want)
+	if wantExt == "" {
+		return origName
+	}
+	return stem + wantExt
+}
+
+// attachmentParsedMediaType normalizes a declared media type to its bare,
+// lower-cased type, dropping parameters; it returns "" when the value is empty
+// or unparseable.
+func attachmentParsedMediaType(mediaType string) string {
+	media, _, err := mime.ParseMediaType(strings.ToLower(strings.TrimSpace(mediaType)))
+	if err != nil {
+		return ""
+	}
+	return media
+}
+
+// attachmentImageExtensions pins the extension each inline image type is
+// stored under. The platform MIME table lists several for JPEG (".jfif",
+// ".jpe", ".jpeg", ".jpg") and its first entry is not the name a person
+// expects, so the common spellings are named here.
+var attachmentImageExtensions = map[string]string{
+	"image/jpeg": ".jpg",
+	"image/png":  ".png",
+	"image/gif":  ".gif",
+	"image/webp": ".webp",
+}
+
+// attachmentImageExtension maps an inline image's media type to the extension
+// its stored name carries, falling back to the platform MIME table for types
+// not named here.
+func attachmentImageExtension(mediaType string) string {
+	if ext, ok := attachmentImageExtensions[mediaType]; ok {
+		return ext
+	}
+	return attachmentExtensionForMediaType(mediaType)
 }
 
 // sanitizeAttachmentFilename derives the stored filename for an attachment:

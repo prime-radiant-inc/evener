@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"strconv"
 	"strings"
@@ -20,6 +21,17 @@ func validPNGFixture(t *testing.T) []byte {
 	var data bytes.Buffer
 	if err := png.Encode(&data, img); err != nil {
 		t.Fatalf("encode PNG fixture: %v", err)
+	}
+	return data.Bytes()
+}
+
+func validJPEGFixture(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{R: 0x10, G: 0x20, B: 0x30, A: 0xff})
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, img, nil); err != nil {
+		t.Fatalf("encode JPEG fixture: %v", err)
 	}
 	return data.Bytes()
 }
