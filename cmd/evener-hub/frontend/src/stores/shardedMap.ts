@@ -16,16 +16,21 @@
 const SHARD_COUNT = 32;
 const SHARD_MASK = SHARD_COUNT - 1;
 
-// FNV-1a over the whole key. Uniformity is what matters: a shard that collects
-// a large share of the keys returns the per-write cost toward a whole-map
-// copy. Ref keys are short, so the hash is a few dozen nanoseconds.
-function shardOf(key: string): number {
+// FNV-1a over the whole string as an unsigned 32-bit value. Uniformity is
+// what matters for sharding: a shard that collects a large share of the keys
+// returns the per-write cost toward a whole-map copy. The digest is a stable
+// content hash, so callers outside sharding may key identity by it. Ref keys
+// are short, so the hash is a few dozen nanoseconds.
+export function fnv1a32(text: string): number {
   let hash = 0x811c9dc5;
-  for (let index = 0; index < key.length; index += 1) {
-    hash ^= key.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
+  for (let index = 0; index < text.length; index += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
   }
-  return (hash >>> 0) & SHARD_MASK;
+  return hash >>> 0;
+}
+
+function shardOf(key: string): number {
+  return fnv1a32(key) & SHARD_MASK;
 }
 
 const NO_SHARDS: ReadonlyArray<undefined> = Object.freeze(new Array<undefined>(SHARD_COUNT).fill(undefined));

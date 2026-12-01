@@ -1560,6 +1560,44 @@ test("a failed operation's structured diagnostic hides its raw detail until Tech
   }
 });
 
+test("a replacement failure starts its Technical details collapsed and an identical re-render keeps it open", async () => {
+  const fake = connectReadyFakeClient();
+  const first = {
+    code: "restart-failed",
+    summary: 'restarting the hub on host "beta" failed',
+    detail: "sshconn: hub restart failed: exit status 1: the process did not come back",
+  };
+  const second = {
+    code: "ssh-host-key",
+    summary: 'host "beta"\'s SSH host key could not be verified',
+    detail: "sshconn: run failed: exit status 255: Host key verification failed.",
+  };
+  let diagnostic = first;
+  fake.on("evener/host/list", () => ({
+    hosts: [
+      row({ name: "beta", attached: false, lastAttachError: diagnostic.summary, lastAttachDiagnostic: diagnostic }),
+    ],
+  }));
+  render(<HostsSection sectionId="hosts" />);
+  const betaSheet = await openHost("beta");
+  const disclosure = () => betaSheet.querySelector('[data-testid="host-attach-diagnostic:beta"]') as HTMLDetailsElement;
+  await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(first.summary));
+  fireEvent.click(disclosure().querySelector("summary")!);
+  await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(first.detail));
+  expect(disclosure().open).toBe(true);
+
+  diagnostic = second;
+  await act(async () => hostsStore.getState().refresh());
+  await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(second.summary));
+  expect(disclosure().open).toBe(false);
+  expect(betaSheet.querySelector("pre code")).toBeNull();
+
+  fireEvent.click(disclosure().querySelector("summary")!);
+  await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(second.detail));
+  await act(async () => hostsStore.getState().refresh());
+  expect(disclosure().open).toBe(true);
+});
+
 test("a legacy raw operation message folds behind Technical details without a structured diagnostic", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {

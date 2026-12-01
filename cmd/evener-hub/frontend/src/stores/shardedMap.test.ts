@@ -1,5 +1,12 @@
 import { describe, expect, test } from "vitest";
-import { ShardedMap, shardedMap } from "./shardedMap";
+import { fnv1a32, ShardedMap, shardedMap } from "./shardedMap";
+
+describe("fnv1a32", () => {
+  test("is a stable content hash that distinguishes different content", () => {
+    expect(fnv1a32("one failure")).toBe(fnv1a32("one failure"));
+    expect(fnv1a32("one failure")).not.toBe(fnv1a32("another failure"));
+  });
+});
 
 describe("ShardedMap", () => {
   test("reads back exactly what was written, across shard boundaries", () => {
