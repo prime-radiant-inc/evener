@@ -125,10 +125,10 @@ import {
   carryPendingShare,
   controllerDefaultDirectory,
   markModelChoice,
-  NO_SHARE,
   reseedSpawnDirectory,
   type SpawnDraft,
   selectSpawnDirectory,
+  shareIsPlaced,
   spawnDraftsStore,
   updateSpawnPrompt,
   useDraftField,
@@ -752,25 +752,22 @@ function SpawnForm({
   const [busy, setBusy] = useDraftField(draft, "busy");
   useIPhoneShare(focused && !busy ? "/new" : null, (id, text, files) => {
     if (draft.busyRef.current) return;
-    const detachedShare = spawnDraftsStore.getState().detachedShare;
-    if (detachedShare?.id === id && detachedShare.cwd === draft.cwd && detachedShare.url === window.location.href)
-      return;
+    const detached = spawnDraftsStore.getState().detachedShares;
+    if (detached?.ids.includes(id) && detached.cwd === draft.cwd && detached.url === window.location.href) return;
     // Every project launcher shares the /new destination. A redelivery
     // belongs to the draft that already accepted it, even while another is open.
     for (const retained of spawnDraftsStore.getState().drafts.values()) {
-      if (retained.fields.getState().shareId === id) return;
+      if (retained.fields.getState().pendingShares.some((share) => share.id === id)) return;
     }
     const current = draft.fields.getState();
     if (files.length === 0) {
       const prompt = mergeDraftText(current.prompt, text);
       updatePrompt(prompt);
       draft.fields.setState({
-        shareId: id,
-        shareHasFiles: false,
-        shareAttachmentMarkers: [],
-        shareFilesComplete: false,
-        shareText: text,
-        shareStart: prompt.length - text.length,
+        pendingShares: [
+          ...draft.fields.getState().pendingShares,
+          { id, text, start: prompt.length - text.length, markers: [], complete: true },
+        ],
         selectionRestoreRevision: current.selectionRestoreRevision + 1,
       });
       return;
@@ -788,12 +785,16 @@ function SpawnForm({
     const prompt = hasText ? mergeDraftText(afterFilesPrompt, text) : afterFilesPrompt;
     if (hasText) updatePrompt(prompt);
     draft.fields.setState({
-      shareId: id,
-      shareHasFiles: true,
-      shareText: hasText ? text : null,
-      shareStart: hasText ? prompt.length - text.length : null,
-      shareAttachmentMarkers,
-      shareFilesComplete: shareAttachmentMarkers.length === files.length,
+      pendingShares: [
+        ...draft.fields.getState().pendingShares,
+        {
+          id,
+          text: hasText ? text : null,
+          start: hasText ? prompt.length - text.length : null,
+          markers: shareAttachmentMarkers,
+          complete: shareAttachmentMarkers.length === files.length,
+        },
+      ],
       selectionRestoreRevision: current.selectionRestoreRevision + 1,
     });
   });
@@ -2377,33 +2378,18 @@ function SpawnForm({
       : null;
 
   function captureLaunchPrompt() {
-    const {
-      promptRevision,
-      shareId,
-      shareText,
-      shareStart,
-      shareHasFiles,
-      shareAttachmentMarkers,
-      shareFilesComplete,
-    } = draft.fields.getState();
+    const { promptRevision, pendingShares } = draft.fields.getState();
     // Snapshot settled attachments and their tile keys together with the prompt
     // before directory preflight or creation awaits, so anything staged during
     // the wait stays in the draft rather than riding the earlier launch.
     const submittedAttachments = attachments.toInputAttachments();
     const submittedMarkers = new Set(submittedAttachments.map((item) => attachmentMarkerKey(item.kind, item.marker)));
-    const shareTextSurvives =
-      shareText !== null &&
-      shareStart !== null &&
-      prompt.slice(shareStart, shareStart + shareText.length) === shareText;
     const submittedMarkerNumbers = new Set(submittedAttachments.map((item) => item.marker));
-    const allShareFilesSurvive =
-      shareFilesComplete &&
-      shareAttachmentMarkers.length > 0 &&
-      shareAttachmentMarkers.every((marker) => submittedMarkerNumbers.has(marker));
-    const containsShare = shareHasFiles ? allShareFilesSurvive : shareTextSurvives;
     return {
       revision: promptRevision,
-      shareId: containsShare ? shareId : null,
+      shareIds: pendingShares
+        .filter((share) => shareIsPlaced(share, prompt, submittedMarkerNumbers))
+        .map((share) => share.id),
       attachments: submittedAttachments,
       submittedMarkers,
     };
@@ -2547,12 +2533,17 @@ function SpawnForm({
     }
     // A launch draft lives only in this document. Its App Group file protects
     // the prompt until the person starts the session and the hub accepts it.
-    const submittedShareId = builtinMatch ? null : submission.shareId;
-    if (submittedShareId) tellIPhoneHost({ type: "sharePlaced", path: "/new", id: submittedShareId });
-    const completed = draft.fields.getState();
+    // Every share the launch placed is acknowledged on its own: each owns a
+    // separate App Group copy, so one share's receipt never stands for another's.
+    const placedShareIds = builtinMatch ? [] : submission.shareIds;
+    for (const id of placedShareIds) tellIPhoneHost({ type: "sharePlaced", path: "/new", id });
     draft.fields.setState({
       pendingStart: null,
-      ...(submittedShareId && completed.shareId === submittedShareId ? NO_SHARE : {}),
+      ...(placedShareIds.length > 0
+        ? {
+            pendingShares: draft.fields.getState().pendingShares.filter((share) => !placedShareIds.includes(share.id)),
+          }
+        : {}),
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {
       // Post-start application runs AFTER navigation below: awaiting goal/set

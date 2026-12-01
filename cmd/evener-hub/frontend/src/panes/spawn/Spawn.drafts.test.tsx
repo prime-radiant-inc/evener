@@ -1083,18 +1083,16 @@ test.each(["desktop", "mobile"])(
 
     expect(projectA.fields.getState()).toMatchObject({
       prompt: "project-a-draft\n\nextension-content\n\nlocal-edit",
-      shareId: null,
+      pendingShares: [],
       manager: true,
     });
     expect(projectB.fields.getState()).toMatchObject({
       prompt: "project-b-draft\n\nextension-content",
-      shareId: share.id,
+      pendingShares: [{ id: share.id }],
       manager: false,
       harness: "external",
     });
-    expect([projectA.fields.getState().shareId, projectB.fields.getState().shareId].filter(Boolean)).toEqual([
-      share.id,
-    ]);
+    expect([...pendingShareIds(projectA), ...pendingShareIds(projectB)]).toEqual([share.id]);
     expect(
       postMessage.mock.calls.map(([value]) => JSON.parse(value)).filter((message) => message.type === "sharePlaced"),
     ).toEqual([]);
@@ -1129,11 +1127,11 @@ test("an explicit prompt prefill detaches a pending share and stale redelivery c
   await fillPrompt(user, "old-draft");
   const share = { type: "shareText", path: "/new", id: "prefilled-share", text: "extension-content" };
   act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(share) })));
-  expect(completionDraft("/tmp/prefilled-share").fields.getState().shareId).toBe(share.id);
+  expect(pendingShareIds(completionDraft("/tmp/prefilled-share"))).toEqual([share.id]);
 
   await visitSpawnURL("/new?dir=/tmp/prefilled-share&prompt=command-palette-prompt");
   expect(promptField().textContent).toBe("command-palette-prompt");
-  expect(completionDraft("/tmp/prefilled-share").fields.getState().shareId).toBeNull();
+  expect(pendingShareIds(completionDraft("/tmp/prefilled-share"))).toEqual([]);
   act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(share) })));
   expect(promptField().textContent).toBe("command-palette-prompt");
 
@@ -1149,7 +1147,7 @@ test("an explicit prompt prefill detaches a pending share and stale redelivery c
   await visitSpawnURL("/new?dir=/tmp/reoffer-target");
   act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(share) })));
   expect(promptField().textContent).toBe("extension-content");
-  expect(completionDraft("/tmp/reoffer-target").fields.getState().shareId).toBe(share.id);
+  expect(pendingShareIds(completionDraft("/tmp/reoffer-target"))).toEqual([share.id]);
 });
 
 test("edited share edges travel with their project while unrelated identical text stays behind", async () => {
@@ -1188,12 +1186,11 @@ test("edited share edges travel with their project while unrelated identical tex
   await setWorkingDir(user, "/tmp/edited-share-b");
   expect(projectA.fields.getState()).toMatchObject({
     prompt: "project-a-draft\n\nextension-content",
-    shareId: null,
+    pendingShares: [],
   });
   expect(projectB.fields.getState()).toMatchObject({
     prompt: "project-b-draft\n\nExtension-conten!",
-    shareId: share.id,
-    shareText: "Extension-conten!",
+    pendingShares: [{ id: share.id, text: "Extension-conten!" }],
   });
 
   await user.click(screen.getByTestId("spawn-submit"));
@@ -1203,9 +1200,15 @@ test("edited share edges travel with their project while unrelated identical tex
     projectB.fields.setState({
       prompt: `${submittedPrompt}\n\nnewer-share-content`,
       promptRevision: projectB.fields.getState().promptRevision + 1,
-      shareId: "newer-share",
-      shareText: "newer-share-content",
-      shareStart: submittedPrompt.length + 2,
+      pendingShares: [
+        {
+          id: "newer-share",
+          text: "newer-share-content",
+          start: submittedPrompt.length + 2,
+          markers: [],
+          complete: true,
+        },
+      ],
     });
   });
   expect(postMessage.mock.calls.filter(([value]) => JSON.parse(value).type === "sharePlaced")).toEqual([]);
@@ -1217,8 +1220,7 @@ test("edited share edges travel with their project while unrelated identical tex
     input: [{ type: "text", text: "project-b-draft\n\nExtension-conten!" }],
   });
   expect(projectB.fields.getState()).toMatchObject({
-    shareId: "newer-share",
-    shareText: "newer-share-content",
+    pendingShares: [{ id: "newer-share", text: "newer-share-content" }],
   });
 });
 
@@ -1245,7 +1247,7 @@ test("replacing the entire shared span in one edit detaches it from an unrelated
   expect(promptField().textContent).toBe(`project-a-draft\n\n${unrelatedReplacement}`);
   act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(share) })));
   expect(promptField().textContent).toBe(`project-a-draft\n\n${unrelatedReplacement}`);
-  expect(projectA.fields.getState().shareId).toBeNull();
+  expect(pendingShareIds(projectA)).toEqual([]);
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aabc123"));
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
@@ -1278,8 +1280,7 @@ test("assigning an unscoped launch its first directory keeps the share with that
   expect(selected.fields).toBe(unscoped.fields);
   expect(selected.fields.getState()).toMatchObject({
     prompt: "unscoped-draft\n\nextension-content",
-    shareId: share.id,
-    shareText: share.text,
+    pendingShares: [{ id: share.id, text: share.text }],
   });
   expect(
     postMessage.mock.calls.map(([value]) => JSON.parse(value)).filter((message) => message.type === "sharePlaced"),
@@ -1547,6 +1548,10 @@ function deliverSharedFiles(
   deliver({ type: "shareCommit", path, id });
 }
 
+function pendingShareIds(draft: ReturnType<typeof completionDraft>): string[] {
+  return (draft.fields.getState().pendingShares ?? []).map((share) => share.id);
+}
+
 function sharePlacedMessages(postMessage: ReturnType<typeof vi.fn>): unknown[] {
   return postMessage.mock.calls
     .map(([raw]) => JSON.parse(raw as string))
@@ -1576,10 +1581,7 @@ test("a file-only share stages its file and acknowledges only when the new sessi
   await screen.findByTestId("attachment-file");
   expect(screen.getByText("notes.txt")).toBeTruthy();
   expect(completionDraft("/tmp/share-file-only").fields.getState()).toMatchObject({
-    shareId: "file-only-share",
-    shareHasFiles: true,
-    shareText: null,
-    shareStart: null,
+    pendingShares: [{ id: "file-only-share", text: null, start: null, markers: [1], complete: true }],
   });
   expect(sharePlacedMessages(postMessage)).toEqual([]);
 
@@ -1590,6 +1592,260 @@ test("a file-only share stages its file and acknowledges only when the new sessi
   await waitFor(() =>
     expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "file-only-share" }]),
   );
+});
+
+test("two staged file shares each get acknowledged when the new session starts", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-two-files");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+
+  deliverSharedFile("/new", "first-file-share", "", {
+    name: "first.txt",
+    mediaType: "text/plain",
+    data: btoa("first bytes"),
+  });
+  await screen.findByText("first.txt");
+  deliverSharedFile("/new", "second-file-share", "", {
+    name: "second.txt",
+    mediaType: "text/plain",
+    data: btoa("second bytes"),
+  });
+  await screen.findByText("second.txt");
+
+  const draft = completionDraft("/tmp/share-two-files");
+  await waitFor(() => expect(draft.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+  expect(draft.attachments.getState().items.map((item) => item.name)).toEqual(["first.txt", "second.txt"]);
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+  await act(async () => started.resolve(startResponse("local:two-shares")));
+  await waitFor(() =>
+    expect(sharePlacedMessages(postMessage)).toEqual([
+      { type: "sharePlaced", path: "/new", id: "first-file-share" },
+      { type: "sharePlaced", path: "/new", id: "second-file-share" },
+    ]),
+  );
+});
+
+test("two staged text shares each get acknowledged when the new session starts", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-two-texts");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+
+  for (const share of [
+    { id: "first-text-share", text: "first-caption" },
+    { id: "second-text-share", text: "second-caption" },
+  ])
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent("message", { data: JSON.stringify({ type: "shareText", path: "/new", ...share }) }),
+      ),
+    );
+  const draft = completionDraft("/tmp/share-two-texts");
+  await waitFor(() => expect(pendingShareIds(draft)).toEqual(["first-text-share", "second-text-share"]));
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await act(async () => started.resolve(startResponse("local:two-texts")));
+  await waitFor(() =>
+    expect(sharePlacedMessages(postMessage)).toEqual([
+      { type: "sharePlaced", path: "/new", id: "first-text-share" },
+      { type: "sharePlaced", path: "/new", id: "second-text-share" },
+    ]),
+  );
+});
+
+test("deleting one of two staged captions detaches both from redelivery", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  window.history.pushState({}, "", "/new?dir=/tmp/share-two-detached");
+  renderSpawn(readyClient());
+  await settled();
+
+  const first = { type: "shareText", path: "/new", id: "detached-first", text: "first-caption" };
+  const second = { type: "shareText", path: "/new", id: "detached-second", text: "second-caption" };
+  for (const share of [first, second])
+    act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(share) })));
+  const draft = completionDraft("/tmp/share-two-detached");
+  expect(pendingShareIds(draft)).toEqual([first.id, second.id]);
+
+  // Each caption is deleted in its own edit, so each detach is recorded
+  // separately: the second must not overwrite the first's receipt.
+  for (const text of [first.text, second.text]) {
+    const start = promptField().textContent?.indexOf(text) ?? -1;
+    insertEditorTextAt(promptField(), start, "", start + text.length);
+  }
+  expect(promptField().textContent).not.toContain(first.text);
+  expect(promptField().textContent).not.toContain(second.text);
+  expect(pendingShareIds(draft)).toEqual([]);
+
+  act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(first) })));
+  expect(pendingShareIds(draft)).toEqual([]);
+  expect(promptField().textContent).not.toContain(first.text);
+});
+
+// A tile removed from a two-file share still means the share is not fully
+// placed, so the carry must not report completeness it no longer has: the App
+// Group copy of the removed file would be deleted with the surviving one.
+test("a carried share that lost one of its tiles is not acknowledged as complete", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-partial-carry-a");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+  await visitSpawnURL("/new?dir=/tmp/share-partial-carry-b");
+  const projectB = completionDraft("/tmp/share-partial-carry-b");
+  await visitSpawnURL("/new?dir=/tmp/share-partial-carry-a");
+
+  deliverSharedFiles("/new", "partial-carry-share", "", [
+    { name: "kept.txt", mediaType: "text/plain", data: btoa("kept bytes") },
+    { name: "dropped.txt", mediaType: "text/plain", data: btoa("dropped bytes") },
+  ]);
+  await screen.findByText("kept.txt");
+  const projectA = completionDraft("/tmp/share-partial-carry-a");
+  await waitFor(() => expect(projectA.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+
+  await user.click(screen.getByRole("button", { name: "Remove dropped.txt" }));
+  await waitFor(() => expect(screen.queryByText("dropped.txt")).toBeNull());
+
+  await setWorkingDir(user, "/tmp/share-partial-carry-b");
+  await settled();
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await act(async () => started.resolve(startResponse("local:partial-carry")));
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Apartial-carry"));
+  // The dropped tile never rides the launch, so the share is not complete and
+  // its App Group copy survives instead of being deleted with the survivor.
+  expect(sharePlacedMessages(postMessage)).toEqual([]);
+  expect(pendingShareIds(projectA)).toEqual([]);
+  expect(projectB.fields.getState().pendingShares).toMatchObject([
+    { id: "partial-carry-share", complete: false, markers: [1] },
+  ]);
+});
+
+// A caption-only share is still carried when the file share beside it has no
+// tile left to move: one share without a tile must not strand another's text.
+test("a caption-only share travels beside a file share with no tile left", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-tileless-a");
+  renderSpawn(readyClient());
+  await settled();
+  await visitSpawnURL("/new?dir=/tmp/share-tileless-b");
+  const projectB = completionDraft("/tmp/share-tileless-b");
+  await visitSpawnURL("/new?dir=/tmp/share-tileless-a");
+
+  deliverSharedFile("/new", "tileless-file-share", "", {
+    name: "gone.txt",
+    mediaType: "text/plain",
+    data: btoa("gone bytes"),
+  });
+  await screen.findByText("gone.txt");
+  const caption = { type: "shareText", path: "/new", id: "travelling-caption", text: "travelling-caption" };
+  act(() => window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(caption) })));
+  const projectA = completionDraft("/tmp/share-tileless-a");
+  await waitFor(() => expect(projectA.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+
+  await user.click(screen.getByRole("button", { name: "Remove gone.txt" }));
+  await waitFor(() => expect(screen.queryByText("gone.txt")).toBeNull());
+
+  await setWorkingDir(user, "/tmp/share-tileless-b");
+  await settled();
+
+  expect(pendingShareIds(projectB)).toEqual(["travelling-caption"]);
+  expect(projectB.fields.getState().prompt).toContain("travelling-caption");
+});
+
+// The share whose only tile was removed keeps a surviving caption, but it must
+// still not be acknowledged: its App Group copy holds the file the launch drops.
+test("a carried share that lost its only tile is not acknowledged from its caption", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
+  const postMessage = vi.fn();
+  vi.stubGlobal("ReactNativeWebView", { postMessage });
+  onTestFinished(() => {
+    agent.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/share-lost-tile-a");
+  const started = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) => f.on("thread/start", () => started.promise));
+  renderSpawn(fake);
+  await settled();
+  await visitSpawnURL("/new?dir=/tmp/share-lost-tile-b");
+  const projectB = completionDraft("/tmp/share-lost-tile-b");
+  await visitSpawnURL("/new?dir=/tmp/share-lost-tile-a");
+
+  deliverSharedFile("/new", "lost-tile-share", "caption-a", {
+    name: "a.txt",
+    mediaType: "text/plain",
+    data: btoa("a bytes"),
+  });
+  await screen.findByText("a.txt");
+  deliverSharedFile("/new", "kept-tile-share", "", {
+    name: "b.txt",
+    mediaType: "text/plain",
+    data: btoa("b bytes"),
+  });
+  await screen.findByText("b.txt");
+  const projectA = completionDraft("/tmp/share-lost-tile-a");
+  await waitFor(() => expect(projectA.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+
+  await user.click(screen.getByRole("button", { name: "Remove a.txt" }));
+  await waitFor(() => expect(screen.queryByText("a.txt")).toBeNull());
+
+  await setWorkingDir(user, "/tmp/share-lost-tile-b");
+  await settled();
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await act(async () => started.resolve(startResponse("local:lost-tile")));
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Alost-tile"));
+  expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "kept-tile-share" }]);
+  expect(projectB.fields.getState().pendingShares).toMatchObject([
+    { id: "lost-tile-share", complete: false, markers: [] },
+  ]);
 });
 
 test("a text-and-file share stages both and acknowledges the share only when the new session starts", async () => {
@@ -1616,9 +1872,7 @@ test("a text-and-file share stages both and acknowledges the share only when the
   expect(promptField().textContent).toContain("extension-content");
   expect(screen.getByText("notes.txt")).toBeTruthy();
   expect(completionDraft("/tmp/share-with-text").fields.getState()).toMatchObject({
-    shareId: "text-file-share",
-    shareHasFiles: true,
-    shareText: "extension-content",
+    pendingShares: [{ id: "text-file-share", text: "extension-content", markers: [1], complete: true }],
   });
   expect(sharePlacedMessages(postMessage)).toEqual([]);
 
@@ -1655,9 +1909,7 @@ test("a share whose file was removed is not acknowledged when the launch carries
   await screen.findByTestId("attachment-file");
   const draft = completionDraft("/tmp/share-file-removed");
   expect(draft.fields.getState()).toMatchObject({
-    shareId: "removed-file-share",
-    shareHasFiles: true,
-    shareAttachmentMarkers: [1],
+    pendingShares: [{ id: "removed-file-share", markers: [1], complete: true }],
   });
 
   await user.click(screen.getByRole("button", { name: "Remove notes.txt" }));
@@ -1665,7 +1917,7 @@ test("a share whose file was removed is not acknowledged when the launch carries
   expect(promptField().textContent).not.toContain("[file 1]");
   await act(async () => pastePngInto(promptField(), "unrelated.png"));
   await screen.findByRole("button", { name: "View unrelated.png" });
-  expect(draft.fields.getState().shareId).toBe("removed-file-share");
+  expect(pendingShareIds(draft)).toEqual(["removed-file-share"]);
 
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
@@ -1702,27 +1954,20 @@ test("deleting a file share's caption keeps the share and its markers across a p
   const projectA = completionDraft("/tmp/share-caption-a");
   const shareStart = promptField().textContent?.indexOf("extension-content") ?? -1;
   expect(shareStart).toBeGreaterThan(0);
-  expect(projectA.fields.getState().shareStart).toBe(shareStart);
+  expect(projectA.fields.getState().pendingShares[0]?.start).toBe(shareStart);
   insertEditorTextAt(promptField(), shareStart, "replacement-prose", shareStart + "extension-content".length);
   expect(promptField().textContent).toContain("[file 1]");
   expect(promptField().textContent).toContain("replacement-prose");
   expect(promptField().textContent).not.toContain("extension-content");
   expect(projectA.fields.getState()).toMatchObject({
-    shareId: "caption-share",
-    shareHasFiles: true,
-    shareText: null,
-    shareStart: null,
-    shareAttachmentMarkers: [1],
+    pendingShares: [{ id: "caption-share", text: null, start: null, markers: [1], complete: true }],
   });
   expect(sharePlacedMessages(postMessage)).toEqual([]);
 
   await setWorkingDir(user, "/tmp/share-caption-b");
-  expect(projectA.fields.getState()).toMatchObject({ shareId: null, shareAttachmentMarkers: [] });
+  expect(projectA.fields.getState()).toMatchObject({ pendingShares: [] });
   expect(projectB.fields.getState()).toMatchObject({
-    shareId: "caption-share",
-    shareHasFiles: true,
-    shareText: null,
-    shareAttachmentMarkers: [1],
+    pendingShares: [{ id: "caption-share", text: null, start: null, markers: [1], complete: true }],
   });
 
   await user.click(screen.getByTestId("spawn-submit"));
@@ -1765,20 +2010,16 @@ test("a project switch carries a shared file into a draft that already holds an 
   const projectA = completionDraft("/tmp/carry-occupied-a");
   await waitFor(() => expect(projectA.attachments.getState().items.every((item) => !item.pending)).toBe(true));
   expect(projectA.fields.getState()).toMatchObject({
-    shareId: "occupied-share",
-    shareHasFiles: true,
-    shareAttachmentMarkers: [1],
+    pendingShares: [{ id: "occupied-share", markers: [1], complete: true }],
   });
 
   await setWorkingDir(user, "/tmp/carry-occupied-b");
   await settled();
 
-  expect(projectA.fields.getState()).toMatchObject({ shareId: null, shareAttachmentMarkers: [] });
+  expect(projectA.fields.getState()).toMatchObject({ pendingShares: [] });
   expect(projectA.attachments.getState().items).toEqual([]);
   expect(projectB.fields.getState()).toMatchObject({
-    shareId: "occupied-share",
-    shareHasFiles: true,
-    shareAttachmentMarkers: [2],
+    pendingShares: [{ id: "occupied-share", markers: [2], complete: true }],
   });
   expect(projectB.attachments.getState().items.map(({ marker, name }) => ({ marker, name }))).toEqual([
     { marker: 1, name: "existing.png" },
@@ -1843,11 +2084,9 @@ test("a project switch keeps a shared file on its draft and says so when the des
 
   expect(getToasts().some((toast) => toast.kind === "info" && toast.reason === "share-carry")).toBe(true);
   expect(projectB.attachments.getState().items.map((item) => item.marker)).toEqual(occupied.map((item) => item.marker));
-  expect(projectB.fields.getState().shareId).toBeNull();
+  expect(projectB.fields.getState()).toMatchObject({ pendingShares: [] });
   expect(projectA.fields.getState()).toMatchObject({
-    shareId: "full-share",
-    shareHasFiles: true,
-    shareAttachmentMarkers: [1],
+    pendingShares: [{ id: "full-share", markers: [1], complete: true }],
   });
   expect(projectA.attachments.getState().items.map((item) => item.marker)).toEqual([1]);
 });
@@ -1862,11 +2101,7 @@ test("a project switch keeps a pending shared image on its draft and says so", a
   // The tile the share staged while its encode is still in flight.
   act(() => {
     projectA.fields.setState({
-      shareId: "pending-share",
-      shareHasFiles: true,
-      shareText: null,
-      shareStart: null,
-      shareAttachmentMarkers: [1],
+      pendingShares: [{ id: "pending-share", text: null, start: null, markers: [1], complete: true }],
     });
     projectA.attachments.setState({
       items: [{ marker: 1, name: "shared.png", mediaType: "image/png", kind: "image", pending: true }],
@@ -1879,13 +2114,11 @@ test("a project switch keeps a pending shared image on its draft and says so", a
 
   expect(getToasts().some((toast) => toast.kind === "info" && toast.reason === "share-carry")).toBe(true);
   expect(projectA.fields.getState()).toMatchObject({
-    shareId: "pending-share",
-    shareHasFiles: true,
-    shareAttachmentMarkers: [1],
+    pendingShares: [{ id: "pending-share", markers: [1], complete: true }],
   });
   expect(projectA.attachments.getState().items).toMatchObject([{ marker: 1, name: "shared.png", pending: true }]);
   const projectB = completionDraft("/tmp/carry-pending-b");
-  expect(projectB.fields.getState().shareId).toBeNull();
+  expect(projectB.fields.getState()).toMatchObject({ pendingShares: [] });
   expect(projectB.attachments.getState().items).toEqual([]);
 });
 
@@ -1977,7 +2210,7 @@ test("prompt prefill detaches a file share's tile while keeping an unrelated att
   await screen.findByText("shared-notes.txt");
   const draft = completionDraft("/tmp/prefill-detach");
   await waitFor(() => expect(draft.attachments.getState().items.every((item) => !item.pending)).toBe(true));
-  expect(draft.fields.getState().shareAttachmentMarkers).toEqual([2]);
+  expect(draft.fields.getState().pendingShares.map((share) => share.markers)).toEqual([[2]]);
 
   await visitSpawnURL("/new?dir=/tmp/prefill-detach&prompt=replacement-task");
 
