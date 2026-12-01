@@ -166,7 +166,11 @@ export function UserMessageView({
           {body}
           {provisional !== undefined && <span className={CLASS.railmark} aria-hidden="true" />}
           <ImageGallery images={item.images} />
-          <FileAttachmentList files={item.files} sessionRef={sessionRef} />
+          <FileAttachmentList
+            files={item.files}
+            sessionRef={sessionRef}
+            inherited={item.authorship?.inherited === true}
+          />
         </div>
         {footer !== undefined && <div className={CLASS.footer}>{footer}</div>}
       </div>

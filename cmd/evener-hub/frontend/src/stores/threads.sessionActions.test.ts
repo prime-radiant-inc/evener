@@ -2394,6 +2394,32 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
     expect(JSON.stringify(record?.optimisticDisplay)).not.toContain("base64");
   });
 
+  test("promoteQueuedAsSteer keeps a daemon-supplied image preview in the optimistic input", async () => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-preview" });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    // Hold the dispatch so the promoted row stays readable in the outbox.
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+    const preview = "data:image/png;base64,AQID";
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+      text: "",
+      images: [{ src: preview, name: "queued.png" }],
+    });
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    const [record] = await storage.listOutbox("ref_a");
+    // The queue row was staged on another client, so this one holds no outbox
+    // Blob to hydrate from: the daemon's preview bytes ride the promoted input.
+    expect(record?.attachments).toEqual([]);
+    const input =
+      (record?.optimisticDisplay as { input?: { type: string; mediaType?: string; data?: string }[] } | undefined)
+        ?.input ?? [];
+    const image = input.find((item) => item.type === "image");
+    expect(image && `data:${image.mediaType};base64,${image.data}`).toBe(preview);
+  });
+
   test("cancelQueued durably enqueues turn/cancelQueued with {ref, index, expectedEntryId}", async () => {
     const fake = connectMutationClient();
     fake.on("turn/cancelQueued", (params) => ({
