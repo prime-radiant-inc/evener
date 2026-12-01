@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/selfupdate"
 )
 
 // The deploy flags are validated where they are read (parseHubOptions), so a bad
@@ -490,11 +491,6 @@ func deployBinaryBuild(path string) func(ctx context.Context, goos, goarch, out 
 // which commit the build came from.
 const minStampLen = 4
 
-// releaseStampLen is the shortest stamp the release channel treats as naming a
-// commit on its own (selfupdate.CommitIsCurrent's floor). Below it, several
-// commits can share the prefix, so the length alone proves nothing.
-const releaseStampLen = 7
-
 // stampPrefixesRevision reports whether the linker-stamped commit names the
 // build's own vcs.revision. The stamp carries as many hex characters as the
 // checkout's core.abbrev produced — 6 in some configurations, 4 at git's
@@ -510,13 +506,11 @@ func stampPrefixesRevision(revision, stamped string) bool {
 // — the near-miss a foreign build produces. A checkout that does not hold the
 // revision (a rebased or pruned history, a repository that never built it) or
 // that cannot list its revisions has nothing to say about the stamp, so the
-// length rule stands, as it did before the checkout was consulted.
+// length rule stands, as it did before the checkout was consulted. Git finds
+// the artifact's repository from its directory, so no separate toplevel lookup
+// is needed.
 func shortStampNamesOneCommit(artifactPath, revision, stamped string) bool {
-	root, ok := enclosingCheckout(artifactPath)
-	if !ok {
-		return true
-	}
-	out, err := exec.Command("git", "-C", root, "rev-list", "--all").Output() //nolint:noctx // local, fast; no request context to thread here
+	out, err := exec.Command("git", "-C", filepath.Dir(artifactPath), "rev-list", "--all").Output() //nolint:noctx // local, fast; no request context to thread here
 	if err != nil {
 		return true
 	}
@@ -532,18 +526,6 @@ func shortStampNamesOneCommit(artifactPath, revision, stamped string) bool {
 		}
 	}
 	return !revisionSeen || matches == 1
-}
-
-// enclosingCheckout returns the root of the git working tree that contains the
-// artifact at path, or false when the artifact sits in no checkout. A file in
-// a checkout is the only place a short stamp can be proven unambiguous.
-func enclosingCheckout(path string) (string, bool) {
-	out, err := exec.Command("git", "-C", filepath.Dir(path), "rev-parse", "--show-toplevel").Output() //nolint:noctx // local, fast; no request context to thread here
-	if err != nil {
-		return "", false
-	}
-	root := strings.TrimSpace(string(out))
-	return root, root != ""
 }
 
 // copyDeployBinary verifies and stages one artifact. Nothing is written to out
@@ -621,7 +603,7 @@ func launchBinaryDrift(data []byte, info *stdbuildinfo.BuildInfo, subject, artif
 			switch {
 			case !stampPrefixesRevision(rev, buildinfo.GitSHA):
 				return fmt.Errorf("%s was built from commit %s, but this controller runs %s", subject, rev, buildinfo.GitSHA)
-			case len(buildinfo.GitSHA) < releaseStampLen && !shortStampNamesOneCommit(artifactPath, rev, buildinfo.GitSHA):
+			case len(buildinfo.GitSHA) < selfupdate.MinCurrentSHALen && !shortStampNamesOneCommit(artifactPath, rev, buildinfo.GitSHA):
 				return fmt.Errorf("%s was built from commit %s, but this controller's %d-character stamp %s also names another commit in the checkout holding it", subject, rev, len(buildinfo.GitSHA), buildinfo.GitSHA)
 			}
 		}

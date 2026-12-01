@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
+	"primeradiant.com/evener/internal/selfupdate"
 	"primeradiant.com/evener/internal/testfs"
 )
 
@@ -163,40 +164,9 @@ func TestShortBuildStampNamesOneCommit(t *testing.T) {
 	}
 	repo, ambiguousCommit, uniqueCommit := shortStampCheckout(t)
 
-	// stageFixtureArtifact checks out commit in repo and builds an evener runtime
-	// there, so the artifact's vcs.revision is that commit and the artifact sits
-	// inside the checkout whose revisions the drift guard consults.
-	stageFixtureArtifact := func(t *testing.T, commit string) (artifact, revision string) {
-		t.Helper()
-		fixtureGit(t, repo, "checkout", "-q", "--detach", commit)
-		artifact = filepath.Join(repo, "evener")
-		build := exec.Command("go", "build", "-o", artifact, ".")
-		build.Dir = repo
-		// Isolate the fixture build from the developer's workspace and toolchain
-		// configuration, as nonEvenerGoBinary does.
-		build.Env = append(os.Environ(), "GOWORK=off", "GOENV=off", "GOFLAGS=")
-		if combined, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build the fixture evener at %s: %v\n%s", commit, err, combined)
-		}
-		info, err := stdbuildinfo.ReadFile(artifact)
-		if err != nil {
-			t.Fatalf("read the fixture artifact's build info: %v", err)
-		}
-		revision = buildSetting(info, "vcs.revision")
-		if revision != commit {
-			t.Fatalf("fixture artifact vcs.revision = %q, want the checked-out commit %q", revision, commit)
-		}
-		return artifact, revision
-	}
-
 	t.Run("a four-character stamp another commit shares is drift", func(t *testing.T) {
-		artifact, revision := stageFixtureArtifact(t, ambiguousCommit)
-		digest, err := launchBinaryDigest(artifact)
-		if err != nil {
-			t.Fatalf("hash the fixture artifact: %v", err)
-		}
-		out := withLaunchState(t, digest, revision[:minStampLen])
-		err = ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out)
+		artifact, revision := stageFixtureArtifact(t, repo, ambiguousCommit)
+		out, err := deployFixtureArtifact(t, artifact, revision[:minStampLen])
 		if !errors.Is(err, sshconn.ErrControllerRestartRequired) {
 			t.Fatalf("ownExecutableBuild with the ambiguous %d-char stamp %q against vcs.revision %q = %v, want ErrControllerRestartRequired", minStampLen, revision[:minStampLen], revision, err)
 		}
@@ -205,42 +175,26 @@ func TestShortBuildStampNamesOneCommit(t *testing.T) {
 		}
 	})
 
+	t.Run("a four-character stamp naming one commit deploys", func(t *testing.T) {
+		artifact, revision := stageFixtureArtifact(t, repo, uniqueCommit)
+		requireFixtureDeploy(t, artifact, revision[:minStampLen])
+	})
+
 	t.Run("a six-character stamp that names one commit in the checkout deploys", func(t *testing.T) {
-		artifact, revision := stageFixtureArtifact(t, uniqueCommit)
-		digest, err := launchBinaryDigest(artifact)
-		if err != nil {
-			t.Fatalf("hash the fixture artifact: %v", err)
-		}
-		out := withLaunchState(t, digest, revision[:releaseStampLen-1])
-		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
-			t.Fatalf("ownExecutableBuild with the unique %d-char stamp %q against vcs.revision %q failed: %v", releaseStampLen-1, revision[:releaseStampLen-1], revision, err)
-		}
-		if _, statErr := os.Stat(out); statErr != nil {
-			t.Fatalf("expected staged artifact at %q: %v", out, statErr)
-		}
+		artifact, revision := stageFixtureArtifact(t, repo, uniqueCommit)
+		requireFixtureDeploy(t, artifact, revision[:selfupdate.MinCurrentSHALen-1])
 	})
 
 	t.Run("a checkout whose revisions git cannot list keeps the length rule", func(t *testing.T) {
-		artifact, revision := stageFixtureArtifact(t, uniqueCommit)
-		digest, err := launchBinaryDigest(artifact)
-		if err != nil {
-			t.Fatalf("hash the fixture artifact: %v", err)
-		}
-		// A git that answers the toplevel question but cannot list revisions
-		// leaves the stamp unproven, which is the length rule, not drift.
+		artifact, revision := stageFixtureArtifact(t, repo, uniqueCommit)
+		// A git that cannot list revisions leaves the stamp unproven, which is
+		// the length rule, not drift.
 		shim := t.TempDir()
-		script := "#!/bin/sh\ncase \"$*\" in *rev-parse*) echo '" + repo + "' ;; *) exit 1 ;; esac\n"
-		if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(shim, "git"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 			t.Fatalf("write git shim: %v", err)
 		}
 		t.Setenv("PATH", shim)
-		out := withLaunchState(t, digest, revision[:minStampLen])
-		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
-			t.Fatalf("ownExecutableBuild with the %d-char stamp %q and a checkout git cannot list failed: %v", minStampLen, revision[:minStampLen], err)
-		}
-		if _, statErr := os.Stat(out); statErr != nil {
-			t.Fatalf("expected staged artifact at %q: %v", out, statErr)
-		}
+		requireFixtureDeploy(t, artifact, revision[:minStampLen])
 	})
 
 	// Runs last: it moves the fixture's branch back, so every earlier build must
@@ -248,23 +202,64 @@ func TestShortBuildStampNamesOneCommit(t *testing.T) {
 	t.Run("a four-character stamp whose revision the checkout no longer reaches deploys", func(t *testing.T) {
 		fixtureGit(t, repo, "checkout", "-q", "main")
 		fixtureGit(t, repo, "commit", "-q", "--allow-empty", "-m", "throwaway")
-		artifact, revision := stageFixtureArtifact(t, fixtureGit(t, repo, "rev-parse", "HEAD"))
-		digest, err := launchBinaryDigest(artifact)
-		if err != nil {
-			t.Fatalf("hash the fixture artifact: %v", err)
-		}
+		artifact, revision := stageFixtureArtifact(t, repo, fixtureGit(t, repo, "rev-parse", "HEAD"))
 		// A rebase or a force-push drops the built commit from every ref, and a
 		// binary kept in a repository that never held it looks the same: the
 		// checkout has no revision to judge the stamp against.
 		fixtureGit(t, repo, "checkout", "-q", "-B", "main", revision+"^")
-		out := withLaunchState(t, digest, revision[:minStampLen])
-		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
-			t.Fatalf("ownExecutableBuild with the %d-char stamp %q the checkout no longer reaches failed: %v", minStampLen, revision[:minStampLen], err)
-		}
-		if _, statErr := os.Stat(out); statErr != nil {
-			t.Fatalf("expected staged artifact at %q: %v", out, statErr)
-		}
+		requireFixtureDeploy(t, artifact, revision[:minStampLen])
 	})
+}
+
+// stageFixtureArtifact checks out commit in repo and builds an evener runtime
+// there, so the artifact's vcs.revision is that commit and the artifact sits
+// inside the checkout whose revisions the drift guard consults.
+func stageFixtureArtifact(t *testing.T, repo, commit string) (artifact, revision string) {
+	t.Helper()
+	fixtureGit(t, repo, "checkout", "-q", "--detach", commit)
+	artifact = filepath.Join(repo, "evener")
+	build := exec.Command("go", "build", "-o", artifact, ".")
+	build.Dir = repo
+	// Isolate the fixture build from the developer's workspace and toolchain
+	// configuration, as nonEvenerGoBinary does.
+	build.Env = append(os.Environ(), "GOWORK=off", "GOENV=off", "GOFLAGS=")
+	if combined, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the fixture evener at %s: %v\n%s", commit, err, combined)
+	}
+	info, err := stdbuildinfo.ReadFile(artifact)
+	if err != nil {
+		t.Fatalf("read the fixture artifact's build info: %v", err)
+	}
+	revision = buildSetting(info, "vcs.revision")
+	if revision != commit {
+		t.Fatalf("fixture artifact vcs.revision = %q, want the checked-out commit %q", revision, commit)
+	}
+	return artifact, revision
+}
+
+// deployFixtureArtifact runs the own-executable deploy seam on a fixture
+// artifact, with stamp as the controller's linker stamp, and returns the staging
+// path and the seam's error.
+func deployFixtureArtifact(t *testing.T, artifact, stamp string) (string, error) {
+	t.Helper()
+	digest, err := launchBinaryDigest(artifact)
+	if err != nil {
+		t.Fatalf("hash the fixture artifact: %v", err)
+	}
+	out := withLaunchState(t, digest, stamp)
+	return out, ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out)
+}
+
+// requireFixtureDeploy runs a fixture deploy that must stage the artifact.
+func requireFixtureDeploy(t *testing.T, artifact, stamp string) {
+	t.Helper()
+	out, err := deployFixtureArtifact(t, artifact, stamp)
+	if err != nil {
+		t.Fatalf("ownExecutableBuild with the %d-char stamp %q failed: %v", len(stamp), stamp, err)
+	}
+	if _, statErr := os.Stat(out); statErr != nil {
+		t.Fatalf("expected staged artifact at %q: %v", out, statErr)
+	}
 }
 
 // shortStampCheckout returns a checkout holding two commits whose full ids share
@@ -332,7 +327,7 @@ func fixtureGit(t *testing.T, repo string, args ...string) string {
 		"GIT_AUTHOR_NAME=fixture", "GIT_AUTHOR_EMAIL=fixture@example.com",
 		"GIT_COMMITTER_NAME=fixture", "GIT_COMMITTER_EMAIL=fixture@example.com",
 		"GIT_AUTHOR_DATE=2020-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2020-01-01T00:00:00Z",
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
