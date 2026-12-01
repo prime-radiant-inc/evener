@@ -36,7 +36,6 @@
 // <900px touch fallback that keeps the actions visible beside the
 // occupant - in flow, not stacked - with no hover to reveal them).
 
-import type { NavigationSessionSummary } from "@evener/appwire-client";
 import {
   canReadSharedNotes,
   effortReadout,
@@ -109,9 +108,9 @@ import {
   STATE_LABELS,
   StatusDot,
   type TreeRowInfo,
+  VisuallyHidden,
 } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
-import visuallyHiddenStyles from "../../widgets/visuallyhidden/visuallyhidden.module.css";
 import { useActivitySidebarOpenFor } from "../activitybar/activitySidebarStore";
 import { navigate } from "../routing";
 import { type PinTarget, SessionMenu } from "../sessionMenu/SessionMenu";
@@ -141,11 +140,6 @@ export { isTopLevelSession } from "./sessionKind";
 
 export const RailFlatContext = createContext(false);
 
-// The one unread rule, shared by every rail section: Live stamps its bands
-// from the same classifier, and rows filed under a project or pin read this
-// so a session bolds wherever it appears. A row outside a Rail knows nothing.
-export const RailUnreadContext = createContext<(row: NavigationSessionSummary) => boolean>(() => false);
-
 const CLASS = {
   railRow: requireClass(styles.railRow, "RailRow.module.css", "railRow"),
   stackedRow: requireClass(styles.stackedRow, "RailRow.module.css", "stackedRow"),
@@ -158,8 +152,6 @@ const CLASS = {
   actions: requireClass(styles.actions, "RailRow.module.css", "actions"),
   chevronButton: requireClass(styles.chevronButton, "RailRow.module.css", "chevronButton"),
   signal: requireClass(styles.signal, "RailRow.module.css", "signal"),
-  unreadTitle: requireClass(styles.unreadTitle, "RailRow.module.css", "unreadTitle"),
-  visuallyHidden: requireClass(visuallyHiddenStyles.visuallyHidden, "visuallyhidden.module.css", "visuallyHidden"),
   textCol: requireClass(styles.textCol, "RailRow.module.css", "textCol"),
   titleLine: requireClass(styles.titleLine, "RailRow.module.css", "titleLine"),
   meta: requireClass(styles.meta, "RailRow.module.css", "meta"),
@@ -888,7 +880,7 @@ function SessionTitle({
           tabIndex={-1}
           data-testid="rail-row-title"
           data-unread={unread ? "true" : undefined}
-          className={`${CLASS.label} ${CLASS.sessionTitleButton}${unread ? ` ${CLASS.unreadTitle}` : ""}`}
+          className={`${CLASS.label} ${CLASS.sessionTitleButton}`}
           aria-describedby={describedBy}
           onMouseDown={(event) => {
             if (event.button !== 0) return;
@@ -900,8 +892,8 @@ function SessionTitle({
         >
           {stacked ? <span className={CLASS.label}>{session.title}</span> : session.title}
           {unread ? (
-            <span data-testid="rail-row-unread-label" className={CLASS.visuallyHidden}>
-              Unread
+            <span data-testid="rail-row-unread-label">
+              <VisuallyHidden>Unread</VisuallyHidden>
             </span>
           ) : null}
           {detail}
@@ -978,8 +970,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
   const notStarted = saysNotStarted(session, hasSignal);
   const isMobile = useIsMobile();
   const flat = useContext(RailFlatContext);
-  const rowUnread = useContext(RailUnreadContext);
-  const unread = !notStarted && (node.unseen === true || rowUnread(session));
+  const unread = !notStarted && node.unseen === true;
   const stacked = flat || isMobile;
   const rowRef = useRef<HTMLSpanElement>(null);
   const focusTarget = useCallback(() => rowRef.current?.closest<HTMLElement>('[role="treeitem"]') ?? null, []);

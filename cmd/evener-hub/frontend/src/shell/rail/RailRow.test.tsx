@@ -10,7 +10,6 @@ import {
   quotaWaitState,
   type ResourceKey,
   type ResourceState,
-  rowClassifier,
 } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { manifest } from "@evener/appwire-client/testing/navigation";
@@ -34,25 +33,26 @@ import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../acti
 import { registerPaneForTests } from "../paneRegistry";
 import { MOBILE_QUERY, SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
+import { railUnreadClassifier } from "./liveBands";
 import {
   watchGloss as domainWatchGloss,
   RailFlatContext,
   RailRow,
   type RailRowActions,
-  RailUnreadContext,
   watchCadenceLabel,
   watchDurationLabel,
 } from "./RailRow";
 import railStyles from "./RailRow.module.css";
-import type {
-  BandRailNode,
-  HostRailNode,
-  LoadingRailNode,
-  OverflowRailNode,
-  ProjectRailNode,
-  RailProject,
-  RailSession,
-  SessionRailNode,
+import {
+  type BandRailNode,
+  type HostRailNode,
+  type LoadingRailNode,
+  type OverflowRailNode,
+  type ProjectRailNode,
+  type RailProject,
+  type RailSession,
+  type SessionRailNode,
+  sessionNodes,
 } from "./railNodes";
 import { RailTickProvider } from "./railNow";
 import { RailRenderObserver } from "./railRenderObserver";
@@ -1652,11 +1652,13 @@ describe("unread title weight (RailRow.module.css)", () => {
   // ladder itself: unread sits one rung above the row's baseline - semibold on
   // Compact, bold wherever the row's own baseline is already semibold.
   test("an unread title steps the regular baseline to semibold", () => {
-    expect(topRuleBlock(RAIL_CSS, ".unreadTitle")).toContain("font-weight: var(--font-weight-semibold)");
+    expect(topRuleBlock(RAIL_CSS, '.sessionTitleButton[data-unread="true"]')).toContain(
+      "font-weight: var(--font-weight-semibold)",
+    );
   });
 
   test("an unread title on a flat row steps the semibold baseline to bold", () => {
-    expect(topRuleBlock(RAIL_CSS, ".flatSession .sessionTitleButton.unreadTitle")).toContain(
+    expect(topRuleBlock(RAIL_CSS, '.flatSession .sessionTitleButton[data-unread="true"]')).toContain(
       "font-weight: var(--font-weight-bold)",
     );
   });
@@ -1667,7 +1669,7 @@ describe("unread title weight (RailRow.module.css)", () => {
     const at = RAIL_CSS.lastIndexOf("@media (max-width: 899px)");
     expect(at).toBeGreaterThanOrEqual(0);
     const phoneBlock = blockBody(RAIL_CSS, RAIL_CSS.indexOf("{", at));
-    expect(nestedRuleBlock(phoneBlock, ".railRow .sessionTitleButton.unreadTitle")).toContain(
+    expect(nestedRuleBlock(phoneBlock, '.railRow .sessionTitleButton[data-unread="true"]')).toContain(
       "font-weight: var(--font-weight-bold)",
     );
   });
@@ -1678,7 +1680,7 @@ describe("flat session actions (RailRow.module.css)", () => {
   // matching the phone drawer; hover never gates it. jsdom evaluates no
   // cascade, so the pin is on the source.
   test("a flat session row keeps its actions visible without hover", () => {
-    const flatActions = topRuleBlock(RAIL_CSS, ".flatSession .actions");
+    const flatActions = topRuleBlock(RAIL_CSS, ".railRow.flatSession .actions");
     expect(flatActions).toContain("opacity: 1");
     expect(flatActions).toContain("visibility: visible");
   });
@@ -3256,6 +3258,15 @@ describe("host group row", () => {
   });
 });
 
+// A section row built the way Rail builds one: the shared rule's verdict is
+// stamped on the node, not read from a context at render time.
+function sharedRuleSectionNode(session: RailSession): SessionRailNode {
+  const classify = railUnreadClassifier([], () => false);
+  const [node] = sessionNodes([session], (row) => classify(row).unseen === true);
+  if (!node) throw new Error("sessionNodes returned no row");
+  return node;
+}
+
 // Unread is a read signal, not a status: a session can need you with nothing
 // new to read, or carry new replies that need nothing from you. The title's
 // weight carries it; the row has no glyph of its own.
@@ -3268,7 +3279,6 @@ describe("unread title", () => {
     const compactTitle = screen.getByTestId("rail-row-title");
     expect(compactTitle.getAttribute("data-unread")).toBe("true");
     expect(within(compactTitle).getByTestId("rail-row-unread-label")).toBeTruthy();
-    expect(compactTitle.classList.contains(railStyles.unreadTitle as string)).toBe(true);
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
 
     rerender(
@@ -3279,7 +3289,6 @@ describe("unread title", () => {
     const flatTitle = screen.getByTestId("rail-row-title");
     expect(flatTitle.getAttribute("data-unread")).toBe("true");
     expect(within(flatTitle).getByTestId("rail-row-unread-label")).toBeTruthy();
-    expect(flatTitle.classList.contains(railStyles.unreadTitle as string)).toBe(true);
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
   });
 
@@ -3289,7 +3298,6 @@ describe("unread title", () => {
     const compactTitle = screen.getByTestId("rail-row-title");
     expect(compactTitle.hasAttribute("data-unread")).toBe(false);
     expect(within(compactTitle).queryByTestId("rail-row-unread-label")).toBeNull();
-    expect(compactTitle.classList.contains(railStyles.unreadTitle as string)).toBe(false);
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
 
     rerender(
@@ -3300,7 +3308,6 @@ describe("unread title", () => {
     const flatTitle = screen.getByTestId("rail-row-title");
     expect(flatTitle.hasAttribute("data-unread")).toBe(false);
     expect(within(flatTitle).queryByTestId("rail-row-unread-label")).toBeNull();
-    expect(flatTitle.classList.contains(railStyles.unreadTitle as string)).toBe(false);
     expect(screen.queryByTestId("rail-row-unread")).toBeNull();
   });
 
@@ -3329,41 +3336,27 @@ describe("unread title", () => {
   });
 
   test("a section row the shared rule reads as unread bolds too", () => {
-    // No Live stamp on the node: only the shared classifier's verdict can mark
-    // this row, so the provider is what has to reach it.
-    const node = sessionRailNode(
-      apiNode({ state: "idle", turn_ended_at: new Date(Date.now() - 60_000).toISOString(), unseen: true }),
+    // No Live stamp on the node: only the shared rule's verdict can mark this
+    // row, so the node the section builders hand over has to carry it.
+    const node = sharedRuleSectionNode(
+      apiNode({ state: "idle", turn_ended_at: new Date(Date.now() - 60_000).toISOString() }),
     );
-    const classify = rowClassifier(
-      [],
-      () => false,
-      () => false,
-    );
-    render(
-      <RailUnreadContext.Provider value={(row) => classify(row).unseen === true}>
-        <RailRow node={node} info={info()} actions={actions()} />
-      </RailUnreadContext.Provider>,
-    );
+    render(<RailRow node={node} info={info()} actions={actions()} />);
     expect(screen.getByTestId("rail-row-title").getAttribute("data-unread")).toBe("true");
   });
 
   test("the shared rule never bolds archived, dormant, or working-without-turn-end rows", () => {
-    const nodes = [
-      sessionRailNode(apiNode({ row_id: "project:p1:local:archived", ref: "local:archived", archived: true })),
-      sessionRailNode(apiNode({ row_id: "project:p1:local:dormant", ref: "local:dormant", dormant: true })),
-      sessionRailNode(apiNode({ row_id: "project:p1:local:active", ref: "local:active", state: "active" })),
-    ];
-    const classify = rowClassifier(
-      [],
-      () => false,
-      () => false,
+    const classify = railUnreadClassifier([], () => false);
+    const nodes = sessionNodes(
+      [
+        apiNode({ row_id: "project:p1:local:archived", ref: "local:archived", archived: true }),
+        apiNode({ row_id: "project:p1:local:dormant", ref: "local:dormant", dormant: true }),
+        apiNode({ row_id: "project:p1:local:active", ref: "local:active", state: "active" }),
+      ],
+      (row) => classify(row).unseen === true,
     );
     const { container } = render(
-      <RailUnreadContext.Provider value={(row) => classify(row).unseen === true}>
-        {nodes.map((node) => (
-          <RailRow key={node.id} node={node} info={info()} actions={actions()} />
-        ))}
-      </RailUnreadContext.Provider>,
+      nodes.map((node) => <RailRow key={node.id} node={node} info={info()} actions={actions()} />),
     );
     for (const node of nodes) {
       const row = container.querySelector(`[data-session-ref="${node.session.ref}"]`);

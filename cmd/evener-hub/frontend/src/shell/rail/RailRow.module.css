@@ -101,8 +101,8 @@
  * transparent, borderless, invisible - revealed on row hover/focus so the
  * rail reads as dense and quiet (design bar: Linear/VS Code-quality sidebar)
  * instead of every row showing a permanently-loud bordered button. A
- * Three-lines session row is the exception - its menu stays visible on every
- * surface, matching the phone drawer (see .flatSession .actions below).
+ * Three-lines session row is the exception - the .railRow.flatSession arm
+ * keeps its menu visible on every surface, matching the phone drawer.
  * `.railRow` is a child of the Tree widget's own role=treeitem element,
  * which is what actually receives roving-tabindex focus - so the row carries
  * that focus as data-row-focused (from Tree's row info) and the reveal keys
@@ -130,15 +130,8 @@
 
 .railRow[data-row-focused="true"] .actions,
 .actions:has([data-open="true"]),
-.railRow:hover .actions {
-  opacity: 1;
-  visibility: visible;
-  transition-delay: 0s;
-}
-
-/* A Three-lines row keeps its menu visible like the phone drawer; hover
- * never gates it. */
-.flatSession .actions {
+.railRow:hover .actions,
+.railRow.flatSession .actions {
   opacity: 1;
   visibility: visible;
   transition-delay: 0s;
@@ -329,9 +322,8 @@
 /* Unread is carried by the title's own weight, one rung above the row's
  * baseline; the row has no unread glyph. Flat rows and the phone/tablet rail
  * set every title semibold, so there unread steps to bold and the delta still
- * names it. Declared after .sessionTitleButton's font-weight reset, which has
- * the same specificity. */
-.unreadTitle {
+ * names it. */
+.sessionTitleButton[data-unread="true"] {
   font-weight: var(--font-weight-semibold);
 }
 
@@ -494,7 +486,7 @@
   line-height: var(--line-height-ui);
 }
 
-.flatSession .sessionTitleButton.unreadTitle {
+.flatSession .sessionTitleButton[data-unread="true"] {
   font-weight: var(--font-weight-bold);
 }
 
@@ -544,7 +536,7 @@
     line-height: var(--line-height-ui);
   }
 
-  .railRow .sessionTitleButton.unreadTitle {
+  .railRow .sessionTitleButton[data-unread="true"] {
     font-weight: var(--font-weight-bold);
   }
 

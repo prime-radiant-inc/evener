@@ -2,7 +2,15 @@
 
 import type { EvenerWatchInfo, Source } from "@evener/appwire-client";
 import { describe, expect, test } from "vitest";
-import type { HostRailNode, RailNode, RailPinSection, RailProject, RailSession, SessionRailNode } from "./railNodes";
+import type {
+  HostRailNode,
+  ProjectRailNode,
+  RailNode,
+  RailPinSection,
+  RailProject,
+  RailSession,
+  SessionRailNode,
+} from "./railNodes";
 import {
   activeWatchCount,
   archivedCount,
@@ -96,6 +104,39 @@ test("session node identity tracks the session object, per tier shape", () => {
   expect(after[0]).not.toBe(before[0]);
   expect(after[0]).toMatchObject({ session: { title: "After" } });
   expect(after[1]).toBe(before[1]);
+});
+
+test("an unread flip mints a fresh session node; an unchanged verdict keeps identity", () => {
+  const row = session({ ref: "local:a" });
+  const read = () => false;
+  const unread = (candidate: RailSession) => candidate.ref === "local:a";
+  const [readNode] = sessionNodes([row], read);
+  const [readAgain] = sessionNodes([row], read);
+  expect(readAgain).toBe(readNode);
+  expect(readNode?.unseen).toBeUndefined();
+
+  const [unreadNode] = sessionNodes([row], unread);
+  expect(unreadNode).not.toBe(readNode);
+  expect(unreadNode?.unseen).toBe(true);
+  const [unreadAgain] = sessionNodes([row], unread);
+  expect(unreadAgain).toBe(unreadNode);
+
+  // Back to seen reuses the first node: the cache keeps one node per verdict.
+  const [backToRead] = sessionNodes([row], read);
+  expect(backToRead).toBe(readNode);
+});
+
+test("a project's cached children rebuild when one of its rows flips unread", () => {
+  const row = session({ ref: "root", row_id: "root" });
+  const p = project({ sessions: [row] });
+  const unread = (candidate: RailSession) => candidate.ref === "root";
+  const childOf = (nodes: ProjectRailNode[]) =>
+    nodes[0]?.children.find((child): child is SessionRailNode => child.kind === "session");
+  const before = projectNodes([p], closed, undefined, closed);
+  const after = projectNodes([p], closed, undefined, unread);
+  expect(childOf(before)?.unseen).toBeUndefined();
+  expect(childOf(after)?.unseen).toBe(true);
+  expect(after[0]).not.toBe(before[0]);
 });
 
 test("sessionNodes marks its rows as cross-project tier roots; projects do not", () => {
