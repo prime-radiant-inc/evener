@@ -595,6 +595,30 @@ type localSpawnPlan struct {
 	modelRef   cmdutil.ModelRef
 }
 
+// admitACPLaunch reads launch layers only to detect isolation the owner cannot
+// enforce. A checkout cannot change the profile, its process env, or its state root.
+func admitACPLaunch(cfg hubcore.WebConfig, workingDir string) (identifier.Project, error) {
+	resolved, err := hubResolveLaunch(hubLaunchConfigRoot(cfg), workingDir, launchconfig.Layer{})
+	if err != nil {
+		return identifier.Project{}, err
+	}
+	// Network egress is a sandbox setting; it has no effect with the mode off.
+	// A checkout can request confinement but cannot waive the host's mode.
+	host := launchconfig.Resolved{Effective: resolved.Layers[launchconfig.LayerGlobal]}
+	host = launchconfig.ApplyRuntimeDefaults(host, os.Getenv, launchconfig.LaunchOptionSchema())
+	needsSandbox := host.Effective.Sandbox != appwire.SandboxOff
+	for _, layer := range resolved.Layers {
+		if layer.Sandbox != "" && layer.Sandbox != appwire.SandboxOff {
+			needsSandbox = true
+			break
+		}
+	}
+	if needsSandbox {
+		return identifier.Project{}, appwire.InvalidParams("the ACP process cannot enforce the configured native sandbox")
+	}
+	return resolved.Project, nil
+}
+
 // prepareLocalSpawn runs every check a local thread/start makes before it
 // spawns: the working directory, the launch config, the model and plugins, and
 // a caller still waiting. Everything it refuses, it refuses before any session
@@ -621,30 +645,14 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 		if _, err := lookupACPProfile(id); err != nil {
 			return localSpawnPlan{}, appwire.Unavailable(err.Error())
 		}
-		// Read launch layers only to detect isolation we cannot enforce. A
-		// checkout cannot change the profile, its process env, or its state root.
-		resolved, err := hubResolveLaunch(hubLaunchConfigRoot(cfg), workingDir, launchconfig.Layer{})
+		project, err := admitACPLaunch(cfg, workingDir)
 		if err != nil {
 			return localSpawnPlan{}, err
-		}
-		// Network egress is a sandbox setting; it has no effect with the mode off.
-		// A checkout can request confinement but cannot waive the host's mode.
-		host := launchconfig.Resolved{Effective: resolved.Layers[launchconfig.LayerGlobal]}
-		host = launchconfig.ApplyRuntimeDefaults(host, os.Getenv, launchconfig.LaunchOptionSchema())
-		needsSandbox := host.Effective.Sandbox != appwire.SandboxOff
-		for _, layer := range resolved.Layers {
-			if layer.Sandbox != "" && layer.Sandbox != appwire.SandboxOff {
-				needsSandbox = true
-				break
-			}
-		}
-		if needsSandbox {
-			return localSpawnPlan{}, appwire.InvalidParams("the ACP process cannot enforce the configured native sandbox")
 		}
 		if err := ctx.Err(); err != nil {
 			return localSpawnPlan{}, launchRefusal(err)
 		}
-		return localSpawnPlan{acpHarness: id, workingDir: workingDir, resolved: launchconfig.Resolved{Project: resolved.Project}}, nil
+		return localSpawnPlan{acpHarness: id, workingDir: workingDir, resolved: launchconfig.Resolved{Project: project}}, nil
 	}
 	var overrides launchconfig.Layer
 	if params.LaunchOverrides != nil {
@@ -1169,6 +1177,11 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 	}
 	if archiveErr != nil {
 		return appwire.ThreadResumeResponse{}, appwire.HubLaunchError(archiveErr.Error())
+	}
+	if resumeReq.ACPHarness != "" {
+		if _, err := admitACPLaunch(cfg, resumeReq.WorkingDir); err != nil {
+			return appwire.ThreadResumeResponse{}, err
+		}
 	}
 	resumeReq.CompletionOwned = launch.reason != automaticResume
 	resumeReq.ActiveResume = launch.active
