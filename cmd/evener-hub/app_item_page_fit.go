@@ -72,7 +72,12 @@ type transcriptWindowPackOptions struct {
 	StructuredFollowUpParams *appwire.ThreadTurnsListParams
 	// fetchTokens lets a store-backed view owner assign the non-reused retained
 	// entry token each fetch cursor carries.
-	fetchTokens            *transcriptWindowFetchTokens
+	fetchTokens *transcriptWindowFetchTokens
+	// JournalTarget names the saved session whose index answered this page. A
+	// saved read can name a journal the requested ref does not, so the retained
+	// entry records it and a later fetch opens that journal instead of
+	// re-resolving the ref alone.
+	JournalTarget          string
 	CanonicalizeCandidates func([]appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, error)
 	// RetainCanonicalItem atomically chooses the retained encoding of a
 	// candidate the page may serve, before its preview is bounded. Two

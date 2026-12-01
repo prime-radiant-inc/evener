@@ -149,7 +149,16 @@ cap, truncated beyond that cursor limit and elided by the content budget. The
 record names whether to continue within the same view or re-read a wider view.
 
 Window and item cursors are hub-owned and bind the requested ref, source
-incarnation and projection. Window continuations retain the original selection
+incarnation and projection. The requested ref is what a client sends with a
+cursor and what the binding check compares; it can outlive the session it was
+minted for, because Clear keeps the client's ref while the replacement session
+takes a new id, so a saved item's retained entry also records the session whose
+journal answered the read that minted its cursor. A local fetch opens that
+journal, a forwarded fetch names it to the owning hub, and the requested ref
+still selects the owner. A read that named no thread of its own records none, so
+its fetch stays ref-only and the owning hub resolves its stable ref itself —
+including a cleared ref onto its live replacement. Window continuations retain
+the original selection
 and bounds. A settled truncated item can carry a version-fenced fetch cursor.
 Before measuring or truncating a Manager window, the hub applies its visible image
 and file-route enrichment once and retains that exact canonical item JSON in a
