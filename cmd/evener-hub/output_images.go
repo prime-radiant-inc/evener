@@ -57,13 +57,16 @@ func outputImagesForToolCall(sessionID, cwd, toolName, argumentsJSON, output str
 		// both are present on a past read (kata 1nr4).
 		addArgPath("file_path", "read-file")
 		addArgPath("path", "read-file")
-	case "apply_patch":
-		for _, p := range apptranscript.ScanOutputImagePaths(output, outputImageMaxCandidates) {
-			candidates = append(candidates, outputImageCandidate{path: p, source: "written-file"})
+	}
+	// Output-derived paths come only from tools whose results name files the
+	// call produced; a file tool's preview above stays tied to its argument.
+	if apptranscript.ProducesOutputImages(toolName) {
+		source := "shell-path"
+		if toolName == "apply_patch" {
+			source = "written-file"
 		}
-	case "shell", "exec_command":
 		for _, p := range apptranscript.ScanOutputImagePaths(output, outputImageMaxCandidates) {
-			candidates = append(candidates, outputImageCandidate{path: p, source: "shell-path"})
+			candidates = append(candidates, outputImageCandidate{path: p, source: source})
 		}
 	}
 	return resolveOutputImageCandidates(sessionID, cwd, candidates)

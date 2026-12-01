@@ -184,7 +184,7 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 			meta.WatchHasBody = new(hasBody)
 		}
 	}
-	if len(meta.OutputImagePaths) == 0 {
+	if len(meta.OutputImagePaths) == 0 && ProducesOutputImages(item.ToolName) {
 		meta.OutputImagePaths = ScanOutputImagePaths(item.Output, outlineOutputImagePathLimit)
 	}
 	if meta.SummaryTarget == "" {
@@ -1358,6 +1358,20 @@ func joinDetail(target, detail string) string {
 		return target
 	}
 	return target + " · " + detail
+}
+
+// ProducesOutputImages reports whether toolName's result can name image files
+// the call wrote or produced, which is what makes its output text a source of
+// output-image paths. Full history (outputImagesForToolCall) and outline
+// extraction both scope their ScanOutputImagePaths call to this set. A file
+// tool's preview comes from its own file argument instead of paths its result
+// happens to mention.
+func ProducesOutputImages(toolName string) bool {
+	switch toolName {
+	case "shell", "exec_command", "apply_patch":
+		return true
+	}
+	return false
 }
 
 // ScanOutputImagePaths returns up to limit unique image paths named in tool
