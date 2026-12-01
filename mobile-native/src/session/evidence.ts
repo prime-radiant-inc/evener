@@ -52,8 +52,9 @@ export type Evidence =
 	| { kind: "tasks"; tasks: ChecklistTask[] }
 	// The note a notes_agent_set call left, as written (its line breaks kept).
 	| { kind: "agentNote"; text: string }
-	// A tool's arguments or result, pretty-printed.
-	| { kind: "json"; label: "Arguments" | "Result"; text: string }
+	// A tool's arguments or result, pretty-printed, or the note body's
+	// arguments it did not consume.
+	| { kind: "json"; label: "Arguments" | "Result" | "Additional arguments"; text: string }
 	| { kind: "error"; text: string; exitCode?: number };
 
 /** A task in a task_list step's checklist, with the note the call added. */
@@ -224,10 +225,12 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 		case "mcp":
 			return jsonEvidence(detail, text);
 		case "tool":
-			// The agent's whiteboard: what the note now says, not the call's
-			// {intent, note} arguments and the confirmation line. The projection
-			// sets the body only for a notes_agent_set step, as it does for a
-			// watch, so the render layer reads the data it was given.
+			// The agent's whiteboard: what the note now says, the call's intent
+			// when the row's line does not say it, and the arguments the note body
+			// did not consume, not the call's raw {intent, note} JSON and the
+			// confirmation line. The projection sets the body only for a
+			// notes_agent_set step, as it does for a watch, so the render layer
+			// reads the data it was given.
 			return detail.agentNote !== undefined ? notesEvidence(detail, detail.agentNote) : jsonEvidence(detail, text);
 		default:
 			return rawOutput(text);
@@ -235,13 +238,23 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 }
 
 // The note a notes_agent_set call left, as written (its line breaks kept),
-// and the confirmation the body paints only when the note itself is not shown.
-// The decision is the package's (agentNoteBody), projected onto the row's
-// detail once, so the web's body and the phone's paint the same thing. A call
-// whose note the row cannot say still paints its confirmation; a cleared note
-// paints nothing, its row's own words saying it.
+// the call's intent when the row's line does not already say it, the
+// arguments the note body did not consume, and the confirmation the body
+// paints only when the note itself is not shown. The decision is the
+// package's (agentNoteBody), projected onto the row's detail once, so the
+// web's body and the phone's paint the same thing. A call whose note the row
+// cannot say still paints its confirmation; a cleared note paints nothing,
+// its row's own words saying it.
 function notesEvidence(detail: ActivityDetail, agentNote: AgentNoteBody): Evidence[] {
-	const evidence: Evidence[] = agentNote.note === undefined ? [] : [{ kind: "agentNote", text: agentNote.note }];
+	const evidence: Evidence[] = [];
+	if (agentNote.intent !== undefined) evidence.push({ kind: "markdown", title: "Intent", markdown: agentNote.intent });
+	if (agentNote.note !== undefined) evidence.push({ kind: "agentNote", text: agentNote.note });
+	if (agentNote.leftovers !== undefined)
+		evidence.push({
+			kind: "json",
+			label: "Additional arguments",
+			text: JSON.stringify(agentNote.leftovers, null, 2),
+		});
 	if (agentNote.output !== undefined) evidence.push(...rawOutput(agentNote.output));
 	if (evidence.length === 0 && !agentNote.known) return jsonEvidence(detail, detail.output ?? "");
 	return evidence;

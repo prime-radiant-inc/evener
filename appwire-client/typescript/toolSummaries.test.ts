@@ -3,6 +3,7 @@
 import { expect, test } from "vitest";
 import { agentNoteBody, housekeepingAction } from "./housekeepingSteps";
 import { type ToolWireCall, toolWireCwd, toolWireStep } from "./testing/toolWireFixtures";
+import { intentTextOf } from "./toolCallText";
 import {
   filePathArg,
   mcpToolParts,
@@ -834,6 +835,81 @@ test("decides what a notes_agent_set body shows", () => {
   expect(
     agentNoteBody({ argumentsJSON: JSON.stringify({ note: "Drain first." }), error: "invalid arguments" }),
   ).toEqual({ known: false });
+});
+
+// The rest of a notes_agent_set body: the call's intent when the row's line
+// does not already say it, and the arguments the note and intent do not
+// consume. Both clients read this one split, so a differing intent and a
+// malformed argument reach the phone's evidence as they reach the web's body.
+test("separates a notes_agent_set call's intent from the row's line", () => {
+  const note = "Mission.";
+  // An intent the row already states is consumed, not repeated. The comparison
+  // is trimmed, like ToolRow's stated-intent rule.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note, intent: "Why the row says so." }),
+      description: "Why the row says so.",
+    }),
+  ).toEqual({ known: true, note });
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note, intent: "  Why the row says so.  " }),
+      description: "  Why the row says so.\n",
+    }),
+  ).toEqual({ known: true, note });
+  // An intent that differs from the row's line paints as the call's own.
+  expect(
+    agentNoteBody({
+      argumentsJSON: JSON.stringify({ note, intent: "A different reason." }),
+      description: "Row words.",
+    }),
+  ).toEqual({ known: true, note, intent: "A different reason." });
+  // A row with no stated intent has nothing to agree with, so the call's
+  // intent shows; a blank one is consumed but never painted.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note, intent: "Only here." }), description: "  " })).toEqual({
+    known: true,
+    note,
+    intent: "Only here.",
+  });
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note, intent: "  " }) })).toEqual({ known: true, note });
+});
+
+// The body intent rule on its own: the call's intent, unless it is blank or
+// already the row's stated intent (its description, blank meaning none).
+test("shows an intent argument only when the row does not already say it", () => {
+  expect(intentTextOf({ description: "Row words." }, "A different reason.")).toBe("A different reason.");
+  expect(intentTextOf({}, "Only here.")).toBe("Only here.");
+  expect(intentTextOf({ description: "  " }, "Only here.")).toBe("Only here.");
+  expect(intentTextOf({ description: "Row words." }, "Row words.")).toBeUndefined();
+  expect(intentTextOf({ description: " Row words.\n" }, "  Row words. ")).toBeUndefined();
+  expect(intentTextOf({ description: "Row words." }, "  ")).toBeUndefined();
+  expect(intentTextOf({}, undefined)).toBeUndefined();
+});
+
+test("keeps a notes_agent_set call's unconsumed arguments as leftovers", () => {
+  const note = "Mission.";
+  // A wrong-typed note is not the note the call stored, so it survives as
+  // evidence instead of vanishing.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note: 42 }) })).toEqual({
+    known: false,
+    leftovers: { note: 42 },
+  });
+  // A key the tool does not define at all.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note, stray: true }) })).toEqual({
+    known: true,
+    note,
+    leftovers: { stray: true },
+  });
+  // The keys the body consumes never land there.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note }) })).toEqual({ known: true, note });
+  // A wrong-typed intent is not the intent the row consumes, so it is left over.
+  expect(agentNoteBody({ argumentsJSON: JSON.stringify({ note, intent: 7 }) })).toEqual({
+    known: true,
+    note,
+    leftovers: { intent: 7 },
+  });
+  // A result-only row has no arguments to leave over.
+  expect(agentNoteBody({ raw: { agentNote: note } })).toEqual({ known: true, note });
 });
 
 test("update_goal produces distinct summaries across active, unconfigured, and terminal states", () => {

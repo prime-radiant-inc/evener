@@ -164,10 +164,12 @@ export interface ActivityDetail {
 	tasks?: readonly DetailTask[];
 	// What a notes_agent_set step's body shows, decided once here from the
 	// whole item (the package's agentNoteBody, which the web's body reads too):
-	// the note the call left, as written, and the confirmation its body paints
-	// only when the note itself is not shown. A result-only row still shows
-	// what the note now says, since the stored note rides the result. Absent
-	// for every other tool.
+	// the note the call left, as written; the call's intent when the row's line
+	// does not already say it; the arguments neither consumes; and the
+	// confirmation its body paints only when the note itself is not shown. A
+	// result-only row still shows what the note now says, since the stored note
+	// rides the result, and paints no intent or leftovers, since its arguments
+	// were not retained. Absent for every other tool.
 	agentNote?: AgentNoteBody;
 	// What a job_watch step shows when opened, in words (the package's
 	// jobWatchEvidence): "" when its line says it all. Absent for every other
