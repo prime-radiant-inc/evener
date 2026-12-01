@@ -13,10 +13,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -93,6 +97,9 @@ func TestServeACPWirePeer(t *testing.T) {
 			send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "echo:" + text}}}})
 			switch text {
 			case "permission":
+				if err := os.WriteFile("permission-peer-pid", []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+					os.Exit(13)
+				}
 				active = msg.ID
 				send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "vendor-tool", "title": "Write marker", "kind": "edit", "status": "pending"}}})
 				send(map[string]any{"id": 91, "method": "session/request_permission", "params": map[string]any{"sessionId": "vendor-wire-id", "toolCall": map[string]any{"toolCallId": "vendor-tool", "title": "Write marker"}, "options": []map[string]string{{"optionId": "only-once-72", "kind": "allow_once", "name": "Once"}, {"optionId": "decline-97", "kind": "reject_once", "name": "Skip"}}}})
@@ -135,6 +142,11 @@ func TestServeACPWirePeer(t *testing.T) {
 }
 
 func TestServeACPWireConversation(t *testing.T) {
+	t.Run("peer exit", func(t *testing.T) { testServeACPWireConversation(t, false) })
+	t.Run("final write failure", func(t *testing.T) { testServeACPWireConversation(t, true) })
+}
+
+func testServeACPWireConversation(t *testing.T, failFinalWrite bool) {
 	xdg := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -180,7 +192,7 @@ func TestServeACPWireConversation(t *testing.T) {
 	}
 	boot := func(extra ...string) (*appwire.Client, rendezvous.Entry, func()) {
 		t.Helper()
-		life, stop := context.WithCancel(ctx)
+		life, stop := context.WithCancel(t.Context())
 		deps := defaultServeDeps()
 		var diagnostic bytes.Buffer
 		deps.serveLogOut = &diagnostic
@@ -224,8 +236,8 @@ func TestServeACPWireConversation(t *testing.T) {
 				if extra[0] == "--resume" && !strings.Contains(diagnostic.String(), entry.SessionID) {
 					t.Error("missing recovery diagnostic for the archived thread")
 				}
-			case <-ctx.Done():
-				t.Error(ctx.Err())
+			case <-time.After(testwait.Budget(t)):
+				t.Error("owner did not shut down")
 			}
 		})
 		t.Cleanup(closeOwner)
@@ -250,7 +262,8 @@ func TestServeACPWireConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "authoritative assistant text and terminal boundary", func() bool {
+	savedFirstTurn := func() bool {
+		t.Helper()
 		page, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull)})
 		if err != nil {
 			t.Fatal(err)
@@ -265,7 +278,8 @@ func TestServeACPWireConversation(t *testing.T) {
 			}
 		}
 		return false
-	})
+	}
+	testwait.Until(t, "authoritative assistant text and terminal boundary", savedFirstTurn)
 	again, err := prompt("start-a", "sample")
 	if err != nil || again.Turn.ID != first.Turn.ID || again.Receipt.Disposition != appwire.MutationDispositionReplayed {
 		t.Fatalf("duplicate: %+v %v", again, err)
@@ -293,6 +307,73 @@ func TestServeACPWireConversation(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(wd, "tool-marker")); !os.IsNotExist(err) {
 		t.Fatal("tool ran before permission")
+	}
+	if failFinalWrite {
+		defer closeOwner()
+		pidBytes, err := os.ReadFile(filepath.Join(wd, "permission-peer-pid"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(string(pidBytes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer, err := os.FindProcess(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Release()
+		if err := peer.Signal(syscall.Signal(0)); err != nil {
+			t.Fatalf("peer not running before settlement: %v", err)
+		}
+		// Both prompts have been admitted. An empty directory at the journal
+		// destination rejects the terminal rename without consuming disk space.
+		dir, err := schema.SessionDir(state, entry.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		journal := filepath.Join(dir, "acp.json")
+		if err := os.Rename(journal, journal+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(journal, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wd, "resume-reads"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := resolve("only-once-72"); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, "owner reports failed settlement", func() bool {
+			row := read()
+			return row.Status.Type == appwire.ThreadStatusSystemError && !row.Evener.Capabilities.Send
+		})
+		testwait.UntilSeen(t, "retired ACP child to be reaped while its owner is live", func() (bool, string) {
+			err := peer.Signal(syscall.Signal(0))
+			return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH), fmt.Sprintf("pid %d, signal 0: %v", pid, err)
+		})
+		if !savedFirstTurn() {
+			t.Fatal("completed turn and assistant text unavailable after child exit")
+		}
+		if err := os.Remove(journal); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(journal+".saved", journal); err != nil {
+			t.Fatal(err)
+		}
+		var receipts appwire.MutationStatusResponse
+		if err := client.Request(ctx, appwire.MethodEvenerMutationStatus, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: []string{"start-a", "run-tool", "never-sent"}}, &receipts); err != nil || !reflect.DeepEqual(receipts.Receipts, []appwire.MutationReceipt{again.Receipt}) {
+			t.Errorf("earlier receipt after storage failure = %+v, want %+v: %v", receipts.Receipts, again.Receipt, err)
+		}
+		_, err = prompt("run-tool", "permission")
+		if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeUnavailable {
+			t.Fatalf("prompt retry after failed settlement: %v", err)
+		}
+		if b, err := os.ReadFile(filepath.Join(wd, "prompt-count")); err != nil || string(b) != "sample\npermission\n" {
+			t.Fatalf("vendor prompts after retirement: %q %v", b, err)
+		}
+		return
 	}
 	if err := resolve("only-once-72"); err != nil {
 		t.Fatal(err)

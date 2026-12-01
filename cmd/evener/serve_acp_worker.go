@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
@@ -26,6 +28,8 @@ type acpRun struct {
 type acpWorker struct {
 	ctx            context.Context
 	id             string
+	stateDir       string
+	profile        string
 	store          *acpbridge.Store
 	srv            *server.Server
 	mu             sync.Mutex // Serializes admission, observed items, and the terminal boundary.
@@ -140,8 +144,12 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	err := w.store.Finish(run.id, status, reason)
 	if err != nil {
 		status = acpbridge.StatusUncertain
+		w.srv.SetClientMutationStatusFunc(w.receiptsBefore(run.id))
 	}
 	if status == acpbridge.StatusUncertain {
+		if !w.dead {
+			w.wg.Go(func() { _ = w.child.Close() })
+		}
 		w.dead = true
 		w.srv.SetACPHarnessFailure("The last turn's outcome is unknown. Check the workspace. Start a new thread to continue.")
 	}
@@ -149,6 +157,18 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	w.active = nil
 	close(run.done)
 	w.srv.SetProcessing(false)
+}
+
+// The failed turn's journal rename may be visible without a successful sync.
+// Other turns were settled before it started and remain safe to acknowledge.
+func (w *acpWorker) receiptsBefore(failedTurn string) func([]string) []appwire.MutationReceipt {
+	return func(keys []string) []appwire.MutationReceipt {
+		receipts, err := acpbridge.ReadMutationStatus(w.stateDir, schema.SessionMeta{ID: w.id, ACPHarness: w.profile}, keys)
+		if err != nil {
+			return nil
+		}
+		return slices.DeleteFunc(receipts, func(r appwire.MutationReceipt) bool { return r.TurnID == failedTurn })
+	}
 }
 
 func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {

@@ -51,7 +51,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			return err
 		}
 	}
-	w := &acpWorker{ctx: ctx, id: id}
+	w := &acpWorker{ctx: ctx, id: id, stateDir: stateDir, profile: profileID}
 	defer func() {
 		if w.store != nil {
 			result = errors.Join(result, w.store.Close())

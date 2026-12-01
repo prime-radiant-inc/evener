@@ -139,6 +139,8 @@ Foreign threads support text turns, observed text and tool activity, Stop, and p
 
 On the phone, Stop takes the place of Send while the harness is working and the draft is empty. Once the worker accepts Stop, it carries out the request even if the client disconnects. Retrying that Stop cannot cancel a later turn. If the harness will not stop, the worker retires it and records that the outcome is unknown. After the worker exits, `evener/mutation/status` can still return receipts for accepted sends and Stops without starting the harness.
 
+If the owner cannot save the end of a turn, it shuts down the harness and keeps serving the saved thread. It returns receipts for earlier turns from the saved journal. It withholds receipts for the uncertain turn and never resends its prompt.
+
 Long assistant replies are saved in segments. Tool fields larger than 256 KiB are shown as previews or marked as omitted; the harness still receives its original inputs and results. Once a completed tool is saved, it no longer counts against the buffer. If an unfinished tool holds up history, the worker can retain up to 128 tool calls and 384 rows while it waits. Crossing either limit interrupts the harness and preserves the history already written.
 
 The detached owner can keep running while a hub reconnects. You can read a saved thread on the web or phone without starting the harness. Choose **Resume harness** to continue. If its profile or executable is missing, the thread stays readable. Restore the installation on the same host, then choose **Resume harness** again. The native CLI’s `--resume`, `--resume-last`, and `--resume-with` leave ACP sessions untouched.
