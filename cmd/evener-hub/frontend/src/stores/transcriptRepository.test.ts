@@ -5958,3 +5958,34 @@ it("a pre-cut ordinary retry over a snapshot that already holds its clearing out
   await owner.settled();
   owner.dispose();
 });
+
+it("keeps a live ephemeral flush row out of the entry cache while the display keeps it", async () => {
+  const fixture = createEntryCacheFixture();
+  fixtures.push(fixture);
+  const owner = repository(fixture.cache);
+  const response = read("durable");
+  response.thread.turns?.[0]?.items?.push({
+    type: "agentMessage",
+    id: "item-live",
+    transcriptKey: "item-live",
+    turnId: "turn_1",
+    position: { entry: 2, item: 1 },
+    version: 2,
+    text: "live",
+    ephemeralFlush: true,
+  });
+
+  expect(owner.acceptRead(response, { lifetime: 1, readId: "ephemeral-read", boundary: "ephemeral-read" })).toBe(true);
+  await owner.settled();
+
+  const rows = await fixture.cache.getLatest(historyKey, 40);
+  expect(rows.map((row) => row.transcriptKey)).toContain("item-durable");
+  expect(rows.map((row) => row.transcriptKey)).not.toContain("item-live");
+  expect(
+    owner
+      .getSnapshot()
+      ?.history?.turns.flatMap((turn) => turn.items)
+      .map((item) => item.transcriptKey),
+  ).toContain("item-live");
+  owner.dispose();
+});

@@ -89,13 +89,16 @@ transport recovery remain owned by their existing subsystems.
 ## Outline history reads
 
 A transcript read can ask for outline rows with `itemsView: "outline"` on
-`evener/thread/history/read` and `evener/thread/history/turns/list`. Clients
-negotiate the view through `HistoryOutlineV1` and choose a full read when the
-peer does not advertise it; an explicit outline request to such a peer fails
-with a typed unsupported error. An outline row keeps its identity, lifecycle
-and scalar fields, replaces stripped bodies with `bodyOmitted` and `bodyBytes`,
-and carries `outlineMeta` with the display summary the collapsed row needs
-(`summaryTarget`, `summaryDetail`, watch records, first substantive line).
+`evener/thread/history/read` and `evener/thread/history/turns/list`. The
+serving peer advertises `HistoryOutlineV1` in its initialize response features,
+and a client uses that flag to choose the requested view; an explicit outline
+request to a peer that does not advertise it fails with a typed unsupported
+error. A hub forwarding a full or fragment read to a source without the feature
+clamps it to the 40-item page limit. An outline row keeps its identity,
+lifecycle and scalar fields, replaces stripped bodies with `bodyOmitted` and
+`bodyBytes`, and carries `outlineMeta` with the display summary the collapsed
+row needs (`summaryTarget`, `summaryDetail`, watch records, first substantive
+line).
 
 `evener/thread/history/items/fetch` returns the bodies of the rows the view
 stripped. A successful fetch reports a row the snapshot no longer holds in

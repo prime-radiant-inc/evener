@@ -1694,6 +1694,29 @@ describe("current transcript checkpoints", () => {
     });
   });
 
+  it("leaves a live ephemeral flush row out of the saved transcript", () => {
+    const model = hydrateThread(
+      readWithItems("local:ephemeral", [
+        { id: "durable", turnId: "turn_1", type: "agentMessage", text: "durable" },
+        { id: "live", turnId: "turn_1", type: "agentMessage", text: "live", ephemeralFlush: true },
+      ]),
+      "local:ephemeral",
+      10,
+    );
+
+    const stateIds = currentTranscriptState(model)
+      ?.history.turns.flatMap((turn) => turn.items)
+      .map((item) => item.id);
+    const recordIds = cachedSessionRecord(model, 10)
+      ?.history.turns.flatMap((turn) => turn.items)
+      .map((item) => item.id);
+
+    expect(stateIds).toContain("durable");
+    expect(stateIds).not.toContain("live");
+    expect(recordIds).toContain("durable");
+    expect(recordIds).not.toContain("live");
+  });
+
   it("keeps omitted text distinct from explicit empty text", () => {
     const read = readWithItems("local:text", [
       { id: "omitted", turnId: "turn_1", type: "agentMessage" },
