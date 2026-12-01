@@ -400,9 +400,10 @@ async function shortViewportJourney(driver, viewport) {
   ) {
     throw new Error(`short-viewport hover card dropped primary facts: ${JSON.stringify(facts)}`);
   }
-  // Branch belongs to the machine-detail family the card trims on a short
-  // viewport, so only a viewport above the short cutoff has to show it.
-  if (measured.viewport.height > 860 && !facts.hasBranch) {
+  // A card with no note preview has nothing to trade the project-location rows
+  // for, so Branch stays; a short card showing previews may trade it.
+  const expectsBranch = measured.viewport.height > 860 || !facts.hasNotes;
+  if (expectsBranch && !facts.hasBranch) {
     throw new Error(`hover card dropped its branch row: ${JSON.stringify(facts)}`);
   }
   if (viewport.ref === "local:p0-s2") {
