@@ -1038,6 +1038,30 @@ describe("HubTranscriptCache eviction", () => {
 		await test.close();
 	});
 
+	it("never evicts the body row a larger replacement overwrites", async () => {
+		const test = harness();
+		await seedSession(test.cache, "hub", "inc-1");
+		let fence = await fenceFor(test.cache, "hub", ["thread/1"]);
+		test.now = 100;
+		await test.cache.putBodies("hub", cacheKeyOf("inc-1"), [body("transcript-old", 1, 100)], fence, ["thread/1"]);
+		test.now = 200;
+		await test.cache.putBodies("hub", cacheKeyOf("inc-1"), [body("other", 1, 100)], fence, ["thread/1"]);
+		const used = usedBytes(test.database);
+		// The replacement adds 200 bytes net, so the budget must survive on the
+		// other body. Evicting the overwritten row instead leaves the cache over
+		// budget once the larger row lands.
+		const maxBytes = used + 100;
+		test.reopen({ maxBytes });
+		fence = await fenceFor(test.cache, "hub", ["thread/1"]);
+		test.now = 300;
+		expect(
+			await test.cache.putBodies("hub", cacheKeyOf("inc-1"), [body("transcript-old", 2, 300)], fence, ["thread/1"]),
+		).toEqual({ outcome: "applied" });
+		expect(usedBytes(test.database)).toBeLessThanOrEqual(maxBytes);
+		expect(await test.cache.getBodies("hub", cacheKeyOf("inc-1"), ["other"])).toEqual({ bodies: [] });
+		await test.close();
+	});
+
 	it("evicts active bodies before whole non-active sessions", async () => {
 		const test = harness();
 		test.now = 100;

@@ -483,6 +483,7 @@ function planEviction(input: {
 	sessions: readonly EvictionSession[];
 	bodies: readonly EvictionBody[];
 	activeKey: string;
+	replacedBodies: readonly string[];
 	incomingBytes: number;
 	maxBytes: number;
 	ttlMs: number;
@@ -504,9 +505,13 @@ function planEviction(input: {
 		if (!state.deleted) used += state.session.outlineBytes + state.bodyBytes;
 	}
 	const deleteBodies: EvictionBody[] = [];
+	const replaced = new Set(input.replacedBodies);
 	if (used + input.incomingBytes > input.maxBytes) {
 		const bodies = input.bodies
-			.filter((row) => states.get(row.key)?.deleted === false)
+			.filter(
+				(row) =>
+					states.get(row.key)?.deleted === false && !(row.key === input.activeKey && replaced.has(row.transcriptKey)),
+			)
 			.sort((left, right) => {
 				const leftActive = left.key === input.activeKey ? 1 : 0;
 				const rightActive = right.key === input.activeKey ? 1 : 0;
@@ -555,21 +560,28 @@ interface BodyWritePlanInput {
 type BodyWritePlan =
 	| { readonly outcome: "skipped" }
 	| { readonly outcome: "noop" }
-	| { readonly outcome: "write"; readonly effective: readonly CachedItemBody[]; readonly addedBytes: number };
+	| {
+			readonly outcome: "write";
+			readonly effective: readonly CachedItemBody[];
+			readonly addedBytes: number;
+			readonly replaced: readonly string[];
+	  };
 
 function planBodyWrite(input: BodyWritePlanInput): BodyWritePlan {
 	const candidates = input.bodies.filter((body) => body.encodedBytes <= input.maxBytes);
 	if (candidates.length === 0) return { outcome: "skipped" };
 	let addedBytes = 0;
 	const effective: CachedItemBody[] = [];
+	const replaced: string[] = [];
 	for (const candidate of candidates) {
 		const existing = input.stored.get(candidate.transcriptKey);
 		if (existing !== undefined && existing.version >= candidate.version) continue;
 		addedBytes += candidate.encodedBytes - (existing?.encodedBytes ?? 0);
 		effective.push(candidate);
+		if (existing !== undefined) replaced.push(candidate.transcriptKey);
 	}
 	if (effective.length === 0) return { outcome: "noop" };
-	return { outcome: "write", effective, addedBytes };
+	return { outcome: "write", effective, addedBytes, replaced };
 }
 
 function parseMeta(row: SessionMetaRow): CachedSessionMeta {
@@ -813,6 +825,7 @@ export class HubTranscriptCache {
 		activeCacheKey: string,
 		incomingBytes: number,
 		now: number,
+		replacedBodies: readonly string[],
 	): Promise<EvictionPlan> {
 		const metaRows = await database.getAllAsync<SessionMetaRow>("SELECT * FROM session_meta");
 		const bodyRows = await database.getAllAsync<BodyIndexRow>(
@@ -839,6 +852,7 @@ export class HubTranscriptCache {
 			sessions,
 			bodies,
 			activeKey: sessionKey(activeHubId, activeCacheKey),
+			replacedBodies,
 			incomingBytes,
 			maxBytes: this.#maxBytes,
 			ttlMs: this.#ttlMs,
@@ -987,7 +1001,7 @@ export class HubTranscriptCache {
 				const bodyBytes = await this.#sumBodyBytes(txn, hubId, plan.meta.cacheKey);
 				const meta = { ...plan.meta, bodyBytes };
 				await this.#writeMeta(txn, hubId, meta);
-				await this.#applyEviction(txn, hubId, meta.cacheKey, 0, now);
+				await this.#applyEviction(txn, hubId, meta.cacheKey, 0, now, []);
 				outcome = "applied";
 			});
 			if (outcome === undefined) throw new Error("transcript cache write did not complete");
@@ -1078,7 +1092,14 @@ export class HubTranscriptCache {
 						outcome = "applied";
 						return;
 					}
-					const eviction = await this.#applyEviction(txn, hubId, cacheKey, Math.max(0, plan.addedBytes), now);
+					const eviction = await this.#applyEviction(
+						txn,
+						hubId,
+						cacheKey,
+						Math.max(0, plan.addedBytes),
+						now,
+						plan.replaced,
+					);
 					if (eviction.used + Math.max(0, plan.addedBytes) > this.#maxBytes) {
 						outcome = "skipped";
 						return;
