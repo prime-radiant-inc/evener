@@ -60,16 +60,23 @@ without opening it.
 - Bold mechanism: a `data-unread` attribute plus a CSS token weight (chosen,
   matching how rows already key state) vs a `<strong>` element (rejected:
   state belongs on the row, not in semantics).
-- Section-row coverage: Rail provides one unread classifier through a React
-  context that rows consult (chosen; `RailFlatContext` is the established
-  pattern) vs threading an `isSeen` callback through `projectNodes`,
-  `activeTierChildren`, `activeSessionNodes`, and `sessionNodes` (rejected:
-  wide signature churn across cached builders for the same result).
+- Section-row coverage: the unread verdict is stamped on the row node at
+  build time — the same carrier Live's band rows already use. The builders
+  (`sessionNodes`, `activeSessionNodes` and the project-node chain) take one
+  verdict function built from the same rule construction the bands use
+  (`railUnreadClassifier` in `liveBands.ts`, beside `railLiveBands`), and
+  `toSessionNode` keeps a variant cache keyed on the verdict so node
+  identity changes only for the rows whose verdict flipped. An earlier
+  revision of this design used a React context that rows read directly; it
+  was replaced because its value churned identity on every navigation tick
+  and read mark, re-rendering every session row and defeating the per-row
+  render scoping the node caches and the row memo exist to guarantee.
 
 ## Decisions
 
-- Semibold = `font-weight: var(--font-weight-semibold)` on the title button
-  (`RailRow.module.css` `.unreadTitle`), applied in every rail layout
+- Semibold = `font-weight: var(--font-weight-semibold)` keyed on the title
+  button's `data-unread` attribute (one carrier: the attribute the row
+  already exposes), applied in every rail layout
   (Compact, Three lines, flat/mobile); the stacked layout's inner label span
   inherits it. Flat rows and phone-width rails already render every title
   semibold, so there an unread title steps one rung up to
