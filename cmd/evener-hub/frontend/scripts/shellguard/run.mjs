@@ -23,7 +23,7 @@ import {
   forcePseudoStates,
   navigateTo,
   openPage,
-  retireDocumentStorage,
+  prepareFreshDocument,
   waitForFonts,
   waitForHttp,
 } from "../browserGuardCdp.mjs";
@@ -94,8 +94,7 @@ async function measureOnPage(cdpEndpoint, sharedTabId, vitePort, viewport, expre
     // save its layout until the navigation replaces it, so retire its storage
     // before the new document starts on an empty one. The script ends with
     // this CDP session.
-    await retireDocumentStorage(send);
-    await send("Page.addScriptToEvaluateOnNewDocument", { source: "try { localStorage.clear(); } catch {}" });
+    await prepareFreshDocument(send);
     if (viewport.fontSize) {
       await send("Page.addScriptToEvaluateOnNewDocument", {
         source: `localStorage.setItem('evener.prefs.fontSize', ${JSON.stringify(viewport.fontSize)});
@@ -538,25 +537,28 @@ function assertTouchRailMinimum(result) {
   return failures;
 }
 
+// The workspace layout a measurement intends to read, as a page-side predicate:
+// the product's own pane list (window.overviewGuardState) plus the rendered
+// group count. A page that booted from a restored layout can already own a
+// pane, and openPane then stacks the scenario's pane beside it instead of
+// replacing it, so an unguarded single-pane measurement reads half a split.
+function paneLayoutExpression(expected) {
+  return `(() => {
+    const panes = window.overviewGuardState().panes;
+    const wanted = ${JSON.stringify(expected)};
+    return panes.length === wanted.length &&
+      wanted.every((pane, index) => panes[index]?.slot === pane.slot && panes[index]?.params?.ref === pane.ref) &&
+      document.querySelectorAll('[data-testid="workspace-column"] .dv-groupview').length === wanted.length;
+  })()`;
+}
+
 async function measureCollapsedChips(page) {
   const { send } = page;
+  // The measured layout must be this scenario's own pane; wait on the product's
+  // pane list and the rendered group count, which is what the assertions below
+  // measure.
   await evaluate(send, "window.overviewPane('other')");
-  // The measured layout must be this scenario's own pane: a page that booted
-  // from a restored layout can already own a pane, and openPane then stacks
-  // the session beside it instead of replacing it, so the single-pane
-  // measurement would read half a split. Wait on the product's pane list and
-  // the rendered group count, which is what the assertions below measure.
-  await waitForDom(
-    send,
-    `(() => {
-      const panes = window.overviewGuardState().panes;
-      return panes.length === 1 &&
-        panes[0].slot === 'main' &&
-        panes[0].params?.ref === 'local:p0-s1' &&
-        document.querySelectorAll('[data-testid="workspace-column"] .dv-groupview').length === 1;
-    })()`,
-    "the session pane alone in the single workspace group",
-  );
+  await waitForDom(send, paneLayoutExpression([{ slot: "main", ref: "local:p0-s1" }]), "the session pane alone in the single workspace group");
   await waitForDom(
     send,
     'Boolean(document.querySelector(\'[data-testid="workspace-column"] [data-pane-scaffold="session:local:p0-s1"]\') && document.querySelector(\'[data-testid="workspace-column"] button[aria-label="Find in session"]\'))',
@@ -625,19 +627,11 @@ async function measureCollapsedChips(page) {
   await evaluate(send, "window.overviewPane('duplicate')");
   await waitForDom(
     send,
-    `(() => {
-      const panes = window.overviewGuardState().panes;
-      return panes.length === 2 &&
-        panes[1].slot === 'secondary' &&
-        panes[1].params?.ref === 'local:p0-s0' &&
-        document.querySelectorAll('[data-testid="workspace-column"] .dv-groupview').length === 2;
-    })()`,
-    "the duplicated session beside the measured one in a two-group split",
-  );
-  await waitForDom(
-    send,
-    'Boolean(document.querySelector(\'[data-testid="workspace-column"] [data-pane-scaffold="session:local:p0-s0"]\') && document.querySelector(\'[data-testid="workspace-column"] .dv-split-view-container.dv-horizontal\'))',
-    "horizontal split beside collapsed corner controls",
+    `${paneLayoutExpression([
+      { slot: "main", ref: "local:p0-s1" },
+      { slot: "secondary", ref: "local:p0-s0" },
+    ])} && Boolean(document.querySelector('[data-testid="workspace-column"] [data-pane-scaffold="session:local:p0-s0"]') && document.querySelector('[data-testid="workspace-column"] .dv-split-view-container.dv-horizontal'))`,
+    "the duplicated session beside the measured one in a horizontal split",
   );
   await settleFiniteAnimations(send);
   const split = await evaluate(
@@ -3912,10 +3906,9 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
     const minLeft = edge === "left" ? 0 : viewport.width - viewport.safeRight;
     const maxRight = edge === "left" ? viewport.safeRight : viewport.width;
     try {
-      await retireDocumentStorage(send);
-      await send("Page.addScriptToEvaluateOnNewDocument", {
-        source: `try { localStorage.clear(); } catch {}
-          Object.defineProperty(navigator, 'standalone', { configurable: true, value: true });
+      await prepareFreshDocument(
+        send,
+        `Object.defineProperty(navigator, 'standalone', { configurable: true, value: true });
           const applySafeEdge = () => {
             if (document.documentElement) {
               document.documentElement.style.setProperty('--home-safe-left', ${JSON.stringify(safeLeft)});
@@ -3924,7 +3917,7 @@ async function measureDuoEdgeGutter(cdpEndpoint, sharedTabId, vitePort) {
           };
           applySafeEdge();
           document.addEventListener('readystatechange', applySafeEdge);`,
-      });
+      );
       await send("Emulation.setEmulatedMedia", { features: [{ name: "display-mode", value: "standalone" }] });
       await applyViewport(send, viewport);
       await navigateTo(page, `http://127.0.0.1:${vitePort}/shellguard.html`, BOOT);

@@ -995,7 +995,24 @@ export async function retireDocumentStorage(send) {
         try { Storage.prototype.setItem = () => {}; } catch {}
       })()`,
     );
-  } catch {}
+  } catch (error) {
+    // A page that is mid-teardown has nothing to retire; anything else means the
+    // guard is measuring pages a predecessor can still write to.
+    console.warn(`browser guard: could not retire the outgoing document's storage: ${error.message}`);
+  }
+}
+
+/**
+ * Start the next document on empty storage, then register `extraSource` for it.
+ * The two halves belong together: retiring the outgoing document's storage
+ * now closes the window the start-time clear alone leaves open (see
+ * retireDocumentStorage), so a caller must not register one without the other.
+ */
+export async function prepareFreshDocument(send, extraSource) {
+  await retireDocumentStorage(send);
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `try { localStorage.clear(); } catch {}\n${extraSource ?? ""}`,
+  });
 }
 
 /**

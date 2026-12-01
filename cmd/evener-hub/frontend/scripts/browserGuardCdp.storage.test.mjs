@@ -19,33 +19,44 @@ import { retireDocumentStorage } from "./browserGuardCdp.mjs";
 
 const LAYOUT_KEY = "evener.workspace.layout.v2";
 
-// One origin's localStorage, which every document loading on that origin reads
-// and writes - the sharing that makes a predecessor's late write visible to its
-// successor. A document models the two page-side things the seam touches:
-// local (session or window) storage and the Storage.prototype.setItem stub.
-function createOrigin() {
+function createEntries() {
   const entries = new Map();
   return {
     entries,
+    clear() {
+      entries.clear();
+    },
+    getItem(key) {
+      return entries.get(key) ?? null;
+    },
+  };
+}
+
+// One origin's storage, shared by every document that loads on it - which is
+// what makes a predecessor's late write visible to its successor. A document
+// gets its own `localStorage`/`sessionStorage` objects and its own
+// Storage.prototype, and `evaluate` runs the seam's real page-side script
+// against those three globals, so the test exercises the script itself rather
+// than re-implementing it.
+function createOrigin() {
+  const localStorage = createEntries();
+  const sessionStorage = createEntries();
+  return {
+    localStorage,
     openDocument() {
       const storagePrototype = {
         setItem(key, value) {
-          entries.set(key, value);
-        },
-      };
-      const localStorage = {
-        clear() {
-          entries.clear();
-        },
-        getItem(key) {
-          return entries.get(key) ?? null;
+          localStorage.entries.set(key, value);
         },
       };
       return {
-        // `retireDocumentStorage`'s page-side evaluation, in this fake's terms.
         evaluate(expression) {
-          if (expression.includes("localStorage.clear()")) localStorage.clear();
-          if (expression.includes("Storage.prototype.setItem")) storagePrototype.setItem = () => {};
+          const Storage = { prototype: storagePrototype };
+          new Function("localStorage", "sessionStorage", "Storage", expression)(
+            localStorage,
+            sessionStorage,
+            Storage,
+          );
         },
         // The product's debounced layout save, still armed in a document that is
         // being replaced.
@@ -72,17 +83,17 @@ test("a replaced document cannot write storage after its successor's start-time 
   const outgoing = origin.openDocument();
   // A live page that booted and saved its workspace layout.
   outgoing.saveLayout();
-  assert.equal(origin.entries.get(LAYOUT_KEY), "predecessor-layout");
+  assert.equal(origin.localStorage.entries.get(LAYOUT_KEY), "predecessor-layout");
 
   await retireDocumentStorage(sendTo(outgoing));
 
   // The successor's document-start clear, then the predecessor's still-armed
   // save arrives late - the ordering that seeds the measured page.
-  origin.entries.clear();
+  origin.localStorage.clear();
   outgoing.saveLayout();
 
   assert.equal(
-    origin.entries.has(LAYOUT_KEY),
+    origin.localStorage.entries.has(LAYOUT_KEY),
     false,
     "the successor must boot with empty storage, not the predecessor's saved layout",
   );
@@ -95,5 +106,5 @@ test("retiring storage clears what the predecessor had already saved", async () 
 
   await retireDocumentStorage(sendTo(outgoing));
 
-  assert.equal(origin.entries.size, 0);
+  assert.equal(origin.localStorage.entries.size, 0);
 });
