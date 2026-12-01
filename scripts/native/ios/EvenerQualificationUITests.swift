@@ -325,6 +325,13 @@ final class EvenerQualificationUITests: XCTestCase {
 
 		showSessions(app)
 		tap(app.buttons["Hubs on this iPhone"], "the saved hubs sheet was unreachable")
+		// Saving the second hub closes the sheet onto its Board, but the
+		// sheet's stack keeps the Add hub form. Reopening the sheet returns
+		// there, so step back to the saved hubs list before choosing one.
+		let addHubBack = app.navigationBars.buttons["Hubs"].firstMatch
+		if addHubBack.waitForExistence(timeout: 5) {
+			tap(addHubBack, "the add-hub form did not return to the saved hubs")
+		}
 		let hubName = URL(string: hubOrigin)?.host ?? ""
 		tap(app.buttons["Details for \(hubName)"], "the saved hub's details were unreachable")
 		tap(app.buttons["Remove this hub"], "the saved hub offered no removal")
