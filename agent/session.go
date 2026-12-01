@@ -911,11 +911,10 @@ type Session struct {
 	// accepted. Unlike comm it survives the next input's reset, so a drain
 	// can restore the report that input erased.
 	latestReport communicateResult
-	// reportSettleSeq counts the reports that reached latestReport. A
-	// generation records it on entry to tell its own report from the one it
-	// inherited; text alone cannot, because two reports can say the same
-	// thing. Guarded by s.mu.
-	reportSettleSeq uint64
+	// runProse is this generation's own prose signal: set when an assistant
+	// turn carrying text is appended, cleared when a reply Stop hook vetoes it.
+	// Guarded by s.mu.
+	runProse bool
 	// restBeforeInput is the resting state the session had when the current
 	// input started, read only by finishNotificationNoop: a notification wake
 	// that turns out to have nothing to deliver runs no turn, so it settles
@@ -3176,64 +3175,37 @@ func (s *Session) communicatedUnblockedLocked() bool {
 	return s.comm.isUnblocked()
 }
 
-// delegateReportMark identifies the report a session had settled when a
-// generation started: whether one existed, and which one.
-type delegateReportMark struct {
-	settled bool
-	seq     uint64
-}
-
-// assistantTurnMark is the transcript position a generation records on entry,
-// for spokeSince.
-func (s *Session) assistantTurnMark() int {
+// hasSettledReport reports whether this session has settled a terminal
+// communicate at any point, which is what a generation that continues a
+// stopped delegate inherits.
+func (s *Session) hasSettledReport() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.history)
+	return s.latestReport.hasAccepted()
 }
 
-// spokeSince reports whether the session said something after mark: an
-// assistant turn carrying text that a Stop hook did not replace. Text before a
-// tool-only acknowledgement still counts, because the turn that carried it is
-// the one the hook was given.
-func (s *Session) spokeSince(mark int) bool {
+// beginProseTracking starts a generation's prose signal at "said nothing".
+func (s *Session) beginProseTracking() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if mark < 0 || mark > len(s.history) {
-		return true
-	}
-	for _, turn := range s.history[mark:] {
-		if turn.Kind == schema.TurnAssistant && !turn.StopVetoedReply && turn.Message.Text() != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// markReplyVetoed stamps the newest assistant turn as prose a Stop hook
-// replaced, so a transcript round-trips the same decision a live session makes.
-func (s *Session) markReplyVetoed() {
-	s.mu.Lock()
-	idx := -1
-	for i := len(s.history) - 1; i >= 0; i-- {
-		if s.history[i].Kind == schema.TurnAssistant {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 || s.history[idx].StopVetoedReply {
-		s.mu.Unlock()
-		return
-	}
-	s.history[idx].StopVetoedReply = true
+	s.runProse = false
 	s.mu.Unlock()
 }
 
-// settledReportMark identifies the most recent terminal communicate this
-// session settled. A generation that settles a report of its own moves it.
-func (s *Session) settledReportMark() delegateReportMark {
+// spokeInRun reports whether this generation produced assistant prose a reply
+// Stop hook did not veto. It is run-local rather than read from the transcript:
+// automatic compaction can shorten history below the generation's entry length.
+func (s *Session) spokeInRun() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return delegateReportMark{settled: s.latestReport.hasAccepted(), seq: s.reportSettleSeq}
+	return s.runProse
+}
+
+// markReplyVetoed records that a Stop hook replaced the newest assistant
+// turn's reply, so the prose it carried was never this generation's stop.
+func (s *Session) markReplyVetoed() {
+	s.mu.Lock()
+	s.runProse = false
+	s.mu.Unlock()
 }
 
 func (s *Session) communicatedUnblocked() bool {
@@ -3303,7 +3275,6 @@ func (s *Session) settleCommunicateBoundary(replacement *string) bool {
 	s.comm.roundQuiet = false
 	s.comm.stopPendingCallID = ""
 	s.latestReport = s.comm
-	s.reportSettleSeq++
 	return wasPending
 }
 
@@ -3350,7 +3321,6 @@ func (s *Session) acceptCommunicateTerminal(ctx context.Context, message, reply,
 		s.comm.stopPendingCallID = callIDFromContext(ctx)
 	} else {
 		s.latestReport = s.comm
-		s.reportSettleSeq++
 	}
 	s.mu.Unlock()
 	if !stopPending {
@@ -4176,6 +4146,9 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 			func() error { return s.writeTranscriptDeferredLocked(t) },
 			func() {
 				s.history = append(s.history, t)
+				if t.Message.Text() != "" {
+					s.runProse = true
+				}
 				// The round's entry is recorded: the next model call is a new
 				// round (a pause_turn continuation, a bare-text retry, the next
 				// tool round).

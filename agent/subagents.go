@@ -2610,12 +2610,11 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 	// something, settled a report, or failed. The row is read before the first
 	// request, the only window the latch holds it.
 	attentionRow := ""
-	reportBefore := delegateReportMark{}
-	turnMark := -1
+	reportBefore := false
 	if attentionRun {
 		attentionRow = a.sess.acceptedDelegateAttentionTriggerID()
-		reportBefore = a.sess.settledReportMark()
-		turnMark = a.sess.assistantTurnMark()
+		reportBefore = a.sess.hasSettledReport()
+		a.sess.beginProseTracking()
 	}
 	lease, stableRun := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease)
 	nudgeAvailable := true
@@ -2677,10 +2676,6 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			!a.sess.hookStoppedTheInput() &&
 			(err == nil || errors.Is(err, errBareTextWithoutResultTool) || errors.Is(err, errEmptyResponseExhausted))
 		deferStopHook := false
-		// The pre-drain stop is the one the hook already reviewed, but the
-		// drain that follows presents the completion and the model can settle
-		// a report or speak on that turn: the decision is taken again after it.
-		stopHookPending := false
 		if needsNudge && !cancelRequested && !budgetExhausted && !a.sess.hookStoppedTheInput() && err == nil && a.sess.quietlyYielded() {
 			// An explicit quiet yield parks the generation until its owned work
 			// wakes it. Both the report nudge and SubagentStop wait until the
@@ -2700,11 +2695,14 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 			_, budgetExhausted = budgetExhaustionFromError(err)
 		}
 		if !deferStopHook && hookAvailable && !cancelRequested && !budgetExhausted {
-			if a.stopHookOwed(attentionRow, reportBefore, turnMark, err) {
+			if a.stopHookOwed(ctx, attentionRow, reportBefore, err) {
 				hookAvailable = false
 				res, err = a.runSubagentStopHook(ctx, res, err, a.followUpProvenance(inputProvenance))
 			} else {
-				stopHookPending = true
+				// The drain that follows presents the completion and the model
+				// can settle a report or speak on that turn, so the decision is
+				// taken again in the post-drain branch.
+				deferStopHook = true
 			}
 		}
 		restoreParentDriveNotify = nil
@@ -2756,20 +2754,6 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 				}
 			}
 		}
-		if stopHookPending && hookAvailable && !cancelRequested && !budgetExhausted && a.stopHookOwed(attentionRow, reportBefore, turnMark, err) {
-			hookAvailable = false
-			if restoreParentDriveNotify != nil {
-				a.sess.SetNotifyFunc(restoreParentDriveNotify)
-				restoreParentDriveNotify = nil
-			}
-			a.mu.Lock()
-			a.finalizing = false
-			a.mu.Unlock()
-			res, err = a.runSubagentStopHook(ctx, res, err, a.followUpProvenance(inputProvenance))
-			if err == nil && !a.hookStoppedRun() && !a.sess.stopHookReplacedReplyNow() && !a.sess.hookStoppedTheInput() {
-				res, restoreParentDriveNotify, err = a.drainForFinalization(ctx, res)
-			}
-		}
 		if deferStopHook && hookAvailable {
 			a.mu.Lock()
 			cancelRequested = cancelRequested || a.cancelRequested
@@ -2796,7 +2780,7 @@ func (a *subagent) run(ctx context.Context, input string, inputProvenance *prove
 					cancelRequested = true
 				}
 			}
-			if !cancelRequested && !budgetExhausted && a.stopHookOwed(attentionRow, reportBefore, turnMark, err) {
+			if !cancelRequested && !budgetExhausted && a.stopHookOwed(ctx, attentionRow, reportBefore, err) {
 				hookAvailable = false
 				if restoreParentDriveNotify != nil {
 					a.sess.SetNotifyFunc(restoreParentDriveNotify)
@@ -3615,18 +3599,24 @@ func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateT
 // report of its own, or a failure. Without that, the completion wakes the
 // delegate a second time and a stop-blocking hook decides the same stop twice,
 // with nothing in the payload to review.
-func (a *subagent) stopHookOwed(attentionRow string, reportBefore delegateReportMark, turnMark int, err error) bool {
-	if !strings.HasPrefix(attentionRow, "shell:") || !reportBefore.settled || err != nil {
+func (a *subagent) stopHookOwed(ctx context.Context, attentionRow string, reportBefore bool, err error) bool {
+	if !strings.HasPrefix(attentionRow, "shell:") || !reportBefore || err != nil {
 		return true
 	}
 	// A draft the reply Stop hook blocked never survives in the transcript, so
 	// text the assistant turn still carries is what this generation said. A
 	// generation that only acknowledged the completion ends on a tool-only
 	// turn, whose text is empty.
-	if a.sess.spokeSince(turnMark) {
+	if a.sess.spokeInRun() {
 		return true
 	}
-	return a.sess.settledReportMark() != reportBefore
+	// A report of this generation is the lease's own terminal evidence.
+	if lease, ok := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease); ok && a.sess.delegateController != nil {
+		if decision, decisionErr := a.sess.delegateController.completionDecision(lease); decisionErr == nil && decision == delegateCompletionUseExistingTerminal {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *subagent) runSubagentStopHook(ctx context.Context, res string, err error, inputProvenance *provenance.Causal) (string, error) {
