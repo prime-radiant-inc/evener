@@ -371,8 +371,7 @@ func (s *LocalDaemonSource) RunSessionTools(ctx context.Context) {
 				// Reuse the relay's paced recovery for first-dial failures too.
 				if l, ok := lease.(*relaySessionLease); ok {
 					l.session.mu.Lock()
-					start := !l.session.closed && !l.session.recovering
-					l.session.recovering = l.session.recovering || start
+					start := !l.session.closed && l.session.claimRecoveryLocked()
 					l.session.mu.Unlock()
 					if start {
 						l.session.recoverCanonicalFeed()
