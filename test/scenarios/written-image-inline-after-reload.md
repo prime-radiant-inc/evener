@@ -109,12 +109,17 @@ and `rm -rf` `$WORK` plus your own run dir. Leave any real hub untouched.
   anything. This is the single easiest way to fake this card's own failure.
 - **The reload path needs the session's cwd.** `enrichThreadFileBackedOutputImages`
   returns the thread untouched when `thread.CWD` is empty
-  (`app_threadread.go:2255-2258`), and `/doc/image` refuses a session whose cwd
-  it cannot resolve (`sessionCWD`, `doc_serve.go#sessionCWD`). A session
-  spawned with no `working_dir` cannot pass this card.
-- **`/doc/image` is LOCAL-session only** (`isLocalRouteID`, `web.go#isLocalRouteID`).
-  A source-qualified `remote:thread-id` ref gets no file-backed descriptor at
-  all.
+  (`app_threadread.go:2255-2258`), and `/doc/image` refuses a local session
+  whose cwd it cannot resolve (`sessionCWD`, `doc_serve.go#sessionCWD`). A
+  session spawned with no `working_dir` cannot pass this card.
+- **`/doc/image` serves host-qualified sessions; only descriptor derivation is
+  local.** A `host:thread-id` ref is proxied to its owning host
+  (`doc_serve.go:536-539`, via `hostQualifiedRouteRef`, `image_proxy.go:67-73`),
+  so `sessionCWD`'s `isLocalRouteID` check (`web.go#isLocalRouteID`) never runs
+  for it. A remote thread gets no *locally derived* file-backed descriptor
+  (`threadImagesLocal`, `stripRemoteImageRoutes`; `app_rpc.go:265-270`) — it
+  keeps only the owning host's, rewritten host-qualified
+  (`remote_hub_images.go#rewriteRemoteImageURL`).
 - **The gallery silently drops any `src` the browser refuses** (`onError` →
   `markUnloadable`, `ImageGallery.tsx:80-82,159`). Deleting `out.png` between
   the two loads therefore reads as "reload lost the image" when it is really
