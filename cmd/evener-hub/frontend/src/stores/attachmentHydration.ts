@@ -209,6 +209,10 @@ export async function hydrateMutationPayload(record: MutationRecord): Promise<Re
 // ends a URL, when its staging leaves the outbox, optimistic and recovery maps.
 export class AttachmentPreviewUrlCache {
   readonly #urls = new Map<string, string>();
+  // The bytes each served URL was made from. A promoted row writes its preview
+  // into durable storage, and only these bytes can restore the thumbnail once a
+  // reload has emptied the URL map, so they live exactly as long as their URL.
+  readonly #blobs = new Map<string, Blob>();
 
   get size(): number {
     return this.#urls.size;
@@ -224,7 +228,14 @@ export class AttachmentPreviewUrlCache {
     if (blob === undefined) return undefined;
     const url = URL.createObjectURL(blob);
     this.#urls.set(attachment.presentationId, url);
+    this.#blobs.set(attachment.presentationId, blob);
     return url;
+  }
+
+  /** The bytes behind a URL this cache served, for a row that must carry them
+   * into durable storage rather than resolve the URL again after a reload. */
+  blob(presentationId: string): Blob | undefined {
+    return this.#blobs.get(presentationId);
   }
 
   retainOnly(livePresentationIds: ReadonlySet<string>): void {
@@ -232,11 +243,13 @@ export class AttachmentPreviewUrlCache {
       if (livePresentationIds.has(presentationId)) continue;
       URL.revokeObjectURL(url);
       this.#urls.delete(presentationId);
+      this.#blobs.delete(presentationId);
     }
   }
 
   clear(): void {
     for (const url of this.#urls.values()) URL.revokeObjectURL(url);
     this.#urls.clear();
+    this.#blobs.clear();
   }
 }

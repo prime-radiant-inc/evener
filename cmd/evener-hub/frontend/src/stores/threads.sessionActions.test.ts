@@ -13,6 +13,7 @@ import {
   type ThreadReadResponse,
   WireError,
 } from "@evener/appwire-client";
+import { projectPendingMessages } from "@evener/appwire-client/state/mutation";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -22,6 +23,8 @@ import { resetPendingTurnsStoreForTests } from "../panes/session/composer/queue/
 import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../shell/workspace";
+import { AttachmentPreviewUrlCache, arrayBufferToBase64 } from "./attachmentHydration";
+import { attachmentPreviewUrls } from "./attachmentPreviewUrls";
 import { resetConnectionStoreForTests } from "./connection";
 import { setProductionEntryCacheForTests } from "./entryTranscriptRoutes";
 import { editHumanNote, syncHumanNote, useHumanNoteDraft } from "./humanNoteDrafts";
@@ -2483,6 +2486,44 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
         name: "served.png",
         metadata: { marker: "2", attachmentRefId: "image-2", contentSha: "sha-served" },
       },
+    ]);
+  });
+
+  test("promoteQueuedAsSteer carries a served preview's bytes so the row survives a reload", async () => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-served-bytes" });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+    // What the queue row's thumbnail was served from: the bytes this page
+    // staged, behind an object URL. The promotion is handed the identity and
+    // that URL, and no attachment table of its own.
+    const bytes = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+    const servedUrl = attachmentPreviewUrls.resolve({ presentationId: "image-1", blob: bytes });
+    if (servedUrl === undefined) throw new Error("served preview URL was not created");
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+      text: "",
+      images: [{ src: servedUrl, name: "queued.png", attachmentRefId: "image-1", contentSha: "sha-image" }],
+    });
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    // The reload: the preview cache starts empty and the queue row's own bytes
+    // left with it, so only what the promoted row itself carries can resolve a
+    // thumbnail.
+    const [promoted] = await storage.listOutbox("ref_a");
+    const reloaded = projectPendingMessages({
+      ref: "ref_a",
+      outbox: promoted === undefined ? [] : [promoted],
+      optimistic: [],
+      recovery: [],
+      model: undefined,
+      isOwnMutationRecord: () => true,
+      resolveAttachmentPreviewUrl: (candidate) => new AttachmentPreviewUrlCache().resolve(candidate),
+    });
+
+    expect(reloaded[0]?.images).toEqual([
+      { src: `data:image/png;base64,${arrayBufferToBase64(await bytes.arrayBuffer())}`, name: "queued.png" },
     ]);
   });
 

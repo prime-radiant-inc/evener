@@ -99,11 +99,13 @@ import { createStore } from "zustand/vanilla";
 import { base64ToBytes } from "../panes/session/composer/attachments/encodeImage";
 import { releaseSubagentRows } from "../panes/session/transcript/tools/subagentModuleStore";
 import {
+  arrayBufferToBase64,
   computeBase64Digest,
   computeBlobDigest,
   hydrateMutationPayload,
   type WebInputAttachment,
 } from "./attachmentHydration";
+import { attachmentPreviewUrls } from "./attachmentPreviewUrls";
 import { backgroundTranscriptOptions } from "./backgroundTranscriptOptions";
 import { browserBroadcastChannelFactory } from "./browserBroadcastChannel";
 import {
@@ -4790,6 +4792,15 @@ function previewImageRef(image: PendingMessageImage, marker: number): InputAttac
   };
 }
 
+// The bytes a served preview URL was made from, when this page still holds
+// them. The preview cache is what served the queue row's URL, so it is also the
+// one place a promotion can ask for the bytes; a reload empties it.
+async function servedPreviewBytes(image: PendingMessageImage): Promise<string | undefined> {
+  if (image.attachmentRefId === undefined) return undefined;
+  const served = attachmentPreviewUrls.blob(image.attachmentRefId);
+  return served === undefined ? undefined : arrayBufferToBase64(await served.arrayBuffer());
+}
+
 function trackedThreadModel(ref: string): ThreadModel | undefined {
   const state = threadsStore.getState();
   return state.threads.get(ref) ?? state.watchedThreads.get(ref);
@@ -9422,7 +9433,13 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     const previewRefs: InputAttachment[] = [];
     if (!durable.some((attachment) => (attachment.kind ?? "image") === "image")) {
       for (const image of display.images ?? []) {
-        previewRefs.push(previewImageRef(image, nextMarker));
+        const preview = previewImageRef(image, nextMarker);
+        // A served preview's bytes are the only copy that outlives a reload:
+        // the preview cache starts empty, and an identity-only item resolves
+        // no URL then. Carry the bytes this page served the URL from, when it
+        // still holds them.
+        const servedBytes = preview.data === undefined ? await servedPreviewBytes(image) : undefined;
+        previewRefs.push(servedBytes === undefined ? preview : { ...preview, data: servedBytes });
         nextMarker += 1;
       }
     }
