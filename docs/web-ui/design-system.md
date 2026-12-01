@@ -1884,10 +1884,14 @@ such as Spawn reserve the matching top chrome band via `.pane:not(:has(>
 .header))::before` so no content renders beneath the floating chips.
 
 At compact desktop widths (such as `900px` to `1120px`), opening Overview checks
-`overviewYieldsRail` against the 460px center-column floor
-(`DESKTOP_DUAL_SIDEBAR_CENTER_MIN`). When keeping both sidebars open would crush
-the center column below 460px, `chromeStore.railYieldedForOverview` transiently
-collapses the Rail without modifying persisted `prefs.sidebarHidden`; closing
+`overviewYieldsRail` using the current Rail width and Overview's pointer-specific
+minimum (`280px` fine, `340px` coarse) against the 460px center-column floor
+(`DESKTOP_DUAL_SIDEBAR_CENTER_MIN`). When both sidebars fit at Overview's
+minimum, both stay open and `overviewWidthMax` caps Overview's displayed width
+to preserve the 460px center without modifying its saved width. Only when the
+current Rail width plus Overview's pointer-specific minimum leaves less than
+460px for the center does `chromeStore.railYieldedForOverview` transiently
+collapse the Rail without modifying persisted `prefs.sidebarHidden`; closing
 Overview or widening the window restores the Rail in place, and explicitly
 reopening the Rail closes Overview so the center column stays readable.
 

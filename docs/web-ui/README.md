@@ -469,8 +469,10 @@ before selecting their category. A checked desktop session-menu Overview action
 closes that session's sidebar; the rail action opens the requested session.
 On desktop, Overview places **Hide Overview** on its inner-left seam beside the
 workspace (mirroring the left rail's inner-right **Hide sidebar**), enforces a
-340px width floor on coarse pointers, and transiently yields the left rail when
-opening both sidebars would shrink the center reading column below 460px.
+340px width floor on coarse pointers (280px fine), caps its displayed width
+without altering its saved width when both sidebars fit beside a 460px center
+column, and transiently yields the left rail only when the current rail width
+plus Overview's pointer-specific minimum leaves less than 460px for the center.
 
 Phones use the same sidebar as a full-screen surface whose header reserves
 `env(safe-area-inset-top, 0px)` under translucent standalone status bars. On
