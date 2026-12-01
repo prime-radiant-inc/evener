@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import type { InputItem } from "../../types.gen";
 import { canEditQueuedMessage, canRemoveQueuedMessage } from "./queuedMessages";
 import type { MutationOutboxRecord } from "./records";
 
@@ -62,6 +63,16 @@ test("queuedMessageActionsRespectOwnership", () => {
       input: [{ type: "command", name: "inspect" }],
     },
   });
+  // A staged attachment is composer input even when the draft carries no text:
+  // deleting the inline [file N] marker leaves an input list that is the whole
+  // message, so the held drain is not the empty drain.
+  const drainWith = (item: InputItem): MutationOutboxRecord =>
+    queuedRecord("turn/drainAsSteer", {
+      payload: { ref: "local:thread-1", expectedQueueRevision: 3, input: [item] },
+      optimisticDisplay: { method: "turn/drainAsSteer", input: [item] },
+    });
+  const fileDrain = drainWith({ type: "file", mediaType: "application/pdf", name: "report.pdf" });
+  const imageDrain = drainWith({ type: "image", mediaType: "image/png", name: "shot.png" });
 
   expect(canEditQueuedMessage(canceledQueue)).toBe(true);
   expect(canRemoveQueuedMessage(canceledQueue)).toBe(true);
@@ -87,6 +98,10 @@ test("queuedMessageActionsRespectOwnership", () => {
   expect(canRemoveQueuedMessage(emptyDrain)).toBe(true);
   expect(canEditQueuedMessage(contentDrain)).toBe(true);
   expect(canRemoveQueuedMessage(contentDrain)).toBe(true);
+  expect(canEditQueuedMessage(fileDrain)).toBe(true);
+  expect(canRemoveQueuedMessage(fileDrain)).toBe(true);
+  expect(canEditQueuedMessage(imageDrain)).toBe(true);
+  expect(canRemoveQueuedMessage(imageDrain)).toBe(true);
 });
 
 test.each(["turn/start", "turn/steer"])("allows unattempted and canceled %s compositions", (method) => {
