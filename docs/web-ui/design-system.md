@@ -33,7 +33,7 @@ material and stops the transcript renderer.
 
 The Duo inner display keeps the Board and the reader side by side while there
 is room for both at the chosen text size. When iOS reserves a side edge for
-the status area, its navigation bar owns the reader’s actions. Find and
+the status area, its navigation bar owns the reader’s actions. Search and
 Overview return to the same edge after opening a menu or switching
 conversations, and Sessions (`sidebar.leading`) stays in one consistent edge
 slot across reader, Welcome, navigation pages, the Sessions drawer, and
@@ -197,9 +197,10 @@ losing the conversation that made the evidence relevant.
   Phones reflow speaker rows, controls and evidence rather than shrinking a desktop page;
   wide evidence scrolls within its surface instead of widening the page or shrinking targets.
 - **Keep session reading controls in the header.** On desktop, Find in session occupies the
-  session pane header's action slot as an icon-only secondary square; below 900px the header
-  carries Find in session beside Overview as 44px
-  icon controls (§12). On desktop, the ordinary composer menu leaves Find to the header and
+  session pane header's action slot as an icon-only secondary square; below 900px, ordinary
+  touch session headers carry Search (opening the command palette in search-first mode) beside
+  Overview as 44px icon controls (§12, §13), while single-pane `/thread/{ref}` share links keep
+  direct Find in session. On desktop, the ordinary composer menu leaves Find to the header and
   Overview to the sidebar's Hide/Show control, and retains Verbosity, turn verbs, and session
   management. Rail and embedded-column menus keep their existing inspection access. Mobile
   session titles align left. A session with no real Back destination gets Sessions as its only
@@ -233,7 +234,7 @@ losing the conversation that made the evidence relevant.
   primary action's left (shifting the menu left only when inline Steer appears). Steer
   draws as a steering wheel at the attach clip's and Send plane's own size, so the row
   reads as one set of glyphs; its word follows them at the same rung.
-  Focus, including session-opening
+  On desktop, tablet, and Duo inner layouts, focus, including session-opening
   autofocus, never grows the empty card; typing or another content contribution expands
   it on the spatial recipe (§5). Clearing while focused keeps that expanded shape stable,
   and leaving the empty editor folds it again. The space
@@ -246,10 +247,12 @@ losing the conversation that made the evidence relevant.
   At container widths up to 340px, the card yields its inline padding and column
   gap in every state; the field's own text inset remains, leaving half the card
   for writing beside three tap targets without moving them when content arrives.
-  A narrow phone's resting composer is a compact one-line pill (Attach, field,
-  Session actions, Send or Stop) and expands on tap/focus or content to reveal
-  Model and reasoning effort below the editor so either can be changed before
-  typing. Duo inner displays (669×951 portrait, 951×669 landscape) and tablets
+  A narrow phone's resting composer (`< 600px` wide or `< 600px` tall) stays a
+  compact one-line pill (Attach, field, Session actions, Send or Stop) through
+  mount autofocus and expands on explicit editor tap or focus, or when draft or
+  attachment content arrives, to reveal Model and reasoning effort below the
+  editor so either can be changed before typing. Duo inner displays (669×951
+  portrait, 951×669 landscape) and tablets
   (>= 600px wide and >= 600px tall) keep the same one-line folded chrome ladder
   as desktop: below 620px card width the resting row drops its effort readout
   before the model label yields, and editor focus returns the dropped effort
@@ -1662,11 +1665,12 @@ motion exception, the Reasoning placeholder's `Loader` grid, is recorded in
 
 ### Tablet session board
 
-At 768–899px when at least 600px tall (and on primary-touch landscape phones up to
-1000×700px that meet that 768×600 floor, such as the Duo's 951×669pt inner display in
-Safari and Home Screen PWA), the Sessions rail replaces the drawer with a full-height board
-beside the conversation. The list scrolls below the header so focused rows stay visible.
-Shorter landscape phones such as 844×390 stay single-pane.
+When `StackHost`'s Board fit criteria hold (see §13 for both the `768×600`
+tablet threshold and the installed-workspace native/Home Screen fit rule that
+admits `669×951` Duo inner portrait at `s`/`m`/`l` text sizes), the Sessions
+rail replaces the drawer with a full-height board beside the conversation. The
+list scrolls below the header so focused rows stay visible. Shorter landscape
+phones such as 844×390 stay single-pane.
 The board shares the desktop sidebar's saved width, 280px by default, and its
 drag, keyboard and double-click reset controls. The displayed board width is
 at least 256px to fit the header. It leaves at least 392px for the reader, or
@@ -1675,8 +1679,9 @@ and its clear button. The desktop maximum still applies.
 Crossing a viewport boundary does not rewrite the saved width.
 The Board toggle moves from the board header to the conversation header when
 collapsed and keeps keyboard focus. The active conversation stays mounted
-when crossing the tablet floor. At 900px and above (outside primary-touch landscape phones) the desktop shell owns
-the layout, including at 1024px.
+when crossing the tablet floor. At 900px and above (outside primary-touch
+landscape phones and Home Screen windows with under 900px usable width; see §13)
+the desktop shell owns the layout, including at 1024px.
 
 Below 700px both speaker rows become a grid rather than a flex row: the avatar
 and the speaker header share the first row and the prose spans the full pane
@@ -1685,9 +1690,11 @@ whole height. Measured before this, agent prose got 260px of a 375px screen,
 28 characters a line.
 
 **The phone drawer has one heading.** On non-gutter phones, the Sheet's `Sessions` heading
-labels the dialog and shares one header row with a leading `Hide Sessions` (`SidebarIcon`,
-`dismissControl` with `placement: "leading"` aligned over the top-bar opener) and trailing
-`Settings` (plus native `Hubs`), with no trailing `Close`; on Duo edge-gutter drawers
+labels the dialog and leads with `EvenerMark` (`headerLeading`), pairing `Hide Sessions`
+(`SidebarIcon`, `dismissControl`) with the active top bar's opener (`placement: "leading"` on
+Welcome and ordinary session panes, `placement: "trailing"` on non-session panes such as
+Settings and New session that own leading `Back`; see §13) alongside trailing `Settings` (plus
+native `Hubs`), with no trailing `Close`; on Duo edge-gutter drawers
 (`hideHeader`), the visible header is omitted while keeping the visually-hidden `<h2>` heading
 wired to `aria-labelledby`, and `Hide Sessions`, `Settings`, and `New session` sit in the edge
 gutter. The drawer omits the rail's brand row. A nonzero needs-you count remains in the body,
@@ -1907,15 +1914,18 @@ for the complete per-pose edge map and native bridge behavior.
   installs opt into `apple-mobile-web-app-status-bar-style="black-translucent"`
   in `index.html` while keeping `manifest.webmanifest` on `display: "standalone"`.
   Under `@media (display-mode: standalone)`, the mobile shell, modal `.scrim`
-  backdrops, mobile Overview `.mobilePortal`, and mobile `DirectoryPicker` span
-  `100dvh` (`100vh` fallback) while bounded `side="bottom"` `Sheet` panels keep
-  their own `max-height` (`min(480px, 100vh)`) and anchor via `position:
-  absolute` to the bottom edge of the `100dvh` `.scrim`. Duo inner landscape
-  reclaims the full height (`safe-area-inset-top: 0px`) and inner portrait paints
-  seamlessly from the translucent status cluster down to the physical bottom
-  edge. `useKeyboardInset` measures against the rendered mobile shell element,
-  and top-pinned surfaces (mobile Overview `.head`, `Banner`, and standalone
-  `DirectoryPicker`) reserve `env(safe-area-inset-top, 0px)`.
+  backdrops, and mobile Overview `.mobilePortal` span `100dvh` (`100vh`
+  fallback). Bounded `side="bottom"` `Sheet` panels keep their own `max-height`
+  (`min(480px, 100vh)`) and anchor via `position: absolute` to the bottom edge
+  of the `100dvh` `.scrim`, and the mobile `DirectoryPicker` `.panel` anchors
+  inside the `100dvh` `.scrim` via `position: absolute` with
+  `env(safe-area-inset-top, 0px)`, horizontal safe gutters (`--home-safe-left`
+  and `--home-safe-right`), and `var(--keyboard-inset, 0px)`. Duo inner
+  landscape reclaims the full height (`safe-area-inset-top: 0px`) and inner
+  portrait paints seamlessly from the translucent status cluster down to the
+  physical bottom edge. `useKeyboardInset` measures against the rendered mobile
+  shell element, and top-pinned surfaces (mobile Overview `.head`, `Banner`,
+  and standalone `DirectoryPicker`) reserve `env(safe-area-inset-top, 0px)`.
 
 ## Source Serif 4 license notice
 

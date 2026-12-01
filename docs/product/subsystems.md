@@ -221,13 +221,15 @@ source bindings and focus remain workspace-owned. See
 
 In a Home Screen web app, S02 opts into iOS's `black-translucent` standalone
 status bar (`index.html`, keeping `manifest.webmanifest` on `display: "standalone"`),
-sizes the standalone mobile shell, modal scrims, mobile Overview, and mobile
-`DirectoryPicker` to `100dvh` (`100vh` fallback) while anchoring bounded
-`side="bottom"` sheets via `position: absolute` to the bottom edge of the
-`100dvh` scrim, measures keyboard insets against the rendered mobile shell
-(`useKeyboardInset`), reserves `env(safe-area-inset-top, 0px)` on top-pinned
-surfaces, and places conversation controls in a free side rail. Browser tabs
-keep those controls inside the page. See
+sizes the standalone mobile shell, modal scrims, and mobile Overview
+(`.mobilePortal`) to `100dvh` (`100vh` fallback) while anchoring bounded
+`side="bottom"` sheets to the bottom edge of the `100dvh` scrim and anchoring
+the standalone mobile `DirectoryPicker` panel inside that scrim with
+`env(safe-area-inset-top, 0px)`, horizontal safe gutters, and
+`var(--keyboard-inset, 0px)`. S02 measures keyboard insets against the rendered
+mobile shell (`useKeyboardInset`), reserves `env(safe-area-inset-top, 0px)` on
+top-pinned surfaces, and places conversation controls in a free side rail.
+Browser tabs keep those controls inside the page. See
 [Cross-platform shell navigation](../web-ui/design-system.md#13-cross-platform-shell-navigation-and-chrome)
 and [Duo layouts](../design/mobile/iphone-duo.md).
 

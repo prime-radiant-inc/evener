@@ -246,13 +246,15 @@ without scrolling (a landscape phone); `/find` and the chord remain.
   character reference as the character it shows, code and authored HTML as
   written. A finished Mermaid fence is drawn as a diagram,
   so its source is not searched. A prompt is read as typed.
-- **The palette's In session section** lists loaded matches across the focused
-  conversation and pages older unloaded history inline via **Search older
-  messages in this session** (stopping on recorded-item boundaries, including
-  split turns and clipped job-notification raw disclosures while ignoring live
-  overlay streams). Choosing any findable row hands it to `FindBar` on the typed
-  words; rows Find cannot land on (such as a thought hidden by the current
-  display mode) close the palette without opening Find.
+- **The palette's In session section** lists loaded matches across the active
+  transcript projection of the focused conversation (`src/shell/palette/search.ts`)
+  and pages older unloaded history inline via **Search older messages in this
+  session** (stopping on recorded-item boundaries, including split turns and
+  clipped job-notification raw disclosures while ignoring live overlay streams).
+  Reasoning summaries appear in palette results only when the active display
+  mode shows them (raw reasoning traces are never searched). Choosing any
+  displayed result Find can land on hands it to `FindBar` on the typed words; a
+  result Find cannot land on closes the palette without opening Find.
 - **Order.** Typing lands on the newest loaded match. Enter or the up control
   steps older; Shift+Enter or the down control steps newer. The position counts
   from the newest match, so it does not shift as older pages arrive.
