@@ -68,7 +68,10 @@ func TestOwnExecutableDetectsDiskDrift(t *testing.T) {
 
 	// A short stamp names the build exactly, whatever the checkout's
 	// core.abbrev produced: 7 characters by default, 6 in a checkout configured
-	// that way. Git never abbreviates below 4.
+	// that way. Git never abbreviates below 4. These artifacts live under the
+	// test root, outside any checkout, so the short cases here exercise the
+	// length rule the drift guard falls back to when no repository can speak for
+	// the stamp; TestShortBuildStampNamesOneCommit covers the checkout case.
 	for _, tc := range []struct {
 		name string
 		n    int
@@ -202,15 +205,61 @@ func TestShortBuildStampNamesOneCommit(t *testing.T) {
 		}
 	})
 
-	t.Run("a four-character stamp naming one commit deploys", func(t *testing.T) {
+	t.Run("a six-character stamp that names one commit in the checkout deploys", func(t *testing.T) {
 		artifact, revision := stageFixtureArtifact(t, uniqueCommit)
 		digest, err := launchBinaryDigest(artifact)
 		if err != nil {
 			t.Fatalf("hash the fixture artifact: %v", err)
 		}
+		out := withLaunchState(t, digest, revision[:releaseStampLen-1])
+		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+			t.Fatalf("ownExecutableBuild with the unique %d-char stamp %q against vcs.revision %q failed: %v", releaseStampLen-1, revision[:releaseStampLen-1], revision, err)
+		}
+		if _, statErr := os.Stat(out); statErr != nil {
+			t.Fatalf("expected staged artifact at %q: %v", out, statErr)
+		}
+	})
+
+	t.Run("a checkout whose revisions git cannot list keeps the length rule", func(t *testing.T) {
+		artifact, revision := stageFixtureArtifact(t, uniqueCommit)
+		digest, err := launchBinaryDigest(artifact)
+		if err != nil {
+			t.Fatalf("hash the fixture artifact: %v", err)
+		}
+		// A git that answers the toplevel question but cannot list revisions
+		// leaves the stamp unproven, which is the length rule, not drift.
+		shim := t.TempDir()
+		script := "#!/bin/sh\ncase \"$*\" in *rev-parse*) echo '" + repo + "' ;; *) exit 1 ;; esac\n"
+		if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
+			t.Fatalf("write git shim: %v", err)
+		}
+		t.Setenv("PATH", shim)
 		out := withLaunchState(t, digest, revision[:minStampLen])
 		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
-			t.Fatalf("ownExecutableBuild with the unique %d-char stamp %q against vcs.revision %q failed: %v", minStampLen, revision[:minStampLen], revision, err)
+			t.Fatalf("ownExecutableBuild with the %d-char stamp %q and a checkout git cannot list failed: %v", minStampLen, revision[:minStampLen], err)
+		}
+		if _, statErr := os.Stat(out); statErr != nil {
+			t.Fatalf("expected staged artifact at %q: %v", out, statErr)
+		}
+	})
+
+	// Runs last: it moves the fixture's branch back, so every earlier build must
+	// already have been taken.
+	t.Run("a four-character stamp whose revision the checkout no longer reaches deploys", func(t *testing.T) {
+		fixtureGit(t, repo, "checkout", "-q", "main")
+		fixtureGit(t, repo, "commit", "-q", "--allow-empty", "-m", "throwaway")
+		artifact, revision := stageFixtureArtifact(t, fixtureGit(t, repo, "rev-parse", "HEAD"))
+		digest, err := launchBinaryDigest(artifact)
+		if err != nil {
+			t.Fatalf("hash the fixture artifact: %v", err)
+		}
+		// A rebase or a force-push drops the built commit from every ref, and a
+		// binary kept in a repository that never held it looks the same: the
+		// checkout has no revision to judge the stamp against.
+		fixtureGit(t, repo, "checkout", "-q", "-B", "main", revision+"^")
+		out := withLaunchState(t, digest, revision[:minStampLen])
+		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+			t.Fatalf("ownExecutableBuild with the %d-char stamp %q the checkout no longer reaches failed: %v", minStampLen, revision[:minStampLen], err)
 		}
 		if _, statErr := os.Stat(out); statErr != nil {
 			t.Fatalf("expected staged artifact at %q: %v", out, statErr)

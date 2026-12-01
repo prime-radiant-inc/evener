@@ -495,48 +495,43 @@ const minStampLen = 4
 // commits can share the prefix, so the length alone proves nothing.
 const releaseStampLen = 7
 
-// stampNamesRevision reports whether the linker-stamped commit names the
+// stampPrefixesRevision reports whether the linker-stamped commit names the
 // build's own vcs.revision. The stamp carries as many hex characters as the
 // checkout's core.abbrev produced — 6 in some configurations, 4 at git's
 // minimum — so it is a case-insensitive prefix test with no 7-character floor,
-// unlike the release channel's minimum in selfupdate.CommitIsCurrent. Below
-// that floor the prefix alone is ambiguous: a stamp is accepted only while the
-// checkout containing artifactPath holds exactly one reachable revision
-// carrying it, so a foreign build whose revision shares the prefix is drift.
-func stampNamesRevision(artifactPath, revision, stamped string) bool {
-	if len(stamped) < minStampLen || len(stamped) > len(revision) || !strings.EqualFold(revision[:len(stamped)], stamped) {
-		return false
-	}
-	return len(stamped) >= releaseStampLen || uniqueCommitWithPrefix(artifactPath, revision, stamped)
+// unlike the release channel's minimum in selfupdate.CommitIsCurrent.
+func stampPrefixesRevision(revision, stamped string) bool {
+	return len(stamped) >= minStampLen && len(stamped) <= len(revision) && strings.EqualFold(revision[:len(stamped)], stamped)
 }
 
-// uniqueCommitWithPrefix reports whether stamped names revision and nothing
-// else: the checkout containing artifactPath has exactly one reachable commit
-// whose id begins with the stamp, and that commit is revision. An artifact
-// outside any checkout (an installed binary) leaves the stamp's length as the
-// only evidence available, so the prefix test stands alone there; inside one, a
-// git that cannot answer leaves the stamp unproven, so it is refused.
-func uniqueCommitWithPrefix(artifactPath, revision, stamped string) bool {
+// shortStampNamesOneCommit reports whether a stamp below the release channel's
+// floor names the build's revision and nothing else. The ambiguity is a second
+// reachable commit in the checkout that holds the artifact sharing the prefix
+// — the near-miss a foreign build produces. A checkout that does not hold the
+// revision (a rebased or pruned history, a repository that never built it) or
+// that cannot list its revisions has nothing to say about the stamp, so the
+// length rule stands, as it did before the checkout was consulted.
+func shortStampNamesOneCommit(artifactPath, revision, stamped string) bool {
 	root, ok := enclosingCheckout(artifactPath)
 	if !ok {
 		return true
 	}
 	out, err := exec.Command("git", "-C", root, "rev-list", "--all").Output() //nolint:noctx // local, fast; no request context to thread here
 	if err != nil {
-		return false
+		return true
 	}
 	prefix := strings.ToLower(stamped)
-	matches := 0
+	matches, revisionSeen := 0, false
 	for line := range strings.SplitSeq(string(out), "\n") {
 		if !strings.HasPrefix(line, prefix) {
 			continue
 		}
 		matches++
-		if matches > 1 || !strings.EqualFold(line, revision) {
-			return false
+		if strings.EqualFold(line, revision) {
+			revisionSeen = true
 		}
 	}
-	return matches == 1
+	return !revisionSeen || matches == 1
 }
 
 // enclosingCheckout returns the root of the git working tree that contains the
@@ -622,8 +617,13 @@ func launchBinaryDrift(data []byte, info *stdbuildinfo.BuildInfo, subject, artif
 		}
 	}
 	if buildinfo.GitSHA != "" {
-		if rev := buildSetting(info, "vcs.revision"); rev != "" && !stampNamesRevision(artifactPath, rev, buildinfo.GitSHA) {
-			return fmt.Errorf("%s was built from commit %s, but this controller runs %s", subject, rev, buildinfo.GitSHA)
+		if rev := buildSetting(info, "vcs.revision"); rev != "" {
+			switch {
+			case !stampPrefixesRevision(rev, buildinfo.GitSHA):
+				return fmt.Errorf("%s was built from commit %s, but this controller runs %s", subject, rev, buildinfo.GitSHA)
+			case len(buildinfo.GitSHA) < releaseStampLen && !shortStampNamesOneCommit(artifactPath, rev, buildinfo.GitSHA):
+				return fmt.Errorf("%s was built from commit %s, but this controller's %d-character stamp %s also names another commit in the checkout holding it", subject, rev, len(buildinfo.GitSHA), buildinfo.GitSHA)
+			}
 		}
 	}
 	return nil
