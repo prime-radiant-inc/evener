@@ -54,8 +54,9 @@ export type Evidence =
 	| { kind: "tasks"; tasks: ChecklistTask[] }
 	// The note a notes_agent_set call left, as written (its line breaks kept).
 	| { kind: "agentNote"; text: string }
-	// A tool's arguments or result, pretty-printed, or the note body's
-	// arguments it did not consume.
+	// A tool's arguments or result, pretty-printed; the arguments a note body
+	// did not consume, and the call's own arguments when a note body would
+	// otherwise show nothing.
 	| { kind: "json"; label: "Arguments" | "Result" | "Additional arguments"; text: string }
 	| { kind: "error"; text: string; exitCode?: number };
 
@@ -228,12 +229,12 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 			return jsonEvidence(detail, text);
 		case "tool":
 			// The agent's whiteboard: what the note now says, the call's intent
-			// when the row's line does not say it, and the arguments the note body
-			// did not consume, not the call's raw {intent, note} JSON and the
-			// confirmation line. The projection sets the body only for a
-			// notes_agent_set step, as it does for a watch, so the render layer
-			// reads the data it was given.
-			return detail.agentNote !== undefined ? notesEvidence(detail, detail.agentNote) : jsonEvidence(detail, text);
+			// when the row's line does not say it, the arguments the note body
+			// did not consume, and the call's own arguments when the body would
+			// otherwise show nothing, not the confirmation line. The projection
+			// sets the body only for a notes_agent_set step, as it does for a
+			// watch, so the render layer reads the data it was given.
+			return detail.agentNote !== undefined ? notesEvidence(detail.agentNote) : jsonEvidence(detail, text);
 		default:
 			return rawOutput(text);
 	}
@@ -241,14 +242,24 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 
 // The note a notes_agent_set call left, as written (its line breaks kept),
 // the call's intent when the row's line does not already say it, the
-// arguments the note body did not consume, and the confirmation the body
-// paints only when the note itself is not shown. The decision is the
-// package's (agentNoteBody), projected onto the row's detail once, so the
-// web's body and the phone's paint the same thing. A call whose note the row
-// cannot say still paints its confirmation; a cleared note paints nothing,
-// its row's own words saying it.
-function notesEvidence(detail: ActivityDetail, agentNote: AgentNoteBody): Evidence[] {
+// arguments the note body did not consume, the call's own arguments when the
+// body would otherwise show nothing, and the confirmation the body paints
+// only when the note itself is not shown. The decision is the package's
+// (agentNoteBody), projected onto the row's detail once, so the web's body
+// and the phone's paint the same thing. A call whose note the row cannot say
+// still paints its arguments (a failed call's `note` among them); a cleared
+// note paints nothing, its row's own words saying it.
+function notesEvidence(agentNote: AgentNoteBody): Evidence[] {
 	const evidence: Evidence[] = [];
+	// The web's whiteboard body paints the call's own argument text above the
+	// note; the phone paints the same text, so a failed call whose note is
+	// unknown shows the same arguments on both surfaces.
+	if (agentNote.rawArguments !== undefined)
+		evidence.push({
+			kind: "json",
+			label: "Arguments",
+			text: prettyJSON(agentNote.rawArguments) ?? agentNote.rawArguments,
+		});
 	// The web's whiteboard body clips its Intent and Agent note fields at the
 	// shared body budget; the same heads here keep the notes row bounded on both
 	// surfaces.
@@ -263,7 +274,6 @@ function notesEvidence(detail: ActivityDetail, agentNote: AgentNoteBody): Eviden
 			text: JSON.stringify(agentNote.leftovers, null, 2),
 		});
 	if (agentNote.output !== undefined) evidence.push(...rawOutput(agentNote.output));
-	if (evidence.length === 0 && !agentNote.known) return jsonEvidence(detail, detail.output ?? "");
 	return evidence;
 }
 

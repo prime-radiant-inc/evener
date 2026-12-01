@@ -875,6 +875,7 @@ export {
   lineCount,
   parseArgs,
   parseJSONObject,
+  rawArgumentsText,
   statedIntentOf,
   str,
   TOOL_BODY_MAX_CHARS,

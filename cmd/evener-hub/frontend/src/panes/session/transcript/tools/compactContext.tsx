@@ -15,14 +15,22 @@
 // it.
 
 import type { ItemModel } from "@evener/appwire-client";
-import { clip, intentTextOf, leftoverArgs, parseArgs, str, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
+import {
+  clip,
+  intentTextOf,
+  leftoverArgs,
+  parseArgs,
+  rawArgumentsText,
+  str,
+  TOOL_BODY_MAX_CHARS,
+} from "@evener/appwire-client";
 import { CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MCPToolArguments } from "../MCPToolArguments";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import { WriteFileBody } from "./bodies";
 import styles from "./compactcontext.module.css";
-import { Field, rawArgsText, weakMemo } from "./toolFields";
+import { Field, weakMemo } from "./toolFields";
 
 const CLASS = {
   skills: requireClass(styles.skills, "compactcontext.module.css", "skills"),
@@ -89,7 +97,7 @@ function computeParts(item: Pick<ItemModel, "argumentsJSON" | "description" | "o
   // pins any non-empty string), so it renders like any other.
   const noteText = note || undefined;
   const instructionsText = instructions || undefined;
-  const rawArgs = rawArgsText(item.argumentsJSON, args);
+  const rawArgs = rawArgumentsText(item.argumentsJSON);
   const output = item.output || undefined;
   return {
     intentText,

@@ -760,6 +760,27 @@ describe("notes_agent_set step evidence", () => {
 		]);
 	});
 
+	// The confirmation is a body of its own, so a failed call's arguments stay
+	// out of it: the call says something, and the arguments do not have to.
+	it("paints a failed call's confirmation without its arguments", () => {
+		expect(
+			noteStep({
+				argumentsJSON: JSON.stringify({ note: "Drain first." }),
+				error: "invalid arguments",
+				output: "Bad note.",
+			}),
+		).toEqual([
+			{ kind: "output", text: "Bad note.", lines: 1 },
+			{ kind: "error", text: "invalid arguments" },
+		]);
+	});
+
+	// Argument text that decoded to no fields paints as it was sent, as the web
+	// body's MCPToolArguments shows it.
+	it("paints argument text that decoded to no fields", () => {
+		expect(noteStep({ argumentsJSON: '{"note":' })).toEqual([{ kind: "json", label: "Arguments", text: '{"note":' }]);
+	});
+
 	it("shows nothing for a call that cleared the note", () => {
 		// The recorded clearing call (agent/testdata/toolwire/calls.json): the
 		// stored empty note is the clear, which the row's own words say.

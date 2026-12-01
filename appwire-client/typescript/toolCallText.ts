@@ -182,6 +182,16 @@ export function nonblank(value: string | undefined): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
 
+// A call's untouched argument text, for a body that paints it rather than
+// hiding it: text that decoded to no fields at all (malformed JSON, or a
+// value that is not an object - parseArgs degrades both to an empty map), or,
+// when `paint` is set, any non-blank argument text the body has nothing else
+// to show.
+export function rawArgumentsText(argumentsJSON: string | undefined, paint = false): string | undefined {
+  if (argumentsJSON === undefined || argumentsJSON.trim() === "") return undefined;
+  return paint || Object.keys(parseArgs(argumentsJSON)).length === 0 ? argumentsJSON : undefined;
+}
+
 // str reads a string-typed field off a parsed-args/output object, undefined
 // for a missing or non-string value - every descriptor's target/summary
 // logic uses this rather than trusting the wire's untyped JSON directly.

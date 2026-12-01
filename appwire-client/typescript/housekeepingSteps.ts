@@ -21,7 +21,7 @@
 import type { ItemModel } from "./model";
 import { isPlainObject } from "./plainObject";
 import type { StepWords } from "./stepWords";
-import { capitalized, intentTextOf, leftoverArgs, nonblank, parseArgs, str } from "./toolCallText";
+import { capitalized, intentTextOf, leftoverArgs, nonblank, parseArgs, rawArgumentsText, str } from "./toolCallText";
 
 /** The parts of a housekeeping step its words read. */
 export type HousekeepingStep = Pick<ItemModel, "argumentsJSON" | "output" | "error" | "raw">;
@@ -89,8 +89,9 @@ function paintedConfirmation(output: string | undefined, noteKnown: boolean): st
 /**
  * What a notes_agent_set step's body shows: the note the call left, as
  * written, when it has text; the call's intent when it says something the
- * row's line does not; the arguments neither of those consumes; and the
- * tool's confirmation only when the body does not already show the note. Both
+ * row's line does not; the arguments neither of those consumes; the call's
+ * own arguments when the body would otherwise show nothing; and the tool's
+ * confirmation only when the body does not already show the note. Both
  * clients read this one decision (the web's NotesAgentSetBody and the phone's
  * step evidence), so the two bodies cannot tell different stories.
  */
@@ -107,6 +108,11 @@ export interface AgentNoteBody {
    * the tool's schema and known keys whose values came in the wrong type.
    * Absent when there are none. */
   leftovers?: Record<string, unknown>;
+  /** The call's own argument text, painted when the body would otherwise hide
+   * it: text that decoded to no fields at all, and a call's arguments when
+   * the note is unknown and nothing else is shown (a failed call's `note`,
+   * which the failure kept from being the note the call left). */
+  rawArguments?: string;
   /** The confirmation to paint; absent when the note itself is shown. */
   output?: string;
 }
@@ -135,11 +141,18 @@ function noteArguments(step: Pick<ItemModel, "argumentsJSON" | "description">) {
 export function agentNoteBody(step: HousekeepingStep & Pick<ItemModel, "description">): AgentNoteBody {
   const left = noteLeft(step);
   const known = left !== undefined;
+  const note = nonblank(left);
+  const { intent, leftovers } = noteArguments(step);
+  const output = paintedConfirmation(step.output, known);
+  const showsNothing = note === undefined && intent === undefined && leftovers === undefined && output === undefined;
+  const rawArguments = rawArgumentsText(step.argumentsJSON, !known && showsNothing);
   return {
     known,
-    note: nonblank(left),
-    ...noteArguments(step),
-    output: paintedConfirmation(step.output, known),
+    note,
+    ...(intent !== undefined ? { intent } : {}),
+    ...(leftovers !== undefined ? { leftovers } : {}),
+    ...(rawArguments !== undefined ? { rawArguments } : {}),
+    output,
   };
 }
 
