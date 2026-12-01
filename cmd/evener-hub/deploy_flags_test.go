@@ -4,7 +4,6 @@ import (
 	"bytes"
 	stdbuildinfo "debug/buildinfo"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,8 +14,6 @@ import (
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
-	"primeradiant.com/evener/gittest"
-	"primeradiant.com/evener/internal/selfupdate"
 	"primeradiant.com/evener/internal/testfs"
 )
 
@@ -31,6 +28,9 @@ func TestOwnExecutableDetectsDiskDrift(t *testing.T) {
 		t.Fatalf("read the artifact's build info: %v", err)
 	}
 	rev := buildSetting(info, "vcs.revision")
+	// The artifact is this controller's own build, so its revision is the one
+	// the drift guard compares against.
+	withRunningRevision(t, rev)
 	runningDigest, err := launchBinaryDigest(artifact)
 	if err != nil {
 		t.Fatalf("hash the artifact: %v", err)
@@ -71,9 +71,9 @@ func TestOwnExecutableDetectsDiskDrift(t *testing.T) {
 	// A short stamp names the build exactly, whatever the checkout's
 	// core.abbrev produced: 7 characters by default, 6 in a checkout configured
 	// that way. Git never abbreviates below 4. These artifacts live under the
-	// test root, outside any checkout, so the short cases here exercise the
-	// length rule the drift guard falls back to when no repository can speak for
-	// the stamp; TestShortBuildStampNamesOneCommit covers the checkout case.
+	// test root, outside any checkout, so the short cases here name the running
+	// revision, which this test sets to the artifact's own; the near-miss is
+	// TestShortBuildStampNamesOneCommit's.
 	for _, tc := range []struct {
 		name string
 		n    int
@@ -155,185 +155,68 @@ func withLaunchState(t *testing.T, sha, git string) string {
 
 // TestShortBuildStampNamesOneCommit pins the own-executable drift guard's
 // reading of a short linker stamp (#8141). Below the release channel's
-// seven-character floor, a stamp proves identity only while the commit it names
-// is unambiguous: a checkout holding a second commit with the same prefix makes
-// a four-character stamp a near-miss, and a near-miss is drift, not a match.
-// A unique four-character prefix still deploys.
+// seven-character floor, a stamp proves identity only while it names the
+// revision this controller runs: another revision sharing the prefix is drift,
+// not a match. A stamp naming the running revision still deploys, and a build
+// that embedded no revision keeps the prefix rule.
 func TestShortBuildStampNamesOneCommit(t *testing.T) {
-	repo, ambiguousCommit, uniqueCommit := shortStampCheckout(t)
-
-	t.Run("a four-character stamp another commit shares is drift", func(t *testing.T) {
-		artifact, revision := stageFixtureArtifact(t, repo, ambiguousCommit)
-		stamp := revision[:minStampLen]
-		out, err := deployFixtureArtifact(t, artifact, "", stamp)
-		if !errors.Is(err, sshconn.ErrControllerRestartRequired) {
-			t.Fatalf("ownExecutableBuild with the ambiguous %d-char stamp %q against vcs.revision %q = %v, want ErrControllerRestartRequired", minStampLen, stamp, revision, err)
-		}
-		if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
-			t.Fatalf("an ambiguous-stamp artifact was staged at %q", out)
-		}
-	})
-
-	t.Run("an ambiguous stamp deploys when its digest is the startup pin", func(t *testing.T) {
-		artifact, revision := stageFixtureArtifact(t, repo, ambiguousCommit)
-		// A matching startup digest says these bytes are the running build, so
-		// no other commit in the checkout can be the one they came from.
-		requireFixtureDeploy(t, artifact, artifactDigest(t, artifact), revision[:minStampLen])
-	})
-
-	t.Run("a four-character stamp naming one commit deploys", func(t *testing.T) {
-		artifact, revision := stageFixtureArtifact(t, repo, uniqueCommit)
-		requireFixtureDeploy(t, artifact, "", revision[:minStampLen])
-	})
-
-	t.Run("a six-character stamp that names one commit in the checkout deploys", func(t *testing.T) {
-		artifact, revision := stageFixtureArtifact(t, repo, uniqueCommit)
-		requireFixtureDeploy(t, artifact, "", revision[:selfupdate.MinCurrentSHALen-1])
-	})
-
-	t.Run("a checkout whose revisions git cannot list keeps the length rule", func(t *testing.T) {
-		artifact, revision := stageFixtureArtifact(t, repo, uniqueCommit)
-		// A git that cannot list revisions leaves the stamp unproven, which is
-		// the length rule, not drift.
-		shim := t.TempDir()
-		if err := os.WriteFile(filepath.Join(shim, "git"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-			t.Fatalf("write git shim: %v", err)
-		}
-		t.Setenv("PATH", shim)
-		requireFixtureDeploy(t, artifact, "", revision[:minStampLen])
-	})
-
-	// Runs last: it moves the fixture's branch back, so every earlier build must
-	// already have been taken.
-	t.Run("a four-character stamp whose revision the checkout no longer reaches deploys", func(t *testing.T) {
-		gittest.Run(t, repo, "checkout", "-q", "main")
-		gittest.Run(t, repo, "commit", "-q", "--allow-empty", "-m", "throwaway")
-		throwaway := gittest.Run(t, repo, "rev-parse", "HEAD")
-		artifact, revision := stageFixtureArtifact(t, repo, throwaway)
-		// A rebase or a force-push drops the built commit from every ref, and a
-		// binary kept in a repository that never held it looks the same: the
-		// checkout has no revision to judge the stamp against.
-		gittest.Run(t, repo, "checkout", "-q", "-B", "main", revision+"^")
-		requireFixtureDeploy(t, artifact, "", revision[:minStampLen])
-	})
-}
-
-// stageFixtureArtifact checks out commit in repo and builds an evener runtime
-// there, so the artifact's vcs.revision is that commit and the artifact sits
-// inside the checkout whose revisions the drift guard consults.
-func stageFixtureArtifact(t *testing.T, repo, commit string) (artifact, revision string) {
-	t.Helper()
-	gittest.Run(t, repo, "checkout", "-q", "--detach", commit)
-	artifact = filepath.Join(repo, "evener")
-	build := exec.Command("go", "build", "-o", artifact, ".")
-	build.Dir = repo
-	// Isolate the fixture build from the developer's workspace and toolchain
-	// configuration, as nonEvenerGoBinary does.
-	build.Env = append(os.Environ(), "GOWORK=off", "GOENV=off", "GOFLAGS=")
-	if combined, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the fixture evener at %s: %v\n%s", commit, err, combined)
-	}
+	artifact := evenerArtifact(t)
 	info, err := stdbuildinfo.ReadFile(artifact)
 	if err != nil {
-		t.Fatalf("read the fixture artifact's build info: %v", err)
+		t.Fatalf("read the artifact's build info: %v", err)
 	}
-	revision = buildSetting(info, "vcs.revision")
-	if revision != commit {
-		t.Fatalf("fixture artifact vcs.revision = %q, want the checked-out commit %q", revision, commit)
+	revision := buildSetting(info, "vcs.revision")
+	if len(revision) <= minStampLen {
+		t.Skipf("the test build's vcs.revision is %q, too short for a %d-character near-miss", revision, minStampLen)
 	}
-	return artifact, revision
-}
+	stamp := revision[:minStampLen]
 
-// artifactDigest returns the digest the startup pin records for artifact.
-func artifactDigest(t *testing.T, artifact string) string {
-	t.Helper()
-	digest, err := launchBinaryDigest(artifact)
-	if err != nil {
-		t.Fatalf("hash the fixture artifact: %v", err)
-	}
-	return digest
-}
-
-// deployFixtureArtifact runs the own-executable deploy seam on a fixture
-// artifact, with pin and stamp as the controller's startup digest and linker
-// stamp, and returns the staging path and the seam's error. An empty pin is a
-// controller that started without one.
-func deployFixtureArtifact(t *testing.T, artifact, pin, stamp string) (string, error) {
-	t.Helper()
-	out := withLaunchState(t, pin, stamp)
-	return out, ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out)
-}
-
-// requireFixtureDeploy runs a fixture deploy that must stage the artifact.
-func requireFixtureDeploy(t *testing.T, artifact, pin, stamp string) {
-	t.Helper()
-	out, err := deployFixtureArtifact(t, artifact, pin, stamp)
-	if err != nil {
-		t.Fatalf("ownExecutableBuild with the %d-char stamp %q failed: %v", len(stamp), stamp, err)
-	}
-	if _, statErr := os.Stat(out); statErr != nil {
-		t.Fatalf("expected staged artifact at %q: %v", out, statErr)
-	}
-}
-
-// shortStampCheckout returns a checkout holding two commits whose full ids share
-// a four-character prefix, plus one commit whose four-character prefix is unique
-// there. Committing until two ids land in the same four-character bucket is the
-// birthday bound: a few hundred commits. Fixed author, committer and timestamps
-// make the ids, and so the collision, stable across runs.
-func shortStampCheckout(t *testing.T) (repo, ambiguousCommit, uniqueCommit string) {
-	t.Helper()
-	// gittest.Run supplies the fixed identity; fixed dates keep the ids, and so
-	// the collision, stable across runs.
-	t.Setenv("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")
-	t.Setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
-	repo = t.TempDir()
-	gittest.Run(t, repo, "init", "-q", "-b", "main")
-	// The fixture module and command are named as the evener runtime so the
-	// artifact passes the deploy identity check, and its build carries vcs.revision.
-	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module "+evenerMainPackage+"\n\ngo 1.22\n"), 0o644); err != nil {
-		t.Fatalf("write fixture go.mod: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
-		t.Fatalf("write fixture main.go: %v", err)
-	}
-	gittest.Run(t, repo, "add", "-A")
-	gittest.Run(t, repo, "commit", "-q", "-m", "init")
-
-	// A four-character space collides after a few hundred commits (the birthday
-	// bound); the cap only bounds a run whose ids unexpectedly stop colliding.
-	const collisionCap = 2000
-	shas := []string{gittest.Run(t, repo, "rev-parse", "HEAD")}
-	prefixes := map[string]int{shas[0][:minStampLen]: 1}
-	shared := ""
-	for i := 0; i < collisionCap && shared == ""; i++ {
-		gittest.Run(t, repo, "commit", "-q", "--allow-empty", "-m", fmt.Sprintf("c%d", i))
-		sha := gittest.Run(t, repo, "rev-parse", "HEAD")
-		shas = append(shas, sha)
-		prefixes[sha[:minStampLen]]++
-		if prefixes[sha[:minStampLen]] == 2 {
-			shared = sha[:minStampLen]
+	t.Run("a four-character stamp another revision shares is drift", func(t *testing.T) {
+		out := withLaunchState(t, "", stamp)
+		withRunningRevision(t, nearMissRevision(revision))
+		err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out)
+		if !errors.Is(err, sshconn.ErrControllerRestartRequired) {
+			t.Fatalf("ownExecutableBuild with the %d-character stamp %q for an artifact built from another revision sharing it = %v, want ErrControllerRestartRequired", minStampLen, stamp, err)
 		}
-	}
-	if shared == "" {
-		t.Fatalf("no %d-char prefix collision among %d fixture commits", minStampLen, len(shas))
-	}
-	var sharedCommits []string
-	for _, sha := range shas {
-		if sha[:minStampLen] == shared {
-			sharedCommits = append(sharedCommits, sha)
+		if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+			t.Fatalf("a near-miss artifact was staged at %q", out)
 		}
-		if uniqueCommit == "" && prefixes[sha[:minStampLen]] == 1 {
-			uniqueCommit = sha
+	})
+
+	t.Run("a four-character stamp naming the running revision deploys", func(t *testing.T) {
+		out := withLaunchState(t, "", stamp)
+		withRunningRevision(t, revision)
+		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+			t.Fatalf("ownExecutableBuild with the %d-character stamp %q naming the running revision failed: %v", minStampLen, stamp, err)
 		}
+	})
+
+	t.Run("a build that embedded no revision keeps the prefix rule", func(t *testing.T) {
+		out := withLaunchState(t, "", stamp)
+		withRunningRevision(t, "")
+		if err := ownExecutableBuild(artifact)(t.Context(), runtime.GOOS, runtime.GOARCH, out); err != nil {
+			t.Fatalf("ownExecutableBuild with the %d-character stamp %q and no running revision failed: %v", minStampLen, stamp, err)
+		}
+	})
+}
+
+// withRunningRevision replaces the controller's own build revision for one test,
+// restored when it ends.
+func withRunningRevision(t *testing.T, revision string) {
+	t.Helper()
+	orig := hubBuildRevision
+	t.Cleanup(func() { hubBuildRevision = orig })
+	hubBuildRevision = revision
+}
+
+// nearMissRevision returns a revision sharing revision's first four characters
+// but differing later: the foreign build a short stamp cannot tell apart.
+func nearMissRevision(revision string) string {
+	next := "0"
+	if revision[minStampLen] == '0' {
+		next = "1"
 	}
-	// Build at a later member of the shared prefix, so the earlier one stays
-	// reachable in the checkout as the commit the stamp could also name.
-	ambiguousCommit = sharedCommits[len(sharedCommits)-1]
-	if uniqueCommit == "" {
-		t.Fatal("the fixture checkout holds no commit with a unique four-character prefix")
-	}
-	return repo, ambiguousCommit, uniqueCommit
+	return revision[:minStampLen] + next + revision[minStampLen+1:]
 }
 
 // TestParseHubOptionsRejectsMissingDeployBinary pins that a bad -deploy-binary
