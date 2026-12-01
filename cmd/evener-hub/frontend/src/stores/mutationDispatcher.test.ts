@@ -1695,6 +1695,39 @@ describe("MutationDispatcher", () => {
       outbox.close();
     });
 
+    test("statusOnly keeps a copy a hub without the status verb cannot answer for", async () => {
+      const outbox = storage(new IDBFactory(), "status-only-legacy", ["queue"]);
+      const record = await outbox.enqueueIntent(queueIntent("ref-a", "queue"));
+      await outbox.settleApplied(record.clientMutationId, { retainDisplayCopy: true });
+      const client = new FakeClient();
+      client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId, "replayed") }));
+      const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
+
+      await dispatcher.reconcileAcceptedCopies("ref-a", new Set(), { statusOnly: true });
+
+      expect(client.calls).toEqual([]);
+      expect(await outbox.getOptimistic(record.clientMutationId)).toBeDefined();
+      outbox.close();
+    });
+
+    test("statusOnly keeps a copy whose status reply is method-not-found", async () => {
+      const outbox = storage(new IDBFactory(), "status-only-not-found", ["queue"]);
+      const record = await outbox.enqueueIntent(queueIntent("ref-a", "queue"));
+      await outbox.settleApplied(record.clientMutationId, { retainDisplayCopy: true });
+      const client = withMutationStatus(new FakeClient());
+      client.on("evener/mutation/status", () => {
+        throw new WireError("method not found", -32601, { evenerErrorInfo: "methodNotFound" });
+      });
+      client.on("turn/queue", (params) => ({ receipt: receipt(params.clientMutationId, "replayed") }));
+      const dispatcher = new MutationDispatcher(outbox, { getClient: () => client });
+
+      await dispatcher.reconcileAcceptedCopies("ref-a", new Set(), { statusOnly: true });
+
+      expect(queueCalls(client)).toEqual([]);
+      expect(await outbox.getOptimistic(record.clientMutationId)).toBeDefined();
+      outbox.close();
+    });
+
     test("a later chunk's method-not-found keeps the earlier chunk's failure", async () => {
       const ids = Array.from({ length: 65 }, (_, index) => `m-${index}`);
       const outbox = storage(new IDBFactory(), "status-late-method-not-found", ids);
